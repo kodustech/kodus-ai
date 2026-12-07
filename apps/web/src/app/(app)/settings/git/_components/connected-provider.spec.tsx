@@ -170,6 +170,39 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     });
 
+    it("renders Review every repository inside each connection card", () => {
+        const connection = makeConnection({ connectionId: "conn-2" });
+
+        render(
+            <GitConnectedProvider
+                connection={connection}
+                repositoryCount={1}
+                initialRepositorySelection={{
+                    mode: "manual",
+                    includeForksAndMirrors: false,
+                    sync: null,
+                }}
+                showConnectionActions>
+                <GitRepositoriesTable
+                    platformName="GITHUB"
+                    repositories={[makeRepo(1)]}
+                />
+            </GitConnectedProvider>,
+        );
+
+        expect(screen.getByText("Review every repository")).toBeInTheDocument();
+        expect(
+            screen.getByText(
+                /Review every repository this GitHub connection can see/i,
+            ),
+        ).toBeInTheDocument();
+        const toggle = screen.getByRole("switch", {
+            name: /review every repository/i,
+        });
+        expect(toggle).not.toBeChecked();
+        expect(screen.getByText("Add repository")).toBeInTheDocument();
+    });
+
     it("shows inline repository search once a connection has 5 or more repositories", () => {
         const repos = [1, 2, 3, 4, 5].map(makeRepo);
 

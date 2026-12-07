@@ -23,11 +23,13 @@ const plural = (count: number, one: string, many: string) =>
 
 export const EnableReviewAllModal = ({
     teamId,
+    connectionId,
     platformName,
     initialIncludeForksAndMirrors,
     onConfirm,
 }: {
     teamId: string;
+    connectionId?: string;
     platformName: string;
     initialIncludeForksAndMirrors: boolean;
     onConfirm: (includeForksAndMirrors: boolean) => Promise<void>;
@@ -44,7 +46,7 @@ export const EnableReviewAllModal = ({
     useEffect(() => {
         let cancelled = false;
 
-        previewRepositorySelection(teamId, includeForksAndMirrors)
+        previewRepositorySelection(teamId, includeForksAndMirrors, connectionId)
             .then((preview) => {
                 if (!cancelled) setResult({ includeForksAndMirrors, preview });
             })
@@ -59,7 +61,7 @@ export const EnableReviewAllModal = ({
         return () => {
             cancelled = true;
         };
-    }, [teamId, includeForksAndMirrors, platformName]);
+    }, [teamId, connectionId, includeForksAndMirrors, platformName]);
 
     // Only the answer for the current checkbox state counts.
     const current =

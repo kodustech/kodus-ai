@@ -308,18 +308,27 @@ export class CodeManagementController {
             'How many repositories turning on "review every repository" would add, without changing anything.',
     })
     @ApiQuery({ name: 'teamId', required: true })
+    @ApiQuery({ name: 'connectionId', required: false })
     @ApiQuery({
         name: 'includeForksAndMirrors',
         required: false,
         type: Boolean,
     })
     public async previewRepositorySelection(
-        @Query() query: { teamId: string; includeForksAndMirrors?: string },
+        @Query()
+        query: {
+            teamId: string;
+            connectionId?: string;
+            includeForksAndMirrors?: string;
+        },
     ) {
         return this.previewAllRepositoriesUseCase.execute({
             organizationAndTeamData: {
                 organizationId: this.request?.user?.organization?.uuid,
                 teamId: query.teamId,
+                ...(query.connectionId
+                    ? { integrationId: query.connectionId }
+                    : {}),
             },
             includeForksAndMirrors: query.includeForksAndMirrors === 'true',
         });

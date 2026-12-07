@@ -29,7 +29,6 @@ import { GitProviders } from "./_components/_providers";
 import { AddConnectionButton } from "./_components/add-connection";
 import { GitConnectedProvider } from "./_components/connected-provider";
 import { IgnoredUsersCard } from "./_components/ignored-users-card";
-import { ReviewAllRepositoriesCard } from "./_components/review-all-repositories-card";
 import { GitRepositoriesTable } from "./_components/table";
 import { connectionLabel } from "./_constants";
 
@@ -137,10 +136,10 @@ export default async function GitSettings() {
         (gitConnection?.workspaceConnectionCount ?? 0) > 1;
 
     // Git ids differ per provider and host, so with several connections
-    // each one reads its own members and its own webhook failures.
+    // each one reads its own members, webhook failures, and repository selection.
     const byConnection = severalConnections
         ? await inBatches(gitConnections, async (connection) => {
-              const [members, webhooks] = await Promise.all([
+              const [members, webhooks, selection] = await Promise.all([
                   getOrganizationMembers({
                       teamId,
                       connectionId: connection.connectionId,
@@ -148,8 +147,11 @@ export default async function GitSettings() {
                       .catch(orFallback(MEMBERS_UNAVAILABLE))
                       .then(toMemberOptions),
                   readWebhookFailures(connection.connectionId),
+                  getRepositorySelection(teamId, connection.connectionId).catch(
+                      orFallback(MANUAL_SELECTION),
+                  ),
               ]);
-              return { members, webhooks };
+              return { members, webhooks, selection };
           })
         : [];
 
@@ -160,9 +162,10 @@ export default async function GitSettings() {
                       orFallback(MEMBERS_UNAVAILABLE),
                   ),
                   readWebhookFailures(),
-                  getRepositorySelection(teamId).catch(
-                      orFallback(MANUAL_SELECTION),
-                  ),
+                  getRepositorySelection(
+                      teamId,
+                      gitConnection.connectionId,
+                  ).catch(orFallback(MANUAL_SELECTION)),
               ])
             : [
                   MEMBERS_UNAVAILABLE,
@@ -210,13 +213,7 @@ export default async function GitSettings() {
 
                 {gitConnection && (
                     <Page.HeaderActions>
-                        <AddConnectionButton
-                            blockedReason={
-                                repositorySelection.mode === "all"
-                                    ? "Turn off reviewing all repositories before adding another Git connection."
-                                    : undefined
-                            }
-                        />
+                        <AddConnectionButton />
                     </Page.HeaderActions>
                 )}
             </Page.Header>
@@ -277,6 +274,10 @@ export default async function GitSettings() {
                                                 connection.connectionId,
                                         );
 
+                                    const connectionSelection =
+                                        byConnection[index]?.selection ??
+                                        MANUAL_SELECTION;
+
                                     return (
                                         <GitConnectedProvider
                                             key={connection.connectionId}
@@ -284,6 +285,9 @@ export default async function GitSettings() {
                                             connections={gitConnections}
                                             repositoryCount={
                                                 connectionRepositories.length
+                                            }
+                                            initialRepositorySelection={
+                                                connectionSelection
                                             }
                                             showConnectionActions>
                                             <GitRepositoriesTable
@@ -301,7 +305,10 @@ export default async function GitSettings() {
                                                     byConnection[index]
                                                         ?.webhooks.unavailable
                                                 }
-                                                reviewsAllRepositories={false}
+                                                reviewsAllRepositories={
+                                                    connectionSelection.mode ===
+                                                    "all"
+                                                }
                                             />
                                         </GitConnectedProvider>
                                     );
@@ -309,17 +316,13 @@ export default async function GitSettings() {
                             </div>
                         ) : gitConnection ? (
                             <div className="flex flex-col gap-5">
-                                <ReviewAllRepositoriesCard
-                                    platformName={gitConnection.platformName}
-                                    initialSelection={repositorySelection}
-                                />
                                 <GitConnectedProvider
                                     connection={gitConnection}
                                     repositoryCount={
                                         connectedRepositories.length
                                     }
-                                    reviewsAllRepositories={
-                                        repositorySelection.mode === "all"
+                                    initialRepositorySelection={
+                                        repositorySelection
                                     }>
                                     <GitRepositoriesTable
                                         platformName={

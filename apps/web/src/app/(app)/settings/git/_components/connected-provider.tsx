@@ -15,6 +15,7 @@ import { Link } from "@components/ui/link";
 import { magicModal } from "@components/ui/magic-modal";
 import { toast } from "@components/ui/toaster/use-toast";
 import { updateConnection } from "@services/codeManagement/fetch";
+import type { RepositorySelection } from "@services/codeManagement/repositorySelection";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import type { getConnections } from "@services/setup/fetch";
@@ -36,6 +37,7 @@ import { ConnectionAccessModal } from "./_modals/connection-access-modal";
 import { RenameConnectionModal } from "./_modals/rename-connection-modal";
 import { ResetIntegrationModal } from "./_modals/reset-integration-modal";
 import { UpdateTokenIntegrationModal } from "./_modals/update-token-integration-modal";
+import { ReviewAllRepositoriesCard } from "./review-all-repositories-card";
 
 // Platforms this card can rotate a token for. GitHub is OAuth-app driven on
 // connect so there is no PAT to rotate; Azure Repos and Bitbucket are out too,
@@ -49,6 +51,7 @@ export const GitConnectedProvider = ({
     connections,
     showConnectionActions = false,
     repositoryCount,
+    initialRepositorySelection,
     reviewsAllRepositories = false,
     children,
 }: {
@@ -59,6 +62,8 @@ export const GitConnectedProvider = ({
     showConnectionActions?: boolean;
     /** Number of repositories currently configured under this connection. */
     repositoryCount?: number;
+    /** Per-connection "review every repository" state; shown inline when provided. */
+    initialRepositorySelection?: RepositorySelection;
     /** The sync adds every repository, so adding by hand is hidden. */
     reviewsAllRepositories?: boolean;
     /** Repositories table rendered inside the same connection card. */
@@ -75,6 +80,23 @@ export const GitConnectedProvider = ({
         connection.reviewEnabled !== false,
     );
     const [savingReview, setSavingReview] = useState(false);
+    const [selectionMode, setSelectionMode] = useState<"manual" | "all">(
+        initialRepositorySelection?.mode ??
+            (reviewsAllRepositories ? "all" : "manual"),
+    );
+    const [seenSelectionMode, setSeenSelectionMode] = useState(
+        initialRepositorySelection?.mode,
+    );
+    if (seenSelectionMode !== initialRepositorySelection?.mode) {
+        setSeenSelectionMode(initialRepositorySelection?.mode);
+        if (initialRepositorySelection?.mode) {
+            setSelectionMode(initialRepositorySelection.mode);
+        }
+    }
+    const isReviewAll =
+        initialRepositorySelection !== undefined
+            ? selectionMode === "all"
+            : reviewsAllRepositories;
 
     const platformKey =
         connection.platformName.toLowerCase() as keyof typeof CODE_MANAGEMENT_PLATFORMS;
@@ -168,7 +190,7 @@ export const GitConnectedProvider = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                    {!reviewsAllRepositories && (
+                    {!isReviewAll && (
                         <Link
                             href={repositoriesHref}
                             disabled={!canCreate}
@@ -315,6 +337,16 @@ export const GitConnectedProvider = ({
                     </DropdownMenu>
                 </div>
             </div>
+
+            {initialRepositorySelection && (
+                <ReviewAllRepositoriesCard
+                    embedded
+                    platformName={connection.platformName}
+                    connectionId={connection.connectionId}
+                    initialSelection={initialRepositorySelection}
+                    onModeChange={setSelectionMode}
+                />
+            )}
 
             {children && (
                 <div

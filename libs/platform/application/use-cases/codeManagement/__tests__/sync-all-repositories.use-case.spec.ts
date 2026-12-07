@@ -681,6 +681,27 @@ describe('SyncAllRepositoriesUseCase', () => {
         ).not.toHaveBeenCalled();
     });
 
+    it('excludes repositories already owned by another connection from preview toAdd', async () => {
+        const t = setup({
+            listing: [repo('1'), repo('2'), repo('3')],
+            listedElsewhere: ['2'],
+            teams: [{ orgTeam: TEAMS.a, mode: 'manual', selected: [repo('1')] }],
+        });
+
+        await expect(
+            t.useCase.preview(
+                { ...TEAMS.a, integrationId: 'int-team-a' },
+                { includeForksAndMirrors: false },
+            ),
+        ).resolves.toEqual({
+            visible: 3,
+            eligible: 3,
+            alreadySelected: 1,
+            toAdd: 1,
+            skipped: { archived: 0, forksAndMirrors: 0 },
+        });
+    });
+
     describe('syncInstallation', () => {
         const githubSetup = () => {
             const t = setup({

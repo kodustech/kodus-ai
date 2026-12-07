@@ -2,12 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-    Card,
-    CardDescription,
-    CardHeader,
-    CardTitle,
-} from "@components/ui/card";
+import { Card, CardHeader, CardTitle } from "@components/ui/card";
 import { magicModal } from "@components/ui/magic-modal";
 import { Switch } from "@components/ui/switch";
 import { toast } from "@components/ui/toaster/use-toast";
@@ -102,10 +97,16 @@ const SyncStatusLine = ({ sync }: { sync: RepositorySyncStatus | null }) => {
 
 export const ReviewAllRepositoriesCard = ({
     platformName,
+    connectionId,
     initialSelection,
+    embedded = false,
+    onModeChange,
 }: {
     platformName: string;
+    connectionId?: string;
     initialSelection: RepositorySelection;
+    embedded?: boolean;
+    onModeChange?: (mode: "manual" | "all") => void;
 }) => {
     const router = useRouter();
     const { teamId } = useSelectedTeamId();
@@ -129,7 +130,10 @@ export const ReviewAllRepositoriesCard = ({
 
         const timer = setInterval(async () => {
             try {
-                const next = await fetchRepositorySelection(teamId);
+                const next = await fetchRepositorySelection(
+                    teamId,
+                    connectionId,
+                );
                 setSelection(next);
                 if (next.sync && next.sync.status !== "running") {
                     router.refresh();
@@ -140,7 +144,7 @@ export const ReviewAllRepositoriesCard = ({
         }, POLL_MS);
 
         return () => clearInterval(timer);
-    }, [running, waitingForFirstSync, teamId, router]);
+    }, [running, waitingForFirstSync, teamId, connectionId, router]);
 
     const save = async (
         mode: "manual" | "all",
@@ -150,6 +154,7 @@ export const ReviewAllRepositoriesCard = ({
         try {
             await setRepositorySelection({
                 teamId,
+                ...(connectionId ? { connectionId } : {}),
                 mode,
                 includeForksAndMirrors,
             });
@@ -158,6 +163,7 @@ export const ReviewAllRepositoriesCard = ({
                 mode,
                 includeForksAndMirrors,
             }));
+            onModeChange?.(mode);
             toast({
                 variant: "success",
                 title:
@@ -197,6 +203,7 @@ export const ReviewAllRepositoriesCard = ({
         magicModal.show(() => (
             <EnableReviewAllModal
                 teamId={teamId}
+                connectionId={connectionId}
                 platformName={readablePlatformName}
                 initialIncludeForksAndMirrors={selection.includeForksAndMirrors}
                 onConfirm={(includeForksAndMirrors) =>
@@ -206,37 +213,53 @@ export const ReviewAllRepositoriesCard = ({
         ));
     };
 
-    return (
-        <Card color="lv1">
-            <CardHeader className="flex flex-row items-start justify-between gap-6 px-5 py-4">
-                <div className="space-y-1">
+    const content = (
+        <div className="flex flex-row items-center justify-between gap-6">
+            <div className="min-w-0 space-y-0.5">
+                {embedded ? (
+                    <p className="text-text-primary text-sm font-medium">
+                        Review every repository
+                    </p>
+                ) : (
                     <CardTitle className="text-base">
                         Review every repository
                     </CardTitle>
-                    <CardDescription>
-                        Review every repository this {readablePlatformName}{" "}
-                        integration can see, including ones created later.
-                        Archived repositories are skipped
-                        {selection.includeForksAndMirrors
-                            ? "."
-                            : ", and so are forks and mirrors."}
-                    </CardDescription>
-                    {selection.mode === "all" && (
-                        <div className="pt-2">
-                            <SyncStatusLine sync={selection.sync} />
-                        </div>
-                    )}
-                </div>
+                )}
+                <p className="text-text-secondary text-xs">
+                    Review every repository this {readablePlatformName}{" "}
+                    connection can see, including ones created later. Archived
+                    repositories are skipped
+                    {selection.includeForksAndMirrors
+                        ? "."
+                        : ", and so are forks and mirrors."}
+                </p>
+                {selection.mode === "all" && (
+                    <div className="pt-1.5">
+                        <SyncStatusLine sync={selection.sync} />
+                    </div>
+                )}
+            </div>
 
-                <Switch
-                    role="switch"
-                    aria-label="Review every repository"
-                    checked={selection.mode === "all"}
-                    disabled={!canEdit || saving}
-                    loading={saving}
-                    onCheckedChange={onToggle}
-                />
-            </CardHeader>
+            <Switch
+                size={embedded ? "sm" : "md"}
+                aria-label="Review every repository"
+                checked={selection.mode === "all"}
+                disabled={!canEdit || saving}
+                loading={saving}
+                onCheckedChange={onToggle}
+            />
+        </div>
+    );
+
+    if (embedded) {
+        return (
+            <div className="border-card-lv2 border-t px-5 py-3">{content}</div>
+        );
+    }
+
+    return (
+        <Card color="lv1">
+            <CardHeader className="px-5 py-4">{content}</CardHeader>
         </Card>
     );
 };

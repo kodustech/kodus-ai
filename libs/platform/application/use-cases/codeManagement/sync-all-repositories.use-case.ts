@@ -98,7 +98,10 @@ export class SyncAllRepositoriesUseCase {
         const targets = (await this.findTargets()).filter(
             (target) =>
                 target.organizationAndTeamData.teamId ===
-                organizationAndTeamData.teamId,
+                    organizationAndTeamData.teamId &&
+                (!organizationAndTeamData.integrationId ||
+                    target.integrationId ===
+                        organizationAndTeamData.integrationId),
         );
 
         if (!targets.length) {
@@ -169,15 +172,26 @@ export class SyncAllRepositoriesUseCase {
             options,
         );
         const selectedIds = await this.selectedIds(organizationAndTeamData);
+        const listedElsewhere = organizationAndTeamData.integrationId
+            ? await this.integrationConfigService.repositoryIdsListedByOtherConnections(
+                  organizationAndTeamData.organizationId,
+                  organizationAndTeamData.integrationId,
+              )
+            : new Set<string>();
         const alreadySelected = eligible.filter((repo) =>
             selectedIds.has(String(repo.id)),
+        ).length;
+        const toAdd = eligible.filter(
+            (repo) =>
+                !selectedIds.has(String(repo.id)) &&
+                !listedElsewhere.has(String(repo.id)),
         ).length;
 
         return {
             visible: visible.length,
             eligible: eligible.length,
             alreadySelected,
-            toAdd: eligible.length - alreadySelected,
+            toAdd,
             skipped,
         };
     }
@@ -240,7 +254,10 @@ export class SyncAllRepositoriesUseCase {
             }
 
             const groupKey =
-                fingerprint ?? `team:${target.organizationAndTeamData.teamId}`;
+                fingerprint ??
+                (target.integrationId
+                    ? `integration:${target.integrationId}`
+                    : `team:${target.organizationAndTeamData.teamId}`);
             groups.set(groupKey, [...(groups.get(groupKey) ?? []), target]);
         }
 

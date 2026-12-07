@@ -14,7 +14,7 @@ const fetcher = jest.mocked(axiosAuthorized.fetcher);
 
 // What `axiosAuthorized.fetcher` resolves to for these routes: the API's
 // response body, still wrapped in its envelope (observed on qa.kodus.io).
-const envelope = <T,>(data: T) => ({ data, statusCode: 200, type: "Object" });
+const envelope = <T>(data: T) => ({ data, statusCode: 200, type: "Object" });
 
 beforeEach(() => fetcher.mockReset());
 
@@ -41,7 +41,10 @@ it("hands the progress card the selection, not the API envelope", async () => {
     };
     fetcher.mockResolvedValue(envelope(selection) as never);
 
-    await expect(fetchRepositorySelection("team-1")).resolves.toEqual(
+    await expect(fetchRepositorySelection("team-1", "conn-2")).resolves.toEqual(
         selection,
     );
+    expect(fetcher).toHaveBeenCalledWith(expect.any(String), {
+        params: { teamId: "team-1", connectionId: "conn-2" },
+    });
 });
