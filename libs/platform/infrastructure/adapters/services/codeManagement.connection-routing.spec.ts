@@ -82,6 +82,33 @@ describe('CodeManagementService — connection routing', () => {
         });
     });
 
+    it('routes by owner and name when the caller has no full name', async () => {
+        const { service, provider, resolveCodeManagementConnection } = build({
+            integration: { uuid: 'gh-b', platform: PlatformType.GITHUB },
+            platform: PlatformType.GITHUB,
+            ambiguous: false,
+        });
+        const params = {
+            organizationAndTeamData: orgTeam(),
+            repository: { id: '22', owner: 'second', name: 'shop' },
+            file: {},
+            pullRequest: {},
+        };
+
+        await service.getRepositoryContentFile(params);
+
+        expect(resolveCodeManagementConnection).toHaveBeenCalledWith(
+            orgTeam(),
+            expect.objectContaining({
+                repository: { id: '22', name: 'shop', fullName: 'second/shop' },
+            }),
+        );
+        expect(provider.getRepositoryContentFile).toHaveBeenCalledWith({
+            ...params,
+            organizationAndTeamData: { ...orgTeam(), integrationId: 'gh-b' },
+        });
+    });
+
     it('does not write the connection onto the caller’s object', async () => {
         const { service } = build({
             integration: { uuid: 'gl-b', platform: PlatformType.GITLAB },

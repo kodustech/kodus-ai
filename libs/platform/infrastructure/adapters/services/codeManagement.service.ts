@@ -2044,6 +2044,7 @@ function repositoryHint(params: unknown): ConnectionRepositoryHint | undefined {
         repository?: {
             id?: string | number;
             name?: string;
+            owner?: string;
             fullName?: string;
             full_name?: string;
         };
@@ -2051,7 +2052,12 @@ function repositoryHint(params: unknown): ConnectionRepositoryHint | undefined {
     };
     if (p.repository && typeof p.repository === 'object') {
         const { id, name } = p.repository;
-        const fullName = p.repository.fullName ?? p.repository.full_name;
+        const fullName =
+            p.repository.fullName ??
+            p.repository.full_name ??
+            (typeof p.repository.owner === 'string' && name
+                ? p.repository.owner + '/' + name
+                : undefined);
         if (id == null && !name && !fullName) return undefined;
         return { id, name, fullName };
     }
