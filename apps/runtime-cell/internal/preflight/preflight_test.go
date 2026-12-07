@@ -29,11 +29,16 @@ type fakeDocker struct {
 	endpoint   string
 	dataRoot   string
 	composeErr error
+	// server is the engine's version ("27.3.1" when empty).
+	server string
 }
 
 func (f fakeDocker) ServerVersion(context.Context) (string, error) {
 	if f.down != nil {
 		return "", f.down
+	}
+	if f.server != "" {
+		return f.server, nil
 	}
 	return "27.3.1", nil
 }
@@ -515,5 +520,19 @@ func TestTheReportIsOneLinePerCheckOrOneJSONObject(t *testing.T) {
 	}
 	if err := json.Unmarshal(js.Bytes(), &got); err != nil || got.OK || got.Driver != "docker-gvisor" || len(got.Checks) != 3 || got.Checks[2].Fix != "runsc install" {
 		t.Fatalf("json %s (%v)", js.String(), err)
+	}
+}
+
+// The threat: CVE-2024-29018 (Docker before 26.0.0, 25.0.5, 23.0.11): a container on an internal network resolves
+// names through dockerd's own resolver on the host, which forwards them out, a DNS exfiltration channel around the
+// cell's egress. Preflight took any Docker that answered. It now fails one older than 26 and says to upgrade.
+func TestADockerOlderThan26Fails(t *testing.T) {
+	for v, want := range map[string]Status{"25.0.5": Fail, "20.10.24": Fail, "26.0.0": OK, "27.3.1": OK, "28.1.1+dfsg": OK, "garbage": Fail} {
+		d := healthyDocker()
+		d.server = v
+		r := byName(CheckGVisor(context.Background(), d, gvisorSettings(), plenty))[NameDocker]
+		if r.Status != want || (want == Fail && (!strings.Contains(r.Reason, "26") || !strings.Contains(r.Reason, "CVE-2024-29018") || r.Fix == "")) {
+			t.Errorf("Docker %s: %+v, want %s", v, r, want)
+		}
 	}
 }

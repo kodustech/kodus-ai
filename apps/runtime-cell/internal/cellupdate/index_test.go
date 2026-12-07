@@ -114,3 +114,24 @@ func TestARevokedKeyStaysRevokedAndAnOldIndexIsRefused(t *testing.T) {
 		t.Fatalf("an unreadable state: %v", err)
 	}
 }
+
+// The threat: the host records the highest minimum of every index it accepted (the security floor), but Install
+// checked a release only against the minimum of the index in hand. A newer index with a lower minimum (a mistake, or
+// one signed to roll hosts back) installed a release below the floor this host had already accepted, with
+// -allow-downgrade. Install now refuses a release below the recorded floor too.
+func TestAReleaseBelowTheFloorThisHostAcceptedIsRefused(t *testing.T) {
+	s := newSigner(t)
+	root := t.TempDir()
+	now := time.Now()
+	from := s.release(t, "v1.3.0")
+	s.index(t, from, releasesig.Index{Issued: now.Add(-time.Hour), Expires: now.Add(24 * time.Hour), Latest: "v1.3.0", Minimum: "v1.3.0"})
+	if _, err := Install(Options{Root: root, From: from, Release: "v1.3.0", Arch: "amd64", Keys: s.keys}); err != nil {
+		t.Fatal(err)
+	}
+	from = s.release(t, "v1.1.0")
+	s.index(t, from, releasesig.Index{Issued: now.Add(-time.Minute), Expires: now.Add(24 * time.Hour), Latest: "v1.4.0", Minimum: "v1.0.0"})
+	_, err := Install(Options{Root: root, From: from, Release: "v1.1.0", Arch: "amd64", Keys: s.keys, AllowDowngrade: true, Installed: "v1.3.0"})
+	if err == nil || !strings.Contains(err.Error(), "below the minimum v1.3.0") {
+		t.Fatalf("a release below the host's floor: %v", err)
+	}
+}
