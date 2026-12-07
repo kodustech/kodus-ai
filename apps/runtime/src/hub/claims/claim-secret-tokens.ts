@@ -6,19 +6,53 @@ import { request as httpsRequest } from 'https';
  * The token a claim's secrets are read with (docs/runtime/sandbox.md "Secrets: OpenBao"). The hub mints one per claim
  * whose acquire carries secrets, its policy reading that claim's org alone, and revokes it when the claim ends. The
  * cell holds no standing identity on the shared store, so a compromised cell reads what its own claims' orgs hold, for
- * the claim's lifetime, and nothing else. Tokens live in memory only: never in Postgres, never in a log.
+ * the claim's lifetime, and nothing else. A token lives in memory only: never in Postgres, never in a log. Its accessor
+ * (which cannot be used as a token) is recorded with the claim (ClaimTokenAccessorStore), so any replica revokes it and a
+ * restart revokes those of claims that ended meanwhile (`sweep`).
  */
 export interface ClaimSecretTokens {
     /** A token whose policy reads `organizationId`'s secrets and that ends after `ttlSeconds` (revoked earlier by `revoke`). */
     mint(input: { organizationId: string; claimId: string; ttlSeconds: number; environment?: { id: string; refs: string[] } }): Promise<string>;
-    /** Best effort: ends every token minted for the claim. The TTL is the backstop. */
+    /** Best effort: ends every token minted for the claim, whichever replica minted it. The TTL is the backstop. */
     revoke(claimId: string): Promise<void>;
+}
+
+/** The accessors of the tokens minted for claims (runtime.runtime_claim_token_accessors): never a token. */
+export interface ClaimTokenAccessorStore {
+    add(row: { claimId: string; organizationId: string; accessor: string; expiresAt: Date }): Promise<void>;
+    ofClaim(claimId: string): Promise<string[]>;
+    remove(claimId: string, accessors: readonly string[]): Promise<void>;
+    /** Accessors whose claim left its live states (or is gone), and those whose token already expired (`expired`). */
+    ended(now: Date, limit: number): Promise<Array<{ claimId: string; accessor: string; expired: boolean }>>;
+}
+
+/** A store for one process alone (a hub without Postgres in tests): a restart forgets it, and the TTL is the backstop. */
+export function processAccessorStore(): ClaimTokenAccessorStore {
+    const rows = new Map<string, Map<string, Date>>();
+    return {
+        add: async (r) => void rows.set(r.claimId, (rows.get(r.claimId) ?? new Map()).set(r.accessor, r.expiresAt)),
+        ofClaim: async (claimId) => [...(rows.get(claimId)?.keys() ?? [])],
+        remove: async (claimId, accessors) => {
+            const m = rows.get(claimId);
+            for (const a of accessors) m?.delete(a);
+            if (m && !m.size) rows.delete(claimId);
+        },
+        ended: async (now, limit) =>
+            [...rows.entries()].flatMap(([claimId, m]) => [...m.entries()].filter(([, at]) => at <= now).map(([accessor]) => ({ claimId, accessor, expired: true }))).slice(0, limit),
+    };
 }
 
 /** What a token outlives its claim's ceiling by (clock skew between the hub and OpenBao, a step that ends at the ceiling). */
 export const CLAIM_TOKEN_SLACK_SECONDS = 5 * 60;
 /** The token role's own cap (docker/openbao/config/initialize.hcl runtime-claim token_explicit_max_ttl). */
 export const CLAIM_TOKEN_MAX_SECONDS = 6 * 60 * 60;
+/** The static, templated policies a claim token carries (docker/openbao/policies): the token role allows these two alone. */
+export const CLAIM_ORG_POLICY = 'kodus-runtime-claim-org';
+export const CLAIM_ENVIRONMENT_POLICY = 'kodus-runtime-claim-environment';
+/** The names of the identity entities (and their token-mount aliases) claim tokens are bound to. */
+export const CLAIM_TOKEN_ENTITY_PREFIX = 'runtime-claim-';
+/** Environment credentials one claim token may read: the ref_<i> slots of CLAIM_ENVIRONMENT_POLICY (an entity holds 64 metadata pairs). */
+export const CLAIM_TOKEN_MAX_REFS = 60;
 
 /** The ttl a claim ending at `hardExpiresAt` needs: its ceiling plus the slack, within what the role allows. */
 export function claimTokenTtlSeconds(hardExpiresAt: Date, now: Date): number {
@@ -55,10 +89,12 @@ export function loadOpenBaoClaimTokensConfig(env: NodeJS.ProcessEnv = process.en
     return { address: url.origin, mount, ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}), roleIdFile, secretIdFile, timeoutMs: 5_000 };
 }
 
-/** The org segment of a store path and of a policy name: what the API writes and the injector reads. */
+/** The org segment of a store path and an entity's metadata: what the API writes and the injector reads. */
 const ORG_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-/** How long a policy this process wrote is trusted to still exist (the store may have been re-initialized). */
-const POLICY_TRUST_MS = 10 * 60_000;
+/** How long an entity this process ensured is trusted to still exist (the store may have been re-initialized). */
+const ENTITY_TRUST_MS = 10 * 60_000;
+/** The token mount's accessor as sys/auth names it. */
+const TOKEN_MOUNT_ACCESSOR = /^auth_token_[A-Za-z0-9]{1,64}$/;
 
 export class ClaimSecretTokenError extends Error {
     constructor(readonly code: string) {
@@ -72,25 +108,38 @@ interface BaoResponse {
     body: string;
 }
 
-/** The policy runtime-org-<org>: read on that org's secrets, and nothing else. The hub writes this exact text. */
-export function orgReadPolicy(mount: string, organizationId: string): string {
-    return `path "${mount}/data/orgs/${organizationId}/secrets/+" {\n  capabilities = ["read"]\n}\n`;
+/**
+ * The identity entity a claim token is bound to, and the metadata its static policy reads: `org` alone for the org's
+ * secrets (CLAIM_ORG_POLICY), or `org`, `env` and one `ref_<i>` per pinned credential (CLAIM_ENVIRONMENT_POLICY). The
+ * name is derived from that content, so the same grant always lands on the same entity with the same metadata.
+ */
+export function claimTokenEntity(organizationId: string, environment?: { id: string; refs: string[] }): { name: string; policy: string; metadata: Record<string, string> } {
+    if (!environment) return { name: `${CLAIM_TOKEN_ENTITY_PREFIX}org-${organizationId}`, policy: CLAIM_ORG_POLICY, metadata: { org: organizationId } };
+    const refs = [...new Set(environment.refs)].sort();
+    const digest = createHash('sha256').update(JSON.stringify([organizationId, environment.id, refs])).digest('hex');
+    return {
+        name: `${CLAIM_TOKEN_ENTITY_PREFIX}env-${digest}`,
+        policy: CLAIM_ENVIRONMENT_POLICY,
+        metadata: { org: organizationId, env: environment.id, ...Object.fromEntries(refs.map((ref, i) => [`ref_${i}`, ref])) },
+    };
 }
 
 /**
- * OpenBao's token auth: the hub's AppRole writes the org's policy (once per org, again after 10 minutes) and creates
- * the token through the runtime-claim role (orphan, not renewable, no default policy, only runtime-org-* policies).
- * The accessor, which cannot be used as a token, is what the hub keeps to revoke it.
+ * OpenBao's token auth: the hub's AppRole ensures the claim's identity entity (metadata only, aliased on the token mount)
+ * and creates the token through the runtime-claim role bound to it (orphan, not renewable, no default policy, one of the
+ * two static claim policies). The hub writes no policy. The accessor, which cannot be used as a token, is what the hub
+ * keeps to revoke it.
  */
 export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
     private session?: { value: string; renewAt: number };
-    private readonly policyWrittenAt = new Map<string, number>();
-    private readonly accessors = new Map<string, string[]>();
+    private tokenAccessor?: string;
+    private readonly entityEnsuredAt = new Map<string, number>();
 
     constructor(
         private readonly config: OpenBaoClaimTokensConfig,
         private readonly now: () => number = Date.now,
         private readonly send: (method: string, path: string, token: string | undefined, body?: unknown) => Promise<BaoResponse> = (m, p, t, b) => this.https(m, p, t, b),
+        private readonly accessors: ClaimTokenAccessorStore = processAccessorStore(),
     ) {}
 
     async mint(input: { organizationId: string; claimId: string; ttlSeconds: number; environment?: { id: string; refs: string[] } }): Promise<string> {
@@ -98,15 +147,13 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
         const ttl = Math.min(CLAIM_TOKEN_MAX_SECONDS, Math.max(60, Math.floor(input.ttlSeconds)));
         const grant = input.environment;
         if (grant && (!ORG_ID.test(grant.id) || !ORG_ID.test(input.claimId) || !grant.refs.length || grant.refs.some(ref => !/^[a-f0-9-]{36}-v[1-9][0-9]*$/.test(ref)))) throw new ClaimSecretTokenError('binding_ref_refused');
-        const policy = grant ? `runtime-binding-${createHash('sha256').update(JSON.stringify([input.organizationId, grant.id, [...new Set(grant.refs)].sort()])).digest('hex')}` : `runtime-org-${input.organizationId}`;
-        const written = this.policyWrittenAt.get(policy);
-        if (grant || written === undefined || this.now() - written > POLICY_TRUST_MS) {
-            const res = await this.authed('PUT', `/v1/sys/policies/acl/${policy}`, { policy: grant ? [...new Set(grant.refs)].map(ref => `path "${this.config.mount}/data/runtime/${input.organizationId}/${grant.id}/${ref}" { capabilities = ["read"] }`).join('\n') : orgReadPolicy(this.config.mount, input.organizationId) });
-            if (res.status !== 200 && res.status !== 204) throw new ClaimSecretTokenError(`policy_write_${res.status}`);
-            if (!grant) this.policyWrittenAt.set(policy, this.now());
-        }
+        // The environment policy has CLAIM_TOKEN_MAX_REFS slots: past them a credential would be silently unreadable.
+        if (grant && new Set(grant.refs).size > CLAIM_TOKEN_MAX_REFS) throw new ClaimSecretTokenError('binding_refs_too_many');
+        const entity = claimTokenEntity(input.organizationId, grant);
+        await this.ensureEntity(entity.name, entity.metadata);
         const res = await this.authed('POST', '/v1/auth/token/create/runtime-claim', {
-            policies: [policy],
+            policies: [entity.policy],
+            entity_alias: entity.name,
             ttl: `${ttl}s`,
             explicit_max_ttl: `${ttl}s`,
             no_default_policy: true,
@@ -116,25 +163,108 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
         if (res.status !== 200) throw new ClaimSecretTokenError(`token_create_${res.status}`);
         const auth = parseAuth(res.body);
         if (typeof auth?.client_token !== 'string' || !auth.client_token || typeof auth.accessor !== 'string' || !auth.accessor) throw new ClaimSecretTokenError('token_create_malformed');
-        this.accessors.set(input.claimId, [...(this.accessors.get(input.claimId) ?? []), auth.accessor]);
+        try {
+            await this.accessors.add({ claimId: input.claimId, organizationId: input.organizationId, accessor: auth.accessor, expiresAt: new Date(this.now() + ttl * 1000) });
+        } catch {
+            // A token no replica could revoke is not handed out: it ends now, and the claim starts without it.
+            let code = 'accessor_unrecorded';
+            try {
+                await this.revokeAccessor(auth.accessor);
+            } catch {
+                code = 'accessor_unrecorded_unrevoked';
+            }
+            throw new ClaimSecretTokenError(code);
+        }
         return auth.client_token;
     }
 
+    /** The entity exists with this metadata and an alias of the same name on the token mount (once per ten minutes). */
+    private async ensureEntity(name: string, metadata: Record<string, string>): Promise<void> {
+        const ensured = this.entityEnsuredAt.get(name);
+        if (ensured !== undefined && this.now() - ensured <= ENTITY_TRUST_MS) return;
+        const accessor = await this.tokenMountAccessor();
+        const write = await this.authed('POST', '/v1/identity/entity', { name, metadata });
+        if (write.status !== 200 && write.status !== 204) throw new ClaimSecretTokenError(`entity_write_${write.status}`);
+        let entity = await this.readEntity(name);
+        if (!entity.aliased(accessor)) {
+            const alias = await this.authed('POST', '/v1/identity/entity-alias', { name, canonical_id: entity.id, mount_accessor: accessor });
+            if (alias.status !== 200 && alias.status !== 204) {
+                // Another replica may have aliased it first: what counts is that the alias is this entity's.
+                entity = await this.readEntity(name);
+                if (!entity.aliased(accessor)) throw new ClaimSecretTokenError(`entity_alias_${alias.status}`);
+            }
+        }
+        this.entityEnsuredAt.set(name, this.now());
+    }
+
+    private async readEntity(name: string): Promise<{ id: string; aliased: (accessor: string) => boolean }> {
+        const res = await this.authed('GET', `/v1/identity/entity/name/${name}`);
+        if (res.status !== 200) throw new ClaimSecretTokenError(`entity_read_${res.status}`);
+        const data = parseData(res.body) as { id?: unknown; aliases?: unknown } | undefined;
+        if (typeof data?.id !== 'string' || !data.id) throw new ClaimSecretTokenError('entity_read_malformed');
+        const aliases = Array.isArray(data.aliases) ? (data.aliases as Array<{ name?: unknown; mount_accessor?: unknown }>) : [];
+        return { id: data.id, aliased: (accessor) => aliases.some((a) => a?.name === name && a?.mount_accessor === accessor) };
+    }
+
+    /** The token mount's accessor (sys/auth), which an entity alias on that mount names. */
+    private async tokenMountAccessor(): Promise<string> {
+        if (this.tokenAccessor) return this.tokenAccessor;
+        const res = await this.authed('GET', '/v1/sys/auth');
+        if (res.status !== 200) throw new ClaimSecretTokenError(`auth_mounts_${res.status}`);
+        const accessor = (parseData(res.body) as Record<string, { accessor?: unknown }> | undefined)?.['token/']?.accessor;
+        if (typeof accessor !== 'string' || !TOKEN_MOUNT_ACCESSOR.test(accessor)) throw new ClaimSecretTokenError('auth_mounts_malformed');
+        this.tokenAccessor = accessor;
+        return accessor;
+    }
+
     async revoke(claimId: string): Promise<void> {
-        const accessors = this.accessors.get(claimId);
-        if (!accessors?.length) return;
-        this.accessors.delete(claimId);
+        const accessors = await this.accessors.ofClaim(claimId);
+        if (!accessors.length) return;
+        const done: string[] = [];
         let failed = 0;
         for (const accessor of accessors) {
             try {
-                const res = await this.authed('POST', '/v1/auth/token/revoke-accessor', { accessor });
-                // 400 (or 403): the token is already gone, which is what a revoke wants.
-                if (res.status !== 200 && res.status !== 204 && res.status !== 400 && res.status !== 403) failed++;
+                await this.revokeAccessor(accessor);
+                done.push(accessor);
             } catch {
                 failed++;
             }
         }
+        // What could not be revoked stays recorded: the next sweep tries again.
+        await this.accessors.remove(claimId, done);
         if (failed > 0) throw new ClaimSecretTokenError(`revoke_failed_${failed}`);
+    }
+
+    /**
+     * The tokens of claims that ended without their revoke (a hub that restarted, a replica that died, a revoke that
+     * failed) end now; the rows of tokens that expired on their own are dropped. Run at hub start. Returns how many it
+     * revoked and how many it could not.
+     */
+    async sweep(limit = 1_000): Promise<{ revoked: number; failed: number }> {
+        const rows = await this.accessors.ended(new Date(this.now()), limit);
+        let revoked = 0;
+        let failed = 0;
+        const done = new Map<string, string[]>();
+        for (const row of rows) {
+            if (!row.expired) {
+                try {
+                    await this.revokeAccessor(row.accessor);
+                    revoked++;
+                } catch {
+                    failed++;
+                    continue;
+                }
+            }
+            done.set(row.claimId, [...(done.get(row.claimId) ?? []), row.accessor]);
+        }
+        for (const [claimId, accessors] of done) await this.accessors.remove(claimId, accessors);
+        return { revoked, failed };
+    }
+
+    private async revokeAccessor(accessor: string): Promise<void> {
+        const res = await this.authed('POST', '/v1/auth/token/revoke-accessor', { accessor });
+        // 400 (or 403): the token is already gone, which is what a revoke wants.
+        if (res.status !== 200 && res.status !== 204 && res.status !== 400 && res.status !== 403) throw new ClaimSecretTokenError(`revoke_${res.status}`);
     }
 
     private async authed(method: string, path: string, body?: unknown): Promise<BaoResponse> {
@@ -197,6 +327,14 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
             if (payload) req.write(payload);
             req.end();
         });
+    }
+}
+
+function parseData(body: string): unknown {
+    try {
+        return JSON.parse(body)?.data;
+    } catch {
+        return undefined;
     }
 }
 

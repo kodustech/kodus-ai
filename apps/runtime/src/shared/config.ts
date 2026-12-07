@@ -3,6 +3,7 @@ import { createHash, createPublicKey } from 'crypto';
 import { envInteger, requireEnvInt } from '@libs/runtime/contracts/env-int';
 import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT, DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
 import { readFileSync } from 'fs';
+import { isIP } from 'net';
 
 import { z } from 'zod';
 
@@ -70,6 +71,11 @@ export interface RuntimeConfig {
     hubPort: number;
     /** Internal listener: worker → hub (/internal/*), private network only. */
     internalPort: number;
+    /**
+     * TCP proxies in front of the public listener that state each client in a PROXY protocol header
+     * (RUNTIME_HUB_PROXY_PROTOCOL_FROM, addresses or CIDRs, comma-separated). Empty: none, every peer is its socket address.
+     */
+    proxyProtocolFrom: string[];
     metricsPort?: number;
     envDriver: 'fake' | 'hub';
     partitionConcurrency: number;
@@ -249,6 +255,18 @@ function required(env: Env, name: string, fallback?: string): string {
     return v;
 }
 
+/** RUNTIME_HUB_PROXY_PROTOCOL_FROM: addresses or CIDRs of the TCP proxies that send a PROXY header (hub/http/proxy-protocol.ts). */
+function proxyProtocolFrom(env: Env): string[] {
+    const entries = (env.RUNTIME_HUB_PROXY_PROTOCOL_FROM ?? '').split(',').map((e) => e.trim()).filter(Boolean);
+    for (const entry of entries) {
+        const [ip, bits, extra] = entry.split('/');
+        const family = isIP(ip);
+        if (!family || extra !== undefined || (bits !== undefined && (!/^[0-9]{1,3}$/.test(bits) || Number(bits) > (family === 4 ? 32 : 128))))
+            throw new Error(`RUNTIME_HUB_PROXY_PROTOCOL_FROM: ${entry} is not an address or a CIDR`);
+    }
+    return entries;
+}
+
 function int(env: Env, name: string, fallback: number, min = 0): number {
     return requireEnvInt(name, env[name], fallback, min);
 }
@@ -344,6 +362,7 @@ export function loadRuntimeConfig(env: Env = process.env): RuntimeConfig {
         replicaUrl: required(env, 'RUNTIME_REPLICA_URL', `http://localhost:${internalPort}`),
         hubPort,
         internalPort,
+        proxyProtocolFrom: proxyProtocolFrom(env),
         metricsPort: env.RUNTIME_METRICS_PORT ? int(env, 'RUNTIME_METRICS_PORT', 0, 1) : undefined,
         envDriver: z.enum(['fake', 'hub']).parse(env.RUNTIME_ENV_DRIVER || 'hub'),
         partitionConcurrency: int(env, 'RUNTIME_ORG_CONCURRENCY', 2, 1),

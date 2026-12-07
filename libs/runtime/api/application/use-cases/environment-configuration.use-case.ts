@@ -7,6 +7,7 @@ import { AuthorizationService } from '@libs/identity/infrastructure/adapters/ser
 import { environmentRepositoryIds, RuntimeEnvironmentMembers } from '../environment-members.service';
 import type { RuntimeAuthorization } from '../run-access.service';
 import { randomUUID } from 'crypto';
+import { createLogger } from '@libs/core/log/logger';
 import {
     BadRequestException,
     ConflictException,
@@ -59,6 +60,7 @@ function metadata<T extends CredentialPointer>({ secretRef: _ref, secretVersion:
 
 @Injectable()
 export class EnvironmentConfigurationUseCase {
+    private readonly logger = createLogger(EnvironmentConfigurationUseCase.name);
     constructor(
         @Inject(AuthorizationService) private readonly authorization: RuntimeAuthorization,
         private readonly setupRequester: RuntimeSetupRequester,
@@ -69,6 +71,22 @@ export class EnvironmentConfigurationUseCase {
         @Inject(RUNTIME_SECRET_STORE) private readonly shared: RuntimeSecretStore,
         @Inject(RUNTIME_SECRET_VAULT) private readonly vault: RuntimeSecretVaultPort,
     ) {}
+    /**
+     * A rotated or deleted credential leaves OpenBao: a claim pinned to it reads nothing from then on. Best effort: the
+     * change is committed, and the org's purge destroys whatever is left (purgeEnvironments).
+     */
+    private async retire(owner: BindingOwner, credential: { ref: string; version: number }) {
+        try {
+            await this.vault.deleteEnvironment?.(owner.organizationId, owner.environmentId, credential.ref, credential.version);
+        } catch {
+            this.logger.warn({
+                message: 'Runtime environment credential not destroyed',
+                context: EnvironmentConfigurationUseCase.name,
+                metadata: { organizationId: owner.organizationId, environmentId: owner.environmentId, ref: credential.ref, version: credential.version },
+            });
+        }
+    }
+
     private async authorize(caller: Caller, action: Action) {
         const env = await this.environments.get(caller.organizationId, caller.environmentId);
         if (!env) throw new NotFoundException('Environment not found');
@@ -137,8 +155,11 @@ export class EnvironmentConfigurationUseCase {
         if (!body || typeof body !== 'object' || Array.isArray(body))
             throw new BadRequestException('A binding is required');
         const env = await this.authorize(caller, Action.Update);
+        // The credential this change supersedes or removes: destroyed once the change is committed (never before, so a
+        // change that rolls back still points at a credential that exists).
+        let retired: { ref: string; version: number } | undefined;
         try {
-            return await this.store.change(caller, async (tx) => {
+            const result = await this.store.change(caller, async (tx) => {
                 const current = id ? tx.bindings[collection].find((row) => row.id === id) : undefined;
                 if (action !== 'create' && !current) throw new NotFoundException('Binding not found');
                 if (
@@ -159,6 +180,7 @@ export class EnvironmentConfigurationUseCase {
                     if (collection === 'variables' && tx.bindings.accounts.some((a) => a.variableId === id))
                         throw new ConfigurationConflict('An account still uses this secret');
                     await tx.remove(collection, bindingId);
+                    if (current?.secretRef && current.secretVersion) retired = { ref: current.secretRef, version: current.secretVersion };
                 } else {
                     const input = action === 'rotate' ? { ...current } : { ...current, ...body };
                     const fields = collection === 'variables' ? variableFields(input) : accountFields(input);
@@ -207,6 +229,7 @@ export class EnvironmentConfigurationUseCase {
                             row.secretVersion!,
                             value!,
                         );
+                        if (current?.secretRef && current.secretVersion) retired = { ref: current.secretRef, version: current.secretVersion };
                     }
                 }
                 const after = bakeBindings(variables, '');
@@ -227,6 +250,8 @@ export class EnvironmentConfigurationUseCase {
                 await tx.audit(bindingId, nextVersion, action, caller.actor);
                 return { id: bindingId, version: nextVersion };
             });
+            if (retired) await this.retire(caller, retired);
+            return result;
         } catch (e) {
             if (e instanceof InvalidRuntimeSecretError) throw new BadRequestException(e.message);
             if (e instanceof ConfigurationConflict) throw new ConflictException(e.message);

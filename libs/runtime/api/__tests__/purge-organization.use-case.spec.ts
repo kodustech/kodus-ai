@@ -18,7 +18,7 @@ const ORG = 'org-purge-1';
 const owner = { uuid: 'user-owner', email: 'owner@example.test', organization: { uuid: ORG } } as never;
 
 /** The product rows and the vault of one organization, as the use case sees them. */
-function setup(over: { secretIds?: string[]; vaultFails?: string[]; storeFails?: boolean } = {}) {
+function setup(over: { secretIds?: string[]; vaultFails?: string[]; storeFails?: boolean; environmentsFail?: boolean } = {}) {
     const calls: string[] = [];
     const store: RuntimeOrganizationPurgeStore = {
         secretIds: async () => over.secretIds ?? ['db_password', 'npm_token'],
@@ -36,6 +36,11 @@ function setup(over: { secretIds?: string[]; vaultFails?: string[]; storeFails?:
             if (over.vaultFails?.includes(id)) throw new RuntimeSecretVaultUnavailableError('delete answered 503');
             calls.push(`vault ${org}/${id}`);
         }),
+        purgeEnvironments: jest.fn(async (org: string) => {
+            if (over.environmentsFail) throw new RuntimeSecretVaultUnavailableError('list answered 503');
+            calls.push(`vault ${org}/environments`);
+            return 3;
+        }),
     };
     const outbox = new FakeOutbox();
     const original = outbox.create.bind(outbox);
@@ -48,12 +53,22 @@ function setup(over: { secretIds?: string[]; vaultFails?: string[]; storeFails?:
 }
 
 describe('PurgeRuntimeOrganizationUseCase', () => {
+    it("destroys every environment credential of the org, and answers 503 when the store would not, after the rest", async () => {
+        const ok = setup();
+        await ok.useCase.execute({ organizationId: ORG, reason: 'organization_deleted' });
+        expect(ok.vault.purgeEnvironments).toHaveBeenCalledWith(ORG);
+
+        const stuck = setup({ environmentsFail: true });
+        await expect(stuck.useCase.execute({ organizationId: ORG, reason: 'organization_deleted' })).rejects.toBeInstanceOf(ServiceUnavailableException);
+        expect(stuck.outbox.events).toEqual([RuntimeCommandName.OrganizationPurgeRequested]);
+    });
+
     it('deletes the secrets of the org, then its product rows, then sends the Runtime the command', async () => {
         const { useCase, calls, outbox } = setup();
 
         const out = await useCase.execute({ organizationId: ORG, reason: 'organization_deleted' });
 
-        expect(calls).toEqual([`vault ${ORG}/db_password`, `vault ${ORG}/npm_token`, `rows ${ORG} keep=`, 'outbox']);
+        expect(calls).toEqual([`vault ${ORG}/db_password`, `vault ${ORG}/npm_token`, `vault ${ORG}/environments`, `rows ${ORG} keep=`, 'outbox']);
         expect(out).toEqual({ organizationId: ORG, requestedAt: NOW.toISOString(), secretsDeleted: 2, productRows: 3 });
         expect(outbox.events).toEqual([RuntimeCommandName.OrganizationPurgeRequested]);
         expect(outbox.rows[0].payload.payload).toEqual({
@@ -76,7 +91,7 @@ describe('PurgeRuntimeOrganizationUseCase', () => {
 
         await expect(useCase.execute({ organizationId: ORG, reason: 'owner_requested' })).rejects.toBeInstanceOf(ServiceUnavailableException);
 
-        expect(calls).toEqual([`vault ${ORG}/db_password`, `rows ${ORG} keep=npm_token`, 'outbox']);
+        expect(calls).toEqual([`vault ${ORG}/db_password`, `vault ${ORG}/environments`, `rows ${ORG} keep=npm_token`, 'outbox']);
         expect(outbox.events).toEqual([RuntimeCommandName.OrganizationPurgeRequested]);
     });
 

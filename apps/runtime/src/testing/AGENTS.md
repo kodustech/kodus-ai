@@ -16,7 +16,7 @@ Test and dev code: helpers that specs across the Runtime share. Production code 
 
 ## Module map
 
-Files (5, tests apart): `dev-seal-key.ts`, `go-cell.ts`, `isolated-database.ts`, `setup-service.ts`, `source-scan.ts`
+Files (6, tests apart): `dev-seal-key.ts`, `go-cell.ts`, `hcl.ts`, `isolated-database.ts`, `setup-service.ts`, `source-scan.ts`
 
 Imports these Runtime modules:
 

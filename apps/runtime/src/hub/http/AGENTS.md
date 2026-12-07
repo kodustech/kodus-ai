@@ -32,7 +32,7 @@ The runtime-hub's HTTP routes on its two listeners: the public one for cells (re
 
 ## Module map
 
-Files (7, tests apart): `admission.schema.ts`, `fleet.controller.ts`, `internal.controller.ts`, `parse-body.ts`, `public-cell.controller.ts`, `registration-rate-limit.ts`, `trace-context.interceptor.ts`
+Files (8, tests apart): `admission.schema.ts`, `fleet.controller.ts`, `internal.controller.ts`, `parse-body.ts`, `proxy-protocol.ts`, `public-cell.controller.ts`, `registration-rate-limit.ts`, `trace-context.interceptor.ts`
 
 Imports these Runtime modules:
 

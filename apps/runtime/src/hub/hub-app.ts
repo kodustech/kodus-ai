@@ -1,5 +1,6 @@
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'http';
 import { createServer as createHttpsServer } from 'https';
+import { createServer as createTcpServer, type Server as TcpServer } from 'net';
 
 import type { INestApplication, LoggerService } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -9,6 +10,7 @@ import { NEST_APP_OPTIONS } from '@libs/core/infrastructure/nest/nest-app-option
 
 import type { RuntimeConfig } from '../shared/config';
 import { RuntimeLogger } from '../shared/observability/logger';
+import { acceptProxied, trustedProxies } from './http/proxy-protocol';
 import { RuntimeHubModule } from './runtime-hub.module';
 
 /**
@@ -17,6 +19,33 @@ import { RuntimeHubModule } from './runtime-hub.module';
  * still answer 404 on the public port; this keeps the split itself the first line, not the only one).
  */
 export const isInternalRoute = (url: string | undefined): boolean => /^\/internal(?:[/?#]|$)/i.test(url ?? '/');
+
+type Step = (req: IncomingMessage, res: ServerResponse, next: (e?: unknown) => void) => void;
+
+/**
+ * What runs on every request before Nest's routes, in order. The body parsers are here, not Nest's defaults: a sandbox
+ * write (half a MiB of base64, docs/runtime/sandbox.md) is the one route that takes more than 100 kB.
+ */
+export function hubRequestPipeline(internalPort: number): Step[] {
+    const small = [json({ limit: '100kb' }), urlencoded({ extended: true, limit: '100kb' })];
+    const sandboxOp = json({ limit: '1mb' });
+    const parse: Step = (req, res, next) => {
+        if (/^\/internal\/claims\/[^/?]+\/sandbox-op(\?|$)/.test(req.url ?? '')) return sandboxOp(req as never, res as never, next);
+        small[0](req as never, res as never, (e?: unknown) => (e ? next(e) : small[1](req as never, res as never, next)));
+    };
+    const split: Step = (req, res, next) => {
+        const internalRoute = isInternalRoute(req.url);
+        const onInternal = req.socket.localPort === internalPort;
+        if (internalRoute !== onInternal) {
+            res.statusCode = 404;
+            res.setHeader('content-type', 'application/json');
+            return res.end(JSON.stringify({ statusCode: 404, message: 'Not Found' }));
+        }
+        next();
+    };
+    // The listener split first: a public caller never makes the hub read an internal route's body (1 MiB for sandbox-op).
+    return [split, parse];
+}
 
 /**
  * The hub's Nest app on two listeners (ADR-054):
@@ -32,32 +61,31 @@ export async function createRuntimeHubApp(config: RuntimeConfig, logger: LoggerS
     const tls = config.tls;
     if (!config.testOnlyPlaintext && !(tls?.cert && tls.key)) throw new Error('runtime-hub: RUNTIME_TLS_CERT/KEY/CA are required (mTLS, ADR-054)');
     const httpsOptions = tls?.cert && tls.key ? { cert: tls.cert, key: tls.key, ca: tls.ca, requestCert: true, rejectUnauthorized: false, minVersion: 'TLSv1.3' as const } : undefined;
-    // Bodies are parsed here, not by Nest's defaults: a sandbox write (half a MiB of
-    // base64, docs/runtime/sandbox.md) is the one route that takes more than 100 kB.
+    // Bodies are parsed by hubRequestPipeline, not by Nest's defaults.
     const app = await NestFactory.create(RuntimeHubModule, { ...NEST_APP_OPTIONS, logger, httpsOptions, bodyParser: false });
-    const small = [json({ limit: '100kb' }), urlencoded({ extended: true, limit: '100kb' })];
-    const sandboxOp = json({ limit: '1mb' });
-    app.use((req: IncomingMessage, res: ServerResponse, next: (e?: unknown) => void) => {
-        if (/^\/internal\/claims\/[^/?]+\/sandbox-op(\?|$)/.test(req.url ?? '')) return sandboxOp(req as never, res as never, next);
-        small[0](req as never, res as never, (e?: unknown) => (e ? next(e) : small[1](req as never, res as never, next)));
-    });
-    app.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
-        const internalRoute = isInternalRoute(req.url);
-        const onInternal = req.socket.localPort === config.internalPort;
-        if (internalRoute !== onInternal) {
-            res.statusCode = 404;
-            res.setHeader('content-type', 'application/json');
-            return res.end(JSON.stringify({ statusCode: 404, message: 'Not Found' }));
-        }
-        next();
-    });
+    for (const step of hubRequestPipeline(config.internalPort)) app.use(step);
     if (!httpsOptions) new RuntimeLogger('runtime-hub').write('warn', 'RUNTIME_TEST_ONLY_PLAINTEXT=1: plain HTTP and shared tokens. Test only.');
     return { app, mtls: !!httpsOptions };
 }
 
 /** Opens both listeners; close() closes the internal one (app.close() closes the public one). */
 export async function listenRuntimeHub(app: INestApplication, config: RuntimeConfig, host = '0.0.0.0'): Promise<{ internal: Server; close: () => Promise<void> }> {
-    await app.listen(config.hubPort, host);
+    let front: TcpServer | undefined;
+    if (config.proxyProtocolFrom.length) {
+        // Behind TCP proxies (RUNTIME_HUB_PROXY_PROTOCOL_FROM): the public port is a TCP front that reads the PROXY header
+        // of a connection from one of them and hands every connection to the app's own server, which listens on loopback
+        // only (so app.close() still closes it).
+        await app.listen(0, '127.0.0.1');
+        const server = app.getHttpServer() as Server;
+        const trusted = trustedProxies(config.proxyProtocolFrom);
+        front = createTcpServer((socket) => acceptProxied(socket, trusted, (s) => server.emit('connection', s)));
+        await new Promise<void>((resolve, reject) => {
+            front!.once('error', reject);
+            front!.listen(config.hubPort, host, () => resolve());
+        });
+    } else {
+        await app.listen(config.hubPort, host);
+    }
     const handler = app.getHttpAdapter().getInstance();
     const tls = config.tls;
     const internal: Server =
@@ -68,5 +96,6 @@ export async function listenRuntimeHub(app: INestApplication, config: RuntimeCon
         internal.once('error', reject);
         internal.listen(config.internalPort, host, () => resolve());
     });
-    return { internal, close: () => new Promise<void>((resolve) => internal.close(() => resolve())) };
+    const closeServer = (server: Server | TcpServer | undefined) => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+    return { internal, close: async () => void (await Promise.all([closeServer(internal), closeServer(front)])) };
 }

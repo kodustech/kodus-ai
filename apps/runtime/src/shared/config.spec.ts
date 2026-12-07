@@ -249,6 +249,12 @@ describe('runtime config', () => {
         expect(loadWorkerConfig({ RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX }).executorId).toBeUndefined();
     });
 
+    it('RUNTIME_HUB_PROXY_PROTOCOL_FROM is off by default and takes only addresses or CIDRs', () => {
+        expect(loadRuntimeConfig({}).proxyProtocolFrom).toEqual([]);
+        expect(loadRuntimeConfig({ RUNTIME_HUB_PROXY_PROTOCOL_FROM: ' 10.0.0.0/8, 2001:db8::1 ' }).proxyProtocolFrom).toEqual(['10.0.0.0/8', '2001:db8::1']);
+        for (const bad of ['lb.internal', '10.0.0.0/33', '10.0.0.1/8/2']) expect(() => loadRuntimeConfig({ RUNTIME_HUB_PROXY_PROTOCOL_FROM: bad })).toThrow('RUNTIME_HUB_PROXY_PROTOCOL_FROM');
+    });
+
     it('gives each org 10000 machine minutes a day unless RUNTIME_MACHINE_MINUTES_PER_ORG_DAY says otherwise, 0 meaning unlimited', () => {
         expect(loadRuntimeConfig({}).machineMinutesPerOrgDay).toBe(10_000);
         expect(loadRuntimeConfig({ RUNTIME_MACHINE_MINUTES_PER_ORG_DAY: '0' }).machineMinutesPerOrgDay).toBe(0);

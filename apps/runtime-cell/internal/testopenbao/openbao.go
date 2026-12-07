@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -41,8 +43,9 @@ const Mount = "runtime-kv"
 type Bao struct {
 	Address string
 	Roots   *x509.CertPool
-	// Dir holds api-role-id, api-secret-id, hub-role-id, hub-secret-id, as
-	// scripts/runtime/dev-openbao.sh writes them.
+	// Dir holds api-role-id, api-secret-id, hub-role-id, hub-secret-id,
+	// admin-role-id, admin-secret-id, as scripts/runtime/dev-openbao.sh
+	// writes them.
 	Dir    string
 	Name   string // the container's name; empty for one started elsewhere
 	client *http.Client
@@ -131,7 +134,7 @@ func Start(t testing.TB) *Bao {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	files := map[string][]byte{"unseal.key": key}
-	for _, f := range []string{"api-role-id", "api-secret-id", "hub-role-id", "hub-secret-id"} {
+	for _, f := range []string{"api-role-id", "api-secret-id", "hub-role-id", "hub-secret-id", "admin-role-id", "admin-secret-id"} {
 		files[f] = []byte(RandomHex(t, 24))
 	}
 	for f, b := range files {
@@ -204,7 +207,7 @@ func (b *Bao) WaitReady(t testing.TB) {
 	})
 }
 
-// RoleFiles are the role id and secret id files of an AppRole (api or hub).
+// RoleFiles are the role id and secret id files of an AppRole (api, hub or admin).
 func (b *Bao) RoleFiles(role string) (roleID, secretID string) {
 	return filepath.Join(b.Dir, role+"-role-id"), filepath.Join(b.Dir, role+"-secret-id")
 }
@@ -270,33 +273,80 @@ func (b *Bao) WriteSecret(t testing.TB, token, org, id, value string, hosts []st
 
 // ClaimToken is a token the hub minted for one claim, the way
 // apps/runtime/src/hub/claims/claim-secret-tokens.ts does it: the hub's
-// AppRole writes the org's policy and creates the token through the
-// runtime-claim role. Accessor revokes it (RevokeClaimToken).
+// AppRole ensures the claim's identity entity (metadata only, aliased on the
+// token mount) and creates the token through the runtime-claim role bound to
+// it, with one of the two static claim policies. The hub writes no policy.
+// Accessor revokes it (RevokeClaimToken).
 type ClaimToken struct{ Token, Accessor string }
 
-// OrgPolicy is the text of policy runtime-org-<org>: read on that org's
-// secrets and nothing else. The hub writes this same text.
-func OrgPolicy(org string) string {
-	return "path \"" + Mount + "/data/orgs/" + org + "/secrets/+\" {\n  capabilities = [\"read\"]\n}\n"
-}
+// The static claim policies (docker/openbao/policies).
+const (
+	ClaimOrgPolicy         = "kodus-runtime-claim-org"
+	ClaimEnvironmentPolicy = "kodus-runtime-claim-environment"
+)
 
-// MintClaimToken is the hub's mint for org with the given TTL.
+// MintClaimToken is the hub's mint for org's secrets with the given TTL.
 func (b *Bao) MintClaimToken(t testing.TB, org string, ttl time.Duration) ClaimToken {
 	t.Helper()
-	hub := b.Login(t, "hub")
-	if status, _ := b.Call(t, hub, http.MethodPut, "/v1/sys/policies/acl/runtime-org-"+org, map[string]any{"policy": OrgPolicy(org)}); status != http.StatusNoContent && status != http.StatusOK {
-		t.Fatalf("hub policy write: status %d", status)
+	return b.mint(t, "runtime-claim-org-"+org, ClaimOrgPolicy, map[string]string{"org": org}, ttl)
+}
+
+// MintBindingToken is the hub's mint for environment credentials pinned to
+// refs (each "<ref>-v<N>") of org's environment env.
+func (b *Bao) MintBindingToken(t testing.TB, org, env string, refs []string, ttl time.Duration) ClaimToken {
+	t.Helper()
+	sorted := append([]string(nil), refs...)
+	sort.Strings(sorted)
+	meta := map[string]string{"org": org, "env": env}
+	for i, r := range sorted {
+		meta["ref_"+strconv.Itoa(i)] = r
 	}
-	status, out := b.Call(t, hub, http.MethodPost, "/v1/auth/token/create/runtime-claim", map[string]any{
-		"policies": []string{"runtime-org-" + org}, "ttl": ttl.String(), "explicit_max_ttl": ttl.String(), "no_default_policy": true, "renewable": false,
+	sum := sha256.Sum256([]byte(org + "\x00" + env + "\x00" + strings.Join(sorted, "\x00")))
+	return b.mint(t, "runtime-claim-env-"+hex.EncodeToString(sum[:]), ClaimEnvironmentPolicy, meta, ttl)
+}
+
+func (b *Bao) mint(t testing.TB, entity, policy string, metadata map[string]string, ttl time.Duration) ClaimToken {
+	t.Helper()
+	hub := b.Login(t, "hub")
+	status, out := b.Call(t, hub, http.MethodGet, "/v1/sys/auth", nil)
+	data, _ := out["data"].(map[string]any)
+	tokenMount, _ := data["token/"].(map[string]any)
+	accessor, _ := tokenMount["accessor"].(string)
+	if status != http.StatusOK || accessor == "" {
+		t.Fatalf("hub sys/auth: status %d", status)
+	}
+	if status, _ := b.Call(t, hub, http.MethodPost, "/v1/identity/entity", map[string]any{"name": entity, "metadata": metadata}); status != http.StatusOK && status != http.StatusNoContent {
+		t.Fatalf("hub entity write: status %d", status)
+	}
+	status, out = b.Call(t, hub, http.MethodGet, "/v1/identity/entity/name/"+entity, nil)
+	data, _ = out["data"].(map[string]any)
+	id, _ := data["id"].(string)
+	if status != http.StatusOK || id == "" {
+		t.Fatalf("hub entity read: status %d", status)
+	}
+	aliased := false
+	if aliases, ok := data["aliases"].([]any); ok {
+		for _, a := range aliases {
+			if m, _ := a.(map[string]any); m["name"] == entity && m["mount_accessor"] == accessor {
+				aliased = true
+			}
+		}
+	}
+	if !aliased {
+		if status, _ := b.Call(t, hub, http.MethodPost, "/v1/identity/entity-alias", map[string]any{"name": entity, "canonical_id": id, "mount_accessor": accessor}); status != http.StatusOK && status != http.StatusNoContent {
+			t.Fatalf("hub entity alias: status %d", status)
+		}
+	}
+	status, out = b.Call(t, hub, http.MethodPost, "/v1/auth/token/create/runtime-claim", map[string]any{
+		"policies": []string{policy}, "entity_alias": entity, "ttl": ttl.String(), "explicit_max_ttl": ttl.String(), "no_default_policy": true, "renewable": false,
 	})
 	auth, _ := out["auth"].(map[string]any)
 	token, _ := auth["client_token"].(string)
-	accessor, _ := auth["accessor"].(string)
-	if status != http.StatusOK || token == "" || accessor == "" {
+	tokenAccessor, _ := auth["accessor"].(string)
+	if status != http.StatusOK || token == "" || tokenAccessor == "" {
 		t.Fatalf("hub token create: status %d", status)
 	}
-	return ClaimToken{Token: token, Accessor: accessor}
+	return ClaimToken{Token: token, Accessor: tokenAccessor}
 }
 
 // RevokeClaimToken is the hub's revoke by accessor; it returns the status.

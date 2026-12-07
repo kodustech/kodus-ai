@@ -92,8 +92,9 @@ func TestOpenBaoAsShippedHoldsOrgSecretsForTheInjector(t *testing.T) {
 		tok := b.MintClaimToken(t, "org-a", time.Hour).Token
 		for _, c := range []struct{ method, path string }{
 			{http.MethodPost, "/v1/auth/token/create"},
-			{http.MethodPut, "/v1/sys/policies/acl/runtime-org-org-a"},
-			{http.MethodGet, "/v1/sys/policies/acl/runtime-org-org-b"},
+			{http.MethodPut, "/v1/sys/policies/acl/" + testopenbao.ClaimOrgPolicy},
+			{http.MethodGet, "/v1/sys/policies/acl/" + testopenbao.ClaimEnvironmentPolicy},
+			{http.MethodPost, "/v1/identity/entity"},
 			{"LIST", "/v1/runtime-kv/metadata/orgs/org-a/secrets"},
 			{http.MethodPost, "/v1/auth/token/renew-self"},
 		} {
@@ -114,7 +115,30 @@ func TestOpenBaoAsShippedHoldsOrgSecretsForTheInjector(t *testing.T) {
 		// It cannot mint outside the runtime-claim role's policies either.
 		status, _ := b.call(t, hub, http.MethodPost, "/v1/auth/token/create/runtime-claim", map[string]any{"policies": []string{"kodus-runtime-api"}})
 		if status == http.StatusOK {
-			t.Error("the hub minted a token with a policy outside runtime-org-*")
+			t.Error("the hub minted a token with a policy outside the claim policies")
+		}
+		// A stolen hub credential writes no policy: not a new one, not the claim policies, not its own.
+		for _, name := range []string{"runtime-org-org-x", "runtime-binding-x", testopenbao.ClaimOrgPolicy, "kodus-runtime-hub"} {
+			if status, _ := b.call(t, hub, http.MethodPut, "/v1/sys/policies/acl/"+name, map[string]any{"policy": `path "*" { capabilities = ["sudo", "read", "update", "create", "delete", "list"] }`}); status != http.StatusForbidden {
+				t.Errorf("hub policy write %s: %d", name, status)
+			}
+		}
+		// Nor gives an entity a policy, touches an entity outside runtime-claim-*, or aliases one on another mount.
+		for _, c := range []map[string]any{
+			{"name": "runtime-claim-x", "policies": []string{"kodus-runtime-api"}},
+			{"name": "runtime-claim-x", "disabled": true},
+			{"name": "kodus-runtime-api", "metadata": map[string]string{"org": "org-a"}},
+		} {
+			if status, _ := b.call(t, hub, http.MethodPost, "/v1/identity/entity", c); status != http.StatusForbidden {
+				t.Errorf("hub entity write %v: %d", c, status)
+			}
+		}
+		if status, _ := b.call(t, hub, http.MethodPost, "/v1/identity/entity-alias", map[string]any{"name": "runtime-claim-x", "canonical_id": "x", "mount_accessor": "auth_approle_x"}); status != http.StatusForbidden {
+			t.Errorf("hub alias on another mount: %d", status)
+		}
+		// Nor binds a claim token to an entity outside runtime-claim-*.
+		if status, _ := b.call(t, hub, http.MethodPost, "/v1/auth/token/create/runtime-claim", map[string]any{"policies": []string{testopenbao.ClaimOrgPolicy}, "entity_alias": "other"}); status == http.StatusOK {
+			t.Error("the hub minted a token bound to an entity outside runtime-claim-*")
 		}
 		status, _ = b.call(t, hub, http.MethodPost, "/v1/auth/token/create", map[string]any{"policies": []string{"kodus-runtime-hub"}})
 		if status != http.StatusForbidden {
@@ -132,7 +156,7 @@ func TestOpenBaoAsShippedHoldsOrgSecretsForTheInjector(t *testing.T) {
 		if data["orphan"] != true || data["renewable"] != false || data["num_uses"] != float64(0) || data["type"] != "service" {
 			t.Errorf("shape: orphan=%v renewable=%v num_uses=%v type=%v", data["orphan"], data["renewable"], data["num_uses"], data["type"])
 		}
-		if policies, _ := data["policies"].([]any); len(policies) != 1 || policies[0] != "runtime-org-org-a" {
+		if policies, _ := data["policies"].([]any); len(policies) != 1 || policies[0] != testopenbao.ClaimOrgPolicy {
 			t.Errorf("policies: %v", policies)
 		}
 		if ttl, _ := data["ttl"].(float64); ttl < 124*60 || ttl > 125*60 {

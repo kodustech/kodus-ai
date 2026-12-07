@@ -26,6 +26,7 @@ export const ORGANIZATION_PURGE_TABLES: ReadonlyArray<readonly [table: string, c
     ['runtime_cell_sessions', 'org_id'],
     ['runtime_cell_tokens', 'organization_id'],
     ['runtime_claim_blockers', 'org_id'],
+    ['runtime_claim_token_accessors', 'org_id'],
     ['runtime_claims', 'org_id'],
     ['runtime_egress_approvals', 'organization_id'],
     ['runtime_egress_audit', 'organization_id'],

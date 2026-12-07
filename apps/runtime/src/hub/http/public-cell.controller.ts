@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { CellHub } from '../cell-hub';
 import { peerCert } from '../gateway/peer-cert';
 import { parseBody } from './parse-body';
+import { clientAddressOf } from './proxy-protocol';
 import { RegistrationRateLimit } from './registration-rate-limit';
 
 const Csr = z.string().min(64).max(8_192);
@@ -24,12 +25,14 @@ export class PublicCellController {
      * 24 h client certificate with CN = its new cellId (ADR-054, S-15b). A
      * cell that names no topology gets the token's (docs/runtime/self-hosted.md). The
      * only route that takes a connection without a client certificate, so
-     * each client address gets a few attempts a minute (429 past them).
+     * each client address gets a few attempts a minute (429 past them). Behind
+     * a TCP proxy named in RUNTIME_HUB_PROXY_PROTOCOL_FROM the address is the
+     * one its PROXY header states.
      */
     @Post('cells/register')
     @HttpCode(200)
     async register(@Req() req: { socket?: { remoteAddress?: string } }, @Body() body: unknown) {
-        if (!this.registrations.allow(req.socket?.remoteAddress ?? 'unknown', Date.now())) {
+        if (!this.registrations.allow(clientAddressOf(req.socket) ?? 'unknown', Date.now())) {
             throw new HttpException({ code: 'too_many_requests', message: 'too many registration attempts; try again in a minute' }, 429);
         }
         const { token, topology, csr } = parseBody(z.strictObject({ token: z.string().min(1).max(128), topology: z.string().min(1).max(32).optional(), csr: Csr }), body);
