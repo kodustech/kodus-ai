@@ -1,4 +1,4 @@
-import { decideProbe, GateStep, isMeasureField } from './gate';
+import { BROWSER_NOT_REACHED, decideProbe, GateStep, isMeasureField } from './gate';
 
 // Browser probes (ADR-017): pixels alone show a visual change, never a
 // behavioral regression. They are measured only when the step outcomes agree.
@@ -120,5 +120,39 @@ describe('decideProbe with browser pixel diffs', () => {
         const d = decide(steps);
         expect(d).toMatchObject({ verdict: 'inconclusive', differingFields: [] });
         expect(d.reason).not.toBe('Visual change only. Is this appearance change intended?');
+    });
+});
+
+describe('decideProbe with a browser round that never reached the page', () => {
+    // The runner failed before the first step played (a test-user login that did not hold, a page that never loaded): every
+    // step is closed out as failed on both sides. Nothing of the app was exercised, so the equal failure says nothing about it.
+    const NEVER_PLAYED = 'fail:error,fail:skipped,fail:skipped,fail:skipped';
+    const failed = (s: GateStep) => ({ ...s, expectedHolds: false });
+
+    it('a first step that fails on every round of both sides is inconclusive, never a pre-existing failure', () => {
+        const d = decide([
+            failed(step('base', 1, { steps: NEVER_PLAYED })),
+            failed(step('base', 2, { steps: NEVER_PLAYED })),
+            failed(step('pr', 1, { steps: NEVER_PLAYED })),
+        ]);
+        expect(d).toMatchObject({ verdict: 'inconclusive', reason: BROWSER_NOT_REACHED });
+    });
+
+    it('a timed-out first step on every round is the same: the page was never reached', () => {
+        const d = decide([
+            failed(step('base', 1, { steps: 'fail:timeout,fail:skipped' })),
+            failed(step('base', 2, { steps: 'fail:timeout,fail:skipped' })),
+            failed(step('pr', 1, { steps: 'fail:timeout,fail:skipped' })),
+        ]);
+        expect(d).toMatchObject({ verdict: 'inconclusive', reason: BROWSER_NOT_REACHED });
+    });
+
+    it('the page reached on both sides and a later step failing the same way is still a pre-existing failure', () => {
+        const d = decide([
+            failed(step('base', 1, { steps: 'ok,ok,fail:mismatch' })),
+            failed(step('base', 2, { steps: 'ok,ok,fail:mismatch' })),
+            failed(step('pr', 1, { steps: 'ok,ok,fail:mismatch' })),
+        ]);
+        expect(d).toMatchObject({ verdict: 'pre_existing' });
     });
 });
