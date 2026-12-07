@@ -217,10 +217,11 @@ export function BusinessLogicCard({
                   };
 
     if (result.status === "not_checked") {
-        const message =
-            labelOf(NOT_CHECKED_BY_REASON, result.notCheckedReason) ??
-            notChecked?.text ??
-            "This PR wasn't checked against its task.";
+        const message = result.timeout
+            ? timeoutAdvice(result.timeout)
+            : (labelOf(NOT_CHECKED_BY_REASON, result.notCheckedReason) ??
+              notChecked?.text ??
+              "This PR wasn't checked against its task.");
         return (
             <section
                 aria-labelledby="business-logic-title"
