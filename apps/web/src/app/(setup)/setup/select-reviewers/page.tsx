@@ -91,6 +91,16 @@ export default function SelectReviewersPage() {
             goNext();
         } catch (error) {
             console.error("Error saving excluded reviewers", error);
+            // Learning is off until saved, so a failed "off" changes nothing.
+            if (!learn) {
+                toast({
+                    variant: "warning",
+                    description:
+                        "We couldn't save this choice. You can change it later in Settings.",
+                });
+                goNext();
+                return;
+            }
             toast({
                 variant: "danger",
                 description: "We couldn't save your selection. Please try again.",
