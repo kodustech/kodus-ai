@@ -34,30 +34,26 @@ export class KodyRuleAutoPausesRepository
             .exec();
     }
 
-    async recordResume(input: {
-        organizationId: string;
-        ruleId: string;
-        pausedAt: Date;
-        resumedAt: Date;
-        resumedBy: IKodyRuleAutoPauseRecord['resumedBy'];
-    }): Promise<boolean> {
+    async recordResume(
+        record: IKodyRuleAutoPauseRecord & { resumedAt: Date },
+    ): Promise<boolean> {
+        const { resumedAt, resumedBy, ...asPaused } = record;
+        // Keyed like recordPause, whose insert-only write then keeps this one.
         const result = await this.autoPauseModel
             .updateOne(
                 {
-                    organizationId: input.organizationId,
-                    ruleId: input.ruleId,
-                    pausedAt: input.pausedAt,
-                    resumedAt: null,
+                    organizationId: record.organizationId,
+                    ruleId: record.ruleId,
+                    pausedAt: record.pausedAt,
                 },
                 {
-                    $set: {
-                        resumedAt: input.resumedAt,
-                        resumedBy: input.resumedBy,
-                    },
+                    $setOnInsert: asPaused,
+                    $set: { resumedAt, resumedBy },
                 },
+                { upsert: true },
             )
             .exec();
-        return result.modifiedCount > 0;
+        return result.upsertedCount > 0;
     }
 
     async findHistory(

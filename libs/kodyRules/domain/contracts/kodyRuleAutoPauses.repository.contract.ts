@@ -25,14 +25,13 @@ export interface KodyRuleAutoPauseHistoryPage {
 export interface IKodyRuleAutoPausesRepository {
     /** Idempotent: a pause already recorded (same rule and pausedAt) is kept. */
     recordPause(record: IKodyRuleAutoPauseRecord): Promise<void>;
-    /** Closes the still-open record of that pause; false when none matched. */
-    recordResume(input: {
-        organizationId: string;
-        ruleId: string;
-        pausedAt: Date;
-        resumedAt: Date;
-        resumedBy: IKodyRuleAutoPauseRecord['resumedBy'];
-    }): Promise<boolean>;
+    /**
+     * Closes the record of that pause, inserting it closed when the pause's
+     * own write failed or has not landed yet. True when it had to insert it.
+     */
+    recordResume(
+        record: IKodyRuleAutoPauseRecord & { resumedAt: Date },
+    ): Promise<boolean>;
     findHistory(
         query: KodyRuleAutoPauseHistoryQuery,
     ): Promise<KodyRuleAutoPauseHistoryPage>;

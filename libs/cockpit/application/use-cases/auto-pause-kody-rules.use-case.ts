@@ -53,6 +53,7 @@ import { isCockpitTierAllowed } from '../../domain/tier-policy';
 import { KodyRuleUsageRow } from '../../domain/types';
 import { CockpitHealthService } from '../../infrastructure/services/cockpit-health.service';
 import { StoredCentralizedConfig } from '@libs/organization/domain/parameters/utils/centralized-config-scope';
+import { autoPauseRecord } from '@libs/kodyRules/domain/utils/auto-pause-record';
 
 /** Same staleness bar as the self-hosted doctor's analytics check. */
 const MAX_INGESTION_LAG_HOURS = 26;
@@ -339,19 +340,10 @@ export class AutoPauseKodyRulesUseCase {
         >,
         autoPause: IKodyRuleAutoPause,
     ): Promise<void> {
-        const { digestedAt: _digestedAt, ...numbers } = autoPause;
         try {
-            await this.autoPauses.recordPause({
-                ...numbers,
-                organizationId,
-                ruleId: rule.uuid,
-                ruleTitle: rule.title,
-                repositoryId: rule.repositoryId || 'global',
-                directoryId: rule.directoryId || null,
-                origin: rule.origin ?? null,
-                resumedAt: null,
-                resumedBy: null,
-            });
+            await this.autoPauses.recordPause(
+                autoPauseRecord(organizationId, rule, autoPause),
+            );
         } catch (error) {
             this.logger.error({
                 message:

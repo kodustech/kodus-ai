@@ -49,49 +49,46 @@ describe('KodyRuleAutoPausesRepository', () => {
         );
     });
 
-    it('closes only the open record of that pause', async () => {
-        const exec = jest.fn().mockResolvedValue({ modifiedCount: 1 });
-        const updateOne = jest.fn().mockReturnValue({ exec });
-        const repo = new KodyRuleAutoPausesRepository({ updateOne } as any);
+    describe('recordResume', () => {
         const resumedAt = new Date('2026-12-03T10:00:00Z');
         const resumedBy = { userId: 'u-1', userEmail: 'admin@example.com' };
+        const resumeWith = (result: unknown) => {
+            const exec = jest.fn().mockResolvedValue(result);
+            const updateOne = jest.fn().mockReturnValue({ exec });
+            return {
+                repo: new KodyRuleAutoPausesRepository({ updateOne } as any),
+                updateOne,
+            };
+        };
 
-        await expect(
-            repo.recordResume({
-                organizationId: 'org-1',
-                ruleId: 'rule-1',
-                pausedAt,
-                resumedAt,
-                resumedBy,
-            }),
-        ).resolves.toBe(true);
+        // One upsert on the pause's key: it closes the record the cron wrote,
+        // or inserts it closed when that write failed or has not landed yet;
+        // the cron's insert-only write then keeps it.
+        it('closes the record of that pause, or inserts it closed', async () => {
+            const { repo, updateOne } = resumeWith({ upsertedCount: 0 });
 
-        expect(updateOne).toHaveBeenCalledWith(
-            {
-                organizationId: 'org-1',
-                ruleId: 'rule-1',
-                pausedAt,
-                resumedAt: null,
-            },
-            { $set: { resumedAt, resumedBy } },
-        );
-    });
+            await expect(
+                repo.recordResume({ ...record, resumedAt, resumedBy }),
+            ).resolves.toBe(false);
 
-    it('reports false when no open record matched', async () => {
-        const exec = jest.fn().mockResolvedValue({ modifiedCount: 0 });
-        const repo = new KodyRuleAutoPausesRepository({
-            updateOne: jest.fn().mockReturnValue({ exec }),
-        } as any);
+            const { resumedAt: _at, resumedBy: _by, ...asPaused } = record;
+            expect(updateOne).toHaveBeenCalledWith(
+                { organizationId: 'org-1', ruleId: 'rule-1', pausedAt },
+                {
+                    $setOnInsert: asPaused,
+                    $set: { resumedAt, resumedBy },
+                },
+                { upsert: true },
+            );
+        });
 
-        await expect(
-            repo.recordResume({
-                organizationId: 'org-1',
-                ruleId: 'rule-1',
-                pausedAt,
-                resumedAt: new Date(),
-                resumedBy: null,
-            }),
-        ).resolves.toBe(false);
+        it('reports true when the record of the pause was missing', async () => {
+            const { repo } = resumeWith({ upsertedCount: 1 });
+
+            await expect(
+                repo.recordResume({ ...record, resumedAt, resumedBy: null }),
+            ).resolves.toBe(true);
+        });
     });
 
     describe('findHistory', () => {

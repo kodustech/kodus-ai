@@ -121,6 +121,7 @@ import {
     keepCentralizedSource,
     ruleAppliesToConnection,
 } from '@libs/kodyRules/domain/utils/centralized-rule-source';
+import { autoPauseRecord } from '@libs/kodyRules/domain/utils/auto-pause-record';
 
 // Full-form and sync saves may echo the whole rule. Write only changes so
 // background compiler records committed since the read survive the save.
@@ -236,18 +237,33 @@ export class KodyRulesService implements IKodyRulesService {
     ): Promise<void> {
         if (!this.autoPauses || !rule.uuid || !rule.autoPause?.pausedAt) return;
         try {
-            await this.autoPauses.recordResume({
-                organizationId,
-                ruleId: rule.uuid,
-                pausedAt: rule.autoPause.pausedAt,
+            const inserted = await this.autoPauses.recordResume({
+                ...autoPauseRecord(
+                    organizationId,
+                    { ...rule, uuid: rule.uuid },
+                    rule.autoPause,
+                ),
                 resumedAt,
                 resumedBy: userInfo
                     ? { userId: userInfo.userId, userEmail: userInfo.userEmail }
                     : null,
             });
+            if (inserted) {
+                this.logger.warn({
+                    message:
+                        'Resumed an auto-paused Kody Rule whose pause was never recorded; recorded it now',
+                    context: KodyRulesService.name,
+                    metadata: {
+                        organizationId,
+                        ruleId: rule.uuid,
+                        pausedAt: rule.autoPause.pausedAt,
+                    },
+                });
+            }
         } catch (error) {
             this.logger.error({
-                message: 'Failed to record the resume of an auto-paused Kody Rule',
+                message:
+                    'Failed to record the resume of an auto-paused Kody Rule',
                 context: KodyRulesService.name,
                 error,
                 metadata: {
