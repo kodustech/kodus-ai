@@ -49,6 +49,10 @@ type Unit struct {
 	OnBoot             time.Duration
 	OnUnitActive       time.Duration
 	OnCalendarMinutely bool
+
+	// SystemdOnly are the directives read and not enforced here (Slice= and
+	// the seccomp and exec restrictions of the cell units), as Key=value.
+	SystemdOnly []string
 }
 
 // Kind is the unit's type, from its name.
@@ -176,6 +180,15 @@ func (u *Unit) set(section, key, val string) error {
 	case "Unit.Description":
 		u.Description = val
 	case "Unit.Documentation", "Unit.Before", "Timer.AccuracySec":
+	// What only systemd enforces: the cell's slice (its memory, CPU and
+	// tasks bounds) and the seccomp and exec restrictions the cell units
+	// carry for a shared host (deploy/docker-gvisor). A host hostinit runs is
+	// a fleet VM the cell has to itself, the VM its boundary: these are
+	// recorded as read and not enforced, a deliberate exception to the rule
+	// that an unknown directive fails the unit. Anything else stays refused.
+	case "Service.Slice", "Service.NoNewPrivileges", "Service.RestrictRealtime",
+		"Service.LockPersonality", "Service.SystemCallArchitectures":
+		u.SystemdOnly = append(u.SystemdOnly, key+"="+val)
 	case "Unit.Requires":
 		u.Requires = words(u.Requires, val)
 	case "Unit.BindsTo":

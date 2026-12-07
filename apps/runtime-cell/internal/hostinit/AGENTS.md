@@ -15,6 +15,7 @@ Runs a cell host's systemd units on a VM with no systemd (agent37: PID 1 is the 
 
 ## Rules and limits
 - No shell: an `Exec*=` line runs as its argv. A unit with a directive this package does not know fails to load, so `hostinit verify` fails the base instead of a host running it half.
+- Directives only systemd enforces are read and not enforced (`Unit.SystemdOnly`): `Slice=` (the cell's slice) and the units' `NoNewPrivileges=`, `RestrictRealtime=`, `LockPersonality=`, `SystemCallArchitectures=`. A hostinit host is a fleet VM the cell has to itself. Any other unknown directive still fails the unit, and `.slice` files are not units here (`VerifyUnits` skips them). `deploy_units_test.go` loads the shipped cell units (`deploy/docker-gvisor`) as the fleet would.
 - One deliberate difference from systemd: a unit whose dependency failed stays under its own `Restart=`, and a `BindsTo=` unit starts again when its bound unit is back (a cell host has no operator to restart it).
 - Every process a unit starts is in its own group, recorded under the run dir with the boot id; `Boot` kills a group recorded in this boot (a hostinit restarted by the entrypoint), never one of an earlier boot.
 - The control socket is mode 0600 in a 0700 directory: only root drives it.
