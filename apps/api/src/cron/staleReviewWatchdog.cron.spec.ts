@@ -6,6 +6,8 @@ import {
 } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
 import { ChecksAdapterFactory } from '@libs/core/infrastructure/pipeline/services/checks-adapter.factory';
 import { DistributedLockService } from '@libs/core/workflow/infrastructure/distributed-lock.service';
+import { createLogger } from '@libs/core/log/logger';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { Test, TestingModule } from '@nestjs/testing';
 import { StaleReviewWatchdogCronProvider } from './staleReviewWatchdog.cron';
 
@@ -23,8 +25,11 @@ describe('StaleReviewWatchdogCronProvider', () => {
         findStaleInProgress: jest.Mock;
         updateCodeReview: jest.Mock;
         finalizeInProgressStageLogs: jest.Mock;
+        findUnconcludedChecks: jest.Mock;
+        mergeCheckRun: jest.Mock;
     };
     let checksAdapter: { updateCheckRun: jest.Mock };
+    let checksAdapterFactory: { getAdapter: jest.Mock };
     let lock: { release: jest.Mock };
     let distributedLockService: { acquire: jest.Mock };
 
@@ -66,9 +71,14 @@ describe('StaleReviewWatchdogCronProvider', () => {
             findStaleInProgress: jest.fn().mockResolvedValue([]),
             updateCodeReview: jest.fn().mockResolvedValue({}),
             finalizeInProgressStageLogs: jest.fn().mockResolvedValue(0),
+            findUnconcludedChecks: jest.fn().mockResolvedValue([]),
+            mergeCheckRun: jest.fn().mockResolvedValue(true),
         };
         checksAdapter = {
             updateCheckRun: jest.fn().mockResolvedValue(true),
+        };
+        checksAdapterFactory = {
+            getAdapter: jest.fn().mockReturnValue(checksAdapter),
         };
         lock = { release: jest.fn() };
         distributedLockService = {
@@ -84,9 +94,7 @@ describe('StaleReviewWatchdogCronProvider', () => {
                 },
                 {
                     provide: ChecksAdapterFactory,
-                    useValue: {
-                        getAdapter: jest.fn().mockReturnValue(checksAdapter),
-                    },
+                    useValue: checksAdapterFactory,
                 },
                 {
                     provide: DistributedLockService,
@@ -226,5 +234,333 @@ describe('StaleReviewWatchdogCronProvider', () => {
             automationExecutionService.updateCodeReview,
         ).toHaveBeenCalledTimes(2);
         expect(lock.release).toHaveBeenCalled();
+    });
+
+    // A reaped run's conclusion is recorded like the pipeline's, so a post
+    // the platform refuses is retried by the pass below (#1849).
+    describe('concluding the check of a reaped run', () => {
+        const interrupted = {
+            conclusion: CheckConclusion.FAILURE,
+            output: {
+                title: 'Code Review Interrupted',
+                summary: expect.any(String),
+            },
+        };
+
+        it('records the interrupted conclusion as concluded', async () => {
+            automationExecutionService.findStaleInProgress.mockResolvedValue([
+                staleExecutionWithCheck,
+            ]);
+
+            await provider.handleCron();
+
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('stale-uuid-1', {
+                ...interrupted,
+                concludedAt: expect.any(String),
+                concludedBy: 'watchdog',
+            });
+        });
+
+        it('leaves a refused conclusion for the next pass', async () => {
+            automationExecutionService.findStaleInProgress.mockResolvedValue([
+                staleExecutionWithCheck,
+            ]);
+            checksAdapter.updateCheckRun.mockResolvedValue(false);
+
+            await provider.handleCron();
+
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('stale-uuid-1', interrupted);
+        });
+
+        it('does not overwrite a conclusion the run posted before it died', async () => {
+            automationExecutionService.findStaleInProgress.mockResolvedValue([
+                {
+                    ...staleExecutionWithCheck,
+                    dataExecution: {
+                        ...staleExecutionWithCheck.dataExecution,
+                        checkRun: {
+                            ...staleExecutionWithCheck.dataExecution.checkRun,
+                            conclusion: CheckConclusion.SUCCESS,
+                            concludedAt: '2026-01-01T00:00:00.000Z',
+                        },
+                    },
+                },
+            ]);
+
+            await provider.handleCron();
+
+            expect(
+                automationExecutionService.updateCodeReview,
+            ).toHaveBeenCalledWith(
+                { uuid: 'stale-uuid-1' },
+                expect.objectContaining({ status: AutomationStatus.ERROR }),
+                expect.any(String),
+                'Kody Review Finished',
+            );
+            expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).not.toHaveBeenCalled();
+        });
+    });
+
+    // A finished run whose conclusion never reached the platform leaves the
+    // check in progress, blocking merges, until something posts it (#1849).
+    describe('concluding checks finished runs left open', () => {
+        const logger = (createLogger as jest.Mock)();
+
+        const finished = (
+            overrides: {
+                uuid?: string;
+                status?: AutomationStatus;
+                errorMessage?: string;
+                platformType?: PlatformType;
+                checkRun?: Record<string, unknown>;
+            } = {},
+        ) => ({
+            uuid: overrides.uuid ?? 'finished-uuid-1',
+            status: overrides.status ?? AutomationStatus.ERROR,
+            errorMessage: overrides.errorMessage,
+            dataExecution: {
+                platformType: overrides.platformType ?? PlatformType.GITHUB,
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+                checkRun: {
+                    id: 654321,
+                    headSha: 'abc123',
+                    repository: { owner: 'owner', name: 'repo' },
+                    ...overrides.checkRun,
+                },
+            },
+        });
+
+        it('looks back 24 hours, past a 5-minute grace, up to 12 attempts', async () => {
+            const now = Date.now();
+            jest.spyOn(Date, 'now').mockReturnValue(now);
+
+            await provider.handleCron();
+
+            expect(
+                automationExecutionService.findUnconcludedChecks,
+            ).toHaveBeenCalledWith({
+                createdAfter: new Date(now - 24 * 60 * 60 * 1000),
+                settledBefore: new Date(now - 5 * 60 * 1000),
+                maxAttempts: 12,
+                limit: 100,
+            });
+
+            (Date.now as jest.Mock).mockRestore();
+        });
+
+        it('runs even when no review is stale', async () => {
+            await provider.handleCron();
+
+            expect(
+                automationExecutionService.findUnconcludedChecks,
+            ).toHaveBeenCalled();
+        });
+
+        it('posts the conclusion the run recorded', async () => {
+            const output = {
+                title: 'Kody review passed · Human approval required',
+                summary: 'Automatic approval is disabled.',
+            };
+            automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+                finished({
+                    status: AutomationStatus.SUCCESS,
+                    checkRun: {
+                        conclusion: CheckConclusion.SUCCESS,
+                        output,
+                    },
+                }),
+            ]);
+
+            await provider.handleCron();
+
+            expect(checksAdapter.updateCheckRun).toHaveBeenCalledWith({
+                checkRunId: 654321,
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+                repository: { owner: 'owner', name: 'repo' },
+                status: CheckStatus.COMPLETED,
+                conclusion: CheckConclusion.SUCCESS,
+                output,
+            });
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('finished-uuid-1', {
+                conclusion: CheckConclusion.SUCCESS,
+                output,
+                concludedAt: expect.any(String),
+                concludedBy: 'watchdog',
+            });
+        });
+
+        it.each([
+            [
+                AutomationStatus.ERROR,
+                'Code review failed: provider unreachable',
+                CheckConclusion.FAILURE,
+                {
+                    title: 'Code Review Failed',
+                    summary: 'Code review failed: provider unreachable',
+                },
+            ],
+            [
+                AutomationStatus.PARTIAL_ERROR,
+                undefined,
+                CheckConclusion.NEUTRAL,
+                {
+                    title: 'Code Review Completed with Warnings',
+                    summary:
+                        'Review finished, but one or more non-critical stages failed. See details below.',
+                },
+            ],
+            [
+                AutomationStatus.SKIPPED,
+                'No new commits since the last run.',
+                CheckConclusion.SKIPPED,
+                {
+                    title: 'Code Review Skipped',
+                    summary: 'No new commits since the last run.',
+                },
+            ],
+            [
+                AutomationStatus.SUCCESS,
+                undefined,
+                CheckConclusion.SUCCESS,
+                {
+                    title: 'Code Review Complete',
+                    summary:
+                        'Review finished successfully. Suggestions (if any) were posted as PR/file comments.',
+                },
+            ],
+        ])(
+            'derives the conclusion of a %s run that recorded none',
+            async (status, errorMessage, conclusion, output) => {
+                automationExecutionService.findUnconcludedChecks.mockResolvedValue(
+                    [finished({ status, errorMessage })],
+                );
+
+                await provider.handleCron();
+
+                expect(checksAdapter.updateCheckRun).toHaveBeenCalledWith(
+                    expect.objectContaining({ conclusion, output }),
+                );
+            },
+        );
+
+        it('posts a Forgejo status through its own adapter', async () => {
+            automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+                finished({
+                    platformType: PlatformType.FORGEJO,
+                    checkRun: { id: 'sha:abc123' },
+                }),
+            ]);
+
+            await provider.handleCron();
+
+            expect(checksAdapterFactory.getAdapter).toHaveBeenCalledWith(
+                PlatformType.FORGEJO,
+            );
+            expect(checksAdapter.updateCheckRun).toHaveBeenCalledWith(
+                expect.objectContaining({ checkRunId: 'sha:abc123' }),
+            );
+        });
+
+        it('counts a refused post as an attempt', async () => {
+            automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+                finished({ checkRun: { sweepAttempts: 2 } }),
+            ]);
+            checksAdapter.updateCheckRun.mockResolvedValue(false);
+
+            await provider.handleCron();
+
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('finished-uuid-1', { sweepAttempts: 3 });
+        });
+
+        it('gives up, and says so, after the last attempt', async () => {
+            automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+                finished({ checkRun: { sweepAttempts: 11 } }),
+            ]);
+            checksAdapter.updateCheckRun.mockResolvedValue(false);
+
+            await provider.handleCron();
+
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('finished-uuid-1', { sweepAttempts: 12 });
+            expect(logger.warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: 'Giving up concluding a review check left open',
+                    metadata: expect.objectContaining({
+                        executionUuid: 'finished-uuid-1',
+                        attempt: 12,
+                    }),
+                }),
+            );
+        });
+
+        it('counts a row it cannot post for as an attempt', async () => {
+            const row = finished();
+            delete (row.dataExecution as Record<string, unknown>)
+                .organizationAndTeamData;
+            automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+                row,
+            ]);
+
+            await provider.handleCron();
+
+            expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('finished-uuid-1', { sweepAttempts: 1 });
+        });
+
+        it('keeps going when one row fails', async () => {
+            automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+                finished({ uuid: 'finished-uuid-1' }),
+                finished({ uuid: 'finished-uuid-2' }),
+            ]);
+            checksAdapter.updateCheckRun
+                .mockRejectedValueOnce(new Error('socket hang up'))
+                .mockResolvedValueOnce(true);
+            automationExecutionService.mergeCheckRun
+                .mockRejectedValueOnce(new Error('db error'))
+                .mockResolvedValue(true);
+
+            await provider.handleCron();
+
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).toHaveBeenLastCalledWith(
+                'finished-uuid-2',
+                expect.objectContaining({ concludedBy: 'watchdog' }),
+            );
+            expect(lock.release).toHaveBeenCalled();
+        });
+
+        it('still runs when the reap pass fails', async () => {
+            automationExecutionService.findStaleInProgress.mockRejectedValue(
+                new Error('db error'),
+            );
+
+            await provider.handleCron();
+
+            expect(
+                automationExecutionService.findUnconcludedChecks,
+            ).toHaveBeenCalled();
+            expect(lock.release).toHaveBeenCalled();
+        });
     });
 });

@@ -6,12 +6,17 @@ import {
     IAutomationExecutionService,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
 import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
+import { CheckRunRecord } from '@libs/automation/domain/automationExecution/interfaces/check-run-record.interface';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import {
     CheckConclusion,
     CheckStatus,
 } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
 import { ChecksAdapterFactory } from '@libs/core/infrastructure/pipeline/services/checks-adapter.factory';
+import {
+    CheckStageName,
+    checkStageMap,
+} from '@libs/core/infrastructure/pipeline/services/pipeline-checks.service';
 import {
     DistributedLock,
     DistributedLockService,
@@ -42,12 +47,61 @@ const BATCH_SIZE = 100;
 const STALE_ERROR_MESSAGE =
     'Code review interrupted — the review process stopped unexpectedly (e.g. service restart) and did not complete. Push a new commit or start a new review to retry.';
 
+// A finished review whose conclusion never reached the platform leaves its
+// check in progress, blocking merges (#1849). Such checks are retried for a
+// day after the review started; past that the PR has moved on.
+const UNCONCLUDED_CHECK_WINDOW_HOURS = 24;
+// Left alone until the run's own final writes have settled.
+const UNCONCLUDED_CHECK_GRACE_MINUTES = 5;
+// About two hours of ticks. A check the platform keeps refusing (app
+// uninstalled, repository gone) stops costing calls after that.
+const MAX_CHECK_CONCLUSION_ATTEMPTS = 12;
+
+interface CheckOutcome {
+    conclusion: CheckConclusion;
+    output: { title: string; summary: string };
+}
+
+const INTERRUPTED_OUTCOME: CheckOutcome = {
+    conclusion: CheckConclusion.FAILURE,
+    output: { title: 'Code Review Interrupted', summary: STALE_ERROR_MESSAGE },
+};
+
+// What the pipeline posts for each final status, for a run that recorded
+// no conclusion of its own (it never reached the end of the pipeline).
+const OUTCOME_BY_STATUS: Partial<
+    Record<
+        AutomationStatus,
+        { conclusion: CheckConclusion; stage: CheckStageName }
+    >
+> = {
+    [AutomationStatus.ERROR]: {
+        conclusion: CheckConclusion.FAILURE,
+        stage: '_pipelineEndFailure',
+    },
+    [AutomationStatus.PARTIAL_ERROR]: {
+        conclusion: CheckConclusion.NEUTRAL,
+        stage: '_pipelineEndPartial',
+    },
+    [AutomationStatus.SKIPPED]: {
+        conclusion: CheckConclusion.SKIPPED,
+        stage: '_pipelineEndSkipped',
+    },
+    [AutomationStatus.SUCCESS]: {
+        conclusion: CheckConclusion.SUCCESS,
+        stage: '_pipelineEndSuccess',
+    },
+};
+
 /**
  * Reaps automation executions stuck in IN_PROGRESS. The review pipeline
  * runs in memory; a hard crash (OOM, SIGKILL, deploy) skips every catch/
  * finally, leaving the execution row IN_PROGRESS forever and the platform
  * check run (persisted in dataExecution.checkRun by the pipeline observer)
  * spinning "in progress" on the PR indefinitely.
+ *
+ * Then concludes the checks of finished reviews whose conclusion never
+ * reached the platform, from what the run recorded on its row.
  */
 @Injectable()
 export class StaleReviewWatchdogCronProvider {
@@ -75,61 +129,76 @@ export class StaleReviewWatchdogCronProvider {
         }
 
         try {
-            const now = Date.now();
-            const cutoffDate = new Date(
-                now - STALE_REVIEW_TIMEOUT_MINUTES * 60 * 1000,
-            );
-            const heartbeatCutoffDate = new Date(
-                now - STALE_HEARTBEAT_TIMEOUT_MINUTES * 60 * 1000,
-            );
-
-            const [heartbeatStale, fallbackStale] = await Promise.all([
-                this.automationExecutionService.findStaleInProgress(
-                    heartbeatCutoffDate,
-                    BATCH_SIZE,
-                    { excludeOrigins: NON_HEARTBEAT_ORIGINS },
-                ),
-                this.automationExecutionService.findStaleInProgress(
-                    cutoffDate,
-                    BATCH_SIZE,
-                ),
-            ]);
-
-            const staleExecutions = [
-                ...new Map(
-                    [...(heartbeatStale ?? []), ...(fallbackStale ?? [])].map(
-                        (execution) => [execution.uuid, execution],
-                    ),
-                ).values(),
-            ];
-
-            if (!staleExecutions?.length) {
-                return;
+            try {
+                await this.reapStaleExecutions();
+            } catch (error) {
+                this.logger.error({
+                    message: 'Stale review watchdog run failed',
+                    context: StaleReviewWatchdogCronProvider.name,
+                    error: error instanceof Error ? error : undefined,
+                });
             }
 
-            this.logger.log({
-                message: `Found ${staleExecutions.length} stale in-progress code review executions`,
-                context: StaleReviewWatchdogCronProvider.name,
-                metadata: {
-                    cutoffDate,
-                    heartbeatCutoffDate,
-                    staleTimeoutMinutes: STALE_REVIEW_TIMEOUT_MINUTES,
-                    staleHeartbeatTimeoutMinutes:
-                        STALE_HEARTBEAT_TIMEOUT_MINUTES,
-                },
-            });
-
-            for (const execution of staleExecutions) {
-                await this.reapExecution(execution);
+            try {
+                await this.concludeUnfinishedChecks();
+            } catch (error) {
+                this.logger.error({
+                    message: 'Concluding review checks left open failed',
+                    context: StaleReviewWatchdogCronProvider.name,
+                    error: error instanceof Error ? error : undefined,
+                });
             }
-        } catch (error) {
-            this.logger.error({
-                message: 'Stale review watchdog run failed',
-                context: StaleReviewWatchdogCronProvider.name,
-                error: error instanceof Error ? error : undefined,
-            });
         } finally {
             await this.releaseCronLock(lock);
+        }
+    }
+
+    private async reapStaleExecutions(): Promise<void> {
+        const now = Date.now();
+        const cutoffDate = new Date(
+            now - STALE_REVIEW_TIMEOUT_MINUTES * 60 * 1000,
+        );
+        const heartbeatCutoffDate = new Date(
+            now - STALE_HEARTBEAT_TIMEOUT_MINUTES * 60 * 1000,
+        );
+
+        const [heartbeatStale, fallbackStale] = await Promise.all([
+            this.automationExecutionService.findStaleInProgress(
+                heartbeatCutoffDate,
+                BATCH_SIZE,
+                { excludeOrigins: NON_HEARTBEAT_ORIGINS },
+            ),
+            this.automationExecutionService.findStaleInProgress(
+                cutoffDate,
+                BATCH_SIZE,
+            ),
+        ]);
+
+        const staleExecutions = [
+            ...new Map(
+                [...(heartbeatStale ?? []), ...(fallbackStale ?? [])].map(
+                    (execution) => [execution.uuid, execution],
+                ),
+            ).values(),
+        ];
+
+        if (!staleExecutions?.length) {
+            return;
+        }
+
+        this.logger.log({
+            message: `Found ${staleExecutions.length} stale in-progress code review executions`,
+            context: StaleReviewWatchdogCronProvider.name,
+            metadata: {
+                cutoffDate,
+                heartbeatCutoffDate,
+                staleTimeoutMinutes: STALE_REVIEW_TIMEOUT_MINUTES,
+                staleHeartbeatTimeoutMinutes: STALE_HEARTBEAT_TIMEOUT_MINUTES,
+            },
+        });
+
+        for (const execution of staleExecutions) {
+            await this.reapExecution(execution);
         }
     }
 
@@ -183,9 +252,192 @@ export class StaleReviewWatchdogCronProvider {
 
     private async finalizeOrphanedCheck(
         execution: AutomationExecutionEntity,
-    ): Promise<boolean> {
+    ): Promise<'concluded' | 'refused' | 'already_concluded' | 'no_check'> {
+        const checkRun: CheckRunRecord | undefined =
+            execution.dataExecution?.checkRun;
+
+        // The run posted its conclusion and died before its final write.
+        if (checkRun?.concludedAt) {
+            return 'already_concluded';
+        }
+
+        const posted = await this.postConclusion(
+            execution,
+            INTERRUPTED_OUTCOME,
+        );
+
+        if (posted === null) {
+            return 'no_check';
+        }
+
+        try {
+            await this.automationExecutionService.mergeCheckRun(
+                execution.uuid,
+                posted
+                    ? this.concludedRecord(INTERRUPTED_OUTCOME)
+                    : INTERRUPTED_OUTCOME,
+            );
+        } catch (error) {
+            this.logger.warn({
+                message: 'Failed to record the conclusion of a reaped review',
+                context: StaleReviewWatchdogCronProvider.name,
+                error: error instanceof Error ? error : undefined,
+                metadata: { executionUuid: execution.uuid, posted },
+            });
+        }
+
+        return posted ? 'concluded' : 'refused';
+    }
+
+    private async concludeUnfinishedChecks(): Promise<void> {
+        const now = Date.now();
+        const createdAfter = new Date(
+            now - UNCONCLUDED_CHECK_WINDOW_HOURS * 60 * 60 * 1000,
+        );
+        const settledBefore = new Date(
+            now - UNCONCLUDED_CHECK_GRACE_MINUTES * 60 * 1000,
+        );
+
+        const executions =
+            await this.automationExecutionService.findUnconcludedChecks({
+                createdAfter,
+                settledBefore,
+                maxAttempts: MAX_CHECK_CONCLUSION_ATTEMPTS,
+                limit: BATCH_SIZE,
+            });
+
+        if (!executions?.length) {
+            return;
+        }
+
+        const tally = { concluded: 0, failed: 0, gaveUp: 0 };
+
+        for (const execution of executions) {
+            tally[await this.concludeUnfinishedCheck(execution)]++;
+        }
+
+        this.logger.log({
+            message: `Concluded ${tally.concluded} of ${executions.length} review checks left open`,
+            context: StaleReviewWatchdogCronProvider.name,
+            metadata: {
+                found: executions.length,
+                ...tally,
+                createdAfter,
+                settledBefore,
+            },
+        });
+    }
+
+    private async concludeUnfinishedCheck(
+        execution: AutomationExecutionEntity,
+    ): Promise<'concluded' | 'failed' | 'gaveUp'> {
         const dataExecution = execution.dataExecution || {};
-        const checkRun = dataExecution.checkRun;
+        const checkRun: CheckRunRecord = dataExecution.checkRun;
+        const recorded = !!checkRun.conclusion;
+        const outcome = recorded
+            ? {
+                  conclusion: checkRun.conclusion,
+                  output:
+                      checkRun.output ??
+                      this.outcomeFromStatus(execution).output,
+              }
+            : this.outcomeFromStatus(execution);
+        const attempt = (checkRun.sweepAttempts ?? 0) + 1;
+        const metadata = {
+            executionUuid: execution.uuid,
+            checkRunId: checkRun.id,
+            platformType: dataExecution.platformType,
+            organizationId:
+                dataExecution.organizationAndTeamData?.organizationId,
+            pullRequestNumber: execution.pullRequestNumber,
+            status: execution.status,
+            conclusion: outcome.conclusion,
+            source: recorded ? 'recorded' : 'derived',
+            attempt,
+        };
+
+        try {
+            const posted = await this.postConclusion(execution, outcome);
+
+            if (posted) {
+                await this.automationExecutionService.mergeCheckRun(
+                    execution.uuid,
+                    this.concludedRecord(outcome),
+                );
+                this.logger.log({
+                    message: 'Concluded a review check left open',
+                    context: StaleReviewWatchdogCronProvider.name,
+                    metadata,
+                });
+                return 'concluded';
+            }
+
+            await this.automationExecutionService.mergeCheckRun(
+                execution.uuid,
+                { sweepAttempts: attempt },
+            );
+
+            if (attempt >= MAX_CHECK_CONCLUSION_ATTEMPTS) {
+                this.logger.warn({
+                    message: 'Giving up concluding a review check left open',
+                    context: StaleReviewWatchdogCronProvider.name,
+                    metadata,
+                });
+                return 'gaveUp';
+            }
+
+            this.logger.warn({
+                message: 'Could not conclude a review check left open',
+                context: StaleReviewWatchdogCronProvider.name,
+                metadata: { ...metadata, missingData: posted === null },
+            });
+            return 'failed';
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to conclude a review check left open',
+                context: StaleReviewWatchdogCronProvider.name,
+                error: error instanceof Error ? error : undefined,
+                metadata,
+            });
+            return 'failed';
+        }
+    }
+
+    private outcomeFromStatus(
+        execution: AutomationExecutionEntity,
+    ): CheckOutcome {
+        const { conclusion, stage } =
+            OUTCOME_BY_STATUS[execution.status] ??
+            OUTCOME_BY_STATUS[AutomationStatus.ERROR];
+        const { title, summary } = checkStageMap[stage];
+
+        return {
+            conclusion,
+            output: {
+                title,
+                summary: execution.errorMessage?.trim() || summary,
+            },
+        };
+    }
+
+    private concludedRecord(outcome: CheckOutcome): Partial<CheckRunRecord> {
+        return {
+            ...outcome,
+            concludedAt: new Date().toISOString(),
+            concludedBy: 'watchdog',
+        };
+    }
+
+    /**
+     * Posts the conclusion on the stored check. Null when the row lacks what
+     * the post needs; false when the platform refused it.
+     */
+    private async postConclusion(
+        execution: AutomationExecutionEntity,
+        outcome: CheckOutcome,
+    ): Promise<boolean | null> {
+        const dataExecution = execution.dataExecution || {};
+        const checkRun: CheckRunRecord | undefined = dataExecution.checkRun;
         const platformType = dataExecution.platformType as PlatformType;
         const organizationAndTeamData = dataExecution.organizationAndTeamData;
 
@@ -196,22 +448,33 @@ export class StaleReviewWatchdogCronProvider {
             !platformType ||
             !organizationAndTeamData
         ) {
-            return false;
+            return null;
         }
 
         const adapter = this.checksAdapterFactory.getAdapter(platformType);
 
-        return adapter.updateCheckRun({
-            checkRunId: checkRun.id,
-            organizationAndTeamData,
-            repository: checkRun.repository,
-            status: CheckStatus.COMPLETED,
-            conclusion: CheckConclusion.FAILURE,
-            output: {
-                title: 'Code Review Interrupted',
-                summary: STALE_ERROR_MESSAGE,
-            },
-        });
+        try {
+            return await adapter.updateCheckRun({
+                checkRunId: checkRun.id,
+                organizationAndTeamData,
+                repository: checkRun.repository,
+                status: CheckStatus.COMPLETED,
+                conclusion: outcome.conclusion,
+                output: outcome.output,
+            });
+        } catch (error) {
+            this.logger.warn({
+                message: 'Posting a review check conclusion failed',
+                context: StaleReviewWatchdogCronProvider.name,
+                error: error instanceof Error ? error : undefined,
+                metadata: {
+                    executionUuid: execution.uuid,
+                    checkRunId: checkRun.id,
+                    platformType,
+                },
+            });
+            return false;
+        }
     }
 
     private async acquireCronLock(): Promise<DistributedLock | null> {
