@@ -8,11 +8,11 @@ import { INTEGRATIONS_KEY } from "@enums";
 export const CODE_MANAGEMENT_PLATFORMS = {
     [INTEGRATIONS_KEY.GITHUB]: {
         svg: SvgGithub,
-        platformName: "Github",
+        platformName: "GitHub",
     },
     [INTEGRATIONS_KEY.GITLAB]: {
         svg: SvgGitlab,
-        platformName: "Gitlab",
+        platformName: "GitLab",
     },
     [INTEGRATIONS_KEY.BITBUCKET]: {
         svg: SvgBitbucket,

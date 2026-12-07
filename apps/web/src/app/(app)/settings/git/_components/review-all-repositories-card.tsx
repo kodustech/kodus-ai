@@ -201,8 +201,8 @@ export const ReviewAllRepositoriesCard = ({
     };
 
     return (
-        <Card className="mb-4">
-            <CardHeader className="flex flex-row items-start justify-between gap-6">
+        <Card color="lv1" className="border-card-lv3/60 border">
+            <CardHeader className="flex flex-row items-start justify-between gap-6 px-5 py-4">
                 <div className="space-y-1">
                     <CardTitle className="text-base">
                         Review every repository

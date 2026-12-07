@@ -1,9 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@components/ui/button";
-import { Card, CardHeader } from "@components/ui/card";
+import { Card } from "@components/ui/card";
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from "@components/ui/dropdown-menu";
+import { Link } from "@components/ui/link";
 import { magicModal } from "@components/ui/magic-modal";
 import { Switch } from "@components/ui/switch";
 import { toast } from "@components/ui/toaster/use-toast";
@@ -12,14 +20,16 @@ import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import type { getConnections } from "@services/setup/fetch";
 import {
-    FolderGit2Icon,
+    Ellipsis,
     KeyRoundIcon,
     PencilIcon,
+    PlusIcon,
     RefreshCcwIcon,
     UsersIcon,
 } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { AuthMode, type AwaitedReturnType } from "src/core/types";
+import { cn } from "src/core/utils/components";
 
 import { CODE_MANAGEMENT_PLATFORMS, connectionLabel } from "../_constants";
 import { ConnectionAccessModal } from "./_modals/connection-access-modal";
@@ -38,16 +48,26 @@ export const GitConnectedProvider = ({
     connection,
     connections,
     showConnectionActions = false,
+    repositoryCount,
+    reviewsAllRepositories = false,
+    children,
 }: {
     connection: AwaitedReturnType<typeof getConnections>[number];
     /** The workspace's Git connections, to tell unnamed ones apart. */
     connections?: AwaitedReturnType<typeof getConnections>;
     /** A workspace with several connections manages each one here. */
     showConnectionActions?: boolean;
+    /** Number of repositories currently configured under this connection. */
+    repositoryCount?: number;
+    /** The sync adds every repository, so adding by hand is hidden. */
+    reviewsAllRepositories?: boolean;
+    /** Repositories table rendered inside the same connection card. */
+    children?: ReactNode;
 }) => {
     const router = useRouter();
     const { teamId } = useSelectedTeamId();
 
+    const canCreate = usePermission(Action.Create, ResourceType.GitSettings);
     const canDelete = usePermission(Action.Delete, ResourceType.GitSettings);
     const canUpdate = usePermission(Action.Update, ResourceType.GitSettings);
 
@@ -69,6 +89,23 @@ export const GitConnectedProvider = ({
 
     const canUpdateToken =
         UPDATE_TOKEN_PLATFORMS.has(platformKey) && !connectedWithOAuth;
+
+    const hasConnectionMenuActions =
+        showConnectionActions && Boolean(connection.connectionId);
+    const hasSecondaryMenuItems = hasConnectionMenuActions || canUpdateToken;
+
+    const repositoriesHref = connection.connectionId
+        ? `/settings/git/repositories?connectionId=${encodeURIComponent(connection.connectionId)}`
+        : "/settings/git/repositories";
+
+    const repositoryCountLabel =
+        repositoryCount === undefined
+            ? null
+            : repositoryCount === 0
+              ? "No repositories"
+              : repositoryCount === 1
+                ? "1 repository"
+                : `${repositoryCount} repositories`;
 
     const toggleReview = async (enabled: boolean) => {
         if (!connection.connectionId) return;
@@ -93,28 +130,46 @@ export const GitConnectedProvider = ({
     };
 
     return (
-        <Card className="min-w-68">
-            <CardHeader className="flex-row items-center justify-between gap-3 px-5 py-2.5">
-                <div className="flex items-center gap-3">
-                    <span className="*:size-6">
+        <Card color="lv1" className="border-card-lv3/60 border">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+                <div className="flex min-w-0 items-center gap-3">
+                    <span className="bg-card-lv2 border-card-lv3/60 flex size-9 shrink-0 items-center justify-center rounded-lg border *:size-5">
                         <platform.svg />
                     </span>
 
-                    <span className="flex flex-col">
-                        <span className="text-sm font-bold">{label}</span>
-                        {connection.connectionName && (
-                            <span className="text-text-secondary text-xs">
-                                {platform.platformName}
-                            </span>
-                        )}
-                    </span>
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                        <span className="text-text-primary truncate text-sm font-semibold">
+                            {label}
+                        </span>
+                        <span className="text-text-tertiary flex flex-wrap items-center gap-x-1.5 text-xs tabular-nums">
+                            {connection.connectionName?.trim() && (
+                                <>
+                                    <span>{platform.platformName}</span>
+                                    {repositoryCountLabel && (
+                                        <span aria-hidden>·</span>
+                                    )}
+                                </>
+                            )}
+                            {repositoryCountLabel && (
+                                <span>{repositoryCountLabel}</span>
+                            )}
+                            {hasConnectionMenuActions && !reviewEnabled && (
+                                <>
+                                    <span aria-hidden>·</span>
+                                    <span className="text-warning">
+                                        Reviews paused
+                                    </span>
+                                </>
+                            )}
+                        </span>
+                    </div>
                 </div>
 
-                <div className="flex items-center gap-1">
-                    {showConnectionActions && connection.connectionId && (
+                <div className="flex flex-wrap items-center gap-2">
+                    {hasConnectionMenuActions && (
                         <>
-                            <label className="text-text-secondary mr-2 flex items-center gap-2 text-xs">
-                                Reviews
+                            <label className="text-text-secondary flex cursor-pointer items-center gap-2 text-xs font-medium">
+                                <span>Reviews</span>
                                 <Switch
                                     size="sm"
                                     checked={reviewEnabled}
@@ -123,122 +178,163 @@ export const GitConnectedProvider = ({
                                     onCheckedChange={toggleReview}
                                 />
                             </label>
-
-                            <Button
-                                size="xs"
-                                variant="tertiary"
-                                leftIcon={<FolderGit2Icon />}
-                                disabled={!canUpdate}
-                                onClick={() =>
-                                    router.push(
-                                        `/settings/git/repositories?connectionId=${encodeURIComponent(connection.connectionId!)}`,
-                                    )
-                                }>
-                                Repositories
-                            </Button>
-
-                            <Button
-                                size="xs"
-                                variant="tertiary"
-                                leftIcon={<PencilIcon />}
-                                disabled={!canUpdate}
-                                onClick={() => {
-                                    magicModal.show(() => (
-                                        <RenameConnectionModal
-                                            teamId={teamId}
-                                            connectionId={
-                                                connection.connectionId!
-                                            }
-                                            currentName={
-                                                connection.connectionName
-                                            }
-                                        />
-                                    ));
-                                }}>
-                                Rename
-                            </Button>
-
-                            <Button
-                                size="xs"
-                                variant="tertiary"
-                                leftIcon={<UsersIcon />}
-                                disabled={!canUpdate}
-                                onClick={() => {
-                                    magicModal.show(() => (
-                                        <ConnectionAccessModal
-                                            teamId={teamId}
-                                            connectionId={
-                                                connection.connectionId!
-                                            }
-                                            connectionLabel={label}
-                                        />
-                                    ));
-                                }}>
-                                Access
-                            </Button>
+                            <span
+                                aria-hidden
+                                className="bg-card-lv3 mx-1 hidden h-4 w-px sm:block"
+                            />
                         </>
                     )}
 
-                    {canUpdateToken && (
-                        <Button
-                            size="xs"
-                            variant="tertiary"
-                            leftIcon={<KeyRoundIcon />}
-                            disabled={!canDelete}
-                            onClick={() => {
-                                magicModal.show(() => (
-                                    <UpdateTokenIntegrationModal
-                                        host={connection.config?.host}
-                                        platformKey={platformKey}
-                                        platformName={platform.platformName}
-                                        teamId={teamId}
-                                        connectionId={connection.connectionId}
-                                    />
-                                ));
-                            }}>
-                            Update token
-                        </Button>
+                    {!reviewsAllRepositories && (
+                        <Link
+                            href={repositoriesHref}
+                            disabled={!canCreate}
+                            noHoverUnderline>
+                            <Button
+                                size="sm"
+                                decorative
+                                variant="helper"
+                                disabled={!canCreate}
+                                leftIcon={<PlusIcon />}>
+                                Add repository
+                            </Button>
+                        </Link>
                     )}
 
-                    <Button
-                        size="xs"
-                        variant="tertiary"
-                        leftIcon={<RefreshCcwIcon />}
-                        disabled={!canDelete}
-                        onClick={() => {
-                            magicModal.show(() => (
-                                <ResetIntegrationModal
-                                    platformName={label}
-                                    teamId={teamId}
-                                    connectionId={connection.connectionId}
-                                    ownSubscription={connection.ownSubscription}
-                                    holdsWorkspacePlan={
-                                        connection.holdsWorkspacePlan
-                                    }
-                                    otherConnections={(connections ?? [])
-                                        .filter(
-                                            (other) =>
-                                                other.connectionId &&
-                                                other.connectionId !==
-                                                    connection.connectionId,
-                                        )
-                                        .map((other) => ({
-                                            connectionId:
-                                                other.connectionId as string,
-                                            label: connectionLabel(
-                                                other,
-                                                connections,
-                                            ),
-                                            ownSubscription:
-                                                other.ownSubscription,
-                                        }))}
-                                />
-                            ));
-                        }}>
-                        Reset
-                    </Button>
+                    <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                            <Button
+                                size="icon-sm"
+                                variant="helper"
+                                aria-label={`Actions for ${label}`}>
+                                <Ellipsis />
+                            </Button>
+                        </DropdownMenuTrigger>
+
+                        <DropdownMenuContent align="end">
+                            {hasConnectionMenuActions && (
+                                <>
+                                    <DropdownMenuItem
+                                        leftIcon={<PencilIcon />}
+                                        disabled={!canUpdate}
+                                        onClick={() => {
+                                            magicModal.show(() => (
+                                                <RenameConnectionModal
+                                                    teamId={teamId}
+                                                    connectionId={
+                                                        connection.connectionId!
+                                                    }
+                                                    currentName={
+                                                        connection.connectionName
+                                                    }
+                                                />
+                                            ));
+                                        }}>
+                                        Rename
+                                    </DropdownMenuItem>
+
+                                    <DropdownMenuItem
+                                        leftIcon={<UsersIcon />}
+                                        disabled={!canUpdate}
+                                        onClick={() => {
+                                            magicModal.show(() => (
+                                                <ConnectionAccessModal
+                                                    teamId={teamId}
+                                                    connectionId={
+                                                        connection.connectionId!
+                                                    }
+                                                    connectionLabel={label}
+                                                />
+                                            ));
+                                        }}>
+                                        Access
+                                    </DropdownMenuItem>
+                                </>
+                            )}
+
+                            {canUpdateToken && (
+                                <DropdownMenuItem
+                                    leftIcon={<KeyRoundIcon />}
+                                    disabled={!canDelete}
+                                    onClick={() => {
+                                        magicModal.show(() => (
+                                            <UpdateTokenIntegrationModal
+                                                host={connection.config?.host}
+                                                platformKey={platformKey}
+                                                platformName={
+                                                    platform.platformName
+                                                }
+                                                teamId={teamId}
+                                                connectionId={
+                                                    connection.connectionId
+                                                }
+                                            />
+                                        ));
+                                    }}>
+                                    Update token
+                                </DropdownMenuItem>
+                            )}
+
+                            {hasSecondaryMenuItems && <DropdownMenuSeparator />}
+
+                            <DropdownMenuItem
+                                leftIcon={<RefreshCcwIcon />}
+                                className="text-danger"
+                                disabled={!canDelete}
+                                onClick={() => {
+                                    magicModal.show(() => (
+                                        <ResetIntegrationModal
+                                            platformName={label}
+                                            teamId={teamId}
+                                            connectionId={
+                                                connection.connectionId
+                                            }
+                                            ownSubscription={
+                                                connection.ownSubscription
+                                            }
+                                            holdsWorkspacePlan={
+                                                connection.holdsWorkspacePlan
+                                            }
+                                            otherConnections={(
+                                                connections ?? []
+                                            )
+                                                .filter(
+                                                    (other) =>
+                                                        other.connectionId &&
+                                                        other.connectionId !==
+                                                            connection.connectionId,
+                                                )
+                                                .map((other) => ({
+                                                    connectionId:
+                                                        other.connectionId as string,
+                                                    label: connectionLabel(
+                                                        other,
+                                                        connections,
+                                                    ),
+                                                    ownSubscription:
+                                                        other.ownSubscription,
+                                                }))}
+                                        />
+                                    ));
+                                }}>
+                                Reset connection
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
                 </div>
-            </CardHeader>
+            </div>
+
+            {children && (
+                <div
+                    className={cn(
+                        "border-card-lv3/50 border-t transition-opacity",
+                        hasConnectionMenuActions &&
+                            !reviewEnabled &&
+                            "opacity-60",
+                    )}>
+                    {children}
+                </div>
+            )}
         </Card>
     );
 };
