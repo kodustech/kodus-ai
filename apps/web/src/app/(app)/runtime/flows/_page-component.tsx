@@ -16,6 +16,7 @@ import {
     CommandItem,
     CommandList,
 } from "@components/ui/command";
+import { LinkTab, LinkTabs } from "@components/ui/link-tabs";
 import { Page } from "@components/ui/page";
 import {
     Popover,
@@ -28,9 +29,10 @@ import { Action, ResourceType } from "@services/permissions/types";
 import type { RuntimeEnvironment } from "@services/runtime/contracts";
 import { useRuntimeEnvironments } from "@services/runtime/queries";
 import { CheckIcon, ChevronsUpDownIcon, PlusIcon } from "lucide-react";
-import { useQueryState } from "nuqs";
+import { parseAsStringLiteral, useQueryState } from "nuqs";
 import { cn } from "src/core/utils/components";
 
+import { EnvironmentSuiteSection } from "../environments/[environmentId]/_components/e2e-suite";
 import {
     ProofFlows,
     SyncFromRepo,
@@ -132,6 +134,12 @@ export const ProofFlowsPage = () => {
         ResourceType.RuntimeEnvironment,
     );
     const [selectedEnv, setSelectedEnv] = useQueryState("env");
+    const [tab, setTab] = useQueryState(
+        "tab",
+        parseAsStringLiteral(["flows", "settings"] as const).withDefault(
+            "flows",
+        ),
+    );
     const [createOpen, setCreateOpen] = useState(false);
 
     const envList = environments.data ?? [];
@@ -222,13 +230,42 @@ export const ProofFlowsPage = () => {
                             )}
                         </div>
 
-                        {activeEnv && (
+                        <LinkTabs
+                            aria-label="Proof Flows sections"
+                            className="shadow-none">
+                            <LinkTab
+                                href="?tab=flows"
+                                active={tab === "flows"}
+                                onClick={(event) => {
+                                    event.preventDefault();
+                                    void setTab("flows");
+                                }}>
+                                Flows
+                            </LinkTab>
+                            <LinkTab
+                                href="?tab=settings"
+                                active={tab === "settings"}
+                                onClick={(event) => {
+                                    event.preventDefault();
+                                    void setTab("settings");
+                                }}>
+                                Settings
+                            </LinkTab>
+                        </LinkTabs>
+
+                        {activeEnv && tab === "flows" && (
                             <ProofFlows
                                 id={activeEnv.environmentId}
                                 manage={canManage}
                                 repos={repoOptions}
                                 createOpen={createOpen}
                                 onCreateOpenChange={setCreateOpen}
+                            />
+                        )}
+                        {activeEnv && tab === "settings" && (
+                            <EnvironmentSuiteSection
+                                environmentId={activeEnv.environmentId}
+                                canManage={canManage}
                             />
                         )}
                     </>

@@ -74,7 +74,6 @@ import {
 } from "lucide-react";
 import { parseAsStringLiteral, useQueryState } from "nuqs";
 
-import { EnvironmentSuiteSection } from "./_components/e2e-suite";
 import { ApproveHostForm } from "./_components/egress-approval";
 import { EnvironmentPreviewSection } from "./_components/environment-preview";
 import { ForkPullRequestsSetting } from "./_components/fork-pull-requests";
@@ -235,7 +234,6 @@ export const EnvironmentDetailPage = ({
         "tab",
         parseAsStringLiteral([
             "configuration",
-            "flows",
             "advanced",
         ] as const).withDefault("configuration"),
     );
@@ -271,7 +269,6 @@ export const EnvironmentDetailPage = ({
         const openSection = () => {
             const id = decodeRouteParam(window.location.hash.slice(1));
             if (ADVANCED_SECTIONS.includes(id)) void setTab("advanced");
-            else if (id === "e2e-suite") void setTab("flows");
             else if (id === MACHINE_SIZE_SECTION_ID)
                 void setTab("configuration");
         };
@@ -435,15 +432,6 @@ export const EnvironmentDetailPage = ({
                                 Configuration
                             </LinkTab>
                             <LinkTab
-                                href="?tab=flows"
-                                active={tab === "flows"}
-                                onClick={(event) => {
-                                    event.preventDefault();
-                                    void setTab("flows");
-                                }}>
-                                Flows
-                            </LinkTab>
-                            <LinkTab
                                 href="?tab=advanced"
                                 active={tab === "advanced"}
                                 onClick={(event) => {
@@ -555,14 +543,6 @@ export const EnvironmentDetailPage = ({
                                 <KodyAttempts learn={env.setup?.learn} />
                             </RuntimeDisclosure>
                         </div>
-                        {tab === "flows" && (
-                            <div className="flex flex-col gap-4">
-                                <EnvironmentSuiteSection
-                                    environmentId={env.environmentId}
-                                    canManage={canManageRuntime}
-                                />
-                            </div>
-                        )}
                         {tab === "advanced" && (
                             <div
                                 id={ENVIRONMENT_SECTION.settings}

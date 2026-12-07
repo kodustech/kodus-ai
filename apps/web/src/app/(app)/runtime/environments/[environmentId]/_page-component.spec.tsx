@@ -211,14 +211,11 @@ describe("Environment page", () => {
         expect(section("What Kody learned")).toBeInTheDocument();
     });
 
-    it("shows Flows only on its dedicated Flows tab, never duplicated across Configuration or Advanced", () => {
+    it("keeps Flows settings out of the Environments page (owned by /runtime/flows)", () => {
         mockEnvironment.data = env({ setup: setup() });
         render(<EnvironmentDetailPage environmentId="env-1" />);
+        expect(screen.queryByRole("link", { name: "Flows" })).toBeNull();
         expect(screen.queryByRole("region", { name: "Flows" })).toBeNull();
-        fireEvent.click(screen.getByRole("link", { name: "Flows" }));
-        expect(
-            screen.getByRole("region", { name: "Flows" }),
-        ).toHaveTextContent("env-1");
         fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
         expect(screen.queryByRole("region", { name: "Flows" })).toBeNull();
     });
