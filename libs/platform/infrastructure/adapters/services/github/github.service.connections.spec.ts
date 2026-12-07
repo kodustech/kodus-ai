@@ -228,7 +228,10 @@ describe('GitHub connections in one workspace', () => {
 
     const tokenService = (
         logins: string[],
-        reachableOwners: Array<{ login: string; type: string }> = [],
+        reachableRepositories: Array<{
+            private: boolean;
+            owner: { login: string; type: string };
+        }> = [],
     ) => {
         const svc: any = Object.create(GithubService.prototype);
         const paginate: any = jest
@@ -236,7 +239,7 @@ describe('GitHub connections in one workspace', () => {
             .mockResolvedValue(logins.map((login) => ({ login })));
         paginate.iterator = jest.fn().mockReturnValue(
             (async function* () {
-                yield { data: reachableOwners.map((owner) => ({ owner })) };
+                yield { data: reachableRepositories };
             })(),
         );
         svc.createUserOctokitClient = jest.fn().mockReturnValue({
@@ -266,6 +269,10 @@ describe('GitHub connections in one workspace', () => {
 
     const team = { organizationId: ORG, teamId: 't1' };
     const second = { login: 'Second', type: 'Organization' };
+    const privateOf = (owner: { login: string; type: string }) => ({
+        private: true,
+        owner,
+    });
 
     it.each([
         // what the token lists, what it reaches, what was asked → what is stored
@@ -273,7 +280,7 @@ describe('GitHub connections in one workspace', () => {
         [['first', 'Second'], [], undefined, 'first', 'organization'],
         [['first', 'Second'], [], ' second ', 'Second', 'organization'],
         // a fine-grained token lists no organizations
-        [[], [second], 'second', 'Second', 'organization'],
+        [[], [privateOf(second)], 'second', 'Second', 'organization'],
     ] as const)(
         'stores a separate token connection under the resolved account',
         async (orgs, reachable, organizationLogin, org, accountType) => {
@@ -301,7 +308,9 @@ describe('GitHub connections in one workspace', () => {
     it.each([
         ['unknown', ['first'], []],
         // a user account of that name is not the organization
-        ['second', [], [{ login: 'second', type: 'User' }]],
+        ['second', [], [privateOf({ login: 'second', type: 'User' })]],
+        // a public repository is readable by any token
+        ['second', [], [{ private: false, owner: second }]],
         ['', ['first'], []],
         [42, ['first'], []],
     ] as const)(

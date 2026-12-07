@@ -1086,7 +1086,8 @@ export class GithubService
 
     /**
      * The login of the organization, as GitHub spells it, when the token
-     * reaches one of its repositories; undefined otherwise.
+     * reaches one of its private repositories; undefined otherwise. A public
+     * repository is readable by any token, so it proves no access.
      */
     private async organizationReachedByToken(
         octokit: any,
@@ -1099,6 +1100,7 @@ export class GithubService
         for await (const { data } of pages) {
             const owner = data.find(
                 (repository) =>
+                    repository.private === true &&
                     repository.owner?.type === 'Organization' &&
                     repository.owner.login.toLowerCase() === login,
             )?.owner;
