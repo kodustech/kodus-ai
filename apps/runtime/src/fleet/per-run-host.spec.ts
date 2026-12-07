@@ -304,6 +304,39 @@ describe('the perRun host workflow', () => {
         expect(w.clock.t - before).toBeGreaterThanOrEqual(8 * 15_000);
     });
 
+    // A shard's host and a Run's both wait for the same room (dev 2026-12-07: one host in the account): whichever create came
+    // first after a host ended took it, and a shard that did kept the Run waiting for its whole suite. Runs go first.
+    it("a suite shard's host waiting for room does not take it while a Run in the pool waits for a machine, and takes it once none does", async () => {
+        const w = world({ boundKey: 'suite:org-a/s-1/0' });
+        const logged: Array<Record<string, unknown>> = [];
+        w.deps.log = (msg, meta) => void logged.push({ msg, ...meta });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-9', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-9', ttlMs: 100_000 });
+        const runGone = w.clock.t + 100_000;
+        w.provider.failNext('create', new ProviderError('quota_exceeded', 'instance_limit_reached', { status: 402 }));
+        const createdAt: number[] = [];
+        const create = w.provider.create.bind(w.provider);
+        w.provider.create = async (req) => (createdAt.push(w.clock.t), create(req));
+        await runPerRunHost(w.input, w.deps);
+        // The first create was refused for room; no other was sent while the Run asked for room.
+        expect(createdAt.length).toBe(2);
+        expect(createdAt[1]).toBeGreaterThanOrEqual(runGone);
+        expect(logged.some((l) => l.msg === 'fleet.host.yields_to_run')).toBe(true);
+    });
+
+    it("a Run's host waiting for room does not yield to another Run: only a suite shard's does", async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 300_000);
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-9', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-9', ttlMs: 300_000 });
+        w.provider.failNext('create', new ProviderError('quota_exceeded', 'instance_limit_reached', { status: 402 }));
+        const createdAt: number[] = [];
+        const create = w.provider.create.bind(w.provider);
+        w.provider.create = async (req) => (createdAt.push(w.clock.t), create(req));
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(createdAt.length).toBe(2);
+        // Asked again one room wait later, not after the other Run.
+        expect(createdAt[1] - createdAt[0]).toBeLessThan(60_000);
+    });
+
     it('a create the account stays too full for fails provider_unavailable at the pool\'s room deadline, never provider_refused', async () => {
         // roomWaitSeconds 900: the room deadline is the boot window, as before the knob existed.
         const w = world({ perRun: { roomWaitSeconds: 900 } });

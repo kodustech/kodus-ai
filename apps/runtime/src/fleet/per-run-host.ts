@@ -294,6 +294,17 @@ export const ADOPT_WAIT_MS = 10 * 60_000;
 /** A Run's bound key (`run:<org>/<run>`); a suite shard's host never waits for a template (e2e-suites.md section 5). */
 const RUN_BOUND_PREFIX = 'run:';
 
+/** A Run of the pool still asks for a machine: its demand has no host yet, or its host was asked for and has no machine (it waits for room or its template). */
+async function runWaitsForMachine(poolId: string, d: PerRunHostDeps): Promise<boolean> {
+    for (const demand of await d.store.openDemand(poolId)) {
+        if (!demand.boundKey.startsWith(RUN_BOUND_PREFIX)) continue;
+        if (!demand.hostId) return true;
+        const host = await d.store.host(demand.hostId);
+        if (host && host.state === 'requested' && !host.providerId) return true;
+    }
+    return false;
+}
+
 /** A warm host has nothing to be made from (its environment's template is gone): nothing was made, nothing failed. */
 class WarmNotNeeded extends Error {}
 
@@ -420,8 +431,16 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
             : undefined;
     // The last time the loop saw, and the wait it went to: when the create that went through was sent (never a step of its own).
     let madeAt = startedAt;
+    let waitedForRoom = false;
     for (let attempt = 0; ; attempt++) {
+        const yields = waitedForRoom && !boundKey.startsWith(RUN_BOUND_PREFIX);
         const r = await d.step(`create:${attempt}`, async () => {
+            // A suite shard's host that waits for room leaves it to a Run of the pool that waits for a machine (the reconcile
+            // pass orders the same way): the room a host's end frees goes to the Run, and the shard asks again a wait later.
+            if (yields && (await runWaitsForMachine(poolId, d))) {
+                d.log?.('fleet.host.yields_to_run', { hostId, poolId, attempt });
+                return { ok: false as const, retryAfterMs: Math.max(t.pollMs, ROOM_WAIT_MS), code: 'run_waits_for_room', room: true };
+            }
             try {
                 const token = openSecret(sealed.sealed, d.sealKey, hostId);
                 const host = await provider.create({
@@ -462,6 +481,7 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
         if (r.ok) return { host: r.host, madeAt };
         if ('fatal' in r && r.fatal) throw new HostFailed(r.fatal);
         const waitsForRoom = 'room' in r && r.room === true;
+        waitedForRoom = waitsForRoom;
         // The step kept a bare number before it also read whether the Run still asks (a workflow resumed from then has no `asked`: it asks).
         const seen = await d.step(`clock.create:${attempt}`, async (): Promise<{ now: number; asked: boolean } | number> => ({ now: d.now(), asked: waitsForRoom ? await d.store.demandLive(poolId, boundKey) : true }));
         const now = typeof seen === 'number' ? seen : seen.now;
