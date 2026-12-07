@@ -25,7 +25,10 @@ import (
 //     imports it; so does a seed whose state is new (evicted, or a cell that
 //     never had it).
 //
-// The builder never sees the store: the cell moves the files. Only a seeding
+// Without the flag, a claim whose image-store grant has cache scope gets the
+// same pull with the grant (cache_grant_pull.go) when its builder does not
+// hold the credential. The builder never sees the store: the cell moves the
+// files. Only a seeding
 // setup pushes (S-52): a pull request reads the default branch's layers and
 // writes nothing that outlives it.
 
@@ -61,12 +64,41 @@ func (d *Driver) remoteKey(org, env, service string) remotecache.Key {
 	return remotecache.Key{Org: org, Env: env, Service: service}
 }
 
+// cacheSource is one place the cell pulls an environment's cache from into
+// dir (which must not exist), as a BuildKit local cache.
+type cacheSource struct {
+	name string
+	pull func(ctx context.Context, dir string) (remotecache.Stats, error)
+}
+
+// cacheSources are where the cell may pull the machine's cache from, in
+// order: the flag's store, then the claim's grant when the builder does not
+// hold it (cache_grant_pull.go). The builder never sees either.
+func (d *Driver) cacheSources(machine, org, env, service string) []cacheSource {
+	var out []cacheSource
+	if d.remote != nil {
+		out = append(out, cacheSource{"flag", func(ctx context.Context, dir string) (remotecache.Stats, error) {
+			return d.remote.Pull(ctx, d.remoteKey(org, env, service), dir)
+		}})
+	}
+	if creds, repo, ok := d.cellGrantOf(machine); ok {
+		out = append(out, cacheSource{"grant", func(ctx context.Context, dir string) (remotecache.Stats, error) {
+			return pullGrantCache(ctx, creds, repo, service, dir)
+		}})
+	}
+	return out
+}
+
 // pullRemote makes the remote cache of (org, env, service) the environment's
 // exported cache on this cell, unless one is already there. It returns
 // whether it pulled one; a failure is logged and the build runs as it would
 // have (cold).
 func (d *Driver) pullRemote(ctx context.Context, machine, org, env, service string) bool {
-	if d.remote == nil || org == "" || env == "" {
+	if org == "" || env == "" {
+		return false
+	}
+	sources := d.cacheSources(machine, org, env, service)
+	if len(sources) == 0 {
 		return false
 	}
 	dir := d.envCacheDir(ctx, org, env, service)
@@ -100,38 +132,49 @@ func (d *Driver) pullRemote(ctx context.Context, machine, org, env, service stri
 		release()
 		return true
 	}
+	for _, src := range sources {
+		if d.pullFrom(ctx, machine, service, dir, src) {
+			return true
+		}
+	}
+	return false
+}
+
+// pullFrom pulls one source's cache into the environment's exported cache dir.
+func (d *Driver) pullFrom(ctx context.Context, machine, service, dir string, src cacheSource) bool {
 	d.transfers.mu.Lock()
 	d.transfers.seq++
 	tmp := filepath.Join(d.workDir(), "cache", "pull", machine+"-"+service+"-"+strconv.Itoa(d.transfers.seq))
 	d.transfers.mu.Unlock()
+	log := d.log().With("machine", machine, "service", service, "from", src.name)
 	if err := os.MkdirAll(filepath.Dir(tmp), 0o700); err != nil {
-		d.log().Warn("build.cache.remote.pull_failed", "machine", machine, "service", service, "err", err)
+		log.Warn("build.cache.remote.pull_failed", "err", err)
 		return false
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	pctx, cancel := context.WithTimeout(ctx, remotecache.DefaultPullTimeout)
 	defer cancel()
 	began := time.Now()
-	st, err := d.remote.Pull(pctx, d.remoteKey(org, env, service), tmp)
+	st, err := src.pull(pctx, tmp)
 	switch {
 	case errors.Is(err, remotecache.ErrNotFound):
-		d.log().Info("build.cache.remote.none", "machine", machine, "service", service)
+		log.Info("build.cache.remote.none")
 		return false
 	case err != nil:
-		d.log().Warn("build.cache.remote.pull_failed", "machine", machine, "service", service, "ms", time.Since(began).Milliseconds(), "err", err)
+		log.Warn("build.cache.remote.pull_failed", "ms", time.Since(began).Milliseconds(), "err", err)
 		return false
 	}
 	// The builder reads it read-only, as its own export: every entry the
 	// builder's (the pull wrote only directories and regular files).
 	if err := d.builderOwnedTree(tmp); err != nil {
-		d.log().Warn("build.cache.remote.pull_failed", "machine", machine, "service", service, "err", err)
+		log.Warn("build.cache.remote.pull_failed", "err", err)
 		return false
 	}
 	if err := d.caches.Promote(tmp, dir); err != nil {
-		d.log().Warn("build.cache.remote.pull_failed", "machine", machine, "service", service, "err", err)
+		log.Warn("build.cache.remote.pull_failed", "err", err)
 		return false
 	}
-	d.log().Info("build.cache.remote.pulled", "machine", machine, "service", service, "blobs", st.Blobs, "bytes", st.Bytes, "ms", time.Since(began).Milliseconds())
+	log.Info("build.cache.remote.pulled", "blobs", st.Blobs, "bytes", st.Bytes, "ms", time.Since(began).Milliseconds())
 	return true
 }
 
