@@ -68,6 +68,7 @@ import {
     resolvedRuntimePolicy,
 } from "./_components/proof-policy-control";
 import { RoutingPrPreview } from "./_components/routing-pr-preview";
+import { RepositoryFlowsRouting } from "./_components/repository-flows-routing";
 import {
     runtimePolicySummary,
     type RuntimePolicy,
@@ -586,6 +587,9 @@ function RoutingSettings() {
                 <ProofPolicyControl
                     disabled={!canEdit || saving}
                     policy={currentRuntimePolicy}
+                />
+                <RepositoryFlowsRouting
+                    repositoryId={globalScope ? null : repositoryId}
                 />
             </CardContent>
         </Card>
