@@ -1,6 +1,8 @@
 import { readFileSync, statSync } from 'fs';
 import { request as httpsRequest } from 'https';
 
+import { createLogger } from '@libs/core/log/logger';
+
 import { RuntimeSecretVaultUnavailableError, type RuntimeSecretVaultPort } from '../domain/secrets';
 
 /**
@@ -8,7 +10,8 @@ import { RuntimeSecretVaultUnavailableError, type RuntimeSecretVaultPort } from 
  * create, update, patch and delete org secrets under
  * <mount>/data/orgs/<org>/secrets/<id>, and read none. Requests carry no
  * value in a URL, and no backend text crosses back: a failure is a fixed
- * RuntimeSecretVaultUnavailableError.
+ * RuntimeSecretVaultUnavailableError, logged once (JSON, stdout) as
+ * runtime.secrets.vault_unavailable with the operation and that fixed cause.
  */
 export interface OpenBaoSecretVaultConfig {
     /** https origin, e.g. https://runtime-openbao:8200. */
@@ -56,6 +59,9 @@ interface BaoResponse {
     body: string;
 }
 
+/** The part of the API logger this adapter uses (createLogger). */
+type VaultLogger = { error(args: { message: string; context: string; metadata?: Record<string, unknown> }): void };
+
 export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
     readonly configured = true;
     private token?: { value: string; renewAt: number };
@@ -63,34 +69,55 @@ export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
     constructor(
         private readonly config: OpenBaoSecretVaultConfig,
         private readonly now: () => number = Date.now,
+        private readonly logger: VaultLogger = createLogger(OpenBaoSecretVault.name),
     ) {}
 
-    async write(organizationId: string, secretId: string, secret: { value: string; hosts: string[] }) {
-        // The injector refuses a record that is not exactly these four fields, for this org and id.
-        const res = await this.authed('POST', this.dataPath(organizationId, secretId), 'application/json', {
-            data: { value: secret.value, hosts: secret.hosts, organizationId, secretId },
+    write(organizationId: string, secretId: string, secret: { value: string; hosts: string[] }) {
+        return this.logged('write', organizationId, async () => {
+            // The injector refuses a record that is not exactly these four fields, for this org and id.
+            const res = await this.authed('POST', this.dataPath(organizationId, secretId), 'application/json', {
+                data: { value: secret.value, hosts: secret.hosts, organizationId, secretId },
+            });
+            if (res.status !== 200 && res.status !== 204) throw new RuntimeSecretVaultUnavailableError(`write answered ${res.status}`);
         });
-        if (res.status !== 200 && res.status !== 204) throw new RuntimeSecretVaultUnavailableError(`write answered ${res.status}`);
     }
 
-    async writeEnvironment(organizationId: string, environmentId: string, ref: string, version: number, value: string) {
-        const secretId = this.segment(ref + '-v' + version);
-        const path = `/v1/${this.config.mount}/data/runtime/${this.segment(organizationId)}/${this.segment(environmentId)}/${secretId}`;
-        const res = await this.authed('POST', path, 'application/json', {
-            options: { cas: 0 }, data: { organizationId, environmentId, secretId, value, expiresAt: '9999-12-31T23:59:59Z' },
+    writeEnvironment(organizationId: string, environmentId: string, ref: string, version: number, value: string) {
+        return this.logged('writeEnvironment', organizationId, async () => {
+            const secretId = this.segment(ref + '-v' + version);
+            const path = `/v1/${this.config.mount}/data/runtime/${this.segment(organizationId)}/${this.segment(environmentId)}/${secretId}`;
+            const res = await this.authed('POST', path, 'application/json', {
+                options: { cas: 0 }, data: { organizationId, environmentId, secretId, value, expiresAt: '9999-12-31T23:59:59Z' },
+            });
+            if (res.status !== 200) throw new RuntimeSecretVaultUnavailableError(`environment write answered ${res.status}`);
         });
-        if (res.status !== 200) throw new RuntimeSecretVaultUnavailableError('Environment credential write failed');
     }
 
-    async setHosts(organizationId: string, secretId: string, hosts: string[]) {
-        const res = await this.authed('PATCH', this.dataPath(organizationId, secretId), 'application/merge-patch+json', { data: { hosts } });
-        if (res.status !== 200 && res.status !== 204) throw new RuntimeSecretVaultUnavailableError(`patch answered ${res.status}`);
+    setHosts(organizationId: string, secretId: string, hosts: string[]) {
+        return this.logged('setHosts', organizationId, async () => {
+            const res = await this.authed('PATCH', this.dataPath(organizationId, secretId), 'application/merge-patch+json', { data: { hosts } });
+            if (res.status !== 200 && res.status !== 204) throw new RuntimeSecretVaultUnavailableError(`patch answered ${res.status}`);
+        });
     }
 
-    async delete(organizationId: string, secretId: string) {
-        const res = await this.authed('DELETE', `/v1/${this.config.mount}/metadata/orgs/${this.segment(organizationId)}/secrets/${this.segment(secretId)}`);
-        // 404: already gone, which is what a delete wants.
-        if (res.status !== 204 && res.status !== 200 && res.status !== 404) throw new RuntimeSecretVaultUnavailableError(`delete answered ${res.status}`);
+    delete(organizationId: string, secretId: string) {
+        return this.logged('delete', organizationId, async () => {
+            const res = await this.authed('DELETE', `/v1/${this.config.mount}/metadata/orgs/${this.segment(organizationId)}/secrets/${this.segment(secretId)}`);
+            // 404: already gone, which is what a delete wants.
+            if (res.status !== 204 && res.status !== 200 && res.status !== 404) throw new RuntimeSecretVaultUnavailableError(`delete answered ${res.status}`);
+        });
+    }
+
+    /** One log line per failed operation: its name, the org, and the adapter's own fixed cause (never backend text, a value or a path). */
+    private async logged(operation: string, organizationId: string, fn: () => Promise<void>): Promise<void> {
+        try {
+            await fn();
+        } catch (e) {
+            if (e instanceof RuntimeSecretVaultUnavailableError) {
+                this.logger.error({ message: 'runtime.secrets.vault_unavailable', context: OpenBaoSecretVault.name, metadata: { operation, organizationId, cause: e.message } });
+            }
+            throw e;
+        }
     }
 
     private dataPath(organizationId: string, secretId: string) {
