@@ -107,6 +107,12 @@ type Config struct {
 	// (-disk-per-run-free-gb): under DiskMinFreeBytes+DiskPerRunBytes no
 	// workload is created. Zero: one floor, twice the floor in all.
 	DiskPerRunBytes int64
+	// PruneHostBuildCache lets the disk watchdog prune the host Docker's own
+	// build cache (docker builder prune) after the cell's BuildKit states
+	// (-gvisor-prune-host-build-cache). The cell never builds with the host's
+	// builder, so that cache is someone else's: only a host the cell has to
+	// itself (a fleet host) turns it on. False: only the cell's own states.
+	PruneHostBuildCache bool
 	// BuildStateMinFreeBytes: below this free space on the cell's disk, the
 	// environment states nobody holds that are cheapest to keep are removed
 	// (buildstate/cost.go), then exported caches no build reads.

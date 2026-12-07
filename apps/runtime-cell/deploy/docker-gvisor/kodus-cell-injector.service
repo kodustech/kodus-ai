@@ -1,0 +1,59 @@
+# Kody Runtime cell: credential injector (cmd/injector). It terminates a
+# claim's TLS to a credentialed host with the cell's injector CA, swaps an org
+# secret's placeholder for the value it reads from OpenBao, and goes on over
+# its own verified TLS. Runs in the holder image with the binary of the
+# installed cell release mounted read-only, on Docker's default bridge (its
+# way out, its control port on this host's loopback only) and on the cell's
+# internal enforcers network, where it listens at a fixed address and takes
+# PROXY v1 from the egress's address only. The container is created, joined
+# to that network, then started, so the address exists before it binds it.
+#
+# It holds org secrets, so it holds nothing else: uid 65532 (its config is
+# chowned to it before each start; a -vault-dir or -vault-admin-socket given
+# through INJECTOR_DOCKER_ARGS must be that uid's too), no capability (it
+# binds no port under 1024), no new privileges, a read-only root with a small
+# /tmp, and bounded memory, tasks and logs.
+#
+# Placeholders: kodus-installer cell-host.sh (render_unit) substitutes each
+# placeholder below, in comments too, and refuses a unit with one left.
+#   @DOCKER@   the host's docker, an absolute path
+[Unit]
+Description=Kody Runtime cell credential injector
+Documentation=https://github.com/kodustech/kodus-installer/blob/main/docs/runtime.md
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+PartOf=kodus-cell.target
+
+[Service]
+Slice=kodus-cell.slice
+EnvironmentFile=/etc/kodus/cell/cell.env
+ExecStartPre=-@DOCKER@ rm -f kodus-cell-injector
+# Made by whichever of the injector and the egress starts first; an existing one is kept.
+ExecStartPre=-@DOCKER@ network create --internal --subnet ${ENFORCERS_SUBNET} kodus-cell-enforcers
+ExecStartPre=/bin/chown -R 65532:65532 /etc/kodus/cell/injector
+ExecStartPre=@DOCKER@ create --rm --name kodus-cell-injector --label kodus.cell.component=injector \
+  --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+  --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m \
+  --pids-limit 2048 --memory 1g --memory-swap 1g \
+  --log-driver local --log-opt max-size=10m --log-opt max-file=3 \
+  -p 127.0.0.1:9445:9445 \
+  -v /etc/kodus/cell/injector:/etc/kodus/injector:ro \
+  -v /opt/kodus-cell/current/bin/injector:/usr/local/bin/kodus-injector:ro \
+  $INJECTOR_DOCKER_ARGS ${HOLDER_IMAGE} \
+  /usr/local/bin/kodus-injector -listen ${INJECTOR_ENFORCER_IP}:8443 -trusted-proxies ${EGRESS_ENFORCER_IP} \
+  -control :9445 -agent-cn ${CELL_ID} $INJECTOR_ARGS
+ExecStartPre=@DOCKER@ network connect --ip ${INJECTOR_ENFORCER_IP} kodus-cell-enforcers kodus-cell-injector
+ExecStart=@DOCKER@ start -a kodus-cell-injector
+ExecStop=@DOCKER@ stop -t 10 kodus-cell-injector
+Restart=on-failure
+RestartSec=5
+# The unit only runs docker and chown: no new privileges, no realtime, the
+# host's own architecture, no personality change.
+NoNewPrivileges=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=kodus-cell.target

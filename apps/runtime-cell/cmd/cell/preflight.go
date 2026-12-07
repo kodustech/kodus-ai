@@ -40,8 +40,8 @@ type preflightProbes struct {
 	free   preflight.FreeFunc
 	now    func() time.Time
 	// clock is preflight.KernelClockSynced.
-	clock    func() (bool, error)
-	memTotal func() (int, error)
+	clock  func() (bool, error)
+	memory func() (hostMemory, error)
 	// hostState is hostcheck.Probe on "/" under the policy.
 	hostState func(policy string) hostcheck.State
 	// runtimeVersion runs a runtime binary's --version.
@@ -62,7 +62,7 @@ type preflightProbes struct {
 func hostPreflightProbes() preflightProbes {
 	return preflightProbes{
 		host: probeHost(), getenv: os.Getenv, docker: preflightDocker{}, free: preflight.FreeBytes, now: time.Now,
-		clock: preflight.KernelClockSynced, memTotal: readMemTotalMB,
+		clock: preflight.KernelClockSynced, memory: readHostMemory,
 		hostState:        func(policy string) hostcheck.State { return hostcheck.Probe(nil, "/", policy) },
 		runtimeVersion:   runtimeVersion,
 		declaredRuntimes: func() ([]string, error) { return declaredDockerRuntimes(dockerDaemonConfig) },
@@ -225,8 +225,8 @@ func checkDockerGVisorHost(ctx context.Context, r *preflight.Report, st settings
 	}
 	r.Add(preflight.CheckGVisor(ctx, p.docker, g, p.free)...)
 	if st.MemoryAdmission {
-		mb, err := allocatableMemoryMB(st.MemoryAllocatableMB, st.MemoryReserveMB, p.memTotal)
-		r.Add(preflight.Memory(required, mb, err))
+		b, err := allocatableMemoryMB(st.MemoryAllocatableMB, st.MemoryReserveMB, p.memory)
+		r.Add(preflight.Memory(required, b.AllocatableMB, err))
 	}
 	if !network {
 		r.Notes = append(r.Notes, "docker-gvisor: the images (-gvisor-holder-image and the others) are pulled when first used, and -gvisor-egress-container is joined per claim; neither is checked here (cell preflight -network checks both)")
@@ -257,8 +257,8 @@ func checkMicroVMHost(r *preflight.Report, st settings, cellID string, p preflig
 		"an environment's first machine needs a -firecracker-data-gb data disk and is refused without room for it",
 		"give the state disk more room, or lower -firecracker-data-gb", p.free))
 	if st.MemoryAdmission {
-		mb, err := allocatableMemoryMB(st.MemoryAllocatableMB, st.MemoryReserveMB, p.memTotal)
-		r.Add(preflight.Memory(false, mb, err))
+		b, err := allocatableMemoryMB(st.MemoryAllocatableMB, st.MemoryReserveMB, p.memory)
+		r.Add(preflight.Memory(false, b.AllocatableMB, err))
 	}
 }
 

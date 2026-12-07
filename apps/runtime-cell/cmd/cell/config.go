@@ -279,7 +279,8 @@ type settings struct {
 	GVisorToolLayerBudgetGB int
 	// MemoryAdmission takes a claim only when its memory fits what the cell
 	// may commit (ADR-070): MemoryAllocatableMB, else the host's memory less
-	// MemoryReserveMB. Only for a driver whose claims share the host
+	// MemoryReserveMB (memoryReserveAuto: what the host uses at start plus
+	// memoryHeadroomMB, memory.go). Only for a driver whose claims share the host
 	// (docker-gvisor, and microvm under -isolation-backend firecracker).
 	MemoryAdmission     bool
 	MemoryReserveMB     int
@@ -338,8 +339,11 @@ type settings struct {
 	// build-state volume's sparse file; DiskReadyGrace how long a claim that
 	// turned ready is spared as a disk victim.
 	DiskPerRunFreeGB int
-	DiskOuterPath    string
-	DiskReadyGrace   time.Duration
+	// GVisorPruneHostBuildCache: the watchdog may prune the host Docker's
+	// build cache, which is never the cell's (dockergvisor Config.PruneHostBuildCache).
+	GVisorPruneHostBuildCache bool
+	DiskOuterPath             string
+	DiskReadyGrace            time.Duration
 	// GVisorBrowserImage is the browser runner (browser-runner/, ADR-071),
 	// by digest; empty: no browser runner, and browser probes are refused
 	// with browser_unavailable as before.
@@ -426,6 +430,7 @@ func (s *settings) register(fs *flag.FlagSet) {
 	fs.StringVar(&s.DockerDataRoot, "docker-data-root", "/var/lib/docker", "docker-gvisor: Docker's data root (daemon.json data-root), whose free space the disk watchdog reads")
 	fs.IntVar(&s.DiskMinFreeGB, "disk-min-free-gb", 5, "docker-gvisor: under this much free space in -docker-data-root the cell stops its claims (a booting one fails as resources/cell_disk_full) before the disk fills for every tenant; under twice it on that disk or the work directory's, no workload is created and a running build stops (resources/disk_capacity), and the one claim whose disk grew the most is stopped (resources/disk_top_writer); 0: no watchdog")
 	fs.IntVar(&s.DiskPerRunFreeGB, "disk-per-run-free-gb", 0, "docker-gvisor: the room one more Run needs above -disk-min-free-gb: under floor plus this, no workload is created, the watchdog's relief ladder runs (fstrim, build cache, reclaim) and a victim may be picked; 0: one floor, so twice the floor in all")
+	fs.BoolVar(&s.GVisorPruneHostBuildCache, "gvisor-prune-host-build-cache", false, "docker-gvisor: the disk watchdog also prunes the host Docker's build cache (docker builder prune), after the cell's own BuildKit states; the cell never builds with the host's builder, so that cache belongs to whoever else uses the host: set it only on a host the cell has to itself")
 	fs.StringVar(&s.DiskOuterPath, "disk-outer-path", "", "docker-gvisor: a path on the OUTER filesystem, the one that holds the sparse file of the build-state volume; the watchdog works with the smaller free space of it and -docker-data-root, because the sparse file can be full while the inner filesystem shows room; empty: only the inner disk")
 	fs.DurationVar(&s.DiskReadyGrace, "disk-ready-grace", agent.DefaultReadyGrace, "docker-gvisor: a claim that turned ready this recently is never the watchdog's victim, unless nothing else is left (logged as an alarm with the reason)")
 	fs.StringVar(&s.GVisorBuildStateKeep, "gvisor-build-state-keep", "20GB", "docker-gvisor: what BuildKit's GC keeps in one environment's state")
@@ -437,7 +442,7 @@ func (s *settings) register(fs *flag.FlagSet) {
 	fs.StringVar(&s.GVisorBakeShareAuthFile, "gvisor-bake-share-auth-file", "", "docker-gvisor: a file holding user:password for -gvisor-bake-share and -gvisor-bake-share-pull; empty: no credential")
 	fs.StringVar(&s.GVisorBuildCacheRemoteAuthFile, "gvisor-build-cache-remote-auth-file", "", "docker-gvisor: a file holding user:password for -gvisor-build-cache-remote; empty: no credential")
 	fs.StringVar(&s.GVisorMemLimit, "gvisor-mem-limit", "", "docker-gvisor: the memory limit of every service and build whose claim asks no size, as docker takes it (4g when empty; a large Go or JS build needs more)")
-	fs.StringVar(&s.GVisorMemMax, "gvisor-mem-max", "", "docker-gvisor: the most memory one claim may ask for its builds and services (an environment's machine size), as docker takes it (empty: the memory the host lets the cell commit, MemTotal less -memory-reserve-mb, never below -gvisor-mem-limit); a claim that asks more is refused with size_unavailable")
+	fs.StringVar(&s.GVisorMemMax, "gvisor-mem-max", "", "docker-gvisor: the most memory one claim may ask for its builds and services (an environment's machine size), as docker takes it (empty: the memory the host lets the cell commit, MemTotal less -memory-reserve-mb or -memory-allocatable-mb, never below -gvisor-mem-limit); a claim that asks more is refused with size_unavailable")
 	fs.BoolVar(&s.GVisorGoldenData, "gvisor-golden-data", true, "docker-gvisor: a round reset gives postgres a copy of the machine's first-boot data instead of a new initdb and seed, where nothing of the app ran before it (false: recreate every round)")
 	fs.BoolVar(&s.GVisorWarmForkReset, "gvisor-warm-fork-reset", false, "docker-gvisor: while a Run's round runs, boot a second copy of its compose project (a warm spare: the machine's images, the bake's and golden data) beside it, so the next reset swaps it in instead of starting every service again; a spare boots only when the memory admission has room for the claim's memory again and is dropped the moment a claim needs it; any failure resets as before and keeps that machine's resets that way; needs -memory-admission and -gvisor-claim-limits off")
 	fs.BoolVar(&s.GVisorToolLayer, "gvisor-toollayer", false, "docker-gvisor: keep tool layers: a custom agent's CLI is built once per org in a clean builder sandbox (no PR code, no secret, one registry host) and mounted read-only at /opt/kcli/<id> into that org's review sandboxes, which then skip the install; any miss or error installs as before. Needs -gvisor-sandbox-image, and announces toolLayers only when the cell can read that image's content digest")
@@ -447,8 +452,8 @@ func (s *settings) register(fs *flag.FlagSet) {
 	fs.DurationVar(&s.GVisorHealthStart, "gvisor-health-start-interval", 0, "docker-gvisor: how often a starting service's healthcheck runs until it first passes, on every boot and round reset (0: 200ms; negative: as the compose file says)")
 	fs.StringVar(&s.GVisorMemReady, "gvisor-mem-ready", "", "docker-gvisor under -gvisor-claim-limits: the least ceiling a ready claim keeps once its ceiling settles, as docker takes it (2g when empty, never above the claim's own memory); without claim limits a claim is counted at its memory, which its services share")
 	fs.BoolVar(&s.MemoryAdmission, "memory-admission", true, "docker-gvisor and firecracker: take a claim only when its memory fits what the cell may commit (docker-gvisor: a claim at its memory, which its services share, settled lower once ready under claim limits; firecracker: a booting claim at its VMMs' memory.max, a ready one at its guests' and VMMs' memory); a claim that does not fit waits in the worker (ADR-070)")
-	fs.IntVar(&s.MemoryReserveMB, "memory-reserve-mb", 1024, "memory the admission leaves to the host (Docker, the cell, the egress and mirror containers), in MB, from the host's MemTotal")
-	fs.IntVar(&s.MemoryAllocatableMB, "memory-allocatable-mb", 0, "memory the cell may commit to claims, in MB; 0: the host's MemTotal less -memory-reserve-mb")
+	fs.IntVar(&s.MemoryReserveMB, "memory-reserve-mb", memoryReserveAuto, "memory the admission leaves to the host (Docker, the cell, the egress and mirror containers, and anything else the host runs), in MB, from the host's MemTotal; -1: what the host already uses when the cell starts (MemTotal less MemAvailable) plus 1024, so a host shared with other services keeps their memory")
+	fs.IntVar(&s.MemoryAllocatableMB, "memory-allocatable-mb", 0, "memory the cell may commit to claims, in MB; 0: the host's MemTotal less -memory-reserve-mb (it overrides -memory-reserve-mb)")
 	fs.IntVar(&s.GVisorMaxBuilds, "gvisor-max-builds", 0, "docker-gvisor: how many image builds the cell runs at once, whichever claims they are for (each builder takes its claim's CPUs, 2 by default); a build past it waits for a slot (0: half the host's CPUs, at least one)")
 	fs.IntVar(&s.GVisorClaimBuilds, "gvisor-claim-builds", 0, "docker-gvisor: how many of one claim's image builds run at once, at most 4 (0: 4); they share the claim's memory, each at least 2 GB, so a smaller claim runs fewer, and a setup that seeds the build state builds one at a time; the cell's -gvisor-max-builds still bounds every claim together")
 	fs.IntVar(&s.GVisorCPUsMax, "gvisor-cpus-max", 0, "docker-gvisor: the most CPUs one claim may ask for its builds and services (0: the host's CPU count, never below the default 2)")

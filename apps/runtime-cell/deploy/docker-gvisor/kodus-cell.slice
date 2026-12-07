@@ -1,0 +1,27 @@
+# The cell's slice: kodus-cell.service, kodus-cell-egress.service and
+# kodus-cell-injector.service run in it (Slice=kodus-cell.slice), so the
+# agent and the docker commands its units run never take more of a shared
+# host than the operator gave the cell. The egress and injector containers are
+# dockerd's children, not the units': each is bounded by its own --memory,
+# --pids-limit (their units). A claim's containers are bounded by memory
+# admission and, with -gvisor-claim-limits required, by its own budget under
+# the claim root slice, a top-level slice of its own (not under this one).
+#
+# Placeholders: kodus-installer cell-host.sh (render_unit) substitutes each
+# placeholder below, in comments too, and refuses a unit with one left.
+#   @MEMORY_MAX@  MemoryMax= of the slice, e.g. 4G (infinity: none)
+#   @CPU_QUOTA@   CPUQuota= of the slice, e.g. 200% (empty: none)
+#   @TASKS_MAX@   TasksMax= of the slice, e.g. 8192 (infinity: none)
+# The slice is started by the units that name it: never enable it.
+[Unit]
+Description=Kody Runtime cell (agent, egress, injector)
+Documentation=https://github.com/kodustech/kodus-installer/blob/main/docs/runtime.md
+Before=slices.target
+
+[Slice]
+MemoryAccounting=yes
+MemoryMax=@MEMORY_MAX@
+CPUAccounting=yes
+CPUQuota=@CPU_QUOTA@
+TasksAccounting=yes
+TasksMax=@TASKS_MAX@

@@ -66,13 +66,13 @@ func cellFiles(t *testing.T) (dir string) {
 // memory, a synchronized clock, nothing the shared policy refuses.
 func testProbes(t *testing.T) preflightProbes {
 	return preflightProbes{
-		host:     testHost(isolation.GVisor),
-		getenv:   func(string) string { return "" },
-		docker:   preflightDockerFake{runtimes: []string{"runc", "runsc"}},
-		free:     func(string) (uint64, error) { return 200 << 30, nil },
-		now:      time.Now,
-		clock:    func() (bool, error) { return true, nil },
-		memTotal: func() (int, error) { return 16384, nil },
+		host:   testHost(isolation.GVisor),
+		getenv: func(string) string { return "" },
+		docker: preflightDockerFake{runtimes: []string{"runc", "runsc"}},
+		free:   func(string) (uint64, error) { return 200 << 30, nil },
+		now:    time.Now,
+		clock:  func() (bool, error) { return true, nil },
+		memory: func() (hostMemory, error) { return hostMemory{TotalMB: 16384, AvailableMB: 15360}, nil },
 		hostState: func(policy string) hostcheck.State {
 			return hostcheck.State{Policy: policy, SMT: "off", KSM: "off", Swap: "off"}
 		},
