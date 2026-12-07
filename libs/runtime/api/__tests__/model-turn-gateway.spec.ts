@@ -74,7 +74,7 @@ class Receipts {
         old.response = response;
     }
 }
-async function setup(perRun = 20_000) {
+async function setup(perRun = 20_000, claims: { fork?: boolean } = {}, usage = new InMemoryLlmUsage()) {
     const r = run({ state: 'testing' });
     const plain = signRunToken(
         {
@@ -86,12 +86,12 @@ async function setup(perRun = 20_000) {
             prNumber: r.prNumber,
             maxTokens: 20_000,
             exp: NOW.getTime() / 1000 + 3600,
+            ...claims,
         },
         SECRET,
     );
     const sealedToken = sealSecret(plain, sealingKeyFrom(SEAL_KEY), r.runId);
-    const usage = new InMemoryLlmUsage(),
-        receipts = new Receipts();
+    const receipts = new Receipts();
     const provider = {
         complete: jest.fn(async (input: any) => {
             const lease = await input.modelCallBudget.before({
@@ -382,6 +382,27 @@ describe('fixed Runtime model-turn gateway', () => {
         ).rejects.toBeInstanceOf(HttpException);
         expect(h.provider.complete).not.toHaveBeenCalled();
         expect(h.usage.rows).toEqual([]);
+    });
+    it("a fork Run's turns count on the org's fork share and stop there, before the provider, while the org's own Runs keep the rest of the day", async () => {
+        // setup(): 40_000 a day for the org, so a quarter (10_000) for every fork Run of the org together.
+        const counted = await setup(20_000, { fork: true });
+        await counted.uc.execute(counted.input);
+        expect(counted.usage.rows).toEqual([expect.objectContaining({ runId: counted.r.runId, fork: true, pending: false })]);
+
+        const usage = new InMemoryLlmUsage();
+        await usage.record({ runId: 'fork-1', organizationId: counted.r.organizationId, repositoryId: counted.r.repositoryId, prNumber: 1, task: 'runtime.plan', inputTokens: 10_000, outputTokens: 0, at: NOW, fork: true });
+        const fork = await setup(20_000, { fork: true }, usage);
+        const e = await fork.uc.execute(fork.input).catch((err: unknown) => err);
+        expect(e).toBeInstanceOf(HttpException);
+        expect(e.getStatus()).toBe(429);
+        expect(e.getResponse()).toMatchObject({ code: 'llm_budget_exceeded', details: { scope: 'org_day', limit: 10_000 } });
+        expect(fork.provider.complete).not.toHaveBeenCalled();
+        expect(usage.rows.filter((row) => row.runId === fork.r.runId)).toEqual([]);
+
+        const member = await setup(20_000, {}, usage);
+        await member.uc.execute(member.input);
+        expect(member.provider.complete).toHaveBeenCalledTimes(1);
+        expect(usage.rows.find((row) => row.runId === member.r.runId)).not.toHaveProperty('fork');
     });
     it('refuses a token budget before the provider and never returns raw provider diagnostics', async () => {
         const h = await setup();
