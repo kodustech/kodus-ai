@@ -21,8 +21,8 @@ export const PreviewSideSchema = z.enum(PREVIEW_SIDES);
  * A preview's life (§5.2). starting: a claim is booting; ready: routed and
  * served; sleeping: no claim (idle or past its ceiling), the next request
  * wakes it; blocked: it could not boot (capacity, setup); stopped: someone
- * stopped it, or a security event; expired: its record ended (7 days, PR
- * closed, a newer Run).
+ * stopped it, or a security event; expired: its record ended (1 day, PR
+ * closed or merged, a newer Run of the PR, a newer bake).
  */
 export const PREVIEW_STATES = ['starting', 'ready', 'sleeping', 'blocked', 'stopped', 'expired'] as const;
 export type PreviewState = (typeof PREVIEW_STATES)[number];
@@ -32,7 +32,7 @@ export const isOpenPreviewState = (s: string): boolean => s === 'starting' || s 
 /** Lifecycle (decision 3): idle stop, one start's ceiling, how long the record lives. */
 export const PREVIEW_IDLE_MINUTES = 15;
 export const PREVIEW_CEILING_MINUTES = 120;
-export const PREVIEW_RECORD_DAYS = 7;
+export const PREVIEW_RECORD_DAYS = 1;
 /** The edge reports a preview's traffic at most this often; the worker renews the lease on it. */
 export const PREVIEW_ACTIVITY_EVERY_MS = 60_000;
 
@@ -472,7 +472,7 @@ export const PREVIEW_REASONS = {
     newerSetup: 'The environment was set up again at a newer commit. Open its preview again.',
     security: 'Stopped by a security event on the preview machine. An owner can see it in the preview activity.',
     stopped: 'Stopped by a member.',
-    record: 'This preview has ended (it is kept 7 days). Open the newest Run.',
+    record: 'This preview has ended (it is kept 1 day). Open the newest Run.',
 } as const;
 
 // the org's preview settings (§8.4, §9.5), stored by the API (runtime_settings.preview)
@@ -597,6 +597,9 @@ export interface PreviewView {
 /** Audit actions (§6.7): grant and link actions belong to later phases' writers. */
 export const PREVIEW_AUDIT_ACTIONS = ['session_opened', 'session_refused', 'started', 'woken', 'slept', 'stopped', 'expired'] as const;
 export type PreviewAuditAction = (typeof PREVIEW_AUDIT_ACTIONS)[number];
+/** Why a preview expired, as its `expired` audit row names it (§5.2): one code per cause, never free text. */
+export const PREVIEW_EXPIRY_CAUSES = ['max_age', 'newer_run', 'pr_closed', 'newer_setup'] as const;
+export type PreviewExpiryCause = (typeof PREVIEW_EXPIRY_CAUSES)[number];
 /** Why a session was refused (runtime.preview.session reason). */
 export const PREVIEW_REFUSALS = ['no_access', 'other_org', 'expired', 'grant_invalid', 'grant_replayed', 'not_found'] as const;
 export type PreviewRefusal = (typeof PREVIEW_REFUSALS)[number];

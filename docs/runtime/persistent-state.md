@@ -89,7 +89,7 @@ pnpm's shared global store: it is per org here (section 5).
 
 - Worker: `apps/runtime/src/worker/preview/preview.service.ts`. `tick` sleeps a `ready` preview after the idle minutes
   or at the claim ceiling (`sleepOne`: state `sleeping`, `claimId`, `cellId`, `target` cleared, then `releaseClaim`),
-  wakes on `wakeRequestedAt` (`startAgain`), expires at `expiresAt` (created plus `PREVIEW_RECORD_DAYS` = 7), and `end`
+  wakes on `wakeRequestedAt` (`startAgain`), expires at `expiresAt` (created plus `PREVIEW_RECORD_DAYS` = 1 since 2026-12-07), and `end`
   (stopped, expired) releases. `LEASE_TTL_MINUTES.preview` 15, `HARD_EXPIRY_MINUTES.preview` 120. See
   [preview-urls.md](preview-urls.md) 5.2, 14, 15.
 - A wake is a new claim of consumer `preview`, booted from the environment's recorded setup at the preview's sha. It

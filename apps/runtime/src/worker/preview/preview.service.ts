@@ -12,6 +12,7 @@ import {
     PREVIEW_OFF_CODE,
     PREVIEW_REASONS,
     PREVIEW_RECORD_DAYS,
+    type PreviewExpiryCause,
     type PreviewOpen,
     type PreviewRef,
     type PreviewState,
@@ -219,7 +220,7 @@ export class PreviewService {
         // An environment's preview of a newer bake replaces the older one.
         if (!row.runId) {
             for (const old of await this.deps.store.openEnvironmentPreviews(row.organizationId, row.environmentId)) {
-                if (old.previewId !== row.previewId) await this.end(old, 'expired', PREVIEW_REASONS.newerSetup);
+                if (old.previewId !== row.previewId) await this.end(old, 'expired', PREVIEW_REASONS.newerSetup, { cause: 'newer_setup' });
             }
         }
         void this.track(this.start(row, this.now().getTime()));
@@ -235,7 +236,7 @@ export class PreviewService {
         let n = 0;
         for (const row of await this.deps.store.openPreviewsOfPullRequest(input.organizationId, input.repositoryId, input.prNumber)) {
             if (input.keepRunId && row.runId === input.keepRunId) continue;
-            if (await this.end(row, 'expired', input.why === 'pr_closed' ? PREVIEW_REASONS.prClosed : PREVIEW_REASONS.newerRun)) n++;
+            if (await this.end(row, 'expired', input.why === 'pr_closed' ? PREVIEW_REASONS.prClosed : PREVIEW_REASONS.newerRun, { cause: input.why })) n++;
         }
         return n;
     }
@@ -260,7 +261,7 @@ export class PreviewService {
         const row = await this.deps.store.getPreview(ref.organizationId, ref.previewId);
         if (!row) throw notFound();
         if (!isOpenPreviewState(row.state)) return previewView(row);
-        await this.end(row, 'stopped', PREVIEW_REASONS.stopped, ref.actor);
+        await this.end(row, 'stopped', PREVIEW_REASONS.stopped, { actor: ref.actor });
         return previewView({ ...row, state: 'stopped', reason: PREVIEW_REASONS.stopped });
     }
 
@@ -326,7 +327,7 @@ export class PreviewService {
     private async expireIfDue(row: PreviewRow): Promise<PreviewRow> {
         if (!isOpenPreviewState(row.state) || Date.parse(row.expiresAt) > this.now().getTime()) return row;
         const reason = PREVIEW_REASONS.record;
-        await this.end(row, 'expired', reason);
+        await this.end(row, 'expired', reason, { cause: 'max_age' });
         return { ...row, state: 'expired', reason };
     }
 
@@ -526,7 +527,13 @@ export class PreviewService {
         return true;
     }
 
-    private async end(row: PreviewRow, state: 'stopped' | 'expired', reason: string, actor?: string): Promise<boolean> {
+    /**
+     * Ends a preview once (a conditional move out of an open state, so a
+     * redelivered close or a second newer Run ends nothing more): its claim is
+     * unrouted and released, its sessions end, and one audit row names the cause.
+     */
+    private async end(row: PreviewRow, state: 'stopped' | 'expired', reason: string, by: { actor?: string; cause?: PreviewExpiryCause } = {}): Promise<boolean> {
+        const { actor, cause } = by;
         const at = this.now().toISOString();
         const moved = await this.deps.store.updatePreview(
             row.organizationId,
@@ -538,8 +545,8 @@ export class PreviewService {
         this.entered(row, state);
         await this.releaseClaim(row);
         await this.deps.store.closeSessionsOf(row.previewId, at);
-        await this.deps.store.audit({ organizationId: row.organizationId, previewId: row.previewId, ...(row.runId ? { runId: row.runId } : {}), side: row.side, ...(actor ? { actor } : {}), action: state });
-        this.log('info', state === 'stopped' ? 'preview.stopped' : 'preview.expired', { previewId: row.previewId });
+        await this.deps.store.audit({ organizationId: row.organizationId, previewId: row.previewId, ...(row.runId ? { runId: row.runId } : {}), side: row.side, ...(actor ? { actor } : {}), action: state, ...(cause ? { reason: cause } : {}) });
+        this.log('info', state === 'stopped' ? 'preview.stopped' : 'preview.expired', { previewId: row.previewId, ...(cause ? { cause } : {}) });
         return true;
     }
 

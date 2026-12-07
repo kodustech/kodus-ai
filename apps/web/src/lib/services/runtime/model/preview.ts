@@ -191,6 +191,11 @@ const REASON: Record<string, string> = {
     grant_invalid: "invalid link",
     grant_replayed: "link used twice",
     not_found: "unknown preview",
+    // Why a preview expired (the worker's PREVIEW_EXPIRY_CAUSES).
+    newer_run: "a newer Run of the pull request",
+    pr_closed: "the pull request was closed or merged",
+    max_age: "kept 1 day",
+    newer_setup: "a newer setup of the environment",
 };
 
 /** One activity row in words: "Went to sleep (no use)". Never a raw code. */

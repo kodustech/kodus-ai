@@ -1,6 +1,6 @@
 # Preview URLs: open the running system of a Run in a browser
 
-> Status (checked against code 2026-11-28): partial. Phases 1 and 2 are built (edge, tunnel, settings, Run page card, PR line, caps, audit); phases 3-4 (installer variables, Helm, share links, per-org kill switches, abuse inbox, RFC 8441) are not.
+> Status (checked against code 2026-12-07): partial. Phases 1 and 2 are built (edge, tunnel, settings, Run page card, PR line, caps, audit, expiry on a newer Run, a closed or merged PR and a 1-day record); phases 3-4 (installer variables, Helm, share links, per-org kill switches, abuse inbox, RFC 8441) are not. Pausing an idle machine (provider sleep) instead of releasing it is decided but not built (§5.2).
 
 Design of 2026-11-12. Phases 1 and 2 are built (§14 and §15 say what, how each differs from
 this design, and the deploy delta); §13's recommendations were accepted as the defaults. Terms are in [glossary.md](glossary.md); the
@@ -198,8 +198,8 @@ flowchart LR
   fixation): only the PSL entry, or a registrable domain per org, does. The edge adds `frame-ancestors 'self'`, HSTS, `noindex` and
   `Referrer-Policy: no-referrer` on its own pages, and never forwards the viewer's IP to PR code.
 - **Lifecycle and cost.** The preview claim's lease is 15 min, renewed by traffic; no request for 15 min releases it;
-  the hard ceiling is 120 min. The preview record lives on (until the PR closes, a newer Run replaces it, or 7 days), so
-  the next request wakes it. Admission ranks a preview below every Run and setup. Machine time shows up as its own
+  the hard ceiling is 120 min. The preview record lives on (until the PR is merged or closed, a newer Run of the PR
+  starts, or 1 day), so the next request wakes it. Admission ranks a preview below every Run and setup. Machine time shows up as its own
   consumer in the usage report, with an optional monthly cap.
 - **Secrets.** A preview claim gets no org secret by default; an owner can set an environment to "same as the Run".
 - **Audit.** Every grant, session, link and stop is a row in a `runtime_preview_audit` table, shown on the existing
@@ -276,16 +276,37 @@ stateDiagram-v2
   starting --> blocked: capacity, budget, setup missing
   ready --> sleeping: 15 min with no request, or claim hard ceiling
   sleeping --> starting: next request (wake)
+  blocked --> starting: open again, or a request (wake)
   ready --> stopped: stop (opener or owner), security event
-  sleeping --> expired: PR closed or merged, newer Run, 7 days
+  starting --> expired: PR merged or closed, newer Run, 1 day
+  ready --> expired: PR merged or closed, newer Run, 1 day
+  sleeping --> expired: PR merged or closed, newer Run, 1 day
+  blocked --> expired: PR merged or closed, newer Run, 1 day
   stopped --> [*]
   expired --> [*]
-  blocked --> starting: retry
 ```
 
 - **Preview record** (Runtime Postgres, `runtime_previews`): id, org, environment, Run, side, sha, host, state, opener,
-  created, expires. It outlives its claims. A newer Run of the same PR marks the old Run's previews `expired`; their
-  links answer "This preview is of an older commit" with a link to the newest.
+  created, expires (created plus `PREVIEW_RECORD_DAYS` = 1 day, `libs/runtime/contracts/preview.ts`). It outlives
+  its claims. A record ends (`expired`) from any open state (starting, ready, sleeping, blocked) on the first of:
+  - **a newer Run of the same PR starts**: once the product's Run request is enqueued
+    (`apps/runtime/src/worker/commands/run-requested.handler.ts`, `RunRequestedHandler`), every open preview of the
+    PR's other Runs ends; the new Run's own previews stay. Their links answer "This preview is of an older commit"
+    with a link to the newest;
+  - **the PR is merged or closed**: the product sends `RuntimeRunCancelRequested` with `reason: 'pr_closed'` when the
+    Git API says the PR is no longer open, even with no live Run (`pull-request-trigger.use-case.ts`), and the cancel
+    handler (`RunCancelRequestedHandler`) ends every preview of the PR. A push that supersedes a Run does not end
+    previews by itself; the newer Run does;
+  - **1 day after it was created**: the worker's 10 s tick, or the next status or open, ends it. Records written
+    before the change to 1 day keep the `expires_at` they were stored with (at most 7 days);
+  - **a newer bake** of the environment, for an environment preview (no Run).
+- **Ending a preview** (`PreviewService.end`) is one conditional move out of an open state, so a redelivered cancel, a
+  second newer Run or two worker replicas end it once: the route comes off the cell (`preview.unroute`), its claim is
+  released (the machines go back; a failed release leaves them to the lease and the reaper), its sessions end, and one
+  `runtime_preview_audit` row `expired` names the cause in `reason`: `newer_run`, `pr_closed`, `max_age` or
+  `newer_setup` (`PREVIEW_EXPIRY_CAUSES`). A preview already `stopped` or `expired` is left as it is.
+- **Idle, decided 2026-12-07, not built**: an idle preview will pause its machine (provider sleep) instead of
+  releasing the claim, once the pause and resume times are measured. Today idle releases the claim (`sleeping`).
 - **Claim**: consumer `preview`. `LEASE_TTL_MINUTES.preview = 15`, `HARD_EXPIRY_MINUTES.preview = 120`. The edge
   reports activity per preview at most once a minute; the worker renews the lease on activity, never past the ceiling.
   When the ceiling ends a claim with viewers on it, the next request wakes a new one.
@@ -621,6 +642,9 @@ About five engineer-weeks to phase 4.
    the Public Suffix List.
 2. **On demand vs kept after the Run.** Recommended: on demand only in v1; keeping is phase 5.
 3. **Idle timeout and ceiling.** Recommended 15 min idle, 120 min per start, 7 days or PR closed for the record.
+   Decided 2026-12-07: the record lives at most **1 day**, ends when the PR is merged or closed, and a newer Run of
+   the PR replaces it (built, §5.2). Idle will pause the machine (provider sleep) rather than release it, after a
+   measurement; not built.
 4. **Secrets in previews.** Recommended none by default, owner can set "same as the Run" per environment.
 5. **Share links at all**, who may create them and the longest TTL. Recommended: off by default, owners only, 24 h.
 6. **Fork PR previews.** Recommended: off by default; when on, members only, after the approval gate, never links.
@@ -665,7 +689,7 @@ flowchart LR
 | Protocol: consumer `preview`, feature `preview`, `preview.tunnel`/`route`/`unroute` and their fixtures | `libs/runtime/protocol/messages.ts`, `fixtures/preview-*.json` |
 | Cell: routes, tunnel, stream handler, observer `/v1/preview` proxy, `-preview` flag | `apps/runtime-cell/internal/preview`, `internal/agent/preview.go`, `internal/observer/preview.go` |
 | Hub: routes only a bound preview claim on a cell naming the feature; one-time ticket stored hashed | `apps/runtime/src/hub/claims/claim-preview.service.ts`, `internal.controller.ts` |
-| Worker: open, status, stop; a 10 s tick that wakes, sleeps after 15 idle min or at the ceiling, renews on traffic, re-routes a lost tunnel, expires after 7 days | `apps/runtime/src/worker/preview/preview.service.ts` |
+| Worker: open, status, stop; a 10 s tick that wakes, sleeps after 15 idle min or at the ceiling, renews on traffic, re-routes a lost tunnel, expires the record (7 days in phase 1, 1 day since 2026-12-07) | `apps/runtime/src/worker/preview/preview.service.ts` |
 | Edge: grant exchange, sessions, pages, HTTP/2 proxy over the tunnels, holder rows | `apps/runtime/src/edge/` |
 | Store and migration 27 | `apps/runtime/src/shared/persistence/preview-store.ts`, `runtime-schema.ts` |
 | API: RBAC `runtime_preview`, the four routes of §9.3 that phase 1 needs, grant signing | `apps/api/src/controllers/runtime/runtime-previews.controller.ts`, `libs/runtime/api/application/use-cases/previews.use-cases.ts` |
@@ -710,7 +734,8 @@ flowchart LR
   `session_refused` with the reason. The grant is logged by the API (`runtime.preview.grant_issued`, ids only), not
   audited in the Runtime table, which the API cannot write. No IP is stored, hashed or not. The owner audit screen does
   not read the table yet.
-- **Expiry** is the 7-day record only; "newer Run" and "PR closed" are not wired.
+- **Expiry** was the 7-day record only in phase 1; phase 2 wired "newer Run" and "PR closed" (§15.1), and the record
+  became 1 day on 2026-12-07 (§5.2).
 - **RBAC side effect**: Contributor now has a repo-scoped grant, so `roleUsesRepoAssignment` is true for it and user
   management shows the repository chip for contributors.
 - **Dev only**: `RUNTIME_PREVIEW_PUBLIC_PORT` puts the local edge's port in the grant URL.
@@ -788,7 +813,7 @@ no screen, comment or check offers a preview where the worker would refuse one.
 | Run page card: both sides, state, Open (new tab, through the app), Stop (opener or owner), refusals in words; `GET /runtime/runs/:id/previews` | `apps/web/src/core/components/runtime/run-preview.tsx`, `previews.use-cases.ts` `forRun` |
 | Environment preview (base at the last setup's commit, no Run); a newer bake's preview ends the older one; `GET`/`POST /runtime/environments/:id/previews`, page `/runtime/environments/:id/preview` | `environmentPreviewIdFor`, `previews.use-cases.ts`, `environment-preview.tsx` |
 | PR comment line under the verdict and a check link, to the app's preview pages; a fork's PR side says why it is off | `libs/runtime-publish/domain/render-runtime-comment.ts` (`previewLine`), `infrastructure/product-preview-offer.reader.ts` |
-| Expiry: a newer Run of the PR ends the older Runs' previews (Run request handler); the PR closing ends all (cancel handler, `pr_closed`); a closed PR with nothing live now still sends its cancel | `apps/runtime/src/worker/commands/run-requested.handler.ts`, `pull-request-trigger.use-case.ts` |
+| Expiry: a newer Run of the PR ends the older Runs' previews (Run request handler); the PR merged or closed ends all (cancel handler, `pr_closed`); a closed PR with nothing live now still sends its cancel; the record ends after 1 day (since 2026-12-07); each end releases the claim and writes one `expired` audit row with its cause (`newer_run`, `pr_closed`, `max_age`, `newer_setup`) | `apps/runtime/src/worker/commands/run-requested.handler.ts`, `pull-request-trigger.use-case.ts`, `preview.service.ts` `end` |
 | Admission: a preview claim waits behind every non-preview waiter on the cell and is never ahead of one | `apps/runtime/src/hub/claims/cell-memory.ts` `admit` |
 | Canaries per start, and the security stop: a `security_violation` on the claim stops the preview, ends its sessions, unroutes it and keeps the machines (no release) until the lease ends; the hub counts it `where=preview` | `preview.service.ts` `securityStop`, runtime-worker module, `claim.service.ts` |
 | Owner activity: `GET /runtime/audit?kind=preview[&previewId=]` from `runtime_preview_audit`, shown under Settings → Preview | `env-audit.use-case.ts`, `pg-runtime-preview-audit.reader.ts`, `preview-settings.tsx` |
@@ -825,7 +850,8 @@ no screen, comment or check offers a preview where the worker would refuse one.
 | Behaviour | Where | Result |
 |---|---|---|
 | Idle and ceiling per org; the cap refuses an open and blocks a wake; a fork's PR side boots without approved hosts or secrets and "same as the Run" with them; canaries per start; a security event stops and keeps machines; newer Run / PR closed; newer bake | `preview.service.spec.ts` | pass |
-| The PR flow ends previews: newer Run keeps its own, closing ends all, a push alone does not | `worker/commands/run-previews-expiry.spec.ts` | pass |
+| The PR flow ends previews: newer Run keeps its own, closing ends all, a push alone does not; one audit row per end with its cause, none on a redelivered close | `worker/commands/run-previews-expiry.spec.ts` | pass |
+| The record ends after 1 day, not a minute before; a record ending while it holds a machine unroutes and releases it once; a second close or newer Run ends nothing more | `worker/preview/preview.service.spec.ts` | pass |
 | A preview ranks below a setup that asked after it | `hub/claims/cell-memory.spec.ts` | pass |
 | A preview gets secrets only when asked, never on a fork's PR side | `hub/cell-hub.secrets.spec.ts` | pass |
 | A request on a replica without the tunnel is served through the holder; no session is refused there; never forwarded twice | `edge/preview-edge.spec.ts` | pass |
@@ -849,4 +875,6 @@ no screen, comment or check offers a preview where the worker would refuse one.
   browser listener, for example `http://10.0.1.5:3430`); unset, one replica as in phase 1.
 - **More than one edge replica** now works once each has its internal URL and the replicas reach each other's browser
   port.
+- **1-day record (2026-12-07)**: no migration. `runtime_preview_audit.reason` already exists and now holds the expiry
+  cause; new records get `expires_at` = created plus 1 day, and records stored before keep theirs.
 

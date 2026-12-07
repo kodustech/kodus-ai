@@ -73,6 +73,7 @@ describe('previews end with the pull request flow', () => {
         expect(h.store.previews.get(older.previewId)).toMatchObject({ state: 'expired', reason: PREVIEW_REASONS.newerRun });
         expect(h.store.previews.get(previewIdFor(ORG, 'run-new', 'pr'))!.state).toBe('sleeping');
         expect(h.store.previews.get(otherPr.previewId)!.state).toBe('sleeping');
+        expect(h.store.audits).toEqual([expect.objectContaining({ previewId: older.previewId, action: 'expired', reason: 'newer_run' })]);
     });
 
     it('the pull request closing ends its previews; a push that supersedes a Run does not by itself', async () => {
@@ -85,5 +86,9 @@ describe('previews end with the pull request flow', () => {
         expect(h.store.previews.get(open.previewId)!.state).toBe('sleeping');
         await cancel('pr_closed');
         expect(h.store.previews.get(open.previewId)).toMatchObject({ state: 'expired', reason: PREVIEW_REASONS.prClosed });
+        expect(h.store.audits).toEqual([expect.objectContaining({ previewId: open.previewId, action: 'expired', reason: 'pr_closed' })]);
+        // A redelivered close (a merge sends the same cancel) ends nothing more.
+        await cancel('pr_closed');
+        expect(h.store.audits).toHaveLength(1);
     });
 });

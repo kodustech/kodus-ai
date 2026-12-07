@@ -179,7 +179,7 @@ describe('PreviewService', () => {
         expect(h.acquired).toHaveLength(2);
     });
 
-    it('stop gives the claim back and ends its sessions; the record ends after 7 days', async () => {
+    it('stop gives the claim back and ends its sessions; the record ends after 1 day', async () => {
         const h = harness();
         await h.service.open(open());
         await h.service.settle();
@@ -191,10 +191,29 @@ describe('PreviewService', () => {
         const other = harness();
         await other.service.open(open());
         await other.service.settle();
-        other.advance(7 * 86_400_000);
+        // A minute short of a day the record still lives (the tick only sleeps the idle claim).
+        other.advance(86_400_000 - 60_000);
+        await other.service.tick();
+        expect(other.store.previews.get(PREVIEW)!.state).not.toBe('expired');
+        other.advance(60_000);
         await other.service.tick();
         expect((await other.service.status({ organizationId: ORG, previewId: PREVIEW })).state).toBe('expired');
+        expect(other.store.audits.filter((a) => a.action === 'expired')).toEqual([expect.objectContaining({ reason: 'max_age' })]);
         await expect(other.service.open(open())).rejects.toMatchObject({ code: 'preview_expired' });
+    });
+
+    it('a record that ends at its day while it still holds a machine gives the machine back, once', async () => {
+        const h = harness();
+        await h.service.open(open());
+        await h.service.settle();
+        expect(h.store.previews.get(PREVIEW)).toMatchObject({ state: 'ready', claimId: 'claim-1' });
+        h.advance(86_400_000);
+        expect((await h.service.status({ organizationId: ORG, previewId: PREVIEW })).state).toBe('expired');
+        await h.service.status({ organizationId: ORG, previewId: PREVIEW });
+        await h.service.tick();
+        expect(h.unroutes).toEqual(['claim-1']);
+        expect(h.released).toEqual(['claim-1']);
+        expect(h.store.audits.filter((a) => a.action === 'expired')).toEqual([expect.objectContaining({ reason: 'max_age' })]);
     });
 
     describe('phase 2', () => {
@@ -306,6 +325,17 @@ describe('PreviewService', () => {
             expect(h.store.previews.get(second)).toMatchObject({ state: 'expired', reason: PREVIEW_REASONS.prClosed });
             expect(h.store.previews.get(otherPr)!.state).toBe('ready');
             expect(h.released).toEqual(['claim-1', 'claim-2']);
+            // The routes come off the cells, and each end is one audit row with its cause.
+            expect(h.unroutes).toEqual(['claim-1', 'claim-2']);
+            expect(h.store.audits.filter((a) => a.action === 'expired')).toEqual([
+                expect.objectContaining({ previewId: PREVIEW, runId: 'run-1', reason: 'newer_run' }),
+                expect.objectContaining({ previewId: second, runId: 'run-2', reason: 'pr_closed' }),
+            ]);
+            // Idempotent: a redelivered close or a second newer Run ends nothing more and writes no row.
+            expect(await h.service.expirePullRequest({ organizationId: ORG, repositoryId: 'repo-1', prNumber: 7, why: 'pr_closed' })).toBe(0);
+            expect(await h.service.expirePullRequest({ organizationId: ORG, repositoryId: 'repo-1', prNumber: 7, keepRunId: 'run-9', why: 'newer_run' })).toBe(0);
+            expect(h.store.audits.filter((a) => a.action === 'expired')).toHaveLength(2);
+            expect(h.released).toEqual(['claim-1', 'claim-2']);
         });
 
         it("an environment's preview of a newer bake ends the older one", async () => {
@@ -319,6 +349,8 @@ describe('PreviewService', () => {
             expect(view).not.toHaveProperty('runId');
             expect(h.store.previews.get(first)).toMatchObject({ state: 'expired', reason: PREVIEW_REASONS.newerSetup });
             expect(h.store.previews.get(next)!.state).toBe('ready');
+            expect(h.store.audits.filter((a) => a.action === 'expired')).toEqual([expect.objectContaining({ previewId: first, reason: 'newer_setup' })]);
+            expect(h.released).toEqual(['claim-1']);
         });
     });
 });

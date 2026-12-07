@@ -99,6 +99,10 @@ describe("the preview card", () => {
         expect(previewActivityText({ action: "slept", reason: "idle" })).toBe("Went to sleep (no use)");
         expect(previewActivityText({ action: "stopped", reason: "security_event" })).toBe("Stopped (a security event)");
         expect(previewActivityText({ action: "session_opened" })).toBe("Opened");
+        expect(previewActivityText({ action: "expired", reason: "newer_run" })).toBe("Ended (a newer Run of the pull request)");
+        expect(previewActivityText({ action: "expired", reason: "pr_closed" })).toBe("Ended (the pull request was closed or merged)");
+        expect(previewActivityText({ action: "expired", reason: "max_age" })).toBe("Ended (kept 1 day)");
+        expect(previewActivityText({ action: "expired", reason: "newer_setup" })).toBe("Ended (a newer setup of the environment)");
     });
 });
 

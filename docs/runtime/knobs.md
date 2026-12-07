@@ -607,7 +607,7 @@ Rule: raising any ceiling needs a `CLAIM_CEILING_FEATURE_GATES` entry and a new 
 
 ## Constants on the critical path (change in code)
 
-Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 51 entries (grouped rows list several constants).
+Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 52 entries (grouped rows list several constants).
 
 | Constant | Where | Value | Effect |
 |---|---|---|---|
@@ -618,6 +618,7 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `WARMUP_MAX_TRIES / WARMUP_INTERVAL_MS` | `apps/runtime/src/worker/run/replay.ts:61` | 3 / 1 s | unrecorded HTTP warm-up sends before round 1 until the app answers < 500 |
 | `HARD_EXPIRY_MINUTES` | `libs/runtime/environment/environment-runtime.ts:464` | runtime 60, setup 75, mcp 240, custom_agent 45, sandbox 45, preview 120, suite 105 min | the cell destroys a claim machines at this ceiling; the only place a ceiling is written: the Go cell's `ClaimHardCeilingMinutes` is generated from it and the hub reads it (`ceilingMinutesOf`), see "Claim ceilings" below |
 | `READY_TIMEOUT_MINUTES` | `libs/runtime/environment/environment-runtime.ts:472` | runtime 15, setup 74, mcp 15, custom_agent 15, sandbox 2, preview 30, suite 45 min | hub wait from claim.acquire to claim.ready (the boot/build timeout) |
+| `PREVIEW_RECORD_DAYS / PREVIEW_IDLE_MINUTES / PREVIEW_CEILING_MINUTES` | `libs/runtime/contracts/preview.ts:33` | 1 day / 15 min / 120 min | a preview record ends (`expired`, audit reason `max_age`) 1 day after it was created, and sooner on a newer Run of the PR or the PR merged or closed; idle and ceiling are the defaults of the org's preview settings |
 | `PR_BUILD_READY_TIMEOUT_MINUTES` | `libs/runtime/environment/environment-runtime.ts:491` | 30 min | PR side boot (build of the PR commit) wait |
 | `RUN_BOOT_MEASURED_MARGIN` | `libs/runtime/environment/environment-runtime.ts:497` | 1.5 | a Run's ready wait grows to the environment setup's measured boot (`setupBootMs`) times this, capped at `READY_TIMEOUT_MINUTES.setup` (74) and at the Run's own ceiling: why a Run's boot timeout reads 36 min and not 15 or 30 |
 | `DEFAULT_HEALTH_TIMEOUT_SECONDS / HEALTH_RETRY_INTERVAL_SECONDS` | `apps/runtime/src/worker/env/ready-check.ts:12` | 120 s / 5 s | ready check when the recipe sets none |

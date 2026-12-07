@@ -32,7 +32,7 @@ export interface PullRequestPreviews {
     expirePullRequest(input: { organizationId: string; repositoryId: string; prNumber: number; keepRunId?: string; why: 'newer_run' | 'pr_closed' }): Promise<number>;
 }
 
-/** Best effort: a preview that is not ended here still ends at its idle stop and its 7 days; the Run never waits on it. */
+/** Best effort: a preview that is not ended here still ends at its idle stop and its 1-day record; the Run never waits on it. */
 async function expirePreviews(previews: PullRequestPreviews | undefined, logger: Logger, input: Parameters<PullRequestPreviews['expirePullRequest']>[0]) {
     if (!previews) return;
     try {
