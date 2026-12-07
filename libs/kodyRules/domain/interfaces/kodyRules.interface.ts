@@ -95,8 +95,10 @@ export interface IKodyRuleAutoPause {
  * rule is resumed or deleted; `resumedAt`/`resumedBy` stay `null` while the
  * pause lasts.
  */
-export interface IKodyRuleAutoPauseRecord
-    extends Omit<IKodyRuleAutoPause, 'digestedAt'> {
+export interface IKodyRuleAutoPauseRecord extends Omit<
+    IKodyRuleAutoPause,
+    'digestedAt'
+> {
     organizationId: string;
     ruleId: string;
     /** The rule as it was when paused. */
@@ -302,6 +304,12 @@ export interface KodyRuleActivity {
     evaluated: string[];
     fired: string[];
 }
+
+/**
+ * A rule's activity stamps are rewritten at most this often, so each can trail
+ * the latest review that would have moved it by up to this much.
+ */
+export const RULE_ACTIVITY_STAMP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export type KodyRuleSourceFileIssue = 'not_a_rule_template';
 

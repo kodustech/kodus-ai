@@ -170,10 +170,19 @@ describe('decideAutoPause — unused', () => {
     });
 
     it('counts the silence from the last finding when it is older than 30 days', () => {
-        expect(decide(unused({ lastFiredAt: daysAgo(31) }))).toEqual({
+        expect(decide(unused({ lastFiredAt: daysAgo(32) }))).toEqual({
             action: 'pause',
             state: 'unused',
-            silentSince: daysAgo(31),
+            silentSince: daysAgo(32),
+        });
+    });
+
+    // The stamp is written at most once a day, so a finding up to a day after
+    // it may never have been written.
+    it('treats a finding stamped less than a day before the window as recent', () => {
+        expect(decide(unused({ lastFiredAt: daysAgo(30.5) }))).toEqual({
+            action: 'skip',
+            reason: 'fired_recently',
         });
     });
 

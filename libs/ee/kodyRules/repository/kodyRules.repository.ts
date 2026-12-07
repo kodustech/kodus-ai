@@ -15,6 +15,7 @@ import {
     IKodyRules,
     KodyRulesStatus,
     IKodyRuleIndexEntry,
+    RULE_ACTIVITY_STAMP_INTERVAL_MS,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { KodyRulesModel } from '@libs/kodyRules/infrastructure/adapters/repositories/schemas/kodyRules.model';
 import { MONGO_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
@@ -73,9 +74,6 @@ function compilerWriteFilter(
         match['fileScope.source'] = { $ne: 'author' };
     return { rules: { $elemMatch: match } };
 }
-
-// Rule activity stamps only need day precision; this caps the writes.
-const RULE_ACTIVITY_STAMP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class KodyRulesRepository implements IKodyRulesRepository {

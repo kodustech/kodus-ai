@@ -4,6 +4,7 @@ import {
     KodyRulesOrigin,
     KodyRulesStatus,
     KodyRulesType,
+    RULE_ACTIVITY_STAMP_INTERVAL_MS,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 
 import { KodyRuleUsageRow } from '../types';
@@ -108,9 +109,11 @@ export function decideAutoPause(input: {
     if (lastEvaluated === undefined || lastEvaluated < windowStart) {
         return { action: 'skip', reason: 'not_evaluated' };
     }
+    // The stamp can trail a later finding by up to one interval.
     const lastFired = toTime(rule.lastFiredAt);
     if (
-        (lastFired !== undefined && lastFired >= windowStart) ||
+        (lastFired !== undefined &&
+            lastFired >= windowStart - RULE_ACTIVITY_STAMP_INTERVAL_MS) ||
         (usage?.triggers ?? 0) > 0
     ) {
         return { action: 'skip', reason: 'fired_recently' };
