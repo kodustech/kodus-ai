@@ -544,6 +544,52 @@ describe('KodyRulesService.createOrUpdate — auto-pause bookkeeping', () => {
         expect(autoPauses.recordResume).not.toHaveBeenCalled();
     });
 
+    // The MCP update tool reactivates through updateRuleWithLogging, not
+    // createOrUpdate: it must resume the rule the same way.
+    it('reactivating an auto-paused rule through the MCP update resumes it like the app does', async () => {
+        const resumedAt = new Date('2026-12-03T10:00:00Z');
+        jest.useFakeTimers({ now: resumedAt });
+        withRule({ status: KodyRulesStatus.PAUSED, autoPause });
+        const admin = { userId: 'u-1', userEmail: 'admin@example.com' };
+
+        await svc.updateRuleWithLogging(
+            ORG,
+            { uuid: 'r1', status: KodyRulesStatus.ACTIVE } as any,
+            admin,
+        );
+
+        expect(patchSent()).toEqual(
+            expect.objectContaining({
+                status: KodyRulesStatus.ACTIVE,
+                resumedAt,
+                autoPause: null,
+                lastAutoPause: autoPause,
+            }),
+        );
+        expect(autoPauses.recordResume).toHaveBeenCalledWith(
+            expect.objectContaining({
+                ruleId: 'r1',
+                pausedAt: autoPause.pausedAt,
+                resumedAt,
+                resumedBy: admin,
+            }),
+        );
+    });
+
+    it('an MCP edit that keeps the rule paused leaves its auto-pause alone', async () => {
+        withRule({ status: KodyRulesStatus.PAUSED, autoPause });
+
+        await svc.updateRuleWithLogging(
+            ORG,
+            { uuid: 'r1', title: 'Renamed' } as any,
+            SYSTEM,
+        );
+
+        expect(patchSent()).not.toHaveProperty('resumedAt');
+        expect(patchSent()).not.toHaveProperty('autoPause');
+        expect(autoPauses.recordResume).not.toHaveBeenCalled();
+    });
+
     it('a failed history write does not fail the resume', async () => {
         jest.spyOn((svc as any).logger, 'error').mockImplementation(() => {});
         autoPauses.recordResume.mockRejectedValue(new Error('mongo down'));

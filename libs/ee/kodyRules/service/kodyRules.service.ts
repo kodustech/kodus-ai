@@ -228,6 +228,22 @@ export class KodyRulesService implements IKodyRulesService {
         private readonly autoPauses?: IKodyRuleAutoPausesRepository,
     ) {}
 
+    /**
+     * What every resume (any status to ACTIVE) writes: the auto-pause window
+     * restarts and the pause moves to `lastAutoPause`. Without it the next
+     * daily run judges the rule on its numbers from before the pause.
+     */
+    private resumeFields(
+        existingRule: Partial<IKodyRule>,
+    ): Pick<IKodyRule, 'resumedAt' | 'autoPause' | 'lastAutoPause'> {
+        return {
+            resumedAt: new Date(),
+            // `null`, not delete: updateRule only $sets defined fields.
+            autoPause: null,
+            lastAutoPause: existingRule.autoPause ?? existingRule.lastAutoPause,
+        };
+    }
+
     /** Marks the history record of the auto-pause this resume ended. */
     private async closeAutoPauseRecord(
         organizationId: string,
@@ -998,15 +1014,7 @@ export class KodyRulesService implements IKodyRulesService {
             // auto-pause and its reason stay.
             statusOverride =
                 resolved.status === KodyRulesStatus.ACTIVE
-                    ? {
-                          ...resolved,
-                          resumedAt: new Date(),
-                          // `null`, not delete: updateRule only $sets defined fields.
-                          autoPause: null,
-                          lastAutoPause:
-                              existingRule.autoPause ??
-                              existingRule.lastAutoPause,
-                      }
+                    ? { ...resolved, ...this.resumeFields(existingRule) }
                     : resolved;
         } else if (
             kodyRule.status !== undefined &&
@@ -1545,10 +1553,17 @@ export class KodyRulesService implements IKodyRulesService {
         )?.toLowerCase();
 
         const detectorPatch = detectorEligibilityPatch(existingRule, kodyRule);
+        // The MCP update tool reactivates through here.
+        const resume =
+            kodyRule.status === KodyRulesStatus.ACTIVE &&
+            existingRule.status !== KodyRulesStatus.ACTIVE
+                ? this.resumeFields(existingRule)
+                : undefined;
         const updatedRule = {
             ...existingRule,
             ...kodyRule,
             ...detectorPatch,
+            ...resume,
             ...(mergedSeverity ? { severity: mergedSeverity } : {}),
             updatedAt: new Date(),
         };
@@ -1584,6 +1599,15 @@ export class KodyRulesService implements IKodyRulesService {
         const savedRule = updatedKodyRules.rules.find(
             (rule) => rule.uuid === kodyRule.uuid,
         );
+
+        if (resume?.resumedAt) {
+            await this.closeAutoPauseRecord(
+                organizationAndTeamData.organizationId,
+                existingRule,
+                resume.resumedAt,
+                userInfo,
+            );
+        }
 
         if (ruleTextChanged || examplesChanged) {
             this.scheduleSummaryGeneration(
