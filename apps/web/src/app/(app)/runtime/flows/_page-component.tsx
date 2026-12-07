@@ -214,7 +214,7 @@ const ProofAgentPolicyForm = ({
     repositoryId: string;
     repository?: RuntimeRepositorySettings;
 }) => {
-    const { selectedTeamId } = useSelectedTeamId();
+    const { teamId } = useSelectedTeamId();
     const queryClient = useQueryClient();
     const updateRepoSettings = useUpdateRuntimeRepositorySettings();
     const canEdit = usePermission(
@@ -224,10 +224,10 @@ const ProofAgentPolicyForm = ({
     );
 
     const paramQuery = useQuery({
-        queryKey: ["proof-agent-policy", selectedTeamId, repositoryId],
-        enabled: !!selectedTeamId,
+        queryKey: ["proof-agent-policy", teamId, repositoryId],
+        enabled: !!teamId,
         queryFn: () =>
-            getFormattedCodeReviewParameterNoCache(selectedTeamId!, {
+            getFormattedCodeReviewParameterNoCache(teamId, {
                 includeFileOverlay: false,
             }),
     });
@@ -252,20 +252,20 @@ const ProofAgentPolicyForm = ({
 
     const savePolicyMode = useMutation({
         mutationFn: async (next: ProofAgentMode) => {
-            if (!selectedTeamId) throw new Error("No team selected");
+            if (!teamId) throw new Error("No team selected");
             await createOrUpdateCodeReviewParameter(
                 {
                     runtimeEnabled: next !== "off",
                     runtimePolicy: { mode: next },
                 },
-                selectedTeamId,
+                teamId,
                 repositoryId,
             );
         },
         onSuccess: (_data, next) => {
             setOptimisticMode(null);
             void queryClient.invalidateQueries({
-                queryKey: ["proof-agent-policy", selectedTeamId, repositoryId],
+                queryKey: ["proof-agent-policy", teamId, repositoryId],
             });
             toast({
                 variant: "success",
@@ -369,7 +369,7 @@ const ProofAgentPolicyForm = ({
                                 disabled={
                                     !canEdit ||
                                     savePolicyMode.isPending ||
-                                    paramQuery.isPending
+                                    paramQuery.isLoading
                                 }
                                 onClick={() => {
                                     if (
