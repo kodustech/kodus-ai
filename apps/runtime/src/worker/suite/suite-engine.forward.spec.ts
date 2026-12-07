@@ -21,8 +21,8 @@ const EXPOSE = [
 const RESET = '`cy.request()` failed trying to load:\n\nhttp://127.0.0.1:5001/shop/us-central1/iam-api/healthz\n\nWe received this error at the network level:\n\n  > Error: read ECONNRESET';
 const baselineRequest = (): RuntimeSuiteRequested => ({ suiteRunId: 'sr-b', organizationId: ORG, environmentId: ENV, repositoryId: 'repo-1', mode: 'baseline', mainSha: MAIN, requestedAt: '2026-11-23T12:00:00.000Z', key: 'sr-b' });
 const prRequest = (): RuntimeSuiteRequested => ({ suiteRunId: 'sr-1', organizationId: ORG, environmentId: ENV, repositoryId: 'repo-1', mode: 'ci', prNumber: 7, prSha: sha('b'), mergeBase: MAIN, mainSha: MAIN, requestedAt: '2026-11-23T12:00:00.000Z', key: 'sr-1' });
-/** The first shard's service dies 25 s after its claim came up, the way the environment's service did on a baseline shard. */
-const shardZeroDiesAt25s = (claimId: string, ageMs: number) => (claimId.endsWith(':0') && ageMs >= 25_000 ? ['127.0.0.1:5001'] : []);
+/** The first shard's service dies 15 s after its claim came up (right after a.cy.ts finishes at 10 s, before b.cy.ts fails at 20 s). */
+const shardZeroDiesAt25s = (claimId: string, ageMs: number) => (claimId.endsWith(':0') && ageMs >= 15_000 ? ['127.0.0.1:5001'] : []);
 
 function world(scenario: Partial<FakeSuiteWorld> & Pick<FakeSuiteWorld, 'specs'>) {
     const clock = new SuiteClock();
@@ -75,7 +75,7 @@ describe('a suite whose forwarded services are down', () => {
 
 describe('a suite service that forwards its own ports, without Kodus\'s forwarder', () => {
     // The probe asks the service itself there (`firebase:5001`), never 127.0.0.1: that is what the container reports when the emulators died.
-    const serviceDiesAt25s = (claimId: string, ageMs: number) => (claimId.endsWith(':0') && ageMs >= 25_000 ? ['firebase:5001'] : []);
+    const serviceDiesAt25s = (claimId: string, ageMs: number) => (claimId.endsWith(':0') && ageMs >= 15_000 ? ['firebase:5001'] : []);
     const MEMORY = ['current 2147483648', 'max 2147483648', 'oom 3', 'oom_kill 2', 'proc 41 1800000 00:20:11 java', 'proc 90 3000 00:21:00 node'].join('\n');
     const diagExecs = (w: ReturnType<typeof world>) => w.cell.execServices.filter((e) => e.stepId.includes(':diag:'));
 
@@ -231,7 +231,7 @@ describe('a suite container without Kodus\'s forwarder', () => {
 
     it('leaves a spec that reset on 127.0.0.1:5001 and the rest infra when firebase:5001 is down, probing only that port', async () => {
         const reset = { fail: RESET };
-        const w = world({ specs: { 'a.cy.ts': {}, 'b.cy.ts': { main: [reset] }, 'c.cy.ts': { main: [reset] }, 'd.cy.ts': { main: [reset] } }, expose: EXPOSE2, forwarder: false, forwardDown: (c, age) => (c.endsWith(':0') && age >= 25_000 ? ['firebase:5001', 'app:4400'] : []) });
+        const w = world({ specs: { 'a.cy.ts': {}, 'b.cy.ts': { main: [reset] }, 'c.cy.ts': { main: [reset] }, 'd.cy.ts': { main: [reset] } }, expose: EXPOSE2, forwarder: false, forwardDown: (c, age) => (c.endsWith(':0') && age >= 15_000 ? ['firebase:5001', 'app:4400'] : []) });
         await w.engine.run(baselineRequest(), w.inputs());
         const status = await statusOf(w, 'sr-b');
         expect(status['b.cy.ts']).toBe('infra');
@@ -474,7 +474,7 @@ describe('a service the cell reported dead, read on any failed spec', () => {
     it('reads the workload rows once per poll, not once per failing spec', async () => {
         // Every spec takes the same time, so the 30 results arrive in one poll.
         const readsWith = async (plan: Record<string, unknown>) => {
-            const w = world({ specs: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`s${i}.cy.ts`, { ms: 1000, ...plan }])) as never, expose: [] });
+            const w = world({ specs: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`s${i}.cy.ts`, { ms: 100, ...plan }])) as never, expose: [] });
             let reads = 0;
             const engine = new SuiteEngine({ env: w.cell, runs: w.runs, stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(w.clock), clock: w.clock, baselines: w.baselines, claims: { forRun: async () => [], workloadStates: async () => (reads++, []) } });
             await engine.run(baselineRequest(), w.inputs());

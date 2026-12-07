@@ -50,7 +50,8 @@ describe('batchSize', () => {
 
     // Short specs ride together until their estimates add up to the target, so one runner start serves them all.
     it('takes short specs until their estimates add up to the target', () => {
-        expect(batchSize([{ estMs: 20_000 }, { estMs: 20_000 }, { estMs: 20_000 }, { estMs: 20_000 }])).toBe(3);
+        const third = Math.ceil(QUEUE_BATCH_TARGET_MS / 3);
+        expect(batchSize([{ estMs: third }, { estMs: third }, { estMs: third }, { estMs: third }])).toBe(3);
     });
 
     // However short they are, a pull never holds more than the maximum.

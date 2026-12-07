@@ -14,7 +14,7 @@ import { EXEC_SERVICE_PATTERN } from '@libs/runtime/protocol/messages';
 
 /** The longest any one call of this file may ask for: far under the protocol's 600 s. */
 export const POLL_TIMEOUT_MS = 60_000;
-export const DEFAULT_POLL_MS = 30_000;
+export const DEFAULT_POLL_MS = 5_000;
 /** Consecutive polls the transport may lose before the shard is infra. */
 export const MAX_LOST_POLLS = 3;
 const DEFAULT_STATE_DIR = '/tmp/kodus-suite';

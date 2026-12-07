@@ -9,9 +9,9 @@ export const QUEUE_LEASE_MS = 3 * 60_000;
 /** A spec is handed out at most this many times (the first claim and one more after a lost shard); past it the spec is `infra` for the fresh host. */
 export const QUEUE_MAX_ATTEMPTS = 2;
 /** A shard takes about this much estimated work per pull: a short spec rides with others (one runner start for all), a long one goes alone. */
-export const QUEUE_BATCH_TARGET_MS = 60_000;
+export const QUEUE_BATCH_TARGET_MS = 180_000;
 /** Never more specs than this in one pull, whatever their estimates. */
-export const QUEUE_BATCH_MAX_SPECS = 5;
+export const QUEUE_BATCH_MAX_SPECS = 8;
 /** How often an idle shard looks at the queue again (a peer's lease may have lapsed). */
 export const QUEUE_IDLE_POLL_MS = 5_000;
 

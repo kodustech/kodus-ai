@@ -138,8 +138,8 @@ describe('re-running what failed in the first pass', () => {
         await seedMainBaseline(baselines, { organizationId: ORG, environmentId: ENV, mainSha: 'a'.repeat(40), config, specs: ['a.cy.ts', 'b.cy.ts', 'c.cy.ts', 'd.cy.ts'] });
         const out = await w.run();
         expect(out.classification?.massFailure).toBe(true);
-        // The two red specs, and d, which fail fast (6.1) left unrun once the first batch was over 25% red.
-        expect(classOf(out)).toEqual({ 'a.cy.ts': 'unclassified', 'b.cy.ts': 'unclassified', 'd.cy.ts': 'unclassified' });
+        // The two red specs, and c/d, which fail fast (6.1) left unrun once the first two specs were over 25% red.
+        expect(classOf(out)).toEqual({ 'a.cy.ts': 'unclassified', 'b.cy.ts': 'unclassified', 'c.cy.ts': 'unclassified', 'd.cy.ts': 'unclassified' });
         expect(w.cell.starts).toHaveLength(1);
         expect(out.state).toBe('neutral');
     });
