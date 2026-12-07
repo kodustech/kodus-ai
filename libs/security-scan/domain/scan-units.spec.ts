@@ -474,6 +474,8 @@ describe('tooling goes after the production code', () => {
             false,
         );
         expect(isNonProductionPath('apps/api/deploy.sh')).toBe(true);
+        expect(isNonProductionPath('././scripts/release.ts')).toBe(true);
+        expect(isNonProductionPath('scripts//release.ts')).toBe(true);
     });
 
     it('reads app paths that only look like tooling as production', () => {

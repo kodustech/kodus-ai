@@ -3920,6 +3920,19 @@ describe('providerStopOf', () => {
         expect(stop).toEqual({ category: 'RATE_LIMIT', status: 429 });
     });
 
+    it('reads an offset written after UTC as that offset', () => {
+        expect(
+            providerStopOf(
+                Object.assign(
+                    new Error(
+                        'Quota exhausted; resets at 2026-12-07 12:44 UTC+08:00',
+                    ),
+                    { statusCode: 429 },
+                ),
+            ).resetsAt,
+        ).toBe('2026-12-07T04:44:00Z');
+    });
+
     it('reads a UTC reset time as UTC', () => {
         expect(
             providerStopOf(

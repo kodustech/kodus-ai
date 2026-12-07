@@ -49,7 +49,10 @@ const NON_PRODUCTION_AT_ROOT =
     /^(?:scripts?|tools?|dev|devtools|ci|examples?|samples?|docs?)\//i;
 
 export function isNonProductionPath(file: string): boolean {
-    const p = file.replace(/\\/g, '/').replace(/^\.?\//, '');
+    const p = file
+        .replace(/\\/g, '/')
+        .replace(/\/{2,}/g, '/')
+        .replace(/^(?:\.\/)+|^\//, '');
     return (
         NON_PRODUCTION_ANYWHERE.test(p) ||
         NON_PRODUCTION_AT_ROOT.test(p) ||

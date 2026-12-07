@@ -144,15 +144,17 @@ export interface ScanProviderStop {
 }
 
 const RESET_AT =
-    /\breset[^0-9]{0,40}(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2})?/i;
+    /\breset[^0-9]{0,40}(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)\s*(Z|(?:UTC|GMT)?\s*[+-]\d{2}:?\d{2}|UTC|GMT)?/i;
 
 /** The reset time in UTC, or nothing when the provider named no zone. */
 function resetAtOf(raw: string): string | undefined {
     const m = RESET_AT.exec(raw);
     if (!m?.[3]) return undefined;
-    const zone = /^(?:Z|UTC|GMT)$/i.test(m[3])
+    // `UTC+08:00` is the offset after the name, never UTC itself.
+    const offset = m[3].replace(/^(?:UTC|GMT)\s*/i, '');
+    const zone = /^(?:Z|UTC|GMT|)$/i.test(offset)
         ? 'Z'
-        : m[3].replace(/^([+-]\d{2})(\d{2})$/, '$1:$2');
+        : offset.replace(/^([+-]\d{2})(\d{2})$/, '$1:$2');
     const time = m[2].length === 5 ? `${m[2]}:00` : m[2];
     const at = new Date(`${m[1]}T${time}${zone}`);
     return Number.isNaN(at.getTime())
