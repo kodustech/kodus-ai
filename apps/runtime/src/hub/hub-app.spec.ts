@@ -23,6 +23,11 @@ describe('isInternalRoute', () => {
         },
     );
 
+    // One malformed escape does not leave the valid ones around it undecoded.
+    it.each(['/%69nternal/health%E0', '/%69nternal/x%ZZ'])('an internal target with a broken escape elsewhere (%s) is internal', (url) => {
+        expect(isInternalRoute(url)).toBe(true);
+    });
+
     it.each(['http://hub.example/cells/register', 'http://internal/health', '*'])('%s is not', (url) => {
         expect(isInternalRoute(url)).toBe(false);
     });

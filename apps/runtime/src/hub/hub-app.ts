@@ -1,6 +1,7 @@
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'http';
 import { createServer as createHttpsServer } from 'https';
 import { createServer as createTcpServer, type Server as TcpServer } from 'net';
+import { unescape } from 'querystring';
 
 import type { INestApplication, LoggerService } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -27,18 +28,11 @@ export const isInternalRoute = (url: string | undefined): boolean => /^\/interna
  */
 function requestPath(url: string | undefined): string {
     const raw = url ?? '/';
-    let path: string;
-    try {
-        // A leading '/' is origin-form: parsed against a fixed origin so '//internal' stays a path, not a host.
-        path = raw.startsWith('/') ? new URL(`http://hub${raw}`).pathname : new URL(raw).pathname;
-    } catch {
-        return '';
-    }
-    try {
-        return decodeURIComponent(path);
-    } catch {
-        return path;
-    }
+    // A leading '/' is origin-form: parsed against a fixed origin so '//internal' stays a path, not a host.
+    const target = raw.startsWith('/') ? `http://hub${raw}` : raw;
+    if (!URL.canParse(target)) return '';
+    // unescape never throws: a malformed escape stays as it is and the valid ones around it are still decoded.
+    return unescape(new URL(target).pathname);
 }
 
 type Step = (req: IncomingMessage, res: ServerResponse, next: (e?: unknown) => void) => void;
