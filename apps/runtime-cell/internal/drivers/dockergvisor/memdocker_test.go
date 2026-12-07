@@ -132,6 +132,8 @@ type memDocker struct {
 	pullErr        map[string]error
 	// diskUsage is what DiskUsage answers.
 	diskUsage dockercli.DiskUsage
+	// builderPrunes counts the host build cache prunes (docker builder prune).
+	builderPrunes int
 }
 
 func (m *memDocker) DiskUsage(context.Context) (dockercli.DiskUsage, error) {
@@ -140,7 +142,12 @@ func (m *memDocker) DiskUsage(context.Context) (dockercli.DiskUsage, error) {
 	return m.diskUsage, nil
 }
 
-func (m *memDocker) BuilderPrune(context.Context, time.Duration) (int64, error) { return 0, nil }
+func (m *memDocker) BuilderPrune(context.Context, time.Duration) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.builderPrunes++
+	return 0, nil
+}
 
 type memVolume struct {
 	labels map[string]string

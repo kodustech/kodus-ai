@@ -105,11 +105,13 @@ BUILD_STATE_MIN_FREE_GB=${BUILD_STATE_MIN_FREE_GB:-8}
 # -browser-explore: the planner gets browser_explore on the base side (the cell reports browserExplore v1). Without it a
 # PR that changes a single-page app's screen has no way to read the page before it writes a probe, and is declined.
 # -preview: the cell dials the preview edge when the hub asks; without it a preview URL never reaches the claim.
+# -gvisor-prune-host-build-cache: a fleet host is the cell's alone, so the disk watchdog may prune the host daemon's
+# build cache too (off by default: on a customer's shared host that cache is theirs).
 for f in "$CELL_ENV" /opt/kodus-cell/releases/*/cell.env; do
   [ -f "$f" ] || continue
   for flag in "-gvisor-build-state" "-gvisor-build-state-views-dir $VIEWS" "-gvisor-workload-runtime runc" \
     "-gvisor-template-build-runtime runc" "-docker-data-root $DATA_ROOT" "-gvisor-cpus-max $CPUS_MAX" \
-    "-gvisor-build-state-min-free-gb $BUILD_STATE_MIN_FREE_GB" "-browser-explore" "-preview"; do
+    "-gvisor-build-state-min-free-gb $BUILD_STATE_MIN_FREE_GB" "-browser-explore" "-preview" "-gvisor-prune-host-build-cache"; do
     grep -q -- " ${flag%% *}\( \|\"\)" "$f" || sed -i "/^CELL_ARGS=\"/s|\"\$| $flag\"|" "$f"
   done
 done

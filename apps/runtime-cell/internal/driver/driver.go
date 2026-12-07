@@ -856,9 +856,11 @@ type ServiceState struct {
 	MemoryDeclared bool
 }
 
-// BuildCachePruner drops the host's build cache that no live build holds
+// BuildCachePruner drops the cell's own build cache that no live build holds
 // (BuildKit never removes a record a running build uses), the records not used
-// for olderThan or longer; zero drops all of them. It returns the bytes freed.
+// for olderThan or longer; zero drops all of them. It never drops a cache the
+// cell does not own (the host daemon's, on a shared host). It returns the
+// bytes freed.
 // The disk watchdog calls it oldest first before it stops a claim.
 type BuildCachePruner interface {
 	PruneBuildCache(ctx context.Context, olderThan time.Duration) (int64, error)

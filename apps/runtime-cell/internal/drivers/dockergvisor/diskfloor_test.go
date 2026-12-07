@@ -221,3 +221,40 @@ func TestUnderTheMarginOnlyTheBuildThatWroteTheMostIsStopped(t *testing.T) {
 		t.Fatalf("the build that wrote nothing was stopped too: %v", second)
 	}
 }
+
+// Threat: the disk watchdog wipes the customer's own Docker build cache on a
+// shared host. The cell builds only in its own builders, whose state lives
+// under workDir/buildkit; the host daemon's build cache is never the cell's.
+// PruneBuildCache used to run `docker builder prune --force --all` on every
+// tier, the last one with no age filter, so a disk at the margin dropped the
+// host's whole build cache. Now the host's cache is pruned only on a host the
+// operator says is the cell's alone (-gvisor-prune-host-build-cache).
+func TestTheDiskWatchdogNeverPrunesTheHostsBuildCacheItDoesNotOwn(t *testing.T) {
+	docker := newMemDocker()
+	d, err := New(context.Background(), docker, Config{CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, age := range []time.Duration{7 * 24 * time.Hour, time.Hour, 0} {
+		if _, err := d.PruneBuildCache(context.Background(), age); err != nil {
+			t.Fatal(err)
+		}
+	}
+	docker.mu.Lock()
+	n := docker.builderPrunes
+	docker.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("the host's build cache was pruned %d times on a cell that does not own it", n)
+	}
+
+	d.cfg.PruneHostBuildCache = true
+	if _, err := d.PruneBuildCache(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	docker.mu.Lock()
+	n = docker.builderPrunes
+	docker.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("a host the operator gave the cell alone: %d prunes, want 1", n)
+	}
+}

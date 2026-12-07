@@ -102,16 +102,18 @@ func (d *Driver) ClaimDiskUsage(ctx context.Context) (map[string]int64, error) {
 // PruneBuildCache is driver.BuildCachePruner's: the cell's own BuildKit state
 // (workDir/buildkit/env/*, where the build cache lives; a state a live build
 // holds stays) of the environments not used for olderThan or longer, oldest
-// first, and the host Docker's build cache no running build holds. It returns
-// the bytes freed by both.
+// first. The host Docker's build cache is not the cell's (every build runs in
+// the cell's own builder): it is pruned too, the records no running build
+// holds, only when the operator gave the cell the host alone
+// (Config.PruneHostBuildCache). On a shared host it is the customer's. It
+// returns the bytes freed.
 func (d *Driver) PruneBuildCache(ctx context.Context, olderThan time.Duration) (int64, error) {
-	var freed int64
-	var errs []error
-	n, err := d.states.EvictOlderThan(olderThan)
-	freed += n
-	errs = append(errs, err)
-	n, err = d.d.BuilderPrune(ctx, olderThan)
-	return freed + n, errors.Join(append(errs, err)...)
+	freed, err := d.states.EvictOlderThan(olderThan)
+	if !d.cfg.PruneHostBuildCache {
+		return freed, err
+	}
+	n, hostErr := d.d.BuilderPrune(ctx, olderThan)
+	return freed + n, errors.Join(err, hostErr)
 }
 
 var _ driver.BuildCachePruner = (*Driver)(nil)
