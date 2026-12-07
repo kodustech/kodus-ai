@@ -165,7 +165,7 @@ func browserExit(ctx context.Context, err error) error {
 		return err
 	}
 	if code < 0 && ctx.Err() != nil {
-		return fmt.Errorf("%w: %v", ctx.Err(), err)
+		return fmt.Errorf("%w: %w", ctx.Err(), err)
 	}
 	if category, ok := browser.NetworkDenialFromExit(code); ok {
 		return &browser.NetworkRefusedError{Category: category}

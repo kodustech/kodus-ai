@@ -327,9 +327,9 @@ func (d *Driver) holderOf(ctx context.Context, machine string) (dockercli.Contai
 		return dockercli.Container{}, false, err
 	}
 	var found []dockercli.Container
-	for _, h := range holders {
-		if h.Name == machine && h.Labels[labelMachine] == machine && h.Labels[dockercli.LabelFromTag(driver.TagCell)] == d.cfg.CellID {
-			found = append(found, h)
+	for i := range holders {
+		if h := &holders[i]; h.Name == machine && h.Labels[labelMachine] == machine && h.Labels[dockercli.LabelFromTag(driver.TagCell)] == d.cfg.CellID {
+			found = append(found, *h)
 		}
 	}
 	if len(found) != 1 {

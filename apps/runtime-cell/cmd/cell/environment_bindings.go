@@ -10,10 +10,16 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/injector"
 )
 
+// errBindingsUnconfigured is a cell without RUNTIME_OPENBAO_ADDR: it reads no
+// environment bindings and does not advertise the feature.
+var errBindingsUnconfigured = errors.New("environment bindings: RUNTIME_OPENBAO_ADDR is not set")
+
+// environmentBindingReader reads environment bindings from the OpenBao the
+// operator names in RUNTIME_OPENBAO_*, or returns errBindingsUnconfigured.
 func environmentBindingReader() (agent.BindingReader, error) {
 	address := os.Getenv("RUNTIME_OPENBAO_ADDR")
 	if address == "" {
-		return nil, nil
+		return nil, errBindingsUnconfigured
 	}
 	mount := os.Getenv("RUNTIME_OPENBAO_MOUNT")
 	if mount == "" {
@@ -21,7 +27,7 @@ func environmentBindingReader() (agent.BindingReader, error) {
 	}
 	var roots *x509.CertPool
 	if file := os.Getenv("RUNTIME_OPENBAO_CA_FILE"); file != "" {
-		ca, err := os.ReadFile(file)
+		ca, err := os.ReadFile(file) //nolint:gosec // G304: file is the operator's RUNTIME_OPENBAO_CA_FILE
 		if err != nil {
 			return nil, err
 		}

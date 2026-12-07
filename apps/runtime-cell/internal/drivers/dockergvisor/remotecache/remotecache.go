@@ -300,7 +300,7 @@ func (r *Registry) Push(ctx context.Context, k Key, dir string) (Stats, error) {
 		return st, fmt.Errorf("remotecache: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	idx, err := readRegular(root, "index.json", maxIndexBytes)
+	idx, err := readRegular(root, "index.json")
 	if err != nil {
 		return st, fmt.Errorf("remotecache: index.json: %w", err)
 	}
@@ -825,14 +825,19 @@ func readBounded(r io.Reader, limit int64) ([]byte, error) {
 	return b, nil
 }
 
-// readRegular reads a regular file inside root (never a link), bounded.
-func readRegular(root *os.Root, name string, limit int64) ([]byte, error) {
+// maxLocalJSON bounds the JSON readRegular reads from a layout or a saved
+// image: index.json and manifest.json.
+const maxLocalJSON = 1 << 20
+
+// readRegular reads a regular file inside root (never a link), at most
+// maxLocalJSON bytes.
+func readRegular(root *os.Root, name string) ([]byte, error) {
 	f, err := openRegular(root, name)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	return readBounded(f, limit)
+	return readBounded(f, maxLocalJSON)
 }
 
 // openRegular opens name inside root only if it is a regular file, and the

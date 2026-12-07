@@ -74,8 +74,10 @@ func (d *Driver) ServiceStates(ctx context.Context, ref driver.MachineRef) ([]dr
 			continue
 		}
 		s := c.State
-		out = append(out, driver.ServiceState{Name: name, Status: s.Status, ExitCode: s.ExitCode, OOMKilled: s.OOMKilled, RestartCount: s.RestartCount, MemoryLimitBytes: s.MemoryLimit,
-			MemoryDeclared: c.Labels[sandbox.MemoryLabel] == sandbox.MemoryDeclared})
+		out = append(out, driver.ServiceState{
+			Name: name, Status: s.Status, ExitCode: s.ExitCode, OOMKilled: s.OOMKilled, RestartCount: s.RestartCount, MemoryLimitBytes: s.MemoryLimit,
+			MemoryDeclared: c.Labels[sandbox.MemoryLabel] == sandbox.MemoryDeclared,
+		})
 	}
 	return out, nil
 }

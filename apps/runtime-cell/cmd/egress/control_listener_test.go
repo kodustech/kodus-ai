@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -59,7 +60,7 @@ func TestTheControlPortRefusesAMachineOnAClaimNetwork(t *testing.T) {
 				}
 				// The refused peer sees its connection closed.
 				_ = c.SetReadDeadline(time.Now().Add(time.Second))
-				if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+				if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 					t.Fatalf("refused peer read %v, want EOF", err)
 				}
 			}

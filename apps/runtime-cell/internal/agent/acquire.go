@@ -3,11 +3,12 @@ package agent
 import (
 	"context"
 	"errors"
-	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/policy"
-	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/recipe"
 	"reflect"
 	"slices"
 	"time"
+
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/policy"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/recipe"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"

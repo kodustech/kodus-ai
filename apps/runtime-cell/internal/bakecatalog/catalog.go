@@ -332,8 +332,8 @@ func (s state) matchesEnvironment(org, env string) bool {
 		return false
 	}
 	for _, generations := range []map[string]Generation{s.Generations, s.Retired} {
-		for _, g := range generations {
-			if g.Org != org || g.Environment != env {
+		for id := range generations {
+			if generations[id].Org != org || generations[id].Environment != env {
 				return false
 			}
 		}

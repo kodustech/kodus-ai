@@ -56,7 +56,7 @@ func ClaimTokenFrom(ctx context.Context) policy.SecretToken {
 	return t
 }
 
-// ErrNoClaimToken: the claim came with no token and the store holds no static
+// ErrNoClaimToken is a claim that came with no token and the store holds no static
 // identity of its own (the shared store: its cells have none), so nothing
 // could read this claim's secrets. It is a denial for every caller.
 var ErrNoClaimToken = fmt.Errorf("%w: no claim token and no static identity", ErrVaultDenied)

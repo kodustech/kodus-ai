@@ -477,8 +477,12 @@ func New(ctx context.Context, d Docker, cfg Config) (*Driver, error) {
 	}
 	// CVE-2024-29018: before Docker 26 an internal network's embedded DNS forwards names to the host's resolvers, a
 	// path around the cell's egress. preflight reports it; the driver does not start on such an engine either.
-	if ver, err := d.ServerVersion(ctx); err != nil || !dockercli.EngineAtLeast(ver, dockercli.MinDockerMajor) {
-		return nil, fmt.Errorf("dockergvisor: Docker Engine %q (err %v) is older than %d.0 or unreadable, whose embedded DNS leaks around the egress (CVE-2024-29018): upgrade Docker Engine", ver, err, dockercli.MinDockerMajor)
+	ver, err := d.ServerVersion(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("dockergvisor: Docker Engine version unreadable, so it may be older than %d.0, whose embedded DNS leaks around the egress (CVE-2024-29018): %w", dockercli.MinDockerMajor, err)
+	}
+	if !dockercli.EngineAtLeast(ver, dockercli.MinDockerMajor) {
+		return nil, fmt.Errorf("dockergvisor: Docker Engine %q is older than %d.0, whose embedded DNS leaks around the egress (CVE-2024-29018): upgrade Docker Engine", ver, dockercli.MinDockerMajor)
 	}
 	if cfg.Runtime == "" {
 		cfg.Runtime = "runsc"

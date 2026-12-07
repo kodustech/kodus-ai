@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"hash/crc32"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -400,7 +401,7 @@ func TestAnAbortedPublicThirdPartyHAREntryIsLeftOut(t *testing.T) {
 		log := doc["log"].(map[string]any)
 		log["entries"] = append(log["entries"].([]any), map[string]any{"startedDateTime": t0.Format(time.RFC3339Nano), "time": -1, "request": map[string]any{"method": "GET", "url": own}, "response": map[string]any{"status": -1}})
 		har, _ := json.Marshal(doc)
-		var c Capture = newCapture(nil, nil)
+		c := newCapture(nil, nil)
 		if err := c.har(Request{Spec: RunSpec{Port: 3000}, T0: t0}, har, &Outcome{Browser: &protocol.BrowserResult{}}, true); err == nil {
 			t.Fatalf("%s: an unanswered request that may be the app's was accepted", own)
 		}
@@ -436,7 +437,7 @@ func TestAnAnsweredLoopbackHAREntryIsKept(t *testing.T) {
 	}
 	found := false
 	for _, n := range out.Browser.Network {
-		found = found || (n.URL == own && n.Method == "POST" && n.Status == 200)
+		found = found || (n.URL == own && n.Method == http.MethodPost && n.Status == 200)
 	}
 	if !found || len(out.Artifacts) != 1 {
 		t.Fatalf("network %+v artifacts %d dropped %v", out.Browser.Network, len(out.Artifacts), out.Dropped)

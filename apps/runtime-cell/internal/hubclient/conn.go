@@ -136,7 +136,7 @@ func Dial(ctx context.Context, cfg Config) (*Conn, error) {
 	// Only wss: a ws:// URL would run the session in clear text, with no hub
 	// certificate checked and no client certificate sent.
 	if u, err := url.Parse(cfg.URL); err != nil || u.Scheme != "wss" || u.Host == "" {
-		return nil, errors.New("hubclient: the hub URL must be wss://host/...")
+		return nil, errors.New("hubclient: the hub URL must be a wss:// URL with a host")
 	}
 	if cfg.TLS == nil || len(cfg.TLS.Certificates) == 0 && cfg.TLS.GetClientCertificate == nil {
 		return nil, errors.New("hubclient: mTLS client certificate required")

@@ -1,6 +1,7 @@
 package remotecache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -44,7 +45,7 @@ func TestAZstdLayerIsScannedThroughADecoderWithoutBeingRewritten(t *testing.T) {
 				}
 			}
 			after, _ := os.ReadFile(filepath.Join(dir, "manifest.json"))
-			if string(before) != string(after) {
+			if !bytes.Equal(before, after) {
 				t.Fatal("the scan rewrote the image")
 			}
 		})

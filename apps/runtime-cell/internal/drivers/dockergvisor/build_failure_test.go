@@ -153,8 +153,10 @@ func TestABuilderThatDiesCarriesBuildkitdsLastLines(t *testing.T) {
 func TestABuilderFailureCarriesItsStderrNotTheCommandLine(t *testing.T) {
 	d, docker := bakeDriver(t)
 	cmd := "docker run --rm --name kodus-build-abc-1 -v /var/lib/kodus/claims/claim-secret-id/ctx:/ctx:ro --opt build-arg:X=1"
-	docker.buildErr = &dockercli.ExitError{Command: cmd, Code: 1, Err: errors.New("exit status 1"),
-		Stderr: "[rootlesskit:parent] error: failed to setup UID/GID map: newuidmap 12 [0 1000 1] failed: Could not set caps"}
+	docker.buildErr = &dockercli.ExitError{
+		Command: cmd, Code: 1, Err: errors.New("exit status 1"),
+		Stderr: "[rootlesskit:parent] error: failed to setup UID/GID map: newuidmap 12 [0 1000 1] failed: Could not set caps",
+	}
 	_, _, err := d.runBuild(context.Background(), machine("claim-brief", bakeEnv), sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}, "t:claim", "net", "resolv", bakeSubnet, nil)
 	if !errors.Is(err, driver.ErrBuilderFailed) {
 		t.Fatalf("err %v", err)

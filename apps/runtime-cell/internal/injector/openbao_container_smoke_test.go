@@ -162,7 +162,7 @@ func TestOpenBaoAsShippedHoldsOrgSecretsForTheInjector(t *testing.T) {
 		if ttl, _ := data["ttl"].(float64); ttl < 124*60 || ttl > 125*60 {
 			t.Errorf("ttl: %v", data["ttl"])
 		}
-		if max, _ := data["explicit_max_ttl"].(float64); max != 125*60 {
+		if maxTTL, _ := data["explicit_max_ttl"].(float64); maxTTL != 125*60 {
 			t.Errorf("explicit_max_ttl: %v", data["explicit_max_ttl"])
 		}
 	})

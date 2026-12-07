@@ -22,11 +22,11 @@ var ErrNoZstd = errors.New("remotecache: no zstd binary on this host")
 func HostZstdDecoder() (ZstdDecoder, error) {
 	bin, err := exec.LookPath("zstd")
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrNoZstd, err)
+		return nil, fmt.Errorf("%w: %w", ErrNoZstd, err)
 	}
 	return func(ctx context.Context, src io.Reader, dst io.Writer) error {
 		var stderr limitedBuf
-		cmd := exec.CommandContext(ctx, bin, "-dc", "--memory=2048MB") //nolint:gosec // G204: bin is what LookPath found, the arguments are fixed
+		cmd := exec.CommandContext(ctx, bin, "-dc", "--memory=2048MB")
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = src, dst, &stderr
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("zstd -dc: %w: %s", err, stderr.String())
@@ -61,7 +61,7 @@ func ConvertZstdLayers(ctx context.Context, dir string, workers int, run func(fu
 		return st, fmt.Errorf("remotecache: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	raw, err := readRegular(root, "manifest.json", maxSavedManifest)
+	raw, err := readRegular(root, "manifest.json")
 	if err != nil {
 		return st, fmt.Errorf("remotecache: manifest.json: %w", err)
 	}

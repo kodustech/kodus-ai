@@ -174,7 +174,7 @@ func TestTheClaimTokenNeverPrintsAndStillSigns(t *testing.T) {
 	if err != nil || got.SecretToken != syntheticClaimToken {
 		t.Fatalf("the signed policy lost the token: %v", err)
 	}
-	var withoutToken ClaimPolicy = p
+	withoutToken := p
 	withoutToken.SecretToken = ""
 	if raw, _ := json.Marshal(withoutToken); strings.Contains(string(raw), "secretToken") {
 		t.Fatal("a policy with no token names the field: its bytes are what a cell before the field signed")

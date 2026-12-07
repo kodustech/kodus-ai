@@ -147,7 +147,7 @@ func TestTheSecretTokenReachesTheInjectorAndNoOtherComponent(t *testing.T) {
 	for _, name := range RequiredEndpoints {
 		stores[name] = policy.NewStore(nil)
 		srv := httptest.NewServer((&Server{Policies: stores[name], AgentKey: pub}).Handler())
-		defer srv.Close()
+		t.Cleanup(srv.Close)
 		eps = append(eps, Endpoint{Name: name, URL: srv.URL})
 	}
 	pol, _, err := policy.Build(policy.Spec{

@@ -509,12 +509,12 @@ func microVMFix(line string) (name, fix string) {
 	return "microvm", "see docs/runtime/self-hosted.md, \"Host preflight\""
 }
 
-// apiAtLeast compares a "major.minor" API version (as dockergvisor does).
 // MinDockerMajor is the oldest Docker Engine the cell runs on (dockercli.MinDockerMajor, which the driver enforces).
 const MinDockerMajor = dockercli.MinDockerMajor
 
 func engineAtLeast(v string, major int) bool { return dockercli.EngineAtLeast(v, major) }
 
+// apiAtLeast compares a "major.minor" API version (as dockergvisor does).
 func apiAtLeast(v string, major, minor int) bool {
 	a, b, found := strings.Cut(v, ".")
 	if !found {

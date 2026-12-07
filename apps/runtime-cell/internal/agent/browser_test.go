@@ -41,11 +41,13 @@ func (s *stubRunner) Run(_ context.Context, spec browser.RunSpec, job []byte, ou
 	img.SetNRGBA(0, 0, color.NRGBA{0, 0, 0, 255})
 	var shot bytes.Buffer
 	_ = png.Encode(&shot, img)
-	result, _ := json.Marshal(map[string]any{"t0Epoch": s.t0.UnixMilli(), "videoStartMs": 5, "steps": []map[string]any{
-		{"index": 0, "kind": "goto", "ok": true, "startMs": 10, "endMs": 20},
-		{"index": 1, "kind": "screenshot", "ok": true, "startMs": 20, "endMs": 30, "screenshot": 0},
-	}, "console": []any{}, "network": []map[string]any{{"method": "GET", "url": "http://app.kody.internal:3000/orders?t=ghs_download", "at": 12, "complete": true, "status": 200, "ms": 3}}, "networkComplete": true, "networkTruncated": false,
-		"subresources": map[string]any{"timed_out": map[string]any{"fetch": 2}, "pending_at_fence": map[string]any{"eventsource": 1}}})
+	result, _ := json.Marshal(map[string]any{
+		"t0Epoch": s.t0.UnixMilli(), "videoStartMs": 5, "steps": []map[string]any{
+			{"index": 0, "kind": "goto", "ok": true, "startMs": 10, "endMs": 20},
+			{"index": 1, "kind": "screenshot", "ok": true, "startMs": 20, "endMs": 30, "screenshot": 0},
+		}, "console": []any{}, "network": []map[string]any{{"method": "GET", "url": "http://app.kody.internal:3000/orders?t=ghs_download", "at": 12, "complete": true, "status": 200, "ms": 3}}, "networkComplete": true, "networkTruncated": false,
+		"subresources": map[string]any{"timed_out": map[string]any{"fetch": 2}, "pending_at_fence": map[string]any{"eventsource": 1}},
+	})
 	har, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []map[string]any{{
 		"startedDateTime": s.t0.Add(12 * time.Millisecond).Format(time.RFC3339Nano), "time": 3,
 		"request": map[string]any{"method": "GET", "url": "http://app.kody.internal:3000/orders?t=ghs_download"}, "response": map[string]any{"status": 200},
