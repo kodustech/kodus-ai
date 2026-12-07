@@ -140,7 +140,7 @@ export class RuntimeTestPlannerUseCase {
         const target = { ...orgTeam, repositoryId: run.repositoryId, repositoryName: run.repositoryName };
         const round = await withReservation(
             this.usage,
-            reservationFor({ ...run, task: TEST_PLANNER_TASK }, this.now(), decide),
+            reservationFor({ ...run, task: TEST_PLANNER_TASK, ...(claims.fork ? { fork: true } : {}) }, this.now(), decide),
             async (reservation) => {
                 const base = new GitRepoReader(this.git, { ...target, sha: run.baseSha });
                 const head = new GitRepoReader(this.git, { ...target, sha: run.headSha });

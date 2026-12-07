@@ -135,6 +135,26 @@ describe('Runtime LLM gateway', () => {
         await expect(fresh.uc.execute({ authorization: tokenFor(fresh.r), body: body(fresh.r.runId) })).resolves.toBeDefined();
     });
 
+    it("fork Runs cannot drain the organization's daily LLM budget: they stop at their own daily share", async () => {
+        // config(): 10_000 a day for the org, so a quarter (2_500) for every fork Run of the org together.
+        const usage = new InMemoryLlmUsage();
+        await usage.record({ runId: 'fork-1', organizationId: ORG, repositoryId: 'repo-9', prNumber: 1, task: 'runtime.plan', inputTokens: 2_500, outputTokens: 0, at: NOW, fork: true } as any);
+        const fork = await setup([run({ state: 'testing' })], usage);
+        await expect(fork.uc.execute({ authorization: tokenFor(fork.r, { fork: true }), body: body(fork.r.runId) })).rejects.toMatchObject({ response: { scope: 'org_day', limit: 2_500 } });
+        expect(fork.provider.calls).toHaveLength(0);
+
+        // The org's own Runs keep the rest of the day.
+        const member = await setup([run({ state: 'testing' })], usage);
+        await expect(member.uc.execute({ authorization: tokenFor(member.r), body: body(member.r.runId) })).resolves.toBeDefined();
+
+        // A lower share set by the deployment applies.
+        const low = new InMemoryLlmUsage();
+        await low.record({ runId: 'fork-2', organizationId: ORG, repositoryId: 'repo-9', prNumber: 2, task: 'runtime.plan', inputTokens: 300, outputTokens: 0, at: NOW, fork: true } as any);
+        const r = run({ state: 'testing' });
+        const uc = new RuntimeLlmGatewayUseCase(await storeWith(r), low, new FakeProvider(), { ...config(), llmBudget: { ...config().llmBudget, perForkPerDay: 300 } } as any, clock);
+        await expect(uc.execute({ authorization: tokenFor(r, { fork: true }), body: body(r.runId) })).rejects.toMatchObject({ response: { scope: 'org_day', limit: 300 } });
+    });
+
     it("applies the org's own daily budget from Settings when it is lower than the gateway's", async () => {
         const usage = new InMemoryLlmUsage();
         await usage.record({ runId: 'x', organizationId: ORG, repositoryId: 'repo-9', prNumber: 1, task: 'runtime.plan', inputTokens: 500, outputTokens: 0, at: NOW });

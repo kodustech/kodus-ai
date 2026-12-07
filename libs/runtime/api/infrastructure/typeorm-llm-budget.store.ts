@@ -37,6 +37,8 @@ const PULL_REQUEST_COUNTER_PREFIX = 'pr/';
 export const pullRequestCounterKey = (u: Pick<RuntimeLlmUsageRecord, 'organizationId' | 'repositoryId' | 'prNumber'>) =>
     `${PULL_REQUEST_COUNTER_PREFIX}${part(u.organizationId)}/${part(u.repositoryId)}/${part(u.prNumber)}`;
 export const orgDayCounterKey = (organizationId: string, dayStart: Date) => `org-day/${part(organizationId)}/${dayStart.toISOString().slice(0, 10)}`;
+/** The org's fork Runs' share of the day: under the org-day prefix, so the org's purge takes it too. */
+export const forkDayCounterKey = (organizationId: string, dayStart: Date) => `${orgDayCounterKey(organizationId, dayStart)}/fork`;
 /** The key prefixes of an org's per-PR and per-day counters (the purge of the org deletes by them). */
 export const orgCounterPrefixes = (organizationId: string): [pullRequests: string, days: string] => [`${PULL_REQUEST_COUNTER_PREFIX}${part(organizationId)}/`, `org-day/${part(organizationId)}/`];
 
@@ -72,7 +74,8 @@ export class TypeOrmRuntimeLlmBudgetStore implements RuntimeLlmUsageStore {
             pullRequest: pullRequestCounterKey(u),
             orgToday: orgDayCounterKey(u.organizationId, input.orgDayStart),
         };
-        const keys = [scope.orgToday, scope.pullRequest, scope.run];
+        const forkToday = u.fork ? forkDayCounterKey(u.organizationId, input.orgDayStart) : undefined;
+        const keys = [scope.orgToday, scope.pullRequest, scope.run, ...(forkToday ? [forkToday] : [])];
         const dayExpiry = new Date(input.orgDayStart.getTime() + ORG_DAY_TTL_MS);
         try {
             return await this.sql.transaction(async (tx) => {
@@ -85,6 +88,7 @@ export class TypeOrmRuntimeLlmBudgetStore implements RuntimeLlmUsageStore {
                     run: seen.get(scope.run) ?? 0,
                     pullRequest: seen.get(scope.pullRequest) ?? 0,
                     orgToday: seen.get(scope.orgToday) ?? 0,
+                    ...(forkToday ? { forkToday: seen.get(forkToday) ?? 0 } : {}),
                 };
                 const tokens = input.decide(spend);
                 if (tokens === null) return null;
@@ -95,6 +99,13 @@ export class TypeOrmRuntimeLlmBudgetStore implements RuntimeLlmUsageStore {
                      ON CONFLICT (key) DO UPDATE SET tokens = b.tokens + EXCLUDED.tokens`,
                     [scope.orgToday, scope.pullRequest, scope.run, tokens, dayExpiry],
                 );
+                if (forkToday) {
+                    await tx.query(
+                        `INSERT INTO ${RUNTIME_LLM_BUDGET_TABLE} AS b (key, tokens, expires_at) VALUES ($1, $2, $3)
+                         ON CONFLICT (key) DO UPDATE SET tokens = b.tokens + EXCLUDED.tokens`,
+                        [forkToday, tokens, dayExpiry],
+                    );
+                }
                 const reservationId = randomUUID();
                 await tx.query(
                     `INSERT INTO ${RUNTIME_LLM_RESERVATIONS_TABLE} (reservation_id, run_id, organization_id, repository_id, pr_number, task, at, counters, tokens, expires_at)

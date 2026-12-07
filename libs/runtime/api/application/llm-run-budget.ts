@@ -61,13 +61,15 @@ export interface LlmCallScope {
     repositoryId: string;
     prNumber: number;
     task: string;
+    /** A fork Run's call (its token's `fork` claim): also bounded by the org's daily fork share. */
+    fork?: boolean;
 }
 
 export type ReservationRequest = Parameters<RuntimeLlmUsageStore['reserve']>[0];
 
 /** The reserve request of one call made at `now`: counted on `now`'s UTC day. */
 export const reservationFor = (scope: LlmCallScope, now: Date, decide: ReservationRequest['decide']): ReservationRequest => ({
-    usage: { runId: scope.runId, organizationId: scope.organizationId, repositoryId: scope.repositoryId, prNumber: scope.prNumber, task: scope.task, at: now },
+    usage: { runId: scope.runId, organizationId: scope.organizationId, repositoryId: scope.repositoryId, prNumber: scope.prNumber, task: scope.task, at: now, ...(scope.fork ? { fork: true } : {}) },
     orgDayStart: startOfUtcDay(now),
     decide,
 });

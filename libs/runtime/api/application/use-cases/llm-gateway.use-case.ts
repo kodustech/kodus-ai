@@ -64,6 +64,7 @@ interface BudgetSubject {
     organizationId: string;
     repositoryId: string;
     prNumber: number;
+    fork?: boolean;
 }
 
 export { LlmProviderUnavailableError };
@@ -251,7 +252,7 @@ export class RuntimeLlmGatewayUseCase {
 
     private async runFor(req: RuntimeLlmRequest, claims: ReturnType<typeof verifyRunToken>): Promise<BudgetSubject> {
         const run = await liveRunFor(this.runs, claims, req.runId);
-        return { runId: run.runId, organizationId: run.organizationId, repositoryId: run.repositoryId, prNumber: run.prNumber };
+        return { runId: run.runId, organizationId: run.organizationId, repositoryId: run.repositoryId, prNumber: run.prNumber, ...(claims.fork ? { fork: true } : {}) };
     }
 
     /**
