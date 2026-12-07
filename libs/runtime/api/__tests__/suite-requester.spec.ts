@@ -17,7 +17,7 @@ const SUITE = 'suite:\n  runner: cypress\n  command: npx cypress run --spec "{sp
 const recipe = `version: 1\nservices:\n  compose:\n    public: app\n${SUITE}`;
 const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...patch });
 
-function world(o: { head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullRequestHead']>> & object> | null; recipe?: string | null; setupSha?: string | null; setupRecipe?: { content: string; origin: string; sha?: string }; released?: boolean; truncated?: boolean; diff?: Array<{ path: string; previousPath?: string }>; removed?: string[]; compare?: unknown } = {}) {
+function world(o: { head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullRequestHead']>> & object> | null; recipe?: string | null; setupSha?: string | null; setupRecipe?: { content: string; origin: string; sha?: string }; released?: boolean; noGate?: boolean; truncated?: boolean; diff?: Array<{ path: string; previousPath?: string }>; removed?: string[]; compare?: unknown } = {}) {
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
     const issued: string[] = [];
@@ -31,7 +31,7 @@ function world(o: { head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullReq
     const tokens = { issue: async () => (issued.push('t'), `ghs_${issued.length}`) };
     const setups = { get: async () => (o.setupSha === null ? null : { sha: o.setupSha ?? MAIN, ...(o.setupRecipe ? { recipe: { path: '.kodus/workspace.yaml', state: 'found', sha: o.setupRecipe.sha ?? o.setupSha ?? MAIN, content: o.setupRecipe.content, origin: o.setupRecipe.origin } } : {}) }) };
     const store = { get: async () => env() };
-    const step = new RuntimeSuiteRequester(store as any, git, tokens, outbox as any, clock, config(), setups as any, targets, { getTypeIntegration: async () => PlatformType.GITHUB }, o.released === undefined ? undefined : runtimeReleaseGate(o.released));
+    const step = new RuntimeSuiteRequester(store as any, git, tokens, outbox as any, clock, config(), setups as any, targets, { getTypeIntegration: async () => PlatformType.GITHUB }, o.noGate ? undefined : runtimeReleaseGate(o.released ?? true));
     return { step, outbox, targets, issued, compared };
 }
 const commands = (ob: FakeOutbox) => ob.rows.filter((r) => r.payload.event_name === 'runtime.suite.requested').map((r) => r.payload.payload);
@@ -156,6 +156,8 @@ describe('asking for the suite of a pull request (CI mode)', () => {
         ['an environment whose recipe declares no suite', { recipe: 'version: 1\nservices:\n  compose:\n    public: app\n' }, 'no_suite'],
         ['an environment that was never set up, so there is no main commit', { setupSha: null }, 'no_setup'],
         ['an org the Runtime is not released to', { released: false }, 'not_released'],
+        // A deployment that binds no gate opens nothing: the paid Runtime is closed by default.
+        ['a deployment that binds no release gate', { noGate: true }, 'not_released'],
     ])('asks for nothing, and mints nothing, for %s', async (_n, opts, reason) => {
         const w = world(opts as never);
         expect(await w.step.requestCi({ environment: env(), prNumber: 42 })).toEqual({ status: 'skipped', reason });

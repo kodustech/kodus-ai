@@ -1154,10 +1154,14 @@ export { RUNTIME_EXTERNAL_FINDINGS, RUNTIME_EXTERNAL_FINDINGS_STORE, RUNTIME_EXT
 export type { ExternalFindingsPort, ExternalFindingsStore, ExternalStopReader, ExternalTaskView } from './external-findings';
 
 /**
- * Whether an organization may use the Runtime: its stored release track is
- * `alpha` (`isKodyRuntimeReleasedToTrack`), in cloud and self-hosted alike. Every
- * entry point that starts or shows Runtime work asks it; the paths that carry a
- * Run already accepted (cell, hub, internal) never do, so a Run in flight finishes.
+ * Whether an organization may use the Runtime, a paid add-on: released to it (its
+ * stored release track is `alpha` while the Runtime is in alpha,
+ * `isKodyRuntimeReleasedToTrack`) and licensed to it (its license grants
+ * `kody-runtime`), in cloud and self-hosted alike. The API binds the licensed gate
+ * (`libs/ee/runtime/licensed-runtime-release.gate.ts`). Every entry point that
+ * starts or shows Runtime work asks it, and a caller made without it opens
+ * nothing; the paths that carry a Run already accepted (cell, hub, internal)
+ * never do, so a Run in flight finishes.
  */
 export const RUNTIME_RELEASE_GATE = Symbol.for('RuntimeApi.ReleaseGate');
 

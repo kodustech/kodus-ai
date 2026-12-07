@@ -15,7 +15,7 @@ const recipe = (extra = '') => `version: 1\nservices:\n  compose:\n    public: a
 const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...patch });
 const pendingRow = (over: Record<string, unknown> = {}) => ({ organizationId: ORG, environmentId: 'env-1', repositoryId: REPO, shadowRunId: SHADOW_ID, prNumber: 7, prSha: HEAD, mergeBase: SHA, mainSha: SHA, changedFiles: ['src/a.ts', 'cypress/e2e/new.cy.ts'], removedFiles: ['cypress/e2e/old.cy.ts'], ...over });
 
-function world(opts: { pending?: any[]; recipe?: string | null; released?: boolean; envs?: ProductEnvironment[]; tokenFails?: boolean } = {}) {
+function world(opts: { pending?: any[]; recipe?: string | null; released?: boolean; noGate?: boolean; envs?: ProductEnvironment[]; tokenFails?: boolean } = {}) {
     const envs = opts.envs ?? [env()];
     const store = { get: async (o: string, e: string) => envs.find((x) => x.organizationId === o && x.environmentId === e) ?? null };
     const outbox = new FakeOutbox();
@@ -24,7 +24,7 @@ function world(opts: { pending?: any[]; recipe?: string | null; released?: boole
     const tokens = { issue: async () => (opts.tokenFails ? Promise.reject(new Error('no token')) : (issued.push('t'), `ghs_download_${issued.length}`)) };
     const inputs = new RuntimeSuiteInputs(git as never, tokens, config(), { get: async () => null } as never);
     const reader = { pending: jest.fn(async () => opts.pending ?? [pendingRow()]) };
-    const step = new RuntimeSuiteShadowRequests(reader, store as any, git, inputs, outbox as any, clock, config(), opts.released === undefined ? undefined : runtimeReleaseGate(opts.released));
+    const step = new RuntimeSuiteShadowRequests(reader, store as any, git, inputs, outbox as any, clock, config(), opts.noGate ? undefined : runtimeReleaseGate(opts.released ?? true));
     return { step, outbox, reader, issued };
 }
 const commands = (o: FakeOutbox) => o.rows.filter((r) => r.payload.event_name === 'runtime.suite.requested').map((r) => r.payload.payload);
@@ -60,9 +60,12 @@ describe('when the Runtime is waiting for the shadow of a selected PR run', () =
     it('issues nothing for an environment the product does not know or an org the Runtime is not released to', async () => {
         const unknown = world({ envs: [] });
         const off = world({ released: false });
+        // A deployment that binds no gate opens nothing: the paid Runtime is closed by default.
+        const unbound = world({ noGate: true });
         expect(await unknown.step.run()).toMatchObject({ requested: 0, skipped: 1 });
         expect(await off.step.run()).toMatchObject({ requested: 0, skipped: 1 });
-        expect([...commands(unknown.outbox), ...commands(off.outbox)]).toEqual([]);
+        expect(await unbound.step.run()).toMatchObject({ requested: 0, skipped: 1 });
+        expect([...commands(unknown.outbox), ...commands(off.outbox), ...commands(unbound.outbox)]).toEqual([]);
     });
 
     it('asks for the same shadow once in this process, and never throws when a token or the read fails', async () => {

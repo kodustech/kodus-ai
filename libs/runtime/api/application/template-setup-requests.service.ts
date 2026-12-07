@@ -56,7 +56,7 @@ export class RuntimeTemplateSetupRequests {
             }
             try {
                 const env = await this.environments.get(p.organizationId, p.environmentId);
-                if (!env || (this.release && !(await this.release.isEnabledFor(p.organizationId)))) {
+                if (!env || !(await this.release?.isEnabledFor(p.organizationId))) {
                     skipped++;
                     this.logger.warn({ message: 'Runtime template setup skipped: unknown environment or Runtime not released', context: RuntimeTemplateSetupRequests.name, metadata: { organizationId: p.organizationId, environmentId: p.environmentId } });
                     continue;

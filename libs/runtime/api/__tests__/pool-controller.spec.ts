@@ -21,7 +21,7 @@ class Envs implements Pick<ProductEnvironmentStore, 'setPoolApplied' | 'markPool
 const at = (local: string) => new Date(`${local}-03:00`);
 const weekdays: PoolPolicy = { schedule: { timezone: 'America/Sao_Paulo', days: ['mon', 'tue', 'wed', 'thu', 'fri'], start: '08:00', end: '19:00' } };
 
-function setup(policy: PoolPolicy | null, start: string, released?: (org: string) => boolean) {
+function setup(policy: PoolPolicy | null, start: string, released: ((org: string) => boolean) | null = () => true) {
     let now = at(start);
     const envs = new Envs();
     envs.rows.push({
@@ -53,6 +53,12 @@ describe('RuntimePoolController', () => {
         alpha = false;
         await s.pool.tick();
         expect(s.asked()).toEqual([2, 0]);
+    });
+
+    it('a deployment that binds no release gate keeps no warm machine: the paid Runtime is closed by default', async () => {
+        const s = setup({}, '2026-11-04T10:00', null);
+        await s.pool.tick();
+        expect(s.asked()).toEqual([0]);
     });
 
     it('opens and closes the pool with the schedule, asking the cell only when the size changes', async () => {

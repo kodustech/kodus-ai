@@ -14,7 +14,7 @@ const recipe = (extra = '') => `version: 1\nservices:\n  compose:\n    public: a
 const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...patch });
 const pendingRow = (over: Record<string, unknown> = {}) => ({ organizationId: ORG, environmentId: 'env-1', repositoryId: REPO, mainSha: SHA, suiteRunId: SUITE_ID, ...over });
 
-function world(opts: { activeSha?: string; pending?: any[]; recipe?: string | null; released?: boolean; envs?: ProductEnvironment[]; tokenFails?: boolean; tree?: Array<{ path: string; size: number }> } = {}) {
+function world(opts: { activeSha?: string; pending?: any[]; recipe?: string | null; released?: boolean; noGate?: boolean; envs?: ProductEnvironment[]; tokenFails?: boolean; tree?: Array<{ path: string; size: number }> } = {}) {
     const envs = opts.envs ?? [env()];
     const store = { get: async (o: string, e: string) => envs.find((x) => x.organizationId === o && x.environmentId === e) ?? null };
     const outbox = new FakeOutbox();
@@ -22,7 +22,7 @@ function world(opts: { activeSha?: string; pending?: any[]; recipe?: string | nu
     const git = { readFileAtCommit: async () => (opts.recipe === undefined ? recipe() : opts.recipe), ...(opts.tree ? { listFileSizesAtCommit: async () => opts.tree } : {}) } as unknown as RuntimeGitPort;
     const tokens = { issue: async () => (opts.tokenFails ? Promise.reject(new Error('no token')) : (issued.push('t'), `ghs_download_${issued.length}`)) };
     const reader = { pending: jest.fn(async () => opts.pending ?? [pendingRow()]) };
-    const step = new RuntimeSuiteBaselineRequests(reader, store as any, git, tokens, outbox as any, clock, config(), opts.released === undefined ? undefined : runtimeReleaseGate(opts.released), opts.activeSha ? { get: async () => ({ state: 'active', sha: opts.activeSha } as any) } : undefined);
+    const step = new RuntimeSuiteBaselineRequests(reader, store as any, git, tokens, outbox as any, clock, config(), opts.noGate ? undefined : runtimeReleaseGate(opts.released ?? true), opts.activeSha ? { get: async () => ({ state: 'active', sha: opts.activeSha } as any) } : undefined);
     return { step, outbox, reader, issued };
 }
 const commands = (o: FakeOutbox) => o.rows.filter((r) => r.payload.event_name === 'runtime.suite.requested').map((r) => r.payload.payload);
@@ -97,9 +97,12 @@ describe('when the fleet is waiting for a baseline suite run of a main commit', 
     it('issues nothing for an environment the product does not know or an org the Runtime is not released to', async () => {
         const unknown = world({ envs: [] });
         const off = world({ released: false });
+        // A deployment that binds no gate opens nothing: the paid Runtime is closed by default.
+        const unbound = world({ noGate: true });
         expect(await unknown.step.run()).toMatchObject({ requested: 0, skipped: 1 });
         expect(await off.step.run()).toMatchObject({ requested: 0, skipped: 1 });
-        expect([...commands(unknown.outbox), ...commands(off.outbox)]).toEqual([]);
+        expect(await unbound.step.run()).toMatchObject({ requested: 0, skipped: 1 });
+        expect([...commands(unknown.outbox), ...commands(off.outbox), ...commands(unbound.outbox)]).toEqual([]);
     });
 
     it('asks for the same run once in this process, and never throws when a token or the read fails', async () => {

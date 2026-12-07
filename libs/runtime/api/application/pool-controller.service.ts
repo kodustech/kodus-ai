@@ -143,7 +143,7 @@ export class RuntimePoolController {
         let failed = 0;
         const released = new Map<string, Promise<boolean>>();
         const isReleased = (organizationId: string) => {
-            if (!this.release) return Promise.resolve(true);
+            if (!this.release) return Promise.resolve(false);
             let answer = released.get(organizationId);
             if (!answer) {
                 answer = this.release.isEnabledFor(organizationId).catch(() => false);

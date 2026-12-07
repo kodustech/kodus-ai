@@ -24,7 +24,7 @@ const git = {
 };
 const tokens = { issue: async () => 'ghs_download_1' };
 
-function world(opts: { envs?: ProductEnvironment[]; pending?: Array<{ organizationId: string; environmentId: string; key: string }>; released?: boolean } = {}) {
+function world(opts: { envs?: ProductEnvironment[]; pending?: Array<{ organizationId: string; environmentId: string; key: string }>; released?: boolean; noGate?: boolean } = {}) {
     const envs = opts.envs ?? [env()];
     const marked: string[] = [];
     const store = {
@@ -35,7 +35,7 @@ function world(opts: { envs?: ProductEnvironment[]; pending?: Array<{ organizati
     const requester = new RuntimeSetupRequester(store as any, git as unknown as RuntimeGitPort, tokens, outbox as any, clock, config());
     const pending = opts.pending ?? [{ organizationId: ORG, environmentId: 'env-1', key: 'template:org-a/env-1:tpl-x' }];
     const reader = { pending: jest.fn(async () => pending) };
-    const step = new RuntimeTemplateSetupRequests(reader, store as any, requester, opts.released === undefined ? undefined : runtimeReleaseGate(opts.released));
+    const step = new RuntimeTemplateSetupRequests(reader, store as any, requester, opts.noGate ? undefined : runtimeReleaseGate(opts.released ?? true));
     return { step, outbox, marked, reader };
 }
 const setups = (o: FakeOutbox) => o.rows.filter((r) => r.payload.event_name === 'runtime.environment.setup_requested').map((r) => r.payload.payload);
@@ -61,8 +61,11 @@ describe('when the fleet is waiting for the setup of an environment template', (
         const unknown = world({ pending: [{ organizationId: ORG, environmentId: 'env-gone', key: 'template:org-a/env-gone:tpl-x' }] });
         expect(await unknown.step.run()).toMatchObject({ requested: 0, skipped: 1, failed: 0 });
         const off = world({ released: false });
+        // A deployment that binds no gate opens nothing: the paid Runtime is closed by default.
+        const unbound = world({ noGate: true });
         expect(await off.step.run()).toMatchObject({ requested: 0, skipped: 1 });
-        expect([...setups(unknown.outbox), ...setups(off.outbox)]).toEqual([]);
+        expect(await unbound.step.run()).toMatchObject({ requested: 0, skipped: 1 });
+        expect([...setups(unknown.outbox), ...setups(off.outbox), ...setups(unbound.outbox)]).toEqual([]);
     });
 
     it('asks for the same key once in this process, and never throws when the request fails or the read does', async () => {

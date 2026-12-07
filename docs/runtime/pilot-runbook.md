@@ -18,7 +18,7 @@ Setting the per-PR budget: it is read by the API process (`runtime-api.config.ts
 
 ### 2.1 Release track
 
-The gate is the org's stored track alone: `alpha` sees Kody Runtime, `beta` and `stable` get 404 on every Runtime route (`libs/feature-gate/domain/kody-runtime-release.ts:8,16`, `libs/runtime/api/infrastructure/release-track-runtime-release.gate.ts:58`, `apps/api/src/controllers/runtime/runtime-release.guard.ts:22-27`). It fails closed (no org, unreadable or unknown track is off).
+The gate is the org's stored track AND its license ([licensing.md](licensing.md)): an org on `alpha` whose license grants `kody-runtime` sees Kody Runtime; any other gets 404 on every Runtime route (`libs/feature-gate/domain/kody-runtime-release.ts`, `libs/runtime/api/infrastructure/release-track-runtime-release.gate.ts`, `libs/ee/runtime/licensed-runtime-release.gate.ts`, `apps/api/src/controllers/runtime/runtime-release.guard.ts`). It fails closed (no org, unreadable or unknown track, no license grant is off). Set the track below, then the license (licensing.md, "Enabling an org").
 
 Column: `organizations.release_track`, enum `organizations_release_track_enum` (`stable`, `beta`, `alpha`), default `beta` (`libs/core/infrastructure/database/typeorm/migrations/2026050600000-addOrganizationReleaseTrack.ts:32,38`). Run on the product database (`kodus_db`), with the org's uuid from the operator:
 
@@ -88,7 +88,7 @@ Restart rules of section 1 apply to every row.
 1. Trace: `ssh <vm> 'bash -s' -- <run-id-prefix|latest> [--logs] < scripts/runtime/run-trace.sh` (`scripts/runtime/run-trace.sh:1-10`). Read-only; it needs the `db_postgres` container of the dev stack (`:16`) and ends with the first milestone the Run did not reach. Run ids and org ids stay on the VM; do not paste them into tickets.
 2. By hand (`run-path.md` section 4, "First query for any Run"): `runtime_runs` (state, verdict_state, `report->>'reason'`, `report->'bootFailure'`, `report->'capacityWait'`), `runtime_run_events` ordered by `seq`, `runtime_claims` (state, reason), `runtime_claim_blockers` (side, kind, signature).
 3. Map `report->>'reason'` with the "Terminal states and their reasons" table in `run-path.md` section 4 (queue, no_capacity, LLM budget, `could_not_boot`, `partly_tested`, `regression`, `halted`).
-4. Logs: runtime-worker by `runId`: `run.enqueued`, `run.phase`, `run.finished`, `run.plan.retried`, `run.cold_base.unanswered`; hub by `claimId`: `claim.*`, `step.*`, `claim.acquire.unanswered`, `claim.reconciled_release`, `claim.missing_on_cell`; product worker: `Runtime trigger: enqueued` / `skipped` with `metadata.reason`; API: `LLM budget refused a call`; webhook: `Failed to record the pull request event for Kody Runtime`; release gate: `Kody Runtime release track unreadable` (`release-track-runtime-release.gate.ts:67`).
+4. Logs: runtime-worker by `runId`: `run.enqueued`, `run.phase`, `run.finished`, `run.plan.retried`, `run.cold_base.unanswered`; hub by `claimId`: `claim.*`, `step.*`, `claim.acquire.unanswered`, `claim.reconciled_release`, `claim.missing_on_cell`; product worker: `Runtime trigger: enqueued` / `skipped` with `metadata.reason`; API: `LLM budget refused a call`; webhook: `Failed to record the pull request event for Kody Runtime`; release gate: `Kody Runtime release track unreadable` (`release-track-runtime-release.gate.ts`), `Kody Runtime is not licensed to this organization` (`licensed-runtime-entitlement.ts`).
 5. No Run at all: read the reply on the PR (the skip lines of `render-skipped-trigger.ts:26-55`; some skips are silent on purpose, `:43-54`), then the outbox row `workflow.jobs.created.RUNTIME_TRIGGER` and the trigger log.
 6. A setup that never finished: `runtime.runtime_environment_setups` (`state`, `record`) and `environment_setup.enqueued` in the worker log (`run-path.md` S1-S3).
 
@@ -110,7 +110,7 @@ Fails closed by absence (the feature is off, not the process):
 
 - `RUNTIME_RUN_TOKEN_SECRET` unset and `RUNTIME_ENABLED` unset: no Runtime in the product (`runtime-feature.ts:10-15`).
 - `RUNTIME_ISOLATION_MINIMUM` is `kernel` in the image: cells below it are never placed, claims end `no_capacity` (`config.ts:482`).
-- Org release track not `alpha`: 404 (section 2.1).
+- Org release track not `alpha`, or its license does not grant `kody-runtime`: 404 (section 2.1).
 - `RUNTIME_FLEET_ALLOWED_CNS` empty: fleet routes refuse everyone (`knobs.md` row 20).
 
 Silently degrades (starts, works worse; `knobs.md` rows):
@@ -132,7 +132,7 @@ Silently degrades (starts, works worse; `knobs.md` rows):
 - The e2e suite stage: engine, queue, selection and publisher are built; per `run-path.md` section 3 the selection and re-runs (E2, E5) and the final suite check (E6) are unproven live, shard hosts are partial (E3, E4). Do not promise suite results in the pilot.
 - A manual Run is limited to 10 per PR per day; a first Run after a setup or a stale template can take much longer than a warm one (build cache, `build-cache.md`).
 - Fork PRs are skipped unless a maintainer allows them in the environment's settings (`render-skipped-trigger.ts:33`).
-- Kody Runtime is alpha; routes 404 for orgs not on the alpha track.
+- Kody Runtime is alpha and paid; routes 404 for orgs not on the alpha track or not licensed.
 
 ## 8. Rollout order
 

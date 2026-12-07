@@ -75,7 +75,7 @@ export class RuntimeSuiteShadowRequests {
             }
             try {
                 const env = await this.environments.get(p.organizationId, p.environmentId);
-                if (!env || (this.release && !(await this.release.isEnabledFor(p.organizationId)))) {
+                if (!env || !(await this.release?.isEnabledFor(p.organizationId))) {
                     skipped++;
                     continue;
                 }

@@ -29,7 +29,10 @@ import { FileRunStreamStore } from '@libs/runtime/run';
 import { RuntimeRunAccessService } from './application/run-access.service';
 import { RuntimeRunCostService } from './application/run-cost.service';
 import { TelemetryRuntimeLlmSpendReader } from './infrastructure/telemetry-llm-spend.reader';
+import { LICENSE_SERVICE_TOKEN, type ILicenseService } from '@libs/ee/license/interfaces/license.interface';
 import { LicenseModule } from '@libs/ee/license/license.module';
+import { LicensedRuntimeEntitlement } from '@libs/ee/runtime/licensed-runtime-entitlement';
+import { LicensedRuntimeRelease } from '@libs/ee/runtime/licensed-runtime-release.gate';
 import { GetRuntimeBillingSummaryUseCase } from './application/use-cases/runtime-billing.use-case';
 import { PgRuntimeUsageReportReader } from './infrastructure/pg-runtime-usage-report.reader';
 import { GetRuntimeUsageReportUseCase } from './application/use-cases/usage-report.use-case';
@@ -362,8 +365,15 @@ const useCases = [
     providers: [
         // The tasks a PR links, for the intent author: business validation's tracker reads, without its model.
         { provide: RUNTIME_LINKED_TASKS, useFactory: (mcp: MCPManagerService) => LinkedTasksAdapter.fromMcp(mcp), inject: [MCPManagerService] },
-        // Kody Runtime is released by the org's release track (alpha): every entry point asks it.
-        { provide: RUNTIME_RELEASE_GATE, useClass: ReleaseTrackRuntimeRelease },
+        // Kody Runtime is a paid add-on in alpha: every entry point asks the licensed gate (libs/ee/runtime), which
+        // opens it to an org on the alpha track whose license grants `kody-runtime`.
+        ReleaseTrackRuntimeRelease,
+        {
+            provide: RUNTIME_RELEASE_GATE,
+            inject: [ReleaseTrackRuntimeRelease, LICENSE_SERVICE_TOKEN],
+            useFactory: (release: ReleaseTrackRuntimeRelease, license: ILicenseService) =>
+                new LicensedRuntimeRelease(release, new LicensedRuntimeEntitlement(license)),
+        },
         RuntimePoolController,
         RuntimePoolSchedulerCron,
         // A lost PR close: the sessions that hold its code are checked against the PR's state.

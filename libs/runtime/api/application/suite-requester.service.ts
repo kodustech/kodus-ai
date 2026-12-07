@@ -68,7 +68,7 @@ export class RuntimeSuiteRequester {
 
     async requestCi(input: { environment: ProductEnvironment; prNumber: number }): Promise<SuiteCiOutcome> {
         const env = input.environment;
-        if (this.release && !(await this.release.isEnabledFor(env.organizationId))) return { status: 'skipped', reason: 'not_released' };
+        if (!(await this.release?.isEnabledFor(env.organizationId))) return { status: 'skipped', reason: 'not_released' };
         const orgTeam = { organizationId: env.organizationId, teamId: env.teamId };
         const repo = { repositoryId: env.repositoryId, repositoryName: env.repositoryName };
         const head = await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: input.prNumber });
