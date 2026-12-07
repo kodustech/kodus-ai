@@ -30,6 +30,8 @@ const UNGATED: Record<string, string> = {
     'RuntimeLlmGatewayController.*': 'run-token LLM gateway',
     // Public discovery document: names the endpoint, serves no organization's data.
     'RuntimeA2AController.card': 'A2A discovery card',
+    // Answers the web whether to show the Runtime: the gate's own yes or no, never Runtime data. Gated, it would 404.
+    'RuntimeEntitlementController.*': 'release decision itself',
 };
 
 type Ctor = { name: string; prototype: Record<string, unknown> };

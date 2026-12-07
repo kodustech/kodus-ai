@@ -38,6 +38,7 @@ import { PgRuntimeUsageReportReader } from './infrastructure/pg-runtime-usage-re
 import { GetRuntimeUsageReportUseCase } from './application/use-cases/usage-report.use-case';
 import { GetRuntimeHealthUseCase } from './application/use-cases/runtime-health.use-case';
 import { GetRuntimeSpeedUseCase } from './application/use-cases/runtime-speed.use-case';
+import { GetRuntimeEntitlementUseCase } from './application/use-cases/runtime-entitlement.use-case';
 import { PgRuntimeHealthReader, RUNTIME_HEALTH_READER } from './infrastructure/pg-runtime-health.reader';
 import { PgRuntimeSpeedReader, RUNTIME_SPEED_READER } from './infrastructure/pg-runtime-speed.reader';
 import { ApplyBlockerFixUseCase } from './application/use-cases/apply-blocker-fix.use-case';
@@ -298,6 +299,7 @@ const useCases = [
     GetRuntimeUsageReportUseCase,
     GetRuntimeHealthUseCase,
     GetRuntimeSpeedUseCase,
+    GetRuntimeEntitlementUseCase,
     UpdateRuntimeOrgSettingsUseCase,
     UpdateRuntimeRepositorySettingsUseCase,
     CreateCellRegistrationTokenUseCase,

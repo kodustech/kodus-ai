@@ -120,6 +120,7 @@ import { RuntimeEnvironmentsController } from './controllers/runtime/runtime-env
 import { SandboxCapacityController } from './controllers/sandbox-capacity.controller';
 import { SandboxCapacityModule } from '@libs/sandbox/modules/sandbox-capacity.module';
 import { RuntimeSettingsController } from './controllers/runtime/runtime-settings.controller';
+import { RuntimeEntitlementController } from './controllers/runtime/runtime-entitlement.controller';
 import { RuntimeLlmGatewayController } from './controllers/runtime/runtime-llm-gateway.controller';
 import { RuntimePullRequestRunsController } from './controllers/runtime/runtime-pull-request-runs.controller';
 import { TeamCliKeyRepositoriesController } from './controllers/runtime/team-cli-key-repositories.controller';
@@ -252,6 +253,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         RuntimeOpsController,
         RuntimeEnvironmentsController,
         RuntimeSettingsController,
+        RuntimeEntitlementController,
         SandboxCapacityController,
         RuntimeLlmGatewayController,
         RuntimePullRequestRunsController,
