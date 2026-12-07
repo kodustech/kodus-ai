@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import NextLink from "next/link";
+import { RuntimeDisclosure } from "@components/runtime/disclosure";
 import { RuntimeSection, RuntimeSubsection } from "@components/runtime/section";
 import { Button } from "@components/ui/button";
 import { Label } from "@components/ui/label";
@@ -157,34 +158,14 @@ const Switches = ({
         <div className="flex flex-col gap-5">
             <div className="flex items-start justify-between gap-4">
                 <div className="flex flex-col gap-0.5">
-                    <Label htmlFor="suite-selection" className="text-sm">
-                        Run only the specs the change reaches
-                    </Label>
-                    <p className="text-text-secondary max-w-xl text-xs">
-                        Kody learns from full runs on main which code each spec
-                        exercises, and runs only the specs a change can affect.
-                        Now and then it runs every spec in the background to
-                        check it did not skip one it should have run.
-                    </p>
-                </div>
-                <Switch
-                    id="suite-selection"
-                    size="sm"
-                    checked={selectionOn}
-                    onCheckedChange={handleSelectionChange}
-                    disabled={!canManage || update.isPending}
-                />
-            </div>
-            <div className="flex items-start justify-between gap-4">
-                <div className="flex flex-col gap-0.5">
                     <Label htmlFor="suite-ci" className="text-sm">
                         Run on every push, as a CI check
                     </Label>
                     <p className="text-text-secondary max-w-xl text-xs">
-                        Publishes flow results as a check on the pull
-                        request. When off, Flows runs only as part of a Proof run.
+                        Publish Flow results as a GitHub check on every PR push.
+                        When off, Flows run only inside a Proof run.
                         {ci.source === "deployment" &&
-                            ` Until you save a choice it follows this deployment's default (${ci.enabled ? "on" : "off"}).`}
+                            ` Default: ${ci.enabled ? "on" : "off"}.`}
                     </p>
                 </div>
                 <Switch
@@ -192,6 +173,24 @@ const Switches = ({
                     size="sm"
                     checked={ciOn}
                     onCheckedChange={handleCiChange}
+                    disabled={!canManage || update.isPending}
+                />
+            </div>
+            <div className="flex items-start justify-between gap-4">
+                <div className="flex flex-col gap-0.5">
+                    <Label htmlFor="suite-selection" className="text-sm">
+                        Run only the specs the change reaches
+                    </Label>
+                    <p className="text-text-secondary max-w-xl text-xs">
+                        Use main coverage to run only specs reached by the PR
+                        diff. Turn off to run the full suite on every PR.
+                    </p>
+                </div>
+                <Switch
+                    id="suite-selection"
+                    size="sm"
+                    checked={selectionOn}
+                    onCheckedChange={handleSelectionChange}
                     disabled={!canManage || update.isPending}
                 />
             </div>
@@ -246,18 +245,42 @@ export const EnvironmentSuiteSection = ({
                     onResumed={() => setAwaiting(true)}
                 />
             )}
-            <RuntimeSubsection
+            <RuntimeSubsection title="How it runs">
+                <Switches
+                    key={`${suite.selection.enabled}:${suite.ci.enabled}:${suite.ci.source}`}
+                    environmentId={environmentId}
+                    selection={suite.selection.enabled}
+                    ci={suite.ci}
+                    canManage={canManage}
+                />
+            </RuntimeSubsection>
+            <RuntimeDisclosure
                 title="From the recipe"
-                aside={
+                summary={[
+                    runner,
+                    facts.find((f) => f.label === "Maximum hosts per run")
+                        ?.value
+                        ? `up to ${facts.find((f) => f.label === "Maximum hosts per run")?.value} hosts`
+                        : null,
+                    facts.find((f) => f.label === "Last baseline on main")
+                        ?.value,
+                ]
+                    .filter(Boolean)
+                    .join(" · ")}>
+                <div className="flex items-center justify-between gap-2 pb-3">
+                    <span className="text-text-tertiary text-xs">
+                        Configured in the environment recipe (command, specs,
+                        shards and gate).
+                    </span>
                     <NextLink
                         href={environmentHref(
                             environmentId,
                             ENVIRONMENT_SECTION.recipe,
                         )}
-                        className="text-primary-light text-sm underline-offset-2 hover:underline">
+                        className="text-primary-light shrink-0 text-xs font-medium underline-offset-2 hover:underline">
                         Edit recipe
                     </NextLink>
-                }>
+                </div>
                 <dl className="grid gap-4 sm:grid-cols-2">
                     {facts.map((f) => (
                         <div key={f.label} className="flex flex-col gap-0.5">
@@ -275,22 +298,7 @@ export const EnvironmentSuiteSection = ({
                         </div>
                     ))}
                 </dl>
-                <p className="text-text-tertiary text-xs">
-                    The command, the specs, the results, the number of hosts and
-                    the gate for failures that cannot be classified
-                    (suite.shards and suite.gate) are the recipe&apos;s: change
-                    them in the file.
-                </p>
-            </RuntimeSubsection>
-            <RuntimeSubsection title="How it runs">
-                <Switches
-                    key={`${suite.selection.enabled}:${suite.ci.enabled}:${suite.ci.source}`}
-                    environmentId={environmentId}
-                    selection={suite.selection.enabled}
-                    ci={suite.ci}
-                    canManage={canManage}
-                />
-            </RuntimeSubsection>
+            </RuntimeDisclosure>
         </RuntimeSection>
     );
 };

@@ -105,7 +105,7 @@ describe("Settings, e2e suite", () => {
     it("shows what the recipe says as facts, with the way to edit it, and no control for what the recipe owns", () => {
         show(suite());
         const flows = screen.getByRole("region", { name: "Flows" });
-        const recipe = within(flows).getByRole("region", { name: "From the recipe" });
+        const recipe = within(flows).getByText("From the recipe").closest("details")!;
         for (const text of [
             "Runner",
             "Playwright",
@@ -127,7 +127,7 @@ describe("Settings, e2e suite", () => {
         expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
         expect(screen.queryByRole("radio")).not.toBeInTheDocument();
         expect(
-            screen.getByText(/suite\.shards and suite\.gate/),
+            within(recipe).getByText(/command, specs, shards and gate/i),
         ).toBeInTheDocument();
     });
 
@@ -211,9 +211,7 @@ describe("Settings, e2e suite", () => {
 
     it("says where the CI default comes from, and rolls back when a save fails", () => {
         show(suite({ ci: { enabled: true, source: "deployment" } }));
-        expect(
-            screen.getByText(/follows this deployment's default/i),
-        ).toBeInTheDocument();
+        expect(screen.getByText(/Default: on/i)).toBeInTheDocument();
         const ci = screen.getByRole("switch", {
             name: "Run on every push, as a CI check",
         });

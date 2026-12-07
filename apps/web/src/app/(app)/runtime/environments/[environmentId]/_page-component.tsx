@@ -235,6 +235,7 @@ export const EnvironmentDetailPage = ({
         "tab",
         parseAsStringLiteral([
             "configuration",
+            "flows",
             "advanced",
         ] as const).withDefault("configuration"),
     );
@@ -270,6 +271,7 @@ export const EnvironmentDetailPage = ({
         const openSection = () => {
             const id = decodeRouteParam(window.location.hash.slice(1));
             if (ADVANCED_SECTIONS.includes(id)) void setTab("advanced");
+            else if (id === "e2e-suite") void setTab("flows");
             else if (id === MACHINE_SIZE_SECTION_ID)
                 void setTab("configuration");
         };
@@ -402,8 +404,24 @@ export const EnvironmentDetailPage = ({
             </Page.Header>
 
             <Page.Content>
+                {(runOnly ||
+                    env.state === "blocked" ||
+                    isEnvironmentBusy(env) ||
+                    !env.setup) && (
+                    <EnvironmentNextStep
+                        env={env}
+                        canSetUp={canEdit}
+                        environments={others}
+                    />
+                )}
                 {!runOnly && (
                     <>
+                        <BlockersSummary
+                            environmentId={env.environmentId}
+                            healthHref={healthHref}
+                            canApply={canManageRuntime && !runOnly}
+                            blocked={env.state === "blocked"}
+                        />
                         <LinkTabs
                             aria-label="Environment settings"
                             className="shadow-none">
@@ -415,6 +433,15 @@ export const EnvironmentDetailPage = ({
                                     void setTab("configuration");
                                 }}>
                                 Configuration
+                            </LinkTab>
+                            <LinkTab
+                                href="?tab=flows"
+                                active={tab === "flows"}
+                                onClick={(event) => {
+                                    event.preventDefault();
+                                    void setTab("flows");
+                                }}>
+                                Flows
                             </LinkTab>
                             <LinkTab
                                 href="?tab=advanced"
@@ -528,6 +555,14 @@ export const EnvironmentDetailPage = ({
                                 <KodyAttempts learn={env.setup?.learn} />
                             </RuntimeDisclosure>
                         </div>
+                        {tab === "flows" && (
+                            <div className="flex flex-col gap-4">
+                                <EnvironmentSuiteSection
+                                    environmentId={env.environmentId}
+                                    canManage={canManageRuntime}
+                                />
+                            </div>
+                        )}
                         {tab === "advanced" && (
                             <div
                                 id={ENVIRONMENT_SECTION.settings}
@@ -610,31 +645,23 @@ export const EnvironmentDetailPage = ({
                                         />
                                     </RuntimeDisclosure>
                                 )}
+                                <LessonsSection
+                                    environmentId={env.environmentId}
+                                    repositoryId={env.repositoryId}
+                                    canManage={canManageRuntime && !runOnly}
+                                />
                             </div>
                         )}
                     </>
                 )}
-                {(runOnly ||
-                    env.state === "blocked" ||
-                    isEnvironmentBusy(env) ||
-                    !env.setup) && (
-                    <EnvironmentNextStep
-                        env={env}
-                        canSetUp={canEdit}
-                        environments={others}
-                    />
-                )}
-
-                {/* What to fix comes right after the answer; the record and the configuration follow. */}
-                <BlockersSummary
-                    environmentId={env.environmentId}
-                    healthHref={healthHref}
-                    canApply={canManageRuntime && !runOnly}
-                    blocked={env.state === "blocked"}
-                />
-
                 {runOnly && (
                     <>
+                        <BlockersSummary
+                            environmentId={env.environmentId}
+                            healthHref={healthHref}
+                            canApply={false}
+                            blocked={env.state === "blocked"}
+                        />
                         <InferredRecipe
                             env={env}
                             canPropose={false}
@@ -649,20 +676,12 @@ export const EnvironmentDetailPage = ({
                             <EnvironmentSetupCard env={env} />
                             <KodyAttempts learn={env.setup?.learn} />
                         </RuntimeDisclosure>
+                        <LessonsSection
+                            environmentId={env.environmentId}
+                            repositoryId={env.repositoryId}
+                            canManage={false}
+                        />
                     </>
-                )}
-
-                <LessonsSection
-                    environmentId={env.environmentId}
-                    repositoryId={env.repositoryId}
-                    canManage={canManageRuntime && !runOnly}
-                />
-
-                {!runOnly && (
-                    <EnvironmentSuiteSection
-                        environmentId={env.environmentId}
-                        canManage={canManageRuntime}
-                    />
                 )}
             </Page.Content>
         </Page.Root>

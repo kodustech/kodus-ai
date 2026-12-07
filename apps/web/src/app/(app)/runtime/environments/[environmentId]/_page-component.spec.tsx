@@ -211,12 +211,16 @@ describe("Environment page", () => {
         expect(section("What Kody learned")).toBeInTheDocument();
     });
 
-    it("a managed environment has its Flows section, which is hidden by itself when the recipe declares none", () => {
+    it("shows Flows only on its dedicated Flows tab, never duplicated across Configuration or Advanced", () => {
         mockEnvironment.data = env({ setup: setup() });
         render(<EnvironmentDetailPage environmentId="env-1" />);
+        expect(screen.queryByRole("region", { name: "Flows" })).toBeNull();
+        fireEvent.click(screen.getByRole("link", { name: "Flows" }));
         expect(
             screen.getByRole("region", { name: "Flows" }),
         ).toHaveTextContent("env-1");
+        fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
+        expect(screen.queryByRole("region", { name: "Flows" })).toBeNull();
     });
 
     it("blocked: the blockers section stays, since the next step points at it", () => {
