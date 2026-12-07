@@ -98,7 +98,7 @@ function networkCode(
  * exception (it keeps its own `status` and `response`), is not the host's
  * answer.
  */
-function hostAnswer(
+export function hostAnswer(
     chain: ErrorLike[],
 ): { status: number; link: ErrorLike } | undefined {
     for (const link of chain) {
@@ -131,7 +131,7 @@ function header(headers: Headers | undefined, name: string): unknown {
  * GitHub answers a spent rate limit with 403, not 429: `x-ratelimit-remaining:
  * 0` for the primary limit, `retry-after` for the secondary one.
  */
-function isRateLimited(status: number, link: ErrorLike): boolean {
+export function isRateLimited(status: number, link: ErrorLike): boolean {
     if (status === 429) {
         return true;
     }

@@ -1,3 +1,4 @@
+import { codeHostCredentialRefusal } from '../code-host-credential-refusal';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
@@ -2828,10 +2829,16 @@ export class BitbucketCloudService implements Omit<
             // upstream, where createLineComments reads it as "nothing to
             // anchor" and posts ZERO inline comments while the stage reports
             // success — the review ships with sent=0 and the error never
-            // surfaces (observed 2026-07-29, cloud bitbucket cell). Re-throw
-            // so callers can tell a genuine empty list apart from a failed
-            // fetch. Other errors keep the historical null contract.
-            if (is429Error(error) || isTransientFetchError(error)) {
+            // surfaces (observed 2026-07-29, cloud bitbucket cell). A refused
+            // credential is no different: read as no commits, it skipped every
+            // PR of a workspace for a week (#2202). Re-throw so callers can
+            // tell a genuine empty list apart from a failed fetch. Other
+            // errors keep the historical null contract.
+            if (
+                is429Error(error) ||
+                isTransientFetchError(error) ||
+                codeHostCredentialRefusal(error)
+            ) {
                 throw error;
             }
             return null;

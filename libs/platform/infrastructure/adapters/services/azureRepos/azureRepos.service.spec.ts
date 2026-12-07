@@ -290,6 +290,37 @@ describe('AzureReposService.getCommitsForPullRequestForCodeReview — transient-
             service.getCommitsForPullRequestForCodeReview(params as any),
         ).resolves.toBeNull();
     });
+
+    it.each([401, 403])(
+        'rethrows when Azure refuses the credential (%s), not "no commits"',
+        async (status) => {
+            // Axios error shape from the request helper.
+            const refusal = Object.assign(new Error('Unauthorized'), {
+                isAxiosError: true,
+                response: { status },
+            });
+            azureReposRequestHelper.getCommitsForPullRequest.mockRejectedValue(
+                refusal,
+            );
+
+            await expect(
+                service.getCommitsForPullRequestForCodeReview(params as any),
+            ).rejects.toBe(refusal);
+        },
+    );
+
+    it('still returns null for a 404', async () => {
+        azureReposRequestHelper.getCommitsForPullRequest.mockRejectedValue(
+            Object.assign(new Error('Not Found'), {
+                isAxiosError: true,
+                response: { status: 404 },
+            }),
+        );
+
+        await expect(
+            service.getCommitsForPullRequestForCodeReview(params as any),
+        ).resolves.toBeNull();
+    });
 });
 
 /**

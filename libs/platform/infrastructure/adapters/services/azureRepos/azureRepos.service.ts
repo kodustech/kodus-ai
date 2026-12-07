@@ -1,3 +1,4 @@
+import { codeHostCredentialRefusal } from '../code-host-credential-refusal';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
@@ -2298,9 +2299,14 @@ export class AzureReposService implements Omit<
             // commits", NOT "the PR has no commits" — swallowing it as null
             // makes createLineComments anchor nothing and the review ships
             // with zero inline comments while reporting success (same class
-            // observed live on the bitbucket path, 2026-07-29). Re-throw so
-            // callers can tell an empty list apart from a failed fetch.
-            if (is429Error(error) || isTransientFetchError(error)) {
+            // observed live on the bitbucket path, 2026-07-29), and neither
+            // does a refused credential (#2202). Re-throw so callers can tell
+            // an empty list apart from a failed fetch.
+            if (
+                is429Error(error) ||
+                isTransientFetchError(error) ||
+                codeHostCredentialRefusal(error)
+            ) {
                 throw error;
             }
             return null;

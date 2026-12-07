@@ -31,6 +31,7 @@ import { PullRequestClosedEvent } from '@libs/core/domain/events/pull-request-cl
 import { EnqueueCodeReviewJobUseCase } from '@libs/core/workflow/application/use-cases/enqueue-code-review-job.use-case';
 import { GenerateIssuesFromPrClosedUseCase } from '@libs/issues/application/use-cases/generate-issues-from-pr-closed.use-case';
 import { WebhookContextService } from '@libs/platform/application/services/webhook-context.service';
+import { codeHostCredentialRefusal } from '@libs/platform/infrastructure/adapters/services/code-host-credential-refusal';
 import { ChatWithKodyFromGitUseCase } from '@libs/platform/application/use-cases/codeManagement/chatWithKodyFromGit.use-case';
 import {
     IWebhookEventHandler,
@@ -715,7 +716,7 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
                     return true;
                 }
 
-                // null when Bitbucket rejected the call (already logged by the
+                // null when Bitbucket failed the call (already logged by the
                 // service); without commits there is nothing to compare, so the
                 // open PR falls through to a review like any other update.
                 if (
@@ -733,16 +734,31 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
                     }
                 }
             } catch (error) {
-                this.logger.error({
+                // A refused credential is expected here until the workspace
+                // reconnects; the review run records it and tells the owners.
+                const refusal = codeHostCredentialRefusal(error);
+                const entry = {
                     message: `Error checking PR commits: ${error.message}`,
                     context: BitbucketPullRequestHandler.name,
                     serviceName: BitbucketPullRequestHandler.name,
                     metadata: {
+                        organizationAndTeamData,
                         prId: pullrequest.id,
                         event,
+                        ...(refusal
+                            ? {
+                                  reason: 'code_host_credential_rejected',
+                                  status: refusal.status,
+                              }
+                            : {}),
                     },
                     error,
-                });
+                };
+                if (refusal) {
+                    this.logger.warn(entry);
+                } else {
+                    this.logger.error(entry);
+                }
                 return pullrequest.state === 'OPEN';
             }
         }
