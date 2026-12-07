@@ -114,8 +114,8 @@ export const GitRepositoriesTable = ({
             )}
 
             {showSearch && (
-                <div className="border-card-lv3/40 flex items-center justify-between gap-3 border-b px-5 py-2.5">
-                    <div className="bg-card-lv2 border-card-lv3/80 focus-within:ring-ring flex w-full max-w-xs items-center gap-2 rounded-lg border px-3 py-1.5 transition focus-within:ring-2">
+                <div className="border-card-lv2 flex items-center justify-between gap-3 border-t px-5 py-2.5">
+                    <div className="bg-card-lv2 ring-card-lv3 focus-within:ring-ring flex w-full max-w-xs items-center gap-2 rounded-xl px-3 py-2 ring-1 transition focus-within:ring-3">
                         <SearchIcon className="text-text-tertiary size-3.5 shrink-0" />
                         <input
                             type="search"
@@ -134,7 +134,7 @@ export const GitRepositoriesTable = ({
                 </div>
             )}
 
-            <div className="bg-background/40 [&_tbody_tr:hover]:bg-card-lv2/40 [&_td]:border-card-lv3/30 [&_th]:bg-card-lv1/60 [&_th]:border-card-lv3/40 [&_th]:text-text-tertiary [&_[data-slot=pagination]]:border-card-lv3/40 [&_[data-slot=pagination]]:border-t [&_[data-slot=pagination]]:px-5 [&_[data-slot=pagination]]:py-3 [&_td]:h-12 [&_th]:h-10 [&_th]:border-b [&_th]:text-xs [&_th]:font-medium [&>div]:gap-0">
+            <div className="[&_tbody_tr:hover]:bg-card-lv2/50 [&_td]:border-card-lv2 [&_th]:bg-card-lv2/40 [&_th]:text-text-tertiary [&_[data-slot=pagination]]:border-card-lv2 [&_[data-slot=pagination]]:border-t [&_[data-slot=pagination]]:px-5 [&_[data-slot=pagination]]:py-3 [&_td]:h-12 [&_th]:h-10 [&_th]:text-xs [&_th]:font-medium [&>div]:gap-0">
                 <DataTable
                     columns={
                         reviewsAllRepositories

@@ -130,10 +130,10 @@ export const GitConnectedProvider = ({
     };
 
     return (
-        <Card color="lv1" className="border-card-lv3/60 border">
-            <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+        <Card color="lv1">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
                 <div className="flex min-w-0 items-center gap-3">
-                    <span className="bg-card-lv2 border-card-lv3/60 flex size-9 shrink-0 items-center justify-center rounded-lg border *:size-5">
+                    <span className="bg-card-lv2 flex size-9 shrink-0 items-center justify-center rounded-lg *:size-5">
                         <platform.svg />
                     </span>
 
@@ -327,7 +327,7 @@ export const GitConnectedProvider = ({
             {children && (
                 <div
                     className={cn(
-                        "border-card-lv3/50 border-t transition-opacity",
+                        "transition-opacity",
                         hasConnectionMenuActions &&
                             !reviewEnabled &&
                             "opacity-60",

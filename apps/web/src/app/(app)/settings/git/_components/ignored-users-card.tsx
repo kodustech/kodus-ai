@@ -199,11 +199,11 @@ export const IgnoredUsersCard = ({
               } author${selectedCount === 1 ? "" : "s"}`;
 
     return (
-        <Card color="lv1" className="border-card-lv3/60 border">
+        <Card color="lv1">
             <CardHeader className="px-5 py-4">
                 <div className="flex items-center gap-3">
                     {platform && (
-                        <span className="bg-card-lv2 border-card-lv3/60 flex size-9 shrink-0 items-center justify-center rounded-lg border *:size-5">
+                        <span className="bg-card-lv2 flex size-9 shrink-0 items-center justify-center rounded-lg *:size-5">
                             <platform.svg />
                         </span>
                     )}
