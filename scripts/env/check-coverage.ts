@@ -53,6 +53,11 @@ const ALLOWLIST: Array<{ pattern: RegExp; reason: string }> = [
         reason: 'test/dev fixtures (local-only helpers)',
     },
     {
+        // Local integration test fixture keys in claim-secret-tokens.integration.spec.ts.
+        pattern: /^API_(?:ROLE|SECRET)_ID_FILE$/,
+        reason: 'test/dev fixtures (local-only helpers)',
+    },
+    {
         // Opt-in flag that gates the live-API contract specs (the Fireworks
         // trial-model availability + structured-output tests). Read only by
         // those *.contract.spec.ts files, never by the api/worker/web runtime,

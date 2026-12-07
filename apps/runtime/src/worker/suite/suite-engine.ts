@@ -1545,7 +1545,7 @@ export class SuiteEngine {
                 ctx.req.organizationId,
                 ctx.req.suiteRunId,
                 { phase, shard: shard.shard },
-                [...shard.missing].map(([spec, status]) => ({ spec, status, durationMs: 0, tests: [], ...(status === 'infra' && cause ? { errorSignature: cause } : status === 'not_run' && ctx.specTimedOut.has(spec) ? { errorSignature: 'spec_timeout' } : status === 'not_run' && ctx.environmentDown.has(spec) ? { errorSignature: 'environment_down' } : ctx.prImageCause && status === 'not_run' ? { errorSignature: ctx.prImageCause } : {}) })),
+                [...shard.missing].map(([spec, status]) => ({ spec, status, durationMs: 0, tests: [], ...(status === 'infra' && cause ? { errorSignature: cause } : status === 'not_run' && ctx.specTimedOut.has(spec) ? { errorSignature: 'spec_timeout' } : status === 'not_run' && ctx.environmentDown.has(spec) ? { errorSignature: 'environment_down' } : ctx.prImageCause && status === 'not_run' ? { errorSignature: ctx.prImageCause } : status === 'not_run' && cause ? { errorSignature: cause } : {}) })),
             );
         }
     }

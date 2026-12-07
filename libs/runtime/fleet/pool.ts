@@ -141,7 +141,7 @@ export const HostPoolSchema = z
                  */
                 warm: z
                     .strictObject({
-                        perEnvironment: z.number().int().min(1).max(4),
+                        perEnvironment: z.number().int().min(1).max(16),
                         idleMinutes: z.number().int().min(5).max(240).default(30),
                         maxHosts: z.number().int().min(1).max(50).default(4),
                     })
