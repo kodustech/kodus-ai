@@ -930,14 +930,6 @@ export class GenerateKodyRulesUseCase {
         return [];
     }
 
-    /**
-     * Resolve, once per run, each repo's denylist of git reviewers to exclude
-     * from past-review learning (issue #1497). Reads the code-review config and
-     * merges global ⊕ repo levels (repo overrides global, matching every other
-     * config field). Returns a `forRepo(id)` lookup that yields a `Set` of
-     * excluded ids, or `undefined` when the repo excludes no one (so
-     * `processComments` skips the filter entirely).
-     */
     private async keepRepositoriesWithLearningOn<T extends { id: string }>(
         organizationAndTeamData: OrganizationAndTeamData,
         repositories: T[],
@@ -954,6 +946,14 @@ export class GenerateKodyRulesUseCase {
         );
     }
 
+    /**
+     * Resolve, once per run, each repo's denylist of git reviewers to exclude
+     * from past-review learning (issue #1497). Reads the code-review config and
+     * merges global ⊕ repo levels (repo overrides global, matching every other
+     * config field). Returns a `forRepo(id)` lookup that yields a `Set` of
+     * excluded ids, or `undefined` when the repo excludes no one (so
+     * `processComments` skips the filter entirely).
+     */
     private async resolveExcludedReviewersByRepo(
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<{ forRepo: (repositoryId: string) => Set<string> | undefined }> {
