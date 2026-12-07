@@ -709,6 +709,27 @@ describe('SyncAllRepositoriesUseCase', () => {
         });
     });
 
+    it('propagates a failed auth-details lookup instead of guessing a cloud host in preview', async () => {
+        const t = setup({
+            listing: [repo('1'), repo('2')],
+            teams: [{ orgTeam: TEAMS.a, mode: 'manual' }],
+        });
+        (t as any).useCase[
+            'integrationService'
+        ].getPlatformAuthDetails.mockRejectedValueOnce(new Error('db timeout'));
+
+        await expect(
+            t.useCase.preview(
+                { ...TEAMS.a, integrationId: 'int-team-a' },
+                { includeForksAndMirrors: false, platform: 'GITLAB' as any },
+            ),
+        ).rejects.toThrow('db timeout');
+        expect(
+            (t as any).useCase['integrationConfigService']
+                .repositoryIdsListedByOtherConnections,
+        ).not.toHaveBeenCalled();
+    });
+
     describe('syncInstallation', () => {
         const githubSetup = () => {
             const t = setup({

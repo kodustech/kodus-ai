@@ -742,30 +742,33 @@ export class SyncAllRepositoriesUseCase {
     private async resolveConnectionServer(
         organizationAndTeamData: OrganizationAndTeamData,
         platform?: PlatformType,
-    ): Promise<{ platform: PlatformType; host?: string | null } | undefined> {
+    ): Promise<{ platform: PlatformType; host?: string | null }> {
         let resolvedPlatform = platform;
         if (!resolvedPlatform && organizationAndTeamData.integrationId) {
-            const integration = await this.integrationService
-                .findOne?.({
-                    uuid: organizationAndTeamData.integrationId,
-                })
-                .catch(() => null);
+            const integration = await this.integrationService.findOne?.({
+                uuid: organizationAndTeamData.integrationId,
+            });
             resolvedPlatform = integration?.platform as
                 | PlatformType
                 | undefined;
         }
         if (!resolvedPlatform) {
-            return undefined;
+            throw new Error(
+                'Could not resolve the connection platform for repository sync',
+            );
         }
-        const authDetails = await this.integrationService
-            .getPlatformAuthDetails<{ host?: string | null }>(
-                organizationAndTeamData,
-                resolvedPlatform,
-            )
-            .catch(() => null);
+        const authDetails =
+            await this.integrationService.getPlatformAuthDetails<{
+                host?: string | null;
+            }>(organizationAndTeamData, resolvedPlatform);
+        if (!authDetails) {
+            throw new Error(
+                'Could not load connection credentials to resolve the server host',
+            );
+        }
         return {
             platform: resolvedPlatform,
-            host: authDetails?.host ?? null,
+            host: authDetails.host ?? null,
         };
     }
 
