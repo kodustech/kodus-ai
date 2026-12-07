@@ -247,7 +247,7 @@ func start(ctx context.Context, g *lifecycle.Group, log *slog.Logger, d *dataPla
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(d.queries.ForClaim(r.URL.Query().Get("claim")))
 	})))
-	cl, err := new(net.ListenConfig).Listen(ctx, "tcp", f.control)
+	cl, err := listenControl(ctx, f.control, d.claimPool, log)
 	if err != nil {
 		return fmt.Errorf("control: %w", err)
 	}

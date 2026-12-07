@@ -6,6 +6,7 @@ The egress binary: the composition root of the cell's transparent egress proxy (
 - The data plane as one unit: `plane.go` `newDataPlane` (one `policy.Store` and one answer record shared by `egress.Proxy` and, with `-dns-listen`, `resolver.Server`; the control handler that fills them), `dataPlane.forget` (a deleted claim's connections and answers).
 - The injector hand-off address: `plane.go` `checkInjectorAddr` (empty, or `host:port`; anything else stops startup).
 - Listeners and servers: `main.go` `start` (TLS and HTTP listeners, DNS, the sweep, the mirror's `/go/`, `/v2/`, `/npm/`, `/pypi/` routes, the control mux with `/v1/queries` and `/metrics/mirror`); `mirrorPublicURL`.
+- The control port's listener: `control_listener.go` `listenControl` (a peer in `-claim-subnets` is closed at accept, `control.peer.refused`).
 - The mirror's server: `mirror_server.go` `newMirrorServer` (`mirrorConnsPerSource` open connections per machine, `mirrorIdleTimeout` on keep-alive).
 
 ## Does not own
@@ -17,6 +18,7 @@ The egress binary: the composition root of the cell's transparent egress proxy (
 - A standalone resolver keeps its own answer record; only `-dns-listen` lets the proxy accept exactly the addresses the resolver handed out.
 - Without `-injector-addr` a policy that names a credentialed host is refused, and says why.
 - The mirror serves every claim network from the process every claim depends on: one source past its connection cap is closed at accept, and an idle keep-alive connection after a minute. It sets no `ReadTimeout` or `WriteTimeout`, which would cut a long blob stream.
+- The control port listens on every network the egress joins, claim networks included; the agent reaches it only through the host's published loopback port, so no connection from the claim pool reaches its TLS (`TestTheControlPortRefusesAMachineOnAClaimNetwork`).
 - `GET /v1/queries` answers only the pinned agent (`-agent-cn`, `-agent-spki`); with no pin the proxy refuses to start (`tlsutil.ErrControlPeerRequired`) unless `-dev`, where the control port answers any certificate of `-ca` (`control.peer.unpinned` alarm) and this route nobody.
 
 ## Where new code goes
@@ -30,7 +32,7 @@ The egress binary: the composition root of the cell's transparent egress proxy (
 
 ## Module map
 
-Files (3, tests apart): `main.go`, `mirror_server.go`, `plane.go`
+Files (4, tests apart): `control_listener.go`, `main.go`, `mirror_server.go`, `plane.go`
 
 Imports these Runtime modules:
 

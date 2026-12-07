@@ -50,6 +50,8 @@ type dataPlane struct {
 	queries *resolver.QueryLog
 	alerts  *egress.Alerts
 	control *egress.Control
+	// claimPool is -claim-subnets: no connection from it reaches the control port.
+	claimPool []*net.IPNet
 }
 
 func newDataPlane(o *planeOptions, log *slog.Logger) (*dataPlane, error) {
@@ -72,7 +74,11 @@ func newDataPlane(o *planeOptions, log *slog.Logger) (*dataPlane, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &dataPlane{store: policy.NewStore(nil), queries: resolver.NewQueryLog(10_000), alerts: egress.NewAlerts(10_000)}
+	pool, err := netguard.ParseCIDRs(o.claimSubnets)
+	if err != nil {
+		return nil, fmt.Errorf("claim-subnets: %w", err)
+	}
+	d := &dataPlane{store: policy.NewStore(nil), queries: resolver.NewQueryLog(10_000), alerts: egress.NewAlerts(10_000), claimPool: pool}
 	answers := netguard.NewAnswers(nil)
 	d.dns = &resolver.Server{Policies: d.store, Upstream: resolver.ForwardTo(upstream), Log: d.queries, Answers: answers, Deny: deny, InternalCIDRs: cidrs, Logger: log}
 	metrics := egress.NewMetrics()
