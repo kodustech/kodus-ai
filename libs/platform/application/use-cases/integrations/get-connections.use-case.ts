@@ -96,11 +96,13 @@ export class GetConnectionsUseCase implements IUseCase {
             const ownSubscriptions = licences
                 ? new Set(licences.ownLicenceConnectionIds)
                 : null;
-            // Held for the next connection added while billing still names
-            // the reset connection the plan was reserved from.
+            // Held while billing still names the reset connection the plan
+            // was reserved from, or cannot be read to say otherwise.
             const workspacePlanReservedUntil =
                 reservation &&
-                licences?.primaryConnectionId === reservation.connectionId &&
+                (!licences ||
+                    licences.primaryConnectionId ===
+                        reservation.connectionId) &&
                 !connections.some((c) => c.uuid === reservation.connectionId)
                     ? reservation.expiresAt
                     : null;

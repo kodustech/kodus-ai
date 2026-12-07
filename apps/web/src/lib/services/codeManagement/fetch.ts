@@ -91,6 +91,7 @@ export const createOrUpdateRepositoriesInChunks = async (
         errors: [],
         refusals: [],
     };
+    const refusals = new Set<string>();
 
     for (let i = 0; i < chunks.length; i++) {
         const type = i === 0 ? "replace" : "append";
@@ -107,13 +108,12 @@ export const createOrUpdateRepositoriesInChunks = async (
             results.failed += chunks[i].length;
             results.errors.push(`Chunk ${i + 1} failed`);
             const refusal = extractRejectionMessage(error);
-            if (refusal && !results.refusals.includes(refusal)) {
-                results.refusals.push(refusal);
-            }
+            if (refusal) refusals.add(refusal);
         }
         onProgress?.(results.success + results.failed, repositories.length);
     }
 
+    results.refusals = [...refusals];
     return results;
 };
 

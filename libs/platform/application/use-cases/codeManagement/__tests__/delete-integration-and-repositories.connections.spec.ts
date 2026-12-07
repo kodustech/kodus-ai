@@ -217,8 +217,12 @@ describe('DeleteIntegrationAndRepositoriesUseCase — one connection of several'
         });
     });
 
-    it('refuses a plan destination that is not another connection of the workspace, before cleaning anything', async () => {
-        for (const workspacePlanTo of ['gh-a', 'elsewhere']) {
+    it.each([
+        ['the connection being reset', 'gh-a'],
+        ['a connection outside the workspace', 'elsewhere'],
+    ])(
+        'refuses %s as the plan destination, before cleaning anything',
+        async (_case, workspacePlanTo) => {
             const { useCase, deleteIntegrationUseCase, deletedRepoIds } = build(
                 [
                     { uuid: 'gh-a', repos: ['1'] },
@@ -236,6 +240,6 @@ describe('DeleteIntegrationAndRepositoriesUseCase — one connection of several'
             ).rejects.toThrow(BadRequestException);
             expect(deleteIntegrationUseCase.execute).not.toHaveBeenCalled();
             expect(deletedRepoIds()).toEqual([]);
-        }
-    });
+        },
+    );
 });

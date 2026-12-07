@@ -216,6 +216,20 @@ describe('GetConnectionsUseCase', () => {
         );
     });
 
+    it('reports a stored reservation as held while billing cannot be read, so billing changes stay off the held plan', async () => {
+        const { useCase } = build(
+            [{ uuid: 'gl-b', platform: 'GITLAB' }],
+            null,
+            { connectionId: 'gh-reset', expiresAt: '2027-01-06T00:00:00.000Z' },
+        );
+
+        const [only] = await useCase.execute(TEAM);
+
+        expect(only.workspacePlanReservedUntil).toBe(
+            '2027-01-06T00:00:00.000Z',
+        );
+    });
+
     it('reports no reservation that billing does not back', async () => {
         const { useCase } = build(
             [{ uuid: 'gh-a', platform: 'GITHUB' }],

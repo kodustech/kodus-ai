@@ -283,8 +283,12 @@ describe('CreateIntegrationUseCase — connections', () => {
             ).not.toHaveBeenCalled();
         });
 
-        it('hands a reserved plan to the connection once it is added, beside others or alone', async () => {
-            for (const workspaceConnections of [[{ uuid: 'gh-other' }], []]) {
+        it.each([
+            ['beside another connection', [{ uuid: 'gh-other' }]],
+            ['as the only one', []],
+        ])(
+            'hands a held plan to the connection once it is added %s',
+            async (_case, workspaceConnections) => {
                 const { useCase, connectionBilling, codeManagementService } =
                     build({ workspaceConnections });
 
@@ -304,8 +308,8 @@ describe('CreateIntegrationUseCase — connections', () => {
                     codeManagementService.createAuthIntegration.mock
                         .invocationCallOrder[0],
                 );
-            }
-        });
+            },
+        );
 
         it('hands nothing over on a reconnect', async () => {
             const { useCase, connectionBilling } = build({

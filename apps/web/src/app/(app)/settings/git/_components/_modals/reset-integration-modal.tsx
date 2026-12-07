@@ -37,7 +37,10 @@ type DeleteMemberModalProps = {
     connectionId?: string;
     /** Billed on a subscription of its own; null when that could not be read. */
     ownSubscription?: boolean | null;
-    /** Holds the workspace plan and seats; the reset then asks where they go. */
+    /**
+     * Holds the workspace plan and seats; the reset then asks where they go.
+     * Null when billing could not be read: the reset asks all the same.
+     */
     holdsWorkspacePlan?: boolean | null;
     /** The workspace's other Git connections, which could take the plan. */
     otherConnections?: Array<{
@@ -56,13 +59,14 @@ export const ResetIntegrationModal = ({
     otherConnections = [],
 }: DeleteMemberModalProps) => {
     const [enabled, setEnabled] = useState(false);
-    // A connection billed on its own subscription never takes the plan.
+    // Only a connection known to have no subscription of its own can take
+    // the plan; the server refuses the others.
     const planTargets = otherConnections.filter(
-        (connection) => connection.ownSubscription !== true,
+        (connection) => connection.ownSubscription === false,
     );
     const asksWherePlanGoes =
         !isSelfHosted &&
-        holdsWorkspacePlan === true &&
+        holdsWorkspacePlan !== false &&
         otherConnections.length > 0;
     const [planTo, setPlanTo] = useState(NEXT_CONNECTION);
     const workspacePlanTo = asksWherePlanGoes ? planTo : undefined;
@@ -223,8 +227,9 @@ export const ResetIntegrationModal = ({
                 {asksWherePlanGoes && (
                     <div className="flex flex-col gap-3">
                         <p className="text-sm">
-                            This connection holds the workspace plan and its
-                            seats. Where should they go?
+                            {holdsWorkspacePlan === true
+                                ? "This connection holds the workspace plan and its seats. Where should they go?"
+                                : "Whether this connection holds the workspace plan could not be checked. If it does, where should the plan and its seats go?"}
                         </p>
                         <RadioGroup.Root
                             value={planTo}
@@ -244,7 +249,8 @@ export const ResetIntegrationModal = ({
                                         The other connections keep their own
                                         plan until then. If none is added within
                                         30 days, the plan goes to the oldest
-                                        connection.
+                                        connection without a subscription of its
+                                        own.
                                     </span>
                                 </span>
                             </Label>

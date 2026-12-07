@@ -236,7 +236,8 @@ export default async function GitSettings() {
                             ).toLocaleDateString("en-US", {
                                 dateStyle: "medium",
                             })}
-                            . Then they go to the oldest connection.
+                            . Then they go to the oldest connection without a
+                            subscription of its own.
                         </AlertDescription>
                     </Alert>
                 )}

@@ -663,7 +663,15 @@ describe('CreateOrUpdateKodyRulesUseCase (centralized pending states)', () => {
                 'team-1',
             );
 
-            expect(kodyRulesServiceMock.createOrUpdate).toHaveBeenCalled();
+            expect(kodyRulesServiceMock.createOrUpdate).toHaveBeenCalledTimes(
+                1,
+            );
+            expect(
+                kodyRulesServiceMock.createOrUpdate.mock.calls[0][1],
+            ).toMatchObject({
+                repositoryId: 'repo-b',
+                rule: 'Do not commit debug logs',
+            });
             expect(result).toEqual(expect.objectContaining({ uuid: 'rule-b' }));
         });
 
@@ -700,7 +708,16 @@ describe('CreateOrUpdateKodyRulesUseCase (centralized pending states)', () => {
                 'team-1',
             );
 
-            expect(kodyRulesServiceMock.createOrUpdate).toHaveBeenCalled();
+            expect(kodyRulesServiceMock.createOrUpdate).toHaveBeenCalledTimes(
+                1,
+            );
+            expect(
+                kodyRulesServiceMock.createOrUpdate.mock.calls[0][1],
+            ).toMatchObject({
+                uuid: 'rule-g',
+                repositoryId: 'global',
+                rule: 'Edited text',
+            });
         });
 
         it('still refuses a direct write on a repository whose connection has a centralized config', async () => {

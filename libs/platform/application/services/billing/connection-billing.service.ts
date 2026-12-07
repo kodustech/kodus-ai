@@ -26,6 +26,8 @@ export const NEXT_CONNECTION = 'next';
 const RESERVATION_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+type StoredReservation = { uuid: string; value: GitConnectionPlanReservation };
+
 /**
  * `bound`: billing keeps the workspace plan and seats on this live
  * connection. `unbound`: nothing is named and none needs to be (one
@@ -91,69 +93,82 @@ export class ConnectionBillingService {
     }
 
     /**
-     * After a connection was removed. When it held the workspace plan and
-     * others remain, the plan goes to `planTo`: a remaining connection, or
+     * Before a connection is removed. When it holds the workspace plan and
+     * others remain, records where the plan goes: a remaining connection, or
      * (the default) the next connection added, held for 30 days, after which
-     * it falls back to the oldest. The choice is stored before billing is
-     * asked, so a pass that fails is completed by the next one.
+     * it falls back to the oldest. Billing keeps naming it until
+     * `ensurePrimary` hands the plan over, once the connection is gone.
+     * Throws when the choice cannot be stored, before anything is removed.
      */
-    async settleAfterRemoving(
+    async reservePlanBeforeRemoving(
         workspace: Workspace,
-        removedConnectionId: string,
+        connectionId: string,
         planTo: string = NEXT_CONNECTION,
-    ): Promise<PrimaryHandover> {
-        const remaining = await this.workspaceConnections(workspace);
-        if (remaining.some((c) => c.uuid === removedConnectionId)) {
-            return this.ensurePrimary(workspace);
-        }
-        const licenses = remaining.length
-            ? await this.licenseService.getConnectionLicenses(workspace)
-            : null;
-        const heldThePlan =
-            remaining.length > 0 &&
-            (!licenses || licenses.primaryConnectionId === removedConnectionId);
-        if (heldThePlan) {
-            const reservedAt = new Date();
-            const reservation: GitConnectionPlanReservation = {
-                connectionId: removedConnectionId,
-                remainingConnectionIds: remaining.map((c) => c.uuid),
-                ...(planTo !== NEXT_CONNECTION ? { handTo: planTo } : {}),
-                reservedAt: reservedAt.toISOString(),
-                expiresAt: new Date(
-                    reservedAt.getTime() + RESERVATION_DAYS * DAY_MS,
-                ).toISOString(),
-            };
-            try {
-                await this.parametersService.createOrUpdateConfig(
-                    ParametersKey.GIT_CONNECTION_PLAN_RESERVATION,
-                    reservation,
-                    workspace,
-                );
-                this.logger.log({
-                    message: 'license_workspace_plan_reserved',
+    ): Promise<void> {
+        const remaining = (await this.workspaceConnections(workspace)).filter(
+            (c) => c.uuid !== connectionId,
+        );
+        if (!remaining.length) return;
+
+        const licenses =
+            await this.licenseService.getConnectionLicenses(workspace);
+        if (licenses && licenses.primaryConnectionId !== connectionId) return;
+        if (!licenses) {
+            // Billing cannot say who holds the plan: a hold an earlier reset
+            // recorded for another connection is kept rather than replaced.
+            const existing = await this.readReservation(workspace).catch(
+                () => null,
+            );
+            if (existing && existing.value.connectionId !== connectionId) {
+                this.logger.warn({
+                    message: 'license_workspace_plan_reservation_kept',
                     context: ConnectionBillingService.name,
                     metadata: {
                         ...workspace,
-                        connectionId: removedConnectionId,
-                        handTo: reservation.handTo ?? NEXT_CONNECTION,
-                        expiresAt: reservation.expiresAt,
-                        billingRead: Boolean(licenses),
+                        connectionId,
+                        heldFor: existing.value.connectionId,
                     },
                 });
-            } catch (error) {
-                this.logger.error({
-                    message: 'license_workspace_plan_reservation_failed',
-                    context: ConnectionBillingService.name,
-                    error,
-                    metadata: {
-                        ...workspace,
-                        connectionId: removedConnectionId,
-                    },
-                });
-                return { status: 'failed' };
+                return;
             }
         }
-        return this.ensurePrimary(workspace);
+
+        const reservedAt = new Date();
+        const reservation: GitConnectionPlanReservation = {
+            connectionId,
+            remainingConnectionIds: remaining.map((c) => c.uuid),
+            ...(planTo !== NEXT_CONNECTION ? { handTo: planTo } : {}),
+            reservedAt: reservedAt.toISOString(),
+            expiresAt: new Date(
+                reservedAt.getTime() + RESERVATION_DAYS * DAY_MS,
+            ).toISOString(),
+        };
+        try {
+            await this.parametersService.createOrUpdateConfig(
+                ParametersKey.GIT_CONNECTION_PLAN_RESERVATION,
+                reservation,
+                workspace,
+            );
+        } catch (error) {
+            this.logger.error({
+                message: 'license_workspace_plan_reservation_failed',
+                context: ConnectionBillingService.name,
+                error,
+                metadata: { ...workspace, connectionId },
+            });
+            throw error;
+        }
+        this.logger.log({
+            message: 'license_workspace_plan_reserved',
+            context: ConnectionBillingService.name,
+            metadata: {
+                ...workspace,
+                connectionId,
+                handTo: reservation.handTo ?? NEXT_CONNECTION,
+                expiresAt: reservation.expiresAt,
+                billingRead: Boolean(licenses),
+            },
+        });
     }
 
     /**
@@ -161,8 +176,9 @@ export class ConnectionBillingService {
      * left the workspace, then, once two connections share it (or before a
      * second is added), names the oldest connection billing accepts. A
      * connection billed on its own licence never takes the workspace plan.
-     * A reserved plan stays on the reset connection until a connection is
-     * added (or the chosen one takes it), and until it runs out.
+     * A held plan stays on the reset connection until a connection is added
+     * (or the chosen one takes it), and until it runs out; the reservation
+     * is cleared only once that is settled.
      * Safe to repeat, so a pass that failed is completed by the next one.
      */
     async ensurePrimary(
@@ -177,45 +193,75 @@ export class ConnectionBillingService {
         if (!licenses) return this.failed(workspace, 'read');
         const ownLicence = new Set(licenses.ownLicenceConnectionIds);
 
-        let reservation: GitConnectionPlanReservation | null;
+        let stored: StoredReservation | null;
         try {
-            reservation = await this.planReservation(workspace);
-        } catch (error) {
-            this.logger.error({
-                message: 'license_workspace_plan_reservation_read_failed',
-                context: ConnectionBillingService.name,
-                error,
-                metadata: { ...workspace },
-            });
+            stored = await this.readReservation(workspace);
+        } catch {
             return this.failed(workspace, 'reservation');
         }
 
         let primary = licenses.primaryConnectionId;
         let successor: string | undefined;
-        if (reservation) {
-            const held =
-                primary === reservation.connectionId && !live.has(primary);
-            if (!held) {
-                await this.dropReservation(workspace, reservation, 'stale');
-                reservation = null;
-            } else {
+        let expired = false;
+        if (stored) {
+            const reservation = stored.value;
+            expired = Date.parse(reservation.expiresAt) <= Date.now();
+            if (live.has(reservation.connectionId)) {
+                // Its reset has not removed it yet: nothing to hand over.
+                if (expired) {
+                    await this.dropReservation(workspace, stored, 'expired');
+                }
+                stored = null;
+            } else if (
+                primary === reservation.connectionId ||
+                primary == null
+            ) {
+                // Billing still names it, or a hand-over released it and
+                // the bind is still to be done.
                 successor = this.successorOf(
                     reservation,
                     connections,
                     ownLicence,
                 );
-                if (
-                    !successor &&
-                    new Date(reservation.expiresAt).getTime() > Date.now()
-                ) {
+                if (!successor && !expired && primary != null) {
                     return {
                         status: 'reserved',
                         reservedConnectionId: reservation.connectionId,
                         expiresAt: reservation.expiresAt,
                     };
                 }
+            } else {
+                await this.dropReservation(workspace, stored, 'stale');
+                stored = null;
             }
         }
+
+        const settled = async (
+            handover: PrimaryHandover,
+        ): Promise<PrimaryHandover> => {
+            if (stored && handover.status !== 'failed') {
+                const handedOver =
+                    handover.status === 'bound' &&
+                    handover.primaryConnectionId === successor;
+                await this.dropReservation(
+                    workspace,
+                    stored,
+                    handedOver ? 'handed_over' : 'expired',
+                );
+                if (handedOver) {
+                    this.logger.log({
+                        message: 'license_workspace_plan_handed_over',
+                        context: ConnectionBillingService.name,
+                        metadata: {
+                            ...workspace,
+                            connectionId: successor,
+                            from: stored.value.connectionId,
+                        },
+                    });
+                }
+            }
+            return handover;
+        };
 
         if (primary && !live.has(primary)) {
             const released = await this.licenseService.releaseConnection(
@@ -229,20 +275,15 @@ export class ConnectionBillingService {
                 metadata: { ...workspace, connectionId: primary },
             });
             primary = null;
-            if (reservation) {
-                await this.dropReservation(
-                    workspace,
-                    reservation,
-                    successor ? 'handed_over' : 'expired',
-                );
-            }
         }
-        if (primary) return { status: 'bound', primaryConnectionId: primary };
+        if (primary) {
+            return settled({ status: 'bound', primaryConnectionId: primary });
+        }
 
         const needsPrimary =
             successor != null ||
             connections.length >= (options.beforeAddingConnection ? 1 : 2);
-        if (!needsPrimary) return { status: 'unbound' };
+        if (!needsPrimary) return settled({ status: 'unbound' });
 
         const candidates = successor
             ? [
@@ -257,26 +298,15 @@ export class ConnectionBillingService {
                 candidate.uuid,
             );
             if (!answer.ok) return this.failed(workspace, 'bind');
-            if (!answer.licensed) return { status: 'unbound' };
+            if (!answer.licensed) return settled({ status: 'unbound' });
             if (
                 answer.primaryConnectionId &&
                 live.has(answer.primaryConnectionId)
             ) {
-                if (successor) {
-                    this.logger.log({
-                        message: 'license_workspace_plan_handed_over',
-                        context: ConnectionBillingService.name,
-                        metadata: {
-                            ...workspace,
-                            connectionId: answer.primaryConnectionId,
-                            chosen: answer.primaryConnectionId === successor,
-                        },
-                    });
-                }
-                return {
+                return settled({
                     status: 'bound',
                     primaryConnectionId: answer.primaryConnectionId,
-                };
+                });
             }
         }
 
@@ -289,16 +319,16 @@ export class ConnectionBillingService {
                 ownLicenceConnectionIds: licenses.ownLicenceConnectionIds,
             },
         });
-        return { status: 'unbound' };
+        return settled({ status: 'unbound' });
     }
 
     /**
-     * After a connection was added: a reserved plan goes to it. Never blocks
+     * After a connection was added: a held plan goes to it. Never blocks
      * the add; the daily sweep completes a hand-over that failed here.
      */
     async handOverReservedPlan(workspace: Workspace): Promise<void> {
         try {
-            if (!(await this.planReservation(workspace))) return;
+            if (!(await this.readReservation(workspace))) return;
             await this.ensurePrimary(workspace);
         } catch (error) {
             this.logger.error({
@@ -310,23 +340,49 @@ export class ConnectionBillingService {
         }
     }
 
-    /** The stored reservation, as written; not checked against billing. */
+    /**
+     * The stored reservation, as written; not checked against billing.
+     * Throws on a malformed one, which is never read as no reservation.
+     */
     async planReservation(
         workspace: Workspace,
     ): Promise<GitConnectionPlanReservation | null> {
+        return (await this.readReservation(workspace))?.value ?? null;
+    }
+
+    private async readReservation(
+        workspace: Workspace,
+    ): Promise<StoredReservation | null> {
         const parameter = await this.parametersService.findByKey(
             ParametersKey.GIT_CONNECTION_PLAN_RESERVATION,
             workspace,
         );
-        const value = parameter?.configValue;
+        const value: unknown = parameter?.configValue;
+        // Cleared reservations are kept as `{}`.
         if (
-            typeof value?.connectionId !== 'string' ||
-            typeof value?.expiresAt !== 'string' ||
-            !Array.isArray(value?.remainingConnectionIds)
+            value == null ||
+            (typeof value === 'object' && !Object.keys(value).length)
         ) {
             return null;
         }
-        return value;
+        const reservation = value as Partial<GitConnectionPlanReservation>;
+        if (
+            typeof reservation.connectionId !== 'string' ||
+            !Array.isArray(reservation.remainingConnectionIds) ||
+            typeof reservation.expiresAt !== 'string' ||
+            Number.isNaN(Date.parse(reservation.expiresAt))
+        ) {
+            this.logger.error({
+                message: 'license_workspace_plan_reservation_malformed',
+                context: ConnectionBillingService.name,
+                metadata: { ...workspace, parameterId: parameter?.uuid },
+            });
+            throw new Error('malformed workspace plan reservation');
+        }
+        return {
+            uuid: parameter.uuid,
+            value: reservation as GitConnectionPlanReservation,
+        };
     }
 
     /**
@@ -349,28 +405,33 @@ export class ConnectionBillingService {
         return eligible.find((c) => !kept.has(c.uuid))?.uuid;
     }
 
-    /** A reservation left behind is dropped as stale by the next pass. */
+    /**
+     * Clears the reservation only while it still holds what this pass read:
+     * one a concurrent reset wrote meanwhile stays. Never throws; one left
+     * behind is cleared by the next pass.
+     */
     private async dropReservation(
         workspace: Workspace,
-        reservation: GitConnectionPlanReservation,
+        stored: StoredReservation,
         reason: 'stale' | 'handed_over' | 'expired',
     ): Promise<void> {
         const metadata = {
             ...workspace,
-            connectionId: reservation.connectionId,
+            connectionId: stored.value.connectionId,
             reason,
-            expiresAt: reservation.expiresAt,
+            expiresAt: stored.value.expiresAt,
         };
         try {
-            const parameter = await this.parametersService.findByKey(
-                ParametersKey.GIT_CONNECTION_PLAN_RESERVATION,
-                workspace,
-            );
-            if (parameter?.uuid) {
-                await this.parametersService.delete(parameter.uuid);
-            }
+            const cleared =
+                await this.parametersService.compareAndSetConfigValue(
+                    stored.uuid,
+                    stored.value,
+                    {},
+                );
             this.logger.log({
-                message: 'license_workspace_plan_reservation_dropped',
+                message: cleared
+                    ? 'license_workspace_plan_reservation_dropped'
+                    : 'license_workspace_plan_reservation_replaced_meanwhile',
                 context: ConnectionBillingService.name,
                 metadata,
             });

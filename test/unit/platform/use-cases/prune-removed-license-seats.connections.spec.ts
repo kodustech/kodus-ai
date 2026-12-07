@@ -24,6 +24,8 @@ const build = (opts: {
     autoAssign?: Record<string, unknown>;
     /** The workspace plan is held for the next connection added. */
     reserved?: boolean;
+    /** The stored reservation cannot be read (malformed, or the DB fails). */
+    reservationUnreadable?: boolean;
 }) => {
     const licenseService = {
         getAllUsersWithLicense: jest.fn(async (otd: any) => [
@@ -82,16 +84,19 @@ const build = (opts: {
                         primaryConnectionId: opts.primary ?? oldestFirst[0],
                     },
         ),
-        planReservation: jest.fn(async () =>
-            opts.reserved
+        planReservation: jest.fn(async () => {
+            if (opts.reservationUnreadable) {
+                throw new Error('malformed workspace plan reservation');
+            }
+            return opts.reserved
                 ? {
                       connectionId: 'gh-reset',
                       remainingConnectionIds: opts.connections,
                       reservedAt: '2026-12-07T00:00:00.000Z',
                       expiresAt: '2027-01-06T00:00:00.000Z',
                   }
-                : null,
-        ),
+                : null;
+        }),
     };
     const useCase = new PruneRemovedLicenseSeatsUseCase(
         memberList as any,
@@ -293,6 +298,34 @@ describe('PruneRemovedLicenseSeatsUseCase per Git connection', () => {
 
         expect(licenseService.unassignLicenses).not.toHaveBeenCalled();
     });
+
+    it.each([
+        ['one connection', ['gl-b']],
+        ['several connections', ['gh-a', 'gl-b']],
+    ])(
+        'revokes nothing while a reserved plan cannot be read (%s)',
+        async (_case, connections) => {
+            const { useCase, licenseService, connectionBilling } = build({
+                connections,
+                seats: { 'gh-a': ['1'], 'gl-b': ['9'] },
+                members: { 'gh-a': [], 'gl-b': [] },
+                reservationUnreadable: true,
+            });
+
+            const result = await useCase.execute({
+                organizationAndTeamData: workspace,
+            });
+
+            expect(result).toEqual({
+                status: 'members_unavailable',
+                candidates: [],
+                revoked: [],
+                failed: [],
+            });
+            expect(connectionBilling.ensurePrimary).not.toHaveBeenCalled();
+            expect(licenseService.unassignLicenses).not.toHaveBeenCalled();
+        },
+    );
 
     it('revokes nothing while billing has not recorded which connection keeps the workspace seats', async () => {
         const { useCase, licenseService } = build({

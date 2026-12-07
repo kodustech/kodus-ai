@@ -16,6 +16,7 @@ import { OrganizationParametersKey } from '@libs/core/domain/enums';
 import { OrganizationMemberListService } from '@libs/platform/application/services/organization-member-list.service';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { ConnectionBillingService } from '@libs/platform/application/services/billing/connection-billing.service';
+import { GitConnectionPlanReservation } from '@libs/organization/domain/parameters/types/configValue.type';
 
 export type PruneRemovedLicenseSeatsResult = {
     status: 'ok' | 'members_unavailable';
@@ -73,9 +74,27 @@ export class PruneRemovedLicenseSeatsUseCase {
             : await this.connectionBilling.workspaceConnections(workspace);
         // A reserved plan's seats are the workspace pool, which no live
         // connection's members can show stale.
-        const reservation = organizationAndTeamData.integrationId
-            ? null
-            : await this.connectionBilling.planReservation(workspace);
+        let reservation: GitConnectionPlanReservation | null = null;
+        if (!organizationAndTeamData.integrationId) {
+            try {
+                reservation =
+                    await this.connectionBilling.planReservation(workspace);
+            } catch (error) {
+                this.logger.error({
+                    message:
+                        'Skipping license seat prune: the reserved workspace plan could not be read',
+                    context: PruneRemovedLicenseSeatsUseCase.name,
+                    error,
+                    metadata: { ...organizationAndTeamData },
+                });
+                return {
+                    status: 'members_unavailable',
+                    candidates: [],
+                    revoked: [],
+                    failed: [],
+                };
+            }
+        }
 
         if (connections.length <= 1 && !reservation) {
             return this.pruneSinglePool(params);

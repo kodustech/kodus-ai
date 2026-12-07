@@ -1,6 +1,7 @@
 import {
     ConnectionBillingService,
     NEXT_CONNECTION,
+    PrimaryHandover,
 } from '@libs/platform/application/services/billing/connection-billing.service';
 import { createLogger } from '@libs/core/log/logger';
 import {
@@ -129,6 +130,14 @@ export class DeleteIntegrationUseCase {
             teamId: params.teamId,
         };
 
+        // Recorded before anything is removed: a reset whose choice could
+        // not be stored stops here instead of handing the plan elsewhere.
+        await this.connectionBilling.reservePlanBeforeRemoving(
+            workspace,
+            integration.uuid,
+            params.workspacePlanTo,
+        );
+
         // Self-hosted seats stop naming the connection, or its seat holders
         // would lose their seats once it reconnects under a new id.
         await this.connectionBilling.detachSeatsBeforeRemoving(
@@ -249,14 +258,20 @@ export class DeleteIntegrationUseCase {
             integration.authIntegration.uuid,
         );
 
-        // Settles where the plan goes now that the connection is gone.
-        // Billing never holds up a reset: a blip here is completed by the
-        // next pass (another connection added, the daily seat sweep).
-        const handover = await this.connectionBilling.settleAfterRemoving(
-            workspace,
-            integration.uuid,
-            params.workspacePlanTo,
-        );
+        // Hands the plan over now that the connection is gone. Billing never
+        // holds up a reset: a blip here is completed by the next pass
+        // (another connection added, the daily seat sweep).
+        const handover = await this.connectionBilling
+            .ensurePrimary(workspace)
+            .catch((error): PrimaryHandover => {
+                this.logger.error({
+                    message: 'connection_reset_workspace_plan_failed',
+                    context: DeleteIntegrationUseCase.name,
+                    error,
+                    metadata: { ...organizationAndTeamData },
+                });
+                return { status: 'failed' };
+            });
 
         this.logger.log({
             message: 'connection_reset',

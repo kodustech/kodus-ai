@@ -11,12 +11,14 @@ jest.mock('@libs/core/log/logger', () => ({
 
 const workspace = { organizationId: 'org-1', teamId: 'team-1' };
 const DAY_MS = 24 * 60 * 60 * 1000;
+const NOW = new Date('2026-12-07T12:00:00.000Z');
 
 const connection = (uuid: string, createdAt: string) => ({
     uuid,
     createdAt: new Date(createdAt),
 });
 
+const paying = connection('gh-paying', '2026-01-01');
 const other = connection('gh-other', '2026-02-01');
 const third = connection('gl-third', '2026-03-01');
 const readded = connection('gh-readded', '2026-12-07');
@@ -33,19 +35,19 @@ const make = (opts: {
     connections: Array<{ uuid: string; createdAt: Date }>;
     primaryConnectionId?: string | null;
     ownLicenceConnectionIds?: string[];
-    reservation?: Reservation;
+    stored?: unknown;
     read?: 'fail';
 }) => {
     let primary = opts.primaryConnectionId ?? null;
-    let live = opts.connections;
     const own = new Set(opts.ownLicenceConnectionIds ?? []);
-    let stored: { uuid: string; configValue: Reservation } | null =
-        opts.reservation
-            ? { uuid: 'param-1', configValue: opts.reservation }
+    let stored: { uuid: string; configValue: unknown } | null =
+        opts.stored !== undefined
+            ? { uuid: 'param-1', configValue: opts.stored }
             : null;
+    let replaceBeforeCompare: unknown;
 
     const integrationService = {
-        find: jest.fn(async () => live),
+        find: jest.fn(async () => opts.connections),
     };
     const licenseService = {
         getConnectionLicenses: jest.fn(async () =>
@@ -77,18 +79,30 @@ const make = (opts: {
     const parametersService = {
         findByKey: jest.fn(async (key: ParametersKey) =>
             key === ParametersKey.GIT_CONNECTION_PLAN_RESERVATION
-                ? stored
+                ? stored && { ...stored }
                 : null,
         ),
-        createOrUpdateConfig: jest.fn(
-            async (_key: ParametersKey, value: Reservation) => {
-                stored = { uuid: 'param-1', configValue: value };
+        createOrUpdateConfig: jest.fn(async (_key, value: Reservation) => {
+            stored = { uuid: 'param-1', configValue: value };
+            return true;
+        }),
+        compareAndSetConfigValue: jest.fn(
+            async (uuid: string, expected: unknown, next: unknown) => {
+                if (replaceBeforeCompare !== undefined && stored) {
+                    stored.configValue = replaceBeforeCompare;
+                }
+                if (
+                    !stored ||
+                    stored.uuid !== uuid ||
+                    JSON.stringify(stored.configValue) !==
+                        JSON.stringify(expected)
+                ) {
+                    return false;
+                }
+                stored.configValue = next;
                 return true;
             },
         ),
-        delete: jest.fn(async () => {
-            stored = null;
-        }),
     };
     const service = new ConnectionBillingService(
         integrationService as any,
@@ -100,183 +114,187 @@ const make = (opts: {
         licenseService,
         parametersService,
         primary: () => primary,
-        reservation: () => stored?.configValue ?? null,
-        setConnections: (next: typeof live) => {
-            live = next;
+        stored: () => stored?.configValue ?? null,
+        replaceBeforeCompare: (value: unknown) => {
+            replaceBeforeCompare = value;
         },
     };
 };
 
-const reserved = (over: Partial<Reservation> = {}): Reservation => ({
+const held = (over: Partial<Reservation> = {}): Reservation => ({
     connectionId: 'gh-paying',
     remainingConnectionIds: ['gh-other'],
-    reservedAt: new Date(Date.now() - DAY_MS).toISOString(),
-    expiresAt: new Date(Date.now() + 29 * DAY_MS).toISOString(),
+    reservedAt: new Date(NOW.getTime() - DAY_MS).toISOString(),
+    expiresAt: new Date(NOW.getTime() + 29 * DAY_MS).toISOString(),
     ...over,
 });
 
-describe('ConnectionBillingService.settleAfterRemoving', () => {
-    it('keeps the plan for the next connection added by default: billing still names the removed one, so the others keep their own plan', async () => {
-        const billing = make({
-            connections: [other],
-            primaryConnectionId: 'gh-paying',
-        });
+const ranOut = (over: Partial<Reservation> = {}) =>
+    held({ expiresAt: new Date(NOW.getTime() - 1000).toISOString(), ...over });
 
-        const handover = await billing.service.settleAfterRemoving(
-            workspace,
-            'gh-paying',
-        );
+beforeEach(() => {
+    jest.useFakeTimers({
+        doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'],
+    }).setSystemTime(NOW);
+});
+afterEach(() => jest.useRealTimers());
 
-        expect(handover).toEqual({
-            status: 'reserved',
-            reservedConnectionId: 'gh-paying',
-            expiresAt: billing.reservation()?.expiresAt,
-        });
-        expect(billing.primary()).toBe('gh-paying');
-        expect(billing.licenseService.releaseConnection).not.toHaveBeenCalled();
-        expect(
-            billing.licenseService.bindPrimaryConnection,
-        ).not.toHaveBeenCalled();
-        const stored = billing.reservation();
-        expect(stored).toMatchObject({
-            connectionId: 'gh-paying',
-            remainingConnectionIds: ['gh-other'],
-        });
-        expect(stored?.handTo).toBeUndefined();
-        const days =
-            (new Date(stored!.expiresAt).getTime() -
-                new Date(stored!.reservedAt).getTime()) /
-            DAY_MS;
-        expect(days).toBe(30);
-        expect(
-            billing.parametersService.createOrUpdateConfig,
-        ).toHaveBeenCalledWith(
-            ParametersKey.GIT_CONNECTION_PLAN_RESERVATION,
-            expect.any(Object),
-            workspace,
-        );
-    });
+describe('ConnectionBillingService.reservePlanBeforeRemoving', () => {
+    it.each([['next'], [undefined]])(
+        'holds the plan for the next connection added (%s), before the connection holding it is removed',
+        async (planTo) => {
+            const billing = make({
+                connections: [paying, other, third],
+                primaryConnectionId: 'gh-paying',
+            });
 
-    it("reserves the same way when 'next' is asked for", async () => {
-        const billing = make({
-            connections: [other, third],
-            primaryConnectionId: 'gh-paying',
-        });
-
-        await expect(
-            billing.service.settleAfterRemoving(workspace, 'gh-paying', 'next'),
-        ).resolves.toMatchObject({ status: 'reserved' });
-        expect(billing.primary()).toBe('gh-paying');
-    });
-
-    it('moves the plan to the remaining connection chosen, even when it is the only one left', async () => {
-        const billing = make({
-            connections: [other],
-            primaryConnectionId: 'gh-paying',
-        });
-
-        await expect(
-            billing.service.settleAfterRemoving(
+            await billing.service.reservePlanBeforeRemoving(
                 workspace,
                 'gh-paying',
-                'gh-other',
-            ),
-        ).resolves.toEqual({
-            status: 'bound',
-            primaryConnectionId: 'gh-other',
-        });
-        expect(billing.primary()).toBe('gh-other');
-        expect(billing.reservation()).toBeNull();
-    });
+                planTo,
+            );
 
-    it('moves the plan to the chosen connection rather than the oldest one', async () => {
+            expect(billing.stored()).toEqual({
+                connectionId: 'gh-paying',
+                remainingConnectionIds: ['gh-other', 'gl-third'],
+                reservedAt: NOW.toISOString(),
+                expiresAt: new Date(NOW.getTime() + 30 * DAY_MS).toISOString(),
+            });
+            expect(
+                billing.parametersService.createOrUpdateConfig,
+            ).toHaveBeenCalledWith(
+                ParametersKey.GIT_CONNECTION_PLAN_RESERVATION,
+                expect.any(Object),
+                workspace,
+            );
+            expect(billing.primary()).toBe('gh-paying');
+            expect(
+                billing.licenseService.releaseConnection,
+            ).not.toHaveBeenCalled();
+        },
+    );
+
+    it('records the remaining connection chosen to take the plan', async () => {
         const billing = make({
-            connections: [other, third],
+            connections: [paying, other, third],
             primaryConnectionId: 'gh-paying',
         });
 
-        await billing.service.settleAfterRemoving(
+        await billing.service.reservePlanBeforeRemoving(
             workspace,
             'gh-paying',
             'gl-third',
         );
 
-        expect(billing.primary()).toBe('gl-third');
+        expect(billing.stored()).toEqual({
+            connectionId: 'gh-paying',
+            remainingConnectionIds: ['gh-other', 'gl-third'],
+            handTo: 'gl-third',
+            reservedAt: NOW.toISOString(),
+            expiresAt: new Date(NOW.getTime() + 30 * DAY_MS).toISOString(),
+        });
     });
 
-    it('keeps the choice when billing cannot be read, for the next pass to complete', async () => {
+    it.each([
+        ['another connection holds the plan', 'gh-other'],
+        ['billing names no primary (self-hosted)', null],
+    ])('stores nothing when %s', async (_case, primaryConnectionId) => {
         const billing = make({
-            connections: [other],
+            connections: [paying, other],
+            primaryConnectionId,
+        });
+
+        await billing.service.reservePlanBeforeRemoving(workspace, 'gh-paying');
+
+        expect(
+            billing.parametersService.createOrUpdateConfig,
+        ).not.toHaveBeenCalled();
+    });
+
+    it('stores nothing and asks billing nothing when no other connection remains', async () => {
+        const billing = make({
+            connections: [paying],
+            primaryConnectionId: 'gh-paying',
+        });
+
+        await billing.service.reservePlanBeforeRemoving(workspace, 'gh-paying');
+
+        expect(
+            billing.parametersService.createOrUpdateConfig,
+        ).not.toHaveBeenCalled();
+        expect(
+            billing.licenseService.getConnectionLicenses,
+        ).not.toHaveBeenCalled();
+    });
+
+    it('stores the choice when billing cannot be read, for a later pass to check', async () => {
+        const billing = make({
+            connections: [paying, other],
             primaryConnectionId: 'gh-paying',
             read: 'fail',
         });
 
-        await expect(
-            billing.service.settleAfterRemoving(workspace, 'gh-paying'),
-        ).resolves.toEqual({ status: 'failed' });
-        expect(billing.reservation()).toMatchObject({
+        await billing.service.reservePlanBeforeRemoving(workspace, 'gh-paying');
+
+        expect(billing.stored()).toEqual({
             connectionId: 'gh-paying',
+            remainingConnectionIds: ['gh-other'],
+            reservedAt: NOW.toISOString(),
+            expiresAt: new Date(NOW.getTime() + 30 * DAY_MS).toISOString(),
         });
     });
 
-    it('reserves nothing when the removed connection did not hold the plan', async () => {
+    it('keeps a plan already held for another reset connection when billing cannot be read', async () => {
+        const earlier = held({
+            connectionId: 'gh-earlier',
+            remainingConnectionIds: ['gh-paying', 'gh-other'],
+        });
         const billing = make({
-            connections: [other, third],
-            primaryConnectionId: 'gh-other',
+            connections: [paying, other],
+            read: 'fail',
+            stored: earlier,
         });
 
-        await expect(
-            billing.service.settleAfterRemoving(workspace, 'gh-paying'),
-        ).resolves.toEqual({
-            status: 'bound',
-            primaryConnectionId: 'gh-other',
-        });
+        await billing.service.reservePlanBeforeRemoving(workspace, 'gh-paying');
+
+        expect(billing.stored()).toEqual(earlier);
         expect(
             billing.parametersService.createOrUpdateConfig,
         ).not.toHaveBeenCalled();
     });
 
-    it('reserves nothing when no connection remains: the next one added takes the plan as today', async () => {
+    it('fails when the choice cannot be stored, so the reset stops before removing anything', async () => {
         const billing = make({
-            connections: [],
+            connections: [paying, other],
             primaryConnectionId: 'gh-paying',
         });
+        billing.parametersService.createOrUpdateConfig.mockRejectedValue(
+            new Error('db'),
+        );
 
         await expect(
-            billing.service.settleAfterRemoving(workspace, 'gh-paying'),
-        ).resolves.toEqual({ status: 'unbound' });
-        expect(billing.primary()).toBeNull();
-        expect(
-            billing.parametersService.createOrUpdateConfig,
-        ).not.toHaveBeenCalled();
-    });
-
-    it('stores nothing on self-hosted, where billing names no primary', async () => {
-        const billing = make({ connections: [other] });
-
-        await billing.service.settleAfterRemoving(workspace, 'gh-paying');
-
-        expect(
-            billing.parametersService.createOrUpdateConfig,
-        ).not.toHaveBeenCalled();
+            billing.service.reservePlanBeforeRemoving(workspace, 'gh-paying'),
+        ).rejects.toThrow('db');
     });
 });
 
-describe('ConnectionBillingService.ensurePrimary with a reserved plan', () => {
+describe('ConnectionBillingService.ensurePrimary with a held plan', () => {
     it('holds the plan while no connection was added: the oldest is not bound, even before another is added', async () => {
+        const reservation = held();
         const billing = make({
             connections: [other],
             primaryConnectionId: 'gh-paying',
-            reservation: reserved(),
+            stored: reservation,
         });
 
         await expect(
             billing.service.ensurePrimary(workspace, {
                 beforeAddingConnection: true,
             }),
-        ).resolves.toMatchObject({
+        ).resolves.toEqual({
             status: 'reserved',
             reservedConnectionId: 'gh-paying',
+            expiresAt: reservation.expiresAt,
         });
         expect(billing.licenseService.releaseConnection).not.toHaveBeenCalled();
         expect(
@@ -284,113 +302,243 @@ describe('ConnectionBillingService.ensurePrimary with a reserved plan', () => {
         ).not.toHaveBeenCalled();
     });
 
-    it('hands the plan to the connection added after the reset', async () => {
-        const billing = make({
-            connections: [other, readded],
-            primaryConnectionId: 'gh-paying',
-            reservation: reserved(),
-        });
-
-        await expect(billing.service.ensurePrimary(workspace)).resolves.toEqual(
-            { status: 'bound', primaryConnectionId: 'gh-readded' },
-        );
-        expect(billing.primary()).toBe('gh-readded');
-        expect(billing.reservation()).toBeNull();
-    });
-
-    it('falls back to the oldest connection once the reservation ran out', async () => {
-        const billing = make({
-            connections: [other, third],
-            primaryConnectionId: 'gh-paying',
-            reservation: reserved({
+    it.each([
+        ['the connection added since', [other, readded], held(), 'gh-readded'],
+        [
+            'the remaining connection chosen',
+            [other, third],
+            held({
                 remainingConnectionIds: ['gh-other', 'gl-third'],
-                expiresAt: new Date(Date.now() - 1000).toISOString(),
+                handTo: 'gl-third',
             }),
-        });
+            'gl-third',
+        ],
+    ])(
+        'hands the plan to %s and clears the reservation',
+        async (_case, connections, reservation, successor) => {
+            const billing = make({
+                connections,
+                primaryConnectionId: 'gh-paying',
+                stored: reservation,
+            });
 
-        await expect(billing.service.ensurePrimary(workspace)).resolves.toEqual(
+            await expect(
+                billing.service.ensurePrimary(workspace),
+            ).resolves.toEqual({
+                status: 'bound',
+                primaryConnectionId: successor,
+            });
+            expect(billing.primary()).toBe(successor);
+            expect(billing.stored()).toEqual({});
+        },
+    );
+
+    it.each([
+        [
+            'binds the oldest of several',
+            [other, third],
             { status: 'bound', primaryConnectionId: 'gh-other' },
-        );
-        expect(billing.reservation()).toBeNull();
-    });
-
-    it('frees the plan for a single remaining connection once the reservation ran out', async () => {
-        const billing = make({
-            connections: [other],
-            primaryConnectionId: 'gh-paying',
-            reservation: reserved({
-                expiresAt: new Date(Date.now() - 1000).toISOString(),
-            }),
-        });
-
-        await expect(billing.service.ensurePrimary(workspace)).resolves.toEqual(
+            'gh-other',
+        ],
+        [
+            'frees it for a single connection',
+            [other],
             { status: 'unbound' },
-        );
-        expect(billing.primary()).toBeNull();
-        expect(billing.reservation()).toBeNull();
-    });
+            null,
+        ],
+    ])(
+        'once the reservation ran out, %s',
+        async (_case, connections, handover, primary) => {
+            const billing = make({
+                connections,
+                primaryConnectionId: 'gh-paying',
+                stored: ranOut({
+                    remainingConnectionIds: connections.map((c) => c.uuid),
+                }),
+            });
+
+            await expect(
+                billing.service.ensurePrimary(workspace),
+            ).resolves.toEqual(handover);
+            expect(billing.primary()).toBe(primary);
+            expect(billing.stored()).toEqual({});
+        },
+    );
 
     it('drops a reservation billing no longer backs, and settles as without one', async () => {
         const billing = make({
             connections: [other, third],
             primaryConnectionId: 'gl-third',
-            reservation: reserved(),
+            stored: held(),
         });
 
         await expect(billing.service.ensurePrimary(workspace)).resolves.toEqual(
             { status: 'bound', primaryConnectionId: 'gl-third' },
         );
-        expect(billing.reservation()).toBeNull();
+        expect(billing.stored()).toEqual({});
     });
 
-    it('keeps the reservation when the hand-over cannot release the old primary', async () => {
+    it('leaves a reservation alone while its connection is still being removed', async () => {
+        const reservation = held();
+        const billing = make({
+            connections: [paying, other],
+            primaryConnectionId: 'gh-paying',
+            stored: reservation,
+        });
+
+        await expect(billing.service.ensurePrimary(workspace)).resolves.toEqual(
+            { status: 'bound', primaryConnectionId: 'gh-paying' },
+        );
+        expect(billing.stored()).toEqual(reservation);
+    });
+
+    it('clears a reservation that ran out while its connection was never removed', async () => {
+        const billing = make({
+            connections: [paying, other],
+            primaryConnectionId: 'gh-paying',
+            stored: ranOut(),
+        });
+
+        await billing.service.ensurePrimary(workspace);
+
+        expect(billing.stored()).toEqual({});
+    });
+
+    it('keeps the reservation when the old primary cannot be released', async () => {
+        const reservation = held();
         const billing = make({
             connections: [other, readded],
             primaryConnectionId: 'gh-paying',
-            reservation: reserved(),
+            stored: reservation,
         });
         billing.licenseService.releaseConnection.mockResolvedValue('failed');
 
         await expect(billing.service.ensurePrimary(workspace)).resolves.toEqual(
             { status: 'failed' },
         );
-        expect(billing.reservation()).not.toBeNull();
+        expect(billing.stored()).toEqual(reservation);
     });
 
-    it('settles as without a reservation when a stale one cannot be dropped, never throwing', async () => {
+    it('keeps the reservation when binding the successor fails, so the next pass still hands the plan to it', async () => {
+        const reservation = held({
+            remainingConnectionIds: ['gh-other', 'gl-third'],
+        });
+        const billing = make({
+            connections: [other, third, readded],
+            primaryConnectionId: 'gh-paying',
+            stored: reservation,
+        });
+        billing.licenseService.bindPrimaryConnection.mockResolvedValueOnce({
+            ok: false,
+        });
+
+        await expect(billing.service.ensurePrimary(workspace)).resolves.toEqual(
+            { status: 'failed' },
+        );
+        expect(billing.stored()).toEqual(reservation);
+        expect(billing.primary()).toBeNull();
+
+        await expect(billing.service.ensurePrimary(workspace)).resolves.toEqual(
+            { status: 'bound', primaryConnectionId: 'gh-readded' },
+        );
+        expect(billing.stored()).toEqual({});
+    });
+
+    it('never hands the plan to a connection with its own subscription', async () => {
+        const reservation = held();
+        const billing = make({
+            connections: [other, readded],
+            primaryConnectionId: 'gh-paying',
+            ownLicenceConnectionIds: ['gh-readded'],
+            stored: reservation,
+        });
+
+        await expect(billing.service.ensurePrimary(workspace)).resolves.toEqual(
+            {
+                status: 'reserved',
+                reservedConnectionId: 'gh-paying',
+                expiresAt: reservation.expiresAt,
+            },
+        );
+        expect(billing.primary()).toBe('gh-paying');
+    });
+
+    it('never clears a reservation another reset replaced meanwhile', async () => {
+        const replacement = held({
+            connectionId: 'gl-third',
+            remainingConnectionIds: ['gh-other'],
+        });
         const billing = make({
             connections: [other, third],
             primaryConnectionId: 'gl-third',
-            reservation: reserved(),
+            stored: held(),
         });
-        billing.parametersService.delete.mockRejectedValue(new Error('db'));
+        billing.replaceBeforeCompare(replacement);
+
+        await billing.service.ensurePrimary(workspace);
+
+        expect(billing.stored()).toEqual(replacement);
+    });
+
+    it('settles without throwing when a stale reservation cannot be cleared', async () => {
+        const billing = make({
+            connections: [other, third],
+            primaryConnectionId: 'gl-third',
+            stored: held(),
+        });
+        billing.parametersService.compareAndSetConfigValue.mockRejectedValue(
+            new Error('db'),
+        );
 
         await expect(billing.service.ensurePrimary(workspace)).resolves.toEqual(
             { status: 'bound', primaryConnectionId: 'gl-third' },
         );
     });
 
-    it('a connection with its own subscription is never handed the plan', async () => {
+    it.each([
+        [
+            'no expiry',
+            { connectionId: 'gh-paying', remainingConnectionIds: [] },
+        ],
+        ['an expiry that is not a date', held({ expiresAt: 'soon' })],
+        ['no remaining list', { connectionId: 'gh-paying', expiresAt: NOW }],
+    ])(
+        'fails, changing nothing, on a stored reservation with %s',
+        async (_case, stored) => {
+            const billing = make({
+                connections: [other, third],
+                primaryConnectionId: 'gh-paying',
+                stored,
+            });
+
+            await expect(
+                billing.service.ensurePrimary(workspace),
+            ).resolves.toEqual({ status: 'failed' });
+            expect(
+                billing.licenseService.releaseConnection,
+            ).not.toHaveBeenCalled();
+        },
+    );
+
+    it('reads a cleared reservation as none', async () => {
         const billing = make({
-            connections: [other, readded],
+            connections: [other, third],
             primaryConnectionId: 'gh-paying',
-            ownLicenceConnectionIds: ['gh-readded'],
-            reservation: reserved(),
+            stored: {},
         });
 
-        await expect(
-            billing.service.ensurePrimary(workspace),
-        ).resolves.toMatchObject({ status: 'reserved' });
-        expect(billing.primary()).toBe('gh-paying');
+        await expect(billing.service.ensurePrimary(workspace)).resolves.toEqual(
+            { status: 'bound', primaryConnectionId: 'gh-other' },
+        );
     });
 });
 
 describe('ConnectionBillingService.handOverReservedPlan', () => {
-    it('hands the reserved plan to the connection just added', async () => {
+    it('hands the held plan to the connection just added', async () => {
         const billing = make({
             connections: [other, readded],
             primaryConnectionId: 'gh-paying',
-            reservation: reserved(),
+            stored: held(),
         });
 
         await billing.service.handOverReservedPlan(workspace);
@@ -398,10 +546,14 @@ describe('ConnectionBillingService.handOverReservedPlan', () => {
         expect(billing.primary()).toBe('gh-readded');
     });
 
-    it('asks billing nothing when no plan is reserved', async () => {
+    it.each([
+        ['nothing is stored', undefined],
+        ['the reservation was cleared', {}],
+    ])('asks billing nothing when %s', async (_case, stored) => {
         const billing = make({
             connections: [other, readded],
             primaryConnectionId: 'gh-other',
+            stored,
         });
 
         await billing.service.handOverReservedPlan(workspace);
@@ -415,7 +567,7 @@ describe('ConnectionBillingService.handOverReservedPlan', () => {
         const billing = make({
             connections: [other, readded],
             primaryConnectionId: 'gh-paying',
-            reservation: reserved(),
+            stored: held(),
         });
         billing.licenseService.getConnectionLicenses.mockRejectedValue(
             new Error('billing down'),
@@ -429,13 +581,30 @@ describe('ConnectionBillingService.handOverReservedPlan', () => {
 
 describe('ConnectionBillingService.planReservation', () => {
     it('reads the stored reservation', async () => {
+        const reservation = held();
+        const billing = make({ connections: [other], stored: reservation });
+
+        await expect(
+            billing.service.planReservation(workspace),
+        ).resolves.toEqual(reservation);
+    });
+
+    it('reads a cleared reservation as none', async () => {
+        const billing = make({ connections: [other], stored: {} });
+
+        await expect(
+            billing.service.planReservation(workspace),
+        ).resolves.toBeNull();
+    });
+
+    it('refuses a malformed reservation rather than reading it as none', async () => {
         const billing = make({
             connections: [other],
-            reservation: reserved(),
+            stored: held({ expiresAt: 'soon' }),
         });
 
         await expect(
             billing.service.planReservation(workspace),
-        ).resolves.toMatchObject({ connectionId: 'gh-paying' });
+        ).rejects.toThrow('malformed');
     });
 });
