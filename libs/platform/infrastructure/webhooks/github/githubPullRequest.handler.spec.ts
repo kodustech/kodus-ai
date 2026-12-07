@@ -1,3 +1,4 @@
+import { HumanReviewReconciliationService } from '@libs/platform/application/services/human-review-reconciliation.service';
 import { EnqueueImplementationCheckUseCase } from '@libs/code-review/application/use-cases/enqueue-implementation-check.use-case';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
@@ -64,7 +65,9 @@ describe('GitHubPullRequestHandler', () => {
         };
     }
 
+    const refreshHumanReviewLabel = jest.fn();
     beforeEach(async () => {
+        refreshHumanReviewLabel.mockClear();
         webhookContextService = {
             getContext: jest.fn().mockResolvedValue({
                 organizationAndTeamData,
@@ -108,6 +111,10 @@ describe('GitHubPullRequestHandler', () => {
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 GitHubPullRequestHandler,
+                {
+                    provide: HumanReviewReconciliationService,
+                    useValue: { refresh: refreshHumanReviewLabel },
+                },
                 {
                     provide: SavePullRequestUseCase,
                     useValue: savePullRequestUseCase,
@@ -171,6 +178,26 @@ describe('GitHubPullRequestHandler', () => {
             payload: makeGitHubPullRequestWebhookPayload('synchronize'),
         } as any);
 
+        expect(refreshHumanReviewLabel).toHaveBeenCalledWith(
+            {
+                prNumber: 42,
+                teamAutomationId: 'ta-1',
+                organizationAndTeamData,
+                providerHost: 'github.com',
+                repository: {
+                    id: '12345',
+                    name: 'test-repo',
+                    fullName: 'org/test-repo',
+                },
+            },
+            false,
+            true,
+        );
+        expect(
+            refreshHumanReviewLabel.mock.invocationCallOrder[0],
+        ).toBeLessThan(
+            enqueueCodeReviewJobUseCase.execute.mock.invocationCallOrder[0],
+        );
         // GitHub addresses a repository by its own owner; without the full
         // name a token integration falls back to its recorded account.
         const withOwner = expect.objectContaining({
@@ -300,6 +327,20 @@ describe('GitHubPullRequestHandler', () => {
                 .execute(comment('@kody -v business-logic') as any)
                 .catch(() => undefined);
 
+            expect(enqueueCodeReviewJobUseCase.execute).not.toHaveBeenCalled();
+        });
+
+        it('hands a quote reply that mentions Kody after the quote to the chat', async () => {
+            const chat = { execute: jest.fn() };
+            (handler as any).chatWithKodyFromGitUseCase = chat;
+
+            await handler.execute(
+                comment(
+                    '> Only teachers can download the export\n\n@kody this is done in the guard',
+                ) as any,
+            );
+
+            expect(chat.execute).toHaveBeenCalledTimes(1);
             expect(enqueueCodeReviewJobUseCase.execute).not.toHaveBeenCalled();
         });
 

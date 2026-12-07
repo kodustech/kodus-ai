@@ -90,7 +90,7 @@ jobs:
             - name: Setup Node
               uses: actions/setup-node@v6.4.0
               with:
-                  node-version: "22"
+                  node-version: "24"
 
             - name: Install pnpm
               # Must match package.json's "packageManager" (see tests.yml for
@@ -171,7 +171,7 @@ jobs:
               env:
                   API_NODE_ENV: test
                   E2E_LLM_API_KEY: ${{ secrets.E2E_LLM_API_KEY }}
-              run: pnpm exec jest --config jest.config.ts --testPathPatterns='\.contract\.spec\.ts$' --no-coverage --forceExit
+              run: NODE_OPTIONS=--experimental-vm-modules pnpm exec jest --config jest.config.ts --testPathPatterns='\.contract\.spec\.ts$' --no-coverage --forceExit
 
             - name: Notify Discord on failure
               if: failure()
@@ -245,7 +245,7 @@ jobs:
             - name: Setup Node
               uses: actions/setup-node@v6.4.0
               with:
-                  node-version: "22"
+                  node-version: "24"
 
             - name: Install pnpm
               run: npm i -g pnpm@11.9.0

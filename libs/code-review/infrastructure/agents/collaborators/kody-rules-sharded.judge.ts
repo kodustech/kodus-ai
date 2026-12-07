@@ -24,6 +24,13 @@ import { jsonSchema, type Schema } from 'ai';
 import { TITLE_PROMPT_SPEC } from '@libs/common/utils/codeManagement/suggestion-title';
 import { z } from 'zod';
 import { normalizeEnvelope } from '@libs/llm/structured-output-repair';
+import { zodToWireJsonSchema } from '@libs/llm/strict-wire-schema';
+import {
+    classifyLLMError,
+    type ClassifiedErrorInfo,
+    isTerminalCategory,
+    LlmErrorCategory,
+} from '@libs/llm/error-classifier';
 import { recoverRuleUuid } from './finding-mapper';
 import {
     extensionScopeAppliesToFile,
@@ -263,35 +270,29 @@ export function buildShardViolationsWireSchema(
     const replySchema = verifyRepositoryFacts
         ? shardViolationsSchema
         : detectorShardViolationsSchema;
-    return jsonSchema(
-        z.toJSONSchema(replySchema, {
-            target: 'draft-7',
-            io: 'output',
-        }) as any,
-        {
-            validate: (value) => {
-                const shaped = reshapeShardReply(value, onReshape);
-                if (shaped === undefined) {
-                    return {
-                        success: false,
-                        error: new Error(
-                            'shard reply has no violations key (off-schema)',
-                        ),
-                    };
-                }
-                const r = replySchema.safeParse(shaped);
-                return r.success
-                    ? {
-                          success: true,
-                          value: {
-                              violations: r.data
-                                  .violations as RawShardViolation[],
-                          },
-                      }
-                    : { success: false, error: r.error };
-            },
+    const wire = zodToWireJsonSchema(replySchema);
+    return jsonSchema(wire, {
+        validate: (value) => {
+            const shaped = reshapeShardReply(value, onReshape);
+            if (shaped === undefined) {
+                return {
+                    success: false,
+                    error: new Error(
+                        'shard reply has no violations key (off-schema)',
+                    ),
+                };
+            }
+            const r = replySchema.safeParse(shaped);
+            return r.success
+                ? {
+                      success: true,
+                      value: {
+                          violations: r.data.violations as RawShardViolation[],
+                      },
+                  }
+                : { success: false, error: r.error };
         },
-    );
+    });
 }
 
 export const shardViolationsWireSchema = buildShardViolationsWireSchema();
@@ -364,13 +365,22 @@ export type RunJudge = (args: {
     ruleUnits: Array<Partial<IKodyRule>>;
     verifyRepositoryFacts: boolean;
     /**
-     * The head of `user` this shard shares with at least one other shard of
-     * the review (same rules, references and intent), for the runner to mark
-     * for the provider's prompt cache. Set on the group's first shard and on
-     * shards started after it returned; a shard sent while the first is still
-     * running could read nothing and would only pay the cache write again.
+     * Texts `user` starts with, for the runner to mark for the provider's
+     * prompt cache, shortest first: the rules and references (the same on
+     * every review with these rules), then the whole head (plus this PR's
+     * intent, shared by the shards of this review). Set on the group's first
+     * shard and on shards started after it answered; empty on a shard with no
+     * sibling, on a shard sent while its leader is still running and on the
+     * PR shard, which could read nothing and would only pay a write.
      */
-    cachePrefix?: string;
+    cachePrefixes?: string[];
+    /**
+     * Call once the model has answered, before any follow-up work on its
+     * findings: the shard's siblings can read its cache from then on. Never on
+     * a failed call, which cached nothing: when the runner throws instead, the
+     * lead passes to the group's next shard.
+     */
+    onAnswered?: () => void;
 }) => Promise<RawShardViolation[]>;
 
 /**
@@ -380,6 +390,81 @@ export type RunJudge = (args: {
  * keep it modest.
  */
 export const SHARD_CONCURRENCY_DEFAULT = 4;
+
+/** A sibling that waits for its leader's answer reads the leader's prompt-cache
+ *  write; one sent earlier pays for its whole prompt. Replaying production
+ *  reviews, 5 s kept almost all the saving of an unbounded wait and left stage
+ *  p95 unchanged; an unbounded wait added up to 85 s to one review. */
+export const SHARD_LEADER_WAIT_MS_DEFAULT = 5_000;
+
+/** Terminal provider failures in a row, of one kind (see isTerminalCategory), before the rest are skipped. */
+export const TERMINAL_FAILURES_TO_STOP = 2;
+
+/**
+ * Whether a terminal-looking failure is the provider refusing the model, which
+ * every other shard would hit too, rather than something about this request.
+ *
+ * - The provider has to have answered with a status (or the call been refused
+ *   before it was sent, CONFIG_INVALID). A reply that failed the wire schema
+ *   has no status, and its text is the model's own review: a finding about
+ *   `legacyBilling` that "does not exist" read as QUOTA_EXCEEDED and
+ *   MODEL_NOT_FOUND, and stopped a review against a healthy provider.
+ * - A request refused on its content says nothing about the next file.
+ *   OpenRouter answers a moderation flag with a 403 whose error carries
+ *   `metadata.reasons` / `metadata.flagged_input`; read from that structure,
+ *   not from the wording, which a quoted prompt could contain.
+ */
+function isProviderRefusal(info: ClassifiedErrorInfo, err: unknown): boolean {
+    if (info.category === LlmErrorCategory.CONFIG_INVALID) return true;
+    if (info.httpStatus === undefined) return false;
+    return !flaggedByModeration(err);
+}
+
+/**
+ * Whether the error, or any error it wraps (`cause`, a RetryError's
+ * `lastError` and `errors`, an AggregateError's `errors`), carries a
+ * moderation flag. Walks every wrapper once, however deep.
+ */
+function flaggedByModeration(err: unknown): boolean {
+    const seen = new Set<object>();
+    const queue: unknown[] = [err];
+    while (queue.length) {
+        const next = queue.shift();
+        if (!next || typeof next !== 'object' || seen.has(next)) continue;
+        seen.add(next);
+        const e = next as {
+            data?: unknown;
+            responseBody?: unknown;
+            cause?: unknown;
+            lastError?: unknown;
+            errors?: unknown;
+        };
+        for (const body of [e.data, parseJson(e.responseBody)]) {
+            const metadata = (
+                body as { error?: { metadata?: unknown } } | undefined
+            )?.error?.metadata as
+                { reasons?: unknown; flagged_input?: unknown } | undefined;
+            if (
+                Array.isArray(metadata?.reasons) ||
+                typeof metadata?.flagged_input === 'string'
+            ) {
+                return true;
+            }
+        }
+        queue.push(e.cause, e.lastError);
+        if (Array.isArray(e.errors)) queue.push(...e.errors);
+    }
+    return false;
+}
+
+function parseJson(value: unknown): unknown {
+    if (typeof value !== 'string') return undefined;
+    try {
+        return JSON.parse(value);
+    } catch {
+        return undefined;
+    }
+}
 
 export interface ShardedJudgeInput {
     changedFiles: FileChange[];
@@ -393,6 +478,10 @@ export interface ShardedJudgeInput {
     /** max concurrent shard calls (BYOK models rate-limit — keep modest).
      *  Defaults to SHARD_CONCURRENCY_DEFAULT. */
     concurrency?: number;
+    /** How long a free worker waits for a running leader to answer before it
+     *  sends that leader's sibling unmarked. Defaults to
+     *  SHARD_LEADER_WAIT_MS_DEFAULT; 0 never waits. */
+    leaderWaitMs?: number;
     /** Errored shards degrade to zero findings; log WHY so a systemic
      *  failure (e.g. a provider rejecting the response schema) is visible
      *  in the worker logs instead of only as an `N errored` counter. */
@@ -493,14 +582,29 @@ export interface ShardPromptCacheStats {
     siblings: number;
     /** Siblings started after their group's first shard had returned. */
     siblingsAfterLeader: number;
-    /** Siblings started earlier, so a worker would not sit idle. */
+    /** Siblings started before their leader answered: a worker waited the
+     *  whole bound for it. */
     siblingsEarly: number;
+    /** Times a free worker waited for a running leader. */
+    idleWaits: number;
+    /** Time workers spent in those waits. */
+    idleWaitMs: number;
+    /** Leaders whose siblings started at the model's answer, before the
+     *  leader's own follow-up work (evidence checks) ended. */
+    leadersReleasedAtAnswer: number;
+    /** Leaders that failed and passed the lead to their next sibling. */
+    leaderHandovers: number;
 }
 
 export interface ShardedJudgeResult {
     violations: ShardViolation[];
     shardsRun: number;
     shardsErrored: number;
+    /**
+     * The terminal provider failure (an LlmErrorCategory) after which the
+     * remaining shards were skipped without a call, if that happened.
+     */
+    providerRefusal?: string;
     referenceStats: ShardReferenceStats;
     promptCacheStats: ShardPromptCacheStats;
 }
@@ -894,7 +998,7 @@ function fileShardUser(
     previousDecisions?: PrDecisionRecord[],
     ruleTitleByUuid?: ReadonlyMap<string, string>,
     referenceSection?: ReferenceSection,
-): { user: string; head: string } {
+): { user: string; head: string; prefixes: string[] } {
     const diff = (file as any).patchWithLinesStr ?? file.patch ?? '';
     // The PR's whole history (capped upstream at MAX_PR_DECISIONS), not only
     // this file's: a rule violation repeated after the code moved to another
@@ -906,14 +1010,17 @@ function fileShardUser(
     );
     // Everything before the file is the same for every shard with the same
     // rules: the prefix those shards can share in the provider's prompt cache.
-    const head = [
+    // The rules and references come first because they repeat across PRs;
+    // the intent after them is this PR's.
+    const rulesPart = [
         `<Rules>`,
         ruleBlock(rules, referenceSection?.idsByRule),
         `</Rules>`,
         ``,
         ...(referenceSection?.lines ?? []),
-        ...intentLines(prTitle, prBody),
     ].join('\n');
+    const intent = intentLines(prTitle, prBody);
+    const head = [rulesPart, ...intent].join('\n');
     const tail = [
         // The whole file BEFORE the diff: the reader needs the world before
         // the change to it.
@@ -957,12 +1064,18 @@ function fileShardUser(
         `State what your finding ASSERTS about the repository in "claimKind": "unused" (this symbol is used nowhere else), "missing" (this file or path does not exist), "duplicate" (this already exists elsewhere), or "none" for everything else. Name the target: "claimSymbol" is the identifier the claim is about, "claimPath" the file path; use null for whichever does not apply. A claim is CHECKED against the repository and the finding is dropped if the repository contradicts it, so claim only what you mean.`,
         ...(previousDecisionsSection
             ? [
-                  `When a finding is a DIFFERENT problem that exists because an entry in <PreviousReviewDecisions> was applied, or reverses or narrows one, put that entry's Id in "revisesSuggestionId" and say why in the finding; otherwise null.`,
+                  `When a finding is a DIFFERENT problem that exists because an entry in <PreviousReviewDecisions> was applied, put that entry's Id in "revisesSuggestionId" and say why in the finding; otherwise null.`,
               ]
             : []),
         `{"violations":[{"ruleId":<n>,"relevantLinesStart":<line>,"relevantLinesEnd":<line>,"language":"<lang>","existingCode":"<offending code>","improvedCode":"<fixed code or null>","suggestionContent":"WHAT/WHY/HOW","oneSentenceSummary":"<${TITLE_PROMPT_SPEC}>","claimKind":"<unused|missing|duplicate|none>","claimSymbol":"<symbol or null>","claimPath":"<path or null>",${verifyRepositoryFacts ? '"needsRepositoryEvidence":<true|false>,' : ''}"revisesSuggestionId":"<Id or null>"}]}`,
     ].join('\n');
-    return { head: `${head}\n`, user: `${head}\n${tail}` };
+    return {
+        head: `${head}\n`,
+        prefixes: intent.length
+            ? [`${rulesPart}\n`, `${head}\n`]
+            : [`${head}\n`],
+        user: `${head}\n${tail}`,
+    };
 }
 
 /**
@@ -1155,42 +1268,83 @@ const isPrLevel = (r: Partial<IKodyRule>) =>
  * is readable only once its request has been answered, so siblings sent in
  * parallel with their leader all write and none reads.
  *
- * A free worker takes, in order: a sibling whose leader has returned, then a
- * group's leader (largest group first), then — rather than sit idle — a
- * sibling whose leader is still running. Never waiting is what keeps the
- * stage's latency where it was. `fn` learns whether the job can use the
- * cache: a leader writes it, a sibling after its leader reads it, an early
- * sibling can do neither.
+ * A free worker takes, in order: a sibling whose leader has answered, then a
+ * group's leader (largest group first). Failing both, it waits for a running
+ * leader to finish, at most `waitMs` from when it went idle, and only then
+ * sends a sibling whose leader is still running. A leader answers when `fn`
+ * calls `answered`, or when `fn` ends without calling `failed`; a leader that
+ * failed wrote nothing, so its next sibling becomes the leader. `fn` learns
+ * whether the job can use the cache: a leader writes it, a sibling after its
+ * leader reads it, an early sibling can do neither.
  */
 async function runLeaderFirst<T, R>(
     groups: T[][],
     limit: number,
-    fn: (item: T, cacheable: boolean) => Promise<R>,
+    waitMs: number,
+    fn: (
+        item: T,
+        cacheable: boolean,
+        signal: { answered: () => void; failed: () => void },
+    ) => Promise<R>,
 ): Promise<{
     results: Map<T, R>;
     siblingsAfterLeader: number;
     siblingsEarly: number;
+    idleWaits: number;
+    idleWaitMs: number;
+    leadersReleasedAtAnswer: number;
+    leaderHandovers: number;
 }> {
     const ordered = groups
         .map((items, order) => ({ items, order }))
         .sort((a, b) => b.items.length - a.items.length || a.order - b.order)
         .map(({ items }) => ({
             items,
-            next: 1,
-            leaderStarted: false,
+            next: 0,
+            leaderRunning: false,
             leaderDone: false,
         }));
+    type Group = (typeof ordered)[number];
     const results = new Map<T, R>();
     let siblingsAfterLeader = 0;
     let siblingsEarly = 0;
+    let idleWaits = 0;
+    let idleWaitMs = 0;
+    let leadersReleasedAtAnswer = 0;
+    let leaderHandovers = 0;
 
-    const pick = ():
+    // Wakes every waiting worker when a leader answers or fails.
+    let wake: () => void = () => undefined;
+    let leaderSignal = new Promise<void>((r) => (wake = r));
+    const signalWaiters = () => {
+        const woken = wake;
+        leaderSignal = new Promise<void>((r) => (wake = r));
+        woken();
+    };
+    const release = (group: Group) => {
+        if (group.leaderDone) return;
+        group.leaderDone = true;
+        group.leaderRunning = false;
+        signalWaiters();
+    };
+    const handOver = (group: Group) => {
+        if (group.leaderDone) return;
+        group.leaderRunning = false;
+        if (group.next < group.items.length) leaderHandovers++;
+        signalWaiters();
+    };
+
+    const WAIT = Symbol('wait');
+    const pick = (
+        mayGoEarly: boolean,
+    ):
         | {
               item: T;
-              group: (typeof ordered)[number];
+              group: Group;
               leader: boolean;
               cacheable: boolean;
           }
+        | typeof WAIT
         | undefined => {
         const ready = ordered.find(
             (g) => g.leaderDone && g.next < g.items.length,
@@ -1204,27 +1358,37 @@ async function runLeaderFirst<T, R>(
                 cacheable: true,
             };
         }
-        const leader = ordered.find((g) => !g.leaderStarted);
+        const leader = ordered.find(
+            (g) => !g.leaderDone && !g.leaderRunning && g.next < g.items.length,
+        );
         if (leader) {
-            leader.leaderStarted = true;
+            leader.leaderRunning = true;
             return {
-                item: leader.items[0],
+                item: leader.items[leader.next++],
                 group: leader,
                 leader: true,
                 cacheable: true,
             };
         }
         const waiting = ordered.find((g) => g.next < g.items.length);
-        if (waiting) {
-            siblingsEarly++;
-            return {
-                item: waiting.items[waiting.next++],
-                group: waiting,
-                leader: false,
-                cacheable: false,
-            };
-        }
-        return undefined;
+        if (!waiting) return undefined;
+        if (!mayGoEarly) return WAIT;
+        siblingsEarly++;
+        return {
+            item: waiting.items[waiting.next++],
+            group: waiting,
+            leader: false,
+            cacheable: false,
+        };
+    };
+
+    const waitForLeader = async (ms: number) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+            leaderSignal,
+            new Promise<void>((r) => (timer = setTimeout(r, ms))),
+        ]);
+        clearTimeout(timer);
     };
 
     const total = groups.reduce((n, g) => n + g.length, 0);
@@ -1232,20 +1396,64 @@ async function runLeaderFirst<T, R>(
         Array.from(
             { length: Math.min(Math.max(1, limit), total || 1) },
             async () => {
-                for (let job = pick(); job; job = pick()) {
+                let idleSince: number | undefined;
+                for (;;) {
+                    const now = Date.now();
+                    const job = pick(
+                        waitMs <= 0 ||
+                            (idleSince !== undefined &&
+                                now - idleSince >= waitMs),
+                    );
+                    if (job === WAIT) {
+                        if (idleSince === undefined) {
+                            idleSince = now;
+                            idleWaits++;
+                        }
+                        await waitForLeader(waitMs - (now - idleSince));
+                        continue;
+                    }
+                    if (idleSince !== undefined) {
+                        idleWaitMs += Date.now() - idleSince;
+                        idleSince = undefined;
+                    }
+                    if (!job) break;
+                    let finished = false;
+                    let failed = false;
                     try {
                         results.set(
                             job.item,
-                            await fn(job.item, job.cacheable),
+                            await fn(job.item, job.cacheable, {
+                                answered: () => {
+                                    if (!job.leader || finished) return;
+                                    if (!job.group.leaderDone)
+                                        leadersReleasedAtAnswer++;
+                                    release(job.group);
+                                },
+                                failed: () => {
+                                    failed = true;
+                                },
+                            }),
                         );
                     } finally {
-                        if (job.leader) job.group.leaderDone = true;
+                        finished = true;
+                        if (job.leader) {
+                            if (failed) handOver(job.group);
+                            else release(job.group);
+                        }
                     }
                 }
             },
         ),
     );
-    return { results, siblingsAfterLeader, siblingsEarly };
+    return {
+        results,
+        siblingsAfterLeader,
+        siblingsEarly,
+        idleWaits,
+        idleWaitMs,
+        leadersReleasedAtAnswer,
+        leaderHandovers,
+    };
 }
 
 /**
@@ -1477,6 +1685,56 @@ export async function judgeKodyRulesSharded(
 
     let shardsRun = 0;
     let shardsErrored = 0;
+    // The provider refused the review's model for a reason no retry fixes
+    // (a spent cap, a revoked key, a model it does not serve). Every shard
+    // calls the same model, so the rest would fail the same way: up to
+    // hundreds of calls per review, 14k shard failures in one day (Nov 2026).
+    // After TERMINAL_FAILURES_TO_STOP such failures in a row, of the same
+    // kind, the remaining shards count as failed without a call; the provider
+    // reports the run the way it reports any failed shard. In a row: one
+    // request refused on its content (some gateways answer that with a 403)
+    // must not end a review whose other shards go through.
+    let terminalStreak = 0;
+    let streakCategory: string | undefined;
+    // The streak reached the threshold; confirmed once the shards already
+    // in flight have landed without a success (see awaitRefusalVerdict).
+    let suspectedFor: string | undefined;
+    let stoppedFor: string | undefined;
+    const inFlight = new Set<Promise<unknown>>();
+    const providerAnswered = (): void => {
+        terminalStreak = 0;
+        suspectedFor = undefined;
+    };
+    const stopAfterTerminal = (err: unknown): void => {
+        const info = classifyLLMError(err);
+        if (
+            !isTerminalCategory(info.category) ||
+            !isProviderRefusal(info, err)
+        ) {
+            providerAnswered();
+            return;
+        }
+        if (info.category !== streakCategory) {
+            // A new kind of failure starts its own streak; the suspicion
+            // raised by the old one no longer holds.
+            terminalStreak = 0;
+            suspectedFor = undefined;
+        }
+        terminalStreak++;
+        streakCategory = info.category;
+        if (!stoppedFor && terminalStreak >= TERMINAL_FAILURES_TO_STOP) {
+            suspectedFor = info.category;
+        }
+    };
+    // Shards finish in any order: two refusals can land while a request that
+    // started earlier is still on its way to succeeding. New shards wait for
+    // those to land; a success among them clears the suspicion.
+    const awaitRefusalVerdict = async (): Promise<void> => {
+        if (!suspectedFor || stoppedFor) return;
+        await Promise.allSettled([...inFlight]);
+        // Reported to the caller, which logs it with the review's ids.
+        if (suspectedFor && !stoppedFor) stoppedFor = suspectedFor;
+    };
     const violations: ShardViolation[] = [];
     const referenceStats: ShardReferenceStats = {
         shards: 0,
@@ -1544,27 +1802,40 @@ export async function judgeKodyRulesSharded(
     const scheduled = await runLeaderFirst(
         groups,
         concurrency,
-        async (shard, cacheable) => {
+        input.leaderWaitMs ?? SHARD_LEADER_WAIT_MS_DEFAULT,
+        async (shard, cacheable, signal) => {
             const { file, applicable } = shard;
             shardsRun++;
+            await awaitRefusalVerdict();
+            if (stoppedFor) {
+                shardsErrored++;
+                return [] as ShardViolation[];
+            }
             // Index-aligned with the rules `ruleBlock` presents (a ruleId of N
             // maps to applicable[N-1]); keep '' holes rather than filtering so
             // the indices don't shift.
             const ruleUuids = applicable.map((r) => r.uuid ?? '');
+            let call: Promise<unknown> | undefined;
             try {
-                const vs = await runJudge({
+                const judged = runJudge({
                     system: shard.system,
                     user: shard.user,
                     filename: file.filename,
                     ruleUuids,
                     ruleUnits: applicable,
                     verifyRepositoryFacts: shard.verifyRepositoryFacts,
-                    ...(cacheable && shared.has(shard)
-                        ? { cachePrefix: shard.head }
-                        : {}),
+                    cachePrefixes:
+                        cacheable && shared.has(shard) ? shard.prefixes : [],
+                    onAnswered: signal.answered,
                 });
+                call = judged;
+                inFlight.add(judged);
+                // Awaited here before anyone else waits on it, so this shard's
+                // outcome is counted before a waiting shard reads the verdict.
+                const vs = await judged;
                 // resolve ruleId→uuid (dropping hallucinated indices), then
                 // anchor every violation to this file
+                providerAnswered();
                 const resolved = resolveShardViolations(vs, ruleUuids);
                 const proposing = resolved.filter(proposesAChange);
                 if (proposing.length < resolved.length) {
@@ -1598,6 +1869,9 @@ export async function judgeKodyRulesSharded(
                 }));
             } catch (err) {
                 shardsErrored++;
+                // Nothing was cached: the next sibling takes the lead.
+                signal.failed();
+                stopAfterTerminal(err);
                 logger?.warn({
                     message: `[kody-rules-shard] file shard failed for ${file.filename} (${applicable.length} rule(s)) — degrading to zero findings: ${err instanceof Error ? err.message : String(err)}`,
                     // SimpleLogger silently drops entries without a context
@@ -1607,6 +1881,8 @@ export async function judgeKodyRulesSharded(
                     metadata: { filename: file.filename, err },
                 });
                 return [] as ShardViolation[];
+            } finally {
+                if (call) inFlight.delete(call);
             }
         },
     );
@@ -1620,10 +1896,19 @@ export async function judgeKodyRulesSharded(
         siblings: groups.reduce((n, g) => n + Math.max(0, g.length - 1), 0),
         siblingsAfterLeader: scheduled.siblingsAfterLeader,
         siblingsEarly: scheduled.siblingsEarly,
+        idleWaits: scheduled.idleWaits,
+        idleWaitMs: scheduled.idleWaitMs,
+        leadersReleasedAtAnswer: scheduled.leadersReleasedAtAnswer,
+        leaderHandovers: scheduled.leaderHandovers,
     };
 
     // ── PR-scope shard: one call over the whole PR ──────────────────────────
-    if (prRules.length > 0) {
+    // The last file shards may have been the refused ones.
+    await awaitRefusalVerdict();
+    if (prRules.length > 0 && stoppedFor) {
+        shardsRun++;
+        shardsErrored++;
+    } else if (prRules.length > 0) {
         shardsRun++;
         const ruleUuids = prRules.map((r) => r.uuid ?? '');
         const referenceSection = referenceSectionFor(prRules);
@@ -1649,6 +1934,8 @@ export async function judgeKodyRulesSharded(
                 ruleUuids,
                 ruleUnits: prRules,
                 verifyRepositoryFacts: true,
+                // One call per review over the whole diff: nothing to share.
+                cachePrefixes: [],
             });
             // PR-level violations carry no relevantFile by design
             for (const v of resolveShardViolations(vs, ruleUuids))
@@ -1669,5 +1956,6 @@ export async function judgeKodyRulesSharded(
         shardsErrored,
         referenceStats,
         promptCacheStats,
+        ...(stoppedFor ? { providerRefusal: stoppedFor } : {}),
     };
 }

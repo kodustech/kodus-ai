@@ -438,6 +438,10 @@ describe('KodyRulesService.createOrUpdate — auto-pause bookkeeping', () => {
         );
     });
 
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
     it('records the auto-pause and keeps it out of the plan lock', async () => {
         const stored = withRule({});
 
@@ -477,6 +481,36 @@ describe('KodyRulesService.createOrUpdate — auto-pause bookkeeping', () => {
         expect(patch.resumedAt).toBeInstanceOf(Date);
     });
 
+    it('keeps the centralized source when the PR flow rewrites the centralized fields of the same file', async () => {
+        const stored = withRule({
+            centralizedConfig: {
+                path: 'repo-1/.kody-rules/review/x.yml',
+                status: 'synced',
+                sourceRepositoryId: 'cfg-a',
+                sourceConnectionId: 'gh-a',
+            },
+        });
+
+        await svc.createOrUpdate(
+            ORG,
+            {
+                ...stored,
+                centralizedConfig: {
+                    path: 'repo-1/.kody-rules/review/x.yml',
+                    status: 'pending_delete',
+                },
+            } as any,
+            SYSTEM,
+        );
+
+        expect(patchSent().centralizedConfig).toEqual({
+            path: 'repo-1/.kody-rules/review/x.yml',
+            status: 'pending_delete',
+            sourceRepositoryId: 'cfg-a',
+            sourceConnectionId: 'gh-a',
+        });
+    });
+
     it('a resume the plan limit refuses keeps the auto-pause and records no resume', async () => {
         const stored = withRule({
             status: KodyRulesStatus.PAUSED,
@@ -486,49 +520,48 @@ describe('KodyRulesService.createOrUpdate — auto-pause bookkeeping', () => {
             .fn()
             .mockResolvedValue(false);
 
-        await svc.createOrUpdate(
+        const saved = await svc.createOrUpdate(
             ORG,
             { ...stored, status: KodyRulesStatus.ACTIVE } as any,
             SYSTEM,
         );
 
-        const patch = patchSent();
-        expect(patch.status).toBe(KodyRulesStatus.PAUSED);
-        expect(patch.lockedByPlan).toBe(true);
-        expect(patch.autoPause).toEqual(autoPause);
-        expect(patch.resumedAt).toBeUndefined();
+        expect(saved.status).toBe(KodyRulesStatus.PAUSED);
+        expect(saved.lockedByPlan).toBe(true);
+        expect(saved.autoPause).toEqual(autoPause);
+        expect(saved.resumedAt).toBeUndefined();
     });
 
     it('resuming a rule paused by hand stamps resumedAt and leaves lastAutoPause alone', async () => {
-        const previous = { ...autoPause, digestedAt: new Date() };
+        const resumedAt = new Date('2026-11-18T12:00:00Z');
+        jest.useFakeTimers({ now: resumedAt });
+        const previous = { ...autoPause, digestedAt: autoPause.windowEnd };
         const stored = withRule({
             status: KodyRulesStatus.PAUSED,
             lastAutoPause: previous,
         });
 
-        await svc.createOrUpdate(
+        const saved = await svc.createOrUpdate(
             ORG,
             { ...stored, status: KodyRulesStatus.ACTIVE } as any,
             SYSTEM,
         );
 
-        const patch = patchSent();
-        expect(patch.resumedAt).toBeInstanceOf(Date);
-        expect(patch.lastAutoPause).toEqual(previous);
+        expect(saved.resumedAt).toEqual(resumedAt);
+        expect(saved.lastAutoPause).toEqual(previous);
     });
 
     it('an edit that does not change the status keeps the auto-pause', async () => {
         withRule({ status: KodyRulesStatus.PAUSED, autoPause });
 
-        await svc.createOrUpdate(
+        const saved = await svc.createOrUpdate(
             ORG,
             { uuid: 'r1', title: 'Renamed' } as any,
             SYSTEM,
         );
 
-        const patch = patchSent();
-        expect(patch.autoPause).toEqual(autoPause);
-        expect(patch.resumedAt).toBeUndefined();
+        expect(saved.autoPause).toEqual(autoPause);
+        expect(saved.resumedAt).toBeUndefined();
     });
 });
 
@@ -1324,5 +1357,67 @@ describe('KodyRulesService — LLM.run contract: memory resolution (B2)', () => 
         }
         llmRun.mockRejectedValueOnce(new Error('boom'));
         expect((await resolve(genMemory())).action).toBe('create');
+    });
+});
+
+describe("KodyRulesService.findMemories — a connection's own global memories", () => {
+    const memory = (
+        uuid: string,
+        centralizedConfig?: Record<string, unknown>,
+    ) => ({
+        uuid,
+        title: uuid,
+        rule: 'remember this',
+        repositoryId: 'global',
+        type: 'memory',
+        status: KodyRulesStatus.ACTIVE,
+        ...(centralizedConfig ? { centralizedConfig } : {}),
+    });
+    const rules = [
+        memory('workspace-wide'),
+        memory('gitlab-only', {
+            path: 'x.yml',
+            status: 'synced',
+            sourceConnectionId: 'gl-b',
+            connectionScoped: true,
+        }),
+    ];
+
+    const service = () =>
+        new KodyRulesService(
+            {
+                findByOrganizationId: jest.fn().mockResolvedValue({ rules }),
+            } as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {
+                getMemoryRulesForContext: jest.fn((_path, all) => all),
+            } as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            undefined,
+        );
+
+    it("finds another connection's own global memory only for that connection", async () => {
+        const onGithub = await service().findMemories({
+            organizationId: 'org-1',
+            teamId: 'team-1',
+            integrationId: 'gh-a',
+        });
+        const onGitlab = await service().findMemories({
+            organizationId: 'org-1',
+            teamId: 'team-1',
+            integrationId: 'gl-b',
+        });
+
+        expect(onGithub.map((m) => m.title)).toEqual(['workspace-wide']);
+        expect(onGitlab.map((m) => m.title).sort()).toEqual([
+            'gitlab-only',
+            'workspace-wide',
+        ]);
     });
 });

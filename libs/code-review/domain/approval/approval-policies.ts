@@ -6,10 +6,12 @@ import {
 } from '@libs/core/infrastructure/config/types/general/approval-policies';
 import type { CodeReviewConfig } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import {
+    riskSnapshotMismatch,
     riskApprovalVeto,
     type RiskAssessmentResult,
 } from '../risk/risk-assessment';
 import { approvalPathsOf, type ApprovalDecision } from './approval-decision';
+import { publicName } from '../public-name';
 import {
     evaluateApprovalFileConditions,
     type ApprovalChangedFile,
@@ -118,12 +120,6 @@ export const policyReasonText: Record<PolicyReason, string> = {
     'earlier-policy-matched': 'An earlier policy matched.',
 };
 
-const publicName = (name: string) =>
-    name
-        .replace(/[\r\n]/g, ' ')
-        .replace(/[\\`*_[\]<>~|]/g, '\\$&')
-        .replace(/@/g, '@\u200b');
-
 async function fixedConditions(
     policy: NamedApprovalPolicy,
     input: ApprovalPolicyInput,
@@ -202,7 +198,17 @@ export async function evaluateApprovalPolicies(
         baseSha: input.currentBaseSha,
         description: input.currentDescription,
     });
-    if (veto) return hold(veto);
+    if (veto)
+        return {
+            ...hold(veto),
+            ...(input.risk?.status === 'assessed' &&
+                input.risk.riskIdentified &&
+                !riskSnapshotMismatch(input.risk, {
+                    headSha: input.currentHeadSha,
+                    baseSha: input.currentBaseSha,
+                    description: input.currentDescription,
+                }) && { requiresHumanApproval: true as const }),
+        };
     if (input.sensitivePaths?.length) {
         if (!input.files?.length || input.files.some((file) => !file.filename))
             return hold('The complete PR file list could not be verified.');
@@ -211,11 +217,17 @@ export async function evaluateApprovalPolicies(
                 isFileMatchingGlob(path, input.sensitivePaths),
             )
         ) {
-            return hold('The PR changes a file requiring human approval.');
+            return {
+                ...hold('The PR changes a file requiring human approval.'),
+                requiresHumanApproval: true,
+            };
         }
     }
     if (!policies.some((policy) => policy.enabled))
-        return hold('No approval policies are enabled.');
+        return {
+            ...hold('No approval policies are enabled.'),
+            requiresHumanApproval: true,
+        };
     const membershipCache = new Map<string, Promise<TeamMembership>>();
     const membership = (team: string, author: string) => {
         const key = `${normalize(team)}\0${author}`;
@@ -271,13 +283,16 @@ export async function evaluateApprovalPolicies(
         }
         return {
             kind: 'approve',
-            reason: `Approved by policy “${publicName(policy.name)}”.`,
+            reason: `Approved by policy ${publicName(policy.name)}.`,
             matchedPolicy: { id: policy.id, name: policy.name },
             policies: results,
         };
     }
     return {
         kind: 'out-of-scope',
+        ...(results.every((result) => result.status !== 'unavailable') && {
+            requiresHumanApproval: true as const,
+        }),
         reason: `No approval policy matched.\n${results
             .filter((result) => result.status !== 'disabled')
             .map(

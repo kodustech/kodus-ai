@@ -2,7 +2,10 @@ import type { BusinessValidationOutcome } from '@libs/agents/business-validation
 
 import { frozenContext } from '../../../../test/fixtures/frozen-pipeline-context';
 import type { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
-import { BusinessLogicValidationStage } from './business-logic-validation.stage';
+import {
+    AwaitBusinessLogicValidationStage,
+    BusinessLogicValidationStage,
+} from './business-logic-validation.stage';
 
 const ORG = { organizationId: 'org-1', teamId: 'team-1' };
 const TASK = { tracker: 'Linear', id: 'PLAT-41', title: 'Scale servings' };
@@ -41,6 +44,16 @@ function build(
         publisher,
         pullRequests,
     };
+}
+
+/** The stage starts the validation; the await stage, near the end of the review, settles it. */
+async function validateAlongside(
+    stage: BusinessLogicValidationStage,
+    ctx: CodeReviewPipelineContext,
+) {
+    return new AwaitBusinessLogicValidationStage(stage).execute(
+        await stage.execute(ctx),
+    );
 }
 
 const context = (overrides: Partial<CodeReviewPipelineContext> = {}) =>
@@ -109,7 +122,8 @@ describe('BusinessLogicValidationStage', () => {
             { filename: 'a.ts', status: 'modified', patch: '+x' },
         ]);
 
-        await stage.execute(
+        await validateAlongside(
+            stage,
             context({
                 lastExecution: { lastAnalyzedCommit: 'old1234' },
                 codeReviewConfig: {
@@ -138,7 +152,8 @@ describe('BusinessLogicValidationStage', () => {
             { filename: 'old.ts', status: 'removed', patch: '-old' },
         ]);
 
-        await stage.execute(
+        await validateAlongside(
+            stage,
             context({
                 lastExecution: { lastAnalyzedCommit: 'old1234' },
                 codeReviewConfig: {
@@ -161,7 +176,8 @@ describe('BusinessLogicValidationStage', () => {
             { filename: 'a.ts', status: 'modified', patch: '+x' },
         ]);
 
-        await stage.execute(
+        await validateAlongside(
+            stage,
             context({
                 // The orphaned-base path clears the commit and narrows the
                 // review to the lines the rebase changed.
@@ -187,7 +203,7 @@ describe('BusinessLogicValidationStage', () => {
     it('uses the files it already has on the first review', async () => {
         const { stage, pullRequests } = build(validated(true));
 
-        await stage.execute(context());
+        await validateAlongside(stage, context());
 
         expect(pullRequests.getChangedFilesMetadata).not.toHaveBeenCalled();
     });
@@ -195,7 +211,8 @@ describe('BusinessLogicValidationStage', () => {
     it('sends the PR, its diff, the model override and the settings to the service', async () => {
         const { stage, service } = build(validated(true));
 
-        await stage.execute(
+        await validateAlongside(
+            stage,
             context({
                 codeReviewConfig: {
                     reviewOptions: { business_logic: true },
@@ -231,7 +248,7 @@ describe('BusinessLogicValidationStage', () => {
     it('publishes the outcome with the head commit, the trigger and the commits', async () => {
         const { stage, publisher } = build(validated(true));
 
-        await stage.execute(context());
+        await validateAlongside(stage, context());
 
         expect(publisher.publish).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -278,7 +295,10 @@ describe('BusinessLogicValidationStage', () => {
     ])('skips without calling the service: %s', async (reason, overrides) => {
         const { stage, service, publisher } = build(validated(true));
 
-        const result = await stage.execute(context(overrides as any));
+        const result = await validateAlongside(
+            stage,
+            context(overrides as any),
+        );
 
         expect(service.validate).not.toHaveBeenCalled();
         expect(publisher.publish).not.toHaveBeenCalled();
@@ -294,7 +314,8 @@ describe('BusinessLogicValidationStage', () => {
             lastVerdictFailed: true,
         });
 
-        const result = await stage.execute(
+        const result = await validateAlongside(
+            stage,
             context({
                 pipelineMetadata: {
                     lastExecution: { businessLogicValidatedAt: 'x' },
@@ -317,7 +338,8 @@ describe('BusinessLogicValidationStage', () => {
             lastVerdictFailed: true,
         });
 
-        await stage.execute(
+        await validateAlongside(
+            stage,
             context({
                 codeReviewConfig: {
                     reviewOptions: { business_logic: true },
@@ -346,7 +368,7 @@ describe('BusinessLogicValidationStage', () => {
             message: 'This repository requires a task',
         });
 
-        const result = await stage.execute(context());
+        const result = await validateAlongside(stage, context());
 
         expect(result.businessLogicOutcome).toMatchObject({
             kind: 'gap_found',
@@ -363,7 +385,7 @@ describe('BusinessLogicValidationStage', () => {
             required: true,
         });
 
-        const result = await stage.execute(context());
+        const result = await validateAlongside(stage, context());
 
         expect(result.businessLogicOutcome).toMatchObject({
             kind: 'gap_found',
@@ -378,7 +400,7 @@ describe('BusinessLogicValidationStage', () => {
             message: '',
         });
 
-        const result = await stage.execute(context());
+        const result = await validateAlongside(stage, context());
 
         expect(result.businessLogicOutcome).toMatchObject({
             kind: 'skipped',
@@ -389,7 +411,8 @@ describe('BusinessLogicValidationStage', () => {
     it('re-checks a PR already validated when the team turned on re-check on every push (UC-35)', async () => {
         const { stage, service, publisher } = build(validated(true));
 
-        await stage.execute(
+        await validateAlongside(
+            stage,
             context({
                 codeReviewConfig: {
                     reviewOptions: { business_logic: true },
@@ -410,7 +433,8 @@ describe('BusinessLogicValidationStage', () => {
     it('revalidates on @kody review --force, with door "force"', async () => {
         const { stage, service, publisher } = build(validated(true));
 
-        await stage.execute(
+        await validateAlongside(
+            stage,
             context({
                 origin: 'command-force',
                 pipelineMetadata: {
@@ -434,7 +458,7 @@ describe('BusinessLogicValidationStage', () => {
             message: 'Linear did not answer',
         });
 
-        const result = await stage.execute(context());
+        const result = await validateAlongside(stage, context());
 
         expect(result.businessLogicResults).toEqual([]);
         expect(result.businessLogicOutcome).toMatchObject({
@@ -451,7 +475,7 @@ describe('BusinessLogicValidationStage', () => {
             message: 'PLAT-41 has only a title',
         });
 
-        const result = await stage.execute(context());
+        const result = await validateAlongside(stage, context());
 
         expect(result.businessLogicOutcome).toMatchObject({
             kind: 'skipped',
@@ -467,7 +491,7 @@ describe('BusinessLogicValidationStage', () => {
     ] as const)('maps a verdict that passed=%s to %s', async (passed, kind) => {
         const { stage } = build(validated(passed));
 
-        const result = await stage.execute(context());
+        const result = await validateAlongside(stage, context());
 
         expect(result.businessLogicOutcome).toMatchObject({ kind });
         // The comment is the publisher's; nothing goes through PR-level suggestions.
@@ -477,10 +501,12 @@ describe('BusinessLogicValidationStage', () => {
     it('records an error without aborting the pipeline when the service throws', async () => {
         const { stage } = build(new Error('boom'));
 
-        const result = await stage.execute(context());
+        const result = await validateAlongside(stage, context());
 
         expect(result.businessLogicOutcome).toMatchObject({ kind: 'error' });
         expect(result.errors).toHaveLength(1);
+        // A side check failing leaves a complete review partial, not failed.
+        expect(result.errors[0].severity).toBe('partial');
     });
 
     it('stops the validation it gave up on, so a timeout also ends the spend', async () => {
@@ -494,9 +520,12 @@ describe('BusinessLogicValidationStage', () => {
                     return new Promise(() => undefined);
                 },
             );
-            const run = stage.execute(context());
-            await jest.advanceTimersByTimeAsync(300_000);
-            const result = await run;
+            const started = await stage.execute(context());
+            const settled = new AwaitBusinessLogicValidationStage(
+                stage,
+            ).execute(started);
+            await jest.advanceTimersByTimeAsync(600_000);
+            const result = await settled;
             expect(signal?.aborted).toBe(true);
             expect(result.businessLogicOutcome).toMatchObject({
                 kind: 'error',
@@ -506,12 +535,104 @@ describe('BusinessLogicValidationStage', () => {
         }
     });
 
+    it('lets the review go on when publishing the result never answers', async () => {
+        jest.useFakeTimers();
+        try {
+            const { stage, publisher } = build(validated(true));
+            (publisher.publish as jest.Mock).mockImplementationOnce(
+                () => new Promise(() => undefined),
+            );
+            const started = await stage.execute(context());
+            const settled = new AwaitBusinessLogicValidationStage(
+                stage,
+            ).execute(started);
+            // The validation's limit plus the grace for the publish.
+            await jest.advanceTimersByTimeAsync(600_000 + 5 * 60_000);
+            const result = await settled;
+
+            expect(result.businessLogicOutcome).toEqual({
+                kind: 'error',
+                message:
+                    'Business logic validation failed: The business logic validation did not end within 15 min of the review reaching it',
+            });
+            expect(result.errors[0].severity).toBe('partial');
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it('leaves no timeout pending once the service has answered', async () => {
         jest.useFakeTimers();
         try {
             const { stage } = build(validated(true));
-            await stage.execute(context());
+            await validateAlongside(stage, context());
             expect(jest.getTimerCount()).toBe(0);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it("lets the review go on while the judge hasn't answered yet (#2747)", async () => {
+        const { stage, service } = build(validated(true));
+        (service.validate as jest.Mock).mockImplementationOnce(
+            () => new Promise(() => undefined),
+        );
+
+        const started = await stage.execute(context());
+
+        expect(started.businessLogicOutcome).toMatchObject({
+            kind: 'pending',
+        });
+    });
+
+    it('hands the review the outcome the validation published, once the review reaches the end (#2747)', async () => {
+        const { stage, publisher } = build(validated(false));
+
+        const result = await validateAlongside(stage, context());
+
+        expect(publisher.publish).toHaveBeenCalledTimes(1);
+        expect(result.businessLogicOutcome).toMatchObject({
+            kind: 'gap_found',
+        });
+        expect(result.businessLogicValidatedAt).toBeDefined();
+    });
+
+    it('leaves a review that started no validation as it was', async () => {
+        const { stage, service } = build(validated(true));
+        const off = context({
+            codeReviewConfig: { reviewOptions: { business_logic: false } },
+        } as any);
+
+        const result = await validateAlongside(stage, off);
+
+        expect(service.validate).not.toHaveBeenCalled();
+        expect(result.businessLogicOutcome).toMatchObject({
+            kind: 'skipped',
+            reason: 'option_off',
+        });
+    });
+
+    it("gives the check as long as the judge's limit allows, plus the gap checks (#2747)", async () => {
+        jest.useFakeTimers();
+        try {
+            const { stage, service } = build(validated(true));
+            (service as any).timeLimitMs = () => 900_000;
+            let signal: AbortSignal | undefined;
+            (service.validate as jest.Mock).mockImplementationOnce(
+                (request: { signal?: AbortSignal }) => {
+                    signal = request.signal;
+                    return new Promise(() => undefined);
+                },
+            );
+            const started = await stage.execute(context());
+            const settled = new AwaitBusinessLogicValidationStage(
+                stage,
+            ).execute(started);
+            await jest.advanceTimersByTimeAsync(600_000);
+            expect(signal?.aborted).toBe(false);
+            await jest.advanceTimersByTimeAsync(300_000);
+            await settled;
+            expect(signal?.aborted).toBe(true);
         } finally {
             jest.useRealTimers();
         }

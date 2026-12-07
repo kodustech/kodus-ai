@@ -1,4 +1,10 @@
+import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
+import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
+import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
+import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
+import { assertGitServerUrlAllowed } from '../git-server-url.guard';
+import { integrationGuardedFetch } from '@libs/llm/gateway-address-guard';
 import { webhookConfigsOfInstance } from '@libs/common/utils/webhooks/webhook-source-host';
 import type {
     ApprovalTeamMembership,
@@ -10,6 +16,11 @@ import {
     Injectable,
     InternalServerErrorException,
 } from '@nestjs/common';
+import {
+    isIntegrationLinkRefusal,
+    logIntegrationLinkFailure,
+    toIntegrationLinkError,
+} from '../integration-link-error';
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
 import { extractDiffHunks } from './extract-diff-hunks';
 import { ConfigService } from '@nestjs/config';
@@ -30,10 +41,10 @@ import {
     openInstallationState,
     sealInstallationState,
 } from './installation-authorization';
-import { throttling } from '@octokit/plugin-throttling';
+import { throttling, type ThrottlingOptions } from '@octokit/plugin-throttling';
 import { Octokit, RestEndpointMethodTypes } from '@octokit/rest';
 
-import * as moment from 'moment-timezone';
+import moment from 'moment-timezone';
 
 import pLimit from 'p-limit';
 import { v4 as uuidv4 } from 'uuid';
@@ -70,6 +81,7 @@ import {
 } from '@libs/common/utils/translations/translations';
 import { CacheService } from '@libs/core/cache/cache.service';
 import {
+    CreateAuthIntegrationResult,
     CreateAuthIntegrationStatus,
     InstallationStatus,
     IntegrationCategory,
@@ -205,6 +217,17 @@ interface GitHubInstallationData {
 /** A compare response lists at most this many files, with no way to page. */
 const GITHUB_COMPARE_MAX_FILES = 300;
 
+/**
+ * The patch of a file in a files or compare response. GitHub leaves `patch`
+ * out both when it withholds a diff for size and when there is no diff: a
+ * mode-only change (sent as `modified`), a binary file, a pure rename. Only
+ * the second kind counts no changed line, and it is sent as an empty patch so
+ * the review knows the file has no hunk a line comment could sit on.
+ */
+function patchOf(file: { patch?: string; changes?: number }) {
+    return file.patch ?? (file.changes === 0 ? '' : undefined);
+}
+
 /** Who opened a PR in this many days counts as a recent PR author. */
 const PULL_REQUEST_AUTHORS_WINDOW_DAYS = 60;
 
@@ -267,21 +290,73 @@ export class GithubService
         private readonly mcpManagerService?: MCPManagerService,
     ) {}
 
+    /** Creates the connection or rewrites its credentials; returns its id. */
     private async handleIntegration(
         integration: any,
         authDetails: any,
         organizationAndTeamData: OrganizationAndTeamData,
-    ): Promise<void> {
+    ): Promise<string | undefined> {
         if (!integration) {
-            await this.addAccessToken(organizationAndTeamData, authDetails);
-        } else {
-            await this.updateAuthIntegration({
+            const created = await this.addAccessToken(
                 organizationAndTeamData,
-                authIntegrationId: integration?.authIntegration?.uuid,
-                integrationId: integration?.uuid,
                 authDetails,
+            );
+            return created?.uuid;
+        }
+        await this.updateAuthIntegration({
+            organizationAndTeamData,
+            authIntegrationId: integration?.authIntegration?.uuid,
+            integrationId: integration?.uuid,
+            authDetails,
+        });
+        return integration?.uuid;
+    }
+
+    /**
+     * The connection a connect call rewrites. The one named; else the one
+     * already holding this App installation (a reconfigure, whatever the
+     * caller asked); else none when the caller adds a new one, or the
+     * workspace's only GitHub connection. With several and none of them
+     * matching, it refuses instead of rewriting one of them.
+     */
+    private async findConnectionToUpdate(
+        params: any,
+        installationId?: string | number | null,
+    ): Promise<any> {
+        const scope = {
+            organization: {
+                uuid: params.organizationAndTeamData.organizationId,
+            },
+            team: { uuid: params.organizationAndTeamData.teamId },
+            platform: PlatformType.GITHUB,
+        };
+        if (params.organizationAndTeamData?.integrationId) {
+            return this.integrationService.findOne({
+                ...scope,
+                ...connectionScope(params.organizationAndTeamData),
             });
         }
+
+        const existing =
+            (await this.integrationService.find({ ...scope, status: true })) ??
+            [];
+        if (installationId != null) {
+            const holding = existing.find(
+                (connection) =>
+                    String(
+                        connection?.authIntegration?.authDetails
+                            ?.installationId,
+                    ) === String(installationId),
+            );
+            if (holding) return holding;
+        }
+        if (params?.newConnection) return undefined;
+        if (existing.length > 1) {
+            throw new BadRequestException(
+                'This workspace has several GitHub connections: reconnect one from its card in Settings > Git.',
+            );
+        }
+        return existing[0];
     }
 
     private normalizeGithubHost(host?: string): string | undefined {
@@ -324,39 +399,15 @@ export class GithubService
         retry?: {
             doNotRetry: number[];
         };
-        throttle?: {
-            /** Clients with the same id share the plugin's write queues. */
-            id?: string;
-            onRateLimit: (
-                retryAfter: number,
-                options: { method: string; url: string },
-                octokit: Octokit,
-            ) => boolean;
-            onSecondaryRateLimit: (
-                retryAfter: number,
-                options: { method: string; url: string },
-                octokit: Octokit,
-            ) => boolean;
-        };
+        /** The throttling plugin's options. Clients with the same `id`
+         *  share the plugin's write queues. */
+        throttle?: ThrottlingOptions;
     }): Octokit {
         const baseUrl = this.getGithubApiBaseUrl(params.host);
-        const throttleConfig =
-            params.throttle ??
-            ({
-                onRateLimit: () => false,
-                onSecondaryRateLimit: () => false,
-            } as {
-                onRateLimit: (
-                    retryAfter: number,
-                    options: { method: string; url: string },
-                    octokit: Octokit,
-                ) => boolean;
-                onSecondaryRateLimit: (
-                    retryAfter: number,
-                    options: { method: string; url: string },
-                    octokit: Octokit,
-                ) => boolean;
-            });
+        const throttleConfig: ThrottlingOptions = params.throttle ?? {
+            onRateLimit: () => false,
+            onSecondaryRateLimit: () => false,
+        };
 
         // Use the enterprise plugin only for GHES hosts to avoid changing
         // endpoint behavior for github.com PAT integrations.
@@ -369,10 +420,15 @@ export class GithubService
             }) as unknown as Octokit;
         }
 
+        // A GHES host is the org's: every connection to it is judged by what
+        // it resolves to then (gateway-address-guard.ts).
         return new this.enterpriseOctokit({
             auth: params.auth,
             ...(baseUrl && { baseUrl }),
-            request: { retries: params.retries ?? 0 },
+            request: {
+                retries: params.retries ?? 0,
+                fetch: integrationGuardedFetch(undefined, 'Git server'),
+            },
             ...(params.retry && { retry: params.retry }),
             throttle: throttleConfig,
         }) as unknown as Octokit;
@@ -492,6 +548,7 @@ export class GithubService
                     uuid: params.organizationAndTeamData.organizationId,
                 },
                 team: { uuid: params.organizationAndTeamData.teamId },
+                ...connectionScope(params.organizationAndTeamData),
                 platform: PlatformType.GITHUB,
             });
 
@@ -534,9 +591,7 @@ export class GithubService
                 );
 
             if (params.configKey === IntegrationConfigKey.REPOSITORIES) {
-                this.connectedSelectionByTeam?.delete(
-                    GithubService.teamKey(params.organizationAndTeamData),
-                );
+                this.forgetConnectedSelections(params.organizationAndTeamData);
             }
 
             if (shouldRefreshTokenWebhooks) {
@@ -581,7 +636,7 @@ export class GithubService
 
     async createAuthIntegration(
         params: any,
-    ): Promise<{ success: boolean; status?: CreateAuthIntegrationStatus }> {
+    ): Promise<CreateAuthIntegrationResult> {
         try {
             let res: {
                 success: boolean;
@@ -602,23 +657,25 @@ export class GithubService
 
             return res;
         } catch (err) {
-            // Named fields only: params carries the PAT and GitHub's
-            // authorization code and state.
-            this.logger.error({
-                message:
-                    'Failed to list repositories when creating integration',
+            // An App link words and logs its own failures, with the step it
+            // reached; mapping again would turn its faults into refusals.
+            if (params?.authMode === AuthMode.OAUTH) {
+                throw err;
+            }
+            const linkError = toIntegrationLinkError(err, 'GitHub');
+            logIntegrationLinkFailure(this.logger, {
+                provider: 'GitHub',
                 context: GithubService.name,
-                serviceName: GithubService.name,
-                error: err,
+                err,
+                linkError,
+                // Named fields only: params carries the PAT.
                 metadata: {
                     organizationAndTeamData: params?.organizationAndTeamData,
                     authMode: params?.authMode,
                     host: params?.host,
-                    // Never `code` itself: it may be GitHub's OAuth code.
-                    hasInstallationId: isInstallationId(params?.code),
                 },
             });
-            throw new BadRequestException(err);
+            throw linkError;
         }
     }
 
@@ -631,6 +688,7 @@ export class GithubService
         installationId: unknown;
         userId: string;
         organizationId: string;
+        newConnection?: boolean;
     }): { url: string } {
         if (!isInstallationId(params.installationId)) {
             throw new BadRequestException('Invalid GitHub installation id.');
@@ -644,6 +702,7 @@ export class GithubService
             installationId: params.installationId,
             userId: params.userId,
             organizationId: params.organizationId,
+            ...(params.newConnection ? { newConnection: true as const } : {}),
         });
         return {
             url: githubUserAuthorizationUrl(
@@ -766,6 +825,23 @@ export class GithubService
                 'This GitHub installation is already connected to another Kodus organization.',
             );
         }
+        // Asked for a new connection while a connection of this workspace
+        // holds the installation (an intent left over from an earlier
+        // attempt): that connection is reconnected instead. One of another
+        // workspace is refused.
+        const teamId = params?.organizationAndTeamData?.teamId;
+        if (
+            params?.newConnection &&
+            linked.some(
+                (integration) =>
+                    integration?.organization?.uuid === organizationId &&
+                    integration?.team?.uuid !== teamId,
+            )
+        ) {
+            throw new BadRequestException(
+                'This GitHub account is already connected in this Kodus organization.',
+            );
+        }
     }
 
     private createUserOctokit(userToken: string): Octokit {
@@ -774,7 +850,7 @@ export class GithubService
 
     async authenticateWithCodeOauth(
         params: any,
-    ): Promise<{ success: boolean; status?: CreateAuthIntegrationStatus }> {
+    ): Promise<CreateAuthIntegrationResult> {
         // Which step a failed link stopped at: the error below is rewrapped
         // for the client, so without it the log only shows the catch.
         const progress: InstallationLinkProgress = { step: 'check-env' };
@@ -848,27 +924,27 @@ export class GithubService
             }
 
             progress.step = 'find-integration';
-            const integration = await this.integrationService.findOne({
-                organization: {
-                    uuid: params.organizationAndTeamData.organizationId,
-                },
-                team: { uuid: params.organizationAndTeamData.teamId },
-                platform: PlatformType.GITHUB,
-            });
+            const integration = await this.findConnectionToUpdate(
+                params,
+                authDetails.installationId,
+            );
 
             progress.step = integration
                 ? 'update-integration'
                 : 'create-integration';
-            await this.handleIntegration(
+            const integrationId = await this.handleIntegration(
                 integration,
                 authDetails,
                 params.organizationAndTeamData,
             );
+            const connectionTeamData = {
+                ...params.organizationAndTeamData,
+                integrationId,
+            };
 
             progress.step = 'update-installation-status';
-            const githubStatus = await this.findOneByOrganizationId(
-                params.organizationAndTeamData,
-            );
+            const githubStatus =
+                await this.findOneByOrganizationId(connectionTeamData);
             if (
                 githubStatus?.installationStatus === InstallationStatus.PENDING
             ) {
@@ -877,7 +953,7 @@ export class GithubService
                         installationStatus: InstallationStatus.SUCCESS,
                         organizationName: accountLogin,
                     },
-                    params.organizationAndTeamData,
+                    connectionTeamData,
                 );
             }
 
@@ -887,46 +963,52 @@ export class GithubService
                 metadata: {
                     ...installationLinkLogMetadata(params, progress),
                     created: !integration,
+                    integrationId,
                 },
             });
 
             return {
                 success: true,
                 status: CreateAuthIntegrationStatus.SUCCESS,
+                integrationId,
             };
         } catch (err) {
-            const metadata = installationLinkLogMetadata(params, progress);
-            if (err instanceof BadRequestException) {
-                // An expected refusal (state, access, another org's link):
-                // the reason is the message the user sees.
+            const metadata = {
+                ...installationLinkLogMetadata(params, progress),
+                githubStatus: err?.status,
+            };
+            // The user gives no token here: a 401 is GitHub refusing the
+            // App's own credentials.
+            const linkError = toIntegrationLinkError(err, 'GitHub', {
+                kodusCredentials: true,
+            });
+            if (isIntegrationLinkRefusal(linkError)) {
+                // An expected refusal (state, access, another org's link,
+                // GitHub refusing the App): the reason is what the user sees.
                 this.logger.warn({
                     message: 'GitHub App installation link refused',
                     context: GithubService.name,
-                    metadata: { ...metadata, reason: err.message },
+                    metadata: { ...metadata, reason: linkError.message },
                 });
-                throw err;
+                throw linkError;
             }
-            // Unexpected: keep the original error and its stack, which the
-            // client-facing BadRequestException below does not carry.
             this.logger.error({
                 message: 'GitHub App installation link failed',
                 context: GithubService.name,
                 error: err,
-                metadata: { ...metadata, githubStatus: err?.status },
+                metadata,
             });
-            throw new BadRequestException(
-                err?.message || 'Error authenticating with OAUTH.',
-                { cause: err },
-            );
+            throw linkError;
         }
     }
 
     async authenticateWithToken(
         params: any,
-    ): Promise<{ success: boolean; status?: CreateAuthIntegrationStatus }> {
+    ): Promise<CreateAuthIntegrationResult> {
         try {
             const { token } = params;
             const normalizedHost = this.normalizeGithubHost(params.host);
+            await assertGitServerUrlAllowed(normalizedHost);
             const userOctokit = this.createUserOctokitClient({
                 auth: token,
                 host: normalizedHost,
@@ -959,15 +1041,9 @@ export class GithubService
 
             if (!repoPermissions.success) return repoPermissions;
 
-            const integration = await this.integrationService.findOne({
-                organization: {
-                    uuid: params.organizationAndTeamData.organizationId,
-                },
-                team: { uuid: params.organizationAndTeamData.teamId },
-                platform: PlatformType.GITHUB,
-            });
+            const integration = await this.findConnectionToUpdate(params);
 
-            await this.handleIntegration(
+            const integrationId = await this.handleIntegration(
                 integration,
                 authDetails,
                 params.organizationAndTeamData,
@@ -976,11 +1052,10 @@ export class GithubService
             return {
                 success: true,
                 status: CreateAuthIntegrationStatus.SUCCESS,
+                integrationId,
             };
         } catch (err) {
-            throw new BadRequestException(
-                err.message || 'Error authenticating with GITHUB PAT.',
-            );
+            throw toIntegrationLinkError(err, 'GitHub');
         }
     }
 
@@ -2051,7 +2126,25 @@ export class GithubService
     private static teamKey(
         organizationAndTeamData: OrganizationAndTeamData,
     ): string {
-        return `${organizationAndTeamData?.organizationId}:${organizationAndTeamData?.teamId}`;
+        return `${GithubService.teamPrefix(organizationAndTeamData)}${organizationAndTeamData?.integrationId ?? ''}`;
+    }
+
+    private static teamPrefix(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): string {
+        return `${organizationAndTeamData?.organizationId}:${organizationAndTeamData?.teamId}:`;
+    }
+
+    /** A saved selection drops every cached read of the workspace's connections. */
+    private forgetConnectedSelections(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): void {
+        const prefix = GithubService.teamPrefix(organizationAndTeamData);
+        for (const key of this.connectedSelectionByTeam?.keys() ?? []) {
+            if (key.startsWith(prefix)) {
+                this.connectedSelectionByTeam.delete(key);
+            }
+        }
     }
 
     /**
@@ -2970,6 +3063,7 @@ export class GithubService
                     uuid: params.organizationAndTeamData.organizationId,
                 },
                 team: { uuid: params.organizationAndTeamData.teamId },
+                ...connectionScope(params.organizationAndTeamData),
                 platform: PlatformType.GITHUB,
                 status: true,
             });
@@ -3012,6 +3106,7 @@ export class GithubService
             const integration = await this.integrationService.findOne({
                 organization: { uuid: organizationAndTeamData.organizationId },
                 team: { uuid: organizationAndTeamData.teamId },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.GITHUB,
                 status: true,
             });
@@ -3043,6 +3138,7 @@ export class GithubService
             const integration = await this.integrationService.findOne({
                 organization: { uuid: organizationAndTeamData.organizationId },
                 team: { uuid: organizationAndTeamData.teamId },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.GITHUB,
             });
 
@@ -3121,6 +3217,8 @@ export class GithubService
                         organization: {
                             uuid: params.organizationAndTeamData.organizationId,
                         },
+                        team: { uuid: params.organizationAndTeamData.teamId },
+                        ...connectionScope(params.organizationAndTeamData),
                         status: true,
                         platform: PlatformType.GITHUB,
                     }),
@@ -3710,7 +3808,12 @@ export class GithubService
     async getIssue(
         params: GetIssueParams,
     ): Promise<CodeManagementIssue | null> {
-        const { organizationAndTeamData, repository, issueNumber } = params;
+        const {
+            organizationAndTeamData,
+            repository,
+            issueNumber,
+            includeArtifacts,
+        } = params;
 
         const octokit = await this.getAuthenticatedOctokit(
             organizationAndTeamData,
@@ -3738,6 +3841,13 @@ export class GithubService
                         sub_issues_summary?: { total?: number };
                     },
                 )),
+                ...(includeArtifacts
+                    ? await this.issueArtifacts(
+                          octokit,
+                          repository,
+                          issueNumber,
+                      )
+                    : {}),
             };
         } catch (error) {
             if ((error as { status?: number })?.status === 404) {
@@ -3745,6 +3855,137 @@ export class GithubService
             }
             throw error;
         }
+    }
+
+    /**
+     * HTTP 429, or 403 with no quota left or a `retry-after` header (GitHub's
+     * secondary rate limit). Structured fields only: message text is
+     * attacker-influenced and never decides anything.
+     */
+    private isRateLimitError(error: unknown): boolean {
+        const { status, response } = (error ?? {}) as {
+            status?: unknown;
+            response?: { headers?: Record<string, unknown> };
+        };
+        if (status === 429) {
+            return true;
+        }
+        if (status !== 403) {
+            return false;
+        }
+        const headers = response?.headers ?? {};
+        return (
+            String(headers['x-ratelimit-remaining']) === '0' ||
+            headers['retry-after'] !== undefined
+        );
+    }
+
+    /**
+     * The artifacts GitHub attaches to an issue (public preview), from the
+     * List endpoint alone: each item carries its name and current body. Read
+     * through the issue's own repository only. What could not be read is named
+     * in `unreadArtifacts`, so the review can say its Business Logic coverage
+     * is incomplete. Skipped on GitHub Enterprise Server, where the endpoint
+     * is not documented; a 404 on github.com means no artifacts. Only a rate
+     * limit throws, as `getIssue` does for the
+     * issue itself.
+     */
+    private async issueArtifacts(
+        octokit: Awaited<ReturnType<typeof this.getAuthenticatedOctokit>>,
+        repository: { owner: string; name: string },
+        issueNumber: number,
+    ): Promise<{
+        artifacts?: NonNullable<CodeManagementIssue['artifacts']>;
+        unreadArtifacts?: NonNullable<CodeManagementIssue['unreadArtifacts']>;
+    }> {
+        const API_VERSION = '2026-03-10';
+        const PER_PAGE = 100;
+        const TIMEOUT_MS = 10_000;
+        if (this.graphqlBaseUrlOf(octokit) !== 'https://api.github.com') {
+            // The artifacts endpoint is not documented on GitHub Enterprise
+            // Server: do not call it there.
+            return {};
+        }
+        let list: unknown;
+        try {
+            list = (
+                await (
+                    octokit.request as unknown as (
+                        route: string,
+                        params: Record<string, unknown>,
+                    ) => Promise<{ data: unknown }>
+                )('GET /repos/{owner}/{repo}/issues/{issue_number}/artifacts', {
+                    owner: repository.owner,
+                    repo: repository.name,
+                    issue_number: issueNumber,
+                    per_page: PER_PAGE,
+                    headers: { 'X-GitHub-Api-Version': API_VERSION },
+                    request: { signal: AbortSignal.timeout(TIMEOUT_MS) },
+                })
+            ).data;
+        } catch (error) {
+            const status = (error as { status?: unknown })?.status;
+            if (this.isRateLimitError(error)) {
+                // Not an artifact problem: the review cannot go on as if it were.
+                throw error;
+            }
+            if (status === 404) {
+                // On github.com a 404 on the list means the issue has no
+                // artifacts.
+                this.logger.debug({
+                    message:
+                        'GitHub issue has no artifacts (list returned 404)',
+                    context: GithubService.name,
+                    metadata: { issueNumber },
+                });
+                return {};
+            }
+            return {
+                unreadArtifacts: [
+                    {
+                        reason: 'list_failed',
+                        ...(typeof status === 'number' ? { status } : {}),
+                    },
+                ],
+            };
+        }
+        if (!Array.isArray(list)) {
+            return { unreadArtifacts: [{ reason: 'invalid_payload' }] };
+        }
+
+        const artifacts: NonNullable<CodeManagementIssue['artifacts']> = [];
+        const unread: NonNullable<CodeManagementIssue['unreadArtifacts']> = [];
+        for (const item of list as Array<Record<string, unknown>>) {
+            const number = item?.number;
+            const name = typeof item?.name === 'string' ? item.name : undefined;
+            if (
+                typeof number !== 'number' ||
+                !Number.isInteger(number) ||
+                number < 1 ||
+                !name?.trim() ||
+                typeof item.body !== 'string'
+            ) {
+                unread.push({
+                    ...(typeof number === 'number' ? { number } : {}),
+                    ...(name ? { name } : {}),
+                    reason: 'invalid_payload',
+                });
+            } else if (!item.body.trim()) {
+                // Read, with nothing in it: not unread coverage (#2724).
+                continue;
+            } else {
+                artifacts.push({ number, name, content: item.body });
+            }
+        }
+        if (list.length >= PER_PAGE) {
+            // A full page: there may be more artifacts than were listed.
+            unread.push({ reason: 'may_have_more' });
+        }
+
+        return {
+            ...(artifacts.length ? { artifacts } : {}),
+            ...(unread.length ? { unreadArtifacts: unread } : {}),
+        };
     }
 
     /**
@@ -3863,7 +4104,7 @@ export class GithubService
                 throw new BadRequestException('Instalation not found');
             }
 
-            const ns = `${organizationAndTeamData?.organizationId ?? 'no-org'}:${organizationAndTeamData?.teamId ?? 'no-team'}`;
+            const ns = `${organizationAndTeamData?.organizationId ?? 'no-org'}:${organizationAndTeamData?.teamId ?? 'no-team'}:${githubAuthDetail.integrationId ?? 'no-connection'}`;
             const store = this.makeTenantETagStore(ns);
 
             if (
@@ -4157,7 +4398,15 @@ export class GithubService
                 );
 
                 const graphqlClient = graphql.defaults({
-                    ...(graphQlBaseUrl && { baseUrl: graphQlBaseUrl }),
+                    ...(graphQlBaseUrl && {
+                        baseUrl: graphQlBaseUrl,
+                        request: {
+                            fetch: integrationGuardedFetch(
+                                undefined,
+                                'Git server',
+                            ),
+                        },
+                    }),
                     headers: {
                         authorization: `token ${decryptedPAT}`,
                     },
@@ -4219,6 +4468,7 @@ export class GithubService
             const integration = await this.integrationService.findOne({
                 organization: { uuid: organizationAndTeamData.organizationId },
                 team: { uuid: organizationAndTeamData.teamId },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.GITHUB,
             });
 
@@ -4906,7 +5156,7 @@ export class GithubService
                 additions: file.additions,
                 deletions: file.deletions,
                 changes: file.changes,
-                patch: file.patch,
+                patch: patchOf(file),
             }));
     }
 
@@ -4920,6 +5170,7 @@ export class GithubService
             repository,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         } = params;
         const metadata = {
@@ -4927,6 +5178,7 @@ export class GithubService
             repository: repository?.name,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         };
 
@@ -4937,10 +5189,12 @@ export class GithubService
             const octokit = await this.instanceOctokit(organizationAndTeamData);
 
             // Three dots: from the merge base, so only the PR's own changes.
+            // The base the review saw, when known: a rewritten base branch
+            // (a stacked PR's lower branch) no longer leads there (#2872).
             const { data } = await octokit.repos.compareCommitsWithBasehead({
                 owner: this.ownerOf(repository, githubAuthDetail),
                 repo: repository?.name,
-                basehead: `${baseBranch}...${headSha}`,
+                basehead: `${baseSha || baseBranch}...${headSha}`,
             });
 
             const files = data?.files ?? [];
@@ -4960,7 +5214,7 @@ export class GithubService
                 additions: file.additions,
                 deletions: file.deletions,
                 changes: file.changes,
-                patch: file.patch,
+                patch: patchOf(file),
             })) as FileChange[];
         } catch (error) {
             // A rate limit is not a missing diff: the caller must not answer it
@@ -5096,7 +5350,7 @@ export class GithubService
             additions: file.additions,
             deletions: file.deletions,
             changes: file.changes,
-            patch: file.patch,
+            patch: patchOf(file),
             previous_filename: file.previous_filename,
             blob_url: file.blob_url,
         }));
@@ -5467,6 +5721,94 @@ This is an experimental feature that generates committable changes. Review the d
                 },
             });
 
+            return null;
+        }
+    }
+
+    /**
+     * PR-level findings are issue comments on GitHub, which have no threads,
+     * so only review threads are covered.
+     */
+    async getAnsweredReviewThreadRootIds(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<Set<string> | null> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+
+        const query = `
+           query ($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                  reviewThreads(first: 100, after: $cursor) {
+                    nodes {
+                      comments(first: 1) {
+                        totalCount
+                        nodes {
+                          fullDatabaseId
+                        }
+                      }
+                    }
+                    pageInfo {
+                      hasNextPage
+                      endCursor
+                    }
+                  }
+                }
+              }
+            }
+        `;
+
+        try {
+            const githubAuthDetail = await this.getGithubAuthDetails(
+                organizationAndTeamData,
+            );
+            const graphql = await this.instanceGraphQL(organizationAndTeamData);
+
+            const variables = {
+                owner: this.ownerOf(repository, githubAuthDetail),
+                name: repository.name,
+                number: prNumber,
+                cursor: null as string | null,
+            };
+
+            const answered = new Set<string>();
+            let hasNextPage = true;
+            while (hasNextPage) {
+                const response: any = await graphql(query, { ...variables });
+                const reviewThreads =
+                    response?.repository?.pullRequest?.reviewThreads;
+
+                const threads = (reviewThreads?.nodes ?? []).map((thread) => ({
+                    // fullDatabaseId is the REST id the posted comment is saved under.
+                    rootIds: [thread?.comments?.nodes?.[0]?.fullDatabaseId],
+                    replies:
+                        (thread?.comments?.totalCount ?? 0) > 1 ? [{}] : [],
+                }));
+                answeredThreadRootIds(threads).forEach((id) =>
+                    answered.add(id),
+                );
+
+                const endCursor = reviewThreads?.pageInfo?.endCursor ?? null;
+                // Without a cursor the next request would read the first page again.
+                hasNextPage =
+                    !!reviewThreads?.pageInfo?.hasNextPage && !!endCursor;
+                variables.cursor = endCursor;
+            }
+
+            return answered;
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read answered review threads for PR#${prNumber}`,
+                context: GithubService.name,
+                error,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                    repositoryId: repository?.id,
+                    prNumber,
+                },
+            });
             return null;
         }
     }
@@ -5958,6 +6300,14 @@ This is an experimental feature that generates committable changes. Review the d
                         },
                     });
                 }
+                if (params.throwOnReadError) {
+                    throw Object.assign(
+                        new Error(
+                            'GitHub rate limit open for this installation',
+                        ),
+                        { status: 429 },
+                    );
+                }
                 return undefined;
             }
 
@@ -6064,6 +6414,12 @@ This is an experimental feature that generates committable changes. Review the d
                     error,
                     metadata: { ...params },
                 });
+                if (
+                    params.throwOnReadError &&
+                    isTransientProviderError(error)
+                ) {
+                    throw error;
+                }
             }
         }
     }
@@ -6391,6 +6747,25 @@ This is an experimental feature that generates committable changes. Review the d
 
             // Defensive: extract repo name in case fullName (owner/name) is passed
             const repoName = extractRepoName(repository.name);
+            const owner = this.ownerOf(repository, githubAuthDetail);
+
+            // A finding that names a file but no line (#2420) goes on that
+            // file: a conversation comment has no reply thread, so @kody could
+            // not be asked about it. GitHub refusing it keeps the old comment.
+            const file = params.suggestion?.relevantFile;
+            if (file) {
+                const fileComment = await this.createFileLevelComment({
+                    octokit,
+                    owner,
+                    repo: repoName,
+                    prNumber,
+                    path: file,
+                    body,
+                });
+                if (fileComment) {
+                    return fileComment;
+                }
+            }
 
             const response = await octokit.issues.createComment({
                 owner: this.ownerOf(repository, githubAuthDetail),
@@ -6409,6 +6784,66 @@ This is an experimental feature that generates committable changes. Review the d
                 metadata: {
                     ...params,
                 },
+            });
+            return null;
+        }
+    }
+
+    /**
+     * A review comment on a whole file. Null sends the finding to the
+     * conversation: when the PR head cannot be read (nothing was written) or
+     * GitHub refuses the comment. A transient failure of the write throws
+     * instead, since the comment may exist and a fallback would duplicate it.
+     */
+    private async createFileLevelComment(params: {
+        octokit: Octokit;
+        owner: string;
+        repo: string;
+        prNumber: number;
+        path: string;
+        body: string;
+    }): Promise<any | null> {
+        const { octokit, owner, repo, prNumber, path, body } = params;
+        const metadata = { repo, prNumber, path };
+
+        let headSha: string;
+        try {
+            const { data: pullRequest } = await octokit.pulls.get({
+                owner,
+                repo,
+                pull_number: prNumber,
+            });
+            headSha = pullRequest.head.sha;
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read the head of PR#${prNumber} for a file-level comment on ${path}; posting it in the conversation`,
+                context: GithubService.name,
+                error,
+                metadata: { ...metadata, status: error?.status },
+            });
+            return null;
+        }
+
+        try {
+            const { data } = await octokit.pulls.createReviewComment({
+                owner,
+                repo,
+                pull_number: prNumber,
+                commit_id: headSha,
+                path: path.replace(/^\/+/, ''),
+                subject_type: 'file',
+                body,
+            });
+            return data;
+        } catch (error) {
+            if (isTransientProviderError(error)) {
+                throw error;
+            }
+            this.logger.warn({
+                message: `GitHub refused a file-level comment on ${path} for PR#${prNumber}; posting it in the conversation`,
+                context: GithubService.name,
+                error,
+                metadata: { ...metadata, status: error?.status },
             });
             return null;
         }
@@ -6615,7 +7050,7 @@ This is an experimental feature that generates committable changes. Review the d
         // single worker serves many PRs from the same repo. Memory store,
         // so caches are independent per container — that's fine here, the
         // worst case is each container does one fetch per repo per hour.
-        const cacheKey = `gh:default-branch:${organizationAndTeamData?.organizationId ?? 'no-org'}:${repository?.id ?? repository?.name ?? 'no-repo'}`;
+        const cacheKey = `gh:default-branch:${connectionCacheScope(organizationAndTeamData)}:${repository?.id ?? repository?.name ?? 'no-repo'}`;
         const cached = await this.cacheService.getFromCache<string>(cacheKey);
         if (cached) {
             return cached;
@@ -6823,6 +7258,7 @@ This is an experimental feature that generates committable changes. Review the d
                         uuid: organizationAndTeamData.organizationId,
                     },
                     team: { uuid: organizationAndTeamData.teamId },
+                    ...connectionScope(organizationAndTeamData),
                     platform: PlatformType.GITHUB,
                 })
             )?.uuid;
@@ -7410,6 +7846,111 @@ This is an experimental feature that generates committable changes. Review the d
         }
     }
 
+    async updateHumanReviewLabel(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+        name: string;
+        add: boolean;
+        evaluatedAt?: Date;
+    }): Promise<void | 'dismissed'> {
+        const auth = await this.getGithubAuthDetails(
+            params.organizationAndTeamData,
+        );
+        const client = await this.instanceOctokit(
+            params.organizationAndTeamData,
+            auth,
+        );
+        const issue = {
+            owner: this.ownerOf(params.repository, auth),
+            repo: params.repository.name,
+            issue_number: params.prNumber,
+        };
+        if (!params.add || params.evaluatedAt) {
+            const events = await client.paginate(
+                client.rest.issues.listEventsForTimeline,
+                { ...issue, per_page: 100 },
+            );
+            const last = events
+                .reverse()
+                .find(
+                    (event) =>
+                        (event.event === 'labeled' ||
+                            event.event === 'unlabeled') &&
+                        'label' in event &&
+                        event.label?.name?.toLowerCase() ===
+                            params.name.toLowerCase(),
+                );
+            if (
+                params.add &&
+                last?.event === 'unlabeled' &&
+                'created_at' in last &&
+                new Date(last.created_at).getTime() >=
+                    Math.floor(params.evaluatedAt.getTime() / 1000) * 1000
+            ) {
+                if (!('actor' in last) || !last.actor)
+                    throw new Error('Label attribution unavailable');
+                if (
+                    !this.isViewer(
+                        await this.getViewer(
+                            params.organizationAndTeamData,
+                            auth,
+                        ),
+                        last.actor,
+                    )
+                )
+                    return 'dismissed';
+            }
+            if (!params.add) {
+                if (
+                    !last ||
+                    last.event !== 'labeled' ||
+                    !('actor' in last) ||
+                    !last.actor
+                )
+                    throw new Error('Label attribution unavailable');
+                const viewer = await this.getViewer(
+                    params.organizationAndTeamData,
+                    auth,
+                );
+                if (!this.isViewer(viewer, last.actor)) return;
+            }
+        }
+        if (params.add) {
+            const definition = {
+                owner: issue.owner,
+                repo: issue.repo,
+                name: params.name,
+            };
+            try {
+                await client.rest.issues.getLabel(definition);
+            } catch (error) {
+                if (error?.status !== 404) throw error;
+                try {
+                    await client.rest.issues.createLabel({
+                        ...definition,
+                        color: 'd4c5f9',
+                    });
+                } catch (creationError) {
+                    // Another PR in the repository can create this label concurrently.
+                    if (creationError?.status !== 422) throw creationError;
+                    await client.rest.issues.getLabel(definition);
+                }
+            }
+            await client.rest.issues.addLabels({
+                ...issue,
+                labels: [params.name],
+            });
+        } else {
+            // A reservation predates the GitHub write. The timeline distinguishes
+            // our addition from a person who added the same label in that gap.
+            await client.rest.issues.removeLabel({
+                ...issue,
+                name: params.name,
+            });
+        }
+    }
+
     async getReviewStatusByPullRequest(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
@@ -7981,7 +8522,7 @@ This is an experimental feature that generates committable changes. Review the d
     }): Promise<any> {
         const { organizationAndTeamData, username } = params;
 
-        const cacheKey = `gh:user:${organizationAndTeamData.organizationId}:${username.toLowerCase()}`;
+        const cacheKey = `gh:user:${connectionCacheScope(organizationAndTeamData)}:${username.toLowerCase()}`;
         const cached = await this.cacheService.getFromCache<any | null>(
             cacheKey,
         );
@@ -8042,7 +8583,7 @@ This is an experimental feature that generates committable changes. Review the d
 
     // Batch-fetch many users in a single GraphQL request using login
     // aliases. Reads from the same Redis cache as `getUserByUsername`
-    // (key `gh:user:{orgId}:{login}`), so an entry warmed by either
+    // (key `gh:user:{orgId}:{connection}:{login}`), so an entry warmed by either
     // path is reused by both. Designed to be called as a pre-flight
     // before extractUser/extractUsers fans out per-user, eliminating
     // the N parallel REST round-trips during PR saves.
@@ -8069,7 +8610,7 @@ This is an experimental feature that generates committable changes. Review the d
         );
 
         const makeCacheKey = (login: string) =>
-            `gh:user:${organizationAndTeamData?.organizationId}:${login}`;
+            `gh:user:${connectionCacheScope(organizationAndTeamData)}:${login}`;
 
         // 1. Cache lookup. Matches existing getUserByUsername semantics:
         //    cached null falls through to refetch (the function reads
@@ -8868,6 +9409,30 @@ This is an experimental feature that generates committable changes. Review the d
         return result;
     }
 
+    /** Active credentials, other than `authIntegrationId`, on the same installation. */
+    private async otherLinksOfInstallation(
+        installationId: string | number,
+        authIntegrationId: string,
+    ): Promise<string[]> {
+        const linked = (
+            await Promise.all(
+                [Number(installationId), String(installationId)].map((id) =>
+                    this.authIntegrationService.find({
+                        authDetails: { installationId: id },
+                        status: true,
+                    }),
+                ),
+            )
+        ).flat();
+        return [
+            ...new Set(
+                linked
+                    .map((auth) => auth?.uuid)
+                    .filter((uuid) => uuid && uuid !== authIntegrationId),
+            ),
+        ];
+    }
+
     async deleteWebhook(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repositories?: Repositories[];
@@ -8877,6 +9442,7 @@ This is an experimental feature that generates committable changes. Review the d
                 uuid: params.organizationAndTeamData.organizationId,
             },
             team: { uuid: params.organizationAndTeamData.teamId },
+            ...connectionScope(params.organizationAndTeamData),
             platform: PlatformType.GITHUB,
         });
 
@@ -8887,7 +9453,28 @@ This is an experimental feature that generates committable changes. Review the d
         const { authMode } = integration.authIntegration.authDetails;
 
         if (authMode === AuthMode.OAUTH) {
-            if (integration.authIntegration.authDetails.installationId) {
+            const installationId =
+                integration.authIntegration.authDetails.installationId;
+            const sharedWithAuthIntegrationIds = installationId
+                ? await this.otherLinksOfInstallation(
+                      installationId,
+                      integration.authIntegration.uuid,
+                  )
+                : [];
+            if (sharedWithAuthIntegrationIds.length) {
+                // Another connection reviews through the same installation:
+                // uninstalling the App would cut it off too.
+                this.logger.log({
+                    message:
+                        'GitHub App kept installed: another connection uses the installation',
+                    context: GithubService.name,
+                    metadata: {
+                        organizationAndTeamData: params.organizationAndTeamData,
+                        installationId,
+                        sharedWithAuthIntegrationIds,
+                    },
+                });
+            } else if (installationId) {
                 try {
                     const appOctokit = this.createOctokitInstance();
                     await appOctokit.apps.deleteInstallation({
@@ -8932,7 +9519,17 @@ This is an experimental feature that generates committable changes. Review the d
                         octokit,
                     );
 
-                    for (const repo of repositories) {
+                    // The hook URL is shared: a repository another
+                    // connection still lists keeps it.
+                    const listedElsewhere =
+                        await this.integrationConfigService.repositoryIdsListedByOtherConnections(
+                            params.organizationAndTeamData.organizationId,
+                            integration.uuid,
+                        );
+
+                    for (const repo of repositories.filter(
+                        (r) => !listedElsewhere.has(String(r?.id)),
+                    )) {
                         const owner =
                             GithubService.recordedOwnerOf(repo) ||
                             this.trustedOwnerOf(repo, authDetails) ||

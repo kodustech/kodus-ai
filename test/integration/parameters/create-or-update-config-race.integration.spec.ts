@@ -31,6 +31,7 @@
 require('dotenv').config();
 
 import { DataSource } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 import { v4 as uuidv4 } from 'uuid';
 
 import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
@@ -60,7 +61,7 @@ const PG_DB =
 const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
 
 function makeDataSource(poolMax = 8): DataSource {
-    return new DataSource({
+    return new KodusDataSource({
         type: 'postgres',
         host: PG_HOST,
         port: PG_PORT,

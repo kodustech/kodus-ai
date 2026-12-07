@@ -75,11 +75,12 @@ describe('IntegrationConfigRepository.findOneIntegrationConfigWithIntegrations',
                 integration: { organization: { uuid: 'org-1' } },
                 team: { uuid: 'team-1' },
             },
-            relations: [
-                'integration',
-                'integration.authIntegration',
-                'integration.organization',
-            ],
+            relations: {
+                integration: {
+                    authIntegration: true,
+                    organization: true,
+                },
+            },
             order: { updatedAt: 'DESC' },
         });
     });

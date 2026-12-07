@@ -49,8 +49,10 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
 
     beforeEach(async () => {
         mockCommentManagerService = {};
+        let nextId = 0;
         mockPullRequestService = {
             aggregateAndSaveDataStructure: jest.fn().mockResolvedValue(null),
+            newSuggestionId: jest.fn(() => `new-${++nextId}`),
         };
         mockSuggestionService = {
             resolveImplementedSuggestionsOnPlatform: jest
@@ -84,6 +86,57 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         stage = module.get<CreateFileCommentsStage>(CreateFileCommentsStage);
     });
 
+    it('stamps each saved suggestion with the execution that produced it (#2412)', async () => {
+        const ctx = baseContext({
+            validSuggestions: [],
+            discardedSuggestions: [{ id: 'd1', relevantFile: 'src/foo.ts' }],
+            pipelineMetadata: { lastExecution: { uuid: 'exec-1' } },
+        } as any);
+        mockSuggestionService.extractRepriorizedSuggestions.mockReturnValue({
+            repriorizedSuggestions: [],
+            filteredDiscardedSuggestions: [
+                { id: 'd1', relevantFile: 'src/foo.ts' },
+            ],
+        });
+
+        await stage.execute(ctx);
+
+        const callArgs =
+            mockPullRequestService.aggregateAndSaveDataStructure.mock.calls[0];
+        expect(callArgs[4]).toEqual([
+            { id: 'd1', relevantFile: 'src/foo.ts', executionId: 'exec-1' },
+        ]);
+    });
+
+    it.each([
+        [null, false],
+        [{ uuid: 'pr-1' }, true],
+    ])(
+        'records whether the save stored the findings (save returned %j)',
+        async (saved, expected) => {
+            mockPullRequestService.aggregateAndSaveDataStructure.mockResolvedValue(
+                saved,
+            );
+            const result = await stage.execute(
+                baseContext({ validSuggestions: [] } as any),
+            );
+            expect(result.fileSuggestionsSaved).toBe(expected);
+        },
+    );
+
+    it('records the findings as not stored when a file write was rejected', async () => {
+        mockPullRequestService.aggregateAndSaveDataStructure.mockImplementation(
+            async (...args: any[]) => {
+                args[9]?.onWriteErrors?.(1);
+                return { uuid: 'pr-1' };
+            },
+        );
+        const result = await stage.execute(
+            baseContext({ validSuggestions: [] } as any),
+        );
+        expect(result.fileSuggestionsSaved).toBe(false);
+    });
+
     it('persists changedFiles even when there are no valid AND no discarded suggestions', async () => {
         // The bug: this exact combination (both arrays empty) used to skip
         // the save call entirely and leave files: [] in the document.
@@ -114,7 +167,9 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         expect(orgAndTeam.organizationId).toBe('org-A');
         // The pull request here is the one the review started with: the save
         // keeps a close or merge stored while it ran.
-        expect(callArgs[9]).toEqual({ keepStoredState: true });
+        expect(callArgs[9]).toEqual(
+            expect.objectContaining({ keepStoredState: true }),
+        );
 
         // An empty (not missing) lineComments is what lets
         // RequestChangesOrApproveStage approve a clean PR.
@@ -195,7 +250,7 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         );
         const ctx = baseContext({
             errors: [],
-            codeReviewConfig: {},
+            codeReviewConfig: {} as never,
             validSuggestions: [
                 {
                     relevantFile: 'src/foo.ts',
@@ -217,5 +272,84 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
             }),
         ]);
         expect(out.lastAnalyzedCommit).toBe('abc');
+    });
+
+    // A change request is recorded over these ids after the comments are
+    // posted, so the posted suggestion must already carry the id it is
+    // stored under.
+    it('gives every suggestion its id before posting, the same one it is stored under', async () => {
+        mockCommentManagerService.createLineComments = jest
+            .fn()
+            .mockResolvedValue({
+                commentResults: [],
+                lastAnalyzedCommit: 'abc',
+            });
+        const ctx = baseContext({
+            codeReviewConfig: {} as never,
+            validSuggestions: [
+                { relevantFile: 'src/foo.ts', severity: 'critical' },
+                { id: 'kept', relevantFile: 'src/foo.ts', severity: 'high' },
+            ] as never,
+            discardedSuggestions: [
+                {
+                    relevantFile: 'src/foo.ts',
+                    severity: 'low',
+                    priorityStatus: 'discarded-by-quantity',
+                },
+            ] as never,
+        });
+
+        await stage.execute(ctx);
+
+        const saved =
+            mockSuggestionService.verifyIfSuggestionsWereSent.mock.calls[0][2];
+        expect(saved.map((s: { id: string }) => s.id)).toEqual([
+            'new-1',
+            'kept',
+        ]);
+        const posted =
+            mockCommentManagerService.createLineComments.mock.calls[0][3];
+        expect(
+            posted.map((c: { suggestion: { id: string } }) => c.suggestion.id),
+        ).toEqual(['new-1', 'kept']);
+        const fallbacks =
+            mockCommentManagerService.createLineComments.mock.calls[0][6];
+        expect(fallbacks.low.map((s: { id: string }) => s.id)).toEqual([
+            'new-2',
+        ]);
+    });
+    // A severity named like an Object.prototype key used to rank as NaN,
+    // which left the sort in insertion order.
+    it('ranks a severity named like a prototype key below a critical one', async () => {
+        mockCommentManagerService.createLineComments = jest
+            .fn()
+            .mockResolvedValue({
+                commentResults: [],
+                lastAnalyzedCommit: 'abc',
+            });
+        const ctx = baseContext({
+            codeReviewConfig: {} as never,
+            validSuggestions: [
+                {
+                    id: 'odd',
+                    relevantFile: 'src/foo.ts',
+                    severity: 'constructor',
+                },
+                {
+                    id: 'crit',
+                    relevantFile: 'src/foo.ts',
+                    severity: 'critical',
+                },
+            ] as never,
+        });
+
+        await stage.execute(ctx);
+
+        const sorted =
+            mockSuggestionService.verifyIfSuggestionsWereSent.mock.calls[0][2];
+        expect(sorted.map((s: { id: string }) => s.id)).toEqual([
+            'crit',
+            'odd',
+        ]);
     });
 });

@@ -85,6 +85,30 @@ describe('BitbucketCloudService.getPullRequestFilesAtCommit', () => {
         ]);
     });
 
+    // #2872: the PR's live destination moves when a stacked lower branch is
+    // rewritten; the one the review saw still leads to the diff it read.
+    it('diffs against the destination the review saw when it is given, without reading the PR', async () => {
+        const getDiff = jest.fn().mockResolvedValue({ data: '' });
+        const { service } = makeService(getDiff);
+        const api = (service as any).instanceBitbucketApi();
+
+        await service.getPullRequestFilesAtCommit({
+            organizationAndTeamData: { organizationId: 'org-1', teamId: 't' },
+            repository: { id: 'repo-1', name: 'api' },
+            prNumber: 7,
+            baseBranch: 'lower',
+            baseSha: '74c9bed99c55',
+            headSha: 'old-head',
+        });
+
+        expect(getDiff).toHaveBeenCalledWith({
+            repo_slug: '{repo-1}',
+            workspace: '{ws-1}',
+            spec: 'old-head..74c9bed99c55',
+        });
+        expect(api.pullrequests.get).not.toHaveBeenCalled();
+    });
+
     it('lets a rate limit through, so the review is not rerun in full', async () => {
         const { service } = makeService(
             jest

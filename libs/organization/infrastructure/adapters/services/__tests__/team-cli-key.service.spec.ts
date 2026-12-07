@@ -25,7 +25,10 @@ describe('TeamCliKeyService', () => {
     });
 
     it('stores default config when generating a CLI key without explicit config', async () => {
-        jest.spyOn(crypto, 'randomBytes').mockReturnValue(Buffer.from('seed'));
+        // The synchronous overload: the key is derived from these bytes.
+        jest.spyOn(crypto, 'randomBytes').mockImplementation(() =>
+            Buffer.from('seed'),
+        );
         jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashed-secret' as never);
         repository.create.mockResolvedValue(
             TeamCliKeyEntity.create({

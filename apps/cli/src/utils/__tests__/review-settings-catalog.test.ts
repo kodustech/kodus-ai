@@ -28,6 +28,16 @@ describe('review settings catalog', () => {
         }
     });
 
+    it('offers only the suggestion-control keys a review reads', () => {
+        const suggestionControlKeys = REVIEW_SETTINGS.map(
+            (setting) => setting.key,
+        ).filter((key) => key.startsWith('suggestionControl.'));
+        expect(suggestionControlKeys.sort()).toEqual([
+            'suggestionControl.applyFiltersToKodyRules',
+            'suggestionControl.severityLevelFilter',
+        ]);
+    });
+
     it('resolves the six legacy keys to their config paths', () => {
         expect(resolveReviewSetting('review.enabled').key).toBe(
             'automatedReviewActive',
@@ -59,9 +69,7 @@ describe('review settings catalog', () => {
             /'true' or 'false'/,
         );
 
-        const num = resolveReviewSetting(
-            'suggestionControl.severityLimits.low',
-        );
+        const num = resolveReviewSetting('reviewCadence.timeWindow');
         expect(parseReviewSettingValue(num, '3')).toBe(3);
         expect(() => parseReviewSettingValue(num, '-1')).toThrow();
         expect(() => parseReviewSettingValue(num, '')).toThrow();
@@ -107,9 +115,9 @@ describe('review settings catalog', () => {
     });
 
     it('builds the partial config a save takes from a dot path', () => {
-        expect(
-            buildConfigDelta('suggestionControl.severityLimits.high', 2),
-        ).toEqual({ suggestionControl: { severityLimits: { high: 2 } } });
+        expect(buildConfigDelta('reviewCadence.timeWindow', 2)).toEqual({
+            reviewCadence: { timeWindow: 2 },
+        });
         expect(buildConfigDelta('runOnDraft', false)).toEqual({
             runOnDraft: false,
         });

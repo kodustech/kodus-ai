@@ -1,6 +1,7 @@
 import pLimit from 'p-limit';
 import type {
     UpdateSuggestionOptions,
+    KodyChangeRequestFinding,
     KodyChangeRequestRecord,
 } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import { Injectable } from '@nestjs/common';
@@ -295,12 +296,35 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                     'kodyChangeRequest.commentIds': {
                         $each: request.commentIds,
                     },
-                    ...(request.summaryCommentId
-                        ? {
-                              'kodyChangeRequest.summaryCommentIds':
-                                  request.summaryCommentId,
-                          }
-                        : {}),
+                    'kodyChangeRequest.suggestionIds': {
+                        $each: request.suggestionIds,
+                    },
+                    'kodyChangeRequest.findingComments': {
+                        $each: request.findingComments,
+                    },
+                },
+            },
+        );
+        return result.matchedCount > 0;
+    }
+
+    async addKodyChangeRequestSummary(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        requestedAt: string,
+        summaryCommentId: string,
+    ): Promise<boolean> {
+        const result = await this.pullRequestsModel.updateOne(
+            {
+                organizationId,
+                'repository.id': repositoryId,
+                'number': prNumber,
+                'kodyChangeRequest.requestedAt': requestedAt,
+            },
+            {
+                $addToSet: {
+                    'kodyChangeRequest.summaryCommentIds': summaryCommentId,
                 },
             },
         );
@@ -365,6 +389,41 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 )
                 .lean<IPullRequestWithKodyChangeRequest[]>(),
         );
+    }
+
+    async findKodyChangeRequestFindings(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        suggestionIds: string[],
+    ): Promise<KodyChangeRequestFinding[]> {
+        if (!suggestionIds.length) return [];
+        return this.pullRequestsModel
+            .aggregate<KodyChangeRequestFinding>([
+                {
+                    $match: {
+                        organizationId,
+                        'repository.id': repositoryId,
+                        'number': prNumber,
+                    },
+                },
+                { $unwind: '$files' },
+                { $unwind: '$files.suggestions' },
+                { $match: { 'files.suggestions.id': { $in: suggestionIds } } },
+                {
+                    $project: {
+                        _id: 0,
+                        suggestionId: '$files.suggestions.id',
+                        commentId: {
+                            $toString: '$files.suggestions.comment.id',
+                        },
+                        implementationStatus:
+                            '$files.suggestions.implementationStatus',
+                    },
+                },
+            ])
+            .option({ maxTimeMS: MONGO_QUERY_MAX_TIME_MS })
+            .exec();
     }
 
     //#region Create
@@ -2358,7 +2417,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                     },
                 },
                 {
-                    new: true,
+                    returnDocument: 'after',
                 },
             )
             .exec();
@@ -2752,7 +2811,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         'files.$.suggestions': suggestionWithId,
                     },
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
 
@@ -2800,7 +2859,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 filter,
                 { $set: updateData },
                 {
-                    new: true,
+                    returnDocument: 'after',
                     projection: { files: 0, commits: 0, prLevelSuggestions: 0 },
                 },
             )
@@ -2827,7 +2886,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 $push: { prLevelSuggestions: { $each: suggestions } },
                 $set: { updatedAt: new Date().toISOString() },
             },
-            { new: true },
+            { returnDocument: 'after' },
         );
         return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
     }
@@ -2857,7 +2916,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         },
                     ),
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
 
@@ -2999,7 +3058,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                               { 'file.suggestions.id': suggestionId },
                               { 'suggestion.id': suggestionId },
                           ],
-                    new: true,
+                    returnDocument: 'after',
                     // Callers that only need to know a suggestion was written
                     // skip the whole PR document coming back. Paths asked for
                     // win: dropping them would hand back only the id.

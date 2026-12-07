@@ -35,9 +35,6 @@ describe('code review settings shell helpers', () => {
                     behaviourForNewCommits: createFormattedValue('none'),
                 },
                 suggestionControl: {
-                    groupingMode: createFormattedValue('minimal'),
-                    limitationType: createFormattedValue('pr'),
-                    maxSuggestions: createFormattedValue(5),
                     severityLevelFilter: createFormattedValue('low'),
                     applyFiltersToKodyRules: createFormattedValue(false),
                 },

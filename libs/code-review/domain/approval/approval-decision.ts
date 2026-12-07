@@ -2,6 +2,7 @@ import { isFileMatchingGlob } from '@libs/common/utils/glob-utils';
 import type { CodeReviewConfig } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import type { ChangeRiskAssessment } from '../risk/assess-change-risk';
+import type { RiskAssessmentResult } from '../risk/risk-assessment';
 
 export interface ApprovalPolicy {
     /** Any configured label matches. When authors are also set, both groups apply. */
@@ -20,11 +21,48 @@ export type ApprovalRiskAssessment = ChangeRiskAssessment;
 export interface ApprovalDecision {
     kind: 'approve' | 'hold' | 'out-of-scope' | 'disabled';
     reason: string;
+    requiresHumanApproval?: true;
     matchedPolicy?: { id: string; name: string };
     policies?: import('./approval-policies').ApprovalPolicyResult[];
     reviewedHeadSha?: string;
     reviewedBaseSha?: string;
     reviewedMetadataKey?: string;
+    /** Only risk held it: every other condition would have approved. */
+    heldBy?: 'risk';
+}
+
+/**
+ * The old approval levels, projected from the shared assessment for persisted
+ * executions and the approval cron. Shared consumers read riskAssessment.
+ */
+export function approvalRiskFromShared(
+    sharedRisk: RiskAssessmentResult | undefined,
+    headSha: string,
+): ApprovalRiskAssessment {
+    return {
+        level:
+            sharedRisk?.status === 'assessed'
+                ? sharedRisk.riskIdentified
+                    ? 'high'
+                    : 'low'
+                : 'unknown',
+        reason:
+            sharedRisk && sharedRisk.status !== 'disabled'
+                ? sharedRisk.reason
+                : 'Risk assessment is unavailable.',
+        reviewedHeadSha:
+            sharedRisk?.status === 'assessed'
+                ? sharedRisk.snapshot.headSha
+                : headSha,
+        areaMapVersion:
+            sharedRisk?.status === 'assessed'
+                ? sharedRisk.areaMapVersion
+                : undefined,
+        failure:
+            sharedRisk?.status === 'unavailable'
+                ? sharedRisk.failure
+                : undefined,
+    };
 }
 
 const normalized = (value: string) => value.trim().toLocaleLowerCase('en-US');
@@ -144,6 +182,7 @@ export function evaluateApproval(input: {
     if (!scope.matches) {
         return {
             kind: 'out-of-scope',
+            requiresHumanApproval: true,
             reason: scope.reason ?? 'The PR is outside the approval scope.',
         };
     }
@@ -155,6 +194,7 @@ export function evaluateApproval(input: {
     if (matchingSensitivePath) {
         return {
             kind: 'hold',
+            requiresHumanApproval: true,
             reason: `The PR changes a team-marked sensitive path: ${matchingSensitivePath}.`,
         };
     }
@@ -173,12 +213,15 @@ export function evaluateApproval(input: {
         return {
             kind: 'hold',
             reason: 'Kody could not assess risk for the current PR head.',
+            heldBy: 'risk',
         };
     }
     if (input.risk.level !== 'low') {
         return {
             kind: 'hold',
+            requiresHumanApproval: true,
             reason: input.risk.reason || 'The PR needs a human risk review.',
+            heldBy: 'risk',
         };
     }
     return {

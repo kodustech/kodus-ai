@@ -189,7 +189,8 @@ export class LinearTracker extends McpTaskTracker {
     protected async documentText(id: string): Promise<string | undefined> {
         const payload = await this.session.call('get_document', { id });
         const doc = recordsIn(payload).find((record) => record.id === id);
-        return doc ? textField(doc, ['content']) : undefined;
+        // Found but blank is read, not missing (`relate` tells them apart).
+        return doc ? (textField(doc, ['content']) ?? '') : undefined;
     }
 
     private loadTools(): Promise<MCPToolRaw[]> {

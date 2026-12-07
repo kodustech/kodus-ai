@@ -15,7 +15,10 @@ describe('PullRequestHandlerService.getRebaseInterdiff', () => {
 
     const unchanged = { filename: 'src/same.ts', patch: '@@ -1 +1 @@\n-a\n+b' };
     const before = { filename: 'src/edited.ts', patch: '@@ -1 +1 @@\n-c\n+d' };
-    const after = { filename: 'src/edited.ts', patch: '@@ -5 +5 @@\n-c\n+e' };
+    const after = {
+        filename: 'src/edited.ts',
+        patch: '@@ -5 +5,2 @@\n-c\n+d\n+e',
+    };
 
     const makeService = (previous: unknown[] | null, current: unknown[]) => {
         const codeManagementService = {
@@ -51,14 +54,44 @@ describe('PullRequestHandlerService.getRebaseInterdiff', () => {
             baseBranch: 'main',
             headSha: 'old-head',
         });
-        // `-c` was already removed before the rebase; only `+e` is new.
+        // `-c` and `+d` were already there before the rebase; only `+e` is new.
         expect(result?.files).toEqual([
             expect.objectContaining({
                 filename: 'src/edited.ts',
-                patch: '@@ -5,0 +5 @@\n+e',
+                patch: '@@ -5,1 +5,2 @@\n d\n+e',
             }),
         ]);
         expect(result?.unchangedFiles).toEqual(['src/same.ts']);
+        expect(result?.previousDiffBase).toBe('base_branch');
+    });
+
+    // #2872: a stacked PR's base branch can be rewritten after the review; its
+    // tip then reads the lower PR's files into the earlier diff.
+    it('reads the earlier diff against the base commit the review saw', async () => {
+        const { service, codeManagementService } = makeService(
+            [unchanged, before],
+            [unchanged, after],
+        );
+
+        const result = await service.getRebaseInterdiff(
+            orgData,
+            repository,
+            pullRequest,
+            'old-head',
+            'base-at-review',
+        );
+
+        expect(
+            codeManagementService.getPullRequestFilesAtCommit,
+        ).toHaveBeenCalledWith({
+            organizationAndTeamData: orgData,
+            repository,
+            prNumber: 42,
+            baseBranch: 'main',
+            baseSha: 'base-at-review',
+            headSha: 'old-head',
+        });
+        expect(result?.previousDiffBase).toBe('reviewed_sha');
     });
 
     it('returns null when the earlier diff is unavailable', async () => {

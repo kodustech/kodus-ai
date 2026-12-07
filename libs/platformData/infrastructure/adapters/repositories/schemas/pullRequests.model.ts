@@ -18,6 +18,11 @@ import { RELEASE_INDEX } from '@libs/core/infrastructure/database/mongo/release-
     timestamps: true,
 })
 export class PullRequestsModel extends CoreDocument {
+    /** Set by mongoose (`timestamps: true`); declared so filters, sorts and
+     *  writes that name them type-check. Emits nothing. */
+    declare createdAt?: Date;
+    declare updatedAt?: Date;
+
     @Prop({ type: Object, required: false, default: null })
     public approvalReasonDeliveryFailure?: IApprovalReasonDeliveryFailure | null;
 
@@ -119,6 +124,7 @@ export class PullRequestsModel extends CoreDocument {
             };
             priorityStatus: PriorityStatus;
             deliveryStatus: DeliveryStatus;
+            executionId?: string;
             brokenKodyRulesIds?: string[];
             implementationStatus: {
                 type: string;
@@ -190,6 +196,9 @@ export class PullRequestsModel extends CoreDocument {
     @Prop({ type: Array, required: false })
     public prLevelSuggestions: Array<{
         id: string;
+        relevantFile?: string;
+        repeatClaim?: string;
+        repeatClaims?: Array<{ file: string; claim: string }>;
         suggestionContent: string;
         fullExplanation?: string;
         oneSentenceSummary: string;
@@ -198,6 +207,7 @@ export class PullRequestsModel extends CoreDocument {
         brokenKodyRulesIds?: string[];
         priorityStatus?: PriorityStatus;
         deliveryStatus: DeliveryStatus;
+        executionId?: string;
         comment?: {
             id: number;
             pullRequestReviewId: number;

@@ -2,11 +2,16 @@
 # `# syntax=...` on line 1 enables BuildKit features like `--mount=type=cache`
 # and `--mount=type=secret`. Requires BuildKit (default in Docker 23+).
 
-# Global ARG — must be declared before the first FROM so it can be used in
-# the `oven/bun:${BUN_VERSION}-debian` stage below.
+# Global ARGs — must be declared before the first FROM so the stages below
+# can use them.
 ARG BUN_VERSION=1.2.12
+# Alpine (musl): far fewer packages than Debian slim, so far fewer CVEs to
+# carry. Everything the runtime ships was checked on musl: bun (its -alpine
+# build), betterleaks and osv-scanner (static), ast-grep (glibc-only release,
+# runs through gcompat), @datadog/pprof (musl prebuild) and kodus-graph.
+ARG NODE_IMAGE=docker.io/library/node:24.23.0-alpine3.24
 
-FROM docker.io/library/node:22.23.4-slim AS base
+FROM ${NODE_IMAGE} AS base
 WORKDIR /usr/src/app
 
 ARG API_CLOUD_MODE=false
@@ -22,16 +27,7 @@ ENV SENTRY_RELEASE=${RELEASE_VERSION}
 # Inherited by `deps` and `prod-deps` since they FROM base.
 ENV npm_config_fetch_timeout=600000
 
-# apt cache mounts persist /var/cache/apt and /var/lib/apt across builds so
-# repeated apt-get runs don't re-download the same .deb packages. The
-# `docker-clean` apt hook (ships in debian-slim) would delete the cache
-# after each install, defeating the mount — remove it first.
-RUN --mount=type=cache,target=/var/cache/apt,sharing=private \
-    --mount=type=cache,target=/var/lib/apt,sharing=private \
-    rm -f /etc/apt/apt.conf.d/docker-clean \
-  && apt-get update \
-  && apt-get install -y --no-install-recommends \
-    ca-certificates git python3 make g++ procps
+RUN apk add --no-cache ca-certificates git python3 make g++ procps
 
 RUN corepack disable \
   && npm i -g pnpm@10.34.1
@@ -116,7 +112,7 @@ RUN --mount=type=secret,id=npmrc,target=/root/.npmrc,required=false \
 #   - Buildx caches the pulled image; subsequent builds skip the download.
 #   - Eliminates `curl`/`unzip` installed just to delete them later.
 # BUN_VERSION is declared as a global ARG at the top of this file.
-FROM docker.io/oven/bun:${BUN_VERSION}-debian AS bun-source
+FROM docker.io/oven/bun:${BUN_VERSION}-alpine AS bun-source
 
 # The deterministic evidence pass (RunAnalyzersStage) shells out to these
 # inside the sandbox. Downloaded in their own stage so no curl lingers in the
@@ -128,8 +124,8 @@ FROM docker.io/oven/bun:${BUN_VERSION}-debian AS bun-source
 # no QEMU — only the fetched binary is target-arch.
 FROM --platform=$BUILDPLATFORM docker.io/library/debian:bookworm-slim AS analyzer-source
 ARG TARGETARCH
-ARG BETTERLEAKS_VERSION=1.8.1
-ARG OSV_SCANNER_VERSION=2.6.0
+ARG BETTERLEAKS_VERSION=1.10.1
+ARG OSV_SCANNER_VERSION=2.7.1
 ARG AST_GREP_VERSION=0.45.3
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl unzip \
@@ -150,7 +146,7 @@ RUN apt-get update \
   && unzip -o /tmp/ast-grep.zip ast-grep -d / \
   && chmod +x /ast-grep && test -s /ast-grep
 
-FROM docker.io/library/node:22.23.4-slim AS runtime-common
+FROM ${NODE_IMAGE} AS runtime-common
 LABEL org.opencontainers.image.source="https://github.com/kodustech/kodus-ai"
 WORKDIR /usr/src/app
 ENV NODE_ENV=production
@@ -167,12 +163,16 @@ ENV RELEASE_VERSION=${RELEASE_VERSION}
 ENV SENTRY_RELEASE=${RELEASE_VERSION}
 ENV PATH="/home/node/.bun/bin:${PATH}"
 
-RUN --mount=type=cache,target=/var/cache/apt,sharing=private \
-    --mount=type=cache,target=/var/lib/apt,sharing=private \
-    rm -f /etc/apt/apt.conf.d/docker-clean \
-  && apt-get update \
-  && apt-get install -y --no-install-recommends \
-    ca-certificates procps git ripgrep
+# `apk upgrade` takes the distro's security fixes released after the base
+# image was built. gcompat lets the glibc-only ast-grep release run on musl.
+# The rest keeps the GNU tools the Debian image had, so nothing that ran there
+# changes behavior on busybox: the local sandbox and the agent's exec tool run
+# grep/find/cat/head/tail/wc (ALLOWED_PROGRAMS in local-sandbox.service.ts;
+# busybox grep reads stdin when given no path and lacks --include/-P), and the
+# bash scripts shipped under scripts/ are run in the container by operators.
+RUN apk upgrade --no-cache \
+  && apk add --no-cache ca-certificates procps git ripgrep gcompat \
+    grep findutils coreutils bash sed gawk tar gzip which
 
 # Copy the bun binary from the official image.
 COPY --from=bun-source /usr/local/bin/bun /usr/local/bin/bun

@@ -1,4 +1,6 @@
+import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
+import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import { createLogger } from '@libs/core/log/logger';
 import pLimit from 'p-limit';
 
@@ -24,6 +26,7 @@ import {
     isFileMatchingGlobCaseInsensitive,
 } from '@libs/common/utils/glob-utils';
 import {
+    CreateAuthIntegrationResult,
     CreateAuthIntegrationStatus,
     IntegrationCategory,
     IntegrationConfigKey,
@@ -42,7 +45,10 @@ import {
     AUTH_INTEGRATION_SERVICE_TOKEN,
     IAuthIntegrationService,
 } from '@libs/integrations/domain/authIntegrations/contracts/auth-integration.service.contracts';
-import { BitbucketAuthDetail } from '@libs/integrations/domain/authIntegrations/types/bitbucket-auth-detail.type';
+import {
+    BitbucketAuthDetail,
+    isDataCenterAuth,
+} from '@libs/integrations/domain/authIntegrations/types/bitbucket-auth-detail.type';
 import {
     IIntegrationConfigService,
     INTEGRATION_CONFIG_SERVICE_TOKEN,
@@ -127,6 +133,7 @@ import {
 } from '../code-management-defaults.constants';
 import { formatBitbucketSuggestionBody } from '@libs/common/utils/codeManagement/bitbucket-suggestion-comment';
 import { attachRepliesToComments } from './bitbucket-comment-threads';
+import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
 import {
     getTranslationsForLanguageByCategory,
     TranslationsCategory,
@@ -139,6 +146,10 @@ import {
     WebhookSetupResult,
 } from '../webhook-setup/webhook-setup';
 import { recordWebhookSetupOutcome } from '../webhook-setup/webhook-setup-failures.service';
+import {
+    logIntegrationLinkFailure,
+    toIntegrationLinkError,
+} from '../integration-link-error';
 
 /** Bound on the pages `readAllPages` follows before calling a read incomplete. */
 const MAX_PAGES = 200;
@@ -1367,6 +1378,7 @@ export class BitbucketCloudService implements Omit<
                 team: {
                     uuid: organizationAndTeamData.teamId,
                 },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.BITBUCKET,
             });
 
@@ -1674,10 +1686,14 @@ export class BitbucketCloudService implements Omit<
                     organizationAndTeamData,
                     IntegrationConfigKey.REPOSITORIES,
                 ),
+                // Team-scoped: the router sends a team with no pair here,
+                // and it must not read another team's Data Center pair.
                 this.integrationService.findOne({
                     organization: {
                         uuid: organizationAndTeamData.organizationId,
                     },
+                    team: { uuid: organizationAndTeamData.teamId },
+                    ...connectionScope(organizationAndTeamData),
                     status: true,
                     platform: PlatformType.BITBUCKET,
                 }),
@@ -2335,6 +2351,7 @@ export class BitbucketCloudService implements Omit<
             repository,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         } = params;
 
@@ -2351,14 +2368,18 @@ export class BitbucketCloudService implements Omit<
             const bitbucketAPI =
                 this.instanceBitbucketApi(bitbucketAuthDetails);
 
-            const pr = await bitbucketAPI.pullrequests
-                .get({
-                    pull_request_id: prNumber,
-                    repo_slug: `{${repo.id}}`,
-                    workspace: `{${repo.workspaceId}}`,
-                })
-                .then((res) => res.data);
-            const destination = pr.destination?.commit?.hash;
+            // The destination the review saw, when known: the PR's live one
+            // moves when its target branch is rewritten, as a stacked PR's
+            // lower branch is (#2872).
+            const destination =
+                baseSha ||
+                (await bitbucketAPI.pullrequests
+                    .get({
+                        pull_request_id: prNumber,
+                        repo_slug: `{${repo.id}}`,
+                        workspace: `{${repo.workspaceId}}`,
+                    })
+                    .then((res) => res.data?.destination?.commit?.hash));
             if (!destination) {
                 throw new Error('PR has no destination commit');
             }
@@ -2393,6 +2414,7 @@ export class BitbucketCloudService implements Omit<
                     repositoryId: repository?.id,
                     prNumber,
                     baseBranch,
+                    baseSha,
                     headSha,
                     reason: 'compare_failed',
                 },
@@ -2597,6 +2619,7 @@ export class BitbucketCloudService implements Omit<
         repository: { name: string; id: string };
         file: any;
         pullRequest: any;
+        throwOnReadError?: boolean;
     }): Promise<any | null> {
         try {
             const { organizationAndTeamData, repository, file, pullRequest } =
@@ -2687,6 +2710,9 @@ export class BitbucketCloudService implements Omit<
                     params,
                 },
             });
+            if (params.throwOnReadError && isTransientProviderError(error)) {
+                throw error;
+            }
             return null;
         }
     }
@@ -3346,14 +3372,15 @@ export class BitbucketCloudService implements Omit<
         username?: string;
         email?: string;
         host?: string;
-    }): Promise<{ success: boolean; status?: CreateAuthIntegrationStatus }> {
+        newConnection?: boolean;
+    }): Promise<CreateAuthIntegrationResult> {
         try {
             let res: {
                 success: boolean;
                 status?: CreateAuthIntegrationStatus;
             } = { success: true, status: CreateAuthIntegrationStatus.SUCCESS };
             if (params && params?.authMode === AuthMode.OAUTH) {
-                throw new Error(
+                throw new BadRequestException(
                     'Authenticating on Bitbucket via OAuth not implemented',
                 );
             } else if (
@@ -3367,19 +3394,20 @@ export class BitbucketCloudService implements Omit<
                     username: params.username,
                     email: params.email,
                     host: params.host,
+                    newConnection: params.newConnection,
                 });
             } else if (params && params?.authMode === AuthMode.BASIC) {
                 // Basic is how a Data Center host authenticates (#2570): there
                 // is nothing here to check it against, and the initial success
                 // above would report a connection that was never made.
-                throw new Error(
+                throw new BadRequestException(
                     'Bitbucket Cloud authenticates with a token, not a username and password',
                 );
             } else {
                 // Token auth with no token, or no auth mode at all: neither
                 // branch above ran, so nothing was authenticated and the
                 // initial success is not a connection (#2570).
-                throw new Error(
+                throw new BadRequestException(
                     'A token is required to connect Bitbucket Cloud',
                 );
             }
@@ -3390,19 +3418,9 @@ export class BitbucketCloudService implements Omit<
 
             return res;
         } catch (err) {
-            this.logger.error({
-                message: 'Error to create auth integration',
-                context: BitbucketCloudService.name,
-                serviceName: 'BitbucketCloudService createAuthIntegration',
-                error: err,
-                // Named fields only: params carries the PAT.
-                metadata: {
-                    organizationAndTeamData: params?.organizationAndTeamData,
-                    authMode: params?.authMode,
-                    host: params?.host,
-                },
-            });
-            throw new BadRequestException(err);
+            // authenticateWithToken logged its own failure; the exception
+            // filter logs this answer.
+            throw toIntegrationLinkError(err, 'Bitbucket Cloud');
         }
     }
 
@@ -3471,6 +3489,7 @@ export class BitbucketCloudService implements Omit<
                     uuid: params.organizationAndTeamData.organizationId,
                 },
                 team: { uuid: params.organizationAndTeamData.teamId },
+                ...connectionScope(params.organizationAndTeamData),
                 platform: PlatformType.BITBUCKET,
             });
 
@@ -3553,6 +3572,7 @@ export class BitbucketCloudService implements Omit<
                         uuid: organizationAndTeamData.organizationId,
                     },
                     team: { uuid: organizationAndTeamData.teamId },
+                    ...connectionScope(organizationAndTeamData),
                     platform: PlatformType.BITBUCKET,
                 })
             )?.uuid;
@@ -4204,6 +4224,7 @@ export class BitbucketCloudService implements Omit<
             const integration = await this.integrationService.findOne({
                 organization: { uuid: organizationAndTeamData.organizationId },
                 team: { uuid: organizationAndTeamData.teamId },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.BITBUCKET,
             });
 
@@ -4239,7 +4260,8 @@ export class BitbucketCloudService implements Omit<
         token: string;
         email?: string;
         host?: string;
-    }): Promise<{ success: boolean; status?: CreateAuthIntegrationStatus }> {
+        newConnection?: boolean;
+    }): Promise<CreateAuthIntegrationResult> {
         try {
             const { organizationAndTeamData, token, username, email } = params;
 
@@ -4257,7 +4279,9 @@ export class BitbucketCloudService implements Omit<
                 testResponse.status === 401 ||
                 !testResponse.data
             ) {
-                throw new Error('Bitbucket failed to validate the PAT.');
+                throw new BadRequestException(
+                    'Bitbucket failed to validate the PAT.',
+                );
             }
 
             const checkRepos = await this.checkRepositoryPermissions({
@@ -4271,14 +4295,6 @@ export class BitbucketCloudService implements Omit<
                 return checkRepos;
             }
 
-            const integration = await this.integrationService.findOne({
-                organization: {
-                    uuid: organizationAndTeamData.organizationId,
-                },
-                team: { uuid: organizationAndTeamData.teamId },
-                platform: PlatformType.BITBUCKET,
-            });
-
             const authDetails: BitbucketAuthDetail = {
                 username: username,
                 appPassword: encrypt(token),
@@ -4287,31 +4303,31 @@ export class BitbucketCloudService implements Omit<
                 host: params.host,
             };
 
-            await this.handleIntegration(
-                integration,
+            const integrationId = await this.handleIntegration(
                 authDetails,
                 organizationAndTeamData,
+                { newConnection: params?.newConnection },
             );
 
             return {
                 success: true,
                 status: CreateAuthIntegrationStatus.SUCCESS,
+                integrationId,
             };
         } catch (err) {
-            this.logger.error({
-                message: 'Error to authenticate with token',
+            const linkError = toIntegrationLinkError(err, 'Bitbucket Cloud');
+            logIntegrationLinkFailure(this.logger, {
+                provider: 'Bitbucket Cloud',
                 context: BitbucketCloudService.name,
-                serviceName: 'BitbucketCloudService authenticateWithToken',
-                error: err,
+                err,
+                linkError,
                 // Named fields only: params carries the PAT.
                 metadata: {
                     organizationAndTeamData: params?.organizationAndTeamData,
                     host: params?.host,
                 },
             });
-            throw new BadRequestException(
-                'Error authenticating with Bitbucket PAT.',
-            );
+            throw linkError;
         }
     }
 
@@ -4358,21 +4374,26 @@ export class BitbucketCloudService implements Omit<
         }
     }
 
+    /** Saves the credentials on their connection; answers its id. */
     async handleIntegration(
-        integration: IntegrationEntity | null,
         authDetails: BitbucketAuthDetail,
         organizationAndTeamData: OrganizationAndTeamData,
-    ): Promise<void> {
-        if (!integration) {
-            await this.addAccessToken(organizationAndTeamData, authDetails);
-        } else {
-            await this.updateAuthIntegration({
+        options: { newConnection?: boolean } = {},
+    ): Promise<string | undefined> {
+        const integration =
+            await this.integrationService.saveCodeManagementAuth(
                 organizationAndTeamData,
-                authIntegrationId: integration?.authIntegration?.uuid,
-                integrationId: integration?.uuid,
+                PlatformType.BITBUCKET,
                 authDetails,
-            });
-        }
+                {
+                    // A Data Center credential before this one on the same
+                    // connection: its repository ids are that server's, and it
+                    // must pick Cloud's.
+                    resetsSelection: (previous) => isDataCenterAuth(previous),
+                    newConnection: options.newConnection,
+                },
+            );
+        return integration?.uuid;
     }
 
     async addAccessToken(
@@ -5175,6 +5196,66 @@ export class BitbucketCloudService implements Omit<
         }
     }
 
+    async getAnsweredReviewThreadRootIds(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<Set<string> | null> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+        try {
+            const bitbucketAuthDetail = await this.getAuthDetails(
+                organizationAndTeamData,
+            );
+            if (!bitbucketAuthDetail) return null;
+
+            const workspace = await this.getWorkspaceFromRepository(
+                organizationAndTeamData,
+                repository.id,
+            );
+            if (!workspace) return null;
+
+            const bitbucketAPI = this.instanceBitbucketApi(bitbucketAuthDetail);
+
+            const comments = await bitbucketAPI.pullrequests
+                .listComments({
+                    repo_slug: `{${repository.id}}`,
+                    workspace: `{${workspace}}`,
+                    pull_request_id: prNumber,
+                    // Bitbucket's largest page: half the requests on a long PR.
+                    pagelen: 100,
+                })
+                .then((res) => this.getPaginatedResults(bitbucketAPI, res));
+
+            // Inline and PR-level findings alike are saved under the root
+            // comment's id; a reply under Kody's prompt reply still counts.
+            return answeredThreadRootIds(
+                attachRepliesToComments(comments as any[])
+                    .filter((comment) => !comment?.parent)
+                    .map((comment) => ({
+                        rootIds: [comment.id],
+                        replies: comment.replies
+                            .filter((reply: any) => reply?.deleted !== true)
+                            .map((reply: any) => ({
+                                body: reply?.content?.raw,
+                            })),
+                    })),
+            );
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read answered review threads for PR#${prNumber}`,
+                context: BitbucketCloudService.name,
+                error,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                    repositoryId: repository?.id,
+                    prNumber,
+                },
+            });
+            return null;
+        }
+    }
+
     /**
     this function is used to get all the results from a paginated response
     it will keep making requests to the next page until there are no more pages
@@ -5626,7 +5707,21 @@ export class BitbucketCloudService implements Omit<
                     return;
                 }
 
-                for (const repo of repositories) {
+                // The hook URL is shared: a repository another connection
+                // still lists keeps it.
+                const integrationId = (
+                    authDetails as { integrationId?: string }
+                ).integrationId;
+                const listedElsewhere = integrationId
+                    ? await this.integrationConfigService.repositoryIdsListedByOtherConnections(
+                          params.organizationAndTeamData.organizationId,
+                          integrationId,
+                      )
+                    : new Set<string>();
+
+                for (const repo of (repositories ?? []).filter(
+                    (r) => !listedElsewhere.has(String(r?.id)),
+                )) {
                     try {
                         const existingHooks = await bitbucketAPI.webhooks
                             .listForRepo({

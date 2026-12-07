@@ -60,7 +60,7 @@ worker 在首次连接时创建 `workflow.jobs.*` 队列。如果它从未启动
 
 - **PostgreSQL**（带 pgvector 扩展）：应用数据、工作流作业和 outbox、每个仓库的 AST graph，以及 MCP Manager 和 analytics warehouse 的 schema。
 - **MongoDB**：pull request 和审查数据、Kody Rules 以及沙箱租约。
-- **RabbitMQ**：worker 发布和消费的作业队列。Kodus RabbitMQ 镜像内置了延迟消息交换插件，并创建了 `kodus-ai` 和 `kodus-ast` 虚拟主机。如果您使用自己的 broker，请启用 `rabbitmq_delayed_message_exchange` 插件，创建这两个虚拟主机，并设置 `consumer_timeout = 7200000`。
+- **RabbitMQ**：worker 发布和消费的作业队列。Kodus RabbitMQ 镜像会创建 `kodus-ai` 和 `kodus-ast` 虚拟主机。如果您使用自己的 broker，请创建这两个虚拟主机，并设置 `consumer_timeout = 7200000`。重试在带 TTL 的队列中等待，因此 broker 无需任何插件；Kodus 2.2.19 及更早版本还需要 `rabbitmq_delayed_message_exchange` 插件。
 
 使用 Docker Compose 时，您可以让 Kodus 指向自己的 PostgreSQL、MongoDB 或 RabbitMQ；参阅[安装](/zh/how_to_deploy/deploy_kodus/generic_vm#数据库配置)。
 

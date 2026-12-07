@@ -23,9 +23,6 @@ const MOCK_DEFAULTS = {
         business_logic: false,
     },
     suggestionControl: {
-        groupingMode: 'file',
-        limitationType: 'by_file',
-        maxSuggestions: 15,
         severityLevelFilter: 'all',
         applyFiltersToKodyRules: false,
     },
@@ -104,6 +101,63 @@ describe('CodeReviewConfigLogHandler', () => {
             expect(data[0].description).toContain('Run on Draft');
         });
 
+        it('logs turning conversation.implicitReplies off', async () => {
+            await callHandler(
+                { conversation: { implicitReplies: true } },
+                { conversation: { implicitReplies: false } },
+            );
+
+            const data = extractChangedData(mockUnified.saveLogEntry);
+            expect(data).toHaveLength(1);
+            expect(data[0].description).toEqual(
+                'User user@test.com changed Implicit Replies from enabled to disabled',
+            );
+        });
+
+        it('logs a repository toggle while the global level is off', async () => {
+            const repoLevel = {
+                configLevel: ConfigLevel.REPOSITORY,
+                repository: { id: 'repo-1', name: 'athena' },
+                parentConfig: { conversation: { implicitReplies: false } },
+            };
+
+            await callHandler(
+                {},
+                { conversation: { implicitReplies: true } },
+                repoLevel,
+            );
+            // Back to the global value: the override is removed from the delta.
+            await callHandler(
+                { conversation: { implicitReplies: true } },
+                {},
+                repoLevel,
+            );
+
+            const [on, off] = mockUnified.saveLogEntry.mock.calls.map(
+                ([entry]: any) => entry.changedData,
+            );
+            expect(on[0].description).toEqual(
+                'User user@test.com changed Implicit Replies from disabled to enabled',
+            );
+            expect(off[0].description).toEqual(
+                'User user@test.com changed Implicit Replies from enabled to disabled',
+            );
+        });
+
+        it('does not log a repository override equal to its parent', async () => {
+            await callHandler(
+                {},
+                { runOnDraft: true },
+                {
+                    configLevel: ConfigLevel.REPOSITORY,
+                    repository: { id: 'repo-1', name: 'athena' },
+                    parentConfig: { runOnDraft: true },
+                },
+            );
+
+            expect(mockUnified.saveLogEntry).not.toHaveBeenCalled();
+        });
+
         it('detects languageResultPrompt string change', async () => {
             await callHandler(
                 { languageResultPrompt: 'English' },
@@ -158,39 +212,20 @@ describe('CodeReviewConfigLogHandler', () => {
     // ─── Suggestion control ───
 
     describe('suggestion control', () => {
-        it('detects groupingMode change', async () => {
+        it('writes no entry when only retired keys drop out', async () => {
             await callHandler(
-                { suggestionControl: { groupingMode: 'file' } },
-                { suggestionControl: { groupingMode: 'full' } },
+                {
+                    suggestionControl: {
+                        groupingMode: 'full',
+                        limitationType: 'pr',
+                        maxSuggestions: 3,
+                        severityLimits: { high: 2 },
+                    },
+                },
+                { suggestionControl: {} },
             );
 
-            const data = extractChangedData(mockUnified.saveLogEntry);
-            expect(data).toHaveLength(1);
-            expect(data[0].description).toContain('Grouping Mode');
-        });
-
-        it('detects limitationType change', async () => {
-            await callHandler(
-                { suggestionControl: { limitationType: 'by_file' } },
-                { suggestionControl: { limitationType: 'by_pr' } },
-            );
-
-            const data = extractChangedData(mockUnified.saveLogEntry);
-            expect(data).toHaveLength(1);
-            expect(data[0].description).toContain('Limitation Type');
-        });
-
-        it('detects maxSuggestions numeric change', async () => {
-            await callHandler(
-                { suggestionControl: { maxSuggestions: 15 } },
-                { suggestionControl: { maxSuggestions: 25 } },
-            );
-
-            const data = extractChangedData(mockUnified.saveLogEntry);
-            expect(data).toHaveLength(1);
-            expect(data[0].description).toContain('Max Suggestions');
-            expect(data[0].description).toContain('15');
-            expect(data[0].description).toContain('25');
+            expect(mockUnified.saveLogEntry).not.toHaveBeenCalled();
         });
 
         it('detects severityLevelFilter change', async () => {
@@ -700,29 +735,50 @@ describe('CodeReviewConfigLogHandler — deterministic units', () => {
         });
     });
 
-    // ─── resolveWithDefaults ───
+    // ─── resolveAgainstParent ───
 
-    describe('resolveWithDefaults', () => {
+    describe('resolveAgainstParent', () => {
         it('returns the defaults unchanged when the delta is null', () => {
-            const result = h().resolveWithDefaults(null);
+            const result = h().resolveAgainstParent(null);
             expect(result.pullRequestApprovalActive).toBe(false);
-            expect(result.suggestionControl.maxSuggestions).toBe(15);
+            expect(result.suggestionControl.severityLevelFilter).toBe('all');
             expect(result.summary.behaviourForExistingDescription).toBe(
                 'concatenate',
             );
         });
 
         it('overlays the delta on top of the defaults (nested merge preserved)', () => {
-            const result = h().resolveWithDefaults({
+            const result = h().resolveAgainstParent({
                 pullRequestApprovalActive: true,
-                suggestionControl: { maxSuggestions: 42 },
+                suggestionControl: { severityLevelFilter: 'high' },
             });
 
             expect(result.pullRequestApprovalActive).toBe(true);
             // overridden nested key
-            expect(result.suggestionControl.maxSuggestions).toBe(42);
+            expect(result.suggestionControl.severityLevelFilter).toBe('high');
             // sibling nested key survives from defaults
-            expect(result.suggestionControl.groupingMode).toBe('file');
+            expect(result.suggestionControl.applyFiltersToKodyRules).toBe(
+                false,
+            );
+        });
+
+        it('fills a key the delta leaves out from the parent, not the defaults', () => {
+            const result = h().resolveAgainstParent(
+                { pullRequestApprovalActive: true },
+                {
+                    runOnDraft: true,
+                    suggestionControl: { severityLevelFilter: 'critical' },
+                },
+            );
+
+            expect(result.pullRequestApprovalActive).toBe(true);
+            expect(result.runOnDraft).toBe(true);
+            expect(result.suggestionControl.severityLevelFilter).toBe(
+                'critical',
+            );
+            expect(result.suggestionControl.applyFiltersToKodyRules).toBe(
+                false,
+            );
         });
     });
 

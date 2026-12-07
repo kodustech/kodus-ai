@@ -194,6 +194,8 @@ export type CodeSuggestion = {
     brokenKodyRulesIds?: string[];
     /** Earlier Kody suggestion on this PR that this one revises (#2039/#2020). */
     revisesSuggestionId?: string;
+    /** The review execution that produced it; absent before #2412. */
+    executionId?: string;
     clusteringInformation?: {
         type?: ClusteringType;
         relatedSuggestionsIds?: string[];
@@ -242,6 +244,20 @@ export type CodeSuggestion = {
      * list, so executeStage renders it after the formatter runs.
      */
     kodyRuleOtherLocations?: string[];
+    /**
+     * The claim of a Kody Rule finding that named a file and no line, as the
+     * repeat check saw it, before the formatter, the file citation and the
+     * rule link rewrite the text (#2420). It is posted PR-level, and the next
+     * round's repeat check compares against this, not the posted comment.
+     */
+    repeatClaim?: string;
+    /**
+     * Every `{file, claim}` folded into this finding when a rule's line-less
+     * findings on several files merge into one PR-level comment (#2420). The
+     * comment keeps one file; the repeat check of the next round needs the
+     * others to recognize their reposts.
+     */
+    repeatClaims?: Array<{ file: string; claim: string }>;
     /** Merged finding locations, rendered after the content formatter. */
     alsoFoundIn?: string[];
     /** The custom agent that produced the finding (#2172); drives its tag. */
@@ -816,17 +832,8 @@ export interface SummaryConfig {
 }
 
 export interface SuggestionControlConfig {
-    groupingMode?: GroupingModeSuggestions;
-    limitationType?: LimitationType;
-    maxSuggestions: number;
     severityLevelFilter?: SeverityLevel;
-    applyFiltersToKodyRules?: boolean; // Default: false - Applies ALL filters (severity + quantity) to Kody Rules
-    severityLimits?: {
-        low: number;
-        medium: number;
-        high: number;
-        critical: number;
-    };
+    applyFiltersToKodyRules?: boolean; // Default: false - applies the severity filter to Kody Rules too
 }
 
 /**
@@ -936,6 +943,8 @@ export type CodeReviewConfig = {
     /** When enabled, only a low-risk judgment on the reviewed head can approve. */
     approvalRiskActive?: boolean;
     approvalRiskInstructions?: string;
+    humanReviewLabelEnabled?: boolean;
+    humanReviewLabelName?: string;
     /** Explicit team vetoes, independent of the calculated area map. */
     approvalSensitivePaths?: string[];
     kodusConfigFileOverridesWebPreferences: boolean;

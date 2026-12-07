@@ -2,12 +2,19 @@ import type {
     BusinessValidationOutcome,
     BusinessValidationRequest,
     BusinessValidationResult,
+    NotJudgedTask,
+    Task,
 } from '../business-validation.types';
 import { deriveStatus } from '../judge/validation-verdict';
 import type { CheckedCommit } from '../render';
-import { matchPrevious, requirementKey, taskTextHash } from '../carry-over';
+import { matchChanges, matchPrevious, taskTextHash } from '../carry-over';
 import type { Acceptance } from '../judge/validation.types';
-import type { RunAuthor, RunTask } from './validation-run.model';
+import type {
+    RunAuthor,
+    RunNotJudged,
+    RunTask,
+    RunThinTask,
+} from './validation-run.model';
 import type {
     NewValidationRun,
     ValidationRunRecord,
@@ -31,12 +38,36 @@ export interface CommitInfo {
 }
 
 /**
+ * What a coding agent leaves on the PR itself when its commits carry no
+ * trailer: the line it adds to the description, or its branch prefix. Only
+ * marks an agent writes, never its name in a sentence ("fixes the Claude
+ * provider").
+ */
+const PR_MARKS: Array<{ name: string; body?: RegExp; branch?: RegExp }> = [
+    {
+        name: 'Claude Code',
+        body: /generated with \[?claude code\b/i,
+        branch: /^claude\//i,
+    },
+    { name: 'Codex', body: /chatgpt\.com\/codex\//i, branch: /^codex\//i },
+    {
+        name: 'Cursor',
+        body: /cursor\.com\/(?:agents|background-agent)/i,
+        branch: /^cursor\//i,
+    },
+    { name: 'Copilot agent', branch: /^copilot\//i },
+    { name: 'Devin', body: /app\.devin\.ai\/sessions\//i, branch: /^devin\//i },
+];
+
+/**
  * Who wrote the PR's code: a coding agent when its commits are authored or
- * co-authored by one, a person when they are not, unknown with no commits.
+ * co-authored by one, or the PR carries an agent's mark, a person when they
+ * are not, unknown with no commits.
  */
 export function detectAuthor(
     commits: CommitInfo[] | undefined,
     login?: string,
+    pullRequest: { body?: string; headRef?: string } = {},
 ): RunAuthor {
     if (!commits?.length) {
         return { kind: 'unknown', ...(login ? { login } : {}) };
@@ -57,6 +88,18 @@ export function detectAuthor(
             };
         }
     }
+    const marked = PR_MARKS.find(
+        (mark) =>
+            (!!mark.body && mark.body.test(pullRequest.body ?? '')) ||
+            (!!mark.branch && mark.branch.test(pullRequest.headRef ?? '')),
+    );
+    if (marked) {
+        return {
+            kind: 'agent',
+            agent: marked.name,
+            ...(login ? { login } : {}),
+        };
+    }
     return { kind: 'person', ...(login ? { login } : {}) };
 }
 
@@ -76,6 +119,9 @@ export function toRunTasks(result: BusinessValidationResult): RunTask[] {
             requirements: check.verdict.requirements ?? [],
             outOfScope: check.verdict.outOfScope ?? [],
             textHash: check.textHash ?? taskTextHash(check.task),
+            ...(check.task.unreadDocuments?.length
+                ? { unreadDocuments: check.task.unreadDocuments }
+                : {}),
         }));
     }
     return [];
@@ -94,6 +140,9 @@ type ResultFields = Pick<
     | 'unseenFiles'
     | 'attempts'
     | 'references'
+    | 'headSha'
+    | 'notJudged'
+    | 'thinTasks'
 >;
 
 /**
@@ -104,7 +153,8 @@ type ResultFields = Pick<
  * one by the match the comment's "was missing" uses (`matchPrevious`), so a
  * re-quote in other words is not a change, and AC01 fixed while AC02 broke
  * is. The commit is left out: a new push with the same verdict is the same
- * result.
+ * result. It only decides how out-of-scope changes match: by their files on
+ * the same commit, by their text across commits (`matchOutOfScope`).
  */
 export function sameResult(
     previous: ResultFields,
@@ -116,9 +166,16 @@ export function sameResult(
     const before = new Map(
         (previous.tasks ?? []).map((t) => [`${t.tracker}:${t.id}`, t]),
     );
+    const sameCommit = !!previous.headSha && previous.headSha === next.headSha;
     return (next.tasks ?? []).every((task) => {
         const prior = before.get(`${task.tracker}:${task.id}`);
-        return !!prior && sameTaskVerdict(prior, task);
+        return (
+            !!prior &&
+            sameTaskVerdict(prior, task, sameCommit) &&
+            // What was left unread is part of the result (#2724).
+            JSON.stringify(prior.unreadDocuments ?? []) ===
+                JSON.stringify(task.unreadDocuments ?? [])
+        );
     });
 }
 
@@ -148,6 +205,14 @@ function outlineKey(run: ResultFields): string {
             )
             .sort(),
         [...(run.unseenFiles ?? [])].sort(),
+        // A task left unchecked is part of the result (#2747).
+        (run.notJudged ?? []).map((t) => `${t.tracker}|${t.id}`).sort(),
+        // So is a task too thin to check, and what Kody didn't read of it.
+        (run.thinTasks ?? [])
+            .map((t) =>
+                [t.tracker, t.id, ...(t.unreadDocuments ?? [])].join('|'),
+            )
+            .sort(),
     ]);
 }
 
@@ -166,7 +231,11 @@ function acceptanceKey(accepted: Acceptance | undefined): string {
         : 'none';
 }
 
-function sameTaskVerdict(before: RunTask, now: RunTask): boolean {
+function sameTaskVerdict(
+    before: RunTask,
+    now: RunTask,
+    sameCommit: boolean,
+): boolean {
     const was = before.requirements ?? [];
     const is = now.requirements ?? [];
     if (was.length !== is.length) {
@@ -186,15 +255,30 @@ function sameTaskVerdict(before: RunTask, now: RunTask): boolean {
             acceptanceKey(prior.accepted) === acceptanceKey(r.accepted)
         );
     });
-    const changes = (run: RunTask) =>
-        (run.outOfScope ?? [])
-            .map(
-                (o) =>
-                    `${requirementKey(o.change)}:${acceptanceKey(o.accepted)}`,
-            )
-            .sort()
-            .join('\n');
-    return sameRequirements && changes(before) === changes(now);
+    // An out-of-scope change is the same one by the match a re-check uses to
+    // carry its acceptance (`matchChanges`): on one commit the judge rewords
+    // it, or splits or merges it by file (QA of #2788), and the files stay.
+    // Each side's changes must all be accounted for.
+    const wasChanges = before.outOfScope ?? [];
+    const isChanges = now.outOfScope ?? [];
+    const matchedChanges = matchChanges(isChanges, wasChanges, {
+        sameCommit,
+    });
+    const accountedFor = new Set<number>();
+    const sameChanges =
+        isChanges.every((c, i) => {
+            const earlier = matchedChanges[i] ?? [];
+            earlier.forEach((j) => accountedFor.add(j));
+            return (
+                earlier.length > 0 &&
+                earlier.every(
+                    (j) =>
+                        acceptanceKey(wasChanges[j].accepted) ===
+                        acceptanceKey(c.accepted),
+                )
+            );
+        }) && accountedFor.size === wasChanges.length;
+    return sameRequirements && sameChanges;
 }
 
 export function buildRun(
@@ -217,6 +301,9 @@ export function buildRun(
         repositoryId: request.repository?.id,
         repositoryName: request.repository?.name,
         pullRequestNumber: request.pullRequest?.number,
+        ...(request.pullRequest?.title
+            ? { pullRequestTitle: request.pullRequest.title }
+            : {}),
         platformType: request.platformType,
         door: request.door,
         ...(extra.trigger ? { trigger: extra.trigger } : {}),
@@ -224,6 +311,9 @@ export function buildRun(
         ...(extra.previewId ? { previewId: extra.previewId } : {}),
         outcome: outcome.kind,
         ...(outcome.kind === 'skipped' ? { skipReason: outcome.reason } : {}),
+        ...(outcome.kind === 'skipped' && outcome.timeout
+            ? { timeout: outcome.timeout }
+            : {}),
         ...(outcome.kind === 'validated' ? { passed: outcome.passed } : {}),
         ...(outcome.kind === 'task_required' ||
         (outcome.kind === 'task_missing' && outcome.required)
@@ -240,6 +330,14 @@ export function buildRun(
         trackers: result.trackers,
         tasks: toRunTasks(result),
         unseenFiles: outcome.kind === 'validated' ? outcome.unseenFiles : [],
+        ...((outcome.kind === 'validated' ||
+            outcome.kind === 'task_too_thin') &&
+        outcome.notJudged?.length
+            ? { notJudged: outcome.notJudged.map(toRunNotJudged) }
+            : {}),
+        ...(outcome.kind === 'validated' && outcome.thinTasks.length
+            ? { thinTasks: outcome.thinTasks.map(toRunThinTask) }
+            : {}),
         ...(extra.author ? { author: extra.author } : {}),
         // The PR is waiting on the tracker, not on its author (UC-22). A CLI
         // check never comments on the PR, so nothing re-checks it.
@@ -258,7 +356,15 @@ export function buildRun(
 /** A validated outcome rebuilt from a recorded run, to re-render it after an acceptance. */
 export function outcomeFromRun(
     tasks: RunTask[],
-    unseenFiles: string[] = [],
+    {
+        unseenFiles = [],
+        notJudged = [],
+        thinTasks = [],
+    }: {
+        unseenFiles?: string[];
+        notJudged?: RunNotJudged[];
+        thinTasks?: RunThinTask[];
+    } = {},
 ): Extract<BusinessValidationOutcome, { kind: 'validated' }> {
     const checks = tasks.map((t) => {
         const verdict = {
@@ -280,6 +386,9 @@ export function outcomeFromRun(
                 title: t.title,
                 url: t.url,
                 updatedAt: t.updatedAt,
+                ...(t.unreadDocuments?.length
+                    ? { unreadDocuments: t.unreadDocuments }
+                    : {}),
             },
             ...(t.intent
                 ? {
@@ -301,9 +410,39 @@ export function outcomeFromRun(
     return {
         kind: 'validated',
         checks,
-        thinTasks: [],
+        thinTasks,
         passed: checks.every((c) => c.passed),
         unseenFiles,
+        ...(notJudged.length
+            ? {
+                  notJudged: notJudged.map(({ timeout, ...task }) => ({
+                      task,
+                      ...(timeout ? { timeout } : {}),
+                  })),
+              }
+            : {}),
+    };
+}
+
+export function toRunThinTask(task: Task): RunThinTask {
+    return {
+        tracker: task.tracker,
+        id: task.id,
+        ...(task.title ? { title: task.title } : {}),
+        ...(task.url ? { url: task.url } : {}),
+        ...(task.unreadDocuments?.length
+            ? { unreadDocuments: task.unreadDocuments }
+            : {}),
+    };
+}
+
+export function toRunNotJudged({ task, timeout }: NotJudgedTask): RunNotJudged {
+    return {
+        tracker: task.tracker,
+        id: task.id,
+        ...(task.title ? { title: task.title } : {}),
+        ...(task.url ? { url: task.url } : {}),
+        ...(timeout ? { timeout } : {}),
     };
 }
 

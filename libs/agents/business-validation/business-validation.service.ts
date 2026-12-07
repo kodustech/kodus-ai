@@ -36,6 +36,7 @@ import type {
     BusinessValidationRequest,
     BusinessValidationResult,
     FoundTask,
+    NotJudgedTask,
     ResolutionAttempt,
     Task,
     TaskCheck,
@@ -68,6 +69,7 @@ import type {
 } from './judge/validation.types';
 import { inlineTask } from './command';
 import * as messages from './messages';
+import type { JudgeTimeout } from './messages';
 import {
     BUSINESS_LOGIC_COMMENT_MARKER,
     type RenderContext,
@@ -177,6 +179,13 @@ function needsSecondLook(requirement: RequirementVerdict): boolean {
 
 export const BUSINESS_VALIDATION_SKILL = 'business-rules-validation';
 const DEFAULT_LANGUAGE = 'en-US';
+/**
+ * How long the judge's model may take to answer. Five minutes: the judge
+ * runs beside the review (#2747), so a slow model no longer holds it up.
+ */
+const DEFAULT_ANALYZER_TIMEOUT_MS = 300_000;
+/** After the judge: the gap checks across the repository, and the comment. */
+const GAP_CHECKS_AND_PUBLISH_MS = 300_000;
 
 /**
  * The author's dispute (UC-38), for the judge's instructions. The claim is
@@ -379,11 +388,15 @@ export class BusinessValidationService {
                 { kind: 'skipped' }
             >['reason'],
             message: string,
+            timeout?: JudgeTimeout,
         ): Promise<BusinessValidationOutcome> => ({
             kind: 'skipped',
             reason,
             // Only a door that answers needs the text in the team's language.
             message: this.answers(request) ? await translate(message) : message,
+            // The PR page names a timeout's model and limit too: the
+            // automatic review posts nothing on the PR (#2747).
+            ...(timeout ? { timeout } : {}),
         });
 
         // A bot's PR (a dependency bump) has no task to name.
@@ -575,33 +588,49 @@ export class BusinessValidationService {
             ),
         );
         const checks = judged.filter(
-            (c): c is TaskCheck => !!c && !('thin' in c),
+            (c): c is TaskCheck => !!c && 'verdict' in c,
         );
         const thinAfterJudge = judged
             .filter((c): c is { thin: Task } => !!c && 'thin' in c)
             .map((c) => c.thin);
+        // A task the judge failed or ran out of time on stays named beside
+        // the others, or a multi-task PR reads as fully checked (#2747).
+        const notJudged: NotJudgedTask[] = judged.flatMap((c, i) =>
+            !c
+                ? [{ task: judgeable[i].task }]
+                : 'timedOut' in c
+                  ? [{ task: judgeable[i].task, timeout: c.timedOut }]
+                  : [],
+        );
+        const allThin = [...thinAfterJudge, ...thin];
+        if (!checks.length && allThin.length) {
+            return {
+                kind: 'task_too_thin',
+                tasks: allThin,
+                message: await translate(
+                    messages.taskTooThinMessage(allThin, notJudged),
+                ),
+                ...(notJudged.length ? { notJudged } : {}),
+            };
+        }
         if (!checks.length) {
-            if (thinAfterJudge.length) {
-                return {
-                    kind: 'task_too_thin',
-                    tasks: [...thinAfterJudge, ...thin],
-                    message: await translate(
-                        messages.taskTooThinMessage([
-                            ...thinAfterJudge,
-                            ...thin,
-                        ]),
-                    ),
-                };
-            }
-            return skip('judge_failed', messages.judgeFailedMessage());
+            const timedOut = notJudged.find((n) => n.timeout)?.timeout;
+            return timedOut
+                ? skip(
+                      'judge_timeout',
+                      messages.judgeTimeoutMessage(timedOut),
+                      timedOut,
+                  )
+                : skip('judge_failed', messages.judgeFailedMessage());
         }
 
         return {
             kind: 'validated',
             checks,
-            thinTasks: [...thinAfterJudge, ...thin],
+            thinTasks: allThin,
             passed: checks.every((c) => c.passed),
             unseenFiles,
+            ...(notJudged.length ? { notJudged } : {}),
         };
     }
 
@@ -614,7 +643,9 @@ export class BusinessValidationService {
         unseenFiles: string[],
         language: string,
         judge: () => Promise<IntentJudge>,
-    ): Promise<TaskCheck | { thin: Task } | undefined> {
+    ): Promise<
+        TaskCheck | { thin: Task } | { timedOut: JudgeTimeout } | undefined
+    > {
         const readAt = new Date().toISOString();
         const judging = await judge();
         const verdict = await judging.judge({
@@ -631,7 +662,11 @@ export class BusinessValidationService {
 
         if (verdict.needsMoreInfo) {
             const { reason } = verdict;
-            if (reason === 'analyzer_failure' || reason === 'parser_fallback') {
+            if (
+                reason === 'analyzer_failure' ||
+                reason === 'analyzer_timeout' ||
+                reason === 'parser_fallback'
+            ) {
                 // The run only records `judge_failed`; the cause lives here.
                 this.logger.warn({
                     message: `[BUSINESS-LOGIC] Could not judge ${found.task.id} (${reason})`,
@@ -652,6 +687,24 @@ export class BusinessValidationService {
                         model: getModelId(judging.modelSlot),
                     },
                 });
+                if (reason === 'analyzer_timeout') {
+                    return {
+                        timedOut: {
+                            // Only a team's own model can be swapped for a
+                            // faster one; Kodus's is retried.
+                            model: judging.modelSlot?.model,
+                            seconds: Math.round(
+                                this.policy().analyzerTimeoutMs / 1000,
+                            ),
+                            // A repository or directory model wins over the
+                            // Business Rules routing: point there instead.
+                            overridden: !!(
+                                request.byokModelId?.trim() ||
+                                request.byokModel?.trim()
+                            ),
+                        },
+                    };
+                }
                 return undefined;
             }
             return { thin: found.task };
@@ -672,6 +725,7 @@ export class BusinessValidationService {
             diff,
             language,
             judge,
+            unseenFiles,
         );
         return {
             task: found.task,
@@ -697,6 +751,8 @@ export class BusinessValidationService {
         diff: string,
         language: string,
         judge: () => Promise<IntentJudge>,
+        /** Files of this PR the judge's diff left out. */
+        unseenFiles: string[] = [],
     ): Promise<ValidationResult> {
         const reader = request.repositoryReader;
         const open = (verdict.requirements ?? [])
@@ -761,6 +817,12 @@ export class BusinessValidationService {
             return verdict;
         }
         const requirements = [...(verdict.requirements ?? [])];
+        // A file the judge left out is still this PR's: code found there is
+        // not "outside this PR's diff" (#2233 QA).
+        const pullRequestFiles = new Set([
+            ...changedFileNames(diff),
+            ...unseenFiles,
+        ]);
         open.forEach(({ requirement, index }, i) => {
             const settled = results[i];
             if (!settled) {
@@ -775,7 +837,8 @@ export class BusinessValidationService {
                 // What the judge said before the runtime moved it.
                 judgedState: requirement.judgedState ?? requirement.state,
                 downgraded: undefined,
-                ...(settled.state === 'missing'
+                ...(settled.state === 'missing' ||
+                settled.evidence.some((at) => pullRequestFiles.has(at.file))
                     ? {}
                     : { foundOutsideDiff: true as const }),
             };
@@ -1202,6 +1265,15 @@ export class BusinessValidationService {
         );
     }
 
+    /**
+     * How long a whole check may take: the judge's limit, then room for the
+     * gap checks and the comment. The stage stops the check past it, so it
+     * follows the judge's limit wherever an operator sets it (#2747).
+     */
+    timeLimitMs(): number {
+        return this.policy().analyzerTimeoutMs + GAP_CHECKS_AND_PUBLISH_MS;
+    }
+
     private policy(): JudgePolicy {
         const meta =
             this.skillLoaderService.loadSkillMetaFromFilesystem(
@@ -1209,7 +1281,8 @@ export class BusinessValidationService {
             ) ?? {};
         const policy = meta.executionPolicy ?? {};
         return {
-            analyzerTimeoutMs: policy.analyzerTimeoutMs ?? 120_000,
+            analyzerTimeoutMs:
+                policy.analyzerTimeoutMs ?? DEFAULT_ANALYZER_TIMEOUT_MS,
             analyzerMaxIterations: policy.analyzerMaxIterations ?? 1,
             verifyAnalyzerResult: policy.verifyAnalyzerResult,
         };
@@ -1350,6 +1423,9 @@ export class BusinessValidationService {
                     ? {
                           verdicts: outcome.checks.map(verdictLine),
                           thinTasks: outcome.thinTasks.map((t) => t.id),
+                          notJudged: (outcome.notJudged ?? []).map(
+                              (n) => n.task.id,
+                          ),
                           unseenFiles: outcome.unseenFiles.length,
                       }
                     : {}),
@@ -1396,6 +1472,7 @@ export function legacyOutcomeLabels(outcome: BusinessValidationOutcome): {
                 taskContextStatus:
                     outcome.reason === 'diff_unavailable' ||
                     outcome.reason === 'judge_failed' ||
+                    outcome.reason === 'judge_timeout' ||
                     outcome.reason === 'too_large_for_model'
                         ? 'unknown'
                         : 'missing',

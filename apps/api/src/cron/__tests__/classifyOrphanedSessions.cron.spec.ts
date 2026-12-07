@@ -1,6 +1,7 @@
 import { ClassifyOrphanedSessionsCronProvider } from '../classifyOrphanedSessions.cron';
 import { SessionEventRepository } from '@libs/cli-review/infrastructure/repositories/session-event.repository';
 import { ClassifySessionUseCase } from '@libs/cli-review/application/use-cases/classify-session.use-case';
+import { SessionEventModel } from '@libs/cli-review/infrastructure/repositories/schemas/session-event.model';
 
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
@@ -9,6 +10,10 @@ jest.mock('@libs/core/log/logger', () => ({
         warn: jest.fn(),
     }),
 }));
+
+// A stored event with only the fields these tests read.
+const storedEvent = (fields: Partial<SessionEventModel>) =>
+    fields as SessionEventModel;
 
 function makeOrphanedSession(sessionId: string) {
     return {
@@ -93,9 +98,9 @@ describe('ClassifyOrphanedSessionsCronProvider', () => {
             makeOrphanedSession('sess-4'),
         ];
         repo.findOrphanedSessions.mockResolvedValue(sessions);
-        repo.create.mockImplementation(async (data: any) => ({
-            uuid: `synth-${data.sessionId}`,
-        }));
+        repo.create.mockImplementation(async (data) =>
+            storedEvent({ uuid: `synth-${data.sessionId}` }),
+        );
 
         await cron.handleCron();
 
@@ -135,12 +140,12 @@ describe('ClassifyOrphanedSessionsCronProvider', () => {
     });
 
     it('recovers unclassified synthetic session_end events from previous crashes', async () => {
-        const stuckEvent = {
+        const stuckEvent = storedEvent({
             uuid: 'stuck-end-1',
             sessionId: 'sess-stuck',
             type: 'session_end',
             payload: { synthetic: true },
-        };
+        });
         repo.findUnclassifiedSyntheticEnds.mockResolvedValue([stuckEvent]);
 
         await cron.handleCron();
@@ -150,7 +155,10 @@ describe('ClassifyOrphanedSessionsCronProvider', () => {
     });
 
     it('handles both recovery and new orphans in the same run', async () => {
-        const stuckEvent = { uuid: 'stuck-1', sessionId: 'sess-stuck' };
+        const stuckEvent = storedEvent({
+            uuid: 'stuck-1',
+            sessionId: 'sess-stuck',
+        });
         repo.findUnclassifiedSyntheticEnds.mockResolvedValue([stuckEvent]);
 
         const orphaned = makeOrphanedSession('sess-new');

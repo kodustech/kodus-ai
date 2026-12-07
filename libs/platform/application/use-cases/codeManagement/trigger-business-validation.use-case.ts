@@ -22,8 +22,14 @@ import { repositoryForLookup } from '@libs/agents/business-validation/task-resol
 import {
     buildRun,
     toRunTasks,
+    toRunNotJudged,
+    toRunThinTask,
 } from '@libs/agents/business-validation/runs/run-mapping';
-import type { RunTask } from '@libs/agents/business-validation/runs/validation-run.model';
+import type {
+    RunNotJudged,
+    RunTask,
+    RunThinTask,
+} from '@libs/agents/business-validation/runs/validation-run.model';
 import { ValidationRunRepository } from '@libs/agents/business-validation/runs/validation-run.repository';
 import {
     type BusinessLogicConfig,
@@ -77,6 +83,8 @@ export interface CliBusinessVerdict {
     status:
         | 'compliant'
         | 'issues_found'
+        /** Every checked task passed, but something wasn't checked: a task (too thin, not judged) or a document. */
+        | 'incomplete'
         | 'skipped'
         | 'task_too_thin'
         | 'task_missing'
@@ -85,6 +93,10 @@ export interface CliBusinessVerdict {
     reason?: string;
     message?: string;
     tasks: RunTask[];
+    /** Tasks the model failed or ran out of time on: not checked (#2747). */
+    notJudged?: RunNotJudged[];
+    /** Tasks beside checked ones with no criteria to check against (#2724). */
+    thinTasks?: RunThinTask[];
 }
 
 /** What a preview carries to be posted later, as it was shown. */
@@ -187,6 +199,16 @@ export class TriggerBusinessValidationUseCase implements IUseCase {
         const platformType =
             await this.codeManagementService.getTypeIntegration(
                 organizationAndTeamData,
+                input.repositoryId || input.repository
+                    ? {
+                          ...(input.repositoryId
+                              ? { id: input.repositoryId }
+                              : {}),
+                          ...(input.repository
+                              ? { name: input.repository }
+                              : {}),
+                      }
+                    : undefined,
             );
 
         const executionContext =
@@ -312,15 +334,19 @@ export class TriggerBusinessValidationUseCase implements IUseCase {
     }): Promise<BusinessLogicTestResult> {
         const { organizationAndTeamData } = params;
         const taskInput = params.taskInput?.trim() || undefined;
-        const [platformType, executionContext] = await Promise.all([
-            this.codeManagementService.getTypeIntegration(
+        // The PR's repository first: its own connection says the platform.
+        const executionContext = await this.resolvePullRequestContext({
+            organizationAndTeamData,
+            input: { prUrl: params.prUrl },
+        });
+        const platformType =
+            await this.codeManagementService.getTypeIntegration(
                 organizationAndTeamData,
-            ),
-            this.resolvePullRequestContext({
-                organizationAndTeamData,
-                input: { prUrl: params.prUrl },
-            }),
-        ]);
+                {
+                    id: executionContext.repository.id,
+                    name: executionContext.repository.name,
+                },
+            );
         await params.authorize?.(executionContext.repository.id);
         const config = await this.businessLogicPublisher.configFor(
             organizationAndTeamData,
@@ -977,12 +1003,28 @@ function toCliVerdict(
     tasks: RunTask[],
 ): CliBusinessVerdict {
     switch (outcome.kind) {
-        case 'validated':
+        case 'validated': {
+            // A coding agent must not read an unchecked task as compliant
+            // (#2724, #2747).
+            const notJudged = (outcome.notJudged ?? []).map(toRunNotJudged);
+            const thinTasks = outcome.thinTasks.map(toRunThinTask);
+            // A document Kody didn't read leaves the task partly checked (#2724).
+            const unchecked =
+                notJudged.length +
+                thinTasks.length +
+                tasks.filter((t) => t.unreadDocuments?.length).length;
             return {
-                status: outcome.passed ? 'compliant' : 'issues_found',
-                passed: outcome.passed,
+                status: !outcome.passed
+                    ? 'issues_found'
+                    : unchecked
+                      ? 'incomplete'
+                      : 'compliant',
+                passed: outcome.passed && !unchecked,
                 tasks,
+                ...(notJudged.length ? { notJudged } : {}),
+                ...(thinTasks.length ? { thinTasks } : {}),
             };
+        }
         case 'skipped':
             return {
                 status: 'skipped',

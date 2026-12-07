@@ -209,7 +209,13 @@ const SETTINGS_TABS = [
         label: "General",
         href: "general",
         icon: SettingsIcon,
-        keywords: "code review settings automated approval",
+        keywords: "code review settings automation",
+    },
+    {
+        label: "Approval",
+        href: "approval",
+        icon: ShieldIcon,
+        keywords: "automatic approval policies human review files",
     },
     {
         label: "Risk assessment",

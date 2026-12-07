@@ -138,6 +138,7 @@ describe('FetchChangedFilesStage', () => {
         context.lastExecution = {
             lastAnalyzedCommit: 'sha-prev',
             reviewedBaseBranch: 'develop',
+            reviewedBaseSha: 'base-at-review',
         };
 
         mockPullRequestManagerService.getChangedFilesMetadata.mockResolvedValue(
@@ -153,7 +154,7 @@ describe('FetchChangedFilesStage', () => {
             context.repository,
             context.pullRequest,
             'sha-prev',
-            'develop',
+            { branch: 'develop', sha: 'base-at-review' },
         );
     });
 

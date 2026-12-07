@@ -13,6 +13,7 @@ import type {
     PlanType,
     TrialExtensionRequest,
     TrialExtensionRequestResult,
+    TrialTerms,
     TrialUnlock,
     TrialUnlockSignals,
 } from "./types";
@@ -93,11 +94,17 @@ const toMemberListResult = (
     return { status: "unavailable", members: [] };
 };
 
-export const getOrganizationMembers = async (params: { teamId: string }) => {
+export const getOrganizationMembers = async (params: {
+    teamId: string;
+    connectionId?: string;
+}) => {
     const response = await authorizedFetch<unknown>(
         pathToApiUrl("/code-management/organization-members"),
         {
-            params: { teamId: params.teamId },
+            params: {
+                teamId: params.teamId,
+                connectionId: params.connectionId,
+            },
         },
     );
 
@@ -125,16 +132,56 @@ export const getOrganizationMemberLabels = async (params: {
 
 export const refreshOrganizationMembers = async (params: {
     teamId: string;
+    connectionId?: string;
 }) => {
     const response = await authorizedFetch<unknown>(
         pathToApiUrl("/code-management/organization-members/refresh"),
         {
             method: "POST",
-            params: { teamId: params.teamId },
+            params: {
+                teamId: params.teamId,
+                connectionId: params.connectionId,
+            },
         },
     );
 
     return toMemberListResult(response);
+};
+
+/**
+ * Length and Kodus-paid reviews of a trial started now, so onboarding shows
+ * billing's config instead of numbers of its own.
+ *
+ * `null` only for definite answers: self-hosted (no billing), a billing build
+ * without the route (404), or a payload missing either number. Anything else
+ * (5xx, timeout, network) throws, so the query retries instead of caching a
+ * transient failure as "no terms".
+ */
+export const getTrialTerms = async (): Promise<TrialTerms | null> => {
+    if (isSelfHosted) return null;
+
+    let terms: Partial<TrialTerms> | null | undefined;
+    try {
+        terms = await billingFetch<Partial<TrialTerms> | null | undefined>(
+            `trial-terms`,
+        );
+    } catch (error) {
+        if ((error as { statusCode?: number } | null)?.statusCode === 404) {
+            return null;
+        }
+        throw error;
+    }
+
+    if (
+        typeof terms?.trialDays !== "number" ||
+        typeof terms.trialReviewCreditsIncluded !== "number"
+    ) {
+        return null;
+    }
+    return {
+        trialDays: terms.trialDays,
+        trialReviewCreditsIncluded: terms.trialReviewCreditsIncluded,
+    };
 };
 
 export const startTeamTrial = async (params: {
@@ -175,6 +222,7 @@ export const createCheckoutSession = async (params: {
     teamId: string;
     quantity: number;
     planId: string;
+    connectionId?: string;
 }) => {
     const organizationId = await getOrganizationId();
 
@@ -185,6 +233,7 @@ export const createCheckoutSession = async (params: {
             teamId: params.teamId,
             quantity: params.quantity,
             planType: params.planId,
+            connectionId: params.connectionId,
         }),
     });
 };
@@ -205,11 +254,13 @@ export type UserWithLicense = {
 
 export const getUsersWithLicense = async (params: {
     teamId: string;
+    connectionId?: string;
 }): Promise<Array<UserWithLicense>> => {
     if (isSelfHosted) {
         try {
             return await authorizedFetch<Array<UserWithLicense>>(
                 pathToApiUrl("/license/users"),
+                { params: { connectionId: params.connectionId } },
             );
         } catch {
             return [];
@@ -218,7 +269,11 @@ export const getUsersWithLicense = async (params: {
 
     const organizationId = await getOrganizationId();
     return billingFetch<Array<UserWithLicense>>(`users-with-license`, {
-        params: { organizationId, teamId: params.teamId },
+        params: {
+            organizationId,
+            teamId: params.teamId,
+            connectionId: params.connectionId,
+        },
     });
 };
 
@@ -229,16 +284,25 @@ export type PruneSeatsResult = {
     failed: string[];
 };
 
-export const getRemovableSeats = async (params: { teamId: string }) => {
+export const getRemovableSeats = async (params: {
+    teamId: string;
+    connectionId?: string;
+}) => {
     return authorizedFetch<PruneSeatsResult>(
         pathToApiUrl("/license/removable-seats"),
-        { params: { teamId: params.teamId } },
+        {
+            params: {
+                teamId: params.teamId,
+                connectionId: params.connectionId,
+            },
+        },
     );
 };
 
 export const pruneRemovedSeats = async (params: {
     teamId: string;
     gitIds?: string[];
+    connectionId?: string;
 }) => {
     return authorizedFetch<PruneSeatsResult>(
         pathToApiUrl("/license/prune-seats"),
@@ -247,6 +311,7 @@ export const pruneRemovedSeats = async (params: {
             body: JSON.stringify({
                 teamId: params.teamId,
                 gitIds: params.gitIds,
+                connectionId: params.connectionId,
             }),
         },
     );
@@ -259,6 +324,7 @@ export const getPlans = () =>
 
 export const assignOrDeassignUserLicense = async (params: {
     teamId: string;
+    connectionId?: string;
     user: {
         gitId: string;
         gitTool: string;
@@ -278,6 +344,7 @@ export const assignOrDeassignUserLicense = async (params: {
             method: "POST",
             body: JSON.stringify({
                 teamId: params.teamId,
+                connectionId: params.connectionId,
                 users: [params.user],
                 editedBy: params.currentUser,
                 userName: params.userName,
@@ -295,6 +362,7 @@ export const assignOrDeassignUserLicense = async (params: {
         body: JSON.stringify({
             organizationId,
             teamId: params.teamId,
+            connectionId: params.connectionId,
             users: [params.user],
             editedBy: params.currentUser,
             userName: params.userName,
@@ -304,6 +372,7 @@ export const assignOrDeassignUserLicense = async (params: {
 
 export const validateOrganizationLicense = async (params: {
     teamId: string;
+    connectionId?: string;
 }): Promise<OrganizationLicense> => {
     if (isSelfHosted) {
         // Check if there's a self-hosted license key activated
@@ -339,7 +408,11 @@ export const validateOrganizationLicense = async (params: {
     const organizationId = await getOrganizationId();
     return billingFetch<OrganizationLicense>(`validate-org-license`, {
         method: "GET",
-        params: { organizationId, teamId: params.teamId },
+        params: {
+            organizationId,
+            teamId: params.teamId,
+            connectionId: params.connectionId,
+        },
     });
 };
 

@@ -1,3 +1,11 @@
+import { humanReviewCandidate } from '@libs/code-review/domain/approval/ready-for-human-review';
+import { deliveredReviewFindingsHoldReason } from '@libs/code-review/domain/approval/verify-delivered-review-findings';
+import {
+    PULL_REQUESTS_SERVICE_TOKEN,
+    IPullRequestsService,
+} from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
+import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { usesNamedApprovalPolicies } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { BasePipelineStage } from '@libs/core/infrastructure/pipeline/abstracts/base-stage.abstract';
 import { StageVisibility } from '@libs/core/infrastructure/pipeline/enums/stage-visibility.enum';
@@ -6,6 +14,7 @@ import { CodeManagementService } from '@libs/platform/infrastructure/adapters/se
 import { createLogger } from '@libs/core/log/logger';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { CommentResult } from '@libs/core/infrastructure/config/types/general/codeReview.type';
+import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { PrAuthorRecipientResolver } from '@libs/notifications/application/pr-author-recipient.resolver';
@@ -44,6 +53,8 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         @Inject(COMMENT_MANAGER_SERVICE_TOKEN)
         private readonly commentManagerService: ICommentManagerService,
         private readonly ownChangeRequest: OwnChangeRequestService,
+        @Inject(PULL_REQUESTS_SERVICE_TOKEN)
+        private readonly pullRequests?: IPullRequestsService,
     ) {
         super();
     }
@@ -317,7 +328,84 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
             },
         });
 
-        return context;
+        if (!humanReviewCandidate(context)) return context;
+        try {
+            const request = { organizationAndTeamData, repository, prNumber };
+            const stored = await this.pullRequests?.findByNumberAndRepositoryId(
+                prNumber,
+                repository.id,
+                organizationAndTeamData,
+                {
+                    'files.suggestions.comment': 1,
+                    'files.suggestions.deliveryStatus': 1,
+                    'files.suggestions.implementationStatus': 1,
+                },
+            );
+            if (!stored) return context;
+            const pending = stored.files
+                .flatMap((file) => file.suggestions ?? [])
+                .filter(
+                    (suggestion) =>
+                        suggestion.deliveryStatus === DeliveryStatus.SENT &&
+                        suggestion.implementationStatus !==
+                            ImplementationStatus.IMPLEMENTED,
+                );
+            const hold = await deliveredReviewFindingsHoldReason(
+                pending,
+                { lineFindings: 0 },
+                context.platformType,
+                () =>
+                    context.platformType === PlatformType.GITHUB
+                        ? this.codeManagementService.getPullRequestReviewThreads(
+                              request,
+                              context.platformType,
+                          )
+                        : this.codeManagementService.getPullRequestReviewComments(
+                              request,
+                              context.platformType,
+                          ),
+            );
+            if (hold && hold !== 'Review findings remain unresolved.')
+                return context;
+            const live = await this.codeManagementService.getPullRequest(
+                {
+                    ...request,
+                    includeLabels:
+                        !!hold ||
+                        !!context.approvalDecision?.reviewedMetadataKey,
+                },
+                context.platformType,
+            );
+            if (
+                live?.head?.sha !== pullRequest.head.sha ||
+                live?.base?.sha !== pullRequest.base.sha ||
+                live.state !== 'open'
+            )
+                return context;
+            if (
+                context.approvalDecision?.reviewedMetadataKey &&
+                approvalPrMetadataKey(live) !==
+                    context.approvalDecision.reviewedMetadataKey
+            )
+                return context;
+            return this.updateContext(context, (draft) => {
+                if (hold) {
+                    draft.unresolvedHumanReview = {
+                        commentIds: pending.map((item) =>
+                            String(item.comment.id),
+                        ),
+                        metadataKey: approvalPrMetadataKey(live),
+                    };
+                } else draft.noPendingReviewFindings = true;
+            });
+        } catch {
+            this.logger.warn({
+                message: 'Could not verify human review readiness',
+                context: this.stageName,
+                metadata: approvalMetadata,
+            });
+            return context;
+        }
     }
 
     /**
@@ -335,13 +423,59 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                 return;
             }
 
+            // A finding that never reached the PR could never be resolved
+            // there, so only delivered ones are behind the request.
             const criticalComments = lineComments.filter(
                 (comment) =>
+                    comment.deliveryStatus === DeliveryStatus.SENT &&
                     !!comment.comment.suggestion &&
                     isCriticalFinding(comment.comment.suggestion),
             );
 
             if (criticalComments.length === 0) {
+                return;
+            }
+
+            // Recorded before it is made: the record is what lets the request
+            // leave later, with or without an approval.
+            const findings = criticalComments.map((comment) => {
+                const commentId = comment.codeReviewFeedbackData?.commentId;
+                return {
+                    suggestionId:
+                        comment.comment.suggestion?.id ||
+                        comment.codeReviewFeedbackData?.suggestionId ||
+                        '',
+                    commentId:
+                        commentId === undefined || commentId === null
+                            ? ''
+                            : String(commentId),
+                };
+            });
+            const requestedAt = await this.ownChangeRequest.record({
+                organizationAndTeamData,
+                repository,
+                prNumber,
+                suggestionIds: findings
+                    .map((finding) => finding.suggestionId)
+                    .filter(Boolean),
+                commentIds: findings
+                    .map((finding) => finding.commentId)
+                    .filter(Boolean),
+                findingComments: findings.filter(
+                    (finding) => finding.suggestionId && finding.commentId,
+                ),
+            });
+            if (!requestedAt) {
+                this.logger.warn({
+                    message: `Not requesting changes for PR#${prNumber}: the request could not be recorded, so it could never be taken back`,
+                    context: this.stageName,
+                    metadata: {
+                        organizationAndTeamData,
+                        repositoryId: repository.id,
+                        prNumber,
+                        criticalComments: criticalComments.length,
+                    },
+                });
                 return;
             }
 
@@ -357,17 +491,18 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     repository,
                     criticalComments,
                 });
-            // What lets the request leave later without an approval.
-            await this.ownChangeRequest.record({
-                organizationAndTeamData,
-                repository,
-                prNumber,
-                commentIds: criticalComments
-                    .map((comment) => comment.codeReviewFeedbackData?.commentId)
-                    .filter((id) => id !== undefined && id !== null)
-                    .map(String),
-                summaryCommentId: requested?.summaryCommentId,
-            });
+            const summaryCommentId = requested
+                ? requested.summaryCommentId
+                : undefined;
+            if (summaryCommentId) {
+                await this.ownChangeRequest.recordSummary({
+                    organizationAndTeamData,
+                    repository,
+                    prNumber,
+                    requestedAt,
+                    summaryCommentId,
+                });
+            }
         } catch (error) {
             this.logger.error({
                 message: `Error requesting changes for PR#${prNumber}`,

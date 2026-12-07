@@ -1,4 +1,4 @@
-import { modelLabeler } from "./model-label";
+import { formatModelLabel, modelLabeler } from "./model-label";
 
 describe("modelLabeler", () => {
     it("names a pinned id and its alias by their ids, and only them", () => {
@@ -50,5 +50,10 @@ describe("modelLabeler across connections", () => {
         expect(label("gpt-4o", "a")).toBe("GPT 4o (gpt-4o)");
         expect(label("gpt-4o", "b")).toBe("GPT 4o (gpt-4o)");
         expect(label("azure/gpt-4o", "a")).toBe("GPT 4o (azure/gpt-4o)");
+    });
+
+    it("returns an empty label for an id that is not a string", () => {
+        expect(formatModelLabel({ length: 5 } as unknown as string)).toBe("");
+        expect(formatModelLabel(["gpt-5"] as unknown as string)).toBe("");
     });
 });

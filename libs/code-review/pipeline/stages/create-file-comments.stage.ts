@@ -15,7 +15,6 @@ import {
 import { resolveAddedLineAnchor } from '@libs/common/utils/resolve-added-line-anchor';
 import { PlatformType } from '@libs/core/domain/enums';
 import {
-    ClusteringType,
     CodeReviewConfig,
     CodeSuggestion,
     Comment,
@@ -37,6 +36,7 @@ import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/pri
 import { Inject, Injectable } from '@nestjs/common';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { ICommit } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
+import { stampExecution } from '../services/kody-rules-reuse.service';
 
 @Injectable()
 export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -134,8 +134,9 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             // Persist changed files (and any discarded suggestions) even when
             // there are no valid suggestions — otherwise PRs with nothing to
             // comment on land in Mongo with files: [].
+            let fileSuggestionsSaved = false;
             try {
-                await this.savePullRequestSuggestions(
+                fileSuggestionsSaved = await this.savePullRequestSuggestions(
                     context.organizationAndTeamData,
                     context.pullRequest,
                     context.repository,
@@ -147,6 +148,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                     context.fileMetadata,
                     allCommits,
                     context.heavy === true,
+                    context.pipelineMetadata?.lastExecution?.uuid,
                 );
 
                 this.logger.log({
@@ -176,6 +178,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             return this.updateContext(context, (draft) => {
                 draft.lineComments = [];
                 draft.lastAnalyzedCommit = lastAnalyzedCommit;
+                draft.fileSuggestionsSaved = fileSuggestionsSaved;
             });
         }
 
@@ -191,13 +194,17 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 },
             });
 
-            const { lineComments, lastAnalyzedCommit, promptReplyErrors } =
-                await this.finalizeReviewProcessing(
-                    context,
-                    changedFiles,
-                    validSuggestions,
-                    discardedSuggestions,
-                );
+            const {
+                lineComments,
+                lastAnalyzedCommit,
+                promptReplyErrors,
+                suggestionsSaved,
+            } = await this.finalizeReviewProcessing(
+                context,
+                changedFiles,
+                validSuggestions,
+                discardedSuggestions,
+            );
 
             this.logger.log({
                 message: `Successfully processed file comments for PR#${context.pullRequest.number}`,
@@ -221,6 +228,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 }
                 draft.lineComments = lineComments;
                 draft.lastAnalyzedCommit = lastAnalyzedCommit;
+                draft.fileSuggestionsSaved = suggestionsSaved;
             });
         } catch (error) {
             this.logger.error({
@@ -258,6 +266,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         lineComments: Array<CommentResult>;
         lastAnalyzedCommit: any;
         promptReplyErrors: Error[];
+        suggestionsSaved: boolean;
     }> {
         const {
             organizationAndTeamData,
@@ -278,18 +287,30 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             medium: 2,
             low: 1,
         };
-        const sortedPrioritizedSuggestions = [
-            ...validSuggestionsToAnalyze,
-        ].sort((a, b) => {
-            const fileA = a.relevantFile || '';
-            const fileB = b.relevantFile || '';
-            if (fileA < fileB) return -1;
-            if (fileA > fileB) return 1;
-            const rankA = severityOrder[(a.severity || '').toLowerCase()] ?? 0;
-            const rankB = severityOrder[(b.severity || '').toLowerCase()] ?? 0;
-            return rankB - rankA;
-        });
-        const allDiscardedSuggestions = [...discardedSuggestionsBySafeGuard];
+        const rank = (severity?: string) => {
+            const key = (severity || '').toLowerCase();
+            return Object.hasOwn(severityOrder, key) ? severityOrder[key] : 0;
+        };
+        // Ids are given before anything is posted, so the comment, the stored
+        // suggestion and a change request over it all name the same finding.
+        const withId = (suggestion: Partial<CodeSuggestion>) =>
+            suggestion.id
+                ? suggestion
+                : {
+                      ...suggestion,
+                      id: this.pullRequestService.newSuggestionId(),
+                  };
+        const sortedPrioritizedSuggestions = validSuggestionsToAnalyze
+            .map(withId)
+            .sort((a, b) => {
+                const fileA = a.relevantFile || '';
+                const fileB = b.relevantFile || '';
+                if (fileA < fileB) return -1;
+                if (fileA > fileB) return 1;
+                return rank(b.severity) - rank(a.severity);
+            });
+        const allDiscardedSuggestions =
+            discardedSuggestionsBySafeGuard.map(withId);
 
         const fallbackSuggestionsBySeverity =
             this.groupDiscardedByQuantitySuggestions(allDiscardedSuggestions);
@@ -317,8 +338,9 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             );
 
         // Save pull request suggestions — comments already posted at this point
+        let suggestionsSaved = false;
         try {
-            await this.savePullRequestSuggestions(
+            suggestionsSaved = await this.savePullRequestSuggestions(
                 organizationAndTeamData,
                 pullRequest,
                 repository,
@@ -330,6 +352,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 context.fileMetadata,
                 context.prAllCommits,
                 context.heavy === true,
+                context.pipelineMetadata?.lastExecution?.uuid,
             );
         } catch (error) {
             this.logger.error({
@@ -348,6 +371,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             lineComments: commentResults,
             lastAnalyzedCommit,
             promptReplyErrors,
+            suggestionsSaved,
         };
     }
 
@@ -394,32 +418,6 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         reviewedCommit?: string,
     ) {
         try {
-            // Children in a cluster are merged into their parent's
-            // actionStatement upstream, so we skip posting them as
-            // separate comments. Mark them with DISCARDED_BY_CLUSTERING
-            // so they still reach Mongo instead of vanishing silently
-            // — helps reconcile when a cluster link gets orphaned.
-            const relatedOrphans = sortedPrioritizedSuggestions.filter(
-                (s) => s.clusteringInformation?.type === ClusteringType.RELATED,
-            );
-            if (relatedOrphans.length > 0 && allDiscardedSuggestions) {
-                for (const orphan of relatedOrphans) {
-                    allDiscardedSuggestions.push({
-                        ...orphan,
-                        priorityStatus: PriorityStatus.DISCARDED_BY_CLUSTERING,
-                        deliveryStatus: DeliveryStatus.NOT_SENT,
-                    });
-                }
-                this.logger.log({
-                    message: `[CREATE-COMMENTS] ${relatedOrphans.length} related cluster children marked DISCARDED_BY_CLUSTERING`,
-                    context: this.stageName,
-                    metadata: {
-                        prNumber: pullRequest.number,
-                        count: relatedOrphans.length,
-                    },
-                });
-            }
-
             // Skip suggestions pointing at files deleted in this PR — posting
             // a comment on a removed file fails on every git provider (no line
             // to attach to) and creates misleading reviews.
@@ -430,10 +428,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             );
 
             const candidateSuggestions = sortedPrioritizedSuggestions.filter(
-                (suggestion) =>
-                    suggestion.clusteringInformation?.type !==
-                        ClusteringType.RELATED &&
-                    !removedFiles.has(suggestion.relevantFile),
+                (suggestion) => !removedFiles.has(suggestion.relevantFile),
             );
 
             // GitLab only: a discussion anchored on a context (unchanged) line
@@ -560,7 +555,8 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         fileMetadata?: Map<string, any>,
         prCommits?: Commit[],
         heavy?: boolean,
-    ) {
+        executionId?: string,
+    ): Promise<boolean> {
         const enrichedFiles = changedFiles.map((file) => {
             const metadata = fileMetadata?.get(file.filename);
             if (metadata) {
@@ -591,10 +587,10 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             );
 
         // Combine original prioritized suggestions with repriorized ones
-        const allPrioritizedSuggestions = [
-            ...suggestionsWithStatus,
-            ...repriorizedSuggestions,
-        ];
+        const allPrioritizedSuggestions = stampExecution(
+            [...suggestionsWithStatus, ...repriorizedSuggestions],
+            executionId,
+        );
 
         // Reutilizar commits do context (buscados no ValidateNewCommitsStage)
         const pullRequestCommits = prCommits || [];
@@ -609,19 +605,29 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         // `context.heavy` write fixed in agent-review.stage (#1522).
         const pullRequestWithHeavy = { ...pullRequest, heavy };
 
-        await this.pullRequestService.aggregateAndSaveDataStructure(
-            pullRequestWithHeavy,
-            repository,
-            enrichedFiles,
-            allPrioritizedSuggestions,
-            filteredDiscardedSuggestions,
-            platformType,
-            organizationAndTeamData,
-            pullRequestCommits as unknown as ICommit[],
-            undefined,
-            // `pullRequest` is the PR as the review found it: a close or merge
-            // processed while the review ran stays.
-            { keepStoredState: true },
-        );
+        // `null` when the save was skipped (too many files) or failed; a
+        // rejected file write still returns the PR.
+        let writeErrors = 0;
+        const saved =
+            await this.pullRequestService.aggregateAndSaveDataStructure(
+                pullRequestWithHeavy,
+                repository,
+                enrichedFiles,
+                allPrioritizedSuggestions,
+                stampExecution(filteredDiscardedSuggestions, executionId),
+                platformType,
+                organizationAndTeamData,
+                pullRequestCommits as unknown as ICommit[],
+                undefined,
+                // `pullRequest` is the PR as the review found it: a close or merge
+                // processed while the review ran stays.
+                {
+                    keepStoredState: true,
+                    onWriteErrors: (count) => {
+                        writeErrors += count;
+                    },
+                },
+            );
+        return !!saved && writeErrors === 0;
     }
 }

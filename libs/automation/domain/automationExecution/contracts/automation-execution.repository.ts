@@ -8,6 +8,12 @@ export const AUTOMATION_EXECUTION_REPOSITORY_TOKEN = Symbol(
     'AutomationExecutionRepository',
 );
 
+export type LatestExecutionOptions = {
+    rethrow?: boolean;
+    ignoreVerifiedNoChange?: boolean;
+    repositoryInstance?: { platform: string; host: string };
+};
+
 export interface IAutomationExecutionRepository {
     create(
         automationExecution: Omit<IAutomationExecution, 'uuid'>,
@@ -83,8 +89,19 @@ export interface IAutomationExecutionRepository {
     findLatestExecutionByFilters(
         filters?: Partial<any>,
         /** A failed read throws instead of reading as "none found". */
-        options?: { rethrow?: boolean },
+        options?: LatestExecutionOptions,
     ): Promise<AutomationExecutionEntity | null>;
+    /**
+     * The PR's latest execution created before `before`, whatever its status,
+     * leaving out `excludeUuid`. A failed read throws.
+     */
+    findPreviousPullRequestExecution(params: {
+        teamAutomationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+        excludeUuid: string;
+        before?: Date;
+    }): Promise<AutomationExecutionEntity | null>;
     hasPullRequestExecutionWithDataKey(params: {
         teamAutomationId: string;
         repositoryId: string;
