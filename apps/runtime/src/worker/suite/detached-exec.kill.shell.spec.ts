@@ -50,6 +50,11 @@ describe('the kill of a detached command, in a real shell', () => {
     const kill = (env: NodeJS.ProcessEnv = process.env, sh = 'sh', procDir?: string) =>
         new Promise<string>((resolve) => execFile(sh, ['-c', killScript(join(root, 'state'), procDir)], { env, cwd: root }, (_e, stdout) => resolve(stdout.trim())));
     const pidOf = (f: string) => Number(readFileSync(join(root, f), 'utf8'));
+    /** Whether a child of this process is gone within 5 s: a killed one is a zombie until the event loop reaps it. */
+    const gone = async (pid: number) => {
+        for (let i = 0; i < 50 && alive(pid); i++) await sleep(100);
+        return !alive(pid);
+    };
 
     it('stops the process and everything it started, and says nothing', async () => {
         const pid = await runner('sleep 300 & echo $! > kid1; sleep 300 & echo $! > kid2; wait');
@@ -89,7 +94,9 @@ describe('the kill of a detached command, in a real shell', () => {
             expect([pid, pidOf('kid1'), pidOf('kid2')].some(alive)).toBe(false);
         } else {
             expect(out).toBe(SURVIVOR);
-            expect(alive(pid)).toBe(false);
+            // This branch's script KILLs the root and exits at once (no TERM wait), and the root is this process's child: until
+            // Node reaps it, kill(pid, 0) still finds the zombie. Wait for the reap, bounded; a root that was never killed stays.
+            expect(await gone(pid)).toBe(true);
         }
     });
 
