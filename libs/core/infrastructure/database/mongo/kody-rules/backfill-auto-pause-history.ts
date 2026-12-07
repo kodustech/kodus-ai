@@ -4,6 +4,10 @@
  * resumed one (`lastAutoPause`). A rule paused 3+ times keeps only its last
  * two, and hard-deleted rules are gone; nothing else holds their ids.
  *
+ * The resume of `lastAutoPause` comes from the settings log, which keeps
+ * every status change with who made it; the rule's own `resumedAt` is only
+ * its latest resume, moved by any later manual pause and resume.
+ *
  * Idempotent: every record is an upsert on (organizationId, ruleId,
  * pausedAt) that only inserts, so a record the cron already wrote is kept.
  *
@@ -56,8 +60,18 @@ export type BackfilledAutoPauseRecord = {
     lastEvaluatedAt?: Date | null;
     lastFiredAt?: Date | null;
     resumedAt: Date | null;
-    resumedBy: null;
+    resumedBy: ResumedBy | null;
 };
+
+type ResumedBy = { userId: string; userEmail: string };
+
+/** A logged change of a rule to active, by rule id, oldest first. */
+export type LoggedResumes = Map<
+    string,
+    Array<{ at: Date; by: ResumedBy | null }>
+>;
+
+const PAUSE_STATES = new Set(['ignored', 'noisy', 'unused']);
 
 const toDate = (value: unknown): Date | null => {
     if (!(value instanceof Date) && typeof value !== 'string') return null;
@@ -69,10 +83,12 @@ function toRecord(
     organizationId: string,
     rule: StoredRule,
     pause: StoredPause,
-    resumedAt: Date | null,
+    resume: { at: Date; by: ResumedBy | null } | null,
 ): BackfilledAutoPauseRecord | null {
     const pausedAt = toDate(pause.pausedAt);
-    if (!rule.uuid || !pausedAt) return null;
+    if (!rule.uuid || !pausedAt || !PAUSE_STATES.has(pause.state ?? '')) {
+        return null;
+    }
     return {
         organizationId,
         ruleId: rule.uuid,
@@ -80,7 +96,7 @@ function toRecord(
         repositoryId: rule.repositoryId || 'global',
         directoryId: rule.directoryId || null,
         origin: rule.origin ?? null,
-        state: pause.state ?? 'ignored',
+        state: pause.state,
         pausedAt,
         windowStart: toDate(pause.windowStart) ?? pausedAt,
         windowEnd: toDate(pause.windowEnd) ?? pausedAt,
@@ -95,8 +111,8 @@ function toRecord(
         ...(pause.lastFiredAt !== undefined
             ? { lastFiredAt: toDate(pause.lastFiredAt) }
             : {}),
-        resumedAt,
-        resumedBy: null,
+        resumedAt: resume?.at ?? null,
+        resumedBy: resume?.by ?? null,
     };
 }
 
@@ -104,6 +120,7 @@ function toRecord(
 export function autoPauseRecordsFromRules(
     organizationId: string,
     rules: StoredRule[],
+    loggedResumes: LoggedResumes = new Map(),
 ): BackfilledAutoPauseRecord[] {
     const records: BackfilledAutoPauseRecord[] = [];
     for (const rule of rules ?? []) {
@@ -113,17 +130,20 @@ export function autoPauseRecordsFromRules(
         if (current) records.push(current);
 
         if (!rule.lastAutoPause) continue;
-        // `resumedAt` is the rule's latest resume: it closed the last pause
-        // only if it falls after it and before any current one.
+        // A resume closed the last pause only if it falls after it and
+        // before any current one.
         const lastPausedAt = toDate(rule.lastAutoPause.pausedAt);
+        const closes = (at: Date | null): at is Date =>
+            !!at &&
+            !!lastPausedAt &&
+            at > lastPausedAt &&
+            (!current || at < current.pausedAt);
         const resumedAt = toDate(rule.resumedAt);
         const closedBy =
-            resumedAt &&
-            lastPausedAt &&
-            resumedAt > lastPausedAt &&
-            (!current || resumedAt < current.pausedAt)
-                ? resumedAt
-                : null;
+            (rule.uuid
+                ? loggedResumes.get(rule.uuid)?.find(({ at }) => closes(at))
+                : undefined) ??
+            (closes(resumedAt) ? { at: resumedAt, by: null } : null);
         const previous = toRecord(
             organizationId,
             rule,
@@ -138,6 +158,81 @@ export function autoPauseRecordsFromRules(
         }
     }
     return records;
+}
+
+/**
+ * Every logged change of these rules from another status to active, after
+ * the earliest of their resumed auto-pauses.
+ */
+async function readLoggedResumes(
+    db: Db,
+    organizationId: string,
+    rules: StoredRule[],
+): Promise<LoggedResumes> {
+    const resumed = rules.filter(
+        (rule) => rule.uuid && toDate(rule.lastAutoPause?.pausedAt),
+    );
+    const resumes: LoggedResumes = new Map();
+    if (!resumed.length) return resumes;
+
+    const since = new Date(
+        Math.min(
+            ...resumed.map((rule) =>
+                toDate(rule.lastAutoPause?.pausedAt)!.getTime(),
+            ),
+        ),
+    );
+    const ruleIds = resumed.map((rule) => rule.uuid!);
+    const entries = await db
+        .collection('codeReviewSettingsLog')
+        .find(
+            {
+                organizationId,
+                'createdAt': { $gt: since },
+                'changedData.currentValue.uuid': { $in: ruleIds },
+            },
+            {
+                projection: {
+                    'createdAt': 1,
+                    'userInfo': 1,
+                    'changedData.previousValue.uuid': 1,
+                    'changedData.previousValue.status': 1,
+                    'changedData.currentValue.uuid': 1,
+                    'changedData.currentValue.status': 1,
+                },
+                sort: { createdAt: 1 },
+            },
+        )
+        .toArray();
+
+    const wanted = new Set(ruleIds);
+    for (const entry of entries) {
+        const at = toDate(entry.createdAt);
+        if (!at) continue;
+        const by =
+            entry.userInfo?.userId && entry.userInfo?.userEmail
+                ? {
+                      userId: String(entry.userInfo.userId),
+                      userEmail: String(entry.userInfo.userEmail),
+                  }
+                : null;
+        for (const change of entry.changedData ?? []) {
+            const uuid = change?.currentValue?.uuid;
+            const from = change?.previousValue?.status;
+            if (
+                !wanted.has(uuid) ||
+                change.currentValue.status !== 'active' ||
+                !from ||
+                from === 'active'
+            ) {
+                continue;
+            }
+            const list = resumes.get(uuid) ?? [];
+            list.push({ at, by });
+            resumes.set(uuid, list);
+        }
+    }
+    return resumes;
 }
 
 export type BackfillAutoPausesResult = {
@@ -179,9 +274,12 @@ export async function backfillKodyRuleAutoPauses(
     );
 
     for await (const doc of cursor) {
+        const organizationId = String(doc.organizationId);
+        const rules = (doc.rules ?? []) as StoredRule[];
         const records = autoPauseRecordsFromRules(
-            String(doc.organizationId),
-            (doc.rules ?? []) as StoredRule[],
+            organizationId,
+            rules,
+            await readLoggedResumes(db, organizationId, rules),
         );
         if (!records.length) continue;
         result.organizations++;

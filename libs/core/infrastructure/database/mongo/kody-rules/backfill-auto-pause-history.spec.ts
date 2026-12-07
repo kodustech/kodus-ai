@@ -83,15 +83,70 @@ describe('autoPauseRecordsFromRules', () => {
             }),
         ]);
 
-        expect(
-            records.map((r) => [r.state, r.pausedAt, r.resumedAt]),
-        ).toEqual([
+        expect(records.map((r) => [r.state, r.pausedAt, r.resumedAt])).toEqual([
             ['noisy', new Date('2026-11-20T06:00:00Z'), null],
             [
                 'ignored',
                 new Date('2026-10-22T06:00:00Z'),
                 new Date('2026-10-28T12:00:00Z'),
             ],
+        ]);
+    });
+
+    // The rule's `resumedAt` is its latest resume of any kind: a manual pause
+    // and resume after the auto-pause moves it. The settings log keeps each.
+    it('takes the resume from the settings log: the first after the pause, with who resumed', () => {
+        const admin = { userId: 'user-1', userEmail: 'admin@example.test' };
+        const [record] = autoPauseRecordsFromRules(
+            'org-1',
+            [
+                rule({
+                    status: 'active',
+                    lastAutoPause: pause('2026-10-22T06:00:00Z'),
+                    resumedAt: new Date('2026-11-15T12:00:00Z'),
+                }),
+            ],
+            new Map([
+                [
+                    'rule-1',
+                    [
+                        { at: new Date('2026-10-01T00:00:00Z'), by: null },
+                        { at: new Date('2026-10-28T12:00:00Z'), by: admin },
+                        { at: new Date('2026-11-15T12:00:00Z'), by: null },
+                    ],
+                ],
+            ]),
+        );
+
+        expect(record).toEqual(
+            expect.objectContaining({
+                resumedAt: new Date('2026-10-28T12:00:00Z'),
+                resumedBy: admin,
+            }),
+        );
+    });
+
+    it('ignores a logged resume that came after the rule was paused again', () => {
+        const records = autoPauseRecordsFromRules(
+            'org-1',
+            [
+                rule({
+                    autoPause: pause('2026-11-20T06:00:00Z'),
+                    lastAutoPause: pause('2026-10-22T06:00:00Z'),
+                    resumedAt: new Date('2026-10-28T12:00:00Z'),
+                }),
+            ],
+            new Map([
+                [
+                    'rule-1',
+                    [{ at: new Date('2026-11-25T00:00:00Z'), by: null }],
+                ],
+            ]),
+        );
+
+        expect(records.map((r) => r.resumedAt)).toEqual([
+            null,
+            new Date('2026-10-28T12:00:00Z'),
         ]);
     });
 
@@ -134,27 +189,58 @@ describe('autoPauseRecordsFromRules', () => {
 
     it.each([
         ['a rule never auto-paused', rule()],
-        ['a rule with no id', rule({ uuid: undefined, autoPause: pause('2026-10-22T06:00:00Z') })],
-        ['a pause with no date', rule({ autoPause: { ...pause('2026-10-22T06:00:00Z'), pausedAt: null } })],
+        [
+            'a rule with no id',
+            rule({ uuid: undefined, autoPause: pause('2026-10-22T06:00:00Z') }),
+        ],
+        [
+            'a pause with no date',
+            rule({
+                autoPause: { ...pause('2026-10-22T06:00:00Z'), pausedAt: null },
+            }),
+        ],
+        [
+            'a pause with no reason',
+            rule({
+                autoPause: pause('2026-10-22T06:00:00Z', { state: undefined }),
+            }),
+        ],
+        [
+            'a pause with a reason Kody never gives',
+            rule({
+                autoPause: pause('2026-10-22T06:00:00Z', { state: 'stale' }),
+            }),
+        ],
     ])('skips %s', (_label, stored) => {
         expect(autoPauseRecordsFromRules('org-1', [stored])).toEqual([]);
     });
 });
 
 describe('backfillKodyRuleAutoPauses', () => {
-    const fakeDb = (docs: unknown[], upsertedCount = 1) => {
+    const fakeDb = (
+        docs: unknown[],
+        upsertedCount = 1,
+        logEntries: unknown[] = [],
+    ) => {
         const bulkWrite = jest.fn().mockResolvedValue({ upsertedCount });
         const find = jest.fn().mockReturnValue({
             async *[Symbol.asyncIterator]() {
                 yield* docs;
             },
         });
+        const logFind = jest.fn().mockReturnValue({
+            toArray: jest.fn().mockResolvedValue(logEntries),
+        });
         const db = {
             collection: jest.fn((name: string) =>
-                name === 'kodyRules' ? { find } : { bulkWrite },
+                name === 'kodyRules'
+                    ? { find }
+                    : name === 'codeReviewSettingsLog'
+                      ? { find: logFind }
+                      : { bulkWrite },
             ),
         };
-        return { db, find, bulkWrite };
+        return { db, find, bulkWrite, logFind };
     };
 
     const doc = {
@@ -193,6 +279,81 @@ describe('backfillKodyRuleAutoPauses', () => {
             },
         ]);
         expect(result).toEqual({ organizations: 1, records: 1, inserted: 1 });
+    });
+
+    it('closes a resumed pause with the first resume the settings log has after it', async () => {
+        const admin = { userId: 'user-1', userEmail: 'admin@example.test' };
+        const resumed = {
+            organizationId: 'org-1',
+            rules: [
+                rule({
+                    status: 'active',
+                    lastAutoPause: pause('2026-10-22T06:00:00Z'),
+                    resumedAt: new Date('2026-11-15T12:00:00Z'),
+                }),
+            ],
+        };
+        const change = (uuid: string, from: string | null, to: string) => ({
+            previousValue: from ? { uuid, status: from } : null,
+            currentValue: { uuid, status: to },
+        });
+        const { db, bulkWrite, logFind } = fakeDb([resumed], 1, [
+            // An edit while paused, then the resume, then a later manual cycle.
+            {
+                createdAt: new Date('2026-10-25T00:00:00Z'),
+                userInfo: admin,
+                changedData: [change('rule-1', 'paused', 'paused')],
+            },
+            {
+                createdAt: new Date('2026-10-28T12:00:00Z'),
+                userInfo: admin,
+                changedData: [
+                    change('other-rule', 'paused', 'active'),
+                    change('rule-1', 'paused', 'active'),
+                ],
+            },
+            {
+                createdAt: new Date('2026-11-15T12:00:00Z'),
+                userInfo: { userId: 'user-2', userEmail: 'dev@example.test' },
+                changedData: [change('rule-1', 'paused', 'active')],
+            },
+        ]);
+
+        await backfillKodyRuleAutoPauses(db as any, { log: () => undefined });
+
+        expect(logFind).toHaveBeenCalledWith(
+            {
+                'organizationId': 'org-1',
+                'createdAt': { $gt: new Date('2026-10-22T06:00:00Z') },
+                'changedData.currentValue.uuid': { $in: ['rule-1'] },
+            },
+            {
+                projection: {
+                    'createdAt': 1,
+                    'userInfo': 1,
+                    'changedData.previousValue.uuid': 1,
+                    'changedData.previousValue.status': 1,
+                    'changedData.currentValue.uuid': 1,
+                    'changedData.currentValue.status': 1,
+                },
+                sort: { createdAt: 1 },
+            },
+        );
+        const [[operation]] = bulkWrite.mock.calls[0];
+        expect(operation.updateOne.update.$setOnInsert).toEqual(
+            expect.objectContaining({
+                resumedAt: new Date('2026-10-28T12:00:00Z'),
+                resumedBy: admin,
+            }),
+        );
+    });
+
+    it('does not read the settings log when no pause was resumed', async () => {
+        const { db, logFind } = fakeDb([doc]);
+
+        await backfillKodyRuleAutoPauses(db as any, { log: () => undefined });
+
+        expect(logFind).not.toHaveBeenCalled();
     });
 
     it('a dry run writes nothing', async () => {
