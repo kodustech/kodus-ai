@@ -21,6 +21,7 @@ import {
     IAutomationExecutionService,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
 import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
+import { CheckRunRecord } from '@libs/automation/domain/automationExecution/interfaces/check-run-record.interface';
 import { IAutomationFactory } from '@libs/automation/domain/automationExecution/processAutomation/automation.factory';
 import {
     ITeamAutomationService,
@@ -633,11 +634,17 @@ export class AutomationCodeReviewService implements Omit<
                 ? message
                 : undefined;
 
+            const checkRun = await this.storedCheckRun(entity.uuid);
+
             await this.automationExecutionService.updateCodeReview(
                 { uuid: entity.uuid },
                 {
                     status,
-                    dataExecution: { ...entity.dataExecution, ...data },
+                    dataExecution: {
+                        ...entity.dataExecution,
+                        ...data,
+                        ...(checkRun && { checkRun }),
+                    },
                     errorMessage,
                 },
                 message,
@@ -665,6 +672,31 @@ export class AutomationCodeReviewService implements Omit<
                 metadata: { executionUuid: entity.uuid, status },
             });
             return false;
+        }
+    }
+
+    /**
+     * The platform check the pipeline stored on the row while the review
+     * ran. The final write starts from the copy taken when the row was
+     * created, so without this it would erase what the stale-review watchdog
+     * needs to conclude a check the run could not (#1849).
+     */
+    private async storedCheckRun(
+        executionUuid: string,
+    ): Promise<CheckRunRecord | undefined> {
+        try {
+            const current =
+                await this.automationExecutionService.findById(executionUuid);
+            return current?.dataExecution?.checkRun;
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not read the stored review check before the final write',
+                context: AutomationCodeReviewService.name,
+                error: error instanceof Error ? error : undefined,
+                metadata: { executionUuid },
+            });
+            return undefined;
         }
     }
 

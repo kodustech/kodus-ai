@@ -51,6 +51,7 @@ describe('AutomationCodeReviewService', () => {
             // The execution heartbeat fires on a timer; without this a slow
             // run (the mutation gate's) crashes the test process.
             touchInProgress: jest.fn().mockResolvedValue(undefined),
+            findById: jest.fn().mockResolvedValue(null),
         };
         organizationService = {
             findOne: jest.fn().mockResolvedValue({ name: 'org-name' }),
@@ -691,6 +692,115 @@ describe('AutomationCodeReviewService', () => {
             await expect(service.run!(makePayload())).resolves.toBe(
                 'Automation executed successfully',
             );
+        });
+    });
+
+    // The pipeline stores its platform check on the row while it runs. The
+    // final write must keep it: the stale-review watchdog concludes, from
+    // there, a check the run could not (#1849).
+    describe('keeping the stored check', () => {
+        const checkRun = {
+            id: 77,
+            headSha: 'reviewed-sha',
+            repository: { owner: 'owner', name: 'repo' },
+            conclusion: 'FAILURE',
+            output: { title: 'Code Review Failed', summary: 'unreachable' },
+        };
+
+        const finalWrite = () =>
+            automationExecutionService.updateCodeReview.mock.calls.at(-1)![1];
+
+        beforeEach(() => {
+            automationExecutionService.findById.mockResolvedValue({
+                uuid: 'execution-1',
+                dataExecution: { platformType: 'github', checkRun },
+            });
+        });
+
+        it.each([
+            [
+                'finished',
+                () =>
+                    codeReviewHandlerService.handlePullRequest.mockResolvedValue(
+                        { statusInfo: { status: 'error' }, errors: [{}] },
+                    ),
+            ],
+            [
+                'returned no result',
+                () =>
+                    codeReviewHandlerService.handlePullRequest.mockResolvedValue(
+                        undefined,
+                    ),
+            ],
+            [
+                'threw',
+                () =>
+                    codeReviewHandlerService.handlePullRequest.mockRejectedValue(
+                        new Error('pipeline escaped'),
+                    ),
+            ],
+        ])('keeps it when the run %s', async (_case, arrange) => {
+            arrange();
+
+            await service.run!(makePayload());
+
+            expect(automationExecutionService.findById).toHaveBeenCalledWith(
+                'execution-1',
+            );
+            expect(finalWrite()).toEqual(
+                expect.objectContaining({
+                    status: 'error',
+                    dataExecution: expect.objectContaining({ checkRun }),
+                }),
+            );
+        });
+
+        it('lets the run data win over every other stored key', async () => {
+            automationExecutionService.findById.mockResolvedValue({
+                uuid: 'execution-1',
+                dataExecution: {
+                    checkRun,
+                    lastAnalyzedCommit: { sha: 'stale' },
+                },
+            });
+            codeReviewHandlerService.handlePullRequest.mockResolvedValue({
+                statusInfo: { status: 'success' },
+                lastAnalyzedCommit: { sha: 'reviewed-sha' },
+            });
+
+            await service.run!(makePayload());
+
+            expect(finalWrite().dataExecution).toEqual(
+                expect.objectContaining({
+                    checkRun,
+                    lastAnalyzedCommit: { sha: 'reviewed-sha' },
+                }),
+            );
+        });
+
+        it('writes no check for a run that never stored one', async () => {
+            automationExecutionService.findById.mockResolvedValue({
+                uuid: 'execution-1',
+                dataExecution: { platformType: 'github' },
+            });
+
+            await service.run!(makePayload());
+
+            expect(finalWrite().dataExecution).not.toHaveProperty('checkRun');
+        });
+
+        it('still writes the final status when the row cannot be read', async () => {
+            automationExecutionService.findById.mockRejectedValue(
+                new Error('postgres unreachable'),
+            );
+
+            await expect(service.run!(makePayload())).resolves.toBe(
+                'Automation executed successfully',
+            );
+            expect(finalWrite()).toEqual(
+                expect.objectContaining({ status: 'success' }),
+            );
+            expect(finalWrite().dataExecution).not.toHaveProperty('checkRun');
         });
     });
 });
