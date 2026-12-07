@@ -19,6 +19,7 @@ export const DIAGNOSIS_CAUSES = [
     'partly_tested',
     'not_authenticated',
     'browser_not_played',
+    'probe_not_sent',
     'pr_egress_denied',
     'nothing_to_test',
     'capacity_timeout',
@@ -76,7 +77,7 @@ export interface RunDiagnosisInput {
     bootTiming?: Partial<Record<'base' | 'pr', { buildMs?: number }>>;
     buildCache?: Array<Pick<RunBuildCache, 'side' | 'imported' | 'exported'>>;
     coldBuild?: { side: 'base' | 'pr' };
-    uncovered?: Array<{ reason: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal }>;
+    uncovered?: Array<{ reason: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string }>;
     bootFailure?: { signature: string; title: string; errorLine?: string };
     timeoutCause?: 'capacity' | 'approval_expired' | 'ran_too_long';
     errorCause?: string;
@@ -156,6 +157,10 @@ const coreOf = (i: RunDiagnosisInput): Core => {
                 const words = BROWSER_REFUSAL_WORDS[notPlayed.browserRefusal];
                 return { verdict: 'Partly tested', cause: 'browser_not_played', causeText: `the browser could not play a check: ${words.what.charAt(0).toLowerCase()}${words.what.slice(1)}`, fix: words.fix };
             }
+            // The worker's own words (a role, the recipe's login or a given request it could not prepare): a field and a variable, never a value.
+            const notSent = i.uncovered?.find((u) => u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent);
+            if (notSent?.probeNotSent)
+                return { verdict: 'Partly tested', cause: 'probe_not_sent', causeText: `Kody could not prepare a check, so it never sent it: ${notSent.probeNotSent}`.slice(0, 400), fix: "Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again." };
             if (i.prEgressDenied) return { verdict: 'Partly tested', cause: 'pr_egress_denied', causeText: `this pull request did not boot because the egress proxy denied it ${i.prEgressDenied.hosts.join(', ')}`, fix: 'Approve those hosts for the repository, then run again.' };
             return { verdict: 'Partly tested', cause: 'partly_tested', causeText: 'some entry points had no check or no conclusive result', fix: "Open the Run's uncovered list: each entry says why and what to add." };
         }

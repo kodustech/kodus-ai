@@ -42,7 +42,9 @@ login:
    the claim the browser probe goes to (each side has its own machine), the same way as a role, and puts them in a copy of the
    probe as `spec.login` with the selectors. The recorded probe is the planned one, without `login`. A value that is unset,
    empty, over one line, shorter than 8 characters or masked by the cell is a failure that names the field and the variable,
-   never the value: the probe is not sent and the round ends as a failed given request does.
+   never the value: the probe is not sent and the round ends as a failed given request does. Its entry point is then
+   uncovered with `inconclusiveCause` `probe_not_sent` and that text in `probeNotSent`, which the PR comment, the check
+   summary and the Run page show (see probe-roles.md).
 2. The cell (`internal/browser`) checks `login` against the same closed rules as the steps, then puts it in the runner's job.
 3. The runner (`browser-runner/login.mjs`, called from `run-job.mjs`) signs in on a **throwaway context nothing records**: it
    goes to `path` under the same network guard, fills the two fields, clicks submit and waits for `signed_in_selector`. Its

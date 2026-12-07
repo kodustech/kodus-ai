@@ -336,7 +336,9 @@ const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
           ? 'the probe could not authenticate (main and this PR both refused it with 401 or 403); add a role for these routes in the setup file'
           : u.reason === 'inconclusive' && u.inconclusiveCause === 'browser_not_played' && u.browserRefusal
             ? `the browser probe could not play: ${BROWSER_REFUSAL_WORDS[u.browserRefusal].what.replace(/^The /, 'the ')}. ${BROWSER_REFUSAL_WORDS[u.browserRefusal].fix}`
-            : UNCOVERED_LABEL[u.reason];
+            : u.reason === 'inconclusive' && u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent
+              ? `the probe was not sent: ${quoteSpan(u.probeNotSent)}`
+              : UNCOVERED_LABEL[u.reason];
 
 /** "main" and "this PR" for the side whose first round was set aside as cold. */
 function coldStartLine(p: RuntimeRunReport['paths'][number], cell: (s: string) => string): string | undefined {
@@ -803,7 +805,7 @@ function couldNotTest(report: RuntimeRunReport, links: RuntimeLinks): string[] {
 // ---------------------------------------------------------------------------
 
 /** Why an entry point could not be cleared. Blockers have their own section. */
-type UncoveredGroup = 'target_not_exposed' | 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'browser_not_played' | 'unverified' | 'not_reached' | 'pre_existing';
+type UncoveredGroup = 'target_not_exposed' | 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'browser_not_played' | 'probe_not_sent' | 'unverified' | 'not_reached' | 'pre_existing';
 
 const UNMAPPED_PREFIX = 'unmapped:';
 /** The entry point the extractor adds for a cut diff (entry-points/extract.ts). */
@@ -818,6 +820,7 @@ function uncoveredGroupOf(u: Uncovered): UncoveredGroup | undefined {
     if (u.reason === 'no_probe') return u.entryPoint.startsWith(UNMAPPED_PREFIX) ? 'unmapped_file' : 'no_probe';
     if (u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated') return 'not_authenticated';
     if (u.reason === 'inconclusive' && u.inconclusiveCause === 'browser_not_played' && u.browserRefusal) return 'browser_not_played';
+    if (u.reason === 'inconclusive' && u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent) return 'probe_not_sent';
     return u.reason;
 }
 
@@ -850,12 +853,14 @@ const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: 
         `The probe${many ? 's' : ''} for ${list} could not authenticate: main and this PR both refused ${many ? 'them' : 'it'} with 401 or 403, so the changed code never ran and nothing was compared. Add a role for ${many ? 'these routes' : 'this route'} in the setup file (the header the route reads and the variable that holds its value), or describe the credential in the repository's runtime notes, then run again.`,
     // Worded per category by browserNotPlayedReasons: the entry points alone do not say why the browser could not play.
     browser_not_played: (list, many) => `The browser probe${many ? 's' : ''} for ${list} could not play. Check the Run details before trying again.`,
+    // Worded per cause by probeNotSentReasons: the entry points alone do not say what the worker could not prepare.
+    probe_not_sent: (list, many) => `Kody did not send the probe${many ? 's' : ''} for ${list}: it could not prepare ${many ? 'them' : 'it'}. Check the Run details before trying again.`,
     unverified: (list, many) => `${list} ${many ? 'were' : 'was'} reported as tested without a probe to back it, so ${many ? 'they do' : 'it does'} not count.`,
     not_reached: (list, many, links) =>
         `The Run stopped before it tested ${list}. ${link('Run again', links.run && `${links.run}#run-again`)} to test ${many ? 'them' : 'it'}.`,
 };
 
-const GROUP_ORDER: UncoveredGroup[] = ['target_not_exposed', 'unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'browser_not_played', 'unverified', 'not_reached', 'pre_existing'];
+const GROUP_ORDER: UncoveredGroup[] = ['target_not_exposed', 'unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'browser_not_played', 'probe_not_sent', 'unverified', 'not_reached', 'pre_existing'];
 
 function groupedUncovered(report: RuntimeRunReport): Map<UncoveredGroup, string[]> {
     const groups = new Map<UncoveredGroup, string[]>();
@@ -899,6 +904,23 @@ function browserNotPlayedReasons(report: RuntimeRunReport): string[] {
     });
 }
 
+/**
+ * One sentence per cause the worker gave for a probe it could not prepare on main and never sent (a role or the recipe's
+ * login it could not read, a given request that did not answer 2xx): the worker's words, which name a field, a variable
+ * or a request and never a value, as a code span; entry points only in code spans.
+ */
+function probeNotSentReasons(report: RuntimeRunReport): string[] {
+    const by = new Map<string, string[]>();
+    for (const u of report.uncovered) {
+        if (uncoveredGroupOf(u) !== 'probe_not_sent' || !u.probeNotSent) continue;
+        by.set(u.probeNotSent, [...(by.get(u.probeNotSent) ?? []), u.entryPoint]);
+    }
+    return [...by].map(([why, entryPoints]) => {
+        const many = entryPoints.length > 1;
+        return `Kody did not send the probe${many ? 's' : ''} for ${listOf(entryPoints)}: it could not prepare ${many ? 'them' : 'it'} (${quoteSpan(why)}). Fix what it names in the environment's recipe or variables, then run again.`;
+    });
+}
+
 /** The cause of a group of entry points without a probe, when they all share one (target_not_exposed has its own sentence). */
 function sharedNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): NoProbeCause | undefined {
     const causes = new Set(report.uncovered.filter((u) => entryPoints.includes(u.entryPoint) && u.reason === 'no_probe').map((u) => u.noProbeCause));
@@ -921,6 +943,7 @@ export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLink
     const reasons = GROUP_ORDER.filter((g) => groups.has(g)).flatMap((g) => {
         if (g === 'target_not_exposed') return exposeReasons(report, links);
         if (g === 'browser_not_played') return browserNotPlayedReasons(report);
+        if (g === 'probe_not_sent') return probeNotSentReasons(report);
         const entryPoints = groups.get(g)!;
         const cause = g === 'no_probe' || g === 'unmapped_file' ? sharedNoProbeCause(report, entryPoints) : undefined;
         // The planner's own cause (a closed set) when every entry point of the group has the same one.
@@ -952,6 +975,7 @@ const GROUP_COUNT: Record<UncoveredGroup, (n: number) => string> = {
     inconclusive: (n) => `${n} inconclusive`,
     not_authenticated: (n) => `${n} not authenticated`,
     browser_not_played: (n) => `${n} browser ${n === 1 ? 'probe' : 'probes'} could not play`,
+    probe_not_sent: (n) => `${n} ${n === 1 ? 'probe' : 'probes'} not sent`,
     unverified: (n) => `${n} not verified`,
     not_reached: (n) => `${n} not reached before the Run stopped`,
 };

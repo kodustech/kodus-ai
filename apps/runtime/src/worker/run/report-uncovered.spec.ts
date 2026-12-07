@@ -3,7 +3,7 @@ import { decideRunVerdict, RuntimeRunReportSchema } from '@libs/runtime/run';
 import { BROWSER_REFUSAL_WORDS } from '@libs/runtime/run/run-report';
 import { renderCheckOutput, renderReportComment } from '@libs/runtime-publish/domain/render-runtime-comment';
 
-import { bootBlockerOf, buildReport, noProbeCauseOf, uncoveredByBoot, uncoveredOf, unreachableTargetOf } from './report';
+import { bootBlockerOf, buildReport, noProbeCauseOf, probeNotSentOf, uncoveredByBoot, uncoveredOf, unreachableTargetOf } from './report';
 
 import { provedPair } from '@libs/runtime/run/testing/proved-pair';
 
@@ -117,6 +117,46 @@ describe('uncoveredOf', () => {
 });
 
 const req = { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' as const };
+
+// Behavior: a planned probe the worker could not prepare on main (the recipe's login or a role unreadable, a given request
+// refused) was never sent; its entry point says why, in the worker's words, which name a field and a variable, never a value.
+describe('a planned probe that was never sent', () => {
+    const why = 'login password (E2E_PASSWORD of web) is shorter than 8 characters: too short to mask in an answer without damaging it';
+    const planned = [{ entryPoint: 'GET /profile', probe: { id: 'profile-page' } }];
+
+    it("reads main's preparation failure of the probe planned for the entry point, and nothing from a PR-only failure", () => {
+        expect(probeNotSentOf(planned, [{ probeId: 'profile-page', side: 'base', given: why }], 'GET /profile')).toBe(why);
+        expect(probeNotSentOf(planned, [{ probeId: 'profile-page', side: 'pr', given: why }], 'GET /profile')).toBeUndefined();
+        expect(probeNotSentOf(planned, [{ probeId: 'profile-page', side: 'base' }], 'GET /profile')).toBeUndefined();
+        expect(probeNotSentOf(planned, [{ probeId: 'profile-page', side: 'base', given: why }], 'GET /orders')).toBeUndefined();
+        expect(probeNotSentOf(planned, [{ probeId: 'profile-page', side: 'base', given: 'x'.repeat(500) }], 'GET /profile')).toHaveLength(300);
+    });
+
+    it('names the cause on the uncovered entry, the PR comment and the check, instead of "no probe reached it"', () => {
+        const steps = [{ probeId: 'profile-page', side: 'base' as const, given: why }];
+        const out = uncoveredOf([], ['GET /profile', 'GET /orders'], false, undefined, undefined, (e) => probeNotSentOf(planned, steps, e));
+        expect(out).toEqual([
+            { entryPoint: 'GET /profile', reason: 'inconclusive', inconclusiveCause: 'probe_not_sent', probeNotSent: why },
+            { entryPoint: 'GET /orders', reason: 'no_probe' },
+        ]);
+        const built = buildReport({ req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: 'partly_tested' as any, verdictState: 'partly_tested', probes: [], steps: [], uncovered: ['GET /profile'] });
+        const report = { ...built, uncovered: [out[0]] };
+        const parsed = RuntimeRunReportSchema.safeParse(report);
+        expect(parsed.success ? [] : parsed.error.issues.map((i) => i.path.join('.'))).toEqual([]);
+        const comment = renderReportComment(report, {});
+        expect(comment).toContain(`Kody did not send the probe for \`GET /profile\`: it could not prepare it (\`${why}\`).`);
+        expect(comment).toContain(`\`GET /profile\`: the probe was not sent: \`${why}\``);
+        expect(comment).not.toContain('No request Kody sent reached');
+        expect(comment).not.toContain('could not establish a reliable comparison');
+        expect(renderCheckOutput(report, {}).summary).toContain('1 probe not sent');
+    });
+
+    it('keeps the schema backward compatible: a stored entry without the new fields still parses, and the text is bounded', () => {
+        const built = buildReport({ req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: 'partly_tested' as any, verdictState: 'partly_tested', probes: [], steps: [], uncovered: ['GET /a'] });
+        expect(RuntimeRunReportSchema.safeParse({ ...built, uncovered: [{ entryPoint: 'GET /a', reason: 'inconclusive' }] }).success).toBe(true);
+        expect(RuntimeRunReportSchema.safeParse({ ...built, uncovered: [{ entryPoint: 'GET /a', reason: 'inconclusive', inconclusiveCause: 'probe_not_sent', probeNotSent: 'x'.repeat(301) }] }).success).toBe(false);
+    });
+});
 
 describe('blocker causes', () => {
     it("carries a blocker probe's kind and variable name to its uncovered entry point", () => {

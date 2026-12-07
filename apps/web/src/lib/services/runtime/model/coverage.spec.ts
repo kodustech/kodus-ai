@@ -161,6 +161,27 @@ describe("report facts in plain words", () => {
         });
     });
 
+    it("says what the worker could not prepare when the probe was never sent, and links to the environment", () => {
+        const why =
+            "login password (E2E_PASSWORD of web) is shorter than 8 characters: too short to mask in an answer without damaging it";
+        const reason = untestedReason(
+            {
+                entryPoint: "GET /profile",
+                reason: "inconclusive",
+                inconclusiveCause: "probe_not_sent",
+                probeNotSent: why,
+            },
+            "env-1",
+        );
+        const text = plainText(reason.detail);
+        expect(text).toBe(`Not tested: Kody could not prepare the probe, so it never sent it: ${why}`);
+        expect(text).not.toContain("answered differently between attempts");
+        expect(reason.action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Open the environment",
+        });
+    });
+
     it("says which service and port to expose, with the exact recipe line, and links to the environment", () => {
         const { detail, action } = untestedReason(
             {

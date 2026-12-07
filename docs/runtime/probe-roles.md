@@ -54,6 +54,11 @@ If the variable is unset or empty, the exec fails, the connection is lost, or th
 gate reads `fields.given`, with a reason such as
 `role "admin" (X-Admin-Token from ADMIN_TOKEN of app) is empty in that service`. The reason names the
 role, header, variable and service, never the value. A role the recipe does not declare fails the same way.
+When that happens on main, the probe was never sent anywhere: its entry point is uncovered as `inconclusive` with
+`inconclusiveCause` `probe_not_sent` and the reason in `probeNotSent` (`report.ts`: `probeNotSentOf`, at most 300
+characters, redacted). The PR comment says ``Kody did not send the probe for `GET /x`: it could not prepare it (`<reason>`).
+Fix what it names in the environment's recipe or variables, then run again.``, the check summary counts it as
+`N probe(s) not sent`, and the Run page and its diagnosis (cause `probe_not_sent`) show the same reason.
 
 The reconnaissance pass on base and the replay rounds (planned, kept-check and intent probes) resolve
 roles the same way.

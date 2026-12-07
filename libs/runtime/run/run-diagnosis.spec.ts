@@ -31,6 +31,17 @@ describe('diagnoseRun', () => {
         expect(both.cause).toBe('not_authenticated');
     });
 
+    it('explains a partly tested Run whose probe Kody could not prepare and never sent, with what it could not prepare', () => {
+        const why = 'login password (E2E_PASSWORD of web) is shorter than 8 characters: too short to mask in an answer without damaging it';
+        const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'probe_not_sent', probeNotSent: why }] }));
+        expect(d.cause).toBe('probe_not_sent');
+        expect(d.causeText).toBe(`Kody could not prepare a check, so it never sent it: ${why}`);
+        expect(d.fix).toContain('recipe');
+        expect(ReportDiagnosisSchema.safeParse(d).success).toBe(true);
+        // The longest text the report carries still fits the diagnosis.
+        expect(ReportDiagnosisSchema.safeParse(diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'probe_not_sent', probeNotSent: 'x'.repeat(300) }] }))).success).toBe(true);
+    });
+
     it('explains a partly tested Run with no named cause', () => {
         expect(diagnoseRun(base({ state: 'partly_tested' })).cause).toBe('partly_tested');
     });

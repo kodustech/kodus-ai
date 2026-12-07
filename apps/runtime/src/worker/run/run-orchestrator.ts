@@ -77,7 +77,7 @@ import { claimIdFor } from '../../shared/claim-id';
 import { externalVerificationPlan } from './external-verification';
 import { keptOutcomesOf, type PlayedKeptCheck } from './kept-checks';
 import { planReportOf } from './plan-report';
-import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, uncoveredByMemberNotBooted, uncoveredOf, unreachableTargetOf, buildReport, observedOf } from './report';
+import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, probeNotSentOf, uncoveredByMemberNotBooted, uncoveredOf, unreachableTargetOf, buildReport, observedOf } from './report';
 import { buildCacheOf, buildStepsOf, phasesOf } from './build-steps';
 import { phase, runEvidence } from './run-helpers';
 import { exitedNoteOf, unreachableReason, type UnreachableSide } from './unreachable';
@@ -2029,6 +2029,11 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
                 (entryPoint) => noProbeCauseOf(plan, entryPoint),
                 // The service must be one of the compose services the base machine booted, and the recipe must not expose that port already.
                 (entryPoint) => unreachableTargetOf(plan, entryPoint, { booted: base.manifest.services.map((x) => x.name), exposed: req.environment.expose }),
+                // The worker's own words (they name a field, a variable or a request, never a value), still redacted like any text that leaves the Run.
+                (entryPoint) => {
+                    const why = probeNotSentOf(plan.probes, allSteps, entryPoint);
+                    return why === undefined ? undefined : redactCanaries(redactPatterns(run.roles ? run.roles.redactText(why) : why).text, canaries);
+                },
             ),
             verdictState: verdict.verdictState,
             ...(exercised ? { exercised } : {}),

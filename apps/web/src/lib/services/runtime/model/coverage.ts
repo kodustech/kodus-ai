@@ -122,6 +122,22 @@ export const untestedReason = (
             },
         };
     }
+    if (
+        uncovered.reason === "inconclusive" &&
+        uncovered.inconclusiveCause === "probe_not_sent" &&
+        uncovered.probeNotSent
+    )
+        // The worker's own words (a role, the recipe's login or a given request it could not prepare); they name a field
+        // and a variable, never a value. The same cause the PR comment says.
+        return {
+            detail: [
+                `Not tested: Kody could not prepare the probe, so it never sent it: ${uncovered.probeNotSent}`,
+            ],
+            action: {
+                href: environmentHref(environmentId),
+                label: "Open the environment",
+            },
+        };
     const target = uncovered.unreachableTarget;
     if (uncovered.reason === "no_probe" && uncovered.noProbeCause === "target_not_exposed" && target)
         // The same sentence the PR comment says (libs/runtime/contracts/enums.ts exposeNeedSentence); service and port are checked fields.

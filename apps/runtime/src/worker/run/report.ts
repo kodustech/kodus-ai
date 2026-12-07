@@ -12,7 +12,7 @@ import type { Observed, ProbeVerdict, ReportBrowserStep, ReportPath, RunState, R
 import { validationOnly } from '@libs/runtime/run/run-state';
 import type { RunBootFailure } from '@libs/runtime/run/boot-failure';
 import { isKeptCheckNotRun, KEPT_CHECK_SOURCE, type KeptCheckOutcome, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
-import { BOOT_BLOCKER_CAUSES, type BootBlockerCause, INTENT_PROBE_SOURCE, type NoProbeCause, type ReportIntent } from '@libs/runtime/run/run-report';
+import { BOOT_BLOCKER_CAUSES, type BootBlockerCause, INTENT_PROBE_SOURCE, type NoProbeCause, PROBE_NOT_SENT_MAX_CHARS, type ReportIntent } from '@libs/runtime/run/run-report';
 import type { RuntimeRunProjection } from '@libs/runtime/run/run-projection';
 
 // The structured result the product renders into the comment, the replies and
@@ -312,11 +312,15 @@ export function uncoveredOf(
     noProbeCause?: (entryPoint: string) => NoProbeCause | undefined,
     /** The checked service and port the planner said serves this entry point and no target covers (unreachableTargetOf). */
     unreachableTarget?: (entryPoint: string) => { service: string; port: number } | undefined,
+    /** What the worker could not prepare of the probe planned for this entry point, so it never sent it (probeNotSentOf). */
+    probeNotSent?: (entryPoint: string) => string | undefined,
 ): Uncovered[] {
     return entryPoints.slice(0, 100).map((entryPoint) => {
         const probe = probes.find((p) => p.entryPoint === entryPoint && UNCOVERED_FROM_VERDICT[p.verdict]);
         const preExisting = probes.some((p) => p.entryPoint === entryPoint && p.verdict === 'pre_existing');
-        const reason: Uncovered['reason'] = probe ? UNCOVERED_FROM_VERDICT[probe.verdict]! : preExisting ? 'pre_existing' : stoppedEarly ? 'not_reached' : 'no_probe';
+        // A probe planned for it that was never sent (main could not prepare it) is an undecided comparison with that cause, not "no probe".
+        const notSent = !probe && !preExisting && !stoppedEarly ? probeNotSent?.(entryPoint)?.trim().slice(0, PROBE_NOT_SENT_MAX_CHARS) : undefined;
+        const reason: Uncovered['reason'] = probe ? UNCOVERED_FROM_VERDICT[probe.verdict]! : preExisting ? 'pre_existing' : stoppedEarly ? 'not_reached' : notSent ? 'inconclusive' : 'no_probe';
         const blocker = reason === 'blocker' ? validBlocker(probe?.blocker) : undefined;
         const refusedOnly = reason === 'no_probe' && probes.some((p) => p.entryPoint === entryPoint && validationOnly(p));
         const declined = refusedOnly ? undefined : reason === 'no_probe' ? noProbeCause?.(entryPoint) : undefined;
@@ -326,8 +330,24 @@ export function uncoveredOf(
         const unauthenticated = reason === 'inconclusive' && !!probe && probe.reason.startsWith(`${HANDLER_NOT_REACHED} (status 40`) && /^\(status 40[13]\)/.test(probe.reason.slice(HANDLER_NOT_REACHED.length + 1));
         // The cell's own word for a browser round it could not play (a closed category, never the page's URL).
         const notPlayed = reason === 'inconclusive' && !unauthenticated ? probe?.browserRefusal : undefined;
-        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(blocker ? { blocker } : {}) };
+        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(notSent ? { inconclusiveCause: 'probe_not_sent' as const, probeNotSent: notSent } : {}), ...(blocker ? { blocker } : {}) };
     });
+}
+
+/**
+ * Why the probe planned for `entryPoint` (the planner's label) was never sent: main's round could not prepare it (a role or
+ * the recipe's login the worker could not read, a given request that did not answer 2xx), as the replay recorded it on the
+ * gate step (`given`). The gate leaves such a probe inconclusive, and its coverage `unmapped` since no request was observed,
+ * so without this its entry point would read as one no probe was planned for. A PR-only failure is the gate's to decide.
+ * The text is the worker's own (probe-roles.ts, given.ts): it names a field, a variable or a request, never a value.
+ */
+export function probeNotSentOf(planned: readonly { entryPoint: string; probe: { id: string } }[], steps: readonly Pick<GateStep, 'probeId' | 'side' | 'given'>[], entryPoint: string): string | undefined {
+    for (const p of planned) {
+        if (p.entryPoint !== entryPoint) continue;
+        const failed = steps.find((s) => s.probeId === p.probe.id && s.side === 'base' && s.given)?.given?.trim();
+        if (failed) return clip(failed, PROBE_NOT_SENT_MAX_CHARS);
+    }
+    return undefined;
 }
 
 /**

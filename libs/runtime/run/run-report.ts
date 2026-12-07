@@ -234,10 +234,15 @@ export const NO_PROBE_CAUSE_WORDS: Record<NoProbeCause, string> = {
  * Why a probe stayed inconclusive (reason inconclusive), when the cause is one the developer can fix: a closed set,
  * never the gate's text. not_authenticated: base and the PR both answered 401 or 403 to every round, so the request
  * never reached the handler and needs a credential (a probe role in the setup file). browser_not_played: the cell
- * could not play a browser round and named why (`browserRefusal`, BROWSER_REFUSAL_WORDS).
+ * could not play a browser round and named why (`browserRefusal`, BROWSER_REFUSAL_WORDS). probe_not_sent: the worker
+ * could not prepare the probe planned for it on main (a role or the recipe's login it could not read, a given request
+ * that did not answer 2xx), so it was never sent and nothing was compared; `probeNotSent` says what it could not prepare.
  */
-export const INCONCLUSIVE_CAUSES = ['not_authenticated', 'browser_not_played'] as const;
+export const INCONCLUSIVE_CAUSES = ['not_authenticated', 'browser_not_played', 'probe_not_sent'] as const;
 export type InconclusiveCause = (typeof INCONCLUSIVE_CAUSES)[number];
+
+/** The longest `probeNotSent` an uncovered entry carries. */
+export const PROBE_NOT_SENT_MAX_CHARS = 300;
 
 export { BROWSER_REFUSAL_WORDS };
 
@@ -253,6 +258,11 @@ export const UncoveredSchema = z.strictObject({
     inconclusiveCause: z.enum(INCONCLUSIVE_CAUSES).optional(),
     /** For inconclusive with cause browser_not_played: the category the cell named (BROWSER_REFUSALS). A closed word, never a URL. */
     browserRefusal: z.enum(BROWSER_REFUSALS).optional(),
+    /**
+     * For inconclusive with cause probe_not_sent: what the worker could not prepare, in its own words (probe-roles.ts,
+     * given.ts). It names a role, a login field, a variable, a service or a given request, never a value; redacted and cut.
+     */
+    probeNotSent: z.string().min(1).max(PROBE_NOT_SENT_MAX_CHARS).optional(),
     /** For a blocker: its kind and, for missing_env, the variable name (never a value). */
     blocker: z
         .strictObject({

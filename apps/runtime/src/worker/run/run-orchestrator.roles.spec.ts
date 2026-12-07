@@ -5,6 +5,7 @@ import { shopRunRequest } from '../../e2e/fixtures';
 import { HmacCanaryVault } from '../canary/canary';
 import { runRuntimeRun } from './run-orchestrator';
 import { inMemoryRunDeps } from './testing';
+import { renderReportComment } from '@libs/runtime-publish/domain/render-runtime-comment';
 
 // A Run lends the recipe's roles to the planner only when someone in the org wrote or reviewed the PR's code: a fork's or a
 // bot's diff steers the planner, and what a probe answers reaches the report the PR's author reads.
@@ -48,5 +49,32 @@ describe('probe roles on a PR nobody in the org wrote or reviewed', () => {
         const { roles, withheld } = await plannedRoles(withRoles({ authorIsBot: true }));
         expect(roles.every((r) => r === undefined)).toBe(true);
         expect(withheld).toEqual([expect.objectContaining({ reason: 'bot_author' })]);
+    });
+});
+
+// A probe the worker could not prepare (its role or the recipe's login unreadable, a given request refused) is never sent:
+// the developer is told what the worker could not prepare, never only that no request reached the route.
+describe('a planned probe the worker could not prepare', () => {
+    it('names why it was not sent on the Run, in its report and in the PR comment, instead of "no probe reached it"', async () => {
+        const h = inMemoryRunDeps();
+        const req = shopRunRequest();
+        await h.projection.upsert(req.runId, { attempt: req.attempt, organizationId: req.organizationId, state: 'queued', requestedAt: req.requestedAt });
+        const plan = h.deps.agent.plan.bind(h.deps.agent);
+        // The plan names a role the recipe does not declare: the replay cannot prepare the probe on main and never sends it.
+        jest.spyOn(h.deps.agent, 'plan').mockImplementation(async (input) => {
+            const out = await plan(input);
+            return { ...out, probes: out.probes.map((p) => (p.probe.spec.kind === 'http' ? { ...p, probe: { ...p.probe, spec: { ...p.probe.spec, role: 'support-agent' } } } : p)) };
+        });
+        const result = await runRuntimeRun(req, h.deps);
+        expect(result.state).toBe('partly_tested');
+        const run = (await h.projection.get(req.runId))!;
+        const why = 'role "support-agent" is not declared in the recipe';
+        expect(run.uncovered?.length).toBeGreaterThan(0);
+        expect(run.uncovered).toEqual(run.uncovered!.map((u) => ({ entryPoint: u.entryPoint, reason: 'inconclusive', inconclusiveCause: 'probe_not_sent', probeNotSent: why })));
+        const final = h.published.filter((p) => !p.progress).at(-1)!;
+        expect(final.report!.uncovered).toEqual(run.uncovered);
+        const comment = renderReportComment(final.report!, {});
+        expect(comment).toContain(why);
+        expect(comment).not.toContain('No request Kody sent reached');
     });
 });
