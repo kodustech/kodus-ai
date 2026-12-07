@@ -120,6 +120,8 @@ const READER_PASSWORD = `it-${randomUUID()}`;
             repositoryId: 'repo-1',
             imageId: 'img-setup',
             expose: [{ service: 'web', port: 3000 }],
+            // The serving setup's key (114fa5d4e6); a setup that recorded no commit or recipe names no serving recipe.
+            setupKey: 'k',
         });
         expect(await new ProjectionEnvironmentReader(db).get(org(), env)).toBeNull();
         expect((await new PgLessonReader(db).listByOrganization(o)).map((l) => l.signature)).toEqual(['s']);

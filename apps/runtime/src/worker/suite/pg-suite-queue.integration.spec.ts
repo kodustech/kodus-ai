@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 
-import { QUEUE_MAX_ATTEMPTS, type QueueEntry } from '@libs/runtime/suite';
+import { QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, type QueueEntry } from '@libs/runtime/suite';
 
 import { ensureRuntimeSchema } from '../../shared/persistence/runtime-schema';
 import { isolatedDatabase } from '../../testing/isolated-database';
@@ -45,7 +45,7 @@ const entry = (spec: string, estMs: number | undefined, priority: 0 | 1 | 2 = 2)
 
     // A shard that pulls gets the longest spec first, alone when it fills the batch target by itself.
     it('hands out the longest spec first, alone when it is as long as the batch target', async () => {
-        await queue.seed(ORG, RUN, [entry('short', 5_000), entry('long', 120_000), entry('mid', 30_000)]);
+        await queue.seed(ORG, RUN, [entry('short', 5_000), entry('long', QUEUE_BATCH_TARGET_MS), entry('mid', 30_000)]);
         expect(await claim(0)).toEqual(['long']);
         expect(await claim(1)).toEqual(['mid', 'short']);
     });
@@ -91,7 +91,7 @@ const entry = (spec: string, estMs: number | undefined, priority: 0 | 1 | 2 = 2)
 
     // A pull that loses its rows to a sibling at the same instant must not report an empty queue while specs are still queued.
     it('does not report an empty queue to a shard that only lost a race', async () => {
-        await queue.seed(ORG, RUN, Array.from({ length: 30 }, (_, i) => entry(`x${i}`, 90_000)));
+        await queue.seed(ORG, RUN, Array.from({ length: 30 }, (_, i) => entry(`x${i}`, QUEUE_BATCH_TARGET_MS)));
         const pulls = await Promise.all(Array.from({ length: 12 }, (_, shard) => claim(shard)));
         expect(pulls.filter((p) => p.length === 0)).toHaveLength(0);
         expect(new Set(pulls.flat()).size).toBe(12);

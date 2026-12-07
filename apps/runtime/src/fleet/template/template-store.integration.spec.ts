@@ -329,12 +329,17 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         await store.begin(first);
         await store.promote(first, 'a'.repeat(40));
         await store.begin({ ...refreshed, setupHostId: 'tpl-1' });
-        await store.fail(refreshed, 'save_failed');
+        await store.fail(refreshed, 'bake_failed: cell never registered');
         expect(await store.refreshInFlight(k, new Date(Date.now() - 30 * 60_000))).toBe(true);
         expect(await store.refreshInFlight(k, new Date(Date.now() + 60_000))).toBe(false);
         await store.begin({ ...refreshed, setupHostId: 'tpl-2' });
         await store.failStale(refreshed, 'tpl-2', 'setup_host_gone');
         expect(await store.refreshInFlight(k, new Date(Date.now() - 30 * 60_000))).toBe(false);
+        // A save the provider failed backs off its own two minutes, whatever the caller's failedAfter (47d4c3a29b).
+        await store.begin({ ...refreshed, setupHostId: 'tpl-3' });
+        await store.fail(refreshed, 'save_failed');
+        expect((await pool.query(`SELECT failure FROM runtime.runtime_env_templates WHERE snapshot_name = $1`, [refreshed.name])).rows[0].failure).toBe('save_failed');
+        expect(await store.refreshInFlight(k, new Date(Date.now() + 60_000))).toBe(true);
         expect(await store.readyName('org-i', 'env-i', 'p', '')).toBe(first.name);
     });
 
@@ -375,7 +380,7 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
                 await store.fail(rowOf(org), 'bake_failed: cell never registered');
             }
         }
-        expect(await reader.stoppedFor('org-r', 'env-r')).toEqual({ failures: 3, reason: 'bake_failed: cell never registered', stoppedAt: expect.stringMatching(/^\d{4}-\d\d-\dT/) });
+        expect(await reader.stoppedFor('org-r', 'env-r')).toEqual({ failures: 3, reason: 'bake_failed: cell never registered', stoppedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) });
         expect(await commands.releaseStoppedTemplates({ organizationId: 'org-r', environmentId: 'env-other' })).toBe(0);
         expect(await commands.releaseStoppedTemplates({ organizationId: 'org-r', environmentId: 'env-r' })).toBe(1);
         expect(await reader.stoppedFor('org-r', 'env-r')).toBeNull();

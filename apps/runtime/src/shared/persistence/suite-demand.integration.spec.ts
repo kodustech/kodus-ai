@@ -56,7 +56,9 @@ const POOL = 'agent37-eu-perrun';
     });
 
     it('says which shards have a host, which wait for one and which the fleet could not make', async () => {
-        await ask([0, 1, 2]);
+        await ask([0, 1, 2, 3]);
+        // Shard 3's host is on its way; shard 2 has no host yet: the fleet has not made it (02e3c5d169).
+        await pool.query(`UPDATE runtime.runtime_pool_demand SET host_id = 'h-3' WHERE bound_key = 'suite:org-a/sr-1/3'`);
         await pool.query(`UPDATE runtime.runtime_pool_demand SET failed_at = now(), failure = 'registration_timeout' WHERE bound_key = 'suite:org-a/sr-1/1'`);
         await pool.query(
             `INSERT INTO runtime.runtime_cell_sessions (cell_id, replica_id, replica_url, owner, driver, bound_key, pool_id) VALUES ($1, 'r', 'u', 'kodus', 'fake', 'suite:org-a/sr-1/0', $2)`,
@@ -65,7 +67,8 @@ const POOL = 'agent37-eu-perrun';
         expect(await demand.status('org-a', 'sr-1')).toEqual([
             { shard: 0, state: 'ready' },
             { shard: 1, state: 'failed', failure: 'registration_timeout' },
-            { shard: 2, state: 'starting' },
+            { shard: 2, state: 'queued' },
+            { shard: 3, state: 'starting' },
         ]);
         expect(await demand.status('org-b', 'sr-1')).toEqual([]);
     });

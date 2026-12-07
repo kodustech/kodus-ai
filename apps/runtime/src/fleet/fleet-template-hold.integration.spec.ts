@@ -42,6 +42,8 @@ const SETUP_KEY = 'setup:org-a/0123456789abcdef0123456789abcdef';
 
     it('a host is up for its bound key while it is requested, provisioning, bootstrapping or ready, and not once it is ending', async () => {
         expect(await store.hostLiveForBoundKey(SETUP_KEY)).toBe(false);
+        // A host belongs to a pool the fleet applied (runtime_hosts.pool_id references runtime_host_pools).
+        await pool.query(`INSERT INTO runtime.runtime_host_pools (pool_id, scope, provider, lifecycle) VALUES ('p', 'kodus', 'agent37', 'perRun') ON CONFLICT DO NOTHING`);
         await store.insertHost({ hostId: 'ph-1', poolId: 'p', provider: 'agent37', boundKey: SETUP_KEY, organizationId: 'org-a' });
         expect(await store.hostLiveForBoundKey(SETUP_KEY)).toBe(true);
         expect(await store.hostLiveForBoundKey(SETUP_KEY, 'agent37')).toBe(true);
