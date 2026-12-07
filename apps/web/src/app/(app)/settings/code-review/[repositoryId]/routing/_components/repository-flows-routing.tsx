@@ -164,7 +164,7 @@ export function RepositoryFlowsRouting({
         Action.Manage,
         ResourceType.RuntimeEnvironment,
     );
-    const environments = useRuntimeEnvironments(true);
+    const environments = useRuntimeEnvironments();
     if (!environments.data?.length) return null;
 
     const matching = repositoryId
