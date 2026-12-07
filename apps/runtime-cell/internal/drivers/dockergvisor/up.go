@@ -19,6 +19,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/recipe"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
+	"go.yaml.in/yaml/v3"
 )
 
 // Up runs the claim's compose project after the allowlist rewrite and the
@@ -258,6 +259,9 @@ type projectBoot struct {
 	sources                []string
 	// files are the compose files this boot rendered, removed when it ends.
 	files []string
+	// pins are, by service, the image ids the label check read (imageLabels):
+	// what every compose file of the boot runs from then on.
+	pins map[string]string
 }
 
 func (b *projectBoot) finish() {
@@ -269,10 +273,16 @@ func (b *projectBoot) finish() {
 // renderProject renders the cell's compose file and remembers it for removal.
 func (b *projectBoot) renderProject() (dockercli.ComposeProject, []byte, error) {
 	project, canonical, err := b.d.render(b.ctx, b.name, b.abs, b.composeFile, b.opts)
-	if err == nil {
-		b.files = append(b.files, project.File)
+	if err != nil {
+		return project, canonical, err
 	}
-	return project, canonical, err
+	b.files = append(b.files, project.File)
+	// A file rendered again after the label check (golden data dropped) runs
+	// the images the check read, as the first one does.
+	if err := pinImages(project.File, b.pins); err != nil {
+		return dockercli.ComposeProject{}, nil, err
+	}
+	return project, canonical, nil
 }
 
 // sandbox reads where the machine runs (its claim network, cgroup parent and
@@ -533,24 +543,103 @@ func (b *projectBoot) imageLabels() error {
 	if err := json.Unmarshal(b.canonical, &doc); err != nil {
 		return fmt.Errorf("dockergvisor: compose config: %w", err)
 	}
-	refs := map[string]string{}
+	// Each service's image, by the reference compose would run.
+	images := map[string]string{}
 	for name, svc := range doc.Services {
 		if svc.Image != "" {
-			refs[svc.Image] = name
+			images[name] = svc.Image
 		}
 	}
 	for name, tag := range b.opts.Built {
-		refs[tag] = name
+		images[name] = tag
 	}
-	order := slices.Sorted(maps.Keys(refs))
+	order := slices.Compact(slices.Sorted(maps.Values(images)))
 	all, err := b.d.d.ImagesLabels(b.ctx, order...)
 	if err != nil {
 		return fmt.Errorf("dockergvisor: the services' image labels could not be read: %w", err)
 	}
+	ids := make(map[string]string, len(order))
 	for i, ref := range order {
-		if k := cellLabelIn(all[i]); k != "" {
+		if k := cellLabelIn(all[i].Labels); k != "" {
 			k, _ = redact.Clip(k, 64)
-			return fmt.Errorf("%w: service %s: its image carries the cell's label %q (the cell's labels are the cell's)", driver.ErrWorkloadBoot, refs[ref], k)
+			return fmt.Errorf("%w: service %s: its image carries the cell's label %q (the cell's labels are the cell's)", driver.ErrWorkloadBoot, firstUserOf(images, ref), k)
+		}
+		ids[ref] = all[i].ID
+	}
+	// What was checked is what runs: a tag another pull or build moves after
+	// this read would otherwise start an image nobody checked. Every file the
+	// boot renders from here on runs the same ids (renderProject).
+	b.pins = make(map[string]string, len(images))
+	for name, ref := range images {
+		b.pins[name] = ids[ref]
+	}
+	return pinImages(b.project.File, b.pins)
+}
+
+// firstUserOf is the first service, by name, whose image is ref.
+func firstUserOf(images map[string]string, ref string) string {
+	for _, name := range slices.Sorted(maps.Keys(images)) {
+		if images[name] == ref {
+			return name
+		}
+	}
+	return ""
+}
+
+// pinImages rewrites the image of each service of the rendered compose file
+// in pins to its image id (sha256:<64 hex>), which compose runs as is: the
+// image the label check read, not what its tag names when compose starts.
+func pinImages(file string, pins map[string]string) error {
+	if len(pins) == 0 {
+		return nil
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return fmt.Errorf("dockergvisor: pin images: %w", err)
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal(raw, &root); err != nil || len(root.Content) == 0 {
+		return fmt.Errorf("dockergvisor: pin images: the rendered compose file does not parse: %v", err)
+	}
+	services := mappingValue(root.Content[0], "services")
+	if services == nil || services.Kind != yaml.MappingNode {
+		return errors.New("dockergvisor: pin images: the rendered compose file has no services")
+	}
+	pinned := 0
+	for i := 0; i+1 < len(services.Content); i += 2 {
+		id, ok := pins[services.Content[i].Value]
+		svc := services.Content[i+1]
+		if !ok || svc.Kind != yaml.MappingNode {
+			continue
+		}
+		if img := mappingValue(svc, "image"); img != nil {
+			img.Kind, img.Tag, img.Style, img.Value = yaml.ScalarNode, "!!str", 0, id
+		} else {
+			svc.Content = append(svc.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "image"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: id})
+		}
+		pinned++
+	}
+	if pinned != len(pins) {
+		return fmt.Errorf("dockergvisor: pin images: %d of %d checked services are in the rendered compose file", pinned, len(pins))
+	}
+	out, err := yaml.Marshal(&root)
+	if err != nil {
+		return fmt.Errorf("dockergvisor: pin images: %w", err)
+	}
+	if err := os.WriteFile(file, out, 0o600); err != nil {
+		return fmt.Errorf("dockergvisor: pin images: %w", err)
+	}
+	return nil
+}
+
+// mappingValue is the value of key in mapping node n, nil when absent.
+func mappingValue(n *yaml.Node, key string) *yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
 		}
 	}
 	return nil

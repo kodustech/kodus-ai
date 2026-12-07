@@ -24,14 +24,25 @@ func (c CLI) ImageLabels(ctx context.Context, ref string) (map[string]string, er
 	return labels, nil
 }
 
-// ImagesLabels reads the labels of every image in refs, in one `docker image
-// inspect`, from cached metadata only (it never pulls): one map per ref, in
-// order. An image the daemon does not hold fails the call.
-func (c CLI) ImagesLabels(ctx context.Context, refs ...string) ([]map[string]string, error) {
+// ImageMeta is one image as a single inspect read it: its content id
+// (sha256:<64 hex>) and the labels its config carries.
+type ImageMeta struct {
+	ID     string            `json:"id"`
+	Labels map[string]string `json:"labels"`
+}
+
+var imageIDRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// ImagesLabels reads the id and labels of every image in refs, in one `docker
+// image inspect`, from cached metadata only (it never pulls): one per ref, in
+// order. The id is read with the labels, so a caller that runs the id runs the
+// image whose labels it checked, whatever a tag points at later. An image the
+// daemon does not hold fails the call.
+func (c CLI) ImagesLabels(ctx context.Context, refs ...string) ([]ImageMeta, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	out, err := c.run(ctx, nil, append([]string{"image", "inspect", "--format", "{{json .Config.Labels}}"}, refs...)...)
+	out, err := c.run(ctx, nil, append([]string{"image", "inspect", "--format", `{"id":{{json .Id}},"labels":{{json .Config.Labels}}}`}, refs...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -42,10 +53,13 @@ func (c CLI) ImagesLabels(ctx context.Context, refs ...string) ([]map[string]str
 	if len(lines) != len(refs) {
 		return nil, errors.New("dockercli: image label metadata does not answer every image")
 	}
-	all := make([]map[string]string, len(refs))
+	all := make([]ImageMeta, len(refs))
 	for i, line := range lines {
 		if err := json.Unmarshal([]byte(line), &all[i]); err != nil {
 			return nil, errors.New("dockercli: invalid image label metadata")
+		}
+		if !imageIDRE.MatchString(all[i].ID) {
+			return nil, errors.New("dockercli: image metadata carries no content id")
 		}
 	}
 	return all, nil
