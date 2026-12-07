@@ -74,6 +74,16 @@ import {
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 
 /**
+ * Why a finding was held back without its evidence ever being checked. The
+ * rule still fired: what the finding was worth is unknown, not nothing.
+ */
+const UNCHECKED_WITHHOLD_REASONS: ReadonlySet<string> = new Set([
+    'sandbox_unavailable',
+    'evidence_deadline',
+    'evidence_error',
+]);
+
+/**
  * Agent that validates code changes against Kody Rules (team-defined rules).
  *
  * Unlike the bug/security/performance agents that look for general issues,
@@ -364,6 +374,8 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             let evidenceChecks = 0;
             let evidenceFailures = 0;
             let evidenceSkipped = 0;
+            // Rules with a finding withheld unchecked (see the reasons above).
+            const firedUnchecked = new Set<string>();
             const runJudge: RunJudge = async (shard) => {
                 const { system, user, filename, cachePrefixes, onAnswered } =
                     shard;
@@ -492,6 +504,11 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                                         });
                                     }
                                 }
+                                if (
+                                    rule?.uuid &&
+                                    UNCHECKED_WITHHOLD_REASONS.has(reason)
+                                )
+                                    firedUnchecked.add(rule.uuid);
                                 this.shardLogger.log({
                                     message:
                                         'Kody Rule candidate withheld without verified evidence',
@@ -845,9 +862,15 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             shardsRun = result.shardsRun;
             shardsErrored = result.shardsErrored;
             evidenceSkippedTotal = evidenceSkipped;
+            const evaluated = result.evaluatedRuleUuids ?? [];
             this.recordRuleActivity(input, {
-                evaluated: result.evaluatedRuleUuids ?? [],
-                fired: result.firedRuleUuids ?? [],
+                evaluated,
+                fired: [
+                    ...new Set([
+                        ...(result.firedRuleUuids ?? []),
+                        ...evaluated.filter((uuid) => firedUnchecked.has(uuid)),
+                    ]),
+                ],
             });
             if (result.providerRefusal) {
                 this.shardLogger.warn({
