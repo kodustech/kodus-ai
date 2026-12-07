@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, claimTokenTtlSeconds, loadOpenBaoClaimTokensConfig, OpenBaoClaimSecretTokens, orgReadPolicy } from './claim-secret-tokens';
+import { CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, ClaimSecretTokenNotReachedError, claimTokenTtlSeconds, loadOpenBaoClaimTokensConfig, OpenBaoClaimSecretTokens, orgReadPolicy } from './claim-secret-tokens';
 
 const dir = mkdtempSync(join(tmpdir(), 'claim-tokens-'));
 const file = (name: string, value: string, mode = 0o600) => {
@@ -155,5 +155,46 @@ describe('loadOpenBaoClaimTokensConfig', () => {
         expect(loadOpenBaoClaimTokensConfig({ RUNTIME_OPENBAO_ADDR: 'https://runtime-openbao:8200/', RUNTIME_OPENBAO_ROLE_ID_FILE: 'r', RUNTIME_OPENBAO_SECRET_ID_FILE: 's' })).toEqual({
             address: 'https://runtime-openbao:8200', mount: 'runtime-kv', roleIdFile: 'r', secretIdFile: 's', timeoutMs: 5000,
         });
+    });
+});
+
+// A restart or an HA failover (the Postgres lock's 15 s TTL): the hub sends again, within a bound, a request OpenBao
+// never got (no connection, 503 sealed or standby, 429). Anything else is not resent: a token create that may have
+// landed would leave a second token no claim knows to revoke.
+describe('claim secret tokens through a failover', () => {
+    const scripted = (answers: Array<'not_reached' | 'lost' | number>) => {
+        const bao = fakeBao();
+        const paths: string[] = [];
+        const send = async (method: string, path: string, token?: string, body?: unknown) => {
+            paths.push(path);
+            const next = answers.shift();
+            if (next === 'not_reached') throw new ClaimSecretTokenNotReachedError();
+            if (next === 'lost') throw new ClaimSecretTokenError('unreachable');
+            if (typeof next === 'number') return { status: next, body: '{}' };
+            return bao.send(method, path, token, body);
+        };
+        return { paths, tokens: new OpenBaoClaimSecretTokens({ ...config, retryDelaysMs: [0, 0, 0] }, Date.now, send) };
+    };
+
+    it('no connection, 503 and 429 are sent again, and the token is minted', async () => {
+        const { paths, tokens } = scripted(['not_reached', 503, 'skip' as never, 429, 'skip' as never, 'not_reached']);
+        await expect(tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 })).resolves.toMatch(/^s\.claimToken/);
+        expect(paths.filter((p) => p === '/v1/auth/approle/login')).toHaveLength(3);
+        expect(paths.filter((p) => p === '/v1/sys/policies/acl/runtime-org-org-a')).toHaveLength(2);
+        expect(paths.filter((p) => p === '/v1/auth/token/create/runtime-claim')).toHaveLength(2);
+    });
+
+    it('gives up after the bound with the code unreachable', async () => {
+        const { paths, tokens } = scripted(['not_reached', 'not_reached', 'not_reached', 'not_reached', 'not_reached']);
+        await expect(tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 })).rejects.toMatchObject({ code: 'unreachable' });
+        expect(paths).toHaveLength(4);
+    });
+
+    it('a token create that may have landed (lost after sending, 500) is not sent again', async () => {
+        for (const answer of ['lost', 500] as const) {
+            const { paths, tokens } = scripted(['skip' as never, 'skip' as never, answer]);
+            await expect(tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 })).rejects.toBeInstanceOf(ClaimSecretTokenError);
+            expect(paths.filter((p) => p === '/v1/auth/token/create/runtime-claim')).toHaveLength(1);
+        }
     });
 });

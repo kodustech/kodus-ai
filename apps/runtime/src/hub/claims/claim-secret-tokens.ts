@@ -36,7 +36,12 @@ export interface OpenBaoClaimTokensConfig {
     roleIdFile: string;
     secretIdFile: string;
     timeoutMs: number;
+    /** Waits before sending again a request OpenBao never got (no connection, 503, 429). Default CLAIM_TOKEN_RETRY_DELAYS_MS. */
+    retryDelaysMs?: readonly number[];
 }
+
+/** 0.25 + 0.5 + 1 + 2 + 4 + 8 s: about 16 s, past the Postgres HA lock's 15 s TTL; then the mint fails `unreachable`. */
+export const CLAIM_TOKEN_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1_000, 2_000, 4_000, 8_000];
 
 /** RUNTIME_OPENBAO_* of the hub; undefined when the address is not set (claims then carry no secret token). */
 export function loadOpenBaoClaimTokensConfig(env: NodeJS.ProcessEnv = process.env): OpenBaoClaimTokensConfig | undefined {
@@ -64,6 +69,13 @@ export class ClaimSecretTokenError extends Error {
     constructor(readonly code: string) {
         super(`claim secret token: ${code}`);
         this.name = 'ClaimSecretTokenError';
+    }
+}
+
+/** The request never left: no TLS connection opened. Safe to send again. */
+export class ClaimSecretTokenNotReachedError extends ClaimSecretTokenError {
+    constructor() {
+        super('unreachable');
     }
 }
 
@@ -138,18 +150,37 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
     }
 
     private async authed(method: string, path: string, body?: unknown): Promise<BaoResponse> {
-        let res = await this.send(method, path, await this.login(), body);
+        let res = await this.call(method, path, await this.login(), body);
         if (res.status === 403 || res.status === 401) {
             // The hub's own token expired or its role was rotated: one fresh login.
             this.session = undefined;
-            res = await this.send(method, path, await this.login(), body);
+            res = await this.call(method, path, await this.login(), body);
         }
         return res;
     }
 
+    /**
+     * One request, sent again within retryDelaysMs only when OpenBao never got it: no connection, 503 (sealed, a
+     * standby with no active node), 429. A token create that may have landed is never sent twice: the second token
+     * would be one no claim knows to revoke.
+     */
+    private async call(method: string, path: string, token: string | undefined, body?: unknown): Promise<BaoResponse> {
+        const delays = this.config.retryDelaysMs ?? CLAIM_TOKEN_RETRY_DELAYS_MS;
+        for (let attempt = 0; ; attempt++) {
+            let res: BaoResponse | undefined;
+            try {
+                res = await this.send(method, path, token, body);
+            } catch (e) {
+                if (!(e instanceof ClaimSecretTokenNotReachedError) || attempt >= delays.length) throw e;
+            }
+            if (res && ((res.status !== 503 && res.status !== 429) || attempt >= delays.length)) return res;
+            await new Promise((r) => setTimeout(r, delays[attempt]));
+        }
+    }
+
     private async login(): Promise<string> {
         if (this.session && this.now() < this.session.renewAt) return this.session.value;
-        const res = await this.send('POST', '/v1/auth/approle/login', undefined, {
+        const res = await this.call('POST', '/v1/auth/approle/login', undefined, {
             role_id: readCredential(this.config.roleIdFile),
             secret_id: readCredential(this.config.secretIdFile),
         });
@@ -191,9 +222,12 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
                     res.on('error', () => reject(new ClaimSecretTokenError('response_failed')));
                 },
             );
+            // Until TLS is up, nothing of the request reached OpenBao: such a failure may be sent again.
+            let connected = false;
+            req.on('socket', (socket) => socket.once('secureConnect', () => (connected = true)));
             req.on('timeout', () => req.destroy(new Error('timeout')));
             // The transport's own error text may carry request bytes: never pass it on.
-            req.on('error', () => reject(new ClaimSecretTokenError('unreachable')));
+            req.on('error', () => reject(connected ? new ClaimSecretTokenError('unreachable') : new ClaimSecretTokenNotReachedError()));
             if (payload) req.write(payload);
             req.end();
         });
