@@ -18,7 +18,7 @@ Setting the per-PR budget: it is read by the API process (`runtime-api.config.ts
 
 ### 2.1 Release track
 
-The gate is the org's stored track AND its license ([licensing.md](licensing.md)): an org on `alpha` whose license grants `kody-runtime` sees Kody Runtime; any other gets 404 on every Runtime route (`libs/feature-gate/domain/kody-runtime-release.ts`, `libs/runtime/api/infrastructure/release-track-runtime-release.gate.ts`, `libs/ee/runtime/licensed-runtime-release.gate.ts`, `apps/api/src/controllers/runtime/runtime-release.guard.ts`). It fails closed (no org, unreadable or unknown track, no license grant is off). Set the track below, then the license (licensing.md, "Enabling an org").
+The gate is the org's stored track AND its license ([licensing.md](licensing.md)): an org on `alpha` whose plan is Teams or Enterprise (or a trial) sees Kody Runtime; any other gets 404 on every Runtime route (`libs/feature-gate/domain/kody-runtime-release.ts`, `libs/runtime/api/infrastructure/release-track-runtime-release.gate.ts`, `libs/ee/runtime/licensed-runtime-release.gate.ts`, `apps/api/src/controllers/runtime/runtime-release.guard.ts`). It fails closed (no org, unreadable or unknown track, a plan without the Runtime is off). Set the track below, then the license (licensing.md, "Enabling an org").
 
 Column: `organizations.release_track`, enum `organizations_release_track_enum` (`stable`, `beta`, `alpha`), default `beta` (`libs/core/infrastructure/database/typeorm/migrations/2026050600000-addOrganizationReleaseTrack.ts:32,38`). Run on the product database (`kodus_db`), with the org's uuid from the operator:
 
@@ -110,7 +110,7 @@ Fails closed by absence (the feature is off, not the process):
 
 - `RUNTIME_RUN_TOKEN_SECRET` unset and `RUNTIME_ENABLED` unset: no Runtime in the product (`runtime-feature.ts:10-15`).
 - `RUNTIME_ISOLATION_MINIMUM` is `kernel` in the image: cells below it are never placed, claims end `no_capacity` (`config.ts:482`).
-- Org release track not `alpha`, or its license does not grant `kody-runtime`: 404 (section 2.1).
+- Org release track not `alpha`, or its plan is not Teams or Enterprise (or a trial): 404 (section 2.1).
 - `RUNTIME_FLEET_ALLOWED_CNS` empty: fleet routes refuse everyone (`knobs.md` row 20).
 
 Silently degrades (starts, works worse; `knobs.md` rows):

@@ -61,12 +61,6 @@ function isLegacyFormat(
     return users.length === 0 || typeof users[0] === 'string';
 }
 
-/** A key's `features` claim as entitlements: its string entries only; anything else grants nothing. */
-function entitlementsOf(features: unknown): string[] {
-    if (!Array.isArray(features)) return [];
-    return features.filter((feature): feature is string => typeof feature === 'string');
-}
-
 @Injectable()
 export class SelfHostedLicenseService implements ILicenseService {
     private readonly logger = createLogger(SelfHostedLicenseService.name);
@@ -132,7 +126,6 @@ export class SelfHostedLicenseService implements ILicenseService {
                 planType: payload.plan,
                 numberOfLicenses: payload.seats,
                 expiresAt: new Date(payload.exp * 1000).toISOString(),
-                entitlements: entitlementsOf(payload.features),
             };
 
             this.cache.set(cacheKey, {

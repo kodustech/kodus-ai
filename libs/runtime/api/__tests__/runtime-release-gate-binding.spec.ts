@@ -23,7 +23,7 @@ describe('the Runtime release gate the API binds', () => {
         expect(provider.inject).toEqual([ReleaseTrackRuntimeRelease, LICENSE_SERVICE_TOKEN]);
 
         const release = { isEnabledFor: jest.fn(async () => true) };
-        const license = { validateOrganizationLicense: jest.fn(async () => ({ valid: true, entitlements: [] })) };
+        const license = { validateOrganizationLicense: jest.fn(async () => ({ valid: true, subscriptionStatus: 'active', planType: 'free_byok' })) };
         const gate = provider.useFactory(release, license) as LicensedRuntimeRelease;
 
         expect(gate).toBeInstanceOf(LicensedRuntimeRelease);

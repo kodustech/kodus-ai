@@ -80,10 +80,7 @@ describe('SelfHostedLicenseService.validateOrganizationLicense', () => {
         else process.env[ENV_KEY] = saved;
     });
 
-    const makeService = (
-        keys: Record<string, string>,
-        payload: Record<string, unknown> = {},
-    ) => {
+    const makeService = (keys: Record<string, string>) => {
         const orgParams = {
             findByKey: jest.fn(async (_key: string, orgTeam: any) =>
                 keys[orgTeam.organizationId]
@@ -96,7 +93,6 @@ describe('SelfHostedLicenseService.validateOrganizationLicense', () => {
             plan: 'enterprise',
             seats: 10,
             exp: Math.floor(Date.now() / 1000) + 3600,
-            ...payload,
         }));
         return { svc, orgParams };
     };
@@ -122,30 +118,6 @@ describe('SelfHostedLicenseService.validateOrganizationLicense', () => {
         await svc.validateOrganizationLicense(org('org-licensed'));
 
         expect(orgParams.findByKey).toHaveBeenCalledTimes(1);
-    });
-
-    it('carries the features the key grants as its entitlements', async () => {
-        const { svc } = makeService(
-            { 'org-licensed': 'jwt' },
-            { features: ['kody-runtime', 'sso'] },
-        );
-
-        const result = await svc.validateOrganizationLicense(org('org-licensed'));
-
-        expect(result.entitlements).toEqual(['kody-runtime', 'sso']);
-    });
-
-    it('grants no entitlement from a key whose features are missing or not strings', async () => {
-        const missing = makeService({ a: 'jwt' }).svc;
-        const malformed = makeService(
-            { a: 'jwt' },
-            { features: ['kody-runtime', 7, null, { name: 'x' }] },
-        ).svc;
-        const notAList = makeService({ a: 'jwt' }, { features: 'kody-runtime' }).svc;
-
-        expect((await missing.validateOrganizationLicense(org('a'))).entitlements).toEqual([]);
-        expect((await malformed.validateOrganizationLicense(org('a'))).entitlements).toEqual(['kody-runtime']);
-        expect((await notAList.validateOrganizationLicense(org('a'))).entitlements).toEqual([]);
     });
 
     it('validates every organization when the key comes from env', async () => {

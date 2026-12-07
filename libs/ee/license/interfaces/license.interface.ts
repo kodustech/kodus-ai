@@ -42,11 +42,6 @@ export type OrganizationLicenseValidationResult = {
      *  provider"). Absent when billing predates the ledger. May be negative:
      *  usage is metered after the fact, so the gate blocks the NEXT review. */
     creditBalanceUsd?: number;
-    /** The paid capabilities the license grants beyond its plan, by key (e.g.
-     *  `kody-runtime`). Self-hosted: the key's `features` claim. Cloud: billing's
-     *  grants for the organization. Absent or empty grants nothing; a policy reads
-     *  it for its own key only (`libs/ee/runtime/runtime-entitlement-policy.ts`). */
-    entitlements?: string[];
     /** The license service could not be asked (5xx, rate limit, timeout,
      *  network). `valid` is false in that case, but that says nothing about
      *  the organization's license: callers must not report "no subscription"

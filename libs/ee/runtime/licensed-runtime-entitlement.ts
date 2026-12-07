@@ -4,7 +4,7 @@
 import { createLogger } from '@libs/core/log/logger';
 import type { ILicenseService, OrganizationLicenseValidationResult } from '@libs/ee/license/interfaces/license.interface';
 
-import { isKodyRuntimeEntitled } from './runtime-entitlement-policy';
+import { isKodyRuntimeTierAllowed } from './kody-runtime-plan';
 
 /** What the Runtime's release gate asks of the license. */
 export interface RuntimeEntitlement {
@@ -70,7 +70,7 @@ export class LicensedRuntimeEntitlement implements RuntimeEntitlement {
             return false;
         }
 
-        const entitled = isKodyRuntimeEntitled(answer);
+        const entitled = isKodyRuntimeTierAllowed(answer);
         this.remember(organizationId, { entitled, at: now });
         if (!entitled) this.denied(organizationId, 'not_entitled');
         return entitled;

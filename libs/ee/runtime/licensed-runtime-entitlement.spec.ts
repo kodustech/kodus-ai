@@ -1,10 +1,10 @@
-import type { OrganizationLicenseValidationResult } from '@libs/ee/license/interfaces/license.interface';
+import { type OrganizationLicenseValidationResult, SubscriptionStatus } from '@libs/ee/license/interfaces/license.interface';
 
 import { LicensedRuntimeEntitlement } from './licensed-runtime-entitlement';
 
 const ORG = 'org-1';
-const granted: OrganizationLicenseValidationResult = { valid: true, entitlements: ['kody-runtime'] };
-const notGranted: OrganizationLicenseValidationResult = { valid: true, entitlements: [] };
+const granted: OrganizationLicenseValidationResult = { valid: true, subscriptionStatus: SubscriptionStatus.ACTIVE, planType: 'teams_managed' };
+const notGranted: OrganizationLicenseValidationResult = { valid: true, subscriptionStatus: SubscriptionStatus.ACTIVE, planType: 'free_byok' };
 const unavailable: OrganizationLicenseValidationResult = { valid: false, unavailable: true };
 
 const make = (...answers: Array<OrganizationLicenseValidationResult | Error>) => {
