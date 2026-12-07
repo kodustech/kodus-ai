@@ -7,6 +7,7 @@ import { E2BSandboxService } from '@libs/sandbox/infrastructure/providers/e2b-sa
 import { LocalSandboxService } from '@libs/sandbox/infrastructure/providers/local-sandbox.service';
 import { RuntimeSandboxError } from '@libs/sandbox/infrastructure/providers/runtime-sandbox.client';
 import { NullSandboxProvider } from '@libs/sandbox/infrastructure/providers/null-sandbox.service';
+import { RuntimeRoutedSandboxProvider } from '@libs/sandbox/infrastructure/providers/runtime-routed-sandbox.provider';
 import {
     cloneHost,
     lineRange,
@@ -55,7 +56,7 @@ describe('which sandbox a deployment runs', () => {
                 RUNTIME_SANDBOX_URL: 'http://rt:7000',
                 RUNTIME_SECRET_SEAL_KEY: SEAL,
             },
-            RuntimeSandboxService,
+            RuntimeRoutedSandboxProvider,
         ],
         [
             'only the env-session URL, in auto (it says nothing about sandboxes)',
@@ -82,7 +83,7 @@ describe('which sandbox a deployment runs', () => {
                 RUNTIME_ENV_SESSION_URL: 'http://rt:7000',
                 RUNTIME_SECRET_SEAL_KEY: SEAL,
             },
-            RuntimeSandboxService,
+            RuntimeRoutedSandboxProvider,
         ],
         [
             'null by name',
@@ -92,8 +93,32 @@ describe('which sandbox a deployment runs', () => {
     ])('%s', (_name, env, kind) => {
         const p = selectSandboxProvider(conf(env));
         expect(p).toBeInstanceOf(kind);
-        if (p instanceof RuntimeSandboxService)
-            expect(p.isAvailable()).toBe(true);
+        if (p instanceof RuntimeRoutedSandboxProvider)
+            expect((p as any).runtime.isAvailable()).toBe(true);
+    });
+
+    // The Runtime is per org (released AND licensed): every other org keeps the deployment's other sandbox.
+    it.each([
+        ['an E2B key', { API_E2B_KEY: 'k' }, E2BSandboxService],
+        ['no E2B key', {}, LocalSandboxService],
+    ])('runtime by name, with %s: the Runtime for admitted orgs, else what auto picks', (_name, extra, fallback) => {
+        const admission = { isEnabledFor: async () => true };
+        const p = selectSandboxProvider(
+            conf({ SANDBOX_PROVIDER: 'runtime', RUNTIME_SANDBOX_URL: 'http://rt:7000', RUNTIME_SECRET_SEAL_KEY: SEAL, ...extra }),
+            undefined,
+            admission,
+        ) as any;
+        expect(p).toBeInstanceOf(RuntimeRoutedSandboxProvider);
+        expect(p.runtime).toBeInstanceOf(RuntimeSandboxService);
+        expect(p.fallback).toBeInstanceOf(fallback);
+        expect(p.admission).toBe(admission);
+    });
+
+    it('runtime by name without a gate admits nobody', async () => {
+        const p = selectSandboxProvider(
+            conf({ SANDBOX_PROVIDER: 'runtime', RUNTIME_SANDBOX_URL: 'http://rt:7000', RUNTIME_SECRET_SEAL_KEY: SEAL }),
+        ) as any;
+        await expect(p.admission.isEnabledFor('org-1')).resolves.toBe(false);
     });
 });
 

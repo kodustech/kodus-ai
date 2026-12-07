@@ -30,7 +30,7 @@ The product side of the Runtime, as Nest modules: the composition root that wire
 
 ## Module map
 
-Files (4, tests apart): `index.ts`, `runtime-api.module.ts`, `runtime-trigger.module.ts`, `testing.ts`
+Files (5, tests apart): `index.ts`, `runtime-api.module.ts`, `runtime-release-gate.module.ts`, `runtime-trigger.module.ts`, `testing.ts`
 
 Imports these Runtime modules:
 

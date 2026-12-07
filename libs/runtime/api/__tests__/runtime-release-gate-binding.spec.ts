@@ -6,13 +6,15 @@ import { LicensedRuntimeRelease } from '@libs/ee/runtime/licensed-runtime-releas
 import { RUNTIME_RELEASE_GATE } from '../domain/ports';
 import { ReleaseTrackRuntimeRelease } from '../infrastructure/release-track-runtime-release.gate';
 import { RuntimeApiModule } from '../runtime-api.module';
+import { RuntimeReleaseGateModule } from '../runtime-release-gate.module';
 
 type FactoryProvider = { provide: unknown; useFactory: (...args: unknown[]) => unknown; inject: unknown[] };
 
+const providersOf = (module: unknown) => (Reflect.getMetadata('providers', module as object) ?? []) as unknown[];
+const isGate = (p: unknown) => !!p && typeof p === 'object' && (p as { provide?: unknown }).provide === RUNTIME_RELEASE_GATE;
+
 function gateProvider(): FactoryProvider {
-    const providers = (Reflect.getMetadata('providers', RuntimeApiModule) ?? []) as unknown[];
-    const found = providers.find((p) => !!p && typeof p === 'object' && (p as { provide?: unknown }).provide === RUNTIME_RELEASE_GATE);
-    return found as FactoryProvider;
+    return providersOf(RuntimeReleaseGateModule).find(isGate) as FactoryProvider;
 }
 
 describe('the Runtime release gate the API binds', () => {
@@ -31,7 +33,13 @@ describe('the Runtime release gate the API binds', () => {
     });
 
     it('builds the release-track check as its own provider, so the licensed gate can wrap it', () => {
-        const providers = (Reflect.getMetadata('providers', RuntimeApiModule) ?? []) as unknown[];
-        expect(providers).toContain(ReleaseTrackRuntimeRelease);
+        expect(providersOf(RuntimeReleaseGateModule)).toContain(ReleaseTrackRuntimeRelease);
+        expect(Reflect.getMetadata('exports', RuntimeReleaseGateModule)).toEqual([RUNTIME_RELEASE_GATE]);
+    });
+
+    it('is bound once: the Runtime API takes it from the gate module and passes it on', () => {
+        expect(providersOf(RuntimeApiModule).some(isGate)).toBe(false);
+        expect(Reflect.getMetadata('imports', RuntimeApiModule)).toContain(RuntimeReleaseGateModule);
+        expect(Reflect.getMetadata('exports', RuntimeApiModule)).toContain(RuntimeReleaseGateModule);
     });
 });
