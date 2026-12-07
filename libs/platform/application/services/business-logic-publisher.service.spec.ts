@@ -372,6 +372,40 @@ describe('BusinessLogicPublisher', () => {
         expect(code.createIssueComment).toHaveBeenCalled();
     });
 
+    it("still comments when a met PR's task has a document Kody didn't read, even with the met comment off (#2724)", async () => {
+        const { publisher, code } = build();
+        const met = validated('met');
+
+        await publisher.publish({
+            request,
+            result: {
+                outcome: {
+                    ...met,
+                    checks: [
+                        {
+                            ...met.checks[0],
+                            task: {
+                                ...met.checks[0].task,
+                                unreadDocuments: [
+                                    'qa.md (over the 3-document limit)',
+                                ],
+                            },
+                        },
+                    ],
+                },
+                references: [],
+                attempts: [],
+                trackers: [],
+            },
+            settings: {
+                ...DEFAULT_BUSINESS_LOGIC_SETTINGS,
+                commentWhenMet: false,
+            },
+        });
+
+        expect(code.createIssueComment).toHaveBeenCalled();
+    });
+
     it("edits the PR's comment on a re-check instead of posting another (UC-34)", async () => {
         const { publisher, code } = build({
             comment: { comment: { id: 501 } },

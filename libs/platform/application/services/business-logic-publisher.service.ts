@@ -12,7 +12,7 @@ import { carryOver } from '@libs/agents/business-validation/carry-over';
 import {
     BUSINESS_LOGIC_COMMENT_MARKER,
     type RenderContext,
-    uncheckedTasks,
+    notFullyChecked,
 } from '@libs/agents/business-validation/render';
 import {
     buildRun,
@@ -437,10 +437,11 @@ export class BusinessLogicPublisher {
         if (previous?.comment) {
             return true;
         }
-        // A task Kody never checked must reach the PR (#2724, #2747).
+        // A task or a document Kody never checked must reach the PR (#2724,
+        // #2747): the setting is about results where everything is met.
         const nothingToDo =
             outcome.passed &&
-            !uncheckedTasks(outcome).length &&
+            !notFullyChecked(outcome) &&
             outcome.checks.every(
                 (c) =>
                     !(c.verdict.requirements ?? []).some(

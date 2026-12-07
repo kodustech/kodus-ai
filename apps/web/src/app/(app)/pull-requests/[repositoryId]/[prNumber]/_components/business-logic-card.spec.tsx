@@ -105,14 +105,14 @@ describe("BusinessLogicCard · documents Kody did not read (#2724)", () => {
         outOfScope: [],
     });
 
-    it("says a met check is partly read and names what was not read", () => {
+    it("says a passing check is partly read, not met, and names what was not read", () => {
         renderWith({
             ...base,
-            status: "met",
+            status: "open",
             tasks: [task(["artifact #4 qa.md (over the 3-document limit)"])],
         });
 
-        expect(screen.getByText("Met, partly read")).toBeInTheDocument();
+        expect(screen.getByText("Passes, partly read")).toBeInTheDocument();
         expect(
             screen.getByText(
                 "Coverage incomplete: not read, so not checked: artifact #4 qa.md (over the 3-document limit). Requirements in them may be missing from this PR.",
@@ -141,7 +141,7 @@ describe("BusinessLogicCard · a task the model returned nothing for (#2747)", (
     it("says not every task was checked and names the one that timed out", () => {
         renderWith({
             ...base,
-            status: "met",
+            status: "open",
             tasks: [met],
             notJudged: [
                 {
@@ -152,7 +152,7 @@ describe("BusinessLogicCard · a task the model returned nothing for (#2747)", (
             ],
         });
 
-        expect(screen.getByText("Met, not all checked")).toBeInTheDocument();
+        expect(screen.getByText("Passes, not all checked")).toBeInTheDocument();
         expect(
             screen.getByText(
                 "gpt-5.5, the Business Rules model, didn't answer within 300 seconds, so KOD-2 wasn't checked. The same model will likely run out of time again: pick a faster Business Rules model in Routing, then check again.",
@@ -178,7 +178,7 @@ describe("BusinessLogicCard · a task the model returned nothing for (#2747)", (
     it("reads a task too thin to check as not all checked, naming what Kody didn't read (#2724)", () => {
         renderWith({
             ...base,
-            status: "met",
+            status: "open",
             tasks: [met],
             thinTasks: [
                 {
@@ -191,11 +191,50 @@ describe("BusinessLogicCard · a task the model returned nothing for (#2747)", (
             ],
         });
 
-        expect(screen.getByText("Met, not all checked")).toBeInTheDocument();
+        expect(screen.getByText("Passes, not all checked")).toBeInTheDocument();
         expect(
             screen.getByText(
                 "#81 wasn't checked: it has too little in it to check against. Add acceptance criteria, then check again. Kody didn't read artifact #4 qa.md (over the 3-document limit): if the criteria are there, move them into the task.",
             ),
         ).toBeInTheDocument();
+    });
+});
+
+describe("BusinessLogicCard · a check that passes with something open (#2763)", () => {
+    const task = (partOf?: boolean) => ({
+        tracker: "GitHub",
+        id: "#87",
+        ...(partOf ? { partOf } : {}),
+        requirements: [
+            { requirement: "AC1", state: "met" as const },
+            { requirement: "AC2", state: "partial" as const },
+            { requirement: "AC3", state: "missing" as const },
+        ],
+        outOfScope: [],
+    });
+
+    it("says it passes with gaps open, not that there are gaps to fix", () => {
+        renderWith({ ...base, status: "open", tasks: [task()] });
+
+        expect(screen.getByText("Passes, not all met")).toBeInTheDocument();
+        expect(screen.queryByText("Gaps to fix")).not.toBeInTheDocument();
+        // Open by default, like a gap to fix: the partial row is shown.
+        expect(screen.getByText("AC2")).toBeInTheDocument();
+    });
+
+    it("says a PR that is part of the task isn't asked to fix what's missing, as Kody's comment does", () => {
+        renderWith({ ...base, status: "open", tasks: [task(true)] });
+
+        expect(
+            screen.getByText(
+                "This PR says it is part of #87: what's missing is listed, but not as something to fix here.",
+            ),
+        ).toBeInTheDocument();
+    });
+
+    it("still says gaps to fix when the check fails", () => {
+        renderWith({ ...base, status: "gaps", tasks: [task()] });
+
+        expect(screen.getByText("Gaps to fix")).toBeInTheDocument();
     });
 });

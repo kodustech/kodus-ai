@@ -384,6 +384,36 @@ describe('BusinessLogicReplies', () => {
         });
     });
 
+    it("never says nothing is left while a document of the task wasn't read (#2724 QA retest)", async () => {
+        const [task] = run.tasks;
+        const { replies } = build(
+            { intent: 'accept', findings: [1] },
+            undefined,
+            {
+                ...run,
+                tasks: [
+                    {
+                        ...task,
+                        unreadDocuments: [
+                            'qa __bold__ _x_ 1.md (over the 3-document limit)',
+                        ],
+                    },
+                ],
+            },
+        );
+
+        const result = await replies.handle({
+            request,
+            message: 'Keyboard reordering is out of scope',
+            sender: { login: 'nina' },
+        });
+
+        expect(result).toMatchObject({
+            handled: true,
+            reply: "Got it. I marked “Keyboard reordering” as accepted by @nina and updated the table above. **SAA-96** isn't fully checked: Kody didn't read `qa __bold__ _x_ 1.md (over the 3-document limit)`, so requirements in it may be missing from this PR.",
+        });
+    });
+
     it('never says nothing is left with only a thin task beside the met one (#2724)', async () => {
         const { replies } = build(
             { intent: 'accept', findings: [1] },

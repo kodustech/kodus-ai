@@ -13,6 +13,7 @@ import { deriveStatus } from '@libs/agents/business-validation/judge/validation-
 import {
     RERUN_COMMAND,
     uncheckedTasks,
+    unreadByTask,
 } from '@libs/agents/business-validation/render';
 import { outcomeFromRun } from '@libs/agents/business-validation/runs/run-mapping';
 import type { RunTask } from '@libs/agents/business-validation/runs/validation-run.model';
@@ -290,6 +291,7 @@ export class BusinessLogicReplies {
         const names = (ids: string[]) =>
             ids.map((id) => `**${id}**`).join(', ');
         const notJudged = unchecked.filter((id) => !thin.has(id));
+        const unread = unreadByTask(after);
         return {
             handled: true,
             reply: await say(
@@ -297,9 +299,14 @@ export class BusinessLogicReplies {
                     `Got it.${intent.movedTo ? ` ${intent.movedTo} exists,` : ''} I marked ${accepted} as accepted by @${input.sender.login} and updated the table above.`,
                     !passed
                         ? 'Other requirements are still listed to merge.'
-                        : unchecked.length
+                        : unchecked.length || unread.length
                           ? ''
                           : 'Nothing is left to merge. This decision is recorded on the PR.',
+                    // Not read, so not checked: never "nothing left" (#2724).
+                    ...unread.map(
+                        (u) =>
+                            `**${u.id}** isn't fully checked: Kody didn't read ${u.documents.map((d) => `\`${d.replace(/`/g, "'")}\``).join('; ')}, so requirements in ${u.documents.length > 1 ? 'them' : 'it'} may be missing from this PR.`,
+                    ),
                     thin.size
                         ? `${names([...thin])} ${thin.size > 1 ? 'have' : 'has'} no acceptance criteria Kody could read: add them, then comment \`${RERUN_COMMAND}\`.`
                         : '',

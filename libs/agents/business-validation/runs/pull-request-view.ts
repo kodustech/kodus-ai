@@ -45,7 +45,13 @@ export interface PullRequestRequirement {
 
 /** The Business Logic result of one PR, as its page in Kodus shows it (#2763). */
 export interface PullRequestBusinessLogic {
-    status: 'met' | 'gaps' | 'not_checked';
+    /**
+     * Read as Kody's PR comment reads it: `met` when nothing is left open,
+     * `open` when the check passes with something left that isn't to fix (a
+     * PARTIAL, or a MISSING on a "part of" PR), `gaps` when there is
+     * something to fix (#2763).
+     */
+    status: 'met' | 'open' | 'gaps' | 'not_checked';
     checkedAt: string;
     headSha?: string;
     /** How many times Business Logic checked this PR. */
@@ -64,6 +70,8 @@ export interface PullRequestBusinessLogic {
         TaskRef & {
             /** Documents of the task not read in full, by name and why (#2724). */
             unreadDocuments?: string[];
+            /** The PR says it is part of the task: what's missing isn't to fix here. */
+            partOf?: true;
             requirements: PullRequestRequirement[];
             outOfScope: Array<{
                 change: string;
@@ -155,12 +163,13 @@ export function pullRequestView({
     );
     return {
         ...base,
-        status: metTask(latest) ? 'met' : 'gaps',
+        status: metTask(latest) ? 'met' : latest.passed ? 'open' : 'gaps',
         tasks: latest.tasks.map((t) => ({
             ...taskRef(t),
             ...(t.unreadDocuments?.length
                 ? { unreadDocuments: t.unreadDocuments }
                 : {}),
+            ...(t.intent === 'part_of' ? { partOf: true as const } : {}),
             requirements: (t.requirements ?? []).map((r) => {
                 const where = firstPlace(r.evidence);
                 return {

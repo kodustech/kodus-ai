@@ -83,7 +83,7 @@ export interface CliBusinessVerdict {
     status:
         | 'compliant'
         | 'issues_found'
-        /** Every checked task passed, but another wasn't checked: too thin or not judged. */
+        /** Every checked task passed, but something wasn't checked: a task (too thin, not judged) or a document. */
         | 'incomplete'
         | 'skipped'
         | 'task_too_thin'
@@ -1008,7 +1008,11 @@ function toCliVerdict(
             // (#2724, #2747).
             const notJudged = (outcome.notJudged ?? []).map(toRunNotJudged);
             const thinTasks = outcome.thinTasks.map(toRunThinTask);
-            const unchecked = notJudged.length + thinTasks.length;
+            // A document Kody didn't read leaves the task partly checked (#2724).
+            const unchecked =
+                notJudged.length +
+                thinTasks.length +
+                tasks.filter((t) => t.unreadDocuments?.length).length;
             return {
                 status: !outcome.passed
                     ? 'issues_found'
