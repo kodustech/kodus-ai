@@ -1958,6 +1958,28 @@
     }
   },
   {
+    "key": "runtime-environments.controller.ts#configuration",
+    "httpMethod": "GET",
+    "urlPath": "/runtime/environments/:id/configuration",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#createBinding",
+    "httpMethod": "POST",
+    "urlPath": "/runtime/environments/:id/configuration/:collection",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "runtime-environments.controller.ts#createEnvironment",
     "httpMethod": "POST",
     "urlPath": "/runtime/environments",
@@ -1965,6 +1987,50 @@
       "owner": "allow",
       "billing_manager": "deny",
       "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#createProofFlow",
+    "httpMethod": "POST",
+    "urlPath": "/runtime/environments/:id/suite/flows",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#deleteBinding",
+    "httpMethod": "DELETE",
+    "urlPath": "/runtime/environments/:id/configuration/:collection/:bindingId",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#deleteProofFlow",
+    "httpMethod": "DELETE",
+    "urlPath": "/runtime/environments/:id/suite/flows/:flowId",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#editBinding",
+    "httpMethod": "PATCH",
+    "urlPath": "/runtime/environments/:id/configuration/:collection/:bindingId",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
       "contributor": "deny"
     }
   },
@@ -2024,6 +2090,17 @@
     }
   },
   {
+    "key": "runtime-environments.controller.ts#listProofFlows",
+    "httpMethod": "GET",
+    "urlPath": "/runtime/environments/:id/suite/flows",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "key": "runtime-environments.controller.ts#listRepositories",
     "httpMethod": "GET",
     "urlPath": "/runtime/environments/:id/repositories",
@@ -2038,6 +2115,39 @@
     "key": "runtime-environments.controller.ts#listStatuses",
     "httpMethod": "GET",
     "urlPath": "/runtime/environments/status",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#listSuiteRuns",
+    "httpMethod": "GET",
+    "urlPath": "/runtime/environments/:id/suite/runs",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#listSuiteSpecEvents",
+    "httpMethod": "GET",
+    "urlPath": "/runtime/environments/:id/suite/specs/events",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#listSuiteSpecs",
+    "httpMethod": "GET",
+    "urlPath": "/runtime/environments/:id/suite/specs",
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",
@@ -2112,6 +2222,39 @@
     }
   },
   {
+    "key": "runtime-environments.controller.ts#retryTemplate",
+    "httpMethod": "POST",
+    "urlPath": "/runtime/environments/:id/template/retry",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#rotateBinding",
+    "httpMethod": "POST",
+    "urlPath": "/runtime/environments/:id/configuration/:collection/:bindingId/rotate",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#setProofFlowSpecs",
+    "httpMethod": "PUT",
+    "urlPath": "/runtime/environments/:id/suite/flows/:flowId/specs",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "runtime-environments.controller.ts#simulateRun",
     "httpMethod": "POST",
     "urlPath": "/runtime/environments/:id/simulate",
@@ -2123,9 +2266,53 @@
     }
   },
   {
+    "key": "runtime-environments.controller.ts#syncProofFlows",
+    "httpMethod": "POST",
+    "urlPath": "/runtime/environments/:id/suite/flows/sync",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#toggleSuiteQuarantine",
+    "httpMethod": "POST",
+    "urlPath": "/runtime/environments/:id/suite/specs/quarantine",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "runtime-environments.controller.ts#updateEnvironmentSettings",
     "httpMethod": "PATCH",
     "urlPath": "/runtime/environments/:id/settings",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#updateProofFlow",
+    "httpMethod": "PATCH",
+    "urlPath": "/runtime/environments/:id/suite/flows/:flowId",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#updateRecipe",
+    "httpMethod": "PUT",
+    "urlPath": "/runtime/environments/:id/recipe",
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",
@@ -2626,6 +2813,17 @@
       "billing_manager": "deny",
       "repo_admin": "deny",
       "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-settings.controller.ts#getBilling",
+    "httpMethod": "GET",
+    "urlPath": "/runtime/settings/billing",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "allow",
+      "repo_admin": "allow",
+      "contributor": "allow"
     }
   },
   {
