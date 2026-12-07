@@ -143,6 +143,7 @@ function setup(
         { findOne: async () => null } as any,
         parameters as any,
         {} as any,
+        { report: async () => undefined } as any,
     );
     const riskService = new PrRiskAssessmentService(
         host as any,

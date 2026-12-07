@@ -36,6 +36,11 @@ import { CodeReviewPipelineContext } from '../context/code-review-pipeline.conte
 import type { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { approvalPathsOf } from '@libs/code-review/domain/approval/approval-decision';
 import { reviewedBaseOf } from '@libs/code-review/utils/reviewed-commit';
+import { CodeHostCredentialAlertService } from '@libs/code-review/infrastructure/adapters/services/code-host-credential-alert.service';
+import {
+    credentialRefusalReport,
+    credentialRefusalSkip,
+} from './credential-refusal-skip';
 
 @Injectable()
 export class ResolveConfigStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -55,6 +60,7 @@ export class ResolveConfigStage extends BasePipelineStage<CodeReviewPipelineCont
         private readonly parametersService: IParametersService,
 
         private readonly moduleRef: ModuleRef,
+        private readonly credentialAlert: CodeHostCredentialAlertService,
     ) {
         super();
     }
@@ -335,6 +341,25 @@ export class ResolveConfigStage extends BasePipelineStage<CodeReviewPipelineCont
                             'Provider rate-limited the diff fetch (HTTP 429)',
                         ),
                     };
+                });
+            }
+            // Not a config problem either: every read is refused until the
+            // workspace reconnects (#2107).
+            const refused = credentialRefusalSkip(
+                context,
+                error,
+                'a read of the pull request',
+            );
+            if (refused) {
+                await this.credentialAlert.report(
+                    credentialRefusalReport(
+                        context,
+                        refused.status,
+                        this.stageName,
+                    ),
+                );
+                return this.updateContext(context, (draft) => {
+                    draft.statusInfo = refused.statusInfo;
                 });
             }
             this.logger.error({
