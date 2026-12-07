@@ -254,6 +254,11 @@ describe('Runtime controllers over HTTP', () => {
                 ({
                     kodus_reader: { keyId: 'k1', keyName: 'ci', team: { uuid: TEAM }, organization: { uuid: ORG }, config: { capabilities: ['runs:read'], repositoryIds: [REPO] } },
                     kodus_norepo: { keyId: 'k2', keyName: 'ci', team: { uuid: TEAM }, organization: { uuid: ORG }, config: { capabilities: ['runs:read'], repositoryIds: [] } },
+                    // A default `kodus review` key: no Runtime capability at all.
+                    kodus_nocaps: { keyId: 'k3', keyName: 'review', team: { uuid: TEAM }, organization: { uuid: ORG }, config: { repositoryIds: [REPO] } },
+                    kodus_emptycaps: { keyId: 'k4', keyName: 'review', team: { uuid: TEAM }, organization: { uuid: ORG }, config: { capabilities: [], repositoryIds: [REPO] } },
+                    // Every Runtime capability, on the environment's team and repository.
+                    kodus_fixer: { keyId: 'k5', keyName: 'agent', team: { uuid: TEAM }, organization: { uuid: ORG }, config: { capabilities: ['runs:read', 'env:exec', 'env:fix'], repositoryIds: [REPO] } },
                 })[k] ?? null,
             findById: async (id: string) =>
                 ({ k1: { uuid: 'k1', name: 'ci', team: { uuid: TEAM }, config: { capabilities: ['runs:read'] } } })[id] ?? undefined,
@@ -544,6 +549,31 @@ describe('Runtime controllers over HTTP', () => {
         // The status a screen polls is its own route, not an environment called "status".
         expect((await as('contributor').get('/runtime/environments/status').expect(200)).body).toEqual([]);
         await as('billing_manager').get('/runtime/environments/status').expect(403);
+    });
+
+    it('a team key, even one with every Runtime capability, cannot read or change environments through the dashboard routes', async () => {
+        const key = (k: string) => ({
+            get: (p: string) => request(app.getHttpServer()).get(p).set('x-team-key', k),
+            post: (p: string) => request(app.getHttpServer()).post(p).set('x-team-key', k),
+            patch: (p: string) => request(app.getHttpServer()).patch(p).set('x-team-key', k),
+            put: (p: string) => request(app.getHttpServer()).put(p).set('x-team-key', k),
+        });
+        for (const k of ['kodus_nocaps', 'kodus_emptycaps', 'kodus_reader', 'kodus_fixer']) {
+            await key(k).get('/runtime/environments').expect(403);
+            await key(k).get('/runtime/environments/status').expect(403);
+            await key(k).get('/runtime/environments/env-1').expect(403);
+            await key(k).get('/runtime/environments/env-1/blockers').expect(403);
+            await key(k).patch('/runtime/environments/env-1/settings').send({ forkPullRequests: 'run' }).expect(403);
+            await key(k).put('/runtime/environments/env-1/recipe').send({ content: 'version: 1\n', rebuild: false }).expect(403);
+            await key(k).post('/runtime/environments').send({ name: 'x', repositoryId: REPO }).expect(403);
+            await key(k).post('/runtime/environments/env-1/repositories').send({ repositoryId: REPO, alias: 'x' }).expect(403);
+            await key(k).post('/runtime/environments/env-1/simulate').send({ prNumber: 3 }).expect(403);
+            await key(k).post('/runtime/environments/env-1/lessons/l-1/promote').send({}).expect(403);
+            await key(k).post('/runtime/environments/env-1/blockers/fixes').send({ signature: 's', fixId: 'allow_host' }).expect(403);
+        }
+        // Bearer kodus_* is the same key.
+        await request(app.getHttpServer()).get('/runtime/environments').set('authorization', 'Bearer kodus_fixer').expect(403);
+        await request(app.getHttpServer()).get('/runtime/environments').set('x-team-key', 'kodus_revoked').expect(401);
     });
 
     it('billing uses the settings read policy and only counts the caller’s organization', async () => {

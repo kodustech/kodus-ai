@@ -45,8 +45,9 @@ import { RuntimeReleaseGuard } from './runtime-release.guard';
 
 /**
  * Kody Runtime environments (§7): read from the product table and the Run
- * projection; another org's environment is 404. Accepts dashboard JWT or a
- * team CLI key (`x-team-key` / `Bearer kodus_*`).
+ * projection; another org's environment is 404. Dashboard JWT only: a team
+ * CLI key is refused here (RuntimeCliOrJwtGuard) and reaches environments
+ * through the `/mcp/env` tools, scoped to its capability, team and repositories.
  */
 @ApiTags('Kody Runtime')
 @ApiStandardResponses()
