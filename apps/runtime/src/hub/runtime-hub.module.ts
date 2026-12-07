@@ -1,4 +1,4 @@
-import { Inject, Module, OnApplicationShutdown } from '@nestjs/common';
+import { Inject, Module, OnApplicationShutdown, OnModuleDestroy } from '@nestjs/common';
 import { Pool } from 'pg';
 
 import { FileRunStreamStore } from '@libs/runtime/run/adapters/file-run-stream.store';
@@ -28,7 +28,7 @@ import { FleetTokenLedger } from '@libs/runtime/contracts/fleet-token';
 import { PublicCellController } from './http/public-cell.controller';
 import { TraceContextInterceptor } from './http/trace-context.interceptor';
 import { PgMachineMinuteStore } from './claims/pg-machine-minutes.store';
-import { loadOpenBaoClaimTokensConfig, OpenBaoClaimSecretTokens } from './claims/claim-secret-tokens';
+import { loadOpenBaoClaimTokensConfig, OpenBaoClaimSecretTokens, startClaimSecretTokens } from './claims/claim-secret-tokens';
 import { PgClaimTokenAccessors } from './claims/pg-claim-token-accessors';
 import { PgOrgSecretRefs } from './claims/org-secret-refs';
 import { imageStoreProviders } from './claims/image-store-providers';
@@ -46,6 +46,10 @@ function hubCa(c: RuntimeConfig) {
 }
 
 export const HUB_LOGGER = Symbol('HUB_LOGGER');
+
+/** The hub's OpenBao claim tokens and their sweep, or null when claims carry no secrets token. */
+export const CLAIM_SECRET_TOKENS = Symbol('CLAIM_SECRET_TOKENS');
+type ClaimSecretTokensAtStart = { tokens: OpenBaoClaimSecretTokens; stop(): void } | null;
 
 @Module({
     controllers: [PublicCellController, InternalController, FleetInternalController],
@@ -68,14 +72,26 @@ export const HUB_LOGGER = Symbol('HUB_LOGGER');
             useFactory: (c: RuntimeConfig) => (c.productSecretsReadUrl ? new Pool({ connectionString: c.productSecretsReadUrl, max: 2, connectionTimeoutMillis: 5000 }) : null),
         },
         {
-            provide: CellHub,
-            inject: [RUNTIME_CONFIG, RUNTIME_PG_POOL, HUB_LOGGER, PRODUCT_SECRETS_POOL],
-            useFactory: async (c: RuntimeConfig, pool: Pool, logger: RuntimeLogger, secretsPool: Pool | null) => {
+            // The hub's own OpenBao AppRole (RUNTIME_OPENBAO_*). A store still on the old per-org policy model stops the
+            // hub here (docs/runtime/sandbox.md); without RUNTIME_OPENBAO_ADDR claims carry no secrets token.
+            provide: CLAIM_SECRET_TOKENS,
+            inject: [RUNTIME_PG_POOL, HUB_LOGGER, PRODUCT_SECRETS_POOL],
+            useFactory: async (pool: Pool, logger: RuntimeLogger, secretsPool: Pool | null): Promise<ClaimSecretTokensAtStart> => {
                 const openBao = secretsPool ? loadOpenBaoClaimTokensConfig() : undefined;
                 if (secretsPool && !openBao) logger.write('warn', 'RUNTIME_OPENBAO_ADDR is not set: a cell that holds no OpenBao identity gets claims without the secrets token, and its injector refuses their secrets.');
+                if (!openBao) return null;
+                const tokens = new OpenBaoClaimSecretTokens(openBao, Date.now, undefined, new PgClaimTokenAccessors(pool));
+                const started = await startClaimSecretTokens(tokens, { log: (level, msg, fields) => logger.write(level, msg, fields) });
+                return { tokens, stop: started.stop };
+            },
+        },
+        {
+            provide: CellHub,
+            inject: [RUNTIME_CONFIG, RUNTIME_PG_POOL, HUB_LOGGER, PRODUCT_SECRETS_POOL, CLAIM_SECRET_TOKENS],
+            useFactory: async (c: RuntimeConfig, pool: Pool, logger: RuntimeLogger, secretsPool: Pool | null, claimTokens: ClaimSecretTokensAtStart) => {
                 const streams = c.streamStore === 'postgres' ? new PgRunStreamStore(pool) : new FileRunStreamStore(c.streamDir);
                 const metrics = new RuntimeMetrics();
-                const secretTokens = openBao ? new OpenBaoClaimSecretTokens(openBao, Date.now, undefined, new PgClaimTokenAccessors(pool)) : undefined;
+                const secretTokens = claimTokens?.tokens;
                 // Survived failures are counted and logged (degrade.ts); production refuses to start without this.
                 configureDegrade({ log: logger.child('Degrade'), metrics });
                 const hub = new CellHub(new PgHubStore(pool), streams, metrics, {
@@ -101,12 +117,6 @@ export const HUB_LOGGER = Symbol('HUB_LOGGER');
                 await hub.ensureManagedCells(c.managedCells, new Date(Date.now() + CELL_CERT_HOURS * 3_600_000).toISOString());
                 // Pins and revoked serials are in memory before the port opens: until then handshakeAllowed refuses every certificate.
                 await hub.refreshPins();
-                // Tokens of claims that ended while no replica could revoke them (this hub restarted, another died): end now.
-                if (secretTokens)
-                    void secretTokens.sweep().then(
-                        (r) => (r.revoked || r.failed) && logger.write(r.failed ? 'warn' : 'info', 'claim.secrets.tokens_swept', r),
-                        (e: unknown) => logger.write('warn', 'claim.secrets.tokens_unswept', { code: e instanceof Error && 'code' in e ? String((e as { code: unknown }).code) : 'error' }),
-                    );
                 return hub;
             },
         },
@@ -123,11 +133,16 @@ export const HUB_LOGGER = Symbol('HUB_LOGGER');
         CellGatewayService,
     ],
 })
-export class RuntimeHubModule implements OnApplicationShutdown {
+export class RuntimeHubModule implements OnModuleDestroy, OnApplicationShutdown {
     constructor(
         @Inject(RUNTIME_PG_POOL) private readonly pool: Pool,
         @Inject(PRODUCT_SECRETS_POOL) private readonly secretsPool: Pool | null,
+        @Inject(CLAIM_SECRET_TOKENS) private readonly claimTokens: ClaimSecretTokensAtStart,
     ) {}
+
+    onModuleDestroy() {
+        this.claimTokens?.stop();
+    }
 
     async onApplicationShutdown() {
         // Pool end on shutdown: a connection that fails to close goes with the process, and the second pool still ends.

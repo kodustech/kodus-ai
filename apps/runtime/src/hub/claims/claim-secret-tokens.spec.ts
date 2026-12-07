@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { CLAIM_ENVIRONMENT_POLICY, CLAIM_ORG_POLICY, CLAIM_TOKEN_MAX_REFS, CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, claimTokenTtlSeconds, loadOpenBaoClaimTokensConfig, OpenBaoClaimSecretTokens, processAccessorStore, type ClaimTokenAccessorStore } from './claim-secret-tokens';
+import { CLAIM_ENVIRONMENT_POLICY, CLAIM_ORG_POLICY, CLAIM_TOKEN_MAX_REFS, CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, claimTokenTtlSeconds, loadOpenBaoClaimTokensConfig, OpenBaoClaimModelOutdatedError, OpenBaoClaimSecretTokens, processAccessorStore, startClaimSecretTokens, type ClaimTokenAccessorStore } from './claim-secret-tokens';
 
 const dir = mkdtempSync(join(tmpdir(), 'claim-tokens-'));
 const file = (name: string, value: string, mode = 0o600) => {
@@ -262,6 +262,66 @@ describe('a claim token outlives neither its claim nor the replica that minted i
         const store = { ...processAccessorStore(), add: async () => Promise.reject(new Error('database down')) };
         await expect(new OpenBaoClaimSecretTokens(config, () => 0, bao.send, store).mint({ organizationId: 'org-a', claimId: 'c', ttlSeconds: 600 })).rejects.toMatchObject({ code: 'accessor_unrecorded' });
         expect(bao.calls.filter((c) => c.path === '/v1/auth/token/revoke-accessor').map((c) => c.body.accessor)).toEqual(['accessor-1']);
+    });
+});
+
+describe('an OpenBao store still on the old per-org policy model', () => {
+    // A store initialized before the admin AppRole: the hub policy writes sys/policies/acl/runtime-org-* and holds no
+    // identity grant nor sys/auth, so every call of the current model answers 403 and no claim would ever get secrets.
+    const oldModel = () => fakeBao((c) => (c.path === '/v1/sys/auth' || c.path.startsWith('/v1/identity/') ? { status: 403, body: { errors: ['1 error occurred: permission denied'] } } : undefined));
+    const quiet = () => undefined;
+
+    it('refuses to start on an OpenBao store still on the old per-org policy model', async () => {
+        const bao = oldModel();
+        const err = await startClaimSecretTokens(new OpenBaoClaimSecretTokens(config, () => 0, bao.send), { log: quiet }).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(OpenBaoClaimModelOutdatedError);
+        // What the operator does next is in the error itself.
+        expect(String((err as Error).message)).toContain('docs/runtime/sandbox.md');
+        expect(String((err as Error).message)).toContain('scripts/runtime/openbao-claim-tokens-migrate.sh');
+        expect(bao.calls.filter((c) => c.path === '/v1/auth/token/create/runtime-claim')).toHaveLength(0);
+    });
+
+    it('a mint on such a store fails with that cause, not a bare 403, and creates no token', async () => {
+        const bao = oldModel();
+        const err = await new OpenBaoClaimSecretTokens(config, () => 0, bao.send).mint({ organizationId: 'org-a', claimId: 'c', ttlSeconds: 600 }).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(OpenBaoClaimModelOutdatedError);
+        expect(err).toMatchObject({ code: 'openbao_old_claim_model' });
+        expect(bao.calls.filter((c) => c.path === '/v1/auth/token/create/runtime-claim')).toHaveLength(0);
+    });
+
+    it('starts on the current model; an unreachable store at start only warns, and the first mint checks again', async () => {
+        const current = fakeBao();
+        await expect(startClaimSecretTokens(new OpenBaoClaimSecretTokens(config, () => 0, current.send), { log: quiet })).resolves.toBeDefined();
+        expect(current.calls.map((c) => c.path)).toEqual(expect.arrayContaining(['/v1/sys/auth', '/v1/identity/entity/name/runtime-claim-preflight']));
+
+        let reachable = false;
+        const flaky = fakeBao((c) => (!reachable && c.path === '/v1/sys/auth' ? { status: 503 } : undefined));
+        const logs: Array<{ level: string; msg: string }> = [];
+        const tokens = new OpenBaoClaimSecretTokens(config, () => 0, flaky.send);
+        await expect(startClaimSecretTokens(tokens, { log: (level, msg) => void logs.push({ level, msg }) })).resolves.toBeDefined();
+        expect(logs).toContainEqual({ level: 'warn', msg: 'claim.secrets.model_unchecked' });
+        reachable = true;
+        await expect(tokens.mint({ organizationId: 'org-a', claimId: 'c', ttlSeconds: 600 })).resolves.toMatch(/^s\.claimToken/);
+        expect(flaky.calls.filter((c) => c.path === '/v1/identity/entity/name/runtime-claim-preflight')).toHaveLength(2);
+    });
+});
+
+describe('the hub module with OpenBao off', () => {
+    it('starts with no claim token and contacts no OpenBao when secrets are off', async () => {
+        const { MODULE_METADATA } = await import('@nestjs/common/constants');
+        const { CLAIM_SECRET_TOKENS, RuntimeHubModule } = await import('../runtime-hub.module');
+        const provider = (Reflect.getMetadata(MODULE_METADATA.PROVIDERS, RuntimeHubModule) as any[]).find((p) => p.provide === CLAIM_SECRET_TOKENS);
+        const logger = { write: jest.fn() };
+        const saved = process.env.RUNTIME_OPENBAO_ADDR;
+        delete process.env.RUNTIME_OPENBAO_ADDR;
+        try {
+            // No product secrets pool: no secrets at all. A pool without RUNTIME_OPENBAO_ADDR: secrets without a token (warned).
+            await expect(provider.useFactory({}, logger, null)).resolves.toBeNull();
+            await expect(provider.useFactory({}, logger, {})).resolves.toBeNull();
+            expect(logger.write).toHaveBeenCalledWith('warn', expect.stringContaining('RUNTIME_OPENBAO_ADDR is not set'));
+        } finally {
+            if (saved !== undefined) process.env.RUNTIME_OPENBAO_ADDR = saved;
+        }
     });
 });
 

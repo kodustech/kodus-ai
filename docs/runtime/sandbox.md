@@ -197,6 +197,13 @@ Re-create it: stop OpenBao, drop and re-create the `kodus_openbao` database (`do
 write the six AppRole files, start it, and have each org owner enter the Runtime secrets again (the product keeps only
 names and hosts). Proven on a real OpenBao: `libs/runtime/api/__tests__/openbao-admin.integration.spec.ts`.
 
+The hub refuses to start on a store still on that old per-org model: at start it reads a claim entity
+(`identity/entity/name/runtime-claim-preflight`, 404 expected) and the auth mounts (`sys/auth`), and a 403 on either
+stops it with an error naming this section and `scripts/runtime/openbao-claim-tokens-migrate.sh`, instead of starting
+every claim with no secrets. An OpenBao it cannot reach at start is only logged (`claim.secrets.model_unchecked`), and
+the first mint checks again; a mint on an old store fails with `openbao_old_claim_model`. With `RUNTIME_OPENBAO_ADDR`
+unset the hub contacts no OpenBao and claims carry no secrets token, as before.
+
 ## Steps
 
 | # | Delivers | Estimate |

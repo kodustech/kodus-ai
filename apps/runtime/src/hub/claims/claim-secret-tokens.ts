@@ -110,6 +110,20 @@ export class ClaimSecretTokenError extends Error {
     }
 }
 
+/** Where the operator reads why, and the script that brings an old store to the current claim-token model. */
+export const OPENBAO_OLD_MODEL_HELP =
+    'OpenBao is still on the old per-org claim policy model (the hub policy writes sys/policies/acl/runtime-org-* and may not touch claim identity entities nor read sys/auth), ' +
+    'so no claim could get its secrets. Run scripts/runtime/openbao-claim-tokens-migrate.sh with the admin AppRole, or re-create a store that has none; see docs/runtime/sandbox.md "Operating OpenBao".';
+
+/** The store answers the current model's calls with 403: the hub refuses to start rather than hand out claims without secrets. */
+export class OpenBaoClaimModelOutdatedError extends ClaimSecretTokenError {
+    constructor() {
+        super('openbao_old_claim_model');
+        this.name = 'OpenBaoClaimModelOutdatedError';
+        this.message = OPENBAO_OLD_MODEL_HELP;
+    }
+}
+
 interface BaoResponse {
     status: number;
     body: string;
@@ -141,6 +155,7 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
     private session?: { value: string; renewAt: number };
     private tokenAccessor?: string;
     private readonly entityEnsuredAt = new Map<string, number>();
+    private modelChecked = false;
 
     constructor(
         private readonly config: OpenBaoClaimTokensConfig,
@@ -156,6 +171,7 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
         if (grant && (!ORG_ID.test(grant.id) || !ORG_ID.test(input.claimId) || !grant.refs.length || grant.refs.some(ref => !/^[a-f0-9-]{36}-v[1-9][0-9]*$/.test(ref)))) throw new ClaimSecretTokenError('binding_ref_refused');
         // The environment policy has CLAIM_TOKEN_MAX_REFS slots: past them a credential would be silently unreadable.
         if (grant && new Set(grant.refs).size > CLAIM_TOKEN_MAX_REFS) throw new ClaimSecretTokenError('binding_refs_too_many');
+        await this.checkModel();
         const entity = claimTokenEntity(input.organizationId, grant);
         await this.ensureEntity(entity.name, entity.metadata);
         const res = await this.authed('POST', '/v1/auth/token/create/runtime-claim', {
@@ -183,6 +199,20 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
             throw new ClaimSecretTokenError(code);
         }
         return auth.client_token;
+    }
+
+    /**
+     * The store runs the current claim-token model: the hub may read a claim entity (404 for one that does not exist)
+     * and the auth mounts. A store initialized before the admin AppRole answers both with 403
+     * (OpenBaoClaimModelOutdatedError); any other failure is a ClaimSecretTokenError and the next mint checks again.
+     */
+    async checkModel(): Promise<void> {
+        if (this.modelChecked) return;
+        const probe = await this.authed('GET', `/v1/identity/entity/name/${CLAIM_TOKEN_ENTITY_PREFIX}preflight`);
+        if (probe.status === 403) throw new OpenBaoClaimModelOutdatedError();
+        if (probe.status !== 200 && probe.status !== 404) throw new ClaimSecretTokenError(`model_check_${probe.status}`);
+        await this.tokenMountAccessor();
+        this.modelChecked = true;
     }
 
     /** The entity exists with this metadata and an alias of the same name on the token mount (once per ten minutes). */
@@ -217,6 +247,7 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
     private async tokenMountAccessor(): Promise<string> {
         if (this.tokenAccessor) return this.tokenAccessor;
         const res = await this.authed('GET', '/v1/sys/auth');
+        if (res.status === 403) throw new OpenBaoClaimModelOutdatedError();
         if (res.status !== 200) throw new ClaimSecretTokenError(`auth_mounts_${res.status}`);
         const accessor = (parseData(res.body) as Record<string, { accessor?: unknown }> | undefined)?.['token/']?.accessor;
         if (typeof accessor !== 'string' || !TOKEN_MOUNT_ACCESSOR.test(accessor)) throw new ClaimSecretTokenError('auth_mounts_malformed');
@@ -335,6 +366,29 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
             req.end();
         });
     }
+}
+
+type HubLog = (level: 'info' | 'warn', msg: string, fields?: Record<string, unknown>) => void;
+
+const errorCode = (e: unknown) => (e instanceof Error && 'code' in e ? String((e as { code: unknown }).code) : 'error');
+
+/**
+ * At hub start: a store still on the old per-org policy model stops the hub (OpenBaoClaimModelOutdatedError, with what
+ * to run); a store that cannot be reached is only logged, and the first mint checks again. Then the tokens of claims
+ * that ended while no replica could revoke them end.
+ */
+export async function startClaimSecretTokens(tokens: Pick<OpenBaoClaimSecretTokens, 'checkModel' | 'sweep'>, opts: { log: HubLog }): Promise<{ stop(): void }> {
+    try {
+        await tokens.checkModel();
+    } catch (e) {
+        if (e instanceof OpenBaoClaimModelOutdatedError) throw e;
+        opts.log('warn', 'claim.secrets.model_unchecked', { code: errorCode(e) });
+    }
+    void tokens.sweep().then(
+        (r) => void ((r.revoked || r.failed) && opts.log(r.failed ? 'warn' : 'info', 'claim.secrets.tokens_swept', r)),
+        (e: unknown) => opts.log('warn', 'claim.secrets.tokens_unswept', { code: errorCode(e) }),
+    );
+    return { stop: () => undefined };
 }
 
 /** A field of a JSON object body; undefined when the body is not JSON or not an object. */
