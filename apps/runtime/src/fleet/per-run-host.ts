@@ -477,11 +477,18 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
 }
 
 /**
- * Waits for the provider to report the host running, at most the pool's boot budget from when the host was asked for, and returns when
- * it did: the registration window counts from then. agent37 reports `running` when the guest is up, and its boots took 6 s to 11 min
+ * Waits for the provider to report the host running (or for its cell to register, which proves the same), at most the pool's boot
+ * budget from when the host was asked for, and returns when it did: the registration window counts from then. agent37 reports `running` when the guest is up, and its boots took 6 s to 11 min
  * on dev (2026-12-05); a window counted from the create had a slow boot eat it and the cell enroll after its deadline.
  */
-type BootPoll = { h: ProviderHost | null; now: number; /** False: a Run's host whose Run no longer asks for it. Absent in a poll kept before this field existed. */ asked?: boolean };
+type BootPoll = {
+    h: ProviderHost | null;
+    now: number;
+    /** False: a Run's host whose Run no longer asks for it. Absent in a poll kept before this field existed. */
+    asked?: boolean;
+    /** The host's cell registered and is connected: the machine is up whatever the provider still says. Absent in an older poll. */
+    cell?: boolean;
+};
 
 /**
  * Only a Run's host is given back while it boots: when the Run stops asking (its demand expired or failed: it gave up or ended), the host it
@@ -494,10 +501,21 @@ async function waitRunning(input: PerRunHostInput, providerId: string, provider:
     const { hostId } = input;
     const deadline = startedAt + bootTimeoutSeconds(pool.perRun) * 1000;
     for (let i = 0; ; i++) {
-        const seen = await d.step(`poll:${i}`, async (): Promise<BootPoll> => ({ h: await provider.get(providerId), now: d.now(), asked: await askedOf(input, d) }), FLEET_STEP_RETRY);
+        const seen = await d.step(
+            `poll:${i}`,
+            async (): Promise<BootPoll> => ({ h: await provider.get(providerId), now: d.now(), asked: await askedOf(input, d), cell: !!(await d.store.hostCell(hostId))?.connected }),
+            FLEET_STEP_RETRY,
+        );
         // A workflow that polled before this shape was deployed kept the provider's answer alone, with no time.
         const h = seen && 'now' in seen ? seen.h : (seen as unknown as ProviderHost | null);
         const now = seen && 'now' in seen ? seen.now : startedAt;
+        // A registered cell is the host's own word that it runs: agent37 kept a host `provisioning` for 10 min after its cell
+        // registered (dev 2026-12-07). Read before the Run's demand: a Run placed on the host stops renewing it while its claims run,
+        // and serve() keeps the host for them.
+        if (seen && 'now' in seen && seen.cell) {
+            await d.step('host.bootstrapping', () => d.store.moveHost(hostId, 'bootstrapping', 'running'), FLEET_STEP_RETRY);
+            return now;
+        }
         if (seen && 'now' in seen && seen.asked === false) throw new RunNoLongerAsks();
         if (!h || h.state === 'gone' || h.state === 'failed' || h.state === 'stopped' || h.state === 'stopping') throw new HostFailed('host_lost');
         if (h.state === 'running') {

@@ -750,8 +750,9 @@ describe('the perRun host workflow', () => {
         });
 
         // Behavior: a provider that never reports the host running fails it at the boot budget, without a replacement.
+        // A host that never boots has no cell either: a registered cell counts as running (the test below).
         it('fails registration_timeout at bootTimeoutSeconds when the provider never reports the host running', async () => {
-            const w = world({ perRun: { registrationTimeoutSeconds: 180, bootTimeoutSeconds: 120 } });
+            const w = world({ perRun: { registrationTimeoutSeconds: 180, bootTimeoutSeconds: 120 }, registersAfterMs: null });
             slowBoot(w, 24 * 3_600_000);
             w.runEndsAt(w.clock.t + 60 * 60_000);
             const before = w.clock.t;
@@ -772,6 +773,24 @@ describe('the perRun host workflow', () => {
             expect(w.clock.t - before).toBeLessThan(3 * 60_000);
             expect([...w.provider.hosts.values()].map((h) => h.state)).toEqual(['gone']);
             expect(w.hub.retired).toEqual([w.hostId]);
+        });
+
+        // Measured on dev (2026-12-07): agent37 kept a host `provisioning` for 10 min while its cell registered and the Run's two
+        // sides started on it. A placed Run stops renewing its demand (120 s), so the boot poll read the Run as gone and destroyed
+        // the host under the Run's live claims; the Run then waited for a host until it timed out.
+        it("serves a host whose cell registered while the provider still says it boots, and keeps it while the Run's claims run on it", async () => {
+            const w = world({ perRun: { registrationTimeoutSeconds: 180 }, registersAfterMs: 30_000 });
+            slowBoot(w, 24 * 3_600_000);
+            const before = w.clock.t;
+            // Placed on the host: the Run asks no more (its demand lapses at 2 min), its claims run until 10 min.
+            w.runEndsAt(before + 2 * 60_000);
+            const claimsEndAt = before + 10 * 60_000;
+            w.store.liveClaimsOnHost = async () => (w.clock.t < claimsEndAt ? 1 : 0);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.clock.t).toBeGreaterThanOrEqual(claimsEndAt);
+            expect(w.store.events.filter((e) => e.hostId === w.hostId).map((e) => e.to)).toEqual(expect.arrayContaining(['bootstrapping', 'ready', 'terminating']));
+            expect(w.store.hosts.get(w.hostId)!.lastError).toBeUndefined();
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toHaveLength(1);
         });
 
         it("destroys a Run's host whose cell has not registered when its Run stops asking", async () => {
