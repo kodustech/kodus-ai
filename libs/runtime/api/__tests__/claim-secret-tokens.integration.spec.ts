@@ -22,16 +22,27 @@ const env = {
 const enabled = process.env.SKIP_INTEGRATION !== 'true' && Object.values(env).every(Boolean);
 
 function get(path: string, token: string): Promise<{ status: number; body: string }> {
+    return call('GET', path, token);
+}
+
+function call(method: string, path: string, token: string | undefined, body?: unknown): Promise<{ status: number; body: string }> {
     const url = new URL(path, env.RUNTIME_OPENBAO_ADDR);
+    const payload = body === undefined ? undefined : JSON.stringify(body);
     return new Promise((resolve, reject) => {
-        const req = request(url, { method: 'GET', ca: readFileSync(env.RUNTIME_OPENBAO_CA_FILE!, 'utf8'), headers: { 'X-Vault-Token': token } }, (res) => {
+        const req = request(url, { method, ca: readFileSync(env.RUNTIME_OPENBAO_CA_FILE!, 'utf8'), headers: { ...(token ? { 'X-Vault-Token': token } : {}), ...(payload ? { 'Content-Type': 'application/json' } : {}) } }, (res) => {
             const chunks: Buffer[] = [];
             res.on('data', (c: Buffer) => chunks.push(c));
             res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
         });
         req.on('error', reject);
+        if (payload) req.write(payload);
         req.end();
     });
+}
+
+async function hubLogin(): Promise<string> {
+    const res = await call('POST', '/v1/auth/approle/login', undefined, { role_id: readFileSync(env.HUB_ROLE_ID_FILE!, 'utf8').trim(), secret_id: readFileSync(env.HUB_SECRET_ID_FILE!, 'utf8').trim() });
+    return JSON.parse(res.body).auth.client_token;
 }
 
 (enabled ? describe : describe.skip)('the hub mints a claim token against a real OpenBao (integration)', () => {
@@ -53,6 +64,18 @@ function get(path: string, token: string): Promise<{ status: number; body: strin
     afterAll(async () => {
         await vault().delete(A, 'npm_token').catch(() => undefined);
         await vault().delete(B, 'npm_token').catch(() => undefined);
+    });
+
+    it('a stolen hub credential cannot write a policy, give an entity one, or mint a token outside the claim policies', async () => {
+        const hub = await hubLogin();
+        const everything = 'path "*" { capabilities = ["create", "read", "update", "delete", "list", "sudo"] }';
+        for (const name of [`runtime-org-${A}`, 'runtime-binding-x', 'kodus-runtime-claim-org', 'kodus-runtime-hub']) {
+            expect((await call('PUT', `/v1/sys/policies/acl/${name}`, hub, { policy: everything })).status).toBe(403);
+        }
+        expect((await call('POST', '/v1/identity/entity', hub, { name: 'runtime-claim-x', policies: ['kodus-runtime-api'] })).status).toBe(403);
+        expect((await call('POST', '/v1/identity/entity', hub, { name: 'kodus-runtime-api', metadata: { org: A } })).status).toBe(403);
+        expect((await call('POST', '/v1/auth/token/create/runtime-claim', hub, { policies: ['kodus-runtime-hub'], entity_alias: `runtime-claim-org-${A}` })).status).not.toBe(200);
+        expect((await call('POST', '/v1/auth/token/create', hub, { policies: ['kodus-runtime-hub'] })).status).toBe(403);
     });
 
     it("reads its own org's secret, is refused on another org's, and ends when the claim does", async () => {

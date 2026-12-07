@@ -29,7 +29,7 @@ func TestRotatedCredentialOnTwoLiveShards(t *testing.T) {
 	}
 	org, environment := "fixture-"+testopenbao.RandomHex(t, 6), "app"
 	ref := "fa63c914-7ef9-401c-a27f-36e321448d52"
-	api, hub := bao.Login(t, "api"), bao.Login(t, "hub")
+	api := bao.Login(t, "api")
 	scope := injector.SecretScope{OrganizationID: org, EnvironmentID: environment}
 	var rotated string
 	for _, version := range []int{1, 2} {
@@ -39,11 +39,6 @@ func TestRotatedCredentialOnTwoLiveShards(t *testing.T) {
 		if status != 200 {
 			t.Fatalf("vault write: %d", status)
 		}
-	}
-	name := "runtime-binding-" + testopenbao.RandomHex(t, 12)
-	path := fmt.Sprintf("runtime-kv/data/runtime/%s/%s/%s-v2", org, environment, ref)
-	if status, _ := bao.Call(t, hub, "PUT", "/v1/sys/policies/acl/"+name, map[string]string{"policy": fmt.Sprintf("path %q { capabilities = [\"read\"] }", path)}); status != 204 && status != 200 {
-		t.Fatalf("policy: %d", status)
 	}
 	a := Agent{cfg: Config{BindingReader: func(ctx context.Context, org, env, id, token string) (string, error) {
 		r, err := injector.NewOpenBaoReader(injector.OpenBaoReaderConfig{Address: bao.Address, Mount: "runtime-kv", Scope: scope, Roots: bao.Roots, Token: func(context.Context) (string, error) { return token, nil }})
@@ -55,13 +50,10 @@ func TestRotatedCredentialOnTwoLiveShards(t *testing.T) {
 		return record.Value, err
 	}}}
 	for _, shard := range []string{"one", "two"} {
-		status, body := bao.Call(t, hub, "POST", "/v1/auth/token/create/runtime-claim", map[string]any{"policies": []string{name}, "ttl": "120s", "no_default_policy": true})
-		if status != 200 {
-			t.Fatalf("mint: %d", status)
-		}
+		minted := bao.MintBindingToken(t, org, environment, []string{ref + "-v2"}, 120*time.Second)
 		grant := protocol.ClaimAcquireBodyEnvironmentBindingsItem{Consumer: "suite", Name: "TEST_PASSWORD", Ref: ref, Version: 2}
 		c := claims.New(shard, protocol.ClaimAcquireBody{OrgID: org, EnvironmentID: environment, Consumer: protocol.ConsumerSuite, EnvironmentBindings: []protocol.ClaimAcquireBodyEnvironmentBindingsItem{grant}}, slog.Default(), time.Now())
-		c.BindingToken = policy.SecretToken(body["auth"].(map[string]any)["client_token"].(string))
+		c.BindingToken = policy.SecretToken(minted.Token)
 		c.MarkReady(time.Now(), nil)
 		idRaw, err := exec.Command("docker", "run", "-d", "--rm", "--network", "none", "postgres:18", "sleep", "90").Output()
 		if err != nil {

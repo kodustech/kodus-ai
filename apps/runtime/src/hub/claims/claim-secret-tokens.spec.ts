@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, claimTokenTtlSeconds, loadOpenBaoClaimTokensConfig, OpenBaoClaimSecretTokens, orgReadPolicy } from './claim-secret-tokens';
+import { CLAIM_ENVIRONMENT_POLICY, CLAIM_ORG_POLICY, CLAIM_TOKEN_MAX_REFS, CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, claimTokenTtlSeconds, loadOpenBaoClaimTokensConfig, OpenBaoClaimSecretTokens } from './claim-secret-tokens';
 
 const dir = mkdtempSync(join(tmpdir(), 'claim-tokens-'));
 const file = (name: string, value: string, mode = 0o600) => {
@@ -22,47 +22,112 @@ interface Call {
     body?: any;
 }
 
-/** A fake OpenBao that answers the three calls the hub makes. */
+const ACCESSOR = 'auth_token_0a1b2c3d';
+
+/** A fake OpenBao that answers the calls the hub makes: login, the auth mounts, the claim entity and its alias, mint, revoke. */
 function fakeBao(over: (c: Call) => { status: number; body?: unknown } | undefined = () => undefined) {
     const calls: Call[] = [];
+    const entities = new Map<string, { id: string; metadata: Record<string, string>; aliases: Array<{ name: string; mount_accessor: string }> }>();
     let n = 0;
     const send = async (method: string, path: string, token?: string, body?: unknown) => {
         const call = { method, path, token, body } as Call;
         calls.push(call);
         const custom = over(call);
         if (custom) return { status: custom.status, body: JSON.stringify(custom.body ?? {}) };
+        const b = body as any;
         if (path === '/v1/auth/approle/login') return { status: 200, body: JSON.stringify({ auth: { client_token: 'hub-session-token', lease_duration: 3600 } }) };
-        if (path.startsWith('/v1/sys/policies/acl/')) return { status: 204, body: '' };
+        if (path === '/v1/sys/auth') return { status: 200, body: JSON.stringify({ data: { 'token/': { accessor: ACCESSOR, type: 'token' }, 'approle/': { accessor: 'auth_approle_99', type: 'approle' } } }) };
+        if (path === '/v1/identity/entity') {
+            const existing = entities.get(b.name);
+            entities.set(b.name, { id: existing?.id ?? `entity-${entities.size + 1}`, metadata: b.metadata, aliases: existing?.aliases ?? [] });
+            return existing ? { status: 204, body: '' } : { status: 200, body: JSON.stringify({ data: { id: entities.get(b.name)!.id, name: b.name } }) };
+        }
+        if (path.startsWith('/v1/identity/entity/name/')) {
+            const e = entities.get(path.slice('/v1/identity/entity/name/'.length));
+            return e ? { status: 200, body: JSON.stringify({ data: { id: e.id, metadata: e.metadata, aliases: e.aliases } }) } : { status: 404, body: '{}' };
+        }
+        if (path === '/v1/identity/entity-alias') {
+            const e = [...entities.values()].find((x) => x.id === b.canonical_id)!;
+            e.aliases.push({ name: b.name, mount_accessor: b.mount_accessor });
+            return { status: 200, body: JSON.stringify({ data: { id: `alias-${b.name}` } }) };
+        }
         if (path === '/v1/auth/token/create/runtime-claim') return { status: 200, body: JSON.stringify({ auth: { client_token: `s.claimToken${++n}00000000000`, accessor: `accessor-${n}`, lease_duration: 3600 } }) };
         if (path === '/v1/auth/token/revoke-accessor') return { status: 204, body: '' };
         return { status: 404, body: '{}' };
     };
-    return { calls, send };
+    return { calls, send, entities };
 }
 
+const REF = (i: number) => `${i.toString(16).padStart(8, '0')}-aaaa-4aaa-aaaa-aaaaaaaaaaaa-v1`;
+
 describe('claim secret tokens', () => {
-    it('writes the org policy once and creates a non-renewable token of that policy alone, with the ttl asked', async () => {
+    it("writes no policy: binds the token to the org's entity, by metadata, and creates it with the static org policy alone", async () => {
         const bao = fakeBao();
         let t = 1_000;
         const tokens = new OpenBaoClaimSecretTokens(config, () => t, bao.send);
         const token = await tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 7500 });
         expect(token).toMatch(/^s\.claimToken1/);
-        const policyWrite = bao.calls.find((c) => c.path === '/v1/sys/policies/acl/runtime-org-org-a')!;
-        expect(policyWrite.method).toBe('PUT');
-        expect(policyWrite.token).toBe('hub-session-token');
-        expect(policyWrite.body.policy).toBe(orgReadPolicy('runtime-kv', 'org-a'));
-        expect(policyWrite.body.policy).toBe('path "runtime-kv/data/orgs/org-a/secrets/+" {\n  capabilities = ["read"]\n}\n');
+        expect(bao.calls.filter((c) => c.path.startsWith('/v1/sys/policies') || c.path.startsWith('/v1/sys/policy'))).toHaveLength(0);
+        const entity = bao.calls.find((c) => c.path === '/v1/identity/entity')!;
+        expect(entity.token).toBe('hub-session-token');
+        // Only the parameters the hub policy allows: a name under runtime-claim- and metadata.
+        expect(entity.body).toEqual({ name: 'runtime-claim-org-org-a', metadata: { org: 'org-a' } });
+        const alias = bao.calls.find((c) => c.path === '/v1/identity/entity-alias')!;
+        expect(alias.body).toEqual({ name: 'runtime-claim-org-org-a', canonical_id: 'entity-1', mount_accessor: ACCESSOR });
         const create = bao.calls.find((c) => c.path === '/v1/auth/token/create/runtime-claim')!;
-        expect(create.body).toMatchObject({ policies: ['runtime-org-org-a'], ttl: '7500s', explicit_max_ttl: '7500s', no_default_policy: true, renewable: false });
-        // A second claim of the same org reuses the policy and the hub's session.
+        expect(create.body).toMatchObject({ policies: [CLAIM_ORG_POLICY], entity_alias: 'runtime-claim-org-org-a', ttl: '7500s', explicit_max_ttl: '7500s', no_default_policy: true, renewable: false });
+        // A second claim of the same org reuses the entity and the hub's session.
         t += 1_000;
         await tokens.mint({ organizationId: 'org-a', claimId: 'claim-2', ttlSeconds: 600 });
-        expect(bao.calls.filter((c) => c.path.startsWith('/v1/sys/policies/acl/'))).toHaveLength(1);
+        expect(bao.calls.filter((c) => c.path === '/v1/identity/entity')).toHaveLength(1);
         expect(bao.calls.filter((c) => c.path === '/v1/auth/approle/login')).toHaveLength(1);
-        // After ten minutes the policy is written again (the store may have been re-initialized).
+        // After ten minutes the entity is ensured again (the store may have been re-initialized); its alias is not duplicated.
         t += 11 * 60_000;
         await tokens.mint({ organizationId: 'org-a', claimId: 'claim-3', ttlSeconds: 600 });
-        expect(bao.calls.filter((c) => c.path.startsWith('/v1/sys/policies/acl/'))).toHaveLength(2);
+        expect(bao.calls.filter((c) => c.path === '/v1/identity/entity')).toHaveLength(2);
+        expect(bao.calls.filter((c) => c.path === '/v1/identity/entity-alias')).toHaveLength(1);
+    });
+
+    it('binds an environment grant to an entity naming exactly its pinned refs, under the static environment policy', async () => {
+        const bao = fakeBao();
+        const tokens = new OpenBaoClaimSecretTokens(config, () => 0, bao.send);
+        await tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600, environment: { id: 'env-1', refs: [REF(2), REF(1), REF(2)] } });
+        const entity = bao.calls.find((c) => c.path === '/v1/identity/entity')!;
+        expect(entity.body.name).toMatch(/^runtime-claim-env-[a-f0-9]{64}$/);
+        expect(entity.body.metadata).toEqual({ org: 'org-a', env: 'env-1', ref_0: REF(1), ref_1: REF(2) });
+        const create = bao.calls.find((c) => c.path === '/v1/auth/token/create/runtime-claim')!;
+        expect(create.body).toMatchObject({ policies: [CLAIM_ENVIRONMENT_POLICY], entity_alias: entity.body.name });
+        expect(bao.calls.filter((c) => c.path.startsWith('/v1/sys/policies'))).toHaveLength(0);
+    });
+
+    it('refuses a grant with more refs than the environment policy has slots, before any call', async () => {
+        const bao = fakeBao();
+        const tokens = new OpenBaoClaimSecretTokens(config, () => 0, bao.send);
+        const refs = Array.from({ length: CLAIM_TOKEN_MAX_REFS + 1 }, (_, i) => REF(i));
+        await expect(tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600, environment: { id: 'env-1', refs } })).rejects.toMatchObject({ code: 'binding_refs_too_many' });
+        expect(bao.calls).toHaveLength(0);
+        await tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600, environment: { id: 'env-1', refs: refs.slice(1) } });
+    });
+
+    it('takes an alias another replica created for the same entity, and refuses one bound elsewhere', async () => {
+        const raced = fakeBao((c) => (c.path === '/v1/identity/entity-alias' ? { status: 400 } : undefined));
+        const tokens = new OpenBaoClaimSecretTokens(config, () => 0, raced.send);
+        // The alias write fails and the entity still has none: no token.
+        await expect(tokens.mint({ organizationId: 'org-a', claimId: 'c', ttlSeconds: 600 })).rejects.toMatchObject({ code: 'entity_alias_400' });
+        expect(raced.calls.filter((c) => c.path === '/v1/auth/token/create/runtime-claim')).toHaveLength(0);
+        let first = true;
+        const other = fakeBao((c) => {
+            if (c.path !== '/v1/identity/entity-alias' || !first) return undefined;
+            first = false;
+            other.entities.get('runtime-claim-org-org-a')!.aliases.push({ name: 'runtime-claim-org-org-a', mount_accessor: ACCESSOR });
+            return { status: 400 };
+        });
+        await new OpenBaoClaimSecretTokens(config, () => 0, other.send).mint({ organizationId: 'org-a', claimId: 'c', ttlSeconds: 600 });
+    });
+
+    it('refuses a token mount accessor that is not one', async () => {
+        const bao = fakeBao((c) => (c.path === '/v1/sys/auth' ? { status: 200, body: { data: { 'token/': { accessor: 'auth_approle_x/../' } } } } : undefined));
+        await expect(new OpenBaoClaimSecretTokens(config, () => 0, bao.send).mint({ organizationId: 'org-a', claimId: 'c', ttlSeconds: 600 })).rejects.toMatchObject({ code: 'auth_mounts_malformed' });
     });
 
     it('caps the ttl at what the token role allows and never below a minute', async () => {
@@ -107,7 +172,7 @@ describe('claim secret tokens', () => {
     it("logs in again once when the hub's own token was refused", async () => {
         let refused = false;
         const bao = fakeBao((c) => {
-            if (c.path.startsWith('/v1/sys/policies/acl/') && !refused) {
+            if (c.path === '/v1/identity/entity' && !refused) {
                 refused = true;
                 return { status: 403 };
             }

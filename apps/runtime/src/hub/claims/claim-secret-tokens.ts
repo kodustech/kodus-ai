@@ -19,6 +19,13 @@ export interface ClaimSecretTokens {
 export const CLAIM_TOKEN_SLACK_SECONDS = 5 * 60;
 /** The token role's own cap (docker/openbao/config/initialize.hcl runtime-claim token_explicit_max_ttl). */
 export const CLAIM_TOKEN_MAX_SECONDS = 6 * 60 * 60;
+/** The static, templated policies a claim token carries (docker/openbao/policies): the token role allows these two alone. */
+export const CLAIM_ORG_POLICY = 'kodus-runtime-claim-org';
+export const CLAIM_ENVIRONMENT_POLICY = 'kodus-runtime-claim-environment';
+/** The names of the identity entities (and their token-mount aliases) claim tokens are bound to. */
+export const CLAIM_TOKEN_ENTITY_PREFIX = 'runtime-claim-';
+/** Environment credentials one claim token may read: the ref_<i> slots of CLAIM_ENVIRONMENT_POLICY (an entity holds 64 metadata pairs). */
+export const CLAIM_TOKEN_MAX_REFS = 60;
 
 /** The ttl a claim ending at `hardExpiresAt` needs: its ceiling plus the slack, within what the role allows. */
 export function claimTokenTtlSeconds(hardExpiresAt: Date, now: Date): number {
@@ -55,10 +62,12 @@ export function loadOpenBaoClaimTokensConfig(env: NodeJS.ProcessEnv = process.en
     return { address: url.origin, mount, ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}), roleIdFile, secretIdFile, timeoutMs: 5_000 };
 }
 
-/** The org segment of a store path and of a policy name: what the API writes and the injector reads. */
+/** The org segment of a store path and an entity's metadata: what the API writes and the injector reads. */
 const ORG_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-/** How long a policy this process wrote is trusted to still exist (the store may have been re-initialized). */
-const POLICY_TRUST_MS = 10 * 60_000;
+/** How long an entity this process ensured is trusted to still exist (the store may have been re-initialized). */
+const ENTITY_TRUST_MS = 10 * 60_000;
+/** The token mount's accessor as sys/auth names it. */
+const TOKEN_MOUNT_ACCESSOR = /^auth_token_[A-Za-z0-9]{1,64}$/;
 
 export class ClaimSecretTokenError extends Error {
     constructor(readonly code: string) {
@@ -72,19 +81,32 @@ interface BaoResponse {
     body: string;
 }
 
-/** The policy runtime-org-<org>: read on that org's secrets, and nothing else. The hub writes this exact text. */
-export function orgReadPolicy(mount: string, organizationId: string): string {
-    return `path "${mount}/data/orgs/${organizationId}/secrets/+" {\n  capabilities = ["read"]\n}\n`;
+/**
+ * The identity entity a claim token is bound to, and the metadata its static policy reads: `org` alone for the org's
+ * secrets (CLAIM_ORG_POLICY), or `org`, `env` and one `ref_<i>` per pinned credential (CLAIM_ENVIRONMENT_POLICY). The
+ * name is derived from that content, so the same grant always lands on the same entity with the same metadata.
+ */
+export function claimTokenEntity(organizationId: string, environment?: { id: string; refs: string[] }): { name: string; policy: string; metadata: Record<string, string> } {
+    if (!environment) return { name: `${CLAIM_TOKEN_ENTITY_PREFIX}org-${organizationId}`, policy: CLAIM_ORG_POLICY, metadata: { org: organizationId } };
+    const refs = [...new Set(environment.refs)].sort();
+    const digest = createHash('sha256').update(JSON.stringify([organizationId, environment.id, refs])).digest('hex');
+    return {
+        name: `${CLAIM_TOKEN_ENTITY_PREFIX}env-${digest}`,
+        policy: CLAIM_ENVIRONMENT_POLICY,
+        metadata: { org: organizationId, env: environment.id, ...Object.fromEntries(refs.map((ref, i) => [`ref_${i}`, ref])) },
+    };
 }
 
 /**
- * OpenBao's token auth: the hub's AppRole writes the org's policy (once per org, again after 10 minutes) and creates
- * the token through the runtime-claim role (orphan, not renewable, no default policy, only runtime-org-* policies).
- * The accessor, which cannot be used as a token, is what the hub keeps to revoke it.
+ * OpenBao's token auth: the hub's AppRole ensures the claim's identity entity (metadata only, aliased on the token mount)
+ * and creates the token through the runtime-claim role bound to it (orphan, not renewable, no default policy, one of the
+ * two static claim policies). The hub writes no policy. The accessor, which cannot be used as a token, is what the hub
+ * keeps to revoke it.
  */
 export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
     private session?: { value: string; renewAt: number };
-    private readonly policyWrittenAt = new Map<string, number>();
+    private tokenAccessor?: string;
+    private readonly entityEnsuredAt = new Map<string, number>();
     private readonly accessors = new Map<string, string[]>();
 
     constructor(
@@ -98,15 +120,13 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
         const ttl = Math.min(CLAIM_TOKEN_MAX_SECONDS, Math.max(60, Math.floor(input.ttlSeconds)));
         const grant = input.environment;
         if (grant && (!ORG_ID.test(grant.id) || !ORG_ID.test(input.claimId) || !grant.refs.length || grant.refs.some(ref => !/^[a-f0-9-]{36}-v[1-9][0-9]*$/.test(ref)))) throw new ClaimSecretTokenError('binding_ref_refused');
-        const policy = grant ? `runtime-binding-${createHash('sha256').update(JSON.stringify([input.organizationId, grant.id, [...new Set(grant.refs)].sort()])).digest('hex')}` : `runtime-org-${input.organizationId}`;
-        const written = this.policyWrittenAt.get(policy);
-        if (grant || written === undefined || this.now() - written > POLICY_TRUST_MS) {
-            const res = await this.authed('PUT', `/v1/sys/policies/acl/${policy}`, { policy: grant ? [...new Set(grant.refs)].map(ref => `path "${this.config.mount}/data/runtime/${input.organizationId}/${grant.id}/${ref}" { capabilities = ["read"] }`).join('\n') : orgReadPolicy(this.config.mount, input.organizationId) });
-            if (res.status !== 200 && res.status !== 204) throw new ClaimSecretTokenError(`policy_write_${res.status}`);
-            if (!grant) this.policyWrittenAt.set(policy, this.now());
-        }
+        // The environment policy has CLAIM_TOKEN_MAX_REFS slots: past them a credential would be silently unreadable.
+        if (grant && new Set(grant.refs).size > CLAIM_TOKEN_MAX_REFS) throw new ClaimSecretTokenError('binding_refs_too_many');
+        const entity = claimTokenEntity(input.organizationId, grant);
+        await this.ensureEntity(entity.name, entity.metadata);
         const res = await this.authed('POST', '/v1/auth/token/create/runtime-claim', {
-            policies: [policy],
+            policies: [entity.policy],
+            entity_alias: entity.name,
             ttl: `${ttl}s`,
             explicit_max_ttl: `${ttl}s`,
             no_default_policy: true,
@@ -118,6 +138,45 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
         if (typeof auth?.client_token !== 'string' || !auth.client_token || typeof auth.accessor !== 'string' || !auth.accessor) throw new ClaimSecretTokenError('token_create_malformed');
         this.accessors.set(input.claimId, [...(this.accessors.get(input.claimId) ?? []), auth.accessor]);
         return auth.client_token;
+    }
+
+    /** The entity exists with this metadata and an alias of the same name on the token mount (once per ten minutes). */
+    private async ensureEntity(name: string, metadata: Record<string, string>): Promise<void> {
+        const ensured = this.entityEnsuredAt.get(name);
+        if (ensured !== undefined && this.now() - ensured <= ENTITY_TRUST_MS) return;
+        const accessor = await this.tokenMountAccessor();
+        const write = await this.authed('POST', '/v1/identity/entity', { name, metadata });
+        if (write.status !== 200 && write.status !== 204) throw new ClaimSecretTokenError(`entity_write_${write.status}`);
+        let entity = await this.readEntity(name);
+        if (!entity.aliased(accessor)) {
+            const alias = await this.authed('POST', '/v1/identity/entity-alias', { name, canonical_id: entity.id, mount_accessor: accessor });
+            if (alias.status !== 200 && alias.status !== 204) {
+                // Another replica may have aliased it first: what counts is that the alias is this entity's.
+                entity = await this.readEntity(name);
+                if (!entity.aliased(accessor)) throw new ClaimSecretTokenError(`entity_alias_${alias.status}`);
+            }
+        }
+        this.entityEnsuredAt.set(name, this.now());
+    }
+
+    private async readEntity(name: string): Promise<{ id: string; aliased: (accessor: string) => boolean }> {
+        const res = await this.authed('GET', `/v1/identity/entity/name/${name}`);
+        if (res.status !== 200) throw new ClaimSecretTokenError(`entity_read_${res.status}`);
+        const data = parseData(res.body) as { id?: unknown; aliases?: unknown } | undefined;
+        if (typeof data?.id !== 'string' || !data.id) throw new ClaimSecretTokenError('entity_read_malformed');
+        const aliases = Array.isArray(data.aliases) ? (data.aliases as Array<{ name?: unknown; mount_accessor?: unknown }>) : [];
+        return { id: data.id, aliased: (accessor) => aliases.some((a) => a?.name === name && a?.mount_accessor === accessor) };
+    }
+
+    /** The token mount's accessor (sys/auth), which an entity alias on that mount names. */
+    private async tokenMountAccessor(): Promise<string> {
+        if (this.tokenAccessor) return this.tokenAccessor;
+        const res = await this.authed('GET', '/v1/sys/auth');
+        if (res.status !== 200) throw new ClaimSecretTokenError(`auth_mounts_${res.status}`);
+        const accessor = (parseData(res.body) as Record<string, { accessor?: unknown }> | undefined)?.['token/']?.accessor;
+        if (typeof accessor !== 'string' || !TOKEN_MOUNT_ACCESSOR.test(accessor)) throw new ClaimSecretTokenError('auth_mounts_malformed');
+        this.tokenAccessor = accessor;
+        return accessor;
     }
 
     async revoke(claimId: string): Promise<void> {
@@ -197,6 +256,14 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
             if (payload) req.write(payload);
             req.end();
         });
+    }
+}
+
+function parseData(body: string): unknown {
+    try {
+        return JSON.parse(body)?.data;
+    } catch {
+        return undefined;
     }
 }
 

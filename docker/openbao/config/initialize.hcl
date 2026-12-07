@@ -5,9 +5,12 @@
 #
 # Who reads org secrets (docs/runtime/sandbox.md "Secrets: OpenBao"): no
 # standing identity. The hub (AppRole kodus-runtime-hub) mints, per claim, a
-# short-lived token whose policy reads one org's secrets
-# (token role runtime-claim, policy runtime-org-<organizationId>), and the
-# cell's injector uses it for that claim only. A dedicated cell (self-hosted,
+# short-lived token through the token role runtime-claim, bound to an identity
+# entity whose metadata names the org (and, for environment credentials, the
+# environment and the pinned refs). The token's one policy is static and
+# templated on that metadata (kodus-runtime-claim-org or
+# kodus-runtime-claim-environment); the hub writes no policy. The cell's
+# injector uses the token for that claim only. A dedicated cell (self-hosted,
 # or one org's own cell) may still hold a static AppRole narrowed to its org:
 # docker/openbao/policies/kodus-runtime-injector-dedicated.hcl.example.
 initialize "runtime" {
@@ -91,16 +94,43 @@ initialize "runtime" {
     }
   }
 
+  request "policy-claim-org" {
+    operation = "update"
+    path      = "sys/policies/acl/kodus-runtime-claim-org"
+    data = {
+      policy = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/policies/kodus-runtime-claim-org.hcl"
+      }
+    }
+  }
+
+  request "policy-claim-environment" {
+    operation = "update"
+    path      = "sys/policies/acl/kodus-runtime-claim-environment"
+    data = {
+      policy = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/policies/kodus-runtime-claim-environment.hcl"
+      }
+    }
+  }
+
   # Tokens the hub mints for one claim: orphan (no parent to revoke them with),
   # never renewable (the hub sets the TTL once, to the claim's ceiling, and
-  # that is the end), no default policy, and only a runtime-org-* policy.
+  # that is the end), no default policy, only one of the two static claim
+  # policies, and bound to a runtime-claim-* entity (whose metadata those
+  # policies read).
   request "token-role-claim" {
     operation = "update"
     path      = "auth/token/roles/runtime-claim"
     data = {
       orphan                  = true
       renewable               = false
-      allowed_policies_glob   = ["runtime-org-*", "runtime-binding-*"]
+      allowed_policies        = ["kodus-runtime-claim-org", "kodus-runtime-claim-environment"]
+      allowed_entity_aliases  = ["runtime-claim-*"]
       token_no_default_policy = true
       token_type              = "service"
       token_num_uses          = 0

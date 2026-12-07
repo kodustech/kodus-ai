@@ -61,21 +61,27 @@ them to OpenBao; a value never returns to a screen or a log.
   `{value, hosts, organizationId, secretId}`. The injector refuses any other shape, an org or id that is not the
   path's, a value that would break a header, and a host not in `hosts`.
 - Who reads (`docker/openbao/policies/`): no standing identity of a cell. The API (`kodus-runtime-api`) has create,
-  update, patch on the data path and delete on the metadata path, and no read or list anywhere: it cannot read a
-  value back. The hub (`kodus-runtime-hub` AppRole) reads no secret either: it may write the policy of one org
-  (`sys/policies/acl/runtime-org-*`), create tokens through the role `runtime-claim`, and revoke or look up a token by
-  its accessor. For each claim that carries secrets the hub mints a token whose only policy is
-  `runtime-org-<organizationId>`: read on `runtime-kv/data/orgs/<organizationId>/secrets/+`. The token role makes it an
-  orphan, not renewable, with no default policy, unlimited uses, and allows no policy outside `runtime-org-*`
-  (`allowed_policies_glob`); the hub sets its TTL to the claim's ceiling (`hardExpiresAt`, the pool's
-  `perRun.maxRunMinutes` for a Run) plus five minutes, never past the role's six hours. OpenBao itself refuses the
-  rest: a token for org A gets 403 on org B's path, on an org whose id merely starts with A's, and on any write, list,
-  mint, renew or policy read (`TestOpenBaoAsShippedHoldsOrgSecretsForTheInjector`, `claim-secret-tokens.integration.spec.ts`).
-  Per-org policies, written by the hub on first use (again after ten minutes, in case the store was rebuilt), because
-  an ACL policy templated on the token cannot name the org: OpenBao templates read the identity entity and its
-  aliases, not the token's metadata ([ACL policy templating](https://openbao.org/docs/concepts/policies/#templated-policies),
-  [token roles](https://openbao.org/docs/api/auth/token/)), and an entity per org with a
-  mount-accessor-bound template is more moving parts for the same guarantee.
+  update, patch on the data path and delete on the metadata path, and no read anywhere: it cannot read a value back.
+  The hub (`kodus-runtime-hub` AppRole) reads no secret and writes no policy: it may create or tag an identity entity
+  named `runtime-claim-*` with metadata only (`allowed_parameters` refuses `policies`, `disabled`, `id` and anything
+  else), alias such an entity on the token mount only (`mount_accessor` `auth_token_*`), read a claim entity back, list
+  the auth mounts (`sys/auth`, for the token mount's accessor), create tokens through the role `runtime-claim`, and
+  revoke or look up a token by its accessor. For each claim that carries secrets the hub binds the token to the entity
+  `runtime-claim-org-<organizationId>` (metadata `org`) and gives it the static policy `kodus-runtime-claim-org`: read
+  on `runtime-kv/data/orgs/{{identity.entity.metadata.org}}/secrets/+`. Environment credentials go to the entity
+  `runtime-claim-env-<sha256 of org, environment, pinned refs>` (metadata `org`, `env`, `ref_0`..`ref_59`) under
+  `kodus-runtime-claim-environment`, one read path per slot, so the token reads exactly the pinned versions; a claim
+  with more than 60 pinned credentials is refused (`binding_refs_too_many`, OpenBao keeps at most 64 metadata pairs on
+  an entity). OpenBao refuses a templated value that contains `/`, so each value names one path segment. The token
+  role makes the token an orphan, not renewable, with no default policy and unlimited uses, and allows only those two
+  policies and `runtime-claim-*` aliases (`allowed_policies`, `allowed_entity_aliases`); the hub sets its TTL to the
+  claim's ceiling (`hardExpiresAt`, the pool's `perRun.maxRunMinutes` for a Run) plus five minutes, never past the
+  role's six hours. A stolen hub credential therefore reads what a claim could (any org's Runtime secrets) and cannot
+  grant anything else: no policy write, no entity policy, no other mount. OpenBao itself refuses the rest: a token for
+  org A gets 403 on org B's path, on an org whose id merely starts with A's, and on any write, list, mint, renew or
+  policy read, and the hub's policy writes and out-of-role mints get 403 (`TestOpenBaoAsShippedHoldsOrgSecretsForTheInjector`,
+  `claim-secret-tokens.integration.spec.ts`; statically `apps/runtime/src/hub/claims/openbao-policies.spec.ts`). The
+  policies hard-code the mount `runtime-kv` (`RUNTIME_OPENBAO_MOUNT` must stay `runtime-kv` with the shipped files).
 - A dedicated cell (self-hosted, or one org's own cell) may instead keep a static AppRole for its injector, narrowed to
   its own organization id (`docker/openbao/policies/kodus-runtime-injector-dedicated.hcl.example`; the injector's
   `-openbao-role-id-file` and `-openbao-secret-id-file`). The shared store has no such AppRole.

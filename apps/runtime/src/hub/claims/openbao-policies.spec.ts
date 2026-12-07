@@ -1,0 +1,78 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+import { type HclBlock, type HclValue, parseHcl, policyPaths } from '../../testing/hcl';
+import { CLAIM_ENVIRONMENT_POLICY, CLAIM_ORG_POLICY, CLAIM_TOKEN_ENTITY_PREFIX, CLAIM_TOKEN_MAX_REFS } from './claim-secret-tokens';
+
+// What each identity of the shipped OpenBao (docker/openbao) may do, read from the files OpenBao loads. The live proof
+// is the integration spec (libs/runtime/api/__tests__/claim-secret-tokens.integration.spec.ts) and the Go smoke tests;
+// this one fails on the file itself, before anything runs.
+const ROOT = join(__dirname, '..', '..', '..', '..', '..');
+const POLICIES = join(ROOT, 'docker', 'openbao', 'policies');
+const policy = (name: string) => policyPaths(readFileSync(join(POLICIES, `${name}.hcl`), 'utf8'));
+const initialize = parseHcl(readFileSync(join(ROOT, 'docker', 'openbao', 'config', 'initialize.hcl'), 'utf8'));
+const requests: HclBlock[] = initialize.blocks.flatMap((b) => (b.type === 'initialize' ? b.body.blocks.filter((r) => r.type === 'request') : []));
+const requestTo = (path: string) => requests.find((r) => r.body.attributes.path === path);
+const data = (r: HclBlock | undefined) => (r?.body.attributes.data ?? {}) as Record<string, HclValue>;
+const sorted = (v: HclValue | undefined) => (Array.isArray(v) ? [...v].map(String).sort() : v);
+
+describe('OpenBao as shipped: a stolen hub credential reads org secrets through claim tokens and can grant nothing else', () => {
+    const hub = policy('kodus-runtime-hub');
+
+    it('cannot write, change or delete an ACL policy', () => {
+        for (const p of hub) expect(p.path.startsWith('sys/policies') || p.path.startsWith('sys/policy')).toBe(false);
+        // The one sys/ path is the list of auth mounts (to learn the token mount's accessor): read only, never sudo.
+        for (const p of hub.filter((x) => x.path.startsWith('sys/'))) {
+            expect(p.path).toBe('sys/auth');
+            expect(p.capabilities).toEqual(['read']);
+        }
+        for (const p of hub) expect(p.capabilities).not.toEqual(expect.arrayContaining(['sudo']));
+        for (const p of hub) expect(p.capabilities).not.toEqual(expect.arrayContaining(['delete']));
+        for (const p of hub) expect(p.path).not.toMatch(/^\*|\/\*$/);
+    });
+
+    it('writes only through the claim token role, the revoke and lookup by accessor, and the claim entities', () => {
+        const writes = hub.filter((p) => p.capabilities.some((c) => c === 'create' || c === 'update' || c === 'patch')).map((p) => p.path).sort();
+        expect(writes).toEqual(['auth/token/create/runtime-claim', 'auth/token/lookup-accessor', 'auth/token/revoke-accessor', 'identity/entity', 'identity/entity-alias']);
+    });
+
+    it('may name and tag only claim entities, never give one a policy, and alias them only on the token mount', () => {
+        const entity = hub.find((p) => p.path === 'identity/entity')!;
+        // allowed_parameters: every parameter not listed is refused (id, policies, disabled...).
+        expect(Object.keys(entity.allowedParameters ?? {}).sort()).toEqual(['metadata', 'name']);
+        expect(entity.allowedParameters!.name).toEqual([`${CLAIM_TOKEN_ENTITY_PREFIX}*`]);
+        const alias = hub.find((p) => p.path === 'identity/entity-alias')!;
+        expect(Object.keys(alias.allowedParameters ?? {}).sort()).toEqual(['canonical_id', 'mount_accessor', 'name']);
+        expect(alias.allowedParameters!.name).toEqual([`${CLAIM_TOKEN_ENTITY_PREFIX}*`]);
+        expect(alias.allowedParameters!.mount_accessor).toEqual(['auth_token_*']);
+        // Reading an entity back (its id and aliases) only for claim entities.
+        const reads = hub.filter((p) => p.path.startsWith('identity/') && p.capabilities.includes('read')).map((p) => p.path);
+        expect(reads).toEqual([`identity/entity/name/${CLAIM_TOKEN_ENTITY_PREFIX}*`]);
+    });
+
+    it('mints through a token role that allows only the two static claim policies and claim entity aliases', () => {
+        const role = data(requestTo('auth/token/roles/runtime-claim'));
+        expect(sorted(role.allowed_policies)).toEqual([CLAIM_ENVIRONMENT_POLICY, CLAIM_ORG_POLICY].sort());
+        expect(role.allowed_policies_glob).toBeUndefined();
+        expect(role.allowed_entity_aliases).toEqual([`${CLAIM_TOKEN_ENTITY_PREFIX}*`]);
+        expect(role).toMatchObject({ orphan: true, renewable: false, token_no_default_policy: true, token_type: 'service', token_explicit_max_ttl: '6h' });
+    });
+
+    it("a claim token's policies read one org's secrets, or one environment's pinned credentials, and nothing else", () => {
+        const meta = (k: string) => `{{identity.entity.metadata.${k}}}`;
+        expect(policy(CLAIM_ORG_POLICY)).toEqual([{ path: `runtime-kv/data/orgs/${meta('org')}/secrets/+`, capabilities: ['read'] }]);
+        const env = policy(CLAIM_ENVIRONMENT_POLICY);
+        // OpenBao's entity metadata holds at most 64 pairs: org, env and the refs.
+        expect(CLAIM_TOKEN_MAX_REFS).toBeLessThanOrEqual(62);
+        expect(env).toEqual(
+            Array.from({ length: CLAIM_TOKEN_MAX_REFS }, (_, i) => ({ path: `runtime-kv/data/runtime/${meta('org')}/${meta('env')}/${meta(`ref_${i}`)}`, capabilities: ['read'] })),
+        );
+    });
+
+    it('the self-initialization loads each of those policies from its file', () => {
+        for (const name of ['kodus-runtime-api', 'kodus-runtime-hub', CLAIM_ORG_POLICY, CLAIM_ENVIRONMENT_POLICY]) {
+            const write = data(requestTo(`sys/policies/acl/${name}`));
+            expect(write.policy).toEqual({ eval_source: 'file', eval_type: 'string', path: `/openbao/policies/${name}.hcl` });
+        }
+    });
+});
