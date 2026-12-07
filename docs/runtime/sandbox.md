@@ -53,10 +53,10 @@ them to OpenBao; a value never returns to a screen or a log.
   ([static seal](https://openbao.org/docs/configuration/seal/static/)); losing it loses the vault, so it goes in the
   customer's own backup, apart from Postgres. Kodus Cloud: the `awskms` plugin with the AWS KMS key of the deployment.
 - Bootstrap: [self-initialization](https://openbao.org/docs/configuration/self-init/) on the first start
-  (`docker/openbao/config/initialize.hcl`): KV v2 at `runtime-kv`, the API's and the hub's policies and AppRoles, and
-  the token role `runtime-claim`. No root token survives it and none is ever printed. A store that was initialized
-  before the per-claim token change runs `scripts/runtime/openbao-claim-tokens-migrate.sh` once (it needs an admin
-  token for that one run).
+  (`docker/openbao/config/initialize.hcl`): KV v2 at `runtime-kv`, the API's, the hub's and the admin's policies and
+  AppRoles, the two claim policies and the token role `runtime-claim`. No root token survives it, none is ever
+  printed, and it makes no recovery keys. It never runs again on an existing store: changes reach one through the
+  admin AppRole ("Operating OpenBao" below).
 - Layout: `runtime-kv/data/orgs/<organizationId>/secrets/<secretId>`, the record
   `{value, hosts, organizationId, secretId}`. The injector refuses any other shape, an org or id that is not the
   path's, a value that would break a header, and a host not in `hosts`.
@@ -157,6 +157,35 @@ Not stored:
 - The product's existing integrations: unchanged until an agent needs one inside a sandbox.
 
 Later, optionally: OpenBao's PKI engine could issue cell certificates and keep the CA key.
+
+### Operating OpenBao
+
+Self-initialization leaves no root token and no recovery keys, so the break-glass identity is the AppRole
+`kodus-runtime-admin` (`docker/openbao/policies/kodus-runtime-admin.hcl`), created at the first start from
+`admin-role-id` and `admin-secret-id` in the secrets directory. After that first start the operator moves
+`admin-secret-id` offline, next to the unseal key; OpenBao never reads it again. The admin reads no secret (nothing on
+`runtime-kv` or `identity`, no sudo): it may rotate and destroy the secret ids of `kodus-runtime-api`,
+`kodus-runtime-hub` and `kodus-runtime-admin`, change those roles, rewrite the `kodus-runtime-*` policies and the
+`runtime-claim` token role, delete the legacy `runtime-org-*`/`runtime-binding-*` policies and the shared injector
+AppRole, and revoke or look up a token by accessor. Because it can rewrite the runtime policies, whoever holds it can
+widen them: keep it offline and rotate it after each use.
+
+`scripts/runtime/openbao-admin.sh` (env `BAO_ADDR`, `BAO_CACERT`, `BAO_ADMIN_ROLE_ID_FILE`, `BAO_ADMIN_SECRET_ID_FILE`;
+prints no token or secret id):
+
+| Situation | Command |
+| --- | --- |
+| After every upgrade (new policies, token role) | `openbao-admin.sh apply [policies-dir]` |
+| A hub or API secret id leaked, or routine rotation | `openbao-admin.sh rotate-secret-id kodus-runtime-hub <new-file>`, deploy the file as `RUNTIME_OPENBAO_SECRET_ID_FILE` and restart, then `openbao-admin.sh revoke-other-secret-ids kodus-runtime-hub <new-file>.accessor` |
+| One secret id leaked and its accessor is known | `openbao-admin.sh revoke-secret-id-accessor <role> <accessor>` |
+| A token leaked (a claim token, a hub or API session) | `openbao-admin.sh revoke-token-accessor <accessor>` (the audit log names accessors) |
+| After using the admin | `openbao-admin.sh rotate-secret-id kodus-runtime-admin <new-file>`, then `revoke-other-secret-ids kodus-runtime-admin <new-file>.accessor` with the new file as `BAO_ADMIN_SECRET_ID_FILE` |
+
+`scripts/runtime/openbao-claim-tokens-migrate.sh` is `apply`. A store self-initialized before the admin AppRole existed
+has no identity that may change a policy and no root or recovery key to make one: it cannot be migrated in place.
+Re-create it: stop OpenBao, drop and re-create the `kodus_openbao` database (`docker/openbao/create-database.sql`),
+write the six AppRole files, start it, and have each org owner enter the Runtime secrets again (the product keeps only
+names and hosts). Proven on a real OpenBao: `libs/runtime/api/__tests__/openbao-admin.integration.spec.ts`.
 
 ## Steps
 

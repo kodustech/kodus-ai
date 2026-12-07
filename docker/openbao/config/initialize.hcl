@@ -1,7 +1,10 @@
 # Runs once, on the first start against empty storage (self-initialization,
 # https://openbao.org/docs/configuration/self-init/). No root token survives
 # it and none is ever printed. The role and secret ids come from files the
-# installer (or scripts/runtime/dev-openbao.sh) writes.
+# installer (or scripts/runtime/dev-openbao.sh) writes: api-*, hub-* and
+# admin-* (role-id, secret-id). A store that already exists never runs this
+# file again: a change to it or to the policies reaches that store through
+# scripts/runtime/openbao-admin.sh apply (the admin AppRole below).
 #
 # Who reads org secrets (docs/runtime/sandbox.md "Secrets: OpenBao"): no
 # standing identity. The hub (AppRole kodus-runtime-hub) mints, per claim, a
@@ -135,6 +138,59 @@ initialize "runtime" {
       token_type              = "service"
       token_num_uses          = 0
       token_explicit_max_ttl  = "6h"
+    }
+  }
+
+  # The break-glass AppRole (docker/openbao/policies/kodus-runtime-admin.hcl):
+  # rotates and revokes the runtime AppRoles' secret ids, revokes tokens by
+  # accessor, re-applies the policies on upgrade; reads no secret. Its secret
+  # id file is read here once: the operator moves it offline after the first
+  # start (scripts/runtime/openbao-admin.sh).
+  request "policy-admin" {
+    operation = "update"
+    path      = "sys/policies/acl/kodus-runtime-admin"
+    data = {
+      policy = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/policies/kodus-runtime-admin.hcl"
+      }
+    }
+  }
+
+  request "role-admin" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-runtime-admin"
+    data = {
+      token_policies          = ["kodus-runtime-admin"]
+      token_no_default_policy = true
+      token_ttl               = "15m"
+      token_max_ttl           = "1h"
+      secret_id_ttl           = "0"
+    }
+  }
+
+  request "role-admin-id" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-runtime-admin/role-id"
+    data = {
+      role_id = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/secrets/admin-role-id"
+      }
+    }
+  }
+
+  request "role-admin-secret" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-runtime-admin/custom-secret-id"
+    data = {
+      secret_id = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/secrets/admin-secret-id"
+      }
     }
   }
 

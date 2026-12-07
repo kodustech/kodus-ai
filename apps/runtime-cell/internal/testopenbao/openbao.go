@@ -43,8 +43,9 @@ const Mount = "runtime-kv"
 type Bao struct {
 	Address string
 	Roots   *x509.CertPool
-	// Dir holds api-role-id, api-secret-id, hub-role-id, hub-secret-id, as
-	// scripts/runtime/dev-openbao.sh writes them.
+	// Dir holds api-role-id, api-secret-id, hub-role-id, hub-secret-id,
+	// admin-role-id, admin-secret-id, as scripts/runtime/dev-openbao.sh
+	// writes them.
 	Dir    string
 	Name   string // the container's name; empty for one started elsewhere
 	client *http.Client
@@ -133,7 +134,7 @@ func Start(t testing.TB) *Bao {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	files := map[string][]byte{"unseal.key": key}
-	for _, f := range []string{"api-role-id", "api-secret-id", "hub-role-id", "hub-secret-id"} {
+	for _, f := range []string{"api-role-id", "api-secret-id", "hub-role-id", "hub-secret-id", "admin-role-id", "admin-secret-id"} {
 		files[f] = []byte(RandomHex(t, 24))
 	}
 	for f, b := range files {
@@ -206,7 +207,7 @@ func (b *Bao) WaitReady(t testing.TB) {
 	})
 }
 
-// RoleFiles are the role id and secret id files of an AppRole (api or hub).
+// RoleFiles are the role id and secret id files of an AppRole (api, hub or admin).
 func (b *Bao) RoleFiles(role string) (roleID, secretID string) {
 	return filepath.Join(b.Dir, role+"-role-id"), filepath.Join(b.Dir, role+"-secret-id")
 }
