@@ -1415,8 +1415,8 @@ describe('SecurityScanJobProcessor', () => {
                 finished: false,
                 stoppedByProvider: {
                     category: 'RATE_LIMIT',
-                    message:
-                        'Failed after 4 attempts. Last error: Usage limit reached for 5 hour',
+                    status: 429,
+                    resetsAt: '2026-12-07 12:44:11',
                 },
             },
         });
@@ -1437,9 +1437,7 @@ describe('SecurityScanJobProcessor', () => {
         expect(lastUpdate(scans)).toEqual(
             expect.objectContaining({
                 status: SecurityScanStatus.FAILED,
-                error: expect.stringContaining(
-                    'Usage limit reached for 5 hour',
-                ),
+                error: 'The model provider is refusing requests for this key (rate or usage limit). (HTTP 429, limit resets at 2026-12-07 12:44:11) The scan stopped instead of spending the budget on areas it could not read. Findings so far are kept; run it again once the provider answers.',
             }),
         );
     });
@@ -1479,6 +1477,15 @@ describe('SecurityScanJobProcessor', () => {
             expect.objectContaining({
                 status: SecurityScanStatus.FAILED,
                 error: SCAN_MOSTLY_FAILED_MESSAGE,
+            }),
+        );
+        const updates = scans.update.mock.calls.map((c: any[]) => c[1]);
+        expect(updates).toContainEqual(
+            expect.objectContaining({
+                coverage: expect.objectContaining({
+                    unitsDone: 1,
+                    unitsFailed: 2,
+                }),
             }),
         );
     });

@@ -425,12 +425,29 @@ describe('tooling goes after the production code', () => {
             existingFiles: new Set(Object.keys(surface.files)),
             maxUnits: 10,
         });
-        const files = units.map((u) => u.file);
-        const firstTooling = files.findIndex((f) => isNonProductionPath(f));
-        expect(files[0]).toBe('src/orders/orders.controller.ts');
-        expect(
-            files.slice(firstTooling).every((f) => isNonProductionPath(f)),
-        ).toBe(true);
+        expect(units.map((u) => u.file)).toEqual([
+            'src/orders/orders.controller.ts',
+            'scripts/selfhosted/provision.ts',
+            '.claude/skills/run-staging/drive.mjs',
+            'src/mocks/handlers.ts',
+        ]);
+    });
+
+    it('keeps production files the planner listed after tooling that fills the limit', () => {
+        const units = mergeMapPlan({
+            plan: [
+                { file: 'scripts/selfhosted/provision.ts', priority: 100 },
+                { file: 'src/mocks/handlers.ts', priority: 100 },
+                { file: 'src/orders/orders.controller.ts', priority: 40 },
+            ],
+            candidates: rankCandidates(surface),
+            existingFiles: new Set(Object.keys(surface.files)),
+            maxUnits: 2,
+        });
+        expect(units.map((u) => u.file)).toEqual([
+            'src/orders/orders.controller.ts',
+            'scripts/selfhosted/provision.ts',
+        ]);
     });
 
     it('reads app paths that only look like tooling as production', () => {

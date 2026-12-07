@@ -124,21 +124,42 @@ export const PROVIDER_FAILURE_STREAK = boundedEnvInt(
     100,
 );
 
-/** Why the model provider stopped the scan, as the customer can act on it. */
+/**
+ * Why the model provider stopped the scan, as the customer can act on it.
+ * Only allowlisted, structured fields: the provider's own text can echo the
+ * request (private code), which no redaction recognizes, so it is never
+ * stored, shown or logged.
+ */
 export interface ScanProviderStop {
     /** The classifier's category (QUOTA_EXCEEDED, RATE_LIMIT, TRANSIENT…). */
     category: string;
-    /** The provider's last error, secrets redacted, cut short. */
-    message: string;
+    /** The HTTP status the provider answered, when there was one. */
+    status?: number;
+    /** When the provider said the limit resets, as a bare date and time. */
+    resetsAt?: string;
 }
 
-/** The provider error a lens ended in, as the scan stores and shows it. */
+const RESET_AT =
+    /\breset[^0-9]{0,40}(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)/i;
+
+function statusOf(error: unknown, depth = 0): number | undefined {
+    if (!error || typeof error !== 'object' || depth > 3) return undefined;
+    const e = error as Record<string, any>;
+    const own = e.statusCode ?? e.status;
+    if (typeof own === 'number') return own;
+    return statusOf(e.lastError ?? e.cause, depth + 1);
+}
+
+/** The provider error a lens ended in, reduced to what the scan may keep. */
 export function providerStopOf(error: unknown): ScanProviderStop {
     const { category } = classifyLLMError(error);
     const raw = error instanceof Error ? error.message : String(error);
+    const status = statusOf(error);
+    const resetsAt = RESET_AT.exec(raw)?.[1];
     return {
         category,
-        message: redactSecrets(raw).replace(/\s+/g, ' ').trim().slice(0, 300),
+        ...(status !== undefined ? { status } : {}),
+        ...(resetsAt ? { resetsAt } : {}),
     };
 }
 
@@ -831,6 +852,9 @@ export class SecurityScanEngine {
                 nothingRead && result.providerError ? deadStreak + 1 : 0;
             if (
                 !result.providerError ||
+                // A refusal that let other lenses of the unit read was not
+                // the provider shutting the scan out.
+                !nothingRead ||
                 (!isTerminalCategory(
                     result.providerError.category as Parameters<
                         typeof isTerminalCategory
@@ -1346,6 +1370,8 @@ export class SecurityScanEngine {
         const refuted: RefutedFinding[] = [];
         let failures = 0;
         let lastError: unknown;
+        // A refusal no retry fixes: no further lens of the unit runs.
+        let terminal = false;
         // Classes a lens did not read to the end: failed, or stopped short.
         const unfinished = new Set<VulnClass>();
         // Classes whose lens ended, in this slice or an earlier one.
@@ -1486,12 +1512,13 @@ export class SecurityScanEngine {
                             // The name alone was all production logged: the
                             // provider's reason was nowhere in the scan's logs.
                             errorCategory: stop.category,
-                            errorMessage: stop.message,
+                            errorStatus: stop.status,
                         },
                     });
-                    // A refusal no retry fixes fails every lens after it.
+                    // A refusal no retry fixes fails every lens after it: the
+                    // unit stops once what this lens returned is kept.
                     if (isTerminalCategory(classifyLLMError(error).category)) {
-                        break;
+                        terminal = true;
                     }
                 } else if (
                     (output.finishReason !== 'completed' &&
@@ -1649,18 +1676,19 @@ export class SecurityScanEngine {
                         // The error object alone logged only its name: the
                         // provider's reason was nowhere in the scan's logs.
                         errorCategory: stop.category,
-                        errorMessage: stop.message,
+                        errorStatus: stop.status,
                     },
                 });
                 // A refusal no retry fixes fails every lens after it: the
                 // unit stops here, and the scan with it.
                 if (isTerminalCategory(classifyLLMError(error).category)) {
-                    break;
+                    terminal = true;
                 }
             }
             if (pass === LENS_PASSES - 1) {
                 ran.add(vulnClass);
             }
+            if (terminal) break;
         }
 
         if (params.reproduce) {

@@ -175,7 +175,13 @@ export function mergeMapPlan(params: {
 
     const normalize = (p: string) => p.trim().replace(/^\.?\//, '');
 
-    for (const item of params.plan) {
+    // Production entries first, so a planner that lists tooling first cannot
+    // fill the limit with it and leave production files out.
+    const plan = [
+        ...params.plan.filter((i) => !isNonProductionPath(i.file.trim())),
+        ...params.plan.filter((i) => isNonProductionPath(i.file.trim())),
+    ];
+    for (const item of plan) {
         const file = normalize(item.file);
         if (
             !file ||

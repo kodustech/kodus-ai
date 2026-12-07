@@ -29,7 +29,8 @@ export const SCAN_MOSTLY_FAILED_MESSAGE =
  */
 export function scanProviderStoppedMessage(stop: {
     category: string;
-    message: string;
+    status?: number;
+    resetsAt?: string;
 }): string {
     const what =
         stop.category === 'QUOTA_EXCEEDED' || stop.category === 'RATE_LIMIT'
@@ -40,5 +41,11 @@ export function scanProviderStoppedMessage(stop: {
                   stop.category === 'MODEL_ACCESS_DENIED'
                 ? 'The model provider cannot serve this model for this key.'
                 : 'The model provider failed every request for several areas in a row.';
-    return `${what} The scan stopped instead of spending the budget on areas it could not read. Findings so far are kept; run it again once the provider answers. Provider said: ${stop.message}`;
+    const detail = [
+        stop.status !== undefined ? `HTTP ${stop.status}` : '',
+        stop.resetsAt ? `limit resets at ${stop.resetsAt}` : '',
+    ]
+        .filter(Boolean)
+        .join(', ');
+    return `${what}${detail ? ` (${detail})` : ''} The scan stopped instead of spending the budget on areas it could not read. Findings so far are kept; run it again once the provider answers.`;
 }

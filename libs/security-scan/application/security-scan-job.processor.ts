@@ -825,6 +825,13 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             (p) => p.state === 'failed' && !p.examinedByClass?.length,
         ).length;
         if (!result.stoppedByBudget && readNothing > readSomething) {
+            await this.ownedUpdate(scan, jobId, {
+                progress: result.progress,
+                spend: meter.snapshot(),
+                committedSpend: meter.committedSpend(),
+                coverage,
+                outcome: counts,
+            });
             throw new ScanFailure(SCAN_MOSTLY_FAILED_MESSAGE);
         }
 

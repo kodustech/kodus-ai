@@ -3767,11 +3767,12 @@ describe('SecurityScanEngine when the model provider stops answering', () => {
 
         const result = await scan(runLens);
 
-        expect(result.stoppedByProvider).toEqual(
-            expect.objectContaining({
-                message: expect.stringContaining('Usage limit reached'),
-            }),
-        );
+        // No status on the error: the classifier cannot name it, the reset
+        // time is still read.
+        expect(result.stoppedByProvider).toEqual({
+            category: 'UNKNOWN',
+            resetsAt: '2026-12-07 12:44:11',
+        });
         expect(result.finished).toBe(false);
         expect(filesRun(runLens).size).toBeLessThanOrEqual(
             PROVIDER_FAILURE_STREAK + UNIT_CONCURRENCY,
@@ -3794,9 +3795,10 @@ describe('SecurityScanEngine when the model provider stops answering', () => {
 
         const result = await scan(runLens as any);
 
-        expect(result.stoppedByProvider?.message).toContain(
-            'Usage limit reached for 5 hour',
-        );
+        expect(result.stoppedByProvider).toEqual({
+            category: 'RATE_LIMIT',
+            status: 429,
+        });
         expect(filesRun(runLens as any).size).toBeLessThanOrEqual(
             PROVIDER_FAILURE_STREAK + UNIT_CONCURRENCY,
         );
@@ -3815,6 +3817,56 @@ describe('SecurityScanEngine when the model provider stops answering', () => {
         expect(result.stoppedByProvider?.category).toBe('AUTH_INVALID');
         // One lens per unit in flight: the unit stops at its refusal.
         expect(runLens.mock.calls.length).toBeLessThanOrEqual(UNIT_CONCURRENCY);
+    });
+
+    it('keeps what a lens returned with a refusal no retry fixes, then stops the unit', async () => {
+        const runLens = jest.fn(async (input: any) => ({
+            findings: {
+                reasoning: '',
+                suggestions: input.agentName.endsWith('authz') ? [IDOR] : [],
+            },
+            finishReason: 'error',
+            errorName: 'AI_APICallError',
+            errorMessage: 'Invalid API key',
+            errorStatus: 401,
+        }));
+        const engine = new SecurityScanEngine({
+            runLens: runLens as any,
+            llm: fakeLlm({ units: [] }),
+            collectSurface: jest.fn(async () => ({
+                ...SURFACE,
+                hits: SURFACE.hits.slice(0, 1),
+                files: {
+                    'src/orders/orders.controller.ts':
+                        SURFACE.files['src/orders/orders.controller.ts'],
+                },
+            })),
+        });
+
+        const result = await engine.run({
+            ...baseParams(),
+            sandbox: fakeSandbox(),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+        } as any);
+
+        // Each unit in flight ran one lens, then stopped at the refusal; the
+        // finding that lens returned survives the stop.
+        const lensesPerFile = new Map<string, number>();
+        for (const [input] of runLens.mock.calls as any[]) {
+            const file = /Start from this file:\n`{3,}\n(.+)\n/.exec(
+                input.userPrompt,
+            )![1];
+            lensesPerFile.set(file, (lensesPerFile.get(file) ?? 0) + 1);
+        }
+        expect([...lensesPerFile.values()].every((n) => n === 1)).toBe(true);
+        expect(lensesPerFile.size).toBeLessThanOrEqual(UNIT_CONCURRENCY);
+        expect(result.findings.map((f) => f.filePath)).toEqual([
+            'src/orders/orders.controller.ts',
+        ]);
+        expect(result.stoppedByProvider).toEqual({
+            category: 'AUTH_INVALID',
+            status: 401,
+        });
     });
 
     it('goes on when the provider fails now and then', async () => {
@@ -3843,19 +3895,32 @@ describe('SecurityScanEngine when the model provider stops answering', () => {
 });
 
 describe('providerStopOf', () => {
-    it("keeps the provider's reason, classified, without the key it echoed", () => {
+    it('keeps only the category, the status and the reset time, never the provider text', () => {
         const stop = providerStopOf(
             Object.assign(
                 new Error(
-                    'Incorrect API key provided: sk-proj-abcdefghijklmnopqrstuvwxyz0123456789',
+                    'Rejected request echoing const secret = repo(); Usage limit reached. Your limit will reset at 2026-12-07 12:44:11',
                 ),
-                { status: 401 },
+                { statusCode: 429 },
             ),
         );
-        expect(stop.category).toBe('AUTH_INVALID');
-        expect(stop.message).toContain('Incorrect API key');
-        expect(stop.message).not.toContain(
-            'abcdefghijklmnopqrstuvwxyz0123456789',
+        expect(stop).toEqual({
+            category: 'RATE_LIMIT',
+            status: 429,
+            resetsAt: '2026-12-07 12:44:11',
+        });
+    });
+
+    it('reads the status from the attempt that ended the retries', () => {
+        const last = Object.assign(new Error('Invalid API key'), {
+            statusCode: 401,
+        });
+        const stop = providerStopOf(
+            Object.assign(new Error('Failed after 4 attempts'), {
+                name: 'AI_RetryError',
+                lastError: last,
+            }),
         );
+        expect(stop).toEqual({ category: 'AUTH_INVALID', status: 401 });
     });
 });
