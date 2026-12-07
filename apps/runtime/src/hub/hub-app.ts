@@ -18,6 +18,33 @@ import { RuntimeHubModule } from './runtime-hub.module';
  */
 export const isInternalRoute = (url: string | undefined): boolean => /^\/internal(?:[/?#]|$)/i.test(url ?? '/');
 
+type Step = (req: IncomingMessage, res: ServerResponse, next: (e?: unknown) => void) => void;
+
+/**
+ * What runs on every request before Nest's routes, in order. The body parsers are here, not Nest's defaults: a sandbox
+ * write (half a MiB of base64, docs/runtime/sandbox.md) is the one route that takes more than 100 kB.
+ */
+export function hubRequestPipeline(internalPort: number): Step[] {
+    const small = [json({ limit: '100kb' }), urlencoded({ extended: true, limit: '100kb' })];
+    const sandboxOp = json({ limit: '1mb' });
+    const parse: Step = (req, res, next) => {
+        if (/^\/internal\/claims\/[^/?]+\/sandbox-op(\?|$)/.test(req.url ?? '')) return sandboxOp(req as never, res as never, next);
+        small[0](req as never, res as never, (e?: unknown) => (e ? next(e) : small[1](req as never, res as never, next)));
+    };
+    const split: Step = (req, res, next) => {
+        const internalRoute = isInternalRoute(req.url);
+        const onInternal = req.socket.localPort === internalPort;
+        if (internalRoute !== onInternal) {
+            res.statusCode = 404;
+            res.setHeader('content-type', 'application/json');
+            return res.end(JSON.stringify({ statusCode: 404, message: 'Not Found' }));
+        }
+        next();
+    };
+    // The listener split first: a public caller never makes the hub read an internal route's body (1 MiB for sandbox-op).
+    return [split, parse];
+}
+
 /**
  * The hub's Nest app on two listeners (ADR-054):
  *  - public (RUNTIME_HUB_PORT): the cells. It asks for a client certificate without
@@ -32,25 +59,9 @@ export async function createRuntimeHubApp(config: RuntimeConfig, logger: LoggerS
     const tls = config.tls;
     if (!config.testOnlyPlaintext && !(tls?.cert && tls.key)) throw new Error('runtime-hub: RUNTIME_TLS_CERT/KEY/CA are required (mTLS, ADR-054)');
     const httpsOptions = tls?.cert && tls.key ? { cert: tls.cert, key: tls.key, ca: tls.ca, requestCert: true, rejectUnauthorized: false, minVersion: 'TLSv1.3' as const } : undefined;
-    // Bodies are parsed here, not by Nest's defaults: a sandbox write (half a MiB of
-    // base64, docs/runtime/sandbox.md) is the one route that takes more than 100 kB.
+    // Bodies are parsed by hubRequestPipeline, not by Nest's defaults.
     const app = await NestFactory.create(RuntimeHubModule, { ...NEST_APP_OPTIONS, logger, httpsOptions, bodyParser: false });
-    const small = [json({ limit: '100kb' }), urlencoded({ extended: true, limit: '100kb' })];
-    const sandboxOp = json({ limit: '1mb' });
-    app.use((req: IncomingMessage, res: ServerResponse, next: (e?: unknown) => void) => {
-        if (/^\/internal\/claims\/[^/?]+\/sandbox-op(\?|$)/.test(req.url ?? '')) return sandboxOp(req as never, res as never, next);
-        small[0](req as never, res as never, (e?: unknown) => (e ? next(e) : small[1](req as never, res as never, next)));
-    });
-    app.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
-        const internalRoute = isInternalRoute(req.url);
-        const onInternal = req.socket.localPort === config.internalPort;
-        if (internalRoute !== onInternal) {
-            res.statusCode = 404;
-            res.setHeader('content-type', 'application/json');
-            return res.end(JSON.stringify({ statusCode: 404, message: 'Not Found' }));
-        }
-        next();
-    });
+    for (const step of hubRequestPipeline(config.internalPort)) app.use(step);
     if (!httpsOptions) new RuntimeLogger('runtime-hub').write('warn', 'RUNTIME_TEST_ONLY_PLAINTEXT=1: plain HTTP and shared tokens. Test only.');
     return { app, mtls: !!httpsOptions };
 }
