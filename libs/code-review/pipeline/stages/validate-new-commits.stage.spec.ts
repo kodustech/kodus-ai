@@ -7,11 +7,13 @@ import { CodeReviewPipelineContext } from '../context/code-review-pipeline.conte
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pipeline-reasons.const';
 import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
+import { CodeHostCredentialAlertService } from '@libs/code-review/infrastructure/adapters/services/code-host-credential-alert.service';
 
 describe('ValidateNewCommitsStage', () => {
     let stage: ValidateNewCommitsStage;
     let mockAutomationExecutionService: any;
     let mockPullRequestManagerService: any;
+    let mockCredentialAlert: { report: jest.Mock };
     let context: CodeReviewPipelineContext;
 
     beforeEach(async () => {
@@ -26,9 +28,17 @@ describe('ValidateNewCommitsStage', () => {
             getRebaseInterdiff: jest.fn().mockResolvedValue(null),
         };
 
+        mockCredentialAlert = {
+            report: jest.fn().mockResolvedValue(undefined),
+        };
+
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 ValidateNewCommitsStage,
+                {
+                    provide: CodeHostCredentialAlertService,
+                    useValue: mockCredentialAlert,
+                },
                 {
                     provide: AUTOMATION_EXECUTION_SERVICE_TOKEN,
                     useValue: mockAutomationExecutionService,
@@ -108,6 +118,122 @@ describe('ValidateNewCommitsStage', () => {
         );
 
         await expect(stage.execute(context)).rejects.toThrow('boom');
+    });
+
+    describe('when the git host refuses the credential (#2202)', () => {
+        const refusal = (status: number) =>
+            Object.assign(new Error('Unauthorized'), {
+                name: 'HTTPError',
+                status,
+                request: {},
+            });
+
+        beforeEach(() => {
+            mockAutomationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                null,
+            );
+            context = {
+                ...context,
+                platformType: PlatformType.BITBUCKET,
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+                pullRequest: {
+                    number: 1,
+                    head: { sha: 'head-sha' },
+                    url: 'https://bitbucket.org/acme/repo/pull-requests/1',
+                },
+                repository: {
+                    id: 'repo-1',
+                    name: 'repo',
+                    fullName: 'acme/repo',
+                },
+            } as any;
+        });
+
+        it.each([401, 403])(
+            'skips with its own reason on a %s, never as "0 commits", and alerts the owners',
+            async (status) => {
+                mockPullRequestManagerService.getNewCommitsSinceLastExecution.mockRejectedValue(
+                    refusal(status),
+                );
+
+                const result = await stage.execute(context);
+
+                expect(result.statusInfo.status).toBe(AutomationStatus.SKIPPED);
+                expect(result.statusInfo.message).toBe(
+                    StageMessageHelper.skippedWithReason(
+                        PipelineReasons.CODE_HOST.CREDENTIAL_REJECTED,
+                        `Bitbucket answered HTTP ${status} to the commit list`,
+                    ),
+                );
+                expect(result.statusInfo.message).not.toContain('0 commits');
+                expect(mockCredentialAlert.report).toHaveBeenCalledTimes(1);
+                expect(mockCredentialAlert.report).toHaveBeenCalledWith({
+                    organizationAndTeamData: {
+                        organizationId: 'org-1',
+                        teamId: 'team-1',
+                    },
+                    platformType: PlatformType.BITBUCKET,
+                    status,
+                    repository: {
+                        id: 'repo-1',
+                        name: 'repo',
+                        fullName: 'acme/repo',
+                    },
+                    prNumber: 1,
+                    prUrl: 'https://bitbucket.org/acme/repo/pull-requests/1',
+                    stage: 'ValidateNewCommitsStage',
+                });
+            },
+        );
+
+        it('keeps rethrowing a rate-limited 403 (not a refusal), without alerting', async () => {
+            mockPullRequestManagerService.getNewCommitsSinceLastExecution.mockRejectedValue(
+                Object.assign(new Error('API rate limit exceeded'), {
+                    status: 403,
+                    request: {},
+                    response: {
+                        status: 403,
+                        headers: { 'x-ratelimit-remaining': '0' },
+                    },
+                }),
+            );
+
+            await expect(stage.execute(context)).rejects.toThrow(
+                'API rate limit exceeded',
+            );
+            expect(mockCredentialAlert.report).not.toHaveBeenCalled();
+        });
+
+        it('skips with the reason when the earlier diff of a rebase is refused', async () => {
+            mockAutomationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                {
+                    uuid: 'exec-prev',
+                    dataExecution: { lastAnalyzedCommit: 'OLD_ORPHAN_SHA' },
+                },
+            );
+            mockPullRequestManagerService.getNewCommitsSinceLastExecution.mockResolvedValue(
+                [{ sha: 'NEW_HEAD_SHA', parents: [{ sha: 'BASE_SHA' }] }],
+            );
+            mockPullRequestManagerService.getRebaseInterdiff.mockRejectedValue(
+                refusal(401),
+            );
+
+            const result = await stage.execute(context);
+
+            expect(result.statusInfo.status).toBe(AutomationStatus.SKIPPED);
+            expect(result.statusInfo.message).toBe(
+                StageMessageHelper.skippedWithReason(
+                    PipelineReasons.CODE_HOST.CREDENTIAL_REJECTED,
+                    'Bitbucket answered HTTP 401 to the diff',
+                ),
+            );
+            expect(mockCredentialAlert.report).toHaveBeenCalledWith(
+                expect.objectContaining({ status: 401 }),
+            );
+        });
     });
 
     it('carries the base branch of the last review in lastExecution', async () => {
