@@ -1,7 +1,7 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { IssueSeverityLevelBadge } from "@components/system/issue-severity-level-badge";
-import { FIX_PROMPT_MAX_ISSUES } from "@services/issues/fetch";
 import type { IssueListItem, IssueStatus } from "@services/issues/types";
 import { formatDistanceToNow } from "date-fns";
 import { useQueryState } from "nuqs";
@@ -11,6 +11,7 @@ import { cn } from "src/core/utils/components";
 import { CopyFixPromptButton } from "../../issues/_components/copy-fix-prompt-button";
 import { formatOwner } from "../../issues/_components/security-scan/format";
 import { StatusBadge } from "../../issues/_components/status-badge";
+import { repositoryKey } from "./repository-filter";
 
 const SEVERITY_RANK: Record<SeverityLevel, number> = {
     critical: 0,
@@ -54,6 +55,7 @@ export const selectShownFindings = (
  * without opening every finding. A click opens the issue beside the list.
  */
 export const FindingsList = ({
+    repositoryFilter,
     findings,
     shown,
     loading,
@@ -61,6 +63,7 @@ export const FindingsList = ({
     onStatusChange,
     severity,
 }: {
+    repositoryFilter?: ReactNode;
     findings: IssueListItem[];
     /** `findings` under `status` and `severity`, from `selectShownFindings`. */
     shown: IssueListItem[];
@@ -74,10 +77,7 @@ export const FindingsList = ({
     // and a GitLab project can share one); the name is not stable, a renamed
     // repository keeps its old name on findings stored before.
     const shownRepositories = new Set(
-        shown.map(
-            (f) =>
-                `${f.repository.platform ?? ""}|${f.repository.host ?? ""}|${f.repository.id}`,
-        ),
+        shown.map((f) => repositoryKey(f.repository)),
     ).size;
 
     // Counted under the same severity filter the list shows.
@@ -89,7 +89,10 @@ export const FindingsList = ({
     return (
         <section className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-base font-semibold">Findings</h2>
+                <div className="flex max-w-full min-w-0 flex-wrap items-center gap-3">
+                    <h2 className="text-base font-semibold">Findings</h2>
+                    {repositoryFilter}
+                </div>
 
                 <div className="flex flex-wrap items-center gap-3">
                     {shown.length > 0 &&
@@ -107,7 +110,7 @@ export const FindingsList = ({
                                 label={
                                     shown.length === 1
                                         ? "Copy fix prompt"
-                                        : `Copy fix prompt for ${Math.min(shown.length, FIX_PROMPT_MAX_ISSUES)}`
+                                        : `Copy fix prompt for ${shown.length}`
                                 }
                             />
                         ))}

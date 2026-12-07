@@ -77,6 +77,10 @@ glob_escape() { printf '%s' "$1" | sed -e 's/[][()*?{}]/[&]/g'; }
 SPECS=()
 add_spec() {
     [ -f "$1" ] || return 0
+    # A related spec under apps/web needs apps/web's own dependencies, which
+    # this job does not install (as for the changed files above): jest's
+    # dependency graph can still reach one from a shared file.
+    [[ "$1" == apps/web/* ]] && return 0
     local escaped="<rootDir>/$(glob_escape "$1")"
     for existing in "${SPECS[@]-}"; do
         [ "$existing" = "$escaped" ] && return 0

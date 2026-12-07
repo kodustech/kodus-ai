@@ -19,6 +19,7 @@ export interface SecurityScanSchedule {
     mode: SecurityScanMode;
     /** The model the scheduled scans run on; the routing's when unset. */
     modelId?: string;
+    includeLinkedRepositories?: boolean;
     enabled: boolean;
     nextRunAt: string;
     lastRunAt?: string;
