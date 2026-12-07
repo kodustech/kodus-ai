@@ -1020,18 +1020,33 @@ export class GithubService
                 userOctokit.rest.orgs.listForAuthenticatedUser,
                 { per_page: 100 },
             );
-            const requestedLogin = params.organizationLogin;
-            const organization = requestedLogin === undefined
-                ? organizations[0]
-                : organizations.find(({ login }) =>
-                      typeof requestedLogin === 'string' &&
-                      login.toLowerCase() === requestedLogin.trim().toLowerCase(),
-                  );
-            if (requestedLogin !== undefined && !organization) {
-                throw new BadRequestException('The token does not list the requested GitHub organization.');
+            const requestedLogin =
+                typeof params.organizationLogin === 'string'
+                    ? params.organizationLogin.trim().toLowerCase()
+                    : params.organizationLogin;
+            const listedLogin =
+                requestedLogin === undefined
+                    ? organizations[0]?.login
+                    : organizations.find(
+                          ({ login }) => login.toLowerCase() === requestedLogin,
+                      )?.login;
+            // A fine-grained token lists no organizations, so the list is
+            // not the whole answer: the repositories it reaches are.
+            const organizationLogin =
+                listedLogin ??
+                (typeof requestedLogin === 'string' && requestedLogin
+                    ? await this.organizationReachedByToken(
+                          userOctokit,
+                          requestedLogin,
+                      )
+                    : undefined);
+            if (requestedLogin !== undefined && !organizationLogin) {
+                throw new BadRequestException(
+                    'The token does not reach the requested GitHub organization.',
+                );
             }
-            const accountLogin = organization?.login ?? user.data.login;
-            const accountType = organization ? 'organization' : 'user';
+            const accountLogin = organizationLogin ?? user.data.login;
+            const accountType = organizationLogin ? 'organization' : 'user';
 
             const encryptedPAT = encrypt(token);
 
@@ -1067,6 +1082,29 @@ export class GithubService
         } catch (err) {
             throw toIntegrationLinkError(err, 'GitHub');
         }
+    }
+
+    /**
+     * The login of the organization, as GitHub spells it, when the token
+     * reaches one of its repositories; undefined otherwise.
+     */
+    private async organizationReachedByToken(
+        octokit: any,
+        login: string,
+    ): Promise<string | undefined> {
+        const pages = octokit.paginate.iterator(
+            octokit.rest.repos.listForAuthenticatedUser,
+            { per_page: 100 },
+        );
+        for await (const { data } of pages) {
+            const owner = data.find(
+                (repository) =>
+                    repository.owner?.type === 'Organization' &&
+                    repository.owner.login.toLowerCase() === login,
+            )?.owner;
+            if (owner) return owner.login;
+        }
+        return undefined;
     }
 
     /**

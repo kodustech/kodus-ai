@@ -1,3 +1,4 @@
+import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 import { BadRequestException } from '@nestjs/common';
 
 import { GithubService } from './github.service';
@@ -225,21 +226,29 @@ describe('GitHub connections in one workspace', () => {
         expect(svc.addAccessToken).not.toHaveBeenCalled();
     });
 
-    const tokenService = (logins: string[]) => {
+    const tokenService = (
+        logins: string[],
+        reachableOwners: Array<{ login: string; type: string }> = [],
+    ) => {
         const svc: any = Object.create(GithubService.prototype);
+        const paginate: any = jest
+            .fn()
+            .mockResolvedValue(logins.map((login) => ({ login })));
+        paginate.iterator = jest.fn().mockReturnValue(
+            (async function* () {
+                yield { data: reachableOwners.map((owner) => ({ owner })) };
+            })(),
+        );
         svc.createUserOctokitClient = jest.fn().mockReturnValue({
-            paginate: jest.fn().mockResolvedValue(logins.map(login => ({ login }))),
+            paginate,
             rest: {
                 users: {
                     getAuthenticated: jest
                         .fn()
                         .mockResolvedValue({ data: { login: 'someone' } }),
                 },
-                orgs: {
-                    listForAuthenticatedUser: jest
-                        .fn()
-                        .mockResolvedValue({ data: [] }),
-                },
+                orgs: { listForAuthenticatedUser: jest.fn() },
+                repos: { listForAuthenticatedUser: jest.fn() },
             },
         });
         svc.checkRepositoryPermissions = jest
@@ -255,32 +264,60 @@ describe('GitHub connections in one workspace', () => {
         return svc;
     };
 
+    const team = { organizationId: ORG, teamId: 't1' };
+    const second = { login: 'Second', type: 'Organization' };
+
     it.each([
-        [[], undefined, 'someone', 'user'],
-        [['first', 'Second'], undefined, 'first', 'organization'],
-        [['first', 'Second'], 'second', 'Second', 'organization'],
-    ] as const)('creates a separate token connection for the resolved account', async (orgs, organizationLogin, org, accountType) => {
-        const svc = tokenService([...orgs]);
-        const result = await svc.authenticateWithToken({
-            token: 'ghp_x',
-            organizationLogin,
-            newConnection: true,
-            organizationAndTeamData: { organizationId: ORG, teamId: 't1' },
-        });
+        // what the token lists, what it reaches, what was asked → what is stored
+        [[], [], undefined, 'someone', 'user'],
+        [['first', 'Second'], [], undefined, 'first', 'organization'],
+        [['first', 'Second'], [], ' second ', 'Second', 'organization'],
+        // a fine-grained token lists no organizations
+        [[], [second], 'second', 'Second', 'organization'],
+    ] as const)(
+        'stores a separate token connection under the resolved account',
+        async (orgs, reachable, organizationLogin, org, accountType) => {
+            const svc = tokenService([...orgs], [...reachable]);
+            const result = await svc.authenticateWithToken({
+                token: 'ghp_x',
+                organizationLogin,
+                newConnection: true,
+                organizationAndTeamData: team,
+            });
 
-        expect(svc.integrationService.findOne).not.toHaveBeenCalled();
-        expect(result.integrationId).toBe('new-pat');
-        expect(svc.checkRepositoryPermissions).toHaveBeenCalledWith(expect.objectContaining({
-            org, authDetails: expect.objectContaining({ org, accountType }),
-        }));
-    });
+            expect(svc.integrationService.findOne).not.toHaveBeenCalled();
+            expect(result.integrationId).toBe('new-pat');
+            expect(svc.addAccessToken).toHaveBeenCalledTimes(1);
+            expect(svc.addAccessToken).toHaveBeenCalledWith(team, {
+                authToken: expect.any(String),
+                org,
+                authMode: AuthMode.TOKEN,
+                host: undefined,
+                accountType,
+            });
+        },
+    );
 
-    it('rejects an organization absent from the token before writing a connection', async () => {
-        const svc = tokenService(['first']);
-        await expect(svc.authenticateWithToken({ token: 'test', organizationLogin: 'unknown' }))
-            .rejects.toThrow(BadRequestException);
-        expect(svc.addAccessToken).not.toHaveBeenCalled();
-    });
+    it.each([
+        ['unknown', ['first'], []],
+        // a user account of that name is not the organization
+        ['second', [], [{ login: 'second', type: 'User' }]],
+        ['', ['first'], []],
+        [42, ['first'], []],
+    ] as const)(
+        'rejects organization %p the token does not reach before writing a connection',
+        async (organizationLogin, orgs, reachable) => {
+            const svc = tokenService([...orgs], [...reachable]);
+            await expect(
+                svc.authenticateWithToken({
+                    token: 'test',
+                    organizationLogin,
+                    organizationAndTeamData: team,
+                }),
+            ).rejects.toThrow(BadRequestException);
+            expect(svc.addAccessToken).not.toHaveBeenCalled();
+        },
+    );
 });
 
 describe('GitHub Reset of one connection', () => {

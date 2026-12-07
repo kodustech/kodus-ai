@@ -99,9 +99,10 @@ describe('CodeManagementService — connection routing', () => {
 
         expect(resolveCodeManagementConnection).toHaveBeenCalledWith(
             orgTeam(),
-            expect.objectContaining({
+            {
+                platform: undefined,
                 repository: { id: '22', name: 'shop', fullName: 'second/shop' },
-            }),
+            },
         );
         expect(provider.getRepositoryContentFile).toHaveBeenCalledWith({
             ...params,
