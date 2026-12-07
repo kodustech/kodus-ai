@@ -151,7 +151,7 @@ func Start(t testing.TB) *Bao {
 	WaitFor(t, 60*time.Second, func() bool {
 		return exec.CommandContext(context.Background(), "docker", "exec", pg, "pg_isready", "-h", "127.0.0.1", "-U", "openbao", "-d", "kodus_openbao").Run() == nil
 	})
-	docker(t, "run", "-d", "--name", bao, "--network", network, "--network-alias", "runtime-openbao", "--cap-add", "IPC_LOCK",
+	docker(t, "run", "-d", "--name", bao, "--network", network, "--network-alias", "runtime-openbao", "--ulimit", "core=0",
 		// The host user, so the 0600 key files stay unreadable to anyone else.
 		"--user", strconv.Itoa(os.Getuid())+":"+strconv.Itoa(os.Getgid()),
 		"-p", "127.0.0.1::8200",

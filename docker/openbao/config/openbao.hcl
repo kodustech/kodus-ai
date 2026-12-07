@@ -5,6 +5,7 @@ ui            = false
 api_addr      = "https://runtime-openbao:8200"
 cluster_addr  = "https://runtime-openbao:8201"
 log_level     = "info"
+log_format    = "json"
 
 # The Postgres Kodus already runs, in its own database: its backup covers the
 # vault. No connection string here: the standard PG* variables and PGPASSFILE
