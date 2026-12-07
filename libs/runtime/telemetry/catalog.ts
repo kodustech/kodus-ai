@@ -137,7 +137,7 @@ export const EGRESS_PHASES = ['build', 'test'] as const;
 /** The claim reasons (CLAIM_REASONS of the hub store, mirrored: the hub's own test keeps them equal). */
 export const CLAIM_REASON_VALUES = [
     'acquired', 'reacquired', 'ready', 'held_for_diagnosis', 'acquire_unanswered', 'cell_refused', 'cell_blocked',
-    'not_ready', 'boot_failed', 'security_violation', 'released', 'cell_revoked',
+    'not_ready', 'boot_failed', 'security_violation', 'released', 'cell_revoked', 'secret_token_unminted',
 ] as const;
 
 /** Closed values of each dimension attribute; a value outside becomes "other". */

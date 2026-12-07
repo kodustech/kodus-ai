@@ -27,7 +27,7 @@ import type { TicketService } from './ticket.service';
 import { settled, settledCleanup } from '../../shared/observability/degrade';
 import type { MachineMinuteBudget } from './machine-minutes';
 import type { ClaimSecretTokens } from './claim-secret-tokens';
-import { claimTokenTtlSeconds } from './claim-secret-tokens';
+import { ClaimSecretTokenError, claimTokenTtlSeconds } from './claim-secret-tokens';
 import type { OrgSecretRefs } from './org-secret-refs';
 import { ImageStoreService, isPrImageUnavailable, type PreparedImageStore } from './image-store.service';
 import { type BuilderAcquire, ToolLayerService } from './tool-layers';
@@ -838,6 +838,12 @@ export class ClaimService {
         } catch (e) {
             this.forgetReady(conn, claimId);
             this.memory.forget(cellId, claimId);
+            if (e instanceof ClaimSecretTokenError) {
+                // The secret store refused or was unreachable before anything reached the cell: the store's fault, by its code.
+                await this.move(ids, ['pending'], 'failed', { reason: 'secret_token_unminted', detail: e.code });
+                this.log('error', 'claim.bindings.token_unminted', { ...ids, code: e.code });
+                throw e;
+            }
             await this.move(ids, ['pending'], 'failed', { reason: 'acquire_unanswered' });
             this.log('warn', 'claim.acquire.unanswered', { ...ids, error: (e as Error).message });
             throw e;

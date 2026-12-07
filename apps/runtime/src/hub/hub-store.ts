@@ -58,6 +58,8 @@ export const CLAIM_REASONS = [
     'held_for_diagnosis',
     /** failed: the cell never answered the claim.acquire. */
     'acquire_unanswered',
+    /** failed: the secret store minted no token for the claim's environment credentials (detail: the minter's code); nothing reached the cell. */
+    'secret_token_unminted',
     /** blocked: the cell refused the claim.acquire (detail: its nack code). */
     'cell_refused',
     /** blocked: the cell answered the claim.acquire with a blocker (detail: its signature). */
