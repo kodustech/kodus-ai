@@ -23,9 +23,10 @@ The EE folder holds the decision, not the Runtime: the Runtime's modules stay op
 
 ## What grants it
 
+- Cloud, paid plan: an active Teams or Enterprise plan (monthly or annual, BYOK or managed) grants it, as it grants the other paid features (`libs/ee/license/tier/`). No grant needed.
 - Self-hosted: the license key's `features` claim lists `kody-runtime` (`self-hosted-license.service.ts`, `entitlements`). Issue with `kodus-infra/scripts/aws/security/self_hosted_license_kms.sh issue-license --features kody-runtime,...`.
-- Cloud: billing's `validate-org-license` returns `entitlements` containing `kody-runtime`, the union across the org's license rows (kodus-service-billing `feat/org-entitlements`); until that ships, no Cloud org is licensed.
-- Never granted by a plan, a trial, or the catch-all `all` (the issuing script's default before the Runtime): a deploy must not hand a paid feature to a license that was not sold one.
+- Cloud, outside a paid plan: billing's `validate-org-license` returns `entitlements` containing `kody-runtime`, the union across the org's license rows (kodus-service-billing `feat/org-entitlements`).
+- Never granted by a trial, the free plan, a self-hosted plan alone, or the catch-all `all` (the issuing script's default before the Runtime): a deploy must not hand a paid feature to a license that was not sold one.
 - A license that is not valid (expired, cancelled, payment failed) grants nothing.
 
 ## Behavior
@@ -44,4 +45,4 @@ The core is AGPL: an operator can edit the binding, the track column or run the 
 ## Enabling an org
 
 1. Release: `UPDATE organizations SET release_track = 'alpha' WHERE id = '<org uuid>';` (pilot-runbook section 2.1).
-2. License: self-hosted, install a key that lists `kody-runtime` (UI or `KODUS_LICENSE_KEY`); Cloud, grant `kody-runtime` in billing (`POST /api/billing/entitlements` with the admin token, `granted: true`; it clears billing's license cache).
+2. License: self-hosted, install a key that lists `kody-runtime` (UI or `KODUS_LICENSE_KEY`); Cloud, nothing on a paid Teams or Enterprise plan; any other org, grant `kody-runtime` in billing (`POST /api/billing/entitlements` with the admin token, `granted: true`; it clears billing's license cache).
