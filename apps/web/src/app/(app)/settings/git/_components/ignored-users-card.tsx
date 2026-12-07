@@ -31,7 +31,8 @@ import {
     PopoverTrigger,
 } from "src/core/components/ui/popover";
 import { cn } from "src/core/utils/components";
-import { useOrganizationContext } from "src/features/organization/_providers/organization-context";
+
+import { getCodeManagementPlatform } from "../_constants";
 
 type OrganizationMember = {
     id: string;
@@ -45,13 +46,16 @@ export const IgnoredUsersCard = ({
     autoLicenseAssignmentConfig,
     connectionId,
     connectionName,
+    platformName,
 }: {
     organizationMembers: OrganizationMember[];
     autoLicenseAssignmentConfig?: OrganizationParametersAutoAssignConfig;
     /** Set when the workspace has several Git connections: the lists are that connection's. */
     connectionId?: string;
     connectionName?: string;
+    platformName?: string;
 }) => {
+    const platform = getCodeManagementPlatform(platformName);
     const ownLists = connectionId
         ? autoLicenseAssignmentConfig?.connections?.[connectionId]
         : undefined;
@@ -63,7 +67,6 @@ export const IgnoredUsersCard = ({
         seededBotIds:
             (ownLists ?? autoLicenseAssignmentConfig)?.seededBotIds ?? [],
     };
-    const { organizationId } = useOrganizationContext();
     const router = useRouter();
     const [open, setOpen] = useState(false);
     const [mode, setMode] = useState<FilterMode>(
@@ -192,13 +195,29 @@ export const IgnoredUsersCard = ({
               } author${selectedCount === 1 ? "" : "s"}`;
 
     return (
-        <div className="mt-5 flex flex-col gap-4">
-            <h2 className="text-md font-bold">
-                {connectionName
-                    ? `${connectionName}: choose which PR authors Kody reviews in its enabled repositories.`
-                    : "Choose which PR authors Kody reviews in enabled repositories."}
-            </h2>
-            <div className="space-y-4 pt-0">
+        <Card color="lv1">
+            <CardHeader className="px-5 py-4">
+                <div className="flex items-center gap-3">
+                    {platform && (
+                        <span className="bg-card-lv2 flex size-9 shrink-0 items-center justify-center rounded-lg *:size-5">
+                            <platform.svg />
+                        </span>
+                    )}
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                        <CardTitle className="text-base font-semibold">
+                            {connectionName ?? "PR author filters"}
+                        </CardTitle>
+                        <CardDescription>
+                            Choose which pull request authors Kody reviews in{" "}
+                            {connectionName
+                                ? "this connection's enabled repositories."
+                                : "enabled repositories."}
+                        </CardDescription>
+                    </div>
+                </div>
+            </CardHeader>
+
+            <CardContent className="space-y-4 px-5 pb-5">
                 <div className="grid gap-3 md:grid-cols-2">
                     {[
                         {
@@ -229,18 +248,18 @@ export const IgnoredUsersCard = ({
                                 }
                                 disabled={isDisabled}
                                 className={cn(
-                                    "flex h-full flex-col items-start gap-1 rounded-lg border px-4 py-3 text-left transition",
-                                    "hover:border-primary/60 hover:bg-card/60 focus-visible:ring-primary focus-visible:ring-2 focus-visible:ring-offset-0 focus-visible:outline-none",
+                                    "flex h-full cursor-pointer flex-col items-start gap-1 rounded-xl border px-4 py-3 text-left transition",
+                                    "hover:bg-card-lv2/70 focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none",
                                     isActive
-                                        ? "border-primary bg-card-lv2 border-primary-light"
-                                        : "",
+                                        ? "border-primary-light bg-card-lv2"
+                                        : "border-card-lv3/70 bg-background/40",
                                     isDisabled &&
                                         "cursor-not-allowed opacity-70",
                                 )}>
-                                <span className="text-sm font-semibold">
+                                <span className="text-text-primary text-sm font-semibold">
                                     {option.title}
                                 </span>
-                                <span className="text-muted-foreground text-xs">
+                                <span className="text-text-secondary text-xs">
                                     {option.description}
                                 </span>
                             </button>
@@ -259,7 +278,7 @@ export const IgnoredUsersCard = ({
                     <PopoverTrigger asChild>
                         <Button
                             variant="helper"
-                            size="lg"
+                            size="md"
                             role="combobox"
                             aria-expanded={open}
                             className="w-full justify-between"
@@ -337,8 +356,8 @@ export const IgnoredUsersCard = ({
                     </PopoverContent>
                 </Popover>
 
-                <p className="text-muted-foreground text-xs">{currentEffect}</p>
-            </div>
-        </div>
+                <p className="text-text-tertiary text-xs">{currentEffect}</p>
+            </CardContent>
+        </Card>
     );
 };

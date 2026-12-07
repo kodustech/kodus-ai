@@ -75,6 +75,40 @@ describe('connection reads for a member granted some connections', () => {
         );
     });
 
+    it('scopes repository-selection preview to granted connections only', async () => {
+        const execute = jest.fn().mockResolvedValue({
+            visible: 1,
+            eligible: 1,
+            alreadySelected: 0,
+            toAdd: 1,
+            skipped: { archived: 0, forksAndMirrors: 0 },
+        });
+        const controller = make(CodeManagementController, {
+            previewAllRepositoriesUseCase: { execute },
+        });
+
+        await controller.previewRepositorySelection({
+            teamId: 't',
+            includeForksAndMirrors: 'false',
+        });
+        await expect(
+            controller.previewRepositorySelection({
+                teamId: 't',
+                connectionId: 'gl-b',
+            }),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(execute).toHaveBeenCalledWith({
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 't',
+                integrationId: 'gh-a',
+            },
+            includeForksAndMirrors: false,
+        });
+    });
+
     it('reads the saved repositories of granted connections only', async () => {
         const execute = jest.fn().mockResolvedValue([]);
         const controller = make(IntegrationConfigController, {
