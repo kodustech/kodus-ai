@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { GitTokenDocs } from "@components/system/git-token-docs";
 import { Button } from "@components/ui/button";
 import { Card, CardHeader } from "@components/ui/card";
@@ -27,7 +27,7 @@ import { INTEGRATION_CONFIG } from "@services/integrations/integrationConfig";
 import { useReactQueryInvalidateQueries } from "@hooks/use-invalidate-queries";
 import { Save } from "lucide-react";
 import { AuthMode, IntegrationCategory, PlatformType } from "src/core/types";
-import { integrationLinkErrorMessage } from "src/core/utils/extract-error-message";
+import { setIntegrationError } from "src/core/utils/extract-error-message";
 import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side";
 
 // Token-based providers shown on the connected card. GitHub is excluded: its
@@ -76,9 +76,14 @@ export const UpdateTokenIntegrationModal = ({
     const { invalidateQueries, generateQueryKey } =
         useReactQueryInvalidateQueries();
 
+    // Fields stay editable while a link is pending; a refusal that lands
+    // after an edit or a mode switch answers a submission no longer shown.
+    const editsRef = useRef(0);
+
     useEffect(() => {
+        editsRef.current += 1;
         setError({ message: "" });
-    }, [token]);
+    }, [token, selfhosted, selfHostedUrl]);
 
     const integrationType = UPDATE_TOKEN_PLATFORMS[platformKey];
 
@@ -90,6 +95,7 @@ export const UpdateTokenIntegrationModal = ({
     const [updateToken, { loading }] = useAsyncAction(async () => {
         if (!integrationType) return;
         magicModal.lock();
+        const submittedAt = editsRef.current;
 
         try {
             const response = await createCodeManagementIntegration({
@@ -159,8 +165,9 @@ export const UpdateTokenIntegrationModal = ({
             magicModal.hide();
         } catch (caught) {
             magicModal.unlock();
+            if (editsRef.current !== submittedAt) return;
 
-            setError({ message: integrationLinkErrorMessage(caught) });
+            setIntegrationError(caught, setError);
         }
     });
 

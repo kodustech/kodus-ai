@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { Button } from "@components/ui/button";
 import { Card, CardHeader } from "@components/ui/card";
 import { FormControl } from "@components/ui/form-control";
@@ -19,7 +20,7 @@ import {
     DialogTitle,
 } from "src/core/components/ui/dialog";
 import { AuthMode, PlatformType } from "src/core/types";
-import { integrationLinkErrorMessage } from "src/core/utils/extract-error-message";
+import { reportIntegrationLinkError } from "src/core/utils/extract-error-message";
 import { z } from "zod";
 
 const tokenFormSchema = z.object({
@@ -49,8 +50,19 @@ export const ForgejoTokenModal = (props: {
         },
     });
 
+    // Fields stay editable while a link is pending; a refusal that lands
+    // after an edit answers a submission no longer shown.
+    const editsRef = useRef(0);
+    useEffect(() => {
+        const subscription = form.watch(() => {
+            editsRef.current += 1;
+        });
+        return () => subscription.unsubscribe();
+    }, [form]);
+
     const submit = async (data: z.infer<typeof tokenFormSchema>) => {
         magicModal.lock();
+        const submittedAt = editsRef.current;
 
         try {
             // Ensure the host URL doesn't have a trailing slash
@@ -69,11 +81,11 @@ export const ForgejoTokenModal = (props: {
             magicModal.hide(true);
         } catch (error) {
             magicModal.unlock();
+            if (editsRef.current !== submittedAt) return;
 
-            form.setError("token", {
-                type: "custom",
-                message: integrationLinkErrorMessage(error),
-            });
+            reportIntegrationLinkError(error, (message) =>
+                form.setError("token", { type: "custom", message }),
+            );
         }
     };
 

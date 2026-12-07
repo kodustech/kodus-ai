@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@components/ui/button";
 import { Card, CardHeader } from "@components/ui/card";
 import {
@@ -27,7 +27,7 @@ import {
     DialogTitle,
 } from "src/core/components/ui/dialog";
 import { AuthMode, PlatformType } from "src/core/types";
-import { integrationLinkErrorMessage } from "src/core/utils/extract-error-message";
+import { reportIntegrationLinkError } from "src/core/utils/extract-error-message";
 import { z } from "zod";
 
 const tokenFormSchema = z.object({
@@ -57,8 +57,19 @@ export const GitlabTokenModal = (props: {
         },
     });
 
+    // Fields stay editable while a link is pending; a refusal that lands
+    // after an edit answers a submission no longer shown.
+    const editsRef = useRef(0);
+    useEffect(() => {
+        const subscription = form.watch(() => {
+            editsRef.current += 1;
+        });
+        return () => subscription.unsubscribe();
+    }, [form]);
+
     const submit = async (data: z.infer<typeof tokenFormSchema>) => {
         magicModal.lock();
+        const submittedAt = editsRef.current;
 
         try {
             await createCodeManagementIntegration({
@@ -74,11 +85,11 @@ export const GitlabTokenModal = (props: {
             magicModal.hide(true);
         } catch (error) {
             magicModal.unlock();
+            if (editsRef.current !== submittedAt) return;
 
-            form.setError("token", {
-                type: "custom",
-                message: integrationLinkErrorMessage(error),
-            });
+            reportIntegrationLinkError(error, (message) =>
+                form.setError("token", { type: "custom", message }),
+            );
         }
     };
 

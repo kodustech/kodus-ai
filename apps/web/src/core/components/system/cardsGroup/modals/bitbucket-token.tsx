@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import { Card, CardHeader } from "@components/ui/card";
@@ -20,7 +20,7 @@ import { magicModal } from "@components/ui/magic-modal";
 import { Switch } from "@components/ui/switch";
 import { useAsyncAction } from "@hooks/use-async-action";
 import { AuthMode } from "src/core/types";
-import { integrationLinkErrorMessage } from "src/core/utils/extract-error-message";
+import { setIntegrationError } from "src/core/utils/extract-error-message";
 
 type Props = {
     onSave: (
@@ -41,13 +41,19 @@ export const BitbucketModal = (props: Props) => {
     const [dataCenterPassword, setDataCenterPassword] = useState("");
     const [error, setError] = useState({ message: "" });
 
+    // Fields stay editable while a link is pending; a refusal that lands
+    // after an edit or a mode switch answers a submission no longer shown.
+    const editsRef = useRef(0);
+
     useEffect(() => {
+        editsRef.current += 1;
         setError({ message: "" });
-    }, [token, username, email, selfHostedUrl, dataCenterPassword]);
+    }, [token, username, email, selfHostedUrl, dataCenterPassword, selfhosted]);
 
     const [saveToken, { loading: loadingSaveToken }] = useAsyncAction(
         async () => {
             magicModal.lock();
+            const submittedAt = editsRef.current;
 
             try {
                 await props.onSave(
@@ -60,8 +66,9 @@ export const BitbucketModal = (props: Props) => {
                 magicModal.hide();
             } catch (error) {
                 magicModal.unlock();
+                if (editsRef.current !== submittedAt) return;
 
-                setError({ message: integrationLinkErrorMessage(error) });
+                setIntegrationError(error, setError);
             }
         },
     );

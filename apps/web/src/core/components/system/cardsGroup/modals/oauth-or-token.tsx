@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@components/ui/alert";
 import { Button } from "@components/ui/button";
 import { Card, CardHeader } from "@components/ui/card";
@@ -22,7 +22,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
 import type { INTEGRATIONS_KEY } from "@enums";
 import { useAsyncAction } from "@hooks/use-async-action";
 import { Info } from "lucide-react";
-import { integrationLinkErrorMessage } from "src/core/utils/extract-error-message";
+import { setIntegrationError } from "src/core/utils/extract-error-message";
 
 type Props = {
     integration: INTEGRATIONS_KEY;
@@ -37,13 +37,19 @@ export const OauthOrTokenModal = (props: Props) => {
     const [selfhosted, setSelfhosted] = useState(false);
     const [selfHostedUrl, setSelfHostedUrl] = useState("");
 
+    // Fields stay editable while a link is pending; a refusal that lands
+    // after an edit or a mode switch answers a submission no longer shown.
+    const editsRef = useRef(0);
+
     useEffect(() => {
+        editsRef.current += 1;
         setError({ message: "" });
-    }, [token]);
+    }, [token, selfhosted, selfHostedUrl]);
 
     const [saveToken, { loading: loadingSaveToken }] = useAsyncAction(
         async () => {
             magicModal.lock();
+            const submittedAt = editsRef.current;
 
             try {
                 await props.onSaveToken(
@@ -53,8 +59,9 @@ export const OauthOrTokenModal = (props: Props) => {
                 magicModal.hide();
             } catch (error) {
                 magicModal.unlock();
+                if (editsRef.current !== submittedAt) return;
 
-                setError({ message: integrationLinkErrorMessage(error) });
+                setIntegrationError(error, setError);
             }
         },
     );
