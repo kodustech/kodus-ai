@@ -25,13 +25,14 @@ node --test scripts/runtime-validation/run.test.mjs
 | Layer             | Initial scope                                                                                     | Execution                            |
 | ----------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------ |
 | `unit`            | Every TypeScript Runtime/domain/product/MCP/web spec below the roots that needs no service         | Jest, exact paths, 40 per process    |
-| `browser`         | 9 browser-runner Node test files; does not open Chromium                                          | Native Node, one process per file    |
+| `browser`         | 13 browser-runner Node test files; does not open Chromium                                         | Native Node, one process per file    |
 | `planner-options` | Planner runner option/floor/provenance regressions                                                | Native Node                          |
 | `planner-host`    | Current worker planner/product-gateway scripted contract                                          | Jest; no model-quality claim         |
 | `sdk`             | A2A transport plus A2A/MCP roundtrip fixtures                                                     | Jest; requires `--allow-fixture=sdk` |
 | `postgres`        | Store/DBOS/reader specs gated on `RUNTIME_IT_DATABASE_URL`                                        | Catalogued; adapter unavailable      |
 | `rabbitmq`        | Runtime retry fixture                                                                             | Catalogued; adapter unavailable      |
 | `s3`              | Evidence store fixture                                                                            | Catalogued; adapter unavailable      |
+| `openbao`         | Specs gated on `RUNTIME_IT_OPENBAO_*` (claim tokens, admin AppRole) against a real OpenBao     | Catalogued; adapter unavailable      |
 | `go-cell`         | Specs gated on `RUNTIME_IT_GO_CELL` (Go↔hub real cell, preview edge tunnel)                        | Catalogued; adapter unavailable      |
 | `agent37-live`    | The agent37 host provider against the real API (`RUNTIME_AGENT37_LIVE_TEST=1`)                    | Catalogued; needs a key, ~1 cent     |
 | `browser-smoke`   | Docker browser-image context packaging fixture                                                    | Catalogued; adapter unavailable      |
