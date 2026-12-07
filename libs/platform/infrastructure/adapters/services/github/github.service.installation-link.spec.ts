@@ -5,6 +5,7 @@ import {
 
 import { GatewayAddressRefusedError } from '@libs/llm/gateway-address-guard';
 
+import { writtenError } from '../__tests__/written-log';
 import { GithubService } from './github.service';
 import {
     githubUserAuthorizationUrl,
@@ -651,9 +652,14 @@ describe('GitHub installation linking', () => {
 
         it('refuses a PAT GitHub does not accept in words, logged as a warning', async () => {
             const svc = service();
+            // The request as octokit keeps it, holding the token it was sent with.
             const bad = Object.assign(new Error('Bad credentials'), {
                 status: 401,
-                request: { url: '/user' },
+                request: {
+                    method: 'GET',
+                    url: 'https://api.github.com/user',
+                    headers: { authorization: `token ${PAT}` },
+                },
             });
             svc.createUserOctokitClient = jest.fn().mockReturnValue({
                 rest: {
@@ -676,17 +682,23 @@ describe('GitHub installation linking', () => {
                 'GitHub did not accept the credentials (401). Check the token and try again.',
             );
             expect(svc.logger.error).not.toHaveBeenCalled();
-            expect(svc.logger.warn).toHaveBeenCalledWith(
+            expect(svc.logger.warn).toHaveBeenCalledTimes(1);
+            const logged = svc.logger.warn.mock.calls[0][0];
+            expect(logged).toEqual(
                 expect.objectContaining({
                     message: 'GitHub integration refused',
+                    error: bad,
                     metadata: expect.objectContaining({
                         reason: thrown.message,
                     }),
                 }),
             );
-            expect(JSON.stringify(svc.logger.warn.mock.calls)).not.toContain(
-                PAT,
-            );
+            // What the logger writes for GitHub's error: its status, not the
+            // token it was sent with.
+            const line = writtenError(logged.error);
+            expect(JSON.parse(line).error.status).toBe(401);
+            expect(line).not.toContain(PAT);
+            expect(JSON.stringify(logged.metadata)).not.toContain(PAT);
         });
     });
 
