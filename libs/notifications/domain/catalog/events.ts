@@ -29,6 +29,9 @@ export enum NotificationEvent {
     REVIEW_FAILED = 'review.failed',
     REVIEW_SKIPPED_NO_LICENSE = 'review.skipped_no_license',
 
+    // ── Git integration ────────────────────────────────────────
+    CODE_HOST_CREDENTIAL_REJECTED = 'integration.code_host_credential_rejected',
+
     // ── SSO ────────────────────────────────────────────────────
     SSO_DOMAIN_VERIFICATION = 'sso.domain_verification',
 
@@ -201,6 +204,20 @@ export interface NotificationPayloadMap {
         repoName: string;
         ownerContact?: string;
         authorUsername?: string;
+    };
+
+    // ── Git integration ────────────────────────────────────────
+
+    /** The git host refused the credential a review read the PR with. */
+    [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: {
+        /** Display name of the host, e.g. "Bitbucket". */
+        platform: string;
+        /** 401: the credential was rejected. 403: it was refused access. */
+        httpStatus: 401 | 403;
+        repoName?: string;
+        prUrl?: string;
+        /** The connection the PR routed to, when the workspace has several. */
+        integrationId?: string;
     };
 
     // ── Billing ────────────────────────────────────────────────
