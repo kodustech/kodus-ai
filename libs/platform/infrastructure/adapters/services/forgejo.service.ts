@@ -256,6 +256,20 @@ function isForgejoServerError(error: unknown): boolean {
     return typeof status === 'number' && status >= 500;
 }
 
+/**
+ * The list a link-time call answered with. A 200 is not proof that Forgejo
+ * answered: a sign-in page in front of it answers 200 too, and its text once
+ * read as a list of repositories.
+ */
+function forgejoLinkList<T>(data: T[] | undefined): T[] {
+    if (!Array.isArray(data)) {
+        throw new BadRequestException(
+            'Forgejo did not answer with a repository list. Check that the URL points at the Forgejo server itself, not a sign-in page in front of it.',
+        );
+    }
+    return data;
+}
+
 const FORGEJO_REACTIONS_CONCURRENCY = 5;
 
 const TREE_PAGE_SIZE = 1000;
@@ -1232,8 +1246,7 @@ export class ForgejoService implements Omit<
             throwOnError: true,
         });
 
-        const userRepos = userReposResult.data ?? [];
-        if (userRepos.length > 0) {
+        if (forgejoLinkList(userReposResult.data).length > 0) {
             return {
                 success: true,
                 status: CreateAuthIntegrationStatus.SUCCESS,
@@ -1246,16 +1259,14 @@ export class ForgejoService implements Omit<
             throwOnError: true,
         });
 
-        const orgs = orgsResult.data ?? [];
-        for (const org of orgs) {
+        for (const org of forgejoLinkList(orgsResult.data)) {
             const orgReposResult = await orgListRepos({
                 client,
                 path: { org: org.name! },
                 query: { limit: 10 },
                 throwOnError: true,
             });
-            const orgRepos = orgReposResult.data ?? [];
-            if (orgRepos.length > 0) {
+            if (forgejoLinkList(orgReposResult.data).length > 0) {
                 return {
                     success: true,
                     status: CreateAuthIntegrationStatus.SUCCESS,

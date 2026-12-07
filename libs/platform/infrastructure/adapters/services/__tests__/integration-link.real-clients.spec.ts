@@ -26,7 +26,8 @@ jest.mock('@libs/ee/configs/environment', () => ({
 const TOKEN = 'secret-token-value';
 const ORG = { organizationId: 'org-1', teamId: 't1' };
 
-type Answer = { status: number; body: unknown };
+/** A JSON answer, or with `contentType` the body sent as it is. */
+type Answer = { status: number; body: unknown; contentType?: string };
 let answers: Record<string, Answer> = {};
 let base = '';
 let server: http.Server;
@@ -38,8 +39,14 @@ beforeAll(async () => {
             status: 404,
             body: { message: 'not found' },
         };
-        res.writeHead(answer.status, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(answer.body));
+        res.writeHead(answer.status, {
+            'content-type': answer.contentType ?? 'application/json',
+        });
+        res.end(
+            answer.contentType
+                ? String(answer.body)
+                : JSON.stringify(answer.body),
+        );
     });
     await new Promise<void>((resolve) =>
         server.listen(0, '127.0.0.1', resolve),
@@ -156,6 +163,64 @@ describe('Forgejo link, through the real Forgejo client', () => {
             ],
         ]);
     });
+
+    const notAList =
+        'Forgejo did not answer with a repository list. Check that the URL points at the Forgejo server itself, not a sign-in page in front of it.';
+    const signInPage = {
+        status: 200,
+        body: '<html>Sign in</html>',
+        contentType: 'text/html',
+    };
+
+    it.each([
+        ['a sign-in page', { '/api/v1/user/repos': signInPage }],
+        [
+            'an empty body',
+            {
+                '/api/v1/user/repos': {
+                    status: 200,
+                    body: '',
+                    contentType: 'application/json',
+                },
+            },
+        ],
+        [
+            'a sign-in page for the organizations',
+            {
+                '/api/v1/user/repos': { status: 200, body: [] },
+                '/api/v1/user/orgs': signInPage,
+            },
+        ],
+        [
+            "a sign-in page for an organization's repositories",
+            {
+                '/api/v1/user/repos': { status: 200, body: [] },
+                '/api/v1/user/orgs': { status: 200, body: [{ name: 'acme' }] },
+                '/api/v1/orgs/acme/repos': signInPage,
+            },
+        ],
+    ])(
+        'refuses in words a 200 with %s instead of a list, not as success or NO_REPOSITORIES',
+        async (_case, hostAnswers: Record<string, Answer>) => {
+            answers = hostAnswers;
+            const svc = forgejo();
+
+            const thrown = await link(svc);
+
+            expect(thrown).toBeInstanceOf(BadRequestException);
+            expect((thrown as HttpException).message).toBe(notAList);
+            expect(svc.logger.error).not.toHaveBeenCalled();
+            expect(svc.logger.warn.mock.calls).toEqual([
+                [
+                    {
+                        message: 'Forgejo integration refused',
+                        context: 'ForgejoService',
+                        metadata: { ...metadata(), reason: notAList },
+                    },
+                ],
+            ]);
+        },
+    );
 
     it('still reports an account with no repositories as NO_REPOSITORIES', async () => {
         answers['/api/v1/user/repos'] = { status: 200, body: [] };
