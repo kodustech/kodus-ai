@@ -52,6 +52,28 @@ describe('probe roles on a PR nobody in the org wrote or reviewed', () => {
     });
 });
 
+describe('base-machine exploration on a PR nobody in the org wrote or reviewed', () => {
+    const unreviewedOf = async (req: ReturnType<typeof withRoles>, forkApproved = false) => {
+        const h = inMemoryRunDeps({ canaries: new HmacCanaryVault() });
+        const plan = jest.spyOn(h.deps.agent, 'plan');
+        await runRuntimeRun(req, h.deps, { forkApproved });
+        expect(plan).toHaveBeenCalled();
+        return plan.mock.calls.map(([input]) => (input as { unreviewed?: boolean }).unreviewed);
+    };
+
+    it("an org member's PR lets the planner explore the base machine", async () => {
+        expect((await unreviewedOf(withRoles())).every((u) => !u)).toBe(true);
+    });
+
+    it("a fork's PR, even one a maintainer approved to run, gets no model-chosen command on the base machine", async () => {
+        expect((await unreviewedOf(withRoles({ fork: true }), true)).every((u) => u === true)).toBe(true);
+    });
+
+    it("a bot's PR gets no model-chosen command on the base machine", async () => {
+        expect((await unreviewedOf(withRoles({ authorIsBot: true }))).every((u) => u === true)).toBe(true);
+    });
+});
+
 // A probe the worker could not prepare (its role or the recipe's login unreadable, a given request refused) is never sent:
 // the developer is told what the worker could not prepare, never only that no request reached the route.
 describe('a planned probe the worker could not prepare', () => {

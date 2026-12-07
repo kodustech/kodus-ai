@@ -196,6 +196,7 @@ export class RuntimeModelTurnGatewayUseCase {
             repositoryId: run.repositoryId,
             prNumber: run.prNumber,
             task: 'runtime.plan',
+            ...(claims.fork ? { fork: true } : {}),
         };
         let plan: CallPlan | undefined;
         let allowed: Extract<CallPlan, { allowed: true }> | undefined;

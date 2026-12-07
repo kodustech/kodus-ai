@@ -1,8 +1,6 @@
 import { ExecutionContext, ForbiddenException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 
-import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
-import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import {
     ITeamCliKeyService,
     TEAM_CLI_KEY_SERVICE_TOKEN,
@@ -11,17 +9,14 @@ import {
 import type { RuntimePrincipal } from '../application/run-access.service';
 import { RUNTIME_PRINCIPAL } from './runtime-reader.guard';
 
-const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SYNTHETIC_TEAM_KEY_USER_UUID = '00000000-0000-0000-0000-000000000000';
-
 /**
- * Authenticates Runtime environment routes with either the dashboard JWT or a
- * team CLI key (`x-team-key`, or `Bearer kodus_*`).
+ * Authenticates the Runtime environment routes (`/runtime/environments`) with the dashboard JWT.
  *
- * When a team key is used, it validates the key, enforces read/write capability
- * if capabilities are configured on the key, and binds the org/team context on
- * `request.user` and `request[RUNTIME_PRINCIPAL]`.
+ * A team CLI key (`x-team-key`, or `Bearer kodus_*`) is recognised so it gets a clear answer, and always refused:
+ * these routes authorize the caller as an org member through PolicyGuard and the use cases, and a key is not one.
+ * A key reaches an environment only through the `/mcp/env` tools (RuntimeEnvToolsService), which check its
+ * capability, its team and that its repository list holds every repository of the environment (ADR-057).
+ * Never bind `request.user` for a key here: a synthesized member (an owner, before) would reach the whole org.
  */
 @Injectable()
 export class RuntimeCliOrJwtGuard extends AuthGuard('jwt') {
@@ -44,38 +39,12 @@ export class RuntimeCliOrJwtGuard extends AuthGuard('jwt') {
                 throw new UnauthorizedException('Invalid or revoked team API key');
             }
             const capabilities = data.config?.capabilities ?? [];
-            const method = String(request.method ?? 'GET').toUpperCase();
-            if (capabilities.length > 0) {
-                const allowed = READ_METHODS.has(method)
-                    ? capabilities.some((c) => c === 'env:exec' || c === 'env:fix' || c === 'runs:read')
-                    : capabilities.includes('env:fix');
-                if (!allowed) {
-                    throw new ForbiddenException(
-                        READ_METHODS.has(method)
-                            ? 'Team API key lacks permission to read Runtime environments'
-                            : 'Team API key lacks env:fix capability to modify Runtime environments',
-                    );
-                }
+            if (!capabilities.length) {
+                throw new ForbiddenException('This team key has no Kody Runtime capability');
             }
-            const principal: RuntimePrincipal = {
-                kind: 'team_key',
-                keyId: data.keyId,
-                organizationId: data.organization.uuid,
-                teamId: data.team.uuid,
-                capabilities,
-                repositoryIds: data.config?.repositoryIds ?? [],
-            };
-            request[RUNTIME_PRINCIPAL] = principal;
-            request.user = {
-                // PermissionsAbilityFactory queries permissions by user.uuid (a Postgres UUID column),
-                // so a non-UUID synthetic prefix like `team-key:...` throws invalid input syntax for type uuid.
-                uuid: UUID_RE.test(data.keyId) ? data.keyId : SYNTHETIC_TEAM_KEY_USER_UUID,
-                role: Role.OWNER,
-                status: STATUS.ACTIVE,
-                organization: { uuid: data.organization.uuid },
-                teams: [{ uuid: data.team.uuid }],
-            };
-            return true;
+            throw new ForbiddenException(
+                'Kody Runtime environment routes need a dashboard session; a team key reaches its environments through the /mcp/env tools',
+            );
         }
 
         if (request.user) {

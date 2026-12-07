@@ -164,6 +164,7 @@ export class InMemoryLlmUsage implements RuntimeLlmUsageStore {
             run: this.sum(this.rows.filter((r) => r.runId === u.runId)),
             pullRequest: this.sum(this.rows.filter((r) => !r.failedAttempt && r.organizationId === u.organizationId && r.repositoryId === u.repositoryId && r.prNumber === u.prNumber)),
             orgToday: this.sum(this.rows.filter((r) => r.organizationId === u.organizationId && r.at >= input.orgDayStart)),
+            ...(u.fork ? { forkToday: this.sum(this.rows.filter((r) => r.fork && r.organizationId === u.organizationId && r.at >= input.orgDayStart)) } : {}),
         });
         if (tokens === null) return null;
         const id = `res-${++this.seq}`;

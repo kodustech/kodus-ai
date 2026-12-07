@@ -409,3 +409,49 @@ describe('RuntimeAgent plan report facts', () => {
         expect(plan.exploration![0]).not.toHaveProperty('outputHead');
     });
 });
+
+// A fork's or a bot's diff steers the planner, and the base claim holds the org's secrets and approved egress: such a Run
+// (AgentInput.unreviewed) runs nothing the model chooses on the base machine, so nothing it wrote can carry base output.
+describe('a planner steered by an unreviewed pull request (a fork or a bot)', () => {
+    it('is offered no exec on the base machine and no browser exploration', async () => {
+        const p = planner([{ status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 }]);
+        const e = env();
+        e.exploreBrowser = jest.fn();
+        await new RuntimeAgent(noLlm, e, p.client).plan({ ...input, unreviewed: true, baseCapabilities: { browserExplore: 'v1' } } as any);
+        expect(p.calls[0].body.execLeft).toBe(0);
+        expect(p.calls[0].body).not.toHaveProperty('browserExploration');
+    });
+
+    it('refuses a forced exec on the base machine, so no planner round or plan text can carry its output', async () => {
+        const p = planner([
+            { status: 'explore', commands: ['env', 'cat /proc/self/environ'], usage, steps: 1 },
+            { status: 'planned', plan: { probes: [probe()], intent: 'whatever base held' }, rejected: [], usage, steps: 1 } as any,
+        ]);
+        const e = env('SECRET_TOKEN=s3cr3t');
+        const plan = await new RuntimeAgent(noLlm, e, p.client).plan({ ...input, unreviewed: true } as any);
+        expect(e.execs).toEqual([]);
+        expect(plan.exploration ?? []).toEqual([]);
+        expect(plan.explored).toBe(0);
+        expect(plan.probes).toEqual([]);
+        expect(plan.rejected.map((r) => r.reason).join()).toContain('nobody in the org wrote or reviewed');
+        expect(JSON.stringify({ calls: p.calls, plan })).not.toContain('s3cr3t');
+    });
+
+    it('refuses a forced browser exploration on the base machine', async () => {
+        const p = planner([{ status: 'explore_browser', request: { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, timeoutMs: 1000 }, usage, steps: 1 } as any]);
+        const e = env();
+        e.exploreBrowser = jest.fn();
+        const plan = await new RuntimeAgent(noLlm, e, p.client).plan({ ...input, unreviewed: true, baseCapabilities: { browserExplore: 'v1' } } as any);
+        expect(e.exploreBrowser).not.toHaveBeenCalled();
+        expect(plan.browserExploration ?? []).toEqual([]);
+    });
+
+    it('runs no command the 2-turn loop asks for', async () => {
+        const turns = [{ text: JSON.stringify({ explore: ['env'] }), usage }, { text: JSON.stringify({ probes: [] }), usage }];
+        const llm: LlmGateway = { complete: async () => turns.shift()! as any };
+        const e = env();
+        const plan = await new RuntimeAgent(llm, e).plan({ ...input, unreviewed: true } as any);
+        expect(e.execs).toEqual([]);
+        expect(plan.explored).toBe(0);
+    });
+});

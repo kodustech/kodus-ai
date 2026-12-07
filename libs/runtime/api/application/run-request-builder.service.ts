@@ -483,6 +483,7 @@ export class RuntimeRunRequestBuilder {
                 repositoryId: input.repositoryId,
                 prNumber: input.prNumber,
                 maxTokens: this.maxTokensFor(input.fork),
+                ...(input.fork ? { fork: true as const } : {}),
                 exp: Math.floor(this.now().getTime() / 1000) + RUN_TOKEN_DEFAULT_TTL_SECONDS,
             },
             this.config.runTokenSecret!,

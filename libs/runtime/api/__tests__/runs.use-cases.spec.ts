@@ -602,7 +602,7 @@ describe('Fork approval', () => {
         expect(openSealed(sent.tokens!.repoToken, r.runId)).toBe('fresh-repo-token');
         expect(openSealed(sent.tokens!.prRepoToken!, r.runId)).toBe('fresh-repo-token');
         const claims = verifyRunToken(openSealed(sent.tokens!.runToken, r.runId), SECRET, NOW);
-        expect(claims).toMatchObject({ runId: r.runId, maxTokens: Math.floor(config().llmBudget.perRun / 4) });
+        expect(claims).toMatchObject({ runId: r.runId, maxTokens: Math.floor(config().llmBudget.perRun / 4), fork: true });
     });
 
     it('a refused approver gets no tokens minted', async () => {

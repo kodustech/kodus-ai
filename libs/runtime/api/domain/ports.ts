@@ -481,6 +481,8 @@ export interface RuntimeLlmUsageRecord {
     inputTokens: number;
     outputTokens: number;
     at: Date;
+    /** A fork Run's call: counted on the org's fork day counter as well (RuntimeLlmSpendSnapshot.forkToday). */
+    fork?: boolean;
 }
 
 /** What the store sums when it reserves: the three budget scopes of the call. */
@@ -488,6 +490,8 @@ export interface RuntimeLlmSpendSnapshot {
     run: number;
     pullRequest: number;
     orgToday: number;
+    /** Only for a fork Run's call (usage.fork): what the org's fork Runs spent today. */
+    forkToday?: number;
 }
 
 /**

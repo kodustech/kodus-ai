@@ -94,6 +94,36 @@ describe('withReservation', () => {
         expect(moves).toEqual([{ keys: counters, delta: -30 }]);
     });
 
+    it("the store bounds a fork Run's call by the org's fork day counter, and counts it there, under the org-day prefix", async () => {
+        const counters = new Map<string, number>([['org-day/org-1/2026-10-29', 900], ['org-day/org-1/2026-10-29/fork', 400]]);
+        const reservations: unknown[][] = [];
+        const tx = {
+            query: async (text: string, values: unknown[] = []) => {
+                if (text.startsWith('SELECT key')) return { rows: (values[0] as string[]).filter((k) => counters.has(k)).map((key) => ({ key, tokens: counters.get(key) })) };
+                if (text.includes(`INSERT INTO runtime_llm_reservations`)) reservations.push(values);
+                if (text.includes('INSERT INTO runtime_llm_budget')) {
+                    const keys = text.includes('($2, $4') ? [values[0], values[1], values[2]] : [values[0]];
+                    const tokens = (text.includes('($2, $4') ? values[3] : values[1]) as number;
+                    for (const k of keys as string[]) counters.set(k, (counters.get(k) ?? 0) + tokens);
+                }
+                return { rows: [] };
+            },
+        };
+        const store = new TypeOrmRuntimeLlmBudgetStore({ transaction: async (fn: any) => fn(tx), query: tx.query } as any);
+        const at = new Date('2026-10-29T12:00:00Z');
+        const seen: unknown[] = [];
+        const forkScope = { runId: 'r', organizationId: 'org-1', repositoryId: 'repo', prNumber: 7, task: 'runtime.plan', fork: true };
+        await store.reserve(reservationFor(forkScope, at, (spend) => (seen.push(spend), 50)));
+        expect(seen).toEqual([expect.objectContaining({ orgToday: 900, forkToday: 400 })]);
+        expect(counters.get('org-day/org-1/2026-10-29/fork')).toBe(450);
+        expect(reservations[0][7]).toContain('org-day/org-1/2026-10-29/fork');
+
+        seen.length = 0;
+        await store.reserve(reservationFor({ ...forkScope, fork: false }, at, (spend) => (seen.push(spend), 50)));
+        expect(seen[0]).not.toHaveProperty('forkToday');
+        expect(counters.get('org-day/org-1/2026-10-29/fork')).toBe(450);
+    });
+
     it('leave: a failed call owns its reservation', async () => {
         const usage = new InMemoryLlmUsage();
         const failing = withReservation(usage, reservationFor(scope, NOW, () => 100), async () => Promise.reject(new Error('x')), { onFailure: 'leave' });

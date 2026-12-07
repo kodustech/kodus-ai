@@ -76,6 +76,8 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env): Runt
             // The recipe author reads up to RECIPE_AUTHOR_LIMITS.maxTokens (400k) per run; a setup may run it
             // three times (the first recipe and RUNTIME_SETUP_AUTHOR_REPAIRS rewrites after a failed build).
             perSetup: int(env.RUNTIME_LLM_MAX_TOKENS_PER_SETUP, 1_600_000),
+            // Every fork Run of an org together, per day; unset, a quarter of the org's day (fork-policy.ts forkDayLimit).
+            ...(env.RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY ? { perForkPerDay: int(env.RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY, 1) } : {}),
         },
         // Off unless the deployment's plan sets a default; an admin may go up to the ceiling.
         pool: (() => {

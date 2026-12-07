@@ -98,6 +98,12 @@ export interface AgentInput {
      * (never a value), and what the machine answers is masked of their values before the model or the evidence reads it.
      */
     roles?: RunRoles;
+    /**
+     * A fork's or a bot's PR (run-orchestrator.ts unreviewedPullRequest): its diff steers the planner, and the base
+     * machine holds the org's secrets and approved egress. Nothing the model chooses runs on it: no command, no
+     * browser exploration, so nothing the model writes (its intent, probe ids, claims) can carry what base held.
+     */
+    unreviewed?: boolean;
 }
 
 type Observation = { command: string; exitCode: number; stdout: string; stderr?: string };
@@ -209,7 +215,7 @@ export class RuntimeAgent {
         const observations: Observation[] = [];
         const browserObservations: NonNullable<RunPlanRequest['browserObservations']> = [];
         const browserSummaries: NonNullable<AgentPlan['browserExploration']> = [];
-        const browserEnabled = input.baseCapabilities?.browserExplore === 'v1' && !!this.env.exploreBrowser;
+        const browserEnabled = !input.unreviewed && input.baseCapabilities?.browserExplore === 'v1' && !!this.env.exploreBrowser;
         const exploration: ExploredCommand[] = [];
         let usage: LlmResponse['usage'] = { inputTokens: 0, outputTokens: 0 };
         let notes: string | undefined;
@@ -244,7 +250,7 @@ export class RuntimeAgent {
                 ...fixed,
                 round,
                 // The revision round fixes the plan from what base answered; it explores nothing more.
-                execLeft: recon ? 0 : MAX_EXPLORE - observations.length,
+                execLeft: recon || input.unreviewed ? 0 : MAX_EXPLORE - observations.length,
                 observations: observations.map(asPlanObservation),
                 ...(browserEnabled ? { browserExploration: { v: 1 as const, left: recon ? 0 : RUN_PLAN_LIMITS.maxExecRounds - round }, browserObservations } : {}),
                 ...(notes ? { notes } : {}),
@@ -346,6 +352,7 @@ export class RuntimeAgent {
                 notes = res.notes;
                 continue;
             }
+            if (input.unreviewed) return empty('commands on the base machine are off for a pull request nobody in the org wrote or reviewed');
             const left = MAX_EXPLORE - observations.length;
             if (round >= RUN_PLAN_LIMITS.maxExecRounds || left <= 0) break;
             const ran = await this.explore(input, res.commands.slice(0, left), observations.length);
@@ -381,7 +388,7 @@ export class RuntimeAgent {
         const first = await this.llm.complete({ ...this.req(input), messages });
         messages.push({ role: 'assistant', content: first.text });
         const asked = parseJson(first.text)?.explore;
-        const explore: string[] = (Array.isArray(asked) ? asked : []).filter((c: unknown): c is string => typeof c === 'string').slice(0, MAX_EXPLORE);
+        const explore: string[] = input.unreviewed ? [] : (Array.isArray(asked) ? asked : []).filter((c: unknown): c is string => typeof c === 'string').slice(0, MAX_EXPLORE);
 
         const { observations, exploration } = await this.explore(input, explore, 0);
         messages.push({ role: 'user', content: JSON.stringify({ observations }) });
@@ -416,6 +423,8 @@ export class RuntimeAgent {
     private async explore(input: AgentInput, commands: string[], from: number): Promise<{ observations: Observation[]; exploration: ExploredCommand[] }> {
         const observations: Observation[] = [];
         const exploration: ExploredCommand[] = [];
+        // The last line before the base machine: an unreviewed PR's planner runs nothing there, whatever it asked.
+        if (input.unreviewed) return { observations, exploration };
         const canaries = input.canaries ?? input.evidence?.canaries ?? [];
         // The roles' values are known before a command runs, so its output is masked of them before anything reads it.
         if (input.roles && commands.length) await input.roles.prime(this.env, input.baseClaimId, (n) => stableStepId(input.runId, input.attempt, `agent:plan:roles:${n}`));

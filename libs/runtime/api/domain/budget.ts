@@ -3,6 +3,8 @@
 // product signed into the Run token.
 import type { BudgetCause } from '@libs/runtime/contracts/enums';
 
+import { forkDayLimit } from './fork-policy';
+
 export interface RuntimeLlmBudgetLimits {
     perRun: number;
     perPullRequest: number;
@@ -13,12 +15,16 @@ export interface RuntimeLlmBudgetLimits {
      * Run's test plan does. Absent, a setup takes perRun.
      */
     perSetup?: number;
+    /** What the org's fork Runs may spend together in a day (fork-policy.ts forkDayLimit); absent, a quarter of perOrgPerDay. */
+    perForkPerDay?: number;
 }
 
 export interface RuntimeLlmSpend {
     run: number;
     pullRequest: number;
     orgToday: number;
+    /** Today's spend of the org's fork Runs, given only for a fork Run's call: it is then bounded by forkDayLimit too. */
+    forkToday?: number;
 }
 
 export type BudgetScope = BudgetCause;
@@ -34,6 +40,8 @@ function budgetScopes(spend: RuntimeLlmSpend, limits: RuntimeLlmBudgetLimits, ru
         ['run', spend.run, runLimit],
         ['pull_request', spend.pullRequest, limits.perPullRequest],
         ['org_day', spend.orgToday, limits.perOrgPerDay],
+        // A fork's share of the org's day, reported as the org's day (a closed cause the report and the web already know).
+        ...(spend.forkToday === undefined ? [] : [['org_day', spend.forkToday, forkDayLimit(limits)] as [BudgetScope, number, number]]),
     ];
 }
 

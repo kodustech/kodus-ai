@@ -16,6 +16,8 @@ export interface RunTokenClaims {
     prNumber: number;
     /** Token ceiling of this Run; the gateway applies the lower of this and its own limit. */
     maxTokens?: number;
+    /** A fork's (or unknown head's) Run: its calls also count against the org's daily fork share (fork-policy.ts forkDayLimit). */
+    fork?: true;
     /** Expiry, seconds since epoch. */
     exp: number;
 }
@@ -32,6 +34,7 @@ const RunTokenClaimsSchema = z.strictObject({
     repositoryId: id,
     prNumber: z.number().int().min(1),
     maxTokens: z.number().int().min(1).optional(),
+    fork: z.literal(true).optional(),
     exp: z.number().int().min(1),
 });
 /** A Run lasts at most 45 min of machine time (§11); the token outlives it a little for the publish. */

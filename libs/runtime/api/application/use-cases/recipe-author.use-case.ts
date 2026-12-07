@@ -202,13 +202,13 @@ export class RuntimeRecipeAuthorUseCase {
     ) {}
 
     /**
-     * The lines of what earlier repairs of this organization's recipes taught (repair-lessons.ts), the ones of
-     * the failure that came back first. An unreadable store leaves them out: the author still runs.
+     * The lines of what earlier repairs of this repository's recipe taught (repair-lessons.ts), the ones of
+     * the failure that came back first. Never another repository's. An unreadable store leaves them out: the author still runs.
      */
-    private async repairLessons(organizationId: string, signature: string | undefined): Promise<string[]> {
+    private async repairLessons(organizationId: string, repositoryId: string, signature: string | undefined): Promise<string[]> {
         if (!this.lessons) return [];
         try {
-            return repairLessonLines(await this.lessons.listByOrganization(organizationId), { organizationId, ...(signature ? { signature } : {}) });
+            return repairLessonLines(await this.lessons.listByOrganization(organizationId), { organizationId, repositoryId, ...(signature ? { signature } : {}) });
         } catch (e) {
             this.logger.warn({ message: 'Runtime recipe author: the organization lessons could not be read; the author runs without them', context: RuntimeRecipeAuthorUseCase.name, error: e instanceof Error ? e : undefined });
             return [];
@@ -515,7 +515,7 @@ export class RuntimeRecipeAuthorUseCase {
         // Unreadable (no read URL, a database down): the default, on.
         const recommendedEgress = this.egress ? await this.egress.settings(claims.organizationId).then((s) => s.recommendedEnabled, () => true) : true;
         const pullRequests = await this.openPullRequestPaths({ ...orgTeam, repositoryId: claims.repositoryId, repositoryName: product.repositoryName });
-        const lessons = await this.repairLessons(claims.organizationId, last?.failure?.signature);
+        const lessons = await this.repairLessons(claims.organizationId, claims.repositoryId, last?.failure?.signature);
         let result: Awaited<ReturnType<typeof authorRecipe>>;
         try {
             result = await authorRecipe(

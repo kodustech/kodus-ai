@@ -478,6 +478,7 @@ Read by the product API and worker (`libs/runtime/api`, `libs/runtime-publish`, 
 | `RUNTIME_LLM_MAX_TOKENS_PER_PR` | `libs/runtime/api/infrastructure/runtime-api.config.ts:74` | API | int >= 1, 600000 | LLM budget per pull request | no |
 | `RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` | `libs/runtime/api/infrastructure/runtime-api.config.ts:75` | API | int >= 1, 5000000 | LLM budget per org per day (org setting tokenBudgetPerDay may lower it) | tune |
 | `RUNTIME_LLM_MAX_TOKENS_PER_SETUP` | `libs/runtime/api/infrastructure/runtime-api.config.ts:78` | API | int >= 1, 1600000 | LLM budget per environment setup (recipe author up to 3 runs) | tune |
+| `RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY` | `libs/runtime/api/infrastructure/runtime-api.config.ts:80` | API | int >= 1, unset = a quarter of the org's day (after `tokenBudgetPerDay`), never above it | LLM budget every fork Run of an org shares per UTC day (`fork-policy.ts` `forkDayLimit`; counter `org-day/<org>/<day>/fork`); its refusal reports `org_day` | tune |
 | `RUNTIME_POOL_MAX_SIZE` | `libs/runtime/api/infrastructure/runtime-api.config.ts:82` | API | int >= 0, 4 | ceiling of warm pool machines an admin may ask | no |
 | `RUNTIME_POOL_DEFAULT_SIZE` | `libs/runtime/api/infrastructure/runtime-api.config.ts:83` | API | int >= 0, 0 (capped by max) | default warm pool size per environment; 0: off | if warm pools wanted |
 | `RUNTIME_MACHINE_SIZE_MAX` | `libs/runtime/api/infrastructure/runtime-api.config.ts:86` | API | small\|medium\|large, large | highest machine-size preset an org may pick | no |

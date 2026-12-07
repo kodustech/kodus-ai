@@ -93,3 +93,8 @@ diff steers the planner, and what a probe answers reaches the Run's report, whic
 a role would hand them the base side's admin answers. A maintainer's approval to run a fork does not change
 this. The worker logs `run.roles.withheld` with `reason` `fork` or `bot_author` when the recipe declared roles.
 The PR side of such a Run already gets no org secret (`forkPullRequest`), so its own variables would not hold them anyway.
+
+The planner of such a Run also runs nothing on the base machine, which holds the org's secrets and approved egress:
+it is offered no `exec_on_base` and no browser exploration (`execLeft` 0), and the worker refuses a command or a
+browser request it asks for anyway (`AgentInput.unreviewed`, `runtime-agent.ts`). Nothing it writes to the report
+(its intent, probe ids, claims) can carry what a command on base read.

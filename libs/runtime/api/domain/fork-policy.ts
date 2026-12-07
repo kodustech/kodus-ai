@@ -60,3 +60,14 @@ export const FORK_LLM_BUDGET_DIVISOR = 4;
 export function forkRunMaxTokens(perRun: number): number {
     return Math.max(1, Math.floor(perRun / FORK_LLM_BUDGET_DIVISOR));
 }
+
+/**
+ * What every fork Run of an org may spend together in a UTC day: the deployment's
+ * RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY (never above the org's day), else a quarter of
+ * the org's day (after its own Settings budget), so forks opened by anyone cannot
+ * spend the org's whole day.
+ */
+export function forkDayLimit(limits: { perOrgPerDay: number; perForkPerDay?: number }): number {
+    if (limits.perForkPerDay && limits.perForkPerDay > 0) return Math.min(limits.perForkPerDay, limits.perOrgPerDay);
+    return Math.max(1, Math.floor(limits.perOrgPerDay / FORK_LLM_BUDGET_DIVISOR));
+}
