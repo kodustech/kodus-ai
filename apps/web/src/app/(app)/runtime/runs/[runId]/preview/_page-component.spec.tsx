@@ -13,6 +13,10 @@ const mockApi = {
     getRunPreview: jest.fn(),
     grantRunPreview: jest.fn(),
 };
+// The Runtime queries read the selected team, whose provider imports next/cache (no Request in jsdom).
+jest.mock("src/core/utils/revalidate-server-side", () => ({
+    revalidateServerSideTag: jest.fn(),
+}));
 jest.mock("next/link", () => ({
     __esModule: true,
     default: ({ children, href }: { children: ReactNode; href: string }) => <a href={href}>{children}</a>,

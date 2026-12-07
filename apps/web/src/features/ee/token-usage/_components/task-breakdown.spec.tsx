@@ -58,7 +58,7 @@ it("shows Runtime token spend with Code Review and PR Summary in the existing ta
     expect(
         screen.getByRole("button", { name: /PR Summary/ }),
     ).toBeInTheDocument();
-    const runtime = screen.getByRole("button", { name: /Kody Runtime/ });
+    const runtime = screen.getByRole("button", { name: /^Proof/ });
     expect(within(runtime).getByText("10.0K")).toBeInTheDocument();
     expect(within(runtime).getByText("$0.03")).toBeInTheDocument();
 });

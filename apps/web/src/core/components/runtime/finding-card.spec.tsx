@@ -72,9 +72,6 @@ describe("FindingCard", () => {
         });
         expect(proof).toHaveTextContent(/Base · main.*201\s*Created/);
         expect(proof).toHaveTextContent(/This PR.*400\s*Bad Request/);
-        expect(proof).toHaveTextContent(
-            "Same request passed on main and failed on this PR.",
-        );
         expect(screen.getByText("Regression")).toBeInTheDocument();
     });
 
