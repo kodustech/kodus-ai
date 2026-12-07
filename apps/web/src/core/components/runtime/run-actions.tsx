@@ -55,7 +55,7 @@ export const RerunButton = ({
                             title: "Couldn't start a new run",
                             description: runtimeErrorMessage(error, {
                                 fallback: "Try again in a moment.",
-                                403: "Only people allowed to ask @kody runtime on this repository can run it again.",
+                                403: "Only people allowed to ask @kody proof on this repository can run it again.",
                             }),
                         }),
                 })

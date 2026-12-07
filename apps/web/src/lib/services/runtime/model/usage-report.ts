@@ -300,7 +300,7 @@ export const bootLine = (run: RuntimeUsageRun) => {
 
 const TRIGGER_LABELS: Record<string, string> = {
     pull_request: "Pull request",
-    comment: "@kody runtime",
+    comment: "@kody proof",
     run_again: "Run again",
     simulate: "Simulation",
 };

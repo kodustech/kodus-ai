@@ -245,7 +245,7 @@ export const FirstRun = <E extends RuntimeEnvironment>({
                             <p className="text-text-secondary text-sm">
                                 Comment{" "}
                                 <code className="bg-card-lv2 rounded px-1 font-mono text-xs">
-                                    @kody runtime
+                                    @kody proof
                                 </code>{" "}
                                 on a pull request of {nameOf(env)}. Kody runs the
                                 pull request and its base, and posts what changed.

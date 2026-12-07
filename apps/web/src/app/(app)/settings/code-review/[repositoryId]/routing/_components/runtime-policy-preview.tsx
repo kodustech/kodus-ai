@@ -21,7 +21,7 @@ const policies = {
 
 const summaries: Record<RuntimePolicy, string> = {
     off: "Proof is off for pull requests.",
-    manual: "Runs only when someone authorized comments @kody runtime.",
+    manual: "Runs only when someone authorized comments @kody proof.",
     risk: "Runs automatically when risk is found, and stays on request otherwise.",
     automatic: "Runs automatically on every eligible pull request.",
 };
@@ -216,7 +216,7 @@ export function RuntimePolicyPreview({
                         <span className="text-text-secondary">
                             On request{" "}
                             <code className="border-card-lv3/50 bg-card-lv2 text-text-secondary ml-1 rounded-md border px-1.5 py-0.5 font-mono text-xs">
-                                @kody runtime
+                                @kody proof
                             </code>
                         </span>
                     </div>

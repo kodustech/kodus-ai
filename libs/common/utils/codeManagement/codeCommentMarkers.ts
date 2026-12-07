@@ -68,12 +68,13 @@ export const KODY_MENTION_NON_REVIEW_PATTERN =
     /^\s*@kody\b(?!\s+(start-review|review)(?=\s|$))/i;
 
 /**
- * Kody Runtime on-demand trigger (`@kody runtime`). Not a review command: the
- * GitHub handler hands it to the Runtime trigger (PR 2), which checks who
- * asked and starts a Run, when the repository is in a Runtime environment.
- * Anywhere else it stays what it was before the Runtime: a chat mention.
+ * Kody Proof on-demand trigger (`@kody proof`, with `@kody runtime` kept as an
+ * alias). Not a review command: the GitHub handler hands it to the Runtime
+ * trigger, which checks who asked and starts a Run when the repository is in an
+ * environment. Anywhere else it stays what it was before: a chat mention.
  */
-export const KODY_RUNTIME_COMMAND_PATTERN = /^\s*@kody\s+runtime(?=\s|$)/i;
+export const KODY_RUNTIME_COMMAND_PATTERN =
+    /^\s*@kody\s+(?:proof|runtime)(?=\s|$)/i;
 
 export const isRuntimeCommand = (text: string | undefined | null): boolean => {
     if (!text) return false;

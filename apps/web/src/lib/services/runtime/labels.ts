@@ -325,7 +325,7 @@ export const RUNTIME_MODE_OPTIONS: ReadonlyArray<{
     {
         value: "on_request",
         label: "On request",
-        hint: "When someone comments @kody runtime.",
+        hint: "When someone comments @kody proof.",
     },
     {
         value: "rules",
