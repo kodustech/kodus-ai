@@ -1560,6 +1560,8 @@ function agentPlanInput(run: RunScope, base: Claim, behavior: TestedRun['entryPo
         files: req.diff.flatMap((d) => (d.content ? [{ path: d.path, content: d.content }] : [])),
         baseClaimId: base.claimId,
         canaries,
+        // A fork's or a bot's diff steers the planner: it runs no command and no browser on the base machine, which holds the org's secrets.
+        ...(unreviewedPullRequest(req) ? { unreviewed: true } : {}),
         ...(base.capabilities ? { baseCapabilities: base.capabilities } : {}),
         targets: req.environment.expose,
         ...(run.roles ? { roles: run.roles } : {}),
