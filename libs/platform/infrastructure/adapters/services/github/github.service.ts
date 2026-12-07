@@ -1022,7 +1022,10 @@ export class GithubService
             );
             // The connection this call rewrites, if any: a reconnect keeps
             // the account it holds unless the caller names another one.
-            const integration = await this.findConnectionToUpdate(params);
+            const integration = await this.findConnectionToUpdate({
+                organizationAndTeamData: params.organizationAndTeamData,
+                newConnection: params.newConnection,
+            });
             const held = integration?.authIntegration?.authDetails as
                 { org?: string; accountType?: string } | undefined;
             const given =
@@ -1033,6 +1036,15 @@ export class GithubService
             const asked = given === null || given === '' ? undefined : given;
             const keepsUser =
                 asked === undefined && held?.accountType === 'user';
+            if (
+                keepsUser &&
+                held?.org &&
+                held.org.toLowerCase() !== user.data.login.toLowerCase()
+            ) {
+                throw new BadRequestException(
+                    `The token belongs to ${user.data.login}, not ${held.org}, the GitHub account this connection holds.`,
+                );
+            }
             const requestedLogin =
                 asked ??
                 (held?.accountType === 'organization' && held.org

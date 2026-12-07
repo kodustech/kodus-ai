@@ -413,6 +413,12 @@ describe('GitHub connections in one workspace', () => {
         },
     );
 
+    it("refuses a reconnect of a user connection with another user's token", async () => {
+        const svc = reconnecting([], { org: 'another', accountType: 'user' });
+        await expect(reconnect(svc)).rejects.toThrow(BadRequestException);
+        expect(svc.updateAuthIntegration).not.toHaveBeenCalled();
+    });
+
     it('refuses a reconnect whose token no longer reaches the held organization', async () => {
         const svc = reconnecting(['first'], {
             org: 'Second',
