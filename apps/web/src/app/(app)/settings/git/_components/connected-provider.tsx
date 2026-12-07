@@ -13,7 +13,6 @@ import {
 } from "@components/ui/dropdown-menu";
 import { Link } from "@components/ui/link";
 import { magicModal } from "@components/ui/magic-modal";
-import { Switch } from "@components/ui/switch";
 import { toast } from "@components/ui/toaster/use-toast";
 import { updateConnection } from "@services/codeManagement/fetch";
 import { usePermission } from "@services/permissions/hooks";
@@ -23,6 +22,7 @@ import {
     Ellipsis,
     KeyRoundIcon,
     PencilIcon,
+    PlayIcon,
     PlusIcon,
     RefreshCcwIcon,
     UsersIcon,
@@ -92,7 +92,9 @@ export const GitConnectedProvider = ({
 
     const hasConnectionMenuActions =
         showConnectionActions && Boolean(connection.connectionId);
-    const hasSecondaryMenuItems = hasConnectionMenuActions || canUpdateToken;
+    const showResumeAction = Boolean(connection.connectionId) && !reviewEnabled;
+    const hasSecondaryMenuItems =
+        hasConnectionMenuActions || canUpdateToken || showResumeAction;
 
     const repositoriesHref = connection.connectionId
         ? `/settings/git/repositories?connectionId=${encodeURIComponent(connection.connectionId)}`
@@ -107,22 +109,22 @@ export const GitConnectedProvider = ({
                 ? "1 repository"
                 : `${repositoryCount} repositories`;
 
-    const toggleReview = async (enabled: boolean) => {
+    const resumeReviews = async () => {
         if (!connection.connectionId) return;
         setSavingReview(true);
-        setReviewEnabled(enabled);
+        setReviewEnabled(true);
         try {
             await updateConnection({
                 teamId,
                 connectionId: connection.connectionId,
-                reviewEnabled: enabled,
+                reviewEnabled: true,
             });
             router.refresh();
         } catch {
-            setReviewEnabled(!enabled);
+            setReviewEnabled(false);
             toast({
                 variant: "warning",
-                title: "Could not change reviews for this connection",
+                title: "Could not resume reviews for this connection",
             });
         } finally {
             setSavingReview(false);
@@ -153,7 +155,7 @@ export const GitConnectedProvider = ({
                             {repositoryCountLabel && (
                                 <span>{repositoryCountLabel}</span>
                             )}
-                            {hasConnectionMenuActions && !reviewEnabled && (
+                            {!reviewEnabled && (
                                 <>
                                     <span aria-hidden>·</span>
                                     <span className="text-warning">
@@ -166,25 +168,6 @@ export const GitConnectedProvider = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                    {hasConnectionMenuActions && (
-                        <>
-                            <label className="text-text-secondary flex cursor-pointer items-center gap-2 text-xs font-medium">
-                                <span>Reviews</span>
-                                <Switch
-                                    size="sm"
-                                    checked={reviewEnabled}
-                                    loading={savingReview}
-                                    disabled={!canUpdate}
-                                    onCheckedChange={toggleReview}
-                                />
-                            </label>
-                            <span
-                                aria-hidden
-                                className="bg-card-lv3 mx-1 hidden h-4 w-px sm:block"
-                            />
-                        </>
-                    )}
-
                     {!reviewsAllRepositories && (
                         <Link
                             href={repositoriesHref}
@@ -212,6 +195,15 @@ export const GitConnectedProvider = ({
                         </DropdownMenuTrigger>
 
                         <DropdownMenuContent align="end">
+                            {showResumeAction && (
+                                <DropdownMenuItem
+                                    leftIcon={<PlayIcon />}
+                                    disabled={!canUpdate || savingReview}
+                                    onClick={resumeReviews}>
+                                    Resume reviews
+                                </DropdownMenuItem>
+                            )}
+
                             {hasConnectionMenuActions && (
                                 <>
                                     <DropdownMenuItem
@@ -328,9 +320,7 @@ export const GitConnectedProvider = ({
                 <div
                     className={cn(
                         "transition-opacity",
-                        hasConnectionMenuActions &&
-                            !reviewEnabled &&
-                            "opacity-60",
+                        !reviewEnabled && "opacity-60",
                     )}>
                     {children}
                 </div>

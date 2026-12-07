@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom";
 
 import { updateConnection } from "@services/codeManagement/fetch";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { AuthMode } from "src/core/types";
 
 import { GitConnectedProvider } from "./connected-provider";
@@ -99,6 +99,7 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         expect(screen.getByText("GitHub 1")).toBeInTheDocument();
         expect(screen.getByText("1 repository")).toBeInTheDocument();
         expect(screen.getAllByText("Add repository")).toHaveLength(1);
+        expect(screen.queryByRole("switch")).not.toBeInTheDocument();
         expect(
             screen.queryByRole("button", { name: /^repositories$/i }),
         ).not.toBeInTheDocument();
@@ -121,11 +122,11 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         ).not.toBeInTheDocument();
     });
 
-    it("shows the paused state when reviews are toggled off", async () => {
+    it("surfaces a paused indicator only when a connection already has reviews disabled", () => {
         const connection = makeConnection({
             connectionId: "conn-1",
             connectionName: "Core",
-            reviewEnabled: true,
+            reviewEnabled: false,
         });
 
         render(
@@ -144,20 +145,9 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         expect(screen.getByText("Core")).toBeInTheDocument();
         expect(screen.getByText("GitHub")).toBeInTheDocument();
         expect(screen.getByText("2 repositories")).toBeInTheDocument();
-        expect(screen.queryByText("Reviews paused")).not.toBeInTheDocument();
-
-        const toggle = screen.getByRole("switch");
-        fireEvent.click(toggle);
-
-        await waitFor(() => {
-            expect(updateConnection).toHaveBeenCalledWith({
-                teamId: "team-1",
-                connectionId: "conn-1",
-                reviewEnabled: false,
-            });
-        });
-
         expect(screen.getByText("Reviews paused")).toBeInTheDocument();
+        expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+        expect(updateConnection).not.toHaveBeenCalled();
     });
 
     it("hides Add repository when reviewing all repositories automatically", () => {

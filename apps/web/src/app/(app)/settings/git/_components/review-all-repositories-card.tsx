@@ -21,6 +21,7 @@ import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
+import { CODE_MANAGEMENT_PLATFORMS } from "../_constants";
 import { EnableReviewAllModal } from "./_modals/enable-review-all-modal";
 
 const POLL_MS = 5_000;
@@ -180,6 +181,11 @@ export const ReviewAllRepositoriesCard = ({
         }
     };
 
+    const readablePlatformName =
+        CODE_MANAGEMENT_PLATFORMS[
+            platformName.toLowerCase() as keyof typeof CODE_MANAGEMENT_PLATFORMS
+        ]?.platformName ?? platformName;
+
     const onToggle = (checked: boolean) => {
         if (!checked) {
             save("manual", selection.includeForksAndMirrors).catch(
@@ -191,7 +197,7 @@ export const ReviewAllRepositoriesCard = ({
         magicModal.show(() => (
             <EnableReviewAllModal
                 teamId={teamId}
-                platformName={platformName}
+                platformName={readablePlatformName}
                 initialIncludeForksAndMirrors={selection.includeForksAndMirrors}
                 onConfirm={(includeForksAndMirrors) =>
                     save("all", includeForksAndMirrors)
@@ -208,9 +214,9 @@ export const ReviewAllRepositoriesCard = ({
                         Review every repository
                     </CardTitle>
                     <CardDescription>
-                        Review every repository this {platformName} integration
-                        can see, including ones created later. Archived
-                        repositories are skipped
+                        Review every repository this {readablePlatformName}{" "}
+                        integration can see, including ones created later.
+                        Archived repositories are skipped
                         {selection.includeForksAndMirrors
                             ? "."
                             : ", and so are forks and mirrors."}
