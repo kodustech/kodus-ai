@@ -21,8 +21,11 @@ export interface SuiteWorkflowCanceller {
  * A new push on a PR, or its close, cancels the PR's suites that run for another head (docs/runtime/e2e-suites.md section 11),
  * the way a newer Run supersedes an older one. A CI-mode suite is a workflow of its own: cancelling it makes the engine see the
  * cancel, stop its commands and their children, release its claims and end its demand, and close its check cancelled (a
- * cancelled suite is never a regression finding). A Run-mode suite is a stage of its Run, whose own stop cancels it, so it is
- * left to that. One suite that cannot be cancelled does not keep the others from it.
+ * cancelled suite is never a regression finding). A Run-mode suite runs inside its Run's workflow, which may already be over
+ * (the Run published its verdict) or on another worker, so its Run's stop may never reach it: it is cancelled by id
+ * (`cancelRun`), whose closed row the engine running it reads as a cancel (`rowEnded`) and winds down: its commands stopped,
+ * its claims and demand released (dev 2026-12-07: a Run's suite held the only host after the PR moved on). One suite that
+ * cannot be cancelled does not keep the others from it.
  */
 export class SuiteCanceller {
     constructor(
@@ -36,7 +39,8 @@ export class SuiteCanceller {
      * makes the engine release its claims and end its demand, and the row is closed cancelled. Both are tried, neither waits on
      * the other: a row ended by hand still has its workflow stopped, and a workflow that cannot be reached still has its row closed.
      * The row first: the engine's cleanup on the cancel can write the run's end itself, which would read as "was not live".
-     * True when the row was live. Not yet called by any command or route: an operator ends a baseline through the row (below).
+     * True when the row was live. Called for a Run-mode suite when its PR is cancelled (`cancelPullRequest`); no route calls it
+     * for a baseline yet: an operator ends a baseline through the row.
      */
     async cancelRun(input: { organizationId: string; suiteRunId: string }): Promise<boolean> {
         try {
@@ -52,8 +56,11 @@ export class SuiteCanceller {
         const live = await this.runs.livePullRequestRuns(input.organizationId, input.repositoryId, input.prNumber, input.keepHead);
         let cancelled = 0;
         for (const run of live) {
-            if (run.mode === 'run') continue;
             try {
+                if (run.mode === 'run') {
+                    if (await this.cancelRun({ organizationId: input.organizationId, suiteRunId: run.suiteRunId })) cancelled++;
+                    continue;
+                }
                 await this.workflows.cancelSuite(run.suiteRunId);
                 cancelled++;
             } catch {

@@ -141,11 +141,12 @@ describe('the suite as a stage of the Run', () => {
     });
 
     it("hands the stage the Run's cancel signal, so stopping the Run (a newer push) stops the suite", async () => {
-        const stage = stageOf({ status: 'ran', state: 'passed' });
+        // Read while the suite runs: once the Run has ended its suite is stopped too (settleSuiteStage), so the signal aborts then.
+        let whileRunning: boolean | undefined;
+        const stage: SuiteStage = { run: async (_req, _step, opts) => ((whileRunning = opts!.cancellationSignal!()!.aborted), { status: 'ran', state: 'passed' }) };
         const signal = new AbortController().signal;
         await run(stage, { cancellationSignal: () => signal });
-        const [call] = stage.calls as Array<{ opts: { cancellationSignal: () => AbortSignal | undefined } }>;
-        expect(call.opts.cancellationSignal()!.aborted).toBe(false);
+        expect(whileRunning).toBe(false);
     });
 
     it('the signal the stage reads follows the Run\'s: aborting the Run\'s aborts the stage\'s', async () => {
@@ -279,7 +280,9 @@ describe('the suite runs beside the Run and the verdict never waits for it', () 
 
     // docs/runtime/e2e-suites.md 10.2: the Run and the suite are isolated. Only the Run's cancellation or a halt for safety stops the
     // suite; any other end of the Run lets it finish and publish its own check, and the workflow returns only after its step ended.
-    describe('a Run that ends before its verdict leaves its suite to its own end', () => {
+    // A Run-mode suite ends with its Run, whatever the end (dev 2026-12-07: a suite left to run after its Run's verdict held the only
+    // host of the account for 30 min while the next Run waited for room): the PR's own test path is never held by a suite.
+    describe('a Run that ends stops its suite with it', () => {
         /** A suite that works for 60 ms unless it is stopped, and notes what the Run's state was when it ended. */
         const watchedSuite = () => {
             const seen: { ended?: 'finished' | 'stopped'; runStateAtEnd?: string; events: string[] } = { events: [] };
@@ -336,7 +339,7 @@ describe('the suite runs beside the Run and the verdict never waits for it', () 
             ['could_not_boot: the base does not boot', undefined, unbootable, 'could_not_boot'],
             ['timed_out: the Run ran past its own 45 min', pastItsTime, undefined, 'timed_out'],
             ['an unreachable side ends the Run early', sidesUnreachable, undefined, 'partly_tested'],
-        ] as const)('%s: the suite finishes, publishes its own check, and the workflow returns after it', async (_name, arrange, mutate, state) => {
+        ] as const)('%s: the suite is stopped once the Run is final, and the workflow returns after it stopped', async (_name, arrange, mutate, state) => {
             const w = watchedSuite();
             const { result } = await runWith(shop(), w.stage, undefined, mutate, (h) => {
                 w.arrange(h);
@@ -344,11 +347,11 @@ describe('the suite runs beside the Run and the verdict never waits for it', () 
             });
             w.seen.events.push('run:returned');
             expect(result).toMatchObject({ state });
-            expect(w.seen.ended).toBe('finished');
-            // The Run's own end (state, comment, check) is final before the suite ends: it never waited for it.
+            expect(w.seen.ended).toBe('stopped');
+            // The Run's own end (state, comment, check) is final before the suite is stopped: it never waited for it.
             expect(['errored', 'could_not_boot', 'timed_out', 'partly_tested']).toContain(w.seen.runStateAtEnd);
-            // The workflow's last word is after the suite's step.
-            expect(w.seen.events).toEqual(['suite:ended', 'suite:published', 'run:returned']);
+            // The workflow's last word is after the suite's step, and nothing of the suite runs past it.
+            expect(w.seen.events).toEqual(['suite:ended', 'run:returned']);
         });
 
         it('a Run cancelled or superseded stops its suite, and ends only when the suite has stopped', async () => {
@@ -379,11 +382,11 @@ describe('the suite runs beside the Run and the verdict never waits for it', () 
             expect(w.seen.ended).toBe('stopped');
         });
 
-        it('a Run that reaches its verdict does not wait for the suite: its state is final first, the suite ends on its own, the workflow returns after it', async () => {
+        it('a Run that reaches its verdict does not wait for the suite: its state is final first, then its suite is stopped and the workflow returns', async () => {
             const w = watchedSuite();
             const { result } = await runWith(shop(), w.stage, undefined, undefined, w.arrange);
             expect(result).toMatchObject({ state: 'no_regressions' });
-            expect(w.seen.ended).toBe('finished');
+            expect(w.seen.ended).toBe('stopped');
             // The Run's own verdict was published before the suite ended.
             expect(w.seen.runStateAtEnd).toBe('no_regressions');
         });

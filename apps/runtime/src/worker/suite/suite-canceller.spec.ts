@@ -1,8 +1,9 @@
 import { SuiteCanceller } from './suite-canceller';
 
 // A new push on a PR, or its close, cancels the suites of that PR that run for another head: CI mode's own workflow is
-// cancelled (the engine stops its commands and releases its claims and demand when it sees the cancel); a Run-mode suite
-// is a stage of its Run and goes with the Run's stop.
+// cancelled (the engine stops its commands and releases its claims and demand when it sees the cancel). A Run-mode suite runs
+// inside its Run's workflow, which may be over (the Run published) or on another worker: its row is closed by id, which the
+// engine running it reads as a cancel (dev 2026-12-07: a Run's suite held the only host after the PR moved on).
 
 const live = [
     { suiteRunId: 'ci-old', mode: 'ci' as const },
@@ -12,20 +13,24 @@ const live = [
 function world(rows = live) {
     const asked: unknown[] = [];
     const cancelled: string[] = [];
+    const closed: string[] = [];
     const canceller = new SuiteCanceller(
         { livePullRequestRuns: async (...a: unknown[]) => (asked.push(a), rows) },
         { cancelSuite: async (id: string) => void cancelled.push(id) },
+        { endRun: async (_org: string, id: string) => (closed.push(id), true) },
     );
-    return { canceller, asked, cancelled };
+    return { canceller, asked, cancelled, closed };
 }
 
 describe('cancelling the suites of a pull request', () => {
-    it('asks for the PR\'s live suite runs of other heads and cancels the CI one, leaving the Run-mode suite to its Run', async () => {
+    it('asks for the PR\'s live suite runs of other heads, cancels the CI one\'s workflow and closes the Run-mode one by id', async () => {
         const w = world();
         const n = await w.canceller.cancelPullRequest({ organizationId: 'org-a', repositoryId: 'repo-1', prNumber: 7, keepHead: 'c'.repeat(40) });
         expect(w.asked).toEqual([['org-a', 'repo-1', 7, 'c'.repeat(40)]]);
-        expect(w.cancelled).toEqual(['ci-old']);
-        expect(n).toBe(1);
+        expect(w.cancelled).toContain('ci-old');
+        // The Run-mode suite goes through cancel by id: its row is closed, so the engine that runs it halts and releases its hosts.
+        expect(w.closed).toEqual(['run-old']);
+        expect(n).toBe(2);
     });
 
     it('a closed PR keeps no head', async () => {

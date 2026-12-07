@@ -2145,20 +2145,22 @@ async function stopSuiteStage(run: RunScope): Promise<void> {
 }
 
 /**
- * The end of the workflow with a suite still running. The Run and the suite start on the same PR but are isolated: only a
- * cancellation of the Run (a new head, a user cancel) or a halt for safety stops the suite; every other end of the Run (errored,
- * timed_out, could_not_boot, skipped, a thrown error) lets it run to its own end and publish its own check. The wait is bounded by
- * the suite's own deadline, and the Run's state, comment and check are already final (finishRun).
+ * The end of the workflow with a suite still running: the suite ends with its Run, whatever the end (a verdict, errored,
+ * timed_out, could_not_boot, skipped, cancelled, superseded, a halt for safety). The Run's state, comment and check are already
+ * final (finishRun); the suite's commands are stopped, its claims and demand released and its row closed cancelled, and the
+ * workflow returns once it has stopped. A suite left to run past its Run held the hosts the next Run needed (dev 2026-12-07:
+ * the account's one host bound to a shard for 30 min while a Run waited for room), so the PR's own test path is never held by
+ * a suite; on an account with room the suite runs beside the Run, and what it finished before the Run ended is in its check.
  */
 async function settleSuiteStage(run: RunScope, cancelled: boolean): Promise<void> {
-    if (cancelled || run.ctx.securityViolation) return stopSuiteStage(run);
     const started = run.suite;
     if (!started) return;
-    run.suite = undefined;
+    run.deps.log?.info({ msg: 'run.suite_stage_stopped', runId: run.req.runId, cause: cancelled ? 'run_cancelled' : run.ctx.securityViolation ? 'run_halted' : 'run_ended' });
+    await stopSuiteStage(run);
     const stage = await observed(started.result);
     // The suite ended itself on a canary in an artifact it kept (its own check fails); the Run no longer waits for
     // it, so the security event it used to raise through the verdict is raised here, once.
-    if (stage?.leaked) await securityEvent(run.deps, run.req, 'exec_output');
+    if (!cancelled && !run.ctx.securityViolation && stage?.leaked) await securityEvent(run.deps, run.req, 'exec_output');
 }
 
 /** Each kept check's outcome of this Run, in one step (the metric reads them); a simulation records none. */

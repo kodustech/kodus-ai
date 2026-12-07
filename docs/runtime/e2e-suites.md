@@ -642,11 +642,19 @@ exchange data, but neither waits on nor brings down the other:
 - No suite finding, count or failure to finish enters the Run's verdict. The Run is what its probes decide, as if the repository
   had no suite: a suite regression is not a Run finding (the kind `e2e_regression` is no longer produced by the Run), an
   undecided or missing suite does not make the Run `partly_tested` or neutral.
-- Only the Run's own cancellation (a new head or a user cancel) or a halt for safety (a leak or a security violation) stops the
-  suite. Every other end of the Run (a verdict, `errored` for any cause, `timed_out`, `could_not_boot`, skipped, a side that
-  stopped answering, a thrown error) lets the suite run to its own end and publish its own check.
-- The Run finishes first (state, comment, check, claims, admission slot freed by `onRunEnded`); then the workflow settles the
-  suite's step (`settleSuiteStage`), bounded by the suite's deadline, so no step is left running past the workflow.
+- The suite ends with its Run, whatever the end (decided 2026-12-07): a verdict, `errored` for any cause, `timed_out`,
+  `could_not_boot`, skipped, a side that stopped answering, a thrown error, a cancellation (a new head, a user cancel, the PR
+  closed) or a halt for safety. A suite left to run past its Run held the hosts the next Run needed (dev 2026-12-07: the account's
+  one host bound to a shard for 30 min while a Run waited for room); the PR's own test path is never held by a suite. On an
+  account with room the suite runs beside the Run, and what it finished before the Run ended is in its check (closed `cancelled`
+  when it had not finished). On a one-host account the shards get no host while the Run holds it, so the suite does not run.
+- The Run finishes first (state, comment, check, claims, admission slot freed by `onRunEnded`); then the workflow stops the
+  suite's step (`settleSuiteStage`: log `run.suite_stage_stopped` with `cause` `run_ended`, `run_cancelled` or `run_halted`) and
+  waits for it to stop: commands killed on the cell, claims and demand released, row closed `cancelled`. No step is left running
+  past the workflow, and the workflow does not stay open after the Run's end.
+- A Run whose workflow is gone or elsewhere (it published, or another worker runs it) is still reached when its PR is cancelled
+  (a new head, the PR closed): `SuiteCanceller.cancelPullRequest` closes its Run-mode suite's row by id (`cancelRun`), which the
+  engine running it reads as a cancel at its next demand refresh (`rowEnded`).
 - A canary found in a suite artifact is the suite's own: the engine stops the suite and ends it `failed` (a security outcome, never
   green or neutral, `concludeLeaked`), shown in its own check. It does not halt the Run, which no longer waits for it.
 
@@ -791,7 +799,7 @@ reason, like `MachineMinutesChanged`.
 | The cell's PR image push fails | Each image is pushed up to 3 times with a fresh registry grant and its own timeout; the reason sent to the hub is `push_failed: <class>: <short scrubbed message>` (class `token_expired`, `timeout`, ...). Unit-tested, not proven live |
 | Output flood | exec output capped per call; logs uploaded with the 256 KiB `logs` limit, truncated with a marker |
 | Hub or worker restart | The DBOS workflow resumes; shards have stable step ids; a shard already finished is not re-run (its results are stored per spec as they arrive) |
-| Spec list changes between shards (same PR) | The plan is stored; a push cancels the suite run (a new head, a new run) as Runs do; `SuiteCanceller.cancelRun` cancels any run by id (baselines too) but no command or route calls it yet; a run whose row is found ended by hand stops itself at its next demand refresh |
+| Spec list changes between shards (same PR) | The plan is stored; a push cancels the suite run (a new head, a new run) as Runs do; `SuiteCanceller.cancelRun` cancels any run by id (baselines too); the cancel of a PR calls it for the PR's Run-mode suites, no route calls it for a baseline yet; a run whose row is found ended by hand stops itself at its next demand refresh |
 | Duplicated demand / double start | idempotent by `suiteRunId` + shard index (the DBOS key) and the host's `Idempotency-Key` |
 | The recipe's suite cannot run in its service (no spec there, or a runner that leaves no result file) | Caught by the setup, not by the Runs: after the ready check the setup runs one spec of the suite in `suite.service` on the default branch (`worker/setup/suite-check.ts`, step `suite`). A suite that cannot run blocks the setup with `suite_unrunnable` (kind `toolchain`), its evidence the runner's own lines, so Kody's author gets it back inside the same setup and rewrites the recipe (kr-mono on dev: the repository's `.dockerignore` left `cypress/` out of the suite's image, and every spec of every Run was `infra`). A spec that ran red is a suite that runs; a timeout, a lost transport or a cell without `execService` is no verdict |
 | Shard claims booted without the environment's recipe | Every suite acquire carries the recipe and machine size the setup recorded, Kody's files included (`suite-environment.ts` `bootingAsRuns`, `setup/recipe-for-claim.ts`), as a Run's claims do |
