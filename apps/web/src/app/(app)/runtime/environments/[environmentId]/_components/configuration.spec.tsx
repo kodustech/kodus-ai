@@ -2,7 +2,11 @@
 import "@testing-library/jest-dom";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEnvironmentConfiguration } from "@services/runtime/configuration.query";
-import { EnvironmentConfigurationPanels, parseDotEnv } from "./configuration";
+import {
+    EnvironmentConfigurationPanels,
+    parseAccountsBlock,
+    parseDotEnv,
+} from "./configuration";
 
 jest.mock("@services/runtime/configuration.query", () => ({
     useEnvironmentConfiguration: jest.fn(),
@@ -153,5 +157,94 @@ it("imports a pasted .env block by creating new keys, patching plain keys and ro
         path: "/variables/s/rotate",
         method: "POST",
         body: { value: "super-secret", version: 2 },
+    });
+});
+
+it("parses free-text accounts (.env pairs, one-line email/pass, header/token, login cmd)", () => {
+    const parsed = parseAccountsBlock(
+        [
+            "# Comment",
+            "E2E_ADMIN_EMAIL=admin@brendi.com",
+            "E2E_ADMIN_PASSWORD=secret-pass",
+            "E2E_ADMIN_LOGIN_URL=/auth/login",
+            "member = member@brendi.com : member-pass",
+            "bot = header:Authorization=Bearer tok_123 @ api",
+            "sso = cmd: npm run auth:login",
+        ].join("\n"),
+    );
+    expect(parsed.invalidLines).toEqual([]);
+    expect(parsed.entries).toEqual([
+        {
+            role: "member",
+            method: "email_password",
+            email: "member@brendi.com",
+            value: "member-pass",
+            loginUrl: "/login",
+        },
+        {
+            role: "bot",
+            method: "header_token",
+            header: "Authorization",
+            scheme: "Bearer",
+            service: "api",
+            value: "tok_123",
+        },
+        {
+            role: "sso",
+            method: "login_command",
+            loginCommand: "npm run auth:login",
+        },
+        {
+            role: "admin",
+            method: "email_password",
+            email: "admin@brendi.com",
+            value: "secret-pass",
+            loginUrl: "/auth/login",
+            emailEnv: "E2E_ADMIN_EMAIL",
+            passwordEnv: "E2E_ADMIN_PASSWORD",
+        },
+    ]);
+});
+
+it("saves pasted test accounts from the free-text editor", async () => {
+    const save = jest.fn().mockResolvedValue(undefined);
+    jest.mocked(useEnvironmentConfiguration).mockReturnValue({
+        save,
+        isPending: false,
+        query: {
+            data: {
+                variables: [],
+                inheritedVariables: [],
+                inheritedRoles: {},
+                shared: [],
+                accounts: [],
+                canManageCredentials: true,
+            },
+        },
+    } as never);
+
+    render(<EnvironmentConfigurationPanels id="env" canEdit />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit accounts" }));
+    fireEvent.change(screen.getByLabelText("Accounts block"), {
+        target: {
+            value: "E2E_ADMIN_EMAIL=qa@brendi.com\nE2E_ADMIN_PASSWORD=pass123",
+        },
+    });
+    expect(screen.getByText("1 account ready · 1 new · 0 updates")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 account" }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith({
+        path: "/accounts",
+        method: "POST",
+        body: {
+            role: "admin",
+            method: "email_password",
+            loginUrl: "/login",
+            email: "qa@brendi.com",
+            emailEnv: "E2E_ADMIN_EMAIL",
+            passwordEnv: "E2E_ADMIN_PASSWORD",
+            value: "pass123",
+        },
     });
 });

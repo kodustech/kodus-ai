@@ -94,6 +94,230 @@ export function parseDotEnv(raw: string): ParsedDotEnv {
     };
 }
 
+export interface ParsedAccountEntry {
+    role: string;
+    method: "email_password" | "header_token" | "login_command";
+    loginUrl?: string;
+    email?: string;
+    value?: string;
+    emailEnv?: string;
+    passwordEnv?: string;
+    header?: string;
+    scheme?: string;
+    service?: string;
+    tokenEnv?: string;
+    loginCommand?: string;
+}
+
+export interface ParsedAccountsBlock {
+    entries: ParsedAccountEntry[];
+    invalidLines: number[];
+}
+
+const ROLE_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+$/;
+
+function unquote(s: string): string {
+    const t = s.trim();
+    if (
+        (t.startsWith('"') && t.endsWith('"') && t.length >= 2) ||
+        (t.startsWith("'") && t.endsWith("'") && t.length >= 2)
+    ) {
+        return t.slice(1, -1);
+    }
+    return t;
+}
+
+function normalizeRole(raw: string): string {
+    return raw
+        .trim()
+        .toLowerCase()
+        .replace(/^(e2e|test|cypress|playwright)_/, "")
+        .replace(/[^a-z0-9_-]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+}
+
+export function parseAccountsBlock(raw: string): ParsedAccountsBlock {
+    const byRole = new Map<string, ParsedAccountEntry>();
+    const envGroups = new Map<
+        string,
+        {
+            email?: string;
+            password?: string;
+            loginUrl?: string;
+            token?: string;
+            header?: string;
+            service?: string;
+            emailEnv?: string;
+            passwordEnv?: string;
+            tokenEnv?: string;
+            lines: number[];
+        }
+    >();
+    const invalidLines: number[] = [];
+    const lines = raw.split(/\r?\n/);
+
+    for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        const body = trimmed.startsWith("export ")
+            ? trimmed.slice(7).trim()
+            : trimmed;
+
+        // 1. Check .env-style grouped keys: e.g. E2E_ADMIN_EMAIL=..., ADMIN_PASSWORD=..., ADMIN_LOGIN_URL=...
+        const envMatch = body.match(
+            /^([A-Za-z_][A-Za-z0-9_]*)_(EMAIL|PASSWORD|PASS|LOGIN_URL|TOKEN|HEADER|SERVICE)\s*=\s*(.+)$/,
+        );
+        if (envMatch) {
+            const [, prefix, suffix, rawVal] = envMatch;
+            const role = normalizeRole(prefix);
+            if (!ROLE_RE.test(role)) {
+                invalidLines.push(i + 1);
+                continue;
+            }
+            const fullKey = `${prefix}_${suffix}`;
+            const val = unquote(rawVal);
+            const g = envGroups.get(role) ?? { lines: [] };
+            g.lines.push(i + 1);
+            if (suffix === "EMAIL") {
+                g.email = val;
+                g.emailEnv = fullKey;
+            } else if (suffix === "PASSWORD" || suffix === "PASS") {
+                g.password = val;
+                g.passwordEnv = fullKey;
+            } else if (suffix === "LOGIN_URL") {
+                g.loginUrl = val;
+            } else if (suffix === "TOKEN") {
+                g.token = val;
+                g.tokenEnv = fullKey;
+            } else if (suffix === "HEADER") {
+                g.header = val;
+            } else if (suffix === "SERVICE") {
+                g.service = val;
+            }
+            envGroups.set(role, g);
+            continue;
+        }
+
+        // 2. One-line format: role = ...
+        const eq = body.indexOf("=");
+        if (eq <= 0) {
+            invalidLines.push(i + 1);
+            continue;
+        }
+        const role = normalizeRole(body.slice(0, eq));
+        const rhs = body.slice(eq + 1).trim();
+        if (!ROLE_RE.test(role) || !rhs) {
+            invalidLines.push(i + 1);
+            continue;
+        }
+
+        // 2a. Login command: role = cmd: npm run auth:login
+        if (/^cmd:\s*/i.test(rhs)) {
+            const loginCommand = unquote(rhs.replace(/^cmd:\s*/i, ""));
+            if (!loginCommand) {
+                invalidLines.push(i + 1);
+                continue;
+            }
+            byRole.set(role, { role, method: "login_command", loginCommand });
+            continue;
+        }
+
+        // 2b. Header/token: role = header:Authorization=Bearer tok @ api
+        if (/^header:\s*/i.test(rhs)) {
+            const rest = rhs.replace(/^header:\s*/i, "");
+            const atIdx = rest.lastIndexOf(" @ ");
+            const headerPart = atIdx >= 0 ? rest.slice(0, atIdx).trim() : rest.trim();
+            const service = atIdx >= 0 ? rest.slice(atIdx + 3).trim() : "web";
+            const hEq = headerPart.indexOf("=");
+            if (hEq <= 0 || !service) {
+                invalidLines.push(i + 1);
+                continue;
+            }
+            const header = headerPart.slice(0, hEq).trim();
+            const rawToken = unquote(headerPart.slice(hEq + 1));
+            const schemeMatch = rawToken.match(/^([A-Za-z]{1,16})\s+(.+)$/);
+            const scheme = schemeMatch ? schemeMatch[1] : undefined;
+            const value = schemeMatch ? schemeMatch[2].trim() : rawToken;
+            if (!header || !value) {
+                invalidLines.push(i + 1);
+                continue;
+            }
+            byRole.set(role, {
+                role,
+                method: "header_token",
+                header,
+                scheme,
+                service,
+                value,
+            });
+            continue;
+        }
+
+        // 2c. Email & password: role = qa@company.com : pass123 [@ /login]
+        const atUrlIdx = rhs.lastIndexOf(" @ ");
+        const credPart = atUrlIdx >= 0 ? rhs.slice(0, atUrlIdx).trim() : rhs;
+        const loginUrl =
+            atUrlIdx >= 0 ? rhs.slice(atUrlIdx + 3).trim() : "/login";
+        const colonIdx = credPart.indexOf(":");
+        if (colonIdx <= 0) {
+            invalidLines.push(i + 1);
+            continue;
+        }
+        const email = unquote(credPart.slice(0, colonIdx));
+        const value = unquote(credPart.slice(colonIdx + 1));
+        if (!EMAIL_RE.test(email) || !value || !loginUrl.startsWith("/")) {
+            invalidLines.push(i + 1);
+            continue;
+        }
+        byRole.set(role, {
+            role,
+            method: "email_password",
+            email,
+            value,
+            loginUrl,
+        });
+    }
+
+    // Resolve .env-style grouped entries
+    for (const [role, g] of envGroups) {
+        if (g.email && g.password && EMAIL_RE.test(g.email)) {
+            const loginUrl = g.loginUrl || "/login";
+            if (!loginUrl.startsWith("/")) {
+                invalidLines.push(...g.lines);
+                continue;
+            }
+            byRole.set(role, {
+                role,
+                method: "email_password",
+                email: g.email,
+                value: g.password,
+                loginUrl,
+                emailEnv: g.emailEnv,
+                passwordEnv: g.passwordEnv,
+            });
+        } else if (g.token) {
+            const schemeMatch = g.token.match(/^([A-Za-z]{1,16})\s+(.+)$/);
+            byRole.set(role, {
+                role,
+                method: "header_token",
+                header: g.header || "Authorization",
+                scheme: schemeMatch ? schemeMatch[1] : undefined,
+                service: g.service || "web",
+                value: schemeMatch ? schemeMatch[2].trim() : g.token,
+                tokenEnv: g.tokenEnv,
+            });
+        } else {
+            invalidLines.push(...g.lines);
+        }
+    }
+
+    return {
+        entries: Array.from(byRole.values()),
+        invalidLines: Array.from(new Set(invalidLines)).sort((a, b) => a - b),
+    };
+}
+
 function applies(scope: string, kind: string) {
     if (scope === "e2e" || kind === "secret") return "Next Run";
     return "Requires setup";
@@ -140,6 +364,7 @@ export function EnvironmentConfigurationPanels({
     const { query, save, isPending } = useEnvironmentConfiguration(id);
     const [editor, setEditor] = useState<Editor>();
     const [bulkEnvOpen, setBulkEnvOpen] = useState(false);
+    const [bulkAccountsOpen, setBulkAccountsOpen] = useState(false);
     const data = query.data;
 
     if (!data) {
@@ -403,7 +628,17 @@ export function EnvironmentConfigurationPanels({
 
             <RuntimeSection
                 title="Test Accounts & Auth"
-                aside={owner && addButton("accounts", "Add account")}>
+                aside={
+                    owner && (
+                        <Button
+                            size="xs"
+                            variant="secondary"
+                            onClick={() => setBulkAccountsOpen(true)}>
+                            <FileTextIcon aria-hidden className="size-3.5" />
+                            Edit accounts
+                        </Button>
+                    )
+                }>
                 {hasAccounts ? (
                     <Grid
                         headings={[
@@ -615,6 +850,71 @@ export function EnvironmentConfigurationPanels({
                                 kind === "secret"
                                     ? { name, kind: "secret", scope, value }
                                     : { name, kind: "plain", scope, plainValue: value },
+                        });
+                    }}
+                />
+            )}
+            {bulkAccountsOpen && (
+                <BulkAccountsDialog
+                    existing={data.accounts}
+                    close={() => setBulkAccountsOpen(false)}
+                    saveEntry={async (entry, existingRow) => {
+                        const baseBody =
+                            entry.method === "login_command"
+                                ? {
+                                      role: entry.role,
+                                      method: entry.method,
+                                      loginCommand: entry.loginCommand,
+                                  }
+                                : entry.method === "header_token"
+                                  ? {
+                                        role: entry.role,
+                                        method: entry.method,
+                                        header: entry.header,
+                                        scheme: entry.scheme ?? "",
+                                        service: entry.service,
+                                        tokenEnv: entry.tokenEnv ?? "",
+                                    }
+                                  : {
+                                        role: entry.role,
+                                        method: entry.method,
+                                        loginUrl: entry.loginUrl,
+                                        email: entry.email,
+                                        emailEnv: entry.emailEnv ?? "",
+                                        passwordEnv: entry.passwordEnv ?? "",
+                                    };
+                        if (existingRow?.id) {
+                            await save({
+                                path: `/accounts/${existingRow.id}`,
+                                method: "PATCH",
+                                body: {
+                                    ...baseBody,
+                                    version: existingRow.version,
+                                },
+                            });
+                            if (
+                                entry.method !== "login_command" &&
+                                entry.value
+                            ) {
+                                await save({
+                                    path: `/accounts/${existingRow.id}/rotate`,
+                                    method: "POST",
+                                    body: {
+                                        value: entry.value,
+                                        version:
+                                            (existingRow.version ?? 0) + 1,
+                                    },
+                                });
+                            }
+                            return;
+                        }
+                        await save({
+                            path: "/accounts",
+                            method: "POST",
+                            body:
+                                entry.method === "login_command"
+                                    ? baseBody
+                                    : { ...baseBody, value: entry.value },
                         });
                     }}
                 />
@@ -1161,6 +1461,169 @@ function BulkEnvDialog({
                             {saving
                                 ? `Saving ${saving.done} / ${saving.total}…`
                                 : `Save ${parsed.entries.length || ""} ${parsed.entries.length === 1 ? "variable" : "variables"}`.trim()}
+                        </Button>
+                    </DialogFooter>
+                </form>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+function BulkAccountsDialog({
+    existing,
+    close,
+    saveEntry,
+}: {
+    existing: Account[];
+    close(): void;
+    saveEntry(
+        entry: ParsedAccountEntry,
+        existingRow?: Account,
+    ): Promise<void>;
+}) {
+    const [raw, setRaw] = useState("");
+    const [saving, setSaving] = useState<{ done: number; total: number }>();
+
+    const parsed = parseAccountsBlock(raw);
+    const byRole = new Map(existing.map((a) => [a.role, a]));
+    const updates = parsed.entries.filter((e) => byRole.has(e.role));
+    const additions = parsed.entries.length - updates.length;
+    const canSubmit =
+        !saving &&
+        parsed.entries.length > 0 &&
+        parsed.invalidLines.length === 0;
+
+    const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        if (!canSubmit) return;
+        const total = parsed.entries.length;
+        const failed: string[] = [];
+        setSaving({ done: 0, total });
+        for (let i = 0; i < total; i++) {
+            const entry = parsed.entries[i];
+            try {
+                await saveEntry(entry, byRole.get(entry.role));
+            } catch {
+                failed.push(entry.role);
+            }
+            setSaving({ done: i + 1, total });
+        }
+        setSaving(undefined);
+        if (failed.length === 0) {
+            close();
+            toast({
+                variant: "success",
+                title: `Saved ${total} ${total === 1 ? "test account" : "test accounts"}`,
+            });
+            return;
+        }
+        toast({
+            variant: "danger",
+            title: `Saved ${total - failed.length} of ${total} accounts`,
+            description: `Failed: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? "…" : ""}`,
+        });
+    };
+
+    return (
+        <Dialog
+            open
+            onOpenChange={(open) => {
+                if (!open && !saving) close();
+            }}>
+            <DialogContent className="max-h-[85vh] overflow-auto sm:max-w-2xl">
+                <DialogTitle>Test Accounts & Auth (.env format)</DialogTitle>
+                <DialogDescription className="border-card-lv3/50 bg-card-lv2/55 rounded-lg border px-3 py-2 text-xs leading-relaxed">
+                    Paste credentials in <code>.env</code> style (
+                    <code>E2E_ADMIN_EMAIL</code> +{" "}
+                    <code>E2E_ADMIN_PASSWORD</code>) or one account per line:{" "}
+                    <code>admin = qa@company.com : secret @ /login</code>,{" "}
+                    <code>api = header:Authorization=Bearer tok @ api</code>, or{" "}
+                    <code>sso = cmd: npm run auth</code>. Passwords and tokens
+                    are sealed write-only.
+                </DialogDescription>
+                <form className="grid gap-3.5 pt-1" onSubmit={handleSubmit}>
+                    <label className="grid gap-1.5 text-xs">
+                        <span className="text-text-secondary font-medium">
+                            Accounts block
+                        </span>
+                        <textarea
+                            aria-label="Accounts block"
+                            rows={9}
+                            disabled={!!saving}
+                            value={raw}
+                            onChange={(e) => setRaw(e.target.value)}
+                            placeholder={
+                                "# Paste .env pairs or one line per role:\nadmin = qa@company.com : supersecret @ /login\nmember = dev@company.com : pass123\n\n# Or standard .env keys:\n# E2E_ADMIN_EMAIL=qa@company.com\n# E2E_ADMIN_PASSWORD=supersecret"
+                            }
+                            spellCheck={false}
+                            className="border-card-lv3/60 bg-card-lv2 text-text-primary placeholder:text-text-tertiary focus:border-primary-light/60 w-full rounded-lg border p-3 font-mono text-xs leading-relaxed outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60"
+                        />
+                    </label>
+
+                    {parsed.entries.length > 0 && (
+                        <div className="border-card-lv3/50 bg-card-lv2/40 flex flex-col gap-1.5 rounded-lg border p-2.5 text-xs">
+                            <span className="text-text-secondary font-medium">
+                                {parsed.entries.length}{" "}
+                                {parsed.entries.length === 1
+                                    ? "account"
+                                    : "accounts"}{" "}
+                                ready · {additions} new · {updates.length}{" "}
+                                {updates.length === 1 ? "update" : "updates"}
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                                {parsed.entries.map((entry) => (
+                                    <span
+                                        key={entry.role}
+                                        className="border-card-lv3/60 bg-card-lv1 text-text-secondary inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[11px]">
+                                        <strong className="text-text-primary">
+                                            {entry.role}
+                                        </strong>
+                                        <span>·</span>
+                                        <span>{methods[entry.method]}</span>
+                                        {entry.email && (
+                                            <span>· {entry.email}</span>
+                                        )}
+                                        {entry.loginUrl && (
+                                            <span>· {entry.loginUrl}</span>
+                                        )}
+                                        {entry.header && (
+                                            <span>
+                                                · {entry.header} ({entry.service}
+                                                )
+                                            </span>
+                                        )}
+                                    </span>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {parsed.invalidLines.length > 0 && (
+                        <span className="text-danger text-xs font-medium">
+                            Could not parse{" "}
+                            {parsed.invalidLines.length === 1
+                                ? `line ${parsed.invalidLines[0]}`
+                                : `lines ${parsed.invalidLines.slice(0, 5).join(", ")}`}
+                        </span>
+                    )}
+
+                    <DialogFooter className="pt-2">
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={close}
+                            disabled={!!saving}>
+                            Cancel
+                        </Button>
+                        <Button
+                            type="submit"
+                            size="sm"
+                            variant="primary"
+                            disabled={!canSubmit}>
+                            {saving
+                                ? `Saving ${saving.done} / ${saving.total}…`
+                                : `Save ${parsed.entries.length || ""} ${parsed.entries.length === 1 ? "account" : "accounts"}`.trim()}
                         </Button>
                     </DialogFooter>
                 </form>
