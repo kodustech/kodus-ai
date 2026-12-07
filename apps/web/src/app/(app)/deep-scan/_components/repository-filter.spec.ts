@@ -46,3 +46,11 @@ it("keeps repositories without a known host apart by name", () => {
     expect(repositoryKey(a)).not.toBe(repositoryKey(b));
     expect(repositoryKey(a)).toBe(repositoryKey({ ...a }));
 });
+
+it("restores a link saved with the earlier host-less composite key", () => {
+    const filter = repositoryFilter(
+        [{ id: "9", name: "legacy" }],
+        JSON.stringify(["", "", "9"]),
+    );
+    expect(filter.value).toBe(repositoryKey({ id: "9", name: "legacy" }));
+});

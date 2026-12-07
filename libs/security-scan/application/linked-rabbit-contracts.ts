@@ -361,9 +361,9 @@ export class LinkedRabbitContracts {
                         repositoryPath(clone.url) !== repositoryPath(repo.url)
                     )
                         throw new Error('Unverified repository URL');
-                    const candidates = configured
-                        ? refCandidates(configured)
-                        : [{ branch }];
+                    // The provider's default may come as `refs/heads/main`:
+                    // normalized the same way as a configured ref.
+                    const candidates = refCandidates(branch);
                     let sandbox: SandboxInstance | undefined;
                     let lastError: unknown;
                     for (const candidate of candidates) {

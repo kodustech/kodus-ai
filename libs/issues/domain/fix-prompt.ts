@@ -59,7 +59,10 @@ export function buildFixPrompt(issues: FixPromptIssue[]): string {
 export interface FixPromptFacts {
     /** Some issue carries a reproduction test that is not a stub. */
     anyTest: boolean;
-    /** The repositories the issues are in, by name. */
+    /**
+     * The repositories the issues are in, by identity (platform, host, id):
+     * only counted, so two instances' repositories of one name stay two.
+     */
     repositories: string[];
 }
 
@@ -76,8 +79,14 @@ export function fixPromptFacts(issues: FixPromptIssue[]): FixPromptFacts {
         repositories: [
             ...new Set(
                 issues
-                    .map((i) => i.repository?.full_name || i.repository?.name)
-                    .filter((name): name is string => !!name),
+                    .filter((i) => i.repository?.id)
+                    .map((i) =>
+                        JSON.stringify([
+                            i.repository.platform ?? '',
+                            i.repository.host ?? '',
+                            i.repository.id,
+                        ]),
+                    ),
             ),
         ],
     };

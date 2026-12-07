@@ -38,7 +38,22 @@ export function repositoryFilter(
             keysById.set(repo.id, keys);
         }
     }
-    const legacyKeys = keysById.get(selection);
+    // A link saved before host-less repositories keyed by name holds
+    // ["", "", id] (or a platform with no host): read it as the bare id.
+    let legacyId = selection;
+    try {
+        const parsed: unknown = JSON.parse(selection);
+        if (
+            Array.isArray(parsed) &&
+            parsed.length === 3 &&
+            (!parsed[0] || !parsed[1]) &&
+            typeof parsed[2] === "string"
+        )
+            legacyId = parsed[2];
+    } catch {
+        // Not a composite key.
+    }
+    const legacyKeys = keysById.get(legacyId);
     const value = legacyKeys?.size === 1 ? [...legacyKeys][0] : selection;
     if (value && !options.has(value)) {
         options.set(value, { id: value, fullName: selection });

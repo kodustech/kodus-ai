@@ -75,6 +75,15 @@ describe('topic bindings', () => {
         expect(topicMatches(binding, key)).toBe(expected);
     });
 
+    it('matches keys past 32 words, and a run of # in linear time', () => {
+        const long = Array.from({ length: 60 }, (_, i) => `w${i}`).join('.');
+        expect(topicMatches('w0.#', long)).toBe(true);
+        const hashes = Array.from({ length: 60 }, () => '#').join('.');
+        const started = Date.now();
+        expect(topicMatches(`${hashes}.never`, long)).toBe(false);
+        expect(Date.now() - started).toBeLessThan(200);
+    });
+
     it('flags a scope field a wildcard subscriber needs', () => {
         const result = compareRabbitContracts(
             publisher('{ invoiceId }'),

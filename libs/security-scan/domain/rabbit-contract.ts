@@ -340,17 +340,25 @@ export function readRabbitEndpoints(
 export function topicMatches(binding: string, key: string): boolean {
     const pattern = binding.split('.');
     const words = key.split('.');
-    const match = (i: number, j: number): boolean => {
-        if (i === pattern.length) return j === words.length;
-        if (pattern[i] === '#')
-            return match(i + 1, j) || (j < words.length && match(i, j + 1));
-        return (
-            j < words.length &&
-            (pattern[i] === '*' || pattern[i] === words[j]) &&
-            match(i + 1, j + 1)
-        );
-    };
-    return pattern.length <= 32 && words.length <= 32 && match(0, 0);
+    // Table over (pattern word, key word): linear in their product, so a
+    // binding of repeated `#` from the repository cannot backtrack
+    // exponentially. Both are literals of at most 255 bytes.
+    // can[i][j]: pattern from i matches key from j.
+    const can = Array.from({ length: pattern.length + 1 }, () =>
+        new Array<boolean>(words.length + 1).fill(false),
+    );
+    can[pattern.length][words.length] = true;
+    for (let i = pattern.length - 1; i >= 0; i--) {
+        for (let j = words.length; j >= 0; j--) {
+            can[i][j] =
+                pattern[i] === '#'
+                    ? can[i + 1][j] || (j < words.length && can[i][j + 1])
+                    : j < words.length &&
+                      (pattern[i] === '*' || pattern[i] === words[j]) &&
+                      can[i + 1][j + 1];
+        }
+    }
+    return can[0][0];
 }
 
 export function compareRabbitContracts(

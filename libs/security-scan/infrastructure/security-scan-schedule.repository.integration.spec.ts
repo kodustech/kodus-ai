@@ -268,5 +268,64 @@ const TEST_DB = 'security_scan_schedules_it';
                 cadence: 'daily',
             });
         });
+
+        it("opts in only under the schedule's owner, and leaves other owners' and organizations' schedules as they were", async () => {
+            const owner = { userId: 'owner' };
+            await schedules.save('org-1', repository, {
+                ...settings,
+                createdBy: owner,
+            });
+            await schedules.save('org-2', repository, {
+                ...settings,
+                createdBy: { userId: 'someone' },
+            });
+
+            await schedules.save('org-1', repository, {
+                ...settings,
+                includeLinkedRepositories: true,
+                createdBy: owner,
+            });
+            await expect(
+                schedules.save('org-1', repository, {
+                    ...settings,
+                    includeLinkedRepositories: false,
+                    createdBy: { userId: 'intruder' },
+                }),
+            ).rejects.toEqual(
+                new ConflictException(
+                    'The schedule changed. Reload it before saving.',
+                ),
+            );
+
+            expect(await stored('org-1', 'repo-1')).toMatchObject({
+                createdBy: owner,
+                includeLinkedRepositories: true,
+            });
+            const other = await stored('org-2', 'repo-1');
+            expect(other.createdBy).toEqual({ userId: 'someone' });
+            expect(other.includeLinkedRepositories).toBeUndefined();
+            expect(await model.countDocuments({})).toBe(2);
+        });
+
+        it('opts in a schedule deleted and recreated since the read only under the user who saves it', async () => {
+            await schedules.save('org-1', repository, {
+                ...settings,
+                createdBy: { userId: 'new-owner' },
+            });
+
+            await expect(
+                schedules.save('org-1', repository, {
+                    ...settings,
+                    includeLinkedRepositories: true,
+                    createdBy: { userId: 'old-owner' },
+                }),
+            ).rejects.toBeInstanceOf(ConflictException);
+            expect(await stored('org-1', 'repo-1')).toMatchObject({
+                createdBy: { userId: 'new-owner' },
+            });
+            expect(
+                (await stored('org-1', 'repo-1')).includeLinkedRepositories,
+            ).toBeUndefined();
+        });
     },
 );

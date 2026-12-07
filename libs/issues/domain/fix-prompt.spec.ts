@@ -290,6 +290,10 @@ it('writes one header, the same lines as a single prompt, for a large selection'
     const single = buildFixPrompt([reviewIssue, scanFinding]).split(
         '\n\n---\n\n',
     )[0];
+    expect(header.split('\n')[0]).toBe(
+        'Fix these 40 issues Kody found in this repository, one at a time, most severe first.',
+    );
+    // One copy of the instructions: a single prompt opens with the same lines.
     expect(header).toBe(single.replace('these 2 issues', 'these 40 issues'));
     expect(header).toContain(
         'confirm the problem is there before changing anything',
@@ -307,4 +311,21 @@ it('names no single repository when the selection spans several', () => {
     ).toBe(
         'Fix these 3 issues Kody found across 2 repositories (each issue names its own), one at a time, most severe first.',
     );
+});
+
+it('counts two instances\' repositories of one name as two', () => {
+    const on = (host: string) =>
+        ({
+            ...scanFinding,
+            repository: {
+                id: '7',
+                name: 'shop',
+                full_name: 'acme/shop',
+                platform: 'GITLAB',
+                host,
+            },
+        }) as FixPromptIssue;
+    expect(
+        fixPromptFacts([on('gitlab.com'), on('git.acme.dev')]).repositories,
+    ).toEqual(['["GITLAB","gitlab.com","7"]', '["GITLAB","git.acme.dev","7"]']);
 });

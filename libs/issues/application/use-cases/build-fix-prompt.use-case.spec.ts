@@ -1,4 +1,3 @@
-import { buildFixPromptHeader } from '../../domain/fix-prompt';
 import { BuildFixPromptUseCase } from './build-fix-prompt.use-case';
 
 const issue = (uuid: string, organizationId: string, repoId: string) => ({
@@ -66,19 +65,18 @@ describe('BuildFixPromptUseCase', () => {
         const result = await useCase.execute([MINE, OTHER], true, {
             included: 25,
             anyTest: true,
-            repositories: ['acme/repo-a', 'acme/web'],
+            repositories: ['["","","repo-a"]', '["","","web"]'],
         });
 
         expect(result.facts).toEqual({
             anyTest: false,
-            repositories: ['acme/repo-a', 'acme/repo-b'],
+            repositories: ['["","","repo-a"]', '["","","repo-b"]'],
         });
-        expect(result.header).toBe(
-            buildFixPromptHeader({
-                count: 27,
-                anyTest: true,
-                repositories: ['acme/repo-a', 'acme/web', 'acme/repo-b'],
-            }),
+        expect(result.header?.split('\n')[0]).toBe(
+            'Fix these 27 issues Kody found across 3 repositories (each issue names its own), one at a time, most severe first.',
+        );
+        expect(result.header).toContain(
+            'A supplied test is model-generated.',
         );
         expect(result.prompt).not.toContain('Fix these');
     });
