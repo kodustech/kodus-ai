@@ -176,7 +176,9 @@ describe('GetRepositorySelectionUseCase', () => {
 });
 
 describe('PreviewAllRepositoriesUseCase', () => {
-    const build = (connections: Array<{ uuid: string }>) => {
+    const build = (
+        connections: Array<{ uuid: string; platform?: string }>,
+    ) => {
         const integrationService = {
             find: jest.fn().mockResolvedValue(connections),
         };
@@ -197,7 +199,10 @@ describe('PreviewAllRepositoriesUseCase', () => {
     };
 
     it('requires a connectionId when the workspace has several Git connections', async () => {
-        const { useCase, sync } = build([{ uuid: 'int-1' }, { uuid: 'int-2' }]);
+        const { useCase, sync } = build([
+            { uuid: 'int-1', platform: 'GITHUB' },
+            { uuid: 'int-2', platform: 'GITLAB' },
+        ]);
 
         await expect(
             useCase.execute({ organizationAndTeamData: orgTeam }),
@@ -206,7 +211,10 @@ describe('PreviewAllRepositoriesUseCase', () => {
     });
 
     it('scopes the preview to the named connection when several exist', async () => {
-        const { useCase, sync } = build([{ uuid: 'int-1' }, { uuid: 'int-2' }]);
+        const { useCase, sync } = build([
+            { uuid: 'int-1', platform: 'GITHUB' },
+            { uuid: 'int-2', platform: 'GITLAB' },
+        ]);
 
         await useCase.execute({
             organizationAndTeamData: { ...orgTeam, integrationId: 'int-2' },
@@ -215,7 +223,7 @@ describe('PreviewAllRepositoriesUseCase', () => {
 
         expect(sync.preview).toHaveBeenCalledWith(
             { ...orgTeam, integrationId: 'int-2' },
-            { includeForksAndMirrors: true },
+            { includeForksAndMirrors: true, platform: 'GITLAB' },
         );
     });
 });

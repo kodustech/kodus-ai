@@ -216,4 +216,22 @@ describe('IntegrationConfigService.repositoryIdsListedByOtherConnections', () =>
 
         expect([...ids].sort()).toEqual(['1', '2', '42']);
     });
+
+    it('uses the caller-provided server when the connection has no stored repository list yet', async () => {
+        const repository = {
+            findRepositoryListsOfOrganization: jest
+                .fn()
+                .mockResolvedValue(lists.slice(1)),
+        } as any;
+        const service = new IntegrationConfigService(repository);
+
+        const ids = await service.repositoryIdsListedByOtherConnections(
+            'org-1',
+            'mine',
+            { platform: 'GITLAB' as any, host: 'https://git.a.io' },
+        );
+
+        // Only other-same-server (id 2) matches git.a.io; git.b.io (42) and Forgejo (1) do not collide.
+        expect([...ids]).toEqual(['2']);
+    });
 });

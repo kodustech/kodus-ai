@@ -227,7 +227,10 @@ export class PreviewAllRepositoriesUseCase {
                 ...organizationAndTeamData,
                 integrationId: integration.uuid,
             },
-            { includeForksAndMirrors: params.includeForksAndMirrors },
+            {
+                includeForksAndMirrors: params.includeForksAndMirrors,
+                platform: integration.platform,
+            },
         );
     }
 }

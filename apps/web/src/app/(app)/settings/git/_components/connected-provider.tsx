@@ -24,6 +24,7 @@ import type { getConnections } from "@services/setup/fetch";
 import {
     Ellipsis,
     KeyRoundIcon,
+    PauseIcon,
     PencilIcon,
     PlayIcon,
     PlusIcon,
@@ -132,9 +133,11 @@ export const GitConnectedProvider = ({
 
     const hasConnectionMenuActions =
         showConnectionActions && Boolean(connection.connectionId);
-    const showResumeAction = Boolean(connection.connectionId) && !reviewEnabled;
+    const showReviewToggleAction =
+        hasConnectionMenuActions ||
+        (Boolean(connection.connectionId) && !reviewEnabled);
     const hasSecondaryMenuItems =
-        hasConnectionMenuActions || canUpdateToken || showResumeAction;
+        hasConnectionMenuActions || canUpdateToken || showReviewToggleAction;
 
     const repositoriesHref = connection.connectionId
         ? `/settings/git/repositories?connectionId=${encodeURIComponent(connection.connectionId)}`
@@ -151,22 +154,24 @@ export const GitConnectedProvider = ({
                 ? "1 repository"
                 : `${effectiveRepositoryCount} repositories`;
 
-    const resumeReviews = async () => {
+    const setConnectionReviews = async (enabled: boolean) => {
         if (!connection.connectionId) return;
         setSavingReview(true);
-        setReviewEnabled(true);
+        setReviewEnabled(enabled);
         try {
             await updateConnection({
                 teamId,
                 connectionId: connection.connectionId,
-                reviewEnabled: true,
+                reviewEnabled: enabled,
             });
             router.refresh();
         } catch {
-            setReviewEnabled(false);
+            setReviewEnabled(!enabled);
             toast({
                 variant: "warning",
-                title: "Could not resume reviews for this connection",
+                title: enabled
+                    ? "Could not resume reviews for this connection"
+                    : "Could not pause reviews for this connection",
             });
         } finally {
             setSavingReview(false);
@@ -239,12 +244,22 @@ export const GitConnectedProvider = ({
                         </DropdownMenuTrigger>
 
                         <DropdownMenuContent align="end">
-                            {showResumeAction && (
+                            {showReviewToggleAction && (
                                 <DropdownMenuItem
-                                    leftIcon={<PlayIcon />}
+                                    leftIcon={
+                                        reviewEnabled ? (
+                                            <PauseIcon />
+                                        ) : (
+                                            <PlayIcon />
+                                        )
+                                    }
                                     disabled={!canUpdate || savingReview}
-                                    onClick={resumeReviews}>
-                                    Resume reviews
+                                    onClick={() =>
+                                        setConnectionReviews(!reviewEnabled)
+                                    }>
+                                    {reviewEnabled
+                                        ? "Pause reviews"
+                                        : "Resume reviews"}
                                 </DropdownMenuItem>
                             )}
 

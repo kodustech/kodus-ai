@@ -691,7 +691,7 @@ describe('SyncAllRepositoriesUseCase', () => {
         await expect(
             t.useCase.preview(
                 { ...TEAMS.a, integrationId: 'int-team-a' },
-                { includeForksAndMirrors: false },
+                { includeForksAndMirrors: false, platform: 'GITLAB' as any },
             ),
         ).resolves.toEqual({
             visible: 3,
@@ -699,6 +699,13 @@ describe('SyncAllRepositoriesUseCase', () => {
             alreadySelected: 1,
             toAdd: 1,
             skipped: { archived: 0, forksAndMirrors: 0 },
+        });
+        expect(
+            (t as any).useCase['integrationConfigService']
+                .repositoryIdsListedByOtherConnections,
+        ).toHaveBeenCalledWith('org-1', 'int-team-a', {
+            platform: 'GITLAB',
+            host: 'gitlab.example',
         });
     });
 

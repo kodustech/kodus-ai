@@ -156,7 +156,7 @@ export class SyncAllRepositoriesUseCase {
      */
     async preview(
         organizationAndTeamData: OrganizationAndTeamData,
-        options: { includeForksAndMirrors?: boolean },
+        options: { includeForksAndMirrors?: boolean; platform?: PlatformType },
     ): Promise<{
         visible: number;
         eligible: number;
@@ -164,18 +164,19 @@ export class SyncAllRepositoriesUseCase {
         toAdd: number;
         skipped: { archived: number; forksAndMirrors: number };
     }> {
-        const visible = await this.codeManagementService.getRepositories({
-            organizationAndTeamData,
-        });
+        const visible = await this.codeManagementService.getRepositories(
+            { organizationAndTeamData },
+            options.platform,
+        );
         const { eligible, skipped } = filterDiscoveredRepositories(
             visible,
             options,
         );
         const selectedIds = await this.selectedIds(organizationAndTeamData);
         const listedElsewhere = organizationAndTeamData.integrationId
-            ? await this.integrationConfigService.repositoryIdsListedByOtherConnections(
-                  organizationAndTeamData.organizationId,
-                  organizationAndTeamData.integrationId,
+            ? await this.listedElsewhereIds(
+                  organizationAndTeamData,
+                  options.platform,
               )
             : new Set<string>();
         const alreadySelected = eligible.filter((repo) =>
@@ -381,9 +382,9 @@ export class SyncAllRepositoriesUseCase {
             // connection on the same server lists stays with it, as a
             // manual selection would be refused.
             const listedElsewhere = organizationAndTeamData.integrationId
-                ? await this.integrationConfigService.repositoryIdsListedByOtherConnections(
-                      organizationAndTeamData.organizationId,
-                      organizationAndTeamData.integrationId,
+                ? await this.listedElsewhereIds(
+                      organizationAndTeamData,
+                      target.platform,
                   )
                 : new Set<string>();
             const added = eligible
@@ -717,6 +718,55 @@ export class SyncAllRepositoriesUseCase {
 
         state.pendingAstRepositoryIds = [...retry, ...remaining];
         state.pendingAstAttempts = attempts;
+    }
+
+    private async listedElsewhereIds(
+        organizationAndTeamData: OrganizationAndTeamData,
+        platform?: PlatformType,
+    ): Promise<Set<string>> {
+        const integrationId = organizationAndTeamData.integrationId;
+        if (!integrationId) {
+            return new Set();
+        }
+        const ownServer = await this.resolveConnectionServer(
+            organizationAndTeamData,
+            platform,
+        );
+        return this.integrationConfigService.repositoryIdsListedByOtherConnections(
+            organizationAndTeamData.organizationId,
+            integrationId,
+            ownServer,
+        );
+    }
+
+    private async resolveConnectionServer(
+        organizationAndTeamData: OrganizationAndTeamData,
+        platform?: PlatformType,
+    ): Promise<{ platform: PlatformType; host?: string | null } | undefined> {
+        let resolvedPlatform = platform;
+        if (!resolvedPlatform && organizationAndTeamData.integrationId) {
+            const integration = await this.integrationService
+                .findOne?.({
+                    uuid: organizationAndTeamData.integrationId,
+                })
+                .catch(() => null);
+            resolvedPlatform = integration?.platform as
+                | PlatformType
+                | undefined;
+        }
+        if (!resolvedPlatform) {
+            return undefined;
+        }
+        const authDetails = await this.integrationService
+            .getPlatformAuthDetails<{ host?: string | null }>(
+                organizationAndTeamData,
+                resolvedPlatform,
+            )
+            .catch(() => null);
+        return {
+            platform: resolvedPlatform,
+            host: authDetails?.host ?? null,
+        };
     }
 
     private async selectedIds(

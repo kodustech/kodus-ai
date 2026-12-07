@@ -296,6 +296,7 @@ export class CodeManagementController {
 
     @Get('/repository-selection/preview')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Create,
@@ -322,13 +323,14 @@ export class CodeManagementController {
             includeForksAndMirrors?: string;
         },
     ) {
+        const integrationId = await this.memberListConnection(
+            query.connectionId,
+        );
         return this.previewAllRepositoriesUseCase.execute({
             organizationAndTeamData: {
                 organizationId: this.request?.user?.organization?.uuid,
                 teamId: query.teamId,
-                ...(query.connectionId
-                    ? { integrationId: query.connectionId }
-                    : {}),
+                ...(integrationId ? { integrationId } : {}),
             },
             includeForksAndMirrors: query.includeForksAndMirrors === 'true',
         });
