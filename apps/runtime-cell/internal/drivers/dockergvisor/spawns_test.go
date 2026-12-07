@@ -81,7 +81,8 @@ func TestOneClaimsRoundTripSpawnsFewDockerCommands(t *testing.T) {
 	phase("up after reset")
 	_ = d.Destroy(context.Background(), ref)
 	phase("destroy")
-	want := map[string]int{"create": 2, "up": 7, "exec": 1, "reset": 2, "up after reset": 6, "destroy": 8}
+	// An Up reads its services' image labels in one inspect (up.go imageLabels: no image may carry the cell's labels).
+	want := map[string]int{"create": 2, "up": 8, "exec": 1, "reset": 2, "up after reset": 7, "destroy": 8}
 	for name, n := range want {
 		if counted[name] > n {
 			t.Errorf("%s spawned %d docker commands, at most %d", name, counted[name], n)

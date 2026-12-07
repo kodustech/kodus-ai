@@ -83,3 +83,21 @@ func TestWithoutClaimLimitsAClaimsServicesShareItsMemory(t *testing.T) {
 		t.Fatalf("a ready claim is counted at %d MB, under what its services may use", got.ReadyMB)
 	}
 }
+
+// The threat: Docker merges an image's LABELs into its container's, and the compose check refuses kodus.* only in the
+// compose file. A service image with LABEL kodus.machine=<another claim's machine> made SetExpiry and the SQL
+// observer find two holders of that machine and refuse the victim's lease; kodus.tool-layers pinned the tool-layer
+// GC. It used to start; now Up refuses a service image that carries any of the cell's labels, before anything starts.
+func TestAServiceImageCarryingTheCellsLabelsIsRefusedBeforeUp(t *testing.T) {
+	for _, label := range []string{"kodus.machine", "kodus.tool-layers", "kodus:cell"} {
+		r := newGoldenRig(t, goldenCompose, goldenRecipe)
+		r.docker.imageLabels = map[string]map[string]string{"pgvector/pgvector:pg16": {label: "kodus-victim-workload", "org.opencontainers.image.title": "pg"}}
+		_, err := r.d.Up(context.Background(), driver.UpRequest{Ref: r.ref, Compose: r.file, ProjectDir: r.dir})
+		if !errors.Is(err, driver.ErrWorkloadBoot) || !strings.Contains(err.Error(), "cell's label") {
+			t.Fatalf("%s: Up: %v", label, err)
+		}
+		if len(r.docker.ups) != 0 {
+			t.Fatalf("%s: compose up ran %v", label, r.docker.ups)
+		}
+	}
+}

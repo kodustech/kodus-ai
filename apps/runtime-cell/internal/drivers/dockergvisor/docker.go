@@ -101,6 +101,8 @@ type inventoryPort interface {
 	NetworkLabels(ctx context.Context, name string) (map[string]string, error)
 	ImageRefs(ctx context.Context, repo string) ([]string, error)
 	ImageLabels(ctx context.Context, ref string) (map[string]string, error)
+	// ImagesLabels reads the labels of every image in refs in one call, one map per ref, in order.
+	ImagesLabels(ctx context.Context, refs ...string) ([]map[string]string, error)
 	ImageConfig(ctx context.Context, ref string) (dockercli.ImageConfig, error)
 	// ImageID is a local image's content id (sha256:<64 hex>), what tool
 	// layers are keyed on (toollayers.go).

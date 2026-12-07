@@ -42,6 +42,16 @@ func (r *recorder) run(_ context.Context, stdin []byte, _ string, args ...string
 			}
 		}
 	}
+	if _, set := r.answers["image"]; !set && strings.Contains(strings.Join(args, " "), "{{json .Config.Labels}}") {
+		// Every image is here with no label: one null per image asked.
+		var i int
+		for i = range args {
+			if args[i] == "{{json .Config.Labels}}" {
+				break
+			}
+		}
+		return []byte(strings.Repeat("null\n", len(args)-i-1)), nil
+	}
 	if strings.Contains(strings.Join(args, " "), ".IPAM.Config") {
 		key = "network subnet"
 	}
