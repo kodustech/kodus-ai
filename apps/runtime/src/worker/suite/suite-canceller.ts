@@ -1,5 +1,7 @@
 import type { SuiteMode } from '@libs/runtime/contracts/runtime-commands';
 
+import { settledCleanup } from '../../shared/observability/degrade';
+
 /** What the canceller asks of the suite runs' store: the PR's runs that have not ended. */
 export interface LiveSuiteRuns {
     livePullRequestRuns(organizationId: string, repositoryId: string, prNumber: number, keepHead?: string): Promise<Array<{ suiteRunId: string; mode: SuiteMode }>>;
@@ -40,7 +42,8 @@ export class SuiteCanceller {
         try {
             return (await this.ender?.endRun(input.organizationId, input.suiteRunId)) ?? false;
         } finally {
-            await this.workflows.cancelSuite(input.suiteRunId).catch(() => undefined);
+            // The row is closed either way; a workflow that could not be stopped is counted and logged (suite_cleanup), not lost.
+            await settledCleanup(this.workflows.cancelSuite(input.suiteRunId), 'suite_cleanup');
         }
     }
 

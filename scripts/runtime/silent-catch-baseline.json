@@ -500,6 +500,11 @@
       "fingerprint": "libs/runtime/telemetry/instruments.ts | CatalogMeter.gauge | R1 | for (const p of read()) if (Number.isFinite(p.value)) result.observe(p.value, metricAttributes(name, p.labels)); | #0",
       "status": "baseline",
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/fleet/per-run-host.ts | crashLoopOf | R1 | const j = JSON.parse(line.slice(at)) as { msg?: unknown; err?: unknown }; | #0",
+      "status": "justified",
+      "reason": "JSON.parse of one line of the cell unit's journal; creation site: repairHost, from the stdout of CRASH_READ_COMMAND it just ran on the host. Most lines are systemd's own text, not the cell's JSON: a line that does not parse is not a cell.failed line, which is exactly what the loop counts, so nothing is lost."
     }
   ]
 }
