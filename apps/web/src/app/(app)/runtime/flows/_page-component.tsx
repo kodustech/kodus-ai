@@ -16,7 +16,7 @@ import {
     CommandItem,
     CommandList,
 } from "@components/ui/command";
-import { LinkTab, LinkTabs } from "@components/ui/link-tabs";
+import { Label } from "@components/ui/label";
 import { Page } from "@components/ui/page";
 import {
     Popover,
@@ -24,15 +24,30 @@ import {
     PopoverTrigger,
 } from "@components/ui/popover";
 import { Skeleton } from "@components/ui/skeleton";
+import { Switch } from "@components/ui/switch";
+import { toast } from "@components/ui/toaster/use-toast";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import type { RuntimeEnvironment } from "@services/runtime/contracts";
-import { useRuntimeEnvironments } from "@services/runtime/queries";
-import { CheckIcon, ChevronsUpDownIcon, PlusIcon } from "lucide-react";
-import { parseAsStringLiteral, useQueryState } from "nuqs";
+import {
+    ENVIRONMENT_SECTION,
+    environmentHref,
+} from "@services/runtime/model/environment";
+import { runtimeErrorMessage } from "@services/runtime/model/errors";
+import {
+    useEnvironmentSuite,
+    useRuntimeEnvironments,
+    useUpdateEnvironmentSettings,
+} from "@services/runtime/queries";
+import {
+    ArrowUpRightIcon,
+    CheckIcon,
+    ChevronsUpDownIcon,
+    PlusIcon,
+} from "lucide-react";
+import { useQueryState } from "nuqs";
 import { cn } from "src/core/utils/components";
 
-import { EnvironmentSuiteSection } from "../environments/[environmentId]/_components/e2e-suite";
 import {
     ProofFlows,
     SyncFromRepo,
@@ -127,6 +142,127 @@ const EnvironmentSelect = ({
     );
 };
 
+const FlowsRunBar = ({
+    environmentId,
+    canManage,
+}: {
+    environmentId: string;
+    canManage: boolean;
+}) => {
+    const suiteQuery = useEnvironmentSuite(environmentId);
+    const suite = suiteQuery.data;
+    const update = useUpdateEnvironmentSettings();
+
+    const [ciOn, setCiOn] = useState(suite?.ci.enabled ?? false);
+    const [selectionOn, setSelectionOn] = useState(
+        suite?.selection.enabled ?? true,
+    );
+
+    useEffect(() => {
+        if (!suite) return;
+        setCiOn(suite.ci.enabled);
+        setSelectionOn(suite.selection.enabled);
+    }, [suite]);
+
+    if (!suite?.recipe) return null;
+
+    const savePatch = (
+        patch: { suiteSelection?: boolean; suiteCi?: boolean },
+        rollback: () => void,
+    ) => {
+        update.mutate(
+            { environmentId, ...patch },
+            {
+                onSuccess: () =>
+                    toast({
+                        variant: "success",
+                        title: "Flows settings saved",
+                        description: "Applies to the next pull request event.",
+                    }),
+                onError: (error) => {
+                    rollback();
+                    toast({
+                        variant: "danger",
+                        title: "Couldn't save Flows settings",
+                        description: runtimeErrorMessage(error, {
+                            fallback: "Try again in a moment.",
+                            403: "Only the owner of the organization can change it.",
+                        }),
+                    });
+                },
+            },
+        );
+    };
+
+    const toggleCi = (next: boolean) => {
+        if (!canManage || update.isPending || next === ciOn) return;
+        const prev = ciOn;
+        setCiOn(next);
+        savePatch({ suiteCi: next }, () => setCiOn(prev));
+    };
+
+    const toggleSelection = (next: boolean) => {
+        if (!canManage || update.isPending || next === selectionOn) return;
+        const prev = selectionOn;
+        setSelectionOn(next);
+        savePatch({ suiteSelection: next }, () => setSelectionOn(prev));
+    };
+
+    return (
+        <div
+            aria-label="Flows run settings"
+            className="border-card-lv3/60 bg-card-lv1 flex flex-wrap items-center justify-between gap-4 rounded-xl border px-4 py-3">
+            <div className="flex flex-wrap items-center gap-6">
+                <div className="flex items-center gap-2.5">
+                    <Switch
+                        id="flows-bar-ci"
+                        size="sm"
+                        checked={ciOn}
+                        onCheckedChange={toggleCi}
+                        disabled={!canManage || update.isPending}
+                    />
+                    <Label
+                        htmlFor="flows-bar-ci"
+                        className="cursor-pointer text-xs font-medium">
+                        Run on every PR
+                    </Label>
+                </div>
+                <div className="flex items-center gap-2.5">
+                    <Switch
+                        id="flows-bar-selection"
+                        size="sm"
+                        checked={selectionOn}
+                        onCheckedChange={toggleSelection}
+                        disabled={!canManage || update.isPending}
+                    />
+                    <Label
+                        htmlFor="flows-bar-selection"
+                        className="cursor-pointer text-xs font-medium">
+                        Only affected specs
+                    </Label>
+                </div>
+            </div>
+            <div className="flex items-center gap-3">
+                <span className="text-text-tertiary text-xs">
+                    {suite.recipe.runner}
+                    {suite.recipe.maxShards
+                        ? ` · up to ${suite.recipe.maxShards} hosts`
+                        : ""}
+                </span>
+                <NextLink
+                    href={environmentHref(
+                        environmentId,
+                        ENVIRONMENT_SECTION.recipe,
+                    )}
+                    className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors">
+                    Recipe
+                    <ArrowUpRightIcon className="size-3.5" />
+                </NextLink>
+            </div>
+        </div>
+    );
+};
+
 export const ProofFlowsPage = () => {
     const environments = useRuntimeEnvironments();
     const canManage = usePermission(
@@ -134,12 +270,6 @@ export const ProofFlowsPage = () => {
         ResourceType.RuntimeEnvironment,
     );
     const [selectedEnv, setSelectedEnv] = useQueryState("env");
-    const [tab, setTab] = useQueryState(
-        "tab",
-        parseAsStringLiteral(["flows", "settings"] as const).withDefault(
-            "flows",
-        ),
-    );
     const [createOpen, setCreateOpen] = useState(false);
 
     const envList = environments.data ?? [];
@@ -230,42 +360,20 @@ export const ProofFlowsPage = () => {
                             )}
                         </div>
 
-                        <LinkTabs
-                            aria-label="Proof Flows sections"
-                            className="shadow-none">
-                            <LinkTab
-                                href="?tab=flows"
-                                active={tab === "flows"}
-                                onClick={(event) => {
-                                    event.preventDefault();
-                                    void setTab("flows");
-                                }}>
-                                Flows
-                            </LinkTab>
-                            <LinkTab
-                                href="?tab=settings"
-                                active={tab === "settings"}
-                                onClick={(event) => {
-                                    event.preventDefault();
-                                    void setTab("settings");
-                                }}>
-                                Settings
-                            </LinkTab>
-                        </LinkTabs>
+                        {activeEnv && (
+                            <FlowsRunBar
+                                environmentId={activeEnv.environmentId}
+                                canManage={canManage}
+                            />
+                        )}
 
-                        {activeEnv && tab === "flows" && (
+                        {activeEnv && (
                             <ProofFlows
                                 id={activeEnv.environmentId}
                                 manage={canManage}
                                 repos={repoOptions}
                                 createOpen={createOpen}
                                 onCreateOpenChange={setCreateOpen}
-                            />
-                        )}
-                        {activeEnv && tab === "settings" && (
-                            <EnvironmentSuiteSection
-                                environmentId={activeEnv.environmentId}
-                                canManage={canManage}
                             />
                         )}
                     </>
