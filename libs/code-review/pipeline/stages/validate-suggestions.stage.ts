@@ -53,10 +53,12 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
                 context;
             const prNumber = pullRequest.number;
 
-            const filtered = await this.filterSuggestions(
-                validSuggestions,
-                context,
-            );
+            // Entries filterSuggestions marked isCommittable:false (unsupported
+            // language, too large, not simple) must not be validated: otherwise
+            // mapValidationResults would flip them back to committable.
+            const filtered = (
+                await this.filterSuggestions(validSuggestions, context)
+            ).filter((s) => s.isCommittable !== false);
 
             if (filtered.length === 0) {
                 this.logGeneral(
@@ -90,8 +92,16 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
                 return context;
             }
 
+            const inDiffCandidates = candidates.filter((candidate) =>
+                this.isCommittableRangeValid(candidate, filtered, changedFiles),
+            );
+
+            if (inDiffCandidates.length === 0) {
+                return context;
+            }
+
             const validIds = await this.performFullValidation(
-                candidates,
+                inDiffCandidates,
                 organizationAndTeamData,
                 prNumber,
                 context.codeReviewConfig?.resolvedModelSlot,
@@ -99,7 +109,7 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
 
             const updatedSuggestions = this.mapValidationResults(
                 validSuggestions,
-                candidates,
+                inDiffCandidates,
                 validIds,
             );
 
@@ -251,6 +261,47 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
             return !!res?.isValid;
         } catch (error) {
             this.logError('LLM validation error', error, { id: candidate.id });
+            return false;
+        }
+    }
+
+    /**
+     * A committable suggestion is posted at the Morph edit's line range, and
+     * GitHub rejects a range that is not inside a diff hunk of the file. Only
+     * keep it committable when the range lies within one hunk of the PR diff
+     * and overlaps the finding's own lines; otherwise it is posted as a plain
+     * comment.
+     */
+    private isCommittableRangeValid(
+        candidate: ValidationCandidate,
+        suggestions: Partial<CodeSuggestion>[],
+        files: FileChange[],
+    ): boolean {
+        const suggestion = suggestions.find((s) => s.id === candidate.id);
+        const patch = files.find(
+            (f) => f.filename === candidate.filePath,
+        )?.patch;
+        if (!suggestion || !patch) return false;
+
+        try {
+            const hunks = parsePatch(patch)[0]?.hunks ?? [];
+            const inHunk = hunks.some(
+                (h) =>
+                    candidate.newLineStart >= h.newStart &&
+                    candidate.newLineEnd <= h.newStart + h.newLines - 1,
+            );
+            if (!inHunk) return false;
+
+            const findingStart = suggestion.relevantLinesStart;
+            const findingEnd = suggestion.relevantLinesEnd ?? findingStart;
+            if (findingStart === undefined || findingEnd === undefined)
+                return false;
+
+            return (
+                candidate.newLineStart <= findingEnd &&
+                candidate.newLineEnd >= findingStart
+            );
+        } catch {
             return false;
         }
     }
