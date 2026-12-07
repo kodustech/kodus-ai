@@ -89,6 +89,8 @@ export interface FleetStore {
     expireWarmHost(hostId: string, boundKey: string): Promise<boolean>;
     /** Binds a demand to its host once; false when another replica already did. */
     claimDemand(poolId: string, boundKey: string, hostId: string): Promise<boolean>;
+    /** Moves the demand from the host it names to another, only while it still names `fromHostId`: one replica wins. */
+    rebindDemand(poolId: string, boundKey: string, fromHostId: string, toHostId: string): Promise<boolean>;
     /** Whether the Run still asks for its host (its demand not expired). */
     demandLive(poolId: string, boundKey: string): Promise<boolean>;
     failDemand(poolId: string, boundKey: string, failure: HostFailure): Promise<void>;
@@ -143,8 +145,12 @@ export interface FleetStore {
     hostTrouble(hostId: string): Promise<HostTrouble>;
 }
 
-/** The host a Run's demand on a pool gets: derived, so every replica and every retry names the same host. */
-export const fleetHostId = (poolId: string, boundKey: string) => `host-${createHash('sha256').update(`${poolId}\n${boundKey}`).digest('hex').slice(0, 24)}`;
+/**
+ * The host a Run's demand on a pool gets: derived, so every replica and every retry names the same host. `after`: the host it
+ * replaces, when the first one ended while its Run still asks (each replacement gets its own id, its own row and workflow).
+ */
+export const fleetHostId = (poolId: string, boundKey: string, after?: string) =>
+    `host-${createHash('sha256').update(after ? `${poolId}\n${boundKey}\n${after}` : `${poolId}\n${boundKey}`).digest('hex').slice(0, 24)}`;
 
 export class PgFleetStore implements FleetStore {
     constructor(private readonly db: Pick<Pool, 'query'>) {}
@@ -221,6 +227,11 @@ export class PgFleetStore implements FleetStore {
 
     async claimDemand(poolId: string, boundKey: string, hostId: string) {
         const r = await this.db.query(`UPDATE runtime.runtime_pool_demand SET host_id = $3 WHERE pool_id = $1 AND bound_key = $2 AND host_id IS NULL`, [poolId, boundKey, hostId]);
+        return r.rowCount === 1;
+    }
+
+    async rebindDemand(poolId: string, boundKey: string, fromHostId: string, toHostId: string) {
+        const r = await this.db.query(`UPDATE runtime.runtime_pool_demand SET host_id = $4 WHERE pool_id = $1 AND bound_key = $2 AND host_id = $3`, [poolId, boundKey, fromHostId, toHostId]);
         return r.rowCount === 1;
     }
 

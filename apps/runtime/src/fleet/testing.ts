@@ -100,6 +100,12 @@ export class InMemoryFleetStore implements FleetStore {
         d.hostId = hostId;
         return true;
     }
+    async rebindDemand(poolId: string, boundKey: string, fromHostId: string, toHostId: string) {
+        const d = this.demand.get(`${poolId}\n${boundKey}`);
+        if (!d || d.hostId !== fromHostId) return false;
+        d.hostId = toHostId;
+        return true;
+    }
     async demandLive(poolId: string, boundKey: string) {
         const d = this.demand.get(`${poolId}\n${boundKey}`);
         return !!d && !d.failure && d.expiresAt > this.clock.now();

@@ -99,9 +99,14 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
             // A warm host of the Run's organization and environment, if one is ready, is the Run's host now.
             if (!demand.hostId && (await takeWarm(p, demand, warm, d))) continue;
             // A host already on its way is its workflow's; one never started (a start lost with its replica) starts now.
+            let replaces: string | undefined;
             if (demand.hostId) {
                 const host = await d.store.host(demand.hostId);
-                if (host) {
+                // A Run that still asks after its host ended (destroyed under it, dev 2026-12-07) gets a new host, in its turn for room.
+                // A shard's host is not replaced here: its demand lives as long as its suite, and the suite decides what to run again.
+                if (host?.state === 'terminated' && demand.boundKey.startsWith('run:')) {
+                    replaces = host.hostId;
+                } else if (host) {
                     // A Run's host that has no machine yet (it waits for the environment template, or for room) is not in the account's count:
                     // its slot is kept for it, so a suite's shard behind it in this pass cannot take the last one (dev 2026-12-06).
                     if (demand.boundKey.startsWith('run:') && host.state === 'requested' && !host.providerId) reserved++;
@@ -114,8 +119,11 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
                 waiting++;
                 continue;
             }
-            const hostId = demand.hostId ?? fleetHostId(p.poolId, demand.boundKey);
-            if (!demand.hostId && !(await d.store.claimDemand(p.poolId, demand.boundKey, hostId))) continue;
+            const hostId = replaces ? fleetHostId(p.poolId, demand.boundKey, replaces) : (demand.hostId ?? fleetHostId(p.poolId, demand.boundKey));
+            if (replaces) {
+                if (!(await d.store.rebindDemand(p.poolId, demand.boundKey, replaces, hostId))) continue;
+                d.log('fleet.host.rebound', { poolId: p.poolId, boundKey: demand.boundKey, hostId, replaces });
+            } else if (!demand.hostId && !(await d.store.claimDemand(p.poolId, demand.boundKey, hostId))) continue;
             await d.start({ hostId, poolId: p.poolId, boundKey: demand.boundKey, organizationId: demand.organizationId, environmentId: demand.environmentId });
             out.started.push(hostId);
             made++;

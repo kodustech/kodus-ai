@@ -223,7 +223,8 @@ describe('the fleet reconcile pass', () => {
         expect(w.started).toHaveLength(1);
         expect(w.store.pools.get(w.poolId)!.status).toMatchObject({ scalable: true });
 
-        // The Run's host ended: the oldest shard takes the room.
+        // The Run ended (it asks no more) and its host with it: the oldest shard takes the room.
+        w.store.demand.get(`${w.poolId}\nrun:org-a/r-1`)!.expiresAt = w.clock.now();
         await w.store.moveHost(fleetHostId(w.poolId, 'run:org-a/r-1'), 'terminated', 'destroyed');
         account = { canStart: true, activeHosts: 0, maxActiveHosts: 1 };
         await reconcileOnce(deps);
@@ -249,6 +250,41 @@ describe('the fleet reconcile pass', () => {
         await w.store.failDemand(w.poolId, run.boundKey, 'template_failed');
         await reconcileOnce(w.deps);
         expect(w.started.map((s) => s.boundKey)).toEqual(['suite:org-a/base-1/0']);
+    });
+
+    // Dev 2026-12-07: a Run's host was destroyed while the Run still ran on it; the Run asked again, but its demand still named the
+    // dead host, so every pass skipped it and a suite's shard took the one slot. The Run waited until it timed out.
+    it("a Run that still asks after its host ended gets a new host, ahead of a suite's shard; a pass later starts no second one", async () => {
+        const w = world();
+        w.provider.quotas = async () => ({ canStart: true, activeHosts: 0, maxActiveHosts: 1, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        const run = { poolId: w.poolId, boundKey: 'run:org-a/r-1', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' };
+        w.store.addDemand(run);
+        const first = fleetHostId(w.poolId, run.boundKey);
+        await w.store.claimDemand(w.poolId, run.boundKey, first);
+        await w.store.insertHost({ hostId: first, poolId: w.poolId, provider: 'fake', boundKey: run.boundKey, organizationId: 'org-a' });
+        await w.store.moveHost(first, 'terminated', 'destroyed');
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'suite:org-a/s-1/0', organizationId: 'org-a', environmentId: 'env-1', runId: 's-1' });
+
+        await reconcileOnce(w.deps);
+        expect(w.started.map((s) => s.boundKey)).toEqual([run.boundKey]);
+        const second = w.started[0]!.hostId;
+        expect(second).not.toBe(first);
+        expect(w.store.demand.get(`${w.poolId}\n${run.boundKey}`)!.hostId).toBe(second);
+
+        await reconcileOnce(w.deps);
+        expect(w.started).toHaveLength(1);
+    });
+
+    it("a suite shard's demand that names an ended host is left to its suite: no new host is made for it", async () => {
+        const w = world();
+        const shard = { poolId: w.poolId, boundKey: 'suite:org-a/s-1/0', organizationId: 'org-a', environmentId: 'env-1', runId: 's-1' };
+        w.store.addDemand(shard);
+        const host = fleetHostId(w.poolId, shard.boundKey);
+        await w.store.claimDemand(w.poolId, shard.boundKey, host);
+        await w.store.insertHost({ hostId: host, poolId: w.poolId, provider: 'fake', boundKey: shard.boundKey, organizationId: 'org-a' });
+        await w.store.moveHost(host, 'terminated', 'expired');
+        await reconcileOnce(w.deps);
+        expect(w.started).toEqual([]);
     });
 
     it('with room for several, starts that many in one pass and no more', async () => {
