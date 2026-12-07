@@ -363,22 +363,35 @@ describe('CreateIntegrationUseCase — connections', () => {
         });
     });
 
-    it('refuses another connection while the workspace reviews all repositories of its connection', async () => {
+    it('allows adding another connection even while an existing one reviews all its repositories', async () => {
         const { useCase, codeManagementService } = build({
             workspaceConnections: [{ uuid: 'gh-a' }],
             selectionMode: 'all',
         });
 
-        await expect(
-            useCase.execute({
-                integrationType: 'gitlab',
+        const result = await useCase.execute({
+            integrationType: 'gitlab',
+            newConnection: true,
+            organizationAndTeamData: { teamId: TEAM },
+        });
+        expect(codeManagementService.createAuthIntegration).toHaveBeenCalledTimes(
+            1,
+        );
+        expect(codeManagementService.createAuthIntegration).toHaveBeenCalledWith(
+            expect.objectContaining({
                 newConnection: true,
-                organizationAndTeamData: { teamId: TEAM },
+                organizationAndTeamData: {
+                    organizationId: ORG,
+                    teamId: TEAM,
+                },
             }),
-        ).rejects.toBeInstanceOf(BadRequestException);
-        expect(
-            codeManagementService.createAuthIntegration,
-        ).not.toHaveBeenCalled();
+            'gitlab',
+        );
+        expect(result).toEqual({
+            success: true,
+            status: 'SUCCESS',
+            integrationId: 'new-conn',
+        });
     });
 
     it('adds a new GitHub connection when the sealed authorization asked for one, whatever the request says', async () => {

@@ -1,7 +1,6 @@
 // eslint-disable-next-line camelcase -- Next.js's own export name
 import { redirect, unstable_rethrow } from "next/navigation";
 import { Alert, AlertDescription } from "@components/ui/alert";
-import { Badge } from "@components/ui/badge";
 import { Page } from "@components/ui/page";
 import {
     getRepositorySelection,
@@ -30,8 +29,6 @@ import { GitProviders } from "./_components/_providers";
 import { AddConnectionButton } from "./_components/add-connection";
 import { GitConnectedProvider } from "./_components/connected-provider";
 import { IgnoredUsersCard } from "./_components/ignored-users-card";
-import { ReviewAllRepositoriesCard } from "./_components/review-all-repositories-card";
-import { GitRepositoriesTable } from "./_components/table";
 import { connectionLabel } from "./_constants";
 
 // Ancillary reads fall back, but a session redirect still has to happen.
@@ -137,11 +134,21 @@ export default async function GitSettings() {
         gitConnections.length > 1 ||
         (gitConnection?.workspaceConnectionCount ?? 0) > 1;
 
+    const readRepositorySelection = (connectionId?: string) =>
+        getRepositorySelection(teamId, connectionId)
+            .then((selection) => ({ selection, unavailable: false }))
+            .catch(
+                orFallback({
+                    selection: MANUAL_SELECTION,
+                    unavailable: true,
+                }),
+            );
+
     // Git ids differ per provider and host, so with several connections
-    // each one reads its own members and its own webhook failures.
+    // each one reads its own members, webhook failures, and repository selection.
     const byConnection = severalConnections
         ? await inBatches(gitConnections, async (connection) => {
-              const [members, webhooks] = await Promise.all([
+              const [members, webhooks, selectionState] = await Promise.all([
                   getOrganizationMembers({
                       teamId,
                       connectionId: connection.connectionId,
@@ -149,27 +156,27 @@ export default async function GitSettings() {
                       .catch(orFallback(MEMBERS_UNAVAILABLE))
                       .then(toMemberOptions),
                   readWebhookFailures(connection.connectionId),
+                  readRepositorySelection(connection.connectionId),
               ]);
-              return { members, webhooks };
+              return { members, webhooks, selectionState };
           })
         : [];
 
-    const [organizationMembersRaw, singleWebhooks, repositorySelection] =
+    const [organizationMembersRaw, singleWebhooks, singleSelectionState] =
         !severalConnections && gitConnection
             ? await Promise.all([
                   getOrganizationMembers({ teamId }).catch(
                       orFallback(MEMBERS_UNAVAILABLE),
                   ),
                   readWebhookFailures(),
-                  getRepositorySelection(teamId).catch(
-                      orFallback(MANUAL_SELECTION),
-                  ),
+                  readRepositorySelection(gitConnection.connectionId),
               ])
             : [
                   MEMBERS_UNAVAILABLE,
                   { failures: {}, unavailable: false },
-                  MANUAL_SELECTION,
+                  { selection: MANUAL_SELECTION, unavailable: false },
               ];
+    const repositorySelection = singleSelectionState.selection;
 
     const organizationMembers = toMemberOptions(organizationMembersRaw);
     const membersByConnection = byConnection.map((entry) => entry.members);
@@ -211,23 +218,14 @@ export default async function GitSettings() {
 
                 {gitConnection && (
                     <Page.HeaderActions>
-                        {!severalConnections && (
-                            <GitConnectedProvider connection={gitConnection} />
-                        )}
-                        <AddConnectionButton
-                            blockedReason={
-                                repositorySelection.mode === "all"
-                                    ? "Turn off reviewing all repositories before adding another Git connection."
-                                    : undefined
-                            }
-                        />
+                        <AddConnectionButton />
                     </Page.HeaderActions>
                 )}
             </Page.Header>
 
             <Page.Content>
                 {workspacePlanReservedUntil && (
-                    <Alert variant="info" className="mt-5">
+                    <Alert variant="info">
                         <AlertDescription>
                             The workspace plan and its seats are held for the
                             next Git connection you add, until{" "}
@@ -243,100 +241,102 @@ export default async function GitSettings() {
                 )}
 
                 <Tabs defaultValue="repositories" className="flex flex-col">
-                    <TabsList className="mt-5">
+                    <TabsList>
                         <TabsTrigger value="repositories">
                             Repositories
                         </TabsTrigger>
-                        <TabsTrigger
-                            value="filters"
-                            className="flex items-center gap-2">
-                            PR author filters
-                            {hasFilters && (
-                                <Badge className="ml-2 h-2 w-2 min-w-2 rounded-full">
-                                    <b>!</b>
-                                </Badge>
-                            )}
+                        <TabsTrigger value="filters">
+                            <span className="flex items-center gap-2">
+                                PR author filters
+                                {hasFilters && (
+                                    <span
+                                        aria-label="Active filters"
+                                        className="bg-primary-light size-1.5 rounded-full"
+                                    />
+                                )}
+                            </span>
                         </TabsTrigger>
                         <div className="flex-1" />
                     </TabsList>
 
-                    <TabsContent value="repositories">
+                    <TabsContent value="repositories" className="gap-5 pt-5">
                         {connectionsError ? (
                             <ErrorCard
                                 variant="card"
                                 message="Failed to load connections. Please try again."
                             />
                         ) : severalConnections ? (
-                            <div className="flex flex-col gap-8">
-                                {gitConnections.map((connection) => (
-                                    <section
-                                        key={connection.connectionId}
-                                        className="flex flex-col gap-4">
+                            <div className="flex flex-col gap-5">
+                                {gitConnections.map((connection, index) => {
+                                    const connectionRepositories =
+                                        connectedRepositories.filter(
+                                            (repository) =>
+                                                (
+                                                    repository as {
+                                                        connectionId?: string;
+                                                    }
+                                                ).connectionId ===
+                                                connection.connectionId,
+                                        );
+
+                                    const connectionSelectionState =
+                                        byConnection[index]?.selectionState ?? {
+                                            selection: MANUAL_SELECTION,
+                                            unavailable: false,
+                                        };
+
+                                    return (
                                         <GitConnectedProvider
+                                            key={connection.connectionId}
                                             connection={connection}
                                             connections={gitConnections}
-                                            showConnectionActions
-                                        />
-                                        <GitRepositoriesTable
-                                            platformName={
-                                                connection.platformName
-                                            }
-                                            repositories={connectedRepositories.filter(
-                                                (repository) =>
-                                                    (
-                                                        repository as {
-                                                            connectionId?: string;
-                                                        }
-                                                    ).connectionId ===
-                                                    connection.connectionId,
-                                            )}
-                                            connectionId={
-                                                connection.connectionId
+                                            repositories={
+                                                connectionRepositories
                                             }
                                             webhookFailures={
-                                                byConnection[
-                                                    gitConnections.indexOf(
-                                                        connection,
-                                                    )
-                                                ]?.webhooks.failures
+                                                byConnection[index]?.webhooks
+                                                    .failures
                                             }
                                             webhookFailuresUnavailable={
-                                                byConnection[
-                                                    gitConnections.indexOf(
-                                                        connection,
-                                                    )
-                                                ]?.webhooks.unavailable
+                                                byConnection[index]?.webhooks
+                                                    .unavailable
                                             }
-                                            reviewsAllRepositories={false}
+                                            initialRepositorySelection={
+                                                connectionSelectionState.selection
+                                            }
+                                            repositorySelectionUnavailable={
+                                                connectionSelectionState.unavailable
+                                            }
+                                            showConnectionActions
                                         />
-                                    </section>
-                                ))}
+                                    );
+                                })}
                             </div>
                         ) : gitConnection ? (
-                            <>
-                                <ReviewAllRepositoriesCard
-                                    platformName={gitConnection.platformName}
-                                    initialSelection={repositorySelection}
-                                />
-                                <GitRepositoriesTable
-                                    platformName={gitConnection.platformName}
+                            <div className="flex flex-col gap-5">
+                                <GitConnectedProvider
+                                    connection={gitConnection}
                                     repositories={connectedRepositories}
-                                    connectionId={gitConnection.connectionId}
                                     webhookFailures={singleWebhooks.failures}
                                     webhookFailuresUnavailable={
                                         singleWebhooks.unavailable
                                     }
-                                    reviewsAllRepositories={
-                                        repositorySelection.mode === "all"
+                                    initialRepositorySelection={
+                                        repositorySelection
+                                    }
+                                    repositorySelectionUnavailable={
+                                        singleSelectionState.unavailable
                                     }
                                 />
-                            </>
+                            </div>
                         ) : (
                             <GitProviders />
                         )}
                     </TabsContent>
 
-                    <TabsContent value="filters" className="max-w-3xl">
+                    <TabsContent
+                        value="filters"
+                        className="max-w-3xl gap-5 pt-5">
                         {severalConnections ? (
                             gitConnections.map((connection, index) => (
                                 <IgnoredUsersCard
@@ -346,6 +346,7 @@ export default async function GitSettings() {
                                         connection,
                                         gitConnections,
                                     )}
+                                    platformName={connection.platformName}
                                     organizationMembers={
                                         membersByConnection[index] ?? []
                                     }

@@ -296,6 +296,7 @@ export class CodeManagementController {
 
     @Get('/repository-selection/preview')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Create,
@@ -308,18 +309,28 @@ export class CodeManagementController {
             'How many repositories turning on "review every repository" would add, without changing anything.',
     })
     @ApiQuery({ name: 'teamId', required: true })
+    @ApiQuery({ name: 'connectionId', required: false })
     @ApiQuery({
         name: 'includeForksAndMirrors',
         required: false,
         type: Boolean,
     })
     public async previewRepositorySelection(
-        @Query() query: { teamId: string; includeForksAndMirrors?: string },
+        @Query()
+        query: {
+            teamId: string;
+            connectionId?: string;
+            includeForksAndMirrors?: string;
+        },
     ) {
+        const integrationId = await this.memberListConnection(
+            query.connectionId,
+        );
         return this.previewAllRepositoriesUseCase.execute({
             organizationAndTeamData: {
                 organizationId: this.request?.user?.organization?.uuid,
                 teamId: query.teamId,
+                ...(integrationId ? { integrationId } : {}),
             },
             includeForksAndMirrors: query.includeForksAndMirrors === 'true',
         });

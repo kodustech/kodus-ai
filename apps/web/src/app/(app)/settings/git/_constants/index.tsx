@@ -8,11 +8,11 @@ import { INTEGRATIONS_KEY } from "@enums";
 export const CODE_MANAGEMENT_PLATFORMS = {
     [INTEGRATIONS_KEY.GITHUB]: {
         svg: SvgGithub,
-        platformName: "Github",
+        platformName: "GitHub",
     },
     [INTEGRATIONS_KEY.GITLAB]: {
         svg: SvgGitlab,
-        platformName: "Gitlab",
+        platformName: "GitLab",
     },
     [INTEGRATIONS_KEY.BITBUCKET]: {
         svg: SvgBitbucket,
@@ -36,6 +36,16 @@ export const CODE_MANAGEMENT_PLATFORMS = {
     >
 >;
 
+export type CodeManagementPlatformKey = keyof typeof CODE_MANAGEMENT_PLATFORMS;
+
+export const getCodeManagementPlatform = (platformName?: string | null) => {
+    const key = platformName?.toLowerCase();
+    if (!key || !Object.hasOwn(CODE_MANAGEMENT_PLATFORMS, key)) {
+        return undefined;
+    }
+    return CODE_MANAGEMENT_PLATFORMS[key as CodeManagementPlatformKey];
+};
+
 type LabelledConnection = {
     connectionId?: string;
     connectionName?: string | null;
@@ -54,9 +64,8 @@ export const connectionLabel = (
     const named = connection.connectionName?.trim();
     if (named) return named;
     const readable =
-        CODE_MANAGEMENT_PLATFORMS[
-            connection.platformName.toLowerCase() as keyof typeof CODE_MANAGEMENT_PLATFORMS
-        ]?.platformName ?? connection.platformName;
+        getCodeManagementPlatform(connection.platformName)?.platformName ??
+        connection.platformName;
     const taken = new Set(
         connections
             .map((other) => other.connectionName?.trim().toLowerCase())

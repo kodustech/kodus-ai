@@ -30,7 +30,6 @@ import {
     IIntegrationConfigService,
     INTEGRATION_CONFIG_SERVICE_TOKEN,
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
-import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { stateAsksForNewConnection } from '@libs/platform/infrastructure/adapters/services/github/installation-authorization';
 import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
 import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
@@ -412,20 +411,6 @@ export class CreateIntegrationUseCase implements IUseCase {
             await this.connectionBilling.workspaceConnections(workspace);
         if (!oldest) return false;
 
-        // "Review all repositories" is offered for a workspace's only
-        // connection; beside another it could no longer be turned off.
-        const selection =
-            await this.integrationConfigService.findIntegrationConfigFormatted<{
-                mode?: string;
-            }>(IntegrationConfigKey.REPOSITORY_SELECTION, {
-                ...workspace,
-                integrationId: oldest.uuid,
-            });
-        if (selection?.mode === 'all') {
-            throw new BadRequestException(
-                'Turn off reviewing all repositories in Settings > Git before adding another Git connection.',
-            );
-        }
         await this.recordCentralizedConfigOwner(workspace, oldest.uuid);
 
         const handover = await this.connectionBilling.ensurePrimary(workspace, {

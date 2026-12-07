@@ -3,6 +3,7 @@ import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config
 
 import {
     GetRepositorySelectionUseCase,
+    PreviewAllRepositoriesUseCase,
     SetRepositorySelectionUseCase,
 } from '../repository-selection.use-cases';
 
@@ -171,5 +172,58 @@ describe('GetRepositorySelectionUseCase', () => {
             },
         });
         expect(result.sync).not.toHaveProperty('pendingAstRepositoryIds');
+    });
+});
+
+describe('PreviewAllRepositoriesUseCase', () => {
+    const build = (
+        connections: Array<{ uuid: string; platform?: string }>,
+    ) => {
+        const integrationService = {
+            find: jest.fn().mockResolvedValue(connections),
+        };
+        const sync = {
+            preview: jest.fn().mockResolvedValue({
+                visible: 2,
+                eligible: 2,
+                alreadySelected: 1,
+                toAdd: 1,
+                skipped: { archived: 0, forksAndMirrors: 0 },
+            }),
+        };
+        const useCase = new PreviewAllRepositoriesUseCase(
+            integrationService as any,
+            sync as any,
+        );
+        return { useCase, sync };
+    };
+
+    it('requires a connectionId when the workspace has several Git connections', async () => {
+        const { useCase, sync } = build([
+            { uuid: 'int-1', platform: 'GITHUB' },
+            { uuid: 'int-2', platform: 'GITLAB' },
+        ]);
+
+        await expect(
+            useCase.execute({ organizationAndTeamData: orgTeam }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(sync.preview).not.toHaveBeenCalled();
+    });
+
+    it('scopes the preview to the named connection when several exist', async () => {
+        const { useCase, sync } = build([
+            { uuid: 'int-1', platform: 'GITHUB' },
+            { uuid: 'int-2', platform: 'GITLAB' },
+        ]);
+
+        await useCase.execute({
+            organizationAndTeamData: { ...orgTeam, integrationId: 'int-2' },
+            includeForksAndMirrors: true,
+        });
+
+        expect(sync.preview).toHaveBeenCalledWith(
+            { ...orgTeam, integrationId: 'int-2' },
+            { includeForksAndMirrors: true, platform: 'GITLAB' },
+        );
     });
 });
