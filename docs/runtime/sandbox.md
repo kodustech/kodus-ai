@@ -108,9 +108,10 @@ How a secret reaches a request, and only that request:
    `claim.secrets.token_unminted`. The hub records the token's accessor (never the token) with the claim
    (`runtime.runtime_claim_token_accessors`, migration 76; a mint whose accessor cannot be recorded revokes the token
    and the claim starts without it), and any replica revokes it when the claim leaves its live states
-   (`claim.secrets.token_unrevoked` when that fails: the row stays). At start the hub revokes the tokens of claims
-   that ended, or vanished, while no replica could (`claim.secrets.tokens_swept`) and drops the rows of expired
-   tokens; the TTL stays the backstop. No token is ever logged. Never to the PR side of a
+   (`claim.secrets.token_unrevoked` when that fails: the row stays). At start, then every
+   `RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS` (default 300), the hub revokes the tokens of claims that ended, or
+   vanished, while no replica could (`claim.secrets.tokens_swept`) and drops the rows of expired tokens; a mint whose
+   claim ended while the token was created revokes it at once (`claim_ended`). The TTL stays the backstop. No token is ever logged. Never to the PR side of a
    fork, nor of a pull request a bot account opened (Dependabot, Renovate, a GitHub App: code nobody in the org
    reviewed; the product reads the author from the Git API and the worker marks the claim `forkPullRequest`, Run and
    suite shards alike, with no maintainer approval asked); to a sandbox only when its caller opens it with `secrets: true` (a review sandbox holds any PR's code).

@@ -13,7 +13,7 @@ const file = (name: string, value: string, mode = 0o600) => {
 };
 const roleIdFile = file('hub-role-id', 'synthetic-role-id');
 const secretIdFile = file('hub-secret-id', 'synthetic-secret-id');
-const config = { address: 'https://runtime-openbao:8200', mount: 'runtime-kv', roleIdFile, secretIdFile, timeoutMs: 1000 };
+const config = { address: 'https://runtime-openbao:8200', mount: 'runtime-kv', roleIdFile, secretIdFile, timeoutMs: 1000, sweepEveryMs: 300_000 };
 
 interface Call {
     method: string;
@@ -212,6 +212,7 @@ describe('a claim token outlives neither its claim nor the replica that minted i
             },
             ended: async (now, limit) =>
                 rows.filter((r) => r.expiresAt <= now || !liveClaims.has(r.claimId)).slice(0, limit).map((r) => ({ claimId: r.claimId, accessor: r.accessor, expired: r.expiresAt <= now })),
+            claimLive: async (claimId) => liveClaims.has(claimId),
         };
     }
 
@@ -247,14 +248,77 @@ describe('a claim token outlives neither its claim nor the replica that minted i
     it('a revoke that failed stays recorded and the next sweep ends it', async () => {
         let down = true;
         const bao = fakeBao((c) => (c.path === '/v1/auth/token/revoke-accessor' && down ? { status: 500 } : undefined));
-        const store = sharedStore(new Set());
+        const live = new Set(['claim-1']);
+        const store = sharedStore(live);
         const tokens = new OpenBaoClaimSecretTokens(config, () => 0, bao.send, store);
         await tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 });
+        live.delete('claim-1');
         await expect(tokens.revoke('claim-1')).rejects.toMatchObject({ code: 'revoke_failed_1' });
         expect(store.rows).toHaveLength(1);
         down = false;
         expect(await tokens.sweep()).toEqual({ revoked: 1, failed: 0 });
         expect(store.rows).toHaveLength(0);
+    });
+
+    it('a mint racing with the release of its claim ends revoked', async () => {
+        const bao = fakeBao();
+        const live = new Set(['claim-1']);
+        const store = sharedStore(live);
+        const tokens = new OpenBaoClaimSecretTokens(config, () => 0, bao.send, store);
+        // The claim ends while its token is being created: the revoke finds no accessor row yet, then the mint records one.
+        const add = store.add;
+        store.add = async (r) => {
+            live.delete('claim-1');
+            await tokens.revoke('claim-1');
+            await add(r);
+        };
+        await expect(tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 })).rejects.toMatchObject({ code: 'claim_ended' });
+        expect(bao.calls.filter((c) => c.path === '/v1/auth/token/revoke-accessor').map((c) => c.body.accessor)).toEqual(['accessor-1']);
+        expect(store.rows).toEqual([]);
+    });
+
+    it('a mint whose claim liveness cannot be read keeps the token recorded, for the sweep', async () => {
+        const bao = fakeBao();
+        const store = sharedStore(new Set(['claim-1']));
+        store.claimLive = async () => Promise.reject(new Error('database down'));
+        await expect(new OpenBaoClaimSecretTokens(config, () => 0, bao.send, store).mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 })).resolves.toMatch(/^s\.claimToken/);
+        expect(store.rows).toHaveLength(1);
+    });
+
+    it('sweeps the tokens of ended claims on an interval, not only at start, and stops with the hub', async () => {
+        jest.useFakeTimers();
+        try {
+            const sweep = jest.fn(async () => ({ revoked: 0, failed: 0 }));
+            const started = await startClaimSecretTokens({ checkModel: async () => undefined, sweep }, { log: () => undefined, sweepEveryMs: 60_000 });
+            expect(sweep).toHaveBeenCalledTimes(1);
+            await jest.advanceTimersByTimeAsync(60_000);
+            expect(sweep).toHaveBeenCalledTimes(2);
+            await jest.advanceTimersByTimeAsync(120_000);
+            expect(sweep).toHaveBeenCalledTimes(4);
+            started.stop();
+            await jest.advanceTimersByTimeAsync(600_000);
+            expect(sweep).toHaveBeenCalledTimes(4);
+            expect(jest.getTimerCount()).toBe(0);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it('a slow sweep is never run twice at once', async () => {
+        jest.useFakeTimers();
+        try {
+            let finish: () => void = () => undefined;
+            const sweep = jest.fn(() => new Promise<{ revoked: number; failed: number }>((resolve) => (finish = () => resolve({ revoked: 0, failed: 0 }))));
+            const started = await startClaimSecretTokens({ checkModel: async () => undefined, sweep }, { log: () => undefined, sweepEveryMs: 60_000 });
+            await jest.advanceTimersByTimeAsync(180_000);
+            expect(sweep).toHaveBeenCalledTimes(1);
+            finish();
+            await jest.advanceTimersByTimeAsync(60_000);
+            expect(sweep).toHaveBeenCalledTimes(2);
+            started.stop();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('a token whose accessor cannot be recorded is revoked at once and never handed out', async () => {
@@ -344,8 +408,15 @@ describe('loadOpenBaoClaimTokensConfig', () => {
     });
     it('reads the hub files and the mount', () => {
         expect(loadOpenBaoClaimTokensConfig({ RUNTIME_OPENBAO_ADDR: 'https://runtime-openbao:8200/', RUNTIME_OPENBAO_ROLE_ID_FILE: 'r', RUNTIME_OPENBAO_SECRET_ID_FILE: 's' })).toEqual({
-            address: 'https://runtime-openbao:8200', mount: 'runtime-kv', roleIdFile: 'r', secretIdFile: 's', timeoutMs: 5000,
+            address: 'https://runtime-openbao:8200', mount: 'runtime-kv', roleIdFile: 'r', secretIdFile: 's', timeoutMs: 5000, sweepEveryMs: 300_000,
         });
+    });
+    it('reads the claim token sweep interval, within bounds', () => {
+        const base = { RUNTIME_OPENBAO_ADDR: 'https://runtime-openbao:8200', RUNTIME_OPENBAO_ROLE_ID_FILE: 'r', RUNTIME_OPENBAO_SECRET_ID_FILE: 's' };
+        expect(loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS: '60' })?.sweepEveryMs).toBe(60_000);
+        expect(() => loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS: '5' })).toThrow('RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS');
+        expect(() => loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS: '7200' })).toThrow('RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS');
+        expect(() => loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS: 'often' })).toThrow('RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS');
     });
     it('refuses a mount the shipped policies do not name: they hard-code runtime-kv', () => {
         const base = { RUNTIME_OPENBAO_ADDR: 'https://runtime-openbao:8200', RUNTIME_OPENBAO_ROLE_ID_FILE: 'r', RUNTIME_OPENBAO_SECRET_ID_FILE: 's' };

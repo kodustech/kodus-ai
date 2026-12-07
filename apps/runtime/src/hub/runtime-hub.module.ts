@@ -81,7 +81,7 @@ type ClaimSecretTokensAtStart = { tokens: OpenBaoClaimSecretTokens; stop(): void
                 if (secretsPool && !openBao) logger.write('warn', 'RUNTIME_OPENBAO_ADDR is not set: a cell that holds no OpenBao identity gets claims without the secrets token, and its injector refuses their secrets.');
                 if (!openBao) return null;
                 const tokens = new OpenBaoClaimSecretTokens(openBao, Date.now, undefined, new PgClaimTokenAccessors(pool));
-                const started = await startClaimSecretTokens(tokens, { log: (level, msg, fields) => logger.write(level, msg, fields) });
+                const started = await startClaimSecretTokens(tokens, { log: (level, msg, fields) => logger.write(level, msg, fields), sweepEveryMs: openBao.sweepEveryMs });
                 return { tokens, stop: started.stop };
             },
         },
