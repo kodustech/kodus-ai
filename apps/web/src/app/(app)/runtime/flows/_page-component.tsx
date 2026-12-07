@@ -8,7 +8,6 @@ import {
 } from "@components/runtime/empty-state";
 import { ProofHeader } from "@components/runtime/proof-header";
 import { StatusChip } from "@components/runtime/status-chip";
-import { Button } from "@components/ui/button";
 import {
     Command,
     CommandEmpty,
@@ -61,7 +60,6 @@ import {
     ArrowUpRightIcon,
     CheckIcon,
     ChevronsUpDownIcon,
-    PlusIcon,
 } from "lucide-react";
 import { parseAsStringLiteral, useQueryState } from "nuqs";
 import { cn } from "src/core/utils/components";
@@ -493,7 +491,6 @@ export const ProofFlowsPage = () => {
         "tab",
         parseAsStringLiteral(["flows", "runs"] as const).withDefault("flows"),
     );
-    const [createOpen, setCreateOpen] = useState(false);
 
     const envList = environments.data ?? [];
     const activeEnv =
@@ -528,16 +525,7 @@ export const ProofFlowsPage = () => {
             <ProofHeader
                 actions={
                     canManage && activeEnv ? (
-                        <div className="flex gap-2">
-                            <SyncFromRepo id={activeEnv.environmentId} />
-                            <Button
-                                variant="primary"
-                                size="md"
-                                onClick={() => setCreateOpen(true)}>
-                                <PlusIcon className="size-4" />
-                                New flow
-                            </Button>
-                        </div>
+                        <SyncFromRepo id={activeEnv.environmentId} />
                     ) : undefined
                 }
             />
@@ -545,11 +533,6 @@ export const ProofFlowsPage = () => {
                 {environments.isPending ? (
                     <div className="flex flex-col gap-4">
                         <Skeleton className="h-10 w-64 rounded-xl" />
-                        <div className="grid gap-3 sm:grid-cols-3">
-                            <Skeleton className="h-20 rounded-xl" />
-                            <Skeleton className="h-20 rounded-xl" />
-                            <Skeleton className="h-20 rounded-xl" />
-                        </div>
                         <Skeleton className="h-56 w-full rounded-xl" />
                     </div>
                 ) : environments.isError ? (
@@ -618,8 +601,7 @@ export const ProofFlowsPage = () => {
                                 id={activeEnv.environmentId}
                                 manage={canManage}
                                 repos={repoOptions}
-                                createOpen={createOpen}
-                                onCreateOpenChange={setCreateOpen}
+                                hideSync
                             />
                         )}
                         {activeEnv && tab === "runs" && (

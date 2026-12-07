@@ -66,7 +66,7 @@ it("shows an unmapped quarantined spec and requests an audited release", async (
     );
 
     expect(
-        await screen.findByText("Empty Flow", { selector: "strong" }),
+        await screen.findByRole("button", { name: /Empty Flow/ }),
     ).toBeInTheDocument();
     expect(await screen.findByText("2 / 3 on main")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "History" }));
@@ -112,61 +112,69 @@ it("requests repository discovery for the selected environment", async () => {
     );
 });
 
-it("finds specs beyond the first page and offers a custom path", async () => {
+it("filters specs when clicking a flow pill", async () => {
     const request = suiteCatalogRequest as jest.Mock;
-    global.ResizeObserver = class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-    };
-    HTMLElement.prototype.scrollIntoView = jest.fn();
-    const member = { repositoryId: "repo", spec: "mapped.spec.ts" };
-    const flow = {
-        flowId: "flow",
-        version: 1,
-        name: "Cart",
-        description: "",
-        health: { totalSpecs: 1, quarantinedCount: 0 },
-        specs: [member],
-    };
-    const tracked = (spec: string) => ({
-        ...member,
-        spec,
-        state: "active",
-        flows: [],
-        version: 0,
-        greenStreak: 0,
-    });
     request.mockImplementation(async (_id, path) => {
-        if (path.startsWith("flows?")) return { items: [flow], total: 1 };
-        const offset = new URLSearchParams(path.split("?")[1]).get("offset");
+        if (path.startsWith("flows?")) {
+            return {
+                total: 2,
+                items: [
+                    {
+                        flowId: "flow-cart",
+                        version: 1,
+                        name: "Cart",
+                        description: "",
+                        health: { totalSpecs: 1, quarantinedCount: 0 },
+                        specs: [{ repositoryId: "repo", spec: "cart.spec.ts" }],
+                    },
+                    {
+                        flowId: "flow-auth",
+                        version: 1,
+                        name: "Auth",
+                        description: "",
+                        health: { totalSpecs: 1, quarantinedCount: 1 },
+                        specs: [{ repositoryId: "repo", spec: "auth.spec.ts" }],
+                    },
+                ],
+            };
+        }
         return {
-            items: [tracked(offset === "0" ? member.spec : "later.spec.ts")],
             total: 2,
+            items: [
+                {
+                    repositoryId: "repo",
+                    spec: "cart.spec.ts",
+                    state: "active",
+                    version: 1,
+                    greenStreak: 0,
+                    flows: [{ flowId: "flow-cart", name: "Cart" }],
+                },
+                {
+                    repositoryId: "repo",
+                    spec: "auth.spec.ts",
+                    state: "quarantined",
+                    version: 1,
+                    greenStreak: 0,
+                    flows: [{ flowId: "flow-auth", name: "Auth" }],
+                },
+            ],
         };
     });
+
     render(
         <QueryClientProvider client={new QueryClient()}>
-            <ProofFlows
-                id="picker"
-                manage
-                repos={[{ repositoryId: "repo", label: "Repo" }]}
-            />
+            <ProofFlows id="env-filter" manage />
         </QueryClientProvider>,
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
-    const picker = screen.getByRole("combobox", { name: "Spec path" });
-    fireEvent.click(picker);
-    const option = await screen.findByRole("option", { name: "later.spec.ts" });
-    expect(screen.queryByRole("option", { name: member.spec })).toBeNull();
-    fireEvent.click(option);
-    expect(picker).toHaveTextContent("later.spec.ts");
-    fireEvent.click(picker);
-    fireEvent.change(screen.getByPlaceholderText("Search specs"), {
-        target: { value: "manual.py" },
-    });
-    fireEvent.click(
-        await screen.findByRole("option", { name: "Map 'manual.py'" }),
-    );
-    expect(picker).toHaveTextContent("manual.py");
+
+    expect(await screen.findByText("cart.spec.ts")).toBeInTheDocument();
+    expect(screen.getByText("auth.spec.ts")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Cart/ }));
+    expect(screen.getByText("cart.spec.ts")).toBeInTheDocument();
+    expect(screen.queryByText("auth.spec.ts")).toBeNull();
+
+    // Clicking the active flow pill clears the filter
+    fireEvent.click(screen.getByRole("button", { name: /Cart/ }));
+    expect(screen.getByText("auth.spec.ts")).toBeInTheDocument();
 });
