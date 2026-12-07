@@ -23,8 +23,8 @@ export interface OpenBaoSecretVaultConfig {
     secretIdFile: string;
     timeoutMs: number;
     /**
-     * Waits before sending again a request OpenBao never applied: no connection opened, or 503 (sealed, standby,
-     * no active node). Their sum covers an HA failover (the Postgres HA lock's 15 s TTL). Default RETRY_DELAYS_MS.
+     * Waits before sending a request again through a restart or an HA failover: a connection error, 5xx or 429.
+     * Their sum covers the Postgres HA lock's 15 s TTL. Default RETRY_DELAYS_MS.
      */
     retryDelaysMs?: readonly number[];
 }
@@ -104,9 +104,11 @@ export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
         return this.logged('writeEnvironment', organizationId, async () => {
             const secretId = this.segment(ref + '-v' + version);
             const path = `/v1/${this.config.mount}/data/runtime/${this.segment(organizationId)}/${this.segment(environmentId)}/${secretId}`;
+            // Check-and-set 0: a second copy of a write that landed is refused, so this one is resent only when
+            // OpenBao never got it.
             const res = await this.authed('POST', path, 'application/json', {
                 options: { cas: 0 }, data: { organizationId, environmentId, secretId, value, expiresAt: '9999-12-31T23:59:59Z' },
-            });
+            }, false);
             if (res.status !== 200) throw new RuntimeSecretVaultUnavailableError(`environment write answered ${res.status}`);
         });
     }
@@ -147,12 +149,12 @@ export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
         return encodeURIComponent(id);
     }
 
-    private async authed(method: string, path: string, contentType?: string, body?: unknown): Promise<BaoResponse> {
-        let res = await this.call(method, path, await this.login(), contentType, body);
+    private async authed(method: string, path: string, contentType?: string, body?: unknown, idempotent = true): Promise<BaoResponse> {
+        let res = await this.call(method, path, await this.login(), contentType, body, idempotent);
         if (res.status === 403 || res.status === 401) {
             // The token was revoked or the role rotated: one fresh login.
             this.token = undefined;
-            res = await this.call(method, path, await this.login(), contentType, body);
+            res = await this.call(method, path, await this.login(), contentType, body, idempotent);
         }
         return res;
     }
@@ -176,17 +178,22 @@ export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
         return this.token.value;
     }
 
-    /** One request, sent again only when OpenBao cannot have applied it (OpenBaoNotReachedError, 503), within retryDelaysMs. */
-    private async call(method: string, path: string, token: string | undefined, contentType?: string, body?: unknown): Promise<BaoResponse> {
+    /**
+     * One request, sent again within retryDelaysMs on a connection error, 5xx or 429 (a restart, a failover, a
+     * standby with no active node). Not idempotent: only what OpenBao never got (no connection, 503, 429).
+     */
+    private async call(method: string, path: string, token: string | undefined, contentType?: string, body?: unknown, idempotent = true): Promise<BaoResponse> {
         const delays = this.config.retryDelaysMs ?? RETRY_DELAYS_MS;
+        const again = (status: number) => status === 429 || status === 503 || (idempotent && status >= 500 && status <= 599);
         for (let attempt = 0; ; attempt++) {
             let res: BaoResponse | undefined;
             try {
                 res = await this.send(method, path, token, contentType, body);
             } catch (e) {
-                if (!(e instanceof OpenBaoNotReachedError) || attempt >= delays.length) throw e;
+                const retryable = e instanceof OpenBaoNotReachedError || (idempotent && e instanceof RuntimeSecretVaultUnavailableError && e.message === 'unreachable');
+                if (!retryable || attempt >= delays.length) throw e;
             }
-            if (res && (res.status !== 503 || attempt >= delays.length)) return res;
+            if (res && (!again(res.status) || attempt >= delays.length)) return res;
             await new Promise((r) => setTimeout(r, delays[attempt]));
         }
     }

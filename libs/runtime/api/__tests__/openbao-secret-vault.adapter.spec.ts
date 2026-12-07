@@ -65,10 +65,11 @@ describe('OpenBaoSecretVault when OpenBao is unavailable', () => {
     });
 });
 
-// An HA failover: until the standby takes the lock (up to its 15 s TTL) the address refuses connections or answers
-// 503. A request OpenBao never received, or refused with 503, is sent again after a short wait, within a bound;
-// anything that may have been applied is not.
-describe('OpenBaoSecretVault retries only what OpenBao never applied', () => {
+// An HA failover: until the standby takes the lock (up to its 15 s TTL) the address refuses connections, resets them
+// or answers 5xx/429. Those are sent again after a short wait, within a bound. A write that may already have been
+// applied is resent only when doing it twice is harmless: the environment credential write (check-and-set 0) is
+// resent only when OpenBao never got it (no connection, 503, 429).
+describe('OpenBaoSecretVault resends through a failover, within a bound', () => {
     let dir: string;
     beforeAll(() => {
         dir = mkdtempSync(join(tmpdir(), 'bao-vault-retry-'));
@@ -99,12 +100,13 @@ describe('OpenBaoSecretVault retries only what OpenBao never applied', () => {
         return { v, paths, logger };
     };
     const write = (v: OpenBaoSecretVault) => v.write('org-a', 'npm_token', { value: VALUE, hosts: ['npm.corp.example'] });
+    const writeEnvironment = (v: OpenBaoSecretVault) => v.writeEnvironment('org-a', 'env-1', '0b8f2d5e-8c1d-4f55-9a1e-3c2a6f0d9b11', 1, VALUE);
 
-    it('a connection that never opened and a 503 (sealed, standby) are sent again, and the write lands', async () => {
-        const { v, paths, logger } = scripted(['not_connected', { status: 503 }, LOGIN, 'not_connected', { status: 204 }]);
+    it('no connection, a reset after sending, 503, 500 and 429 are sent again, and the write lands', async () => {
+        const { v, paths, logger } = scripted(['not_connected', { status: 503 }, LOGIN, 'lost_after_send', { status: 500 }, { status: 429 }, { status: 204 }]);
         await expect(write(v)).resolves.toBeUndefined();
         expect(paths.filter((p) => p.endsWith('/approle/login'))).toHaveLength(3);
-        expect(paths.filter((p) => p.includes('/secrets/'))).toHaveLength(2);
+        expect(paths.filter((p) => p.includes('/secrets/'))).toHaveLength(4);
         expect(logger.error).not.toHaveBeenCalled();
     });
 
@@ -116,12 +118,21 @@ describe('OpenBaoSecretVault retries only what OpenBao never applied', () => {
         expect(logger.error.mock.calls[0][0]).toMatchObject({ metadata: { operation: 'write', cause: 'unreachable' } });
     });
 
-    it('a request that may have reached OpenBao (lost after sending, a 500) is not sent again', async () => {
+    it('a 4xx answer is the store refusing, not a failover: not sent again', async () => {
+        const { v, paths } = scripted([LOGIN, { status: 400 }]);
+        await expect(write(v)).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
+        expect(paths).toHaveLength(2);
+    });
+
+    it('the environment credential write is resent only when OpenBao never got it', async () => {
+        const never = scripted([LOGIN, 'not_connected', { status: 503 }, { status: 429 }, { status: 200 }]);
+        await expect(writeEnvironment(never.v)).resolves.toBeUndefined();
+        expect(never.paths).toHaveLength(5);
         const lost = scripted([LOGIN, 'lost_after_send']);
-        await expect(write(lost.v)).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
+        await expect(writeEnvironment(lost.v)).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
         expect(lost.paths).toHaveLength(2);
         const failed = scripted([LOGIN, { status: 500 }]);
-        await expect(write(failed.v)).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
+        await expect(writeEnvironment(failed.v)).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
         expect(failed.paths).toHaveLength(2);
     });
 });
