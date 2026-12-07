@@ -226,7 +226,10 @@ export class ProjectionEnvironmentReader implements RuntimeEnvironmentReader {
             organizationId,
             teamId: run?.team_id ?? '',
             repositoryId: run?.repository_id ?? setup?.repositoryId ?? '',
-            ...(ready?.key ? { setupKey: ready.key, configurationRevision: ready.configurationRevision, servingRecipe: {sha:ready.sha,recipe:ready.recipe} } : {}),
+            ...(ready?.key ? { setupKey: ready.key } : {}),
+            ...(ready?.key && ready.configurationRevision !== undefined ? { configurationRevision: ready.configurationRevision } : {}),
+            // Only a setup that recorded its commit or recipe names one: an empty object would stop the suite falling back to the stored setup.
+            ...(ready?.key && (ready.sha || ready.recipe) ? { servingRecipe: { sha: ready.sha, recipe: ready.recipe } } : {}),
             ...(imageId ? { imageId } : {}),
             ...(expose?.length ? { expose } : {}),
         };
