@@ -92,26 +92,30 @@ function PaginationBar({
 }) {
     if (total <= PAGE_SIZE && page === 0) return null;
     const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const btnClass =
+        "border-card-lv3/60 text-text-secondary hover:bg-card-lv2 hover:text-text-primary cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40";
     return (
-        <nav className="flex items-center justify-between pt-2 text-xs">
-            <span className="text-text-tertiary">
-                Page {page + 1} of {totalPages} · {total} total
+        <nav
+            aria-label="Pagination"
+            className="border-card-lv3/40 flex items-center justify-between border-t pt-3 text-xs">
+            <span className="text-text-tertiary tabular-nums">
+                Page {page + 1} of {totalPages} · {total}
             </span>
-            <div className="flex items-center gap-2">
-                <Button
-                    variant="secondary"
-                    size="sm"
+            <div className="flex items-center gap-1.5">
+                <button
+                    type="button"
+                    className={btnClass}
                     disabled={page === 0}
                     onClick={() => onChange(page - 1)}>
                     Previous
-                </Button>
-                <Button
-                    variant="secondary"
-                    size="sm"
+                </button>
+                <button
+                    type="button"
+                    className={btnClass}
                     disabled={(page + 1) * PAGE_SIZE >= total}
                     onClick={() => onChange(page + 1)}>
                     Next
-                </Button>
+                </button>
             </div>
         </nav>
     );
@@ -674,41 +678,39 @@ function SpecRow({
 
     return (
         <>
-            <TableRow>
-                <TableCell className="max-w-md">
+            <TableRow className="group">
+                <TableCell className="max-w-md py-2.5">
                     <div className="flex flex-col gap-0.5">
                         <span className="text-text-primary font-mono text-xs break-all">
                             {spec.spec}
                         </span>
-                        <span className="text-text-tertiary text-xs">
-                            {repoLabel}
-                        </span>
+                        {repos.length > 1 && (
+                            <span className="text-text-tertiary text-[11px]">
+                                {repoLabel}
+                            </span>
+                        )}
                     </div>
                 </TableCell>
-                <TableCell>
+                <TableCell className="py-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <StatusChip
+                            tone={isQuarantined ? "warning" : "success"}>
+                            {isQuarantined ? "Quarantined" : "Active"}
+                        </StatusChip>
+                        {isQuarantined && (
+                            <span className="text-text-secondary text-xs tabular-nums">
+                                {spec.greenStreak} / 3 on main
+                            </span>
+                        )}
+                        {(spec.reason || spec.lastStatus) && (
+                            <span className="text-text-tertiary text-xs">
+                                {spec.reason ?? spec.lastStatus}
+                            </span>
+                        )}
+                    </div>
+                </TableCell>
+                <TableCell className="py-2.5">
                     <div className="flex flex-col gap-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                            <StatusChip
-                                tone={isQuarantined ? "warning" : "success"}>
-                                {isQuarantined ? "Quarantined" : "Active"}
-                            </StatusChip>
-                            {isQuarantined && (
-                                <span className="text-text-secondary text-xs tabular-nums">
-                                    {spec.greenStreak} / 3 on main
-                                </span>
-                            )}
-                        </div>
-                        <span className="text-text-tertiary text-xs">
-                            {spec.reason
-                                ? spec.reason
-                                : spec.lastStatus
-                                  ? `Last run: ${spec.lastStatus}`
-                                  : "Not observed yet"}
-                        </span>
-                    </div>
-                </TableCell>
-                <TableCell>
-                    <div className="flex flex-col gap-1.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                             {spec.flows.length > 0 ? (
                                 spec.flows.map((f) => (
@@ -720,18 +722,18 @@ function SpecRow({
                                 ))
                             ) : (
                                 <span className="text-text-tertiary text-xs">
-                                    Unmapped
+                                    —
                                 </span>
                             )}
+                            {manage && flows.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowFlows((v) => !v)}
+                                    className="text-text-tertiary hover:text-text-primary cursor-pointer px-1 text-xs transition-colors">
+                                    {showFlows ? "Done" : "Edit"}
+                                </button>
+                            )}
                         </div>
-                        {manage && flows.length > 0 && (
-                            <button
-                                type="button"
-                                onClick={() => setShowFlows((v) => !v)}
-                                className="text-primary-light w-fit text-xs hover:underline">
-                                {showFlows ? "Done" : "Edit flows"}
-                            </button>
-                        )}
                         {manage && showFlows && (
                             <div className="bg-card-lv2 border-card-lv3 mt-1 flex flex-col gap-1.5 rounded-lg border p-2.5">
                                 {flows.map((f) => {
@@ -793,22 +795,25 @@ function SpecRow({
                         )}
                     </div>
                 </TableCell>
-                <TableCell className="text-right">
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setShowHistory((v) => !v)}>
-                            <HistoryIcon className="size-3.5" />
+                <TableCell className="py-2.5 text-right">
+                    <div className="flex items-center justify-end gap-1">
+                        <button
+                            type="button"
+                            onClick={() => setShowHistory((v) => !v)}
+                            className="text-text-secondary hover:bg-card-lv2 hover:text-text-primary cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors">
                             History
-                        </Button>
+                        </button>
                         {manage && (
-                            <Button
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => setShowAudit((v) => !v)}>
+                            <button
+                                type="button"
+                                onClick={() => setShowAudit((v) => !v)}
+                                className={
+                                    isQuarantined
+                                        ? "text-text-secondary hover:bg-card-lv2 hover:text-text-primary cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors"
+                                        : "text-text-secondary hover:bg-warning/10 hover:text-warning cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors"
+                                }>
                                 {isQuarantined ? "Release" : "Quarantine"}
-                            </Button>
+                            </button>
                         )}
                     </div>
                 </TableCell>
@@ -1090,10 +1095,9 @@ export function ProofFlows({
             {/* Specs & Quarantine section */}
             <RuntimeSection
                 id="specs-quarantine"
-                title="Specs & Quarantine"
-                description="Quarantined specs keep running non-blocking on pull requests and release automatically after 3 consecutive clean runs on main."
+                title="Specs"
                 aside={
-                    <div className="flex flex-wrap items-center gap-1">
+                    <div className="bg-card-lv2 inline-flex rounded-lg p-0.5 text-xs">
                         {(
                             [
                                 ["all", "All"],
@@ -1106,10 +1110,10 @@ export function ProofFlows({
                                 key={key}
                                 type="button"
                                 onClick={() => setSpecFilter(key)}
-                                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                                className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                                     specFilter === key
-                                        ? "bg-card-lv3 text-text-primary"
-                                        : "text-text-tertiary hover:text-text-secondary"
+                                        ? "bg-card-lv1 text-text-primary shadow-xs"
+                                        : "text-text-secondary hover:text-text-primary"
                                 }`}>
                                 {label}
                             </button>
