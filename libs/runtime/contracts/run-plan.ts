@@ -524,6 +524,11 @@ export const RunPlanRequestSchema = z.strictObject({
     targets: z.array(z.strictObject({ service: z.string().min(1).max(128), port: z.number().int().min(1).max(65_535), kind: z.string().min(1).max(32) })).max(32),
     /** The probe roles the recipe declares (docs/runtime/probe-roles.md); absent: none. */
     roles: z.array(RunPlanRoleSchema).max(8).optional(),
+    /**
+     * The recipe declares the test user's login (docs/runtime/environment-login.md): every browser probe signs in before
+     * its steps. Only where it signs in and what shows once signed in; never a selector it fills or a credential. Absent: none.
+     */
+    browserLogin: z.strictObject({ path: z.string().min(1).max(2_048), signedInSelector: z.string().min(1).max(1_024) }).optional(),
     /** Commands the agent may still ask for. */
     browserExploration: z.strictObject({ v: z.literal(1), left: z.number().int().min(0).max(BROWSER_EXPLORE_LIMITS.rounds) }).optional(),
     browserObservations: z.array(z.strictObject({ request: BrowserExploreRequestSchema, result: BrowserExploreResultSchema })).max(BROWSER_EXPLORE_LIMITS.rounds).optional(),

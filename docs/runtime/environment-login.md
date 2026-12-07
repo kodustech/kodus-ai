@@ -54,6 +54,11 @@ login:
    cookie in a zip). Its HAR is rewritten before it leaves the runner: `Cookie`, `Set-Cookie` and `Authorization` values and
    every cookie list are blanked and both values are masked; a HAR the runner cannot read is dropped.
 
+The planner is told a login exists, by `browserLogin` on the run-plan request (`path` and `signedInSelector` only, from
+`RunRoles.loginForPlanner`): on a UI change it plans a screen behind the login as signed in, starting at that screen's route.
+Without a declared login, it puts a screen only signed-in users see in cannotProve with the reason "the environment declares
+no test login (login: in .kodus/workspace.yaml)", so the developer is told what to add.
+
 The planner never sees the values and never writes the login: a browser probe it writes with a `login` is refused by the plan
 check (`checkPlanSubmission`) and by `prepareRole`, and neither message repeats it.
 
@@ -87,6 +92,5 @@ Like roles, the login is withheld from a Run whose PR comes from a fork or whose
   (`login_command` and `storageState` in the proposal).
 - The session lives in one round: each browser round signs in again. Nothing is shared between sides or Runs.
 - The exploration pass (`browser-runner/explore-job.mjs`) does not sign in yet.
-- The planner is not told a login exists; it plans the screen's steps as if already signed in.
 - A login failure ends the round as a runner failure; reporting it as missing authenticated coverage in the comment (as
   `not_authenticated` does for http probes) is not wired.

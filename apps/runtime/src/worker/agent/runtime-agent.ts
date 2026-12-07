@@ -221,6 +221,7 @@ export class RuntimeAgent {
             targets: (input.targets ?? []).slice(0, 32),
             // The credentials the routes need: the name, the header and the variable's NAME, never a value.
             ...(input.roles ? { roles: Object.entries(input.roles.roles).map(([name, r]) => ({ name, header: r.header, ...(r.scheme ? { scheme: r.scheme } : {}), env: r.env })) } : {}),
+            ...(input.roles?.loginForPlanner() ? { browserLogin: input.roles.loginForPlanner() } : {}),
         };
         const empty = (reason: string): AgentPlan => ({
             probes: [],

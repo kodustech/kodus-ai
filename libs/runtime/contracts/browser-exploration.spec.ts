@@ -40,6 +40,11 @@ describe('local browser exploration boundary', () => {
         const base = { runId: '11111111-1111-4111-8111-111111111111', round: 0, entryPoints: [], changedPaths: [], diff: '', targets: [], execLeft: 5, observations: [] };
         expect(RunPlanRequestSchema.parse(base)).toEqual(base);
         expect(RunPlanRequestSchema.parse({ ...base, browserExploration: { v: 1, left: 2 }, browserObservations: [{ request, result }] })).toMatchObject({ browserExploration: { v: 1, left: 2 } });
+        // The recipe's login reaches the planner as where it signs in and what shows once signed in: never a credential.
+        const signedIn = { ...base, browserLogin: { path: '/login', signedInSelector: '[data-testid=user-menu]' } };
+        expect(RunPlanRequestSchema.parse(signedIn)).toEqual(signedIn);
+        expect(RunPlanRequestSchema.safeParse({ ...base, browserLogin: { ...signedIn.browserLogin, password: 'not-for-the-model' } }).success).toBe(false);
+        expect(RunPlanRequestSchema.safeParse({ ...base, browserLogin: { ...signedIn.browserLogin, emailSelector: 'input[name=email]' } }).success).toBe(false);
         const explore = { status: 'explore_browser', request, usage: { inputTokens: 0, outputTokens: 0 }, steps: 1 };
         expect(RunPlanResponseSchema.parse(explore)).toEqual(explore);
         expect(RunPlanResponseSchema.safeParse({ ...explore, plan: { probes: [] } }).success).toBe(false);

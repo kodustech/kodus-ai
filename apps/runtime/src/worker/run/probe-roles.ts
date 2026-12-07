@@ -68,6 +68,11 @@ export class RunRoles {
         }
     }
 
+    /** What the planner is told of the recipe's login: where it signs in and what shows once signed in. Undefined: none declared. */
+    loginForPlanner(): { path: string; signedInSelector: string } | undefined {
+        return this.login ? { path: this.login.path, signedInSelector: this.login.signedInSelector } : undefined;
+    }
+
     /** Every string of `value`, deeply, with every form of every role value read so far masked. A value with none is returned as it is. */
     redact<T>(value: T): T {
         if (!this.values.size) return value;

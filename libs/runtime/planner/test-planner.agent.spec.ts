@@ -152,6 +152,31 @@ describe('planTests on the harness (the Grafana PR)', () => {
         expect(state.browserExplore?.request.target).toEqual({ service: 'web', port: 8080 });
     });
 
+    // Behavior: a UI change on an app whose recipe declares the test user's login is planned signed in: the planner is told
+    // every browser probe signs in before its steps, so a screen behind the login is reachable, not a cannotProve.
+    it('tells the planner that browser probes start signed in when the recipe declares a login, with no credential value', () => {
+        const ui = { changedPaths: ['src/profile/LoginsSection.vue'], entryPoints: [{ id: 'unmapped:src/profile/LoginsSection.vue', kind: 'unmapped' as const }] };
+        const prompt = testPlannerPrompt({ repositoryName: 'repo', baseSha: 'a'.repeat(40), request: request({ ...ui, browserLogin: { path: '/login', signedInSelector: '[data-testid=user-menu]' } }) });
+        expect(prompt).toContain('Every browser probe signs in as the environment\'s test user before its first step');
+        expect(prompt).toContain('"path":"/login"');
+        expect(prompt).toContain('"signedInSelector":"[data-testid=user-menu]"');
+        expect(prompt).toContain('never goto the login page or fill its form');
+        expect(prompt).not.toContain('declares no test login');
+    });
+
+    // Behavior: without a declared login, a screen behind one is reported with the fix the developer can make, not a silent cannotProve.
+    it('tells the planner, on a UI change with no declared login, to name the missing recipe login in cannotProve', () => {
+        const ui = { changedPaths: ['src/profile/LoginsSection.vue'], entryPoints: [{ id: 'unmapped:src/profile/LoginsSection.vue', kind: 'unmapped' as const }] };
+        const prompt = testPlannerPrompt({ repositoryName: 'repo', baseSha: 'a'.repeat(40), request: request(ui) });
+        expect(prompt).toContain('The recipe declares no test login');
+        expect(prompt).toContain('the environment declares no test login (login: in .kodus/workspace.yaml)');
+        expect(prompt).not.toContain('Every browser probe signs in');
+        // Not a UI change: neither line.
+        const api = testPlannerPrompt({ repositoryName: 'repo', baseSha: 'a'.repeat(40), request: request() });
+        expect(api).not.toContain('declares no test login');
+        expect(api).not.toContain('Every browser probe signs in');
+    });
+
     // Behavior: the planner learns the roles by name, header and variable NAME, so it can set `role` and write "$ENV" in a command; never a value.
     it('lists the probe roles with their header and variable name, and teaches the shell variable', () => {
         const roles = [{ name: 'admin', header: 'X-Admin-Token', env: 'ADMIN_TOKEN' }, { name: 'user', header: 'Authorization', scheme: 'Bearer', env: 'API_TOKEN' }];

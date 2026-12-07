@@ -86,6 +86,21 @@ describe('RuntimeAgent and probe roles', () => {
         expect(JSON.stringify(p.calls)).not.toContain(SECRET);
     });
 
+    // docs/runtime/environment-login.md: the planner plans a screen behind the login as signed in, told only where the
+    // login is and what shows once signed in; the selectors it fills and the credential never reach it.
+    it('tells the planner the recipe declares a login by its path and signed-in selector, and nothing else of it', async () => {
+        const login = { path: '/login', email: { value: 'qa-user@example.test' }, password: { service: 'app', env: 'E2E_PASSWORD' }, emailSelector: 'input[name=email]', passwordSelector: 'input[type=password]', submitSelector: 'button[type=submit]', signedInSelector: '[data-testid=user-menu]' };
+        const p = planner([planned('admin')]);
+        await new RuntimeAgent(noLlm, machine(), p.client).plan({ ...input, roles: runRolesOf(ROLES, undefined, login as any) });
+        const body = RunPlanRequestSchema.parse(p.calls[0].body);
+        expect(body.browserLogin).toEqual({ path: '/login', signedInSelector: '[data-testid=user-menu]' });
+        expect(JSON.stringify(p.calls)).not.toContain('qa-user@example.test');
+        expect(JSON.stringify(p.calls)).not.toContain('E2E_PASSWORD');
+        const without = planner([planned('admin')]);
+        await new RuntimeAgent(noLlm, machine(), without.client).plan({ ...input, roles: runRolesOf(ROLES) });
+        expect(RunPlanRequestSchema.parse(without.calls[0].body).browserLogin).toBeUndefined();
+    });
+
     it('masks the value out of what an exploration command printed before the model reads it', async () => {
         const p = planner([{ status: 'explore', commands: ['curl -s -H "X-Admin-Token: $ADMIN_TOKEN" http://app:3000/admin/orders'], usage, steps: 1 } as any, planned('admin')]);
         const m = machine();
