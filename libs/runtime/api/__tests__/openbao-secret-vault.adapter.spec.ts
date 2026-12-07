@@ -1,10 +1,13 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { execFileSync } from 'child_process';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import type { IncomingMessage, ServerResponse } from 'http';
+import { createServer as createHttpsServer } from 'https';
 import { createServer, type Server } from 'net';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { RuntimeSecretVaultUnavailableError } from '../domain/secrets';
-import { OpenBaoNotReachedError, OpenBaoSecretVault } from '../infrastructure/openbao-secret-vault.adapter';
+import { loadOpenBaoSecretVaultConfig, OpenBaoNotReachedError, OpenBaoSecretVault } from '../infrastructure/openbao-secret-vault.adapter';
 
 // OpenBao down or refusing (docs/runtime/sandbox.md "Secrets: OpenBao"): the API answers 503, and the operator
 // sees why in one JSON log line on stdout, with the operation and a fixed cause, never the value or a credential.
@@ -134,5 +137,110 @@ describe('OpenBaoSecretVault resends through a failover, within a bound', () => 
         const failed = scripted([LOGIN, { status: 500 }]);
         await expect(writeEnvironment(failed.v)).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
         expect(failed.paths).toHaveLength(2);
+    });
+});
+
+const hasOpenssl = (() => {
+    try {
+        execFileSync('openssl', ['version'], { stdio: 'ignore' });
+        return true;
+    } catch {
+        return false;
+    }
+})();
+
+/** A self-signed CA (no ca given) or a leaf it signs, for 127.0.0.1, made with openssl under dir. */
+function opensslCert(dir: string, name: string, ca: string | undefined, usage: 'serverAuth' | 'clientAuth'): void {
+    const run = (args: string[]) => execFileSync('openssl', args, { cwd: dir, stdio: 'ignore' });
+    if (ca === undefined) {
+        run(['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', `${name}.key`, '-out', `${name}.pem`, '-days', '1', '-subj', `/CN=${name}`, '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign']);
+        return;
+    }
+    writeFileSync(join(dir, `${name}.ext`), `basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=${usage}\nsubjectAltName=IP:127.0.0.1\n`);
+    run(['req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', `${name}.key`, '-out', `${name}.csr`, '-subj', `/CN=${name}`]);
+    run(['x509', '-req', '-in', `${name}.csr`, '-CA', `${ca}.pem`, '-CAkey', `${ca}.key`, '-CAcreateserial', '-days', '1', '-extfile', `${name}.ext`, '-out', `${name}.pem`]);
+}
+
+/**
+ * An OpenBao stand-in that requires a client certificate of clients-ca: the material (server-ca, server, clients-ca,
+ * a client leaf named `client`, and `stranger` from another CA) and the server, which answers handler.
+ */
+async function mtlsServer(client: string, handler: (req: IncomingMessage, res: ServerResponse) => void) {
+    const dir = mkdtempSync(join(tmpdir(), 'bao-mtls-'));
+    opensslCert(dir, 'server-ca', undefined, 'serverAuth');
+    opensslCert(dir, 'server', 'server-ca', 'serverAuth');
+    opensslCert(dir, 'clients-ca', undefined, 'clientAuth');
+    opensslCert(dir, client, 'clients-ca', 'clientAuth');
+    opensslCert(dir, 'other-ca', undefined, 'clientAuth');
+    opensslCert(dir, 'stranger', 'other-ca', 'clientAuth');
+    const server = createHttpsServer(
+        { key: readFileSync(join(dir, 'server.key')), cert: readFileSync(join(dir, 'server.pem')), ca: readFileSync(join(dir, 'clients-ca.pem')), requestCert: true, rejectUnauthorized: true },
+        handler,
+    );
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const pair = { cert: join(dir, 'presented.pem'), key: join(dir, 'presented.key') };
+    return {
+        dir,
+        address: `https://127.0.0.1:${(server.address() as { port: number }).port}`,
+        serverCa: readFileSync(join(dir, 'server-ca.pem'), 'utf8'),
+        pair,
+        /** Puts a leaf's pair where the client reads it, as a renewal does. */
+        present: (name: string) => {
+            copyFileSync(join(dir, `${name}.pem`), pair.cert);
+            copyFileSync(join(dir, `${name}.key`), pair.key);
+        },
+        close: async () => {
+            await new Promise((r) => server.close(r));
+            rmSync(dir, { recursive: true, force: true });
+        },
+    };
+}
+
+// Cloud's OpenBao is behind a public load balancer and answers only a client certificate of its client CA: the API
+// presents RUNTIME_OPENBAO_CLIENT_CERT_FILE / _KEY_FILE, read again on each request, so a renewed pair is used at once.
+(hasOpenssl ? describe : describe.skip)('OpenBaoSecretVault presents its client certificate', () => {
+    let bao: Awaited<ReturnType<typeof mtlsServer>>;
+    beforeAll(async () => {
+        bao = await mtlsServer('api', (req, res) => {
+            req.resume();
+            if (req.url === '/v1/auth/approle/login') res.writeHead(200).end(JSON.stringify({ auth: { client_token: 'synthetic-client-token', lease_duration: 3600 } }));
+            else res.writeHead(204).end();
+        });
+        writeFileSync(join(bao.dir, 'role-id'), ROLE_ID, { mode: 0o600 });
+        writeFileSync(join(bao.dir, 'secret-id'), SECRET_ID, { mode: 0o600 });
+    });
+    afterAll(() => bao.close());
+
+    const vault = (withPair: boolean) =>
+        new OpenBaoSecretVault(
+            {
+                address: bao.address, mount: 'runtime-kv', ca: bao.serverCa, roleIdFile: join(bao.dir, 'role-id'), secretIdFile: join(bao.dir, 'secret-id'), timeoutMs: 2_000, retryDelaysMs: [0],
+                ...(withPair ? { clientCertFile: bao.pair.cert, clientKeyFile: bao.pair.key } : {}),
+            },
+            Date.now,
+            { error: jest.fn(), warn: jest.fn(), log: jest.fn() },
+        );
+    const write = (v: OpenBaoSecretVault) => v.write('org-a', 'npm_token', { value: VALUE, hosts: ['npm.corp.example'] });
+
+    it('no certificate, or one of another CA, is refused at the handshake; its own is accepted, and a renewed pair is used', async () => {
+        await expect(write(vault(false))).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
+        bao.present('stranger');
+        await expect(write(vault(true))).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
+        bao.present('api');
+        const v = vault(true);
+        await expect(write(v)).resolves.toBeUndefined();
+        bao.present('stranger');
+        await expect(write(v)).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
+        bao.present('api');
+        await expect(write(v)).resolves.toBeUndefined();
+    });
+
+    it('RUNTIME_OPENBAO_CLIENT_CERT_FILE and _KEY_FILE go together and must load', () => {
+        const base = { RUNTIME_OPENBAO_ADDR: bao.address, RUNTIME_OPENBAO_ROLE_ID_FILE: 'r', RUNTIME_OPENBAO_SECRET_ID_FILE: 's' };
+        const cert = join(bao.dir, 'api.pem');
+        const key = join(bao.dir, 'api.key');
+        expect(loadOpenBaoSecretVaultConfig({ ...base, RUNTIME_OPENBAO_CLIENT_CERT_FILE: cert, RUNTIME_OPENBAO_CLIENT_KEY_FILE: key })).toMatchObject({ clientCertFile: cert, clientKeyFile: key });
+        expect(() => loadOpenBaoSecretVaultConfig({ ...base, RUNTIME_OPENBAO_CLIENT_CERT_FILE: cert })).toThrow(/go together/);
+        expect(() => loadOpenBaoSecretVaultConfig({ ...base, RUNTIME_OPENBAO_CLIENT_CERT_FILE: join(bao.dir, 'missing.pem'), RUNTIME_OPENBAO_CLIENT_KEY_FILE: key })).toThrow(/client certificate/);
     });
 });

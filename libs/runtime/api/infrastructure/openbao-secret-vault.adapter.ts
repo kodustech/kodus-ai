@@ -27,6 +27,12 @@ export interface OpenBaoSecretVaultConfig {
      * Their sum covers the Postgres HA lock's 15 s TTL. Default RETRY_DELAYS_MS.
      */
     retryDelaysMs?: readonly number[];
+    /**
+     * The client certificate and key presented to an OpenBao that requires one (Cloud: behind a public load
+     * balancer). Read on each request, so a renewed pair is used at once. Both or neither.
+     */
+    clientCertFile?: string;
+    clientKeyFile?: string;
 }
 
 /** 0.25 + 0.5 + 1 + 2 + 4 + 8 s: about 16 s, past the HA lock TTL, then the store is unavailable. */
@@ -53,7 +59,28 @@ export function loadOpenBaoSecretVaultConfig(env: NodeJS.ProcessEnv = process.en
     const mount = env.RUNTIME_OPENBAO_MOUNT?.trim() || 'runtime-kv';
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(mount)) throw new Error('RUNTIME_OPENBAO_MOUNT is not a mount name');
     const caFile = env.RUNTIME_OPENBAO_CA_FILE?.trim();
-    return { address: url.origin, mount, ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}), roleIdFile, secretIdFile, timeoutMs: 5_000 };
+    const clientCertFile = env.RUNTIME_OPENBAO_CLIENT_CERT_FILE?.trim();
+    const clientKeyFile = env.RUNTIME_OPENBAO_CLIENT_KEY_FILE?.trim();
+    if (!clientCertFile !== !clientKeyFile) throw new Error('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE go together');
+    if (clientCertFile && clientKeyFile) readClientPair(clientCertFile, clientKeyFile);
+    return {
+        address: url.origin,
+        mount,
+        ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}),
+        roleIdFile,
+        secretIdFile,
+        timeoutMs: 5_000,
+        ...(clientCertFile && clientKeyFile ? { clientCertFile, clientKeyFile } : {}),
+    };
+}
+
+/** The client pair, as files hold it now; a pair that does not read is a configuration error, never a log of its path. */
+function readClientPair(certFile: string, keyFile: string): { cert: Buffer; key: Buffer } {
+    try {
+        return { cert: readFileSync(certFile), key: readFileSync(keyFile) };
+    } catch {
+        throw new RuntimeSecretVaultUnavailableError('client certificate refused');
+    }
 }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/;
@@ -201,12 +228,20 @@ export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
     private https(method: string, path: string, token: string | undefined, contentType?: string, body?: unknown): Promise<BaoResponse> {
         const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
         const url = new URL(path, this.config.address);
+        const { clientCertFile, clientKeyFile } = this.config;
+        let pair: { cert: Buffer; key: Buffer } | undefined;
+        try {
+            pair = clientCertFile && clientKeyFile ? readClientPair(clientCertFile, clientKeyFile) : undefined;
+        } catch (e) {
+            return Promise.reject(e);
+        }
         return new Promise((resolve, reject) => {
             const req = httpsRequest(
                 url,
                 {
                     method,
                     ca: this.config.ca,
+                    ...(pair ?? {}),
                     minVersion: 'TLSv1.2',
                     timeout: this.config.timeoutMs,
                     agent: false,
