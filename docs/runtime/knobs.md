@@ -507,6 +507,7 @@ Read by the product API and worker (`libs/runtime/api`, `libs/runtime-publish`, 
 | `RUNTIME_OPENBAO_CA_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:37` | API | file path | CA of OpenBao certificate | if private CA |
 | `RUNTIME_OPENBAO_ROLE_ID_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:32` | API | file path (secret file, never log) | AppRole role id | with ADDR |
 | `RUNTIME_OPENBAO_SECRET_ID_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:33` | API | file path (secret file, never log) | AppRole secret id | with ADDR |
+| `RUNTIME_OPENBAO_MOUNT` (hub) | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:93` | hub | runtime-kv or unset | the claim policies hard-code `runtime-kv`; any other value stops the hub at start | no |
 | `RUNTIME_ENV_SESSION_URL` | `libs/runtime/api/infrastructure/http-env-session.client.ts:41` | API | url, unset | worker env-session listener the API calls for /mcp/env and previews | if /mcp/env is used |
 | `RUNTIME_DEV_GIT_STUB_FILE` | `libs/runtime/api/infrastructure/dev-stub-git.adapter.ts:19` | API | file path, unset | dev stub for Git; refused in production | never in production |
 | `API_FRONTEND_URL` | `libs/runtime/api/infrastructure/runtime-api.config.ts:37` | API, product worker | url | Kodus address for links in what the API posts on a PR (not Runtime-specific) | yes (links) |

@@ -62,9 +62,13 @@ export function claimTokenTtlSeconds(hardExpiresAt: Date, now: Date): number {
     return Math.min(CLAIM_TOKEN_MAX_SECONDS, Math.max(60, untilCeiling) + CLAIM_TOKEN_SLACK_SECONDS);
 }
 
+/** The KV v2 mount the static claim policies read (docker/openbao/policies/kodus-runtime-claim-*.hcl). */
+export const CLAIM_SECRETS_MOUNT = 'runtime-kv';
+
 export interface OpenBaoClaimTokensConfig {
     /** https origin, e.g. https://runtime-openbao:8200. */
     address: string;
+    /** Always CLAIM_SECRETS_MOUNT: RUNTIME_OPENBAO_MOUNT may only repeat it. */
     mount: string;
     /** PEM of the CA that signs OpenBao's certificate; undefined: the system roots. */
     ca?: string;
@@ -85,8 +89,9 @@ export function loadOpenBaoClaimTokensConfig(env: NodeJS.ProcessEnv = process.en
     const roleIdFile = env.RUNTIME_OPENBAO_ROLE_ID_FILE?.trim();
     const secretIdFile = env.RUNTIME_OPENBAO_SECRET_ID_FILE?.trim();
     if (!roleIdFile || !secretIdFile) throw new Error('RUNTIME_OPENBAO_ROLE_ID_FILE and RUNTIME_OPENBAO_SECRET_ID_FILE are required with RUNTIME_OPENBAO_ADDR');
-    const mount = env.RUNTIME_OPENBAO_MOUNT?.trim() || 'runtime-kv';
-    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(mount)) throw new Error('RUNTIME_OPENBAO_MOUNT is not a mount name');
+    // The claim policies (docker/openbao/policies) hard-code the mount: a token minted for another would read nothing.
+    const mount = env.RUNTIME_OPENBAO_MOUNT?.trim() || CLAIM_SECRETS_MOUNT;
+    if (mount !== CLAIM_SECRETS_MOUNT) throw new Error(`RUNTIME_OPENBAO_MOUNT must be ${CLAIM_SECRETS_MOUNT} (or unset): the shipped claim policies read that mount only`);
     const caFile = env.RUNTIME_OPENBAO_CA_FILE?.trim();
     return { address: url.origin, mount, ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}), roleIdFile, secretIdFile, timeoutMs: 5_000 };
 }

@@ -287,4 +287,11 @@ describe('loadOpenBaoClaimTokensConfig', () => {
             address: 'https://runtime-openbao:8200', mount: 'runtime-kv', roleIdFile: 'r', secretIdFile: 's', timeoutMs: 5000,
         });
     });
+    it('refuses a mount the shipped policies do not name: they hard-code runtime-kv', () => {
+        const base = { RUNTIME_OPENBAO_ADDR: 'https://runtime-openbao:8200', RUNTIME_OPENBAO_ROLE_ID_FILE: 'r', RUNTIME_OPENBAO_SECRET_ID_FILE: 's' };
+        expect(() => loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_MOUNT: 'other-kv' })).toThrow('RUNTIME_OPENBAO_MOUNT must be runtime-kv');
+        expect(() => loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_MOUNT: 'runtime-kv2' })).toThrow('RUNTIME_OPENBAO_MOUNT must be runtime-kv');
+        expect(loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_MOUNT: ' runtime-kv ' })?.mount).toBe('runtime-kv');
+        expect(loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_MOUNT: '' })?.mount).toBe('runtime-kv');
+    });
 });
