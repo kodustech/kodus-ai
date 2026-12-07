@@ -378,3 +378,32 @@ func TestDataVolumesMountTheCellsProjectVolume(t *testing.T) {
 		}
 	}
 }
+
+// The threat: VerifyCanonical, the second reader of what compose will run, refused only the keys it knew to be
+// dangerous; a key compose (or a newer compose) understands and Apply would refuse ran unchecked if it reached the
+// canonical config: use_api_socket (the host's Docker socket), post_start/pre_stop hooks, gpus, a top-level models
+// section, an unknown mount option. It now takes only the keys it knows, as Apply does.
+func TestVerifyCanonicalRefusesAnyKeyItDoesNotKnow(t *testing.T) {
+	dir := checkout(t)
+	src, _ := filepath.EvalSymlinks(filepath.Join(dir, "src"))
+	ok := canonical(`{"type":"bind","source":"` + src + `","target":"/app","read_only":true},{"type":"volume","source":"data","target":"/d","volume":{"subpath":"s"}}`)
+	if err := VerifyCanonical([]byte(ok), opts(dir)); err != nil {
+		t.Fatal(err)
+	}
+	for name, cfg := range map[string]string{
+		"use_api_socket":   strings.Replace(ok, `"image":"x"`, `"image":"x","use_api_socket":true`, 1),
+		"post_start":       strings.Replace(ok, `"image":"x"`, `"image":"x","post_start":[{"command":["sh"]}]`, 1),
+		"pre_stop":         strings.Replace(ok, `"image":"x"`, `"image":"x","pre_stop":[{"command":["sh"]}]`, 1),
+		"gpus":             strings.Replace(ok, `"image":"x"`, `"image":"x","gpus":"all"`, 1),
+		"models":           strings.Replace(ok, `"image":"x"`, `"image":"x","models":{"m":null}`, 1),
+		"top-level models": strings.Replace(ok, `{"name":"kodus-claim-1-workload",`, `{"name":"kodus-claim-1-workload","models":{"m":{"model":"ai/x"}},`, 1),
+		"top-level config": strings.Replace(ok, `{"name":"kodus-claim-1-workload",`, `{"name":"kodus-claim-1-workload","configs":{"c":{"file":"/etc/shadow"}},`, 1),
+		"mount option":     strings.Replace(ok, `"target":"/app","read_only":true`, `"target":"/app","read_only":true,"image":{"subpath":"x"}`, 1),
+		"volume option":    strings.Replace(ok, `"volume":{"subpath":"s"}`, `"volume":{"subpath":"s","labels":{"a":"b"}}`, 1),
+	} {
+		var re *RefusedError
+		if err := VerifyCanonical([]byte(cfg), opts(dir)); !errors.As(err, &re) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

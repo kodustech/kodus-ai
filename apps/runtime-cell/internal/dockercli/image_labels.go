@@ -24,6 +24,33 @@ func (c CLI) ImageLabels(ctx context.Context, ref string) (map[string]string, er
 	return labels, nil
 }
 
+// ImagesLabels reads the labels of every image in refs, in one `docker image
+// inspect`, from cached metadata only (it never pulls): one map per ref, in
+// order. An image the daemon does not hold fails the call.
+func (c CLI) ImagesLabels(ctx context.Context, refs ...string) ([]map[string]string, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	out, err := c.run(ctx, nil, append([]string{"image", "inspect", "--format", "{{json .Config.Labels}}"}, refs...)...)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > 65536*len(refs) {
+		return nil, errors.New("dockercli: image labels exceed bound")
+	}
+	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	if len(lines) != len(refs) {
+		return nil, errors.New("dockercli: image label metadata does not answer every image")
+	}
+	all := make([]map[string]string, len(refs))
+	for i, line := range lines {
+		if err := json.Unmarshal([]byte(line), &all[i]); err != nil {
+			return nil, errors.New("dockercli: invalid image label metadata")
+		}
+	}
+	return all, nil
+}
+
 // ImagePresent says whether the daemon holds ref now. It never pulls: an
 // image the daemon does not have is false, any other failure an error.
 func (c CLI) ImagePresent(ctx context.Context, ref string) (bool, error) {

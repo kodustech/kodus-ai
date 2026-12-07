@@ -18,6 +18,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/recipe"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
 )
 
 // Up runs the claim's compose project after the allowlist rewrite and the
@@ -58,6 +59,7 @@ func (d *Driver) upProject(ctx context.Context, req driver.UpRequest, sp *spareS
 		b.timed(PhaseCoverage, b.coverage), // a Run's built services that run Node, instrumented
 		b.timed(PhaseRender, b.render),     // the cell's compose file, checked against what compose will run
 		b.timed(PhasePull, b.pull),         // the images the cell did not build, pulled by the cell, never by compose
+		b.imageLabels,                      // no service image carries a label of the cell's, which Docker would merge into its container
 		b.data,                             // the data the app starts on: a golden copy, the bake's, or fresh
 		b.announce,                         // a spare's addresses, for the claim's egress, before any starts
 		b.up,                               // compose up, and what came up
@@ -515,6 +517,53 @@ func (b *projectBoot) pull() error {
 		}
 	}
 	return nil
+}
+
+// imageLabels refuses a service image whose config carries a label of the cell's (kodus.* or kodus:*). Docker merges
+// an image's labels into its container's, and the compose check (sandbox.checkLabels) sees only the file: an image
+// labelled kodus.machine=<another machine> would make that machine's lease and SQL observer find two holders, and
+// kodus.tool-layers would pin the tool-layer GC. Every image compose will run is read, built or pulled, before any
+// container of the project starts (the golden first boot's partial up included); one that cannot be read is refused.
+func (b *projectBoot) imageLabels() error {
+	var doc struct {
+		Services map[string]struct {
+			Image string `json:"image"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(b.canonical, &doc); err != nil {
+		return fmt.Errorf("dockergvisor: compose config: %w", err)
+	}
+	refs := map[string]string{}
+	for name, svc := range doc.Services {
+		if svc.Image != "" {
+			refs[svc.Image] = name
+		}
+	}
+	for name, tag := range b.opts.Built {
+		refs[tag] = name
+	}
+	order := slices.Sorted(maps.Keys(refs))
+	all, err := b.d.d.ImagesLabels(b.ctx, order...)
+	if err != nil {
+		return fmt.Errorf("dockergvisor: the services' image labels could not be read: %w", err)
+	}
+	for i, ref := range order {
+		if k := cellLabelIn(all[i]); k != "" {
+			k, _ = redact.Clip(k, 64)
+			return fmt.Errorf("%w: service %s: its image carries the cell's label %q (the cell's labels are the cell's)", driver.ErrWorkloadBoot, refs[ref], k)
+		}
+	}
+	return nil
+}
+
+// cellLabelIn is the first label of the cell's namespace in labels, "" when none.
+func cellLabelIn(labels map[string]string) string {
+	for _, k := range slices.Sorted(maps.Keys(labels)) {
+		if strings.HasPrefix(k, "kodus.") || strings.HasPrefix(k, "kodus:") {
+			return k
+		}
+	}
+	return ""
 }
 
 // cellRepositories are the repositories of the cell's own images, which the

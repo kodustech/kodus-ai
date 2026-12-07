@@ -246,12 +246,8 @@ func (d *Driver) ForgetObserverSQL(machine string) {
 
 // The caller's ref/tags never authorize a longer credential lifetime.
 func (d *Driver) sqlObserverExpiry(ctx context.Context, machine string) (time.Time, error) {
-	holders, err := d.d.List(ctx, map[string]string{labelMachine: machine})
-	if err != nil || len(holders) != 1 {
-		return time.Time{}, &driver.ObserverSQLError{Reason: "sql_machine_unavailable"}
-	}
-	h := holders[0]
-	if h.Labels[dockercli.LabelFromTag(driver.TagCell)] != d.cfg.CellID || h.Labels[dockercli.LabelFromTag(driver.TagRole)] != string(driver.RoleWorkload) {
+	h, ok, err := d.holderOf(ctx, machine)
+	if err != nil || !ok || h.Labels[dockercli.LabelFromTag(driver.TagRole)] != string(driver.RoleWorkload) {
 		return time.Time{}, &driver.ObserverSQLError{Reason: "sql_machine_unavailable"}
 	}
 	ceiling := dockercli.CeilingTags(h.Labels)

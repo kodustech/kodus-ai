@@ -22,11 +22,14 @@ import (
 //
 // A claim whose grant names the org's `cache` repository with a pull right reads the default branch's BuildKit cache
 // from the registry (--import-cache type=registry), and only a seeding setup whose grant holds the push right writes
-// it (--export-cache). A PR side imports main's cache and never exports (S-52). The token reaches BuildKit's client
-// through a docker config in a directory of the claim's own (removed when the build ends, and with the claim's
-// builds directory), is rewritten when the claim's grant is renewed, and is never logged or written into the build
-// context or the image. With no such grant the cell keeps the cache it moves itself (cache_remote.go) when
-// -gvisor-build-cache-remote is set, and has no remote cache otherwise.
+// it (--export-cache). The token reaches BuildKit's client through a docker config in a directory of the claim's own
+// (removed when the build ends, and with the claim's builds directory), is rewritten when the claim's grant is
+// renewed, and is never logged or written into the build context or the image.
+//
+// Only the default branch's seeding setup's builder gets it (builderGrantOf). The builder runs RUN steps with no
+// process sandbox, so a token in its config is the code's: a pull request's build, a PR side's setup or a bake's
+// build gets no docker config and no route to the store, and reads the cache only through the cell's own transfer
+// (cache_remote.go, -gvisor-build-cache-remote), which the builder never sees.
 
 // Phase names BuildKit prints for the remote cache (buildprogress/phases.go).
 const (
@@ -47,13 +50,22 @@ func (d *Driver) cacheGrantOf(machine string) (*driver.StoreCreds, driver.StoreR
 	return pr.creds, repo, true
 }
 
+// builderGrantOf is cacheGrantOf for a machine whose builder may hold the credential: only a seeding setup's (the
+// default branch's code, which alone writes the cache, S-52). Every other build runs code the grant must not reach.
+func (d *Driver) builderGrantOf(machine string) (*driver.StoreCreds, driver.StoreRepo, bool) {
+	if !mayWriteRemoteCache(d.peek(machine)) {
+		return nil, driver.StoreRepo{}, false
+	}
+	return d.cacheGrantOf(machine)
+}
+
 // legacyRemote is whether the cell's own transfer of the cache (the static credential of the flag) applies to the
-// machine: a grant with cache scope replaces it.
+// machine: a grant its builder uses replaces it.
 func (d *Driver) legacyRemote(machine string) bool {
 	if d.remote == nil {
 		return false
 	}
-	_, _, granted := d.cacheGrantOf(machine)
+	_, _, granted := d.builderGrantOf(machine)
 	return !granted
 }
 
@@ -105,11 +117,11 @@ func (d *Driver) writeDockerConfig(dir, host, token string) error {
 // safe to call when nothing was attached. A failure leaves the build running without the remote cache.
 func (d *Driver) attachRemoteCache(ctx context.Context, ref driver.MachineRef, service string, run *dockercli.BuildRun, read bool) (stop func()) {
 	stop = func() {}
-	creds, repo, ok := d.cacheGrantOf(ref.MachineID)
+	creds, repo, ok := d.builderGrantOf(ref.MachineID)
 	if !ok {
 		return stop
 	}
-	write := repo.Push && mayWriteRemoteCache(d.peek(ref.MachineID))
+	write := repo.Push
 	if !read && !write {
 		return stop
 	}

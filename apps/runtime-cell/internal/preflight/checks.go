@@ -131,7 +131,12 @@ func CheckGVisor(ctx context.Context, d Docker, g GVisor, free FreeFunc) []Resul
 	if endpoint != "" {
 		reason += " at " + endpoint
 	}
-	out = append(out, ok(NameDocker, reason), checkAPI(ctx, d), checkCompose(ctx, d))
+	engine := ok(NameDocker, reason)
+	if !engineAtLeast(ver, MinDockerMajor) {
+		engine = fail(NameDocker, reason+": older than "+strconv.Itoa(MinDockerMajor)+".0, whose embedded DNS forwards an internal network's names to the host's resolvers (CVE-2024-29018), a path around the cell's egress",
+			"upgrade Docker Engine to "+strconv.Itoa(MinDockerMajor)+" or later (https://docs.docker.com/engine/install/)")
+	}
+	out = append(out, engine, checkAPI(ctx, d), checkCompose(ctx, d))
 	info, infoErr := d.CgroupInfo(ctx)
 	out = append(out, checkRunsc(ctx, d, g, info, infoErr))
 	if g.ClaimLimits != nil {
@@ -505,6 +510,17 @@ func microVMFix(line string) (name, fix string) {
 }
 
 // apiAtLeast compares a "major.minor" API version (as dockergvisor does).
+// MinDockerMajor is the oldest Docker Engine the cell runs on: 26.0 fixed CVE-2024-29018.
+const MinDockerMajor = 26
+
+// engineAtLeast: the engine's version ("27.3.1", "28.1.1+dfsg") has a major of at least major. One the cell cannot
+// read is not.
+func engineAtLeast(v string, major int) bool {
+	a, _, _ := strings.Cut(strings.TrimSpace(v), ".")
+	n, err := strconv.Atoi(a)
+	return err == nil && n >= major
+}
+
 func apiAtLeast(v string, major, minor int) bool {
 	a, b, found := strings.Cut(v, ".")
 	if !found {

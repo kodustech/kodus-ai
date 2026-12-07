@@ -4,4 +4,5 @@ package exercised
 
 import "syscall"
 
-const noFollow = syscall.O_NOFOLLOW
+// noFollow opens a coverage file with no link followed and without waiting for a writer (a FIFO).
+const noFollow = syscall.O_NOFOLLOW | syscall.O_NONBLOCK

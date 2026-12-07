@@ -251,7 +251,7 @@ func storeClaim(scope protocol.ClaimAcquireBodyImageStoreGrantReposItemScope, pu
 // gets it.
 func TestAClaimThatMayReadTheCacheReachesTheStoreFromItsBuilder(t *testing.T) {
 	p := EgressRules{}
-	pol, _, err := p.ClaimPolicy(storeClaim(protocol.ClaimAcquireBodyImageStoreGrantReposItemScopeCache, true), time.Now())
+	pol, _, err := p.ClaimPolicy(seedingSetup(storeClaim(protocol.ClaimAcquireBodyImageStoreGrantReposItemScopeCache, true)), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,9 +274,37 @@ func TestAClaimThatMayReadTheCacheReachesTheStoreFromItsBuilder(t *testing.T) {
 			t.Errorf("%s: the store host is allowed", name)
 		}
 	}
-	sealed := storeClaim(protocol.ClaimAcquireBodyImageStoreGrantReposItemScopeCache, true)
+	sealed := seedingSetup(storeClaim(protocol.ClaimAcquireBodyImageStoreGrantReposItemScopeCache, true))
 	sealed.Sealed = true
 	if pol, _, err := p.ClaimPolicy(sealed, time.Now()); err != nil || pol.Allows("store.example.test") {
 		t.Fatalf("a sealed claim reaches the store: %v %v", pol.Allow, err)
+	}
+}
+
+// seedingSetup makes c the default branch's setup that seeds the build cache.
+func seedingSetup(c ClaimInfo) ClaimInfo {
+	seeds := true
+	c.Acquire.Side, c.Acquire.Consumer, c.Acquire.SeedsCache = protocol.SideBase, protocol.ConsumerSetup, &seeds
+	return c
+}
+
+// The threat: the store's host on a PR claim's allowlist and its builder's uninspected hosts is a route from code
+// the PR controls to the org's registry. It used to be given to every claim whose grant read the cache; only the
+// seeding setup's builder holds the credential now (dockergvisor builderGrantOf), so only it gets the route.
+func TestAPullRequestClaimsBuilderHasNoRouteToTheImageStore(t *testing.T) {
+	p := EgressRules{}
+	notSeeding := seedingSetup(storeClaim(protocol.ClaimAcquireBodyImageStoreGrantReposItemScopeCache, true))
+	notSeeding.Acquire.SeedsCache = nil
+	for name, c := range map[string]ClaimInfo{
+		"a PR side's Run":          storeClaim(protocol.ClaimAcquireBodyImageStoreGrantReposItemScopeCache, true),
+		"a setup that never seeds": notSeeding,
+	} {
+		pol, _, err := p.ClaimPolicy(c, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pol.Allows("store.example.test") || pol.BuildRefuses("10.213.0.250", "store.example.test", true) == "" {
+			t.Errorf("%s: its builder reaches the image store", name)
+		}
 	}
 }

@@ -32,6 +32,8 @@ import (
 // compose down removes the project's containers. Enough for the
 // conformance suite to create, list, renew and destroy.
 type memDocker struct {
+	// imageLabels are the labels an image's config carries, by reference (none when absent).
+	imageLabels map[string]map[string]string
 	// registryState, when set, is the state every registry container reports
 	// (an OOM-killed registry); registryLog is what its logs print.
 	registryState *dockercli.ContainerState
@@ -841,8 +843,20 @@ func (m *memDocker) ImagePresent(_ context.Context, ref string) (bool, error) {
 	return !m.unloaded[ref], nil
 }
 
-func (m *memDocker) ImageLabels(context.Context, string) (map[string]string, error) {
-	return map[string]string{}, nil
+func (m *memDocker) ImageLabels(_ context.Context, ref string) (map[string]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return maps.Clone(m.imageLabels[ref]), nil
+}
+
+func (m *memDocker) ImagesLabels(_ context.Context, refs ...string) ([]map[string]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]map[string]string, len(refs))
+	for i, ref := range refs {
+		out[i] = maps.Clone(m.imageLabels[ref])
+	}
+	return out, nil
 }
 
 // ComposePs, ComposeLogs and ComposeLogsWindow: the in-memory daemon runs

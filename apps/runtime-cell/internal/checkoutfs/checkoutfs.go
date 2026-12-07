@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // Replace writes data to name inside checkout as a new regular file: what
@@ -69,11 +70,16 @@ func Read(checkout, name string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	f, err := root.Open(name)
+	// O_NONBLOCK: a FIFO is opened without waiting for a writer, then refused
+	// with anything else that is not a regular file (the one opened).
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("checkoutfs: open %s: %w", name, err)
 	}
 	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("checkoutfs: %s is not a regular file", name)
+	}
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("checkoutfs: read %s: %w", name, err)

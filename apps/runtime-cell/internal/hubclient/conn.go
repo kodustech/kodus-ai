@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -132,6 +133,11 @@ type Config struct {
 // Dial opens the connection. The TLS config must carry the cell's client
 // certificate and the hub CA; nothing else is trusted.
 func Dial(ctx context.Context, cfg Config) (*Conn, error) {
+	// Only wss: a ws:// URL would run the session in clear text, with no hub
+	// certificate checked and no client certificate sent.
+	if u, err := url.Parse(cfg.URL); err != nil || u.Scheme != "wss" || u.Host == "" {
+		return nil, errors.New("hubclient: the hub URL must be wss://host/...")
+	}
 	if cfg.TLS == nil || len(cfg.TLS.Certificates) == 0 && cfg.TLS.GetClientCertificate == nil {
 		return nil, errors.New("hubclient: mTLS client certificate required")
 	}

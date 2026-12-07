@@ -29,6 +29,11 @@ func VerifyCanonical(configJSON []byte, o Options) error {
 		return fmt.Errorf("sandbox: compose config: %w", err)
 	}
 	c := &checker{o: o}
+	for _, k := range sortedKeys(doc) {
+		if !canonicalTopKeys[k] {
+			c.add(k, "not in the cell's allowlist")
+		}
+	}
 	services, _ := doc["services"].(map[string]any)
 	c.shared = sharedBuilt(anyServices(doc["services"]), o.Built)
 	if len(services) == 0 {
@@ -78,11 +83,71 @@ func VerifyCanonical(configJSON []byte, o Options) error {
 	return nil
 }
 
+// The keys the canonical config may hold, as Apply's allowlist does for the file: what Apply takes (serviceKeys,
+// topKeys), what the cell writes itself, what compose prints for every service (command and entrypoint, null), and
+// the keys verifyService refuses by their value with a message of their own. Anything else (use_api_socket,
+// post_start, gpus, models, a key a newer compose adds) is refused: the list is an allowlist, not a denylist.
+var (
+	canonicalTopKeys     = map[string]bool{"name": true, "services": true, "volumes": true, "networks": true, "secrets": true}
+	canonicalServiceKeys = func() map[string]bool {
+		out := map[string]bool{}
+		for k := range serviceKeys {
+			out[k] = true
+		}
+		for _, k := range []string{
+			// written by the cell (Apply)
+			"runtime", "security_opt", "cap_add", "cgroup_parent", "extra_hosts", "pids_limit", "storage_opt",
+			// checked by value below, each with its own message
+			"build", "privileged", "oom_kill_disable", "network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup", "isolation",
+			"devices", "device_cgroup_rules", "volumes_from", "dns", "links", "external_links", "secrets", "configs", "sysctls", "group_add",
+		} {
+			out[k] = true
+		}
+		return out
+	}()
+	canonicalMountKeys = map[string]bool{"type": true, "source": true, "target": true, "read_only": true, "consistency": true, "bind": true, "volume": true, "tmpfs": true}
+)
+
+// verifyMountKeys refuses a mount option Apply's mount allowlist does not take.
+func (c *checker) verifyMountKeys(vp string, m map[string]any) {
+	for _, k := range sortedKeys(m) {
+		if !canonicalMountKeys[k] {
+			c.add(vp+"."+k, "not in the mount allowlist")
+		}
+	}
+	if b, ok := m["bind"].(map[string]any); ok {
+		for _, k := range sortedKeys(b) {
+			if k != "propagation" && k != "selinux" && k != "create_host_path" {
+				c.add(vp+".bind."+k, "not in the mount allowlist")
+			}
+		}
+	}
+	if v, ok := m["volume"].(map[string]any); ok {
+		for _, k := range sortedKeys(v) {
+			if k != "nocopy" && k != "subpath" {
+				c.add(vp+".volume."+k, "not in the volume allowlist")
+			}
+		}
+	}
+	if t, ok := m["tmpfs"].(map[string]any); ok {
+		for _, k := range sortedKeys(t) {
+			if k != "size" && k != "mode" {
+				c.add(vp+".tmpfs."+k, "not in the tmpfs allowlist")
+			}
+		}
+	}
+}
+
 func (c *checker) verifyService(name string, svc map[string]any) {
 	path := "services." + name
 	if svc == nil {
 		c.add(path, "not a mapping")
 		return
+	}
+	for _, k := range sortedKeys(svc) {
+		if !canonicalServiceKeys[k] {
+			c.add(path+"."+k, "not in the cell's allowlist")
+		}
 	}
 	if svc["runtime"] != c.o.Runtime {
 		c.add(path+".runtime", fmt.Sprintf("%v, not %s", svc["runtime"], c.o.Runtime))
@@ -184,6 +249,7 @@ func (c *checker) verifyService(name string, svc map[string]any) {
 	for i, v := range vols {
 		m, _ := v.(map[string]any)
 		vp := fmt.Sprintf("%s.volumes[%d]", path, i)
+		c.verifyMountKeys(vp, m)
 		if t, _ := m["target"].(string); (t == machinetrust.Dir || strings.HasPrefix(t, machinetrust.Dir+"/")) && !c.cellTrustMount(m) {
 			c.add(vp, t+" is the cell's")
 		}

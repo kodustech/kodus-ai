@@ -131,10 +131,30 @@ func pidOf(name, prefix string) string {
 // followed, ErrCoverageTooLarge when it is longer than left bytes.
 func ReadBounded(p string, left int64) ([]byte, error) { return readBounded(p, left) }
 
-func readBounded(p string, left int64) ([]byte, error) {
+// OpenCoverageFile opens one file of a claim's coverage directory, which the
+// Run's services write: no link followed, no wait on a FIFO, and only a
+// regular file (the one opened, so a swap after a listing is refused).
+func OpenCoverageFile(p string) (*os.File, os.FileInfo, error) {
 	f, err := os.OpenFile(p, os.O_RDONLY|noFollow, 0) //nolint:gosec // G304: a file of the claim's own coverage directory, never followed through a link
 	if err != nil {
-		return nil, fmt.Errorf("exercised: open coverage: %w", err)
+		return nil, nil, fmt.Errorf("exercised: open coverage: %w", err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("exercised: stat coverage: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("%w: a coverage file that is not a regular file", ErrUntrusted)
+	}
+	return f, info, nil
+}
+
+func readBounded(p string, left int64) ([]byte, error) {
+	f, _, err := OpenCoverageFile(p)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(f, left+1))

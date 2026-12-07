@@ -146,6 +146,12 @@ func Install(o Options) (string, error) {
 	if err := allowedByIndex(o.Release, ix); err != nil {
 		return "", err
 	}
+	// The floor this host already accepted holds whatever a later index says.
+	if floor, ok := parseRelease(seen.Minimum); ok {
+		if r, ok := parseRelease(o.Release); !ok || compareRelease(r, floor) < 0 {
+			return "", refuseOrder("release %s is below the minimum %s of a release index this host accepted", o.Release, seen.Minimum)
+		}
+	}
 	files, err := commandsOf(manifest, o.Arch, filepath.Join(o.From, releasesig.ManifestName))
 	if err != nil {
 		return "", err

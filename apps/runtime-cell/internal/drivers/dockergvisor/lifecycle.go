@@ -315,18 +315,41 @@ func (d *Driver) List(ctx context.Context, selector map[string]string) ([]driver
 	return out, nil
 }
 
+// holderOf is the machine's holder: the one container named after the machine whose kodus.machine label says so,
+// of this cell. A label alone is not enough: Docker merges an image's labels into its container's, so a service
+// container may carry kodus.machine=<another machine>; it is ignored, never counted as a second holder (that refused
+// the real one's lease). Its claim label proves nothing more: compose writes the cell, org and claim labels on every
+// service container, a forged one's included. Docker names are unique, so the name is what a label cannot forge.
+// ok is false when there is no such container.
+func (d *Driver) holderOf(ctx context.Context, machine string) (dockercli.Container, bool, error) {
+	holders, err := d.d.List(ctx, map[string]string{labelMachine: machine})
+	if err != nil {
+		return dockercli.Container{}, false, err
+	}
+	var found []dockercli.Container
+	for _, h := range holders {
+		if h.Name == machine && h.Labels[labelMachine] == machine && h.Labels[dockercli.LabelFromTag(driver.TagCell)] == d.cfg.CellID {
+			found = append(found, h)
+		}
+	}
+	if len(found) != 1 {
+		return dockercli.Container{}, false, nil
+	}
+	return found[0], true, nil
+}
+
 // SetExpiry moves kodus:expires, which lives in the driver's state (labels
 // never change), for this cell's machine, held under the ceiling its
 // holder's label carries (not the one the caller's ref says).
 func (d *Driver) SetExpiry(ctx context.Context, ref driver.MachineRef, at time.Time) error {
-	holders, err := d.d.List(ctx, map[string]string{labelMachine: ref.MachineID})
+	h, ok, err := d.holderOf(ctx, ref.MachineID)
 	if err != nil {
 		return err
 	}
-	if len(holders) != 1 || holders[0].Labels[dockercli.LabelFromTag(driver.TagCell)] != d.cfg.CellID {
+	if !ok {
 		return fmt.Errorf("%w: machine %s", driver.ErrNotOwned, ref.MachineID)
 	}
-	at, err = driver.ClampToCeiling(at, dockercli.CeilingTags(holders[0].Labels))
+	at, err = driver.ClampToCeiling(at, dockercli.CeilingTags(h.Labels))
 	if err != nil {
 		return fmt.Errorf("dockergvisor: machine %s: %w", ref.MachineID, err)
 	}

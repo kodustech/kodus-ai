@@ -65,11 +65,14 @@ func (r EgressRules) ClaimPolicy(c ClaimInfo, now time.Time) (pol policy.ClaimPo
 	return policy.Build(spec, r.Deny.Denies)
 }
 
-// cacheStoreHost is the host of the claim's image store when its grant lets it read the BuildKit cache: the
+// cacheStoreHost is the host of the claim's image store when its builder holds the grant to the BuildKit cache: the
 // builder resolves it by name for --import-cache type=registry, and a name off the policy is "no such host", so
-// the import is skipped and the build runs cold. "" for a claim without that right.
+// the import is skipped and the build runs cold. Only the default branch's seeding setup's builder holds it
+// (dockergvisor builderGrantOf): every other builder runs code the store must not be reachable from. "" for any
+// other claim.
 func cacheStoreHost(c ClaimInfo) string {
-	if c.Acquire.ImageStore == nil {
+	if c.Acquire.ImageStore == nil || c.Acquire.Consumer != protocol.ConsumerSetup || c.Acquire.Side == protocol.SidePr ||
+		c.Acquire.SeedsCache == nil || !*c.Acquire.SeedsCache {
 		return ""
 	}
 	g := c.Acquire.ImageStore.Grant

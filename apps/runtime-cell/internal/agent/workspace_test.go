@@ -81,6 +81,8 @@ type recRevoker struct {
 	revoked []string
 }
 
+func (r *recRevoker) Accepts(string) error { return nil }
+
 func (r *recRevoker) Revoke(_ context.Context, token string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
