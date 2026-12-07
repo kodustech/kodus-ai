@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -246,5 +247,26 @@ func TestDialRequiresTheHubCA(t *testing.T) {
 	_, err := Dial(context.Background(), Config{URL: "wss://127.0.0.1:1", CellID: "cell-1", TLS: &tls.Config{Certificates: []tls.Certificate{cert}}})
 	if err == nil || !strings.Contains(err.Error(), "RootCAs") {
 		t.Fatalf("dial without RootCAs: %v", err)
+	}
+}
+
+// The threat: Dial took any URL websocket.Dial does, so a ws:// (or http://) hub URL ran the session in clear text
+// with no hub certificate checked and no client certificate sent: anyone on the path could stand in for the hub and
+// hand the cell claims. It now refuses every scheme but wss before it connects.
+func TestDialRefusesAHubURLThatIsNotWSS(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1); w.WriteHeader(http.StatusBadRequest) }))
+	defer srv.Close()
+	ca, _ := testpki.NewCA("x")
+	cert, _ := ca.Issue("cell-1", time.Hour)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	for _, u := range []string{"ws://" + host + "/v1/cell", "http://" + host + "/v1/cell", "https://" + host + "/v1/cell", "WS://" + host, "", "://"} {
+		_, err := Dial(context.Background(), Config{URL: u, CellID: "cell-1", TLS: &tls.Config{Certificates: []tls.Certificate{cert}, RootCAs: ca.Pool()}})
+		if err == nil || !strings.Contains(err.Error(), "wss") {
+			t.Fatalf("%q: %v", u, err)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("a hub URL that is not wss reached the network %d times", hits.Load())
 	}
 }
