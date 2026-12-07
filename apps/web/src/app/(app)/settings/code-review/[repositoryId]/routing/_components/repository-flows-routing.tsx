@@ -17,9 +17,11 @@ import { ArrowUpRight } from "lucide-react";
 
 function EnvironmentFlowsSwitches({
     environmentId,
+    environmentName,
     canManage,
 }: {
     environmentId: string;
+    environmentName?: string;
     canManage: boolean;
 }) {
     const suiteQuery = useEnvironmentSuite(environmentId);
@@ -87,6 +89,7 @@ function EnvironmentFlowsSwitches({
                 <div className="flex flex-col gap-0.5">
                     <span className="text-text-primary text-sm font-semibold">
                         Flows (E2E suite)
+                        {environmentName ? ` · ${environmentName}` : ""}
                     </span>
                     <span className="text-text-secondary text-xs">
                         {suite.recipe.runner} ·{" "}
@@ -161,20 +164,33 @@ export function RepositoryFlowsRouting({
         Action.Manage,
         ResourceType.RuntimeEnvironment,
     );
-    const environments = useRuntimeEnvironments(!!repositoryId);
-    if (!repositoryId || !environments.data) return null;
+    const environments = useRuntimeEnvironments(true);
+    if (!environments.data?.length) return null;
 
-    const env = environments.data.find(
-        (e) =>
-            e.repositoryId === repositoryId ||
-            e.repositories?.some((r) => r.repositoryId === repositoryId),
-    );
-    if (!env) return null;
+    const matching = repositoryId
+        ? environments.data.filter(
+              (e) =>
+                  e.repositoryId === repositoryId ||
+                  e.repositories?.some((r) => r.repositoryId === repositoryId),
+          )
+        : environments.data;
+
+    if (matching.length === 0) return null;
 
     return (
-        <EnvironmentFlowsSwitches
-            environmentId={env.environmentId}
-            canManage={canManage}
-        />
+        <>
+            {matching.map((env) => (
+                <EnvironmentFlowsSwitches
+                    key={env.environmentId}
+                    environmentId={env.environmentId}
+                    environmentName={
+                        !repositoryId
+                            ? env.name || env.repositoryName
+                            : undefined
+                    }
+                    canManage={canManage}
+                />
+            ))}
+        </>
     );
 }
