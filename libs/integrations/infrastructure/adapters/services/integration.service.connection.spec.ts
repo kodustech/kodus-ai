@@ -186,11 +186,35 @@ describe('IntegrationService.resolveCodeManagementConnection', () => {
         );
 
         const result = await service.resolveCodeManagementConnection(ORG_TEAM, {
-            repository: { name: 'shop', fullName: 'new-name/shop' },
+            repository: {
+                name: 'shop',
+                fullName: 'new-name/shop',
+                fullNameFromOwner: true,
+            },
         });
 
         expect(result.integration?.uuid).toBe('gh-b');
         expect(result.ambiguous).toBe(false);
+    });
+
+    it('keeps a full name the caller sent exact: no listing for it stays unresolved', async () => {
+        const { service } = makeService(
+            [
+                connection('gh-a', PlatformType.GITHUB),
+                connection('gh-b', PlatformType.GITHUB),
+            ],
+            {
+                'gh-a': [{ id: '1', name: 'api', full_name: 'acme/api' }],
+                'gh-b': [{ id: '2', name: 'shop', full_name: 'orgA/shop' }],
+            },
+        );
+
+        const result = await service.resolveCodeManagementConnection(ORG_TEAM, {
+            repository: { name: 'shop', fullName: 'orgB/shop' },
+        });
+
+        expect(result.integration).toBeUndefined();
+        expect(result.ambiguous).toBe(true);
     });
 
     it('narrows candidates by platform before matching the repository', async () => {

@@ -329,6 +329,7 @@ export class IntegrationService implements IIntegrationService {
             hint.repository?.id != null ? String(hint.repository.id) : null,
             hint.repository?.fullName ?? null,
             hint.repository?.name ?? null,
+            hint.repository?.fullNameFromOwner === true,
         ]);
         const now = Date.now();
         const cached = this.resolutions.get(key);
@@ -453,12 +454,13 @@ export class IntegrationService implements IIntegrationService {
                 repository: hint,
             })) ?? [];
         let listings = await find(repository);
-        // A full name that no listing carries (an owner renamed on the
-        // platform) does not hide the repository its name alone finds.
+        // A full name built from the caller's owner that no listing carries
+        // (an owner renamed on the platform) does not hide the repository
+        // its name alone finds; one the caller sent stays exact.
         if (
             !listings.length &&
+            repository.fullNameFromOwner &&
             repository.id == null &&
-            repository.fullName &&
             repository.name
         ) {
             listings = await find({ name: repository.name });

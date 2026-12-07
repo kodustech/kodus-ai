@@ -101,7 +101,12 @@ describe('CodeManagementService — connection routing', () => {
             orgTeam(),
             {
                 platform: undefined,
-                repository: { id: '22', name: 'shop', fullName: 'second/shop' },
+                repository: {
+                    id: '22',
+                    name: 'shop',
+                    fullName: 'second/shop',
+                    fullNameFromOwner: true,
+                },
             },
         );
         expect(provider.getRepositoryContentFile).toHaveBeenCalledWith({
