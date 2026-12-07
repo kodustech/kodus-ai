@@ -18,7 +18,28 @@ import { RuntimeHubModule } from './runtime-hub.module';
  * the same controller as `/internal/...`, so a case-sensitive test here would let it past the listener split (the guards
  * still answer 404 on the public port; this keeps the split itself the first line, not the only one).
  */
-export const isInternalRoute = (url: string | undefined): boolean => /^\/internal(?:[/?#]|$)/i.test(url ?? '/');
+export const isInternalRoute = (url: string | undefined): boolean => /^\/internal(?:\/|$)/i.test(requestPath(url));
+
+/**
+ * The path a request addresses, as the router will see it: the path of an absolute-form target (`GET http://host/internal/x
+ * HTTP/1.1`, which Express routes by its path), dot segments resolved, and percent-escapes decoded. A target that is not
+ * a URL at all (`*`) has no path.
+ */
+function requestPath(url: string | undefined): string {
+    const raw = url ?? '/';
+    let path: string;
+    try {
+        // A leading '/' is origin-form: parsed against a fixed origin so '//internal' stays a path, not a host.
+        path = raw.startsWith('/') ? new URL(`http://hub${raw}`).pathname : new URL(raw).pathname;
+    } catch {
+        return '';
+    }
+    try {
+        return decodeURIComponent(path);
+    } catch {
+        return path;
+    }
+}
 
 type Step = (req: IncomingMessage, res: ServerResponse, next: (e?: unknown) => void) => void;
 

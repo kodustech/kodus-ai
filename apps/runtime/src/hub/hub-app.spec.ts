@@ -11,6 +11,18 @@ describe('isInternalRoute', () => {
     it.each(['/', '/cells/register', '/health', '/internals', '/x/internal', '//internal/health', undefined])('%s is not', (url) => {
         expect(isInternalRoute(url)).toBe(false);
     });
+
+    // Express routes an absolute-form target (RFC 9112 3.2.2) by its path, so the split must too.
+    it.each(['http://hub.example/internal/health', 'HTTP://hub.example/INTERNAL/claims/x/exec', 'https://hub.example:3410/internal?x=1', '/%69nternal/health'])(
+        'an absolute-form or encoded target to the internal routes (%s) is internal',
+        (url) => {
+            expect(isInternalRoute(url)).toBe(true);
+        },
+    );
+
+    it.each(['http://hub.example/cells/register', 'http://internal/health', '*'])('%s is not', (url) => {
+        expect(isInternalRoute(url)).toBe(false);
+    });
 });
 
 describe('the public listener refuses an internal route before reading its body', () => {
@@ -63,3 +75,4 @@ describe('the public listener refuses an internal route before reading its body'
         }
     });
 });
+
