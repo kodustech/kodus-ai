@@ -1,4 +1,8 @@
-import { ROUTING_TASKS, RISK_RUN_NAMES } from '@libs/core/log/token-usage-tu';
+import {
+    ROUTING_TASKS,
+    RISK_RUN_NAMES,
+    RULE_GENERATION_RUN_NAMES,
+} from '@libs/core/log/token-usage-tu';
 /**
  * Backfills the indexable `attributes.tu` sub-doc onto historical
  * `observability_telemetry` spans so the Token Usage screen's covered
@@ -50,24 +54,9 @@ export const BACKFILL_ROUTING_TASKS = [...ROUTING_TASKS];
 // token-usage-tu.spec.ts).
 export const BACKFILL_CUSTOM_AGENT_RUN_PREFIX = 'code-review-custom-';
 
-// Mirror of RULE_GENERATION_RUN_NAMES in token-usage-tu.ts (asserted equal by
-// token-usage-tu.spec.ts).
+// Share the write path's learning and rule-upkeep run names.
 export const BACKFILL_RULE_GENERATION_RUN_NAMES = [
-    'commentIrrelevanceFilter',
-    'commentCategorizer',
-    'generateKodyRules.generate',
-    'generateKodyRules.dedupe',
-    'generateKodyRules.quality',
-    'kody-rules.summary-generation',
-    'kody-rules.atom-decomposition',
-    'kody-rules.atom-verify',
-    'kody-rules.atom-detector-compiler',
-    'kody-rules.detector-compiler',
-    'kody-rules.reference-detection',
-    'KodyRulesSyncService::kodyRulesFileToRules',
-    'kodyRulesFileToRulesRaw',
-    'kodyMemoryResolution',
-    'KodyRulesService::kodyRulesRecommendationFromSuggestions',
+    ...RULE_GENERATION_RUN_NAMES,
 ];
 
 const gf = (f: string) => ({ $getField: { field: f, input: '$attributes' } });
