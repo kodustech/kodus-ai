@@ -33,7 +33,6 @@ const (
 	layerGzip            = "application/vnd.oci.image.layer.v1.tar+gzip"
 	layerZstd            = "application/vnd.oci.image.layer.v1.tar+zstd"
 	maxImageLayers       = 512
-	maxSavedManifest     = 1 << 20
 )
 
 // ErrDigestMismatch is a manifest whose bytes are not the digest the cell asked for.
@@ -149,7 +148,7 @@ func (r *Registry) PushImage(ctx context.Context, k ImageKey, dir string) (strin
 
 // readSaved is the one image the manifest.json of a `docker save` names.
 func readSaved(root *os.Root) (savedImage, error) {
-	raw, err := readRegular(root, "manifest.json", maxSavedManifest)
+	raw, err := readRegular(root, "manifest.json")
 	if err != nil {
 		return savedImage{}, fmt.Errorf("remotecache: manifest.json: %w", err)
 	}

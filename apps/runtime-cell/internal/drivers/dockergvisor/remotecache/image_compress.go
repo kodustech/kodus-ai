@@ -38,7 +38,7 @@ func CompressImageLayers(ctx context.Context, dir string, workers int, run func(
 		return st, fmt.Errorf("remotecache: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	raw, err := readRegular(root, "manifest.json", maxSavedManifest)
+	raw, err := readRegular(root, "manifest.json")
 	if err != nil {
 		return st, fmt.Errorf("remotecache: manifest.json: %w", err)
 	}
@@ -145,7 +145,7 @@ func writeManifest(root *os.Root, out []byte) error {
 // gzipBlob writes p's gzip next to it as blobs/sha256/<digest of the gzip bytes>, removes p and
 // returns the new path with the plain and gzip sizes.
 func gzipBlob(ctx context.Context, root *os.Root, p string, n int) (string, int64, int64, error) {
-	return gzipBlobFrom(ctx, root, p, n, func(zw io.Writer, src io.Reader) (int64, error) { return io.Copy(zw, src) })
+	return gzipBlobFrom(ctx, root, p, n, io.Copy)
 }
 
 // gzipBlobFrom is gzipBlob with the step that fills the gzip writer from the layer's bytes: a plain

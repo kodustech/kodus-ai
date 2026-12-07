@@ -1,6 +1,7 @@
 package dockergvisor
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -125,7 +126,7 @@ func TestAPullRequestBuildImportsMainsCacheThroughTheCellWithTheGrant(t *testing
 	}
 	for dg, want := range store.blobs {
 		b, err := os.ReadFile(filepath.Join(got.CacheFrom, "blobs", "sha256", strings.TrimPrefix(dg, "sha256:")))
-		if err != nil || string(b) != string(want) {
+		if err != nil || !bytes.Equal(b, want) {
 			t.Fatalf("blob %s: %q err %v", dg, b, err)
 		}
 	}

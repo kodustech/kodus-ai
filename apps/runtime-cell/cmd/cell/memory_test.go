@@ -154,7 +154,7 @@ func TestARestartWithLiveClaimsNeitherShrinksCapacityNorDoubleCounts(t *testing.
 func TestClaimsMemoryIsTheCellsOwnClaimContainers(t *testing.T) {
 	var asked dockercli.Filters
 	fake := fakeClaimMemory{ids: func(f dockercli.Filters) []string { asked = f; return []string{"a", "b"} }, bytes: 3 << 30}
-	read := hostMemoryLessClaims(func() (hostMemory, error) { return hostMemory{TotalMB: 16000, AvailableMB: 6000}, nil }, fake, "cell-1")
+	read := hostMemoryLessClaims(context.Background(), func() (hostMemory, error) { return hostMemory{TotalMB: 16000, AvailableMB: 6000}, nil }, fake, "cell-1")
 	m, err := read()
 	if err != nil || m.ClaimsMB != 3072 {
 		t.Fatalf("got %+v, %v; want 3072 MB of claims", m, err)
@@ -163,7 +163,7 @@ func TestClaimsMemoryIsTheCellsOwnClaimContainers(t *testing.T) {
 		t.Fatalf("filters %v", asked)
 	}
 	fake.err = errors.New("daemon down")
-	if m, err = hostMemoryLessClaims(func() (hostMemory, error) { return hostMemory{TotalMB: 16000, AvailableMB: 6000}, nil }, fake, "cell-1")(); err != nil || m.ClaimsMB != 0 {
+	if m, err = hostMemoryLessClaims(context.Background(), func() (hostMemory, error) { return hostMemory{TotalMB: 16000, AvailableMB: 6000}, nil }, fake, "cell-1")(); err != nil || m.ClaimsMB != 0 {
 		t.Fatalf("on a failed reading: %+v, %v", m, err)
 	}
 }

@@ -112,13 +112,14 @@ type claimMemory interface {
 // hostMemoryLessClaims is read with ClaimsMB set: what the cell's own claim
 // containers (kodus.cell is this cell, with an org, as the sweep reads them)
 // use now. A reading that fails leaves it at 0, which errs on the host's side.
-func hostMemoryLessClaims(read func() (hostMemory, error), docker claimMemory, cellID string) func() (hostMemory, error) {
+// Each reading is bounded by ctx (the cell's lifetime) and 30 seconds.
+func hostMemoryLessClaims(ctx context.Context, read func() (hostMemory, error), docker claimMemory, cellID string) func() (hostMemory, error) {
 	return func() (hostMemory, error) {
 		m, err := read()
 		if err != nil || cellID == "" {
 			return m, err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		ids, err := docker.IDs(ctx, dockercli.Filters{"label": {"kodus.cell=" + cellID, "kodus.org"}})
 		if err != nil || len(ids) == 0 {

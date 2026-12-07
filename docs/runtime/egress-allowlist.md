@@ -661,7 +661,7 @@ secret value, the builder under runsc on a claim network; all five pass, 126 s):
   with or before the API (an older worker dead-letters a command it does not know).
 - No DBOS step changed order or was added; `RUNTIME_RELEASE_VERSION` needs no bump for this.
 - Nothing was approved on any environment by this change, `cdn.sheetjs.com` included.
-- The builder is a new image (`defaultBuilderImage` `sha256:07f92635…`, `KODUS_REVISION=2`): the release publishes it
+- The builder is a new image (`defaultBuilderImage` `sha256:4e24f4fe…`, `KODUS_REVISION=2`): the release publishes it
   before the cell; a cell whose `-gvisor-builder-image` is a stock BuildKit keeps option (b). The egress, resolver and
   injector of this release must run with or before the cell: an older one refuses a policy whose build source is
   also an inspect source (`validateBuild`).

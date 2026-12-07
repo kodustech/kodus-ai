@@ -422,7 +422,7 @@ func parseByteSize(s string) (int64, error) {
 // the docker-gvisor driver refuses to start below it.
 const MinDockerMajor = 26
 
-// EngineAtLeast: the engine's version ("27.3.1", "28.1.1+dfsg") has a major of at least major. One that cannot be
+// EngineAtLeast reports whether the engine's version ("27.3.1", "28.1.1+dfsg") has a major of at least major. One that cannot be
 // read is not.
 func EngineAtLeast(v string, major int) bool {
 	a, _, _ := strings.Cut(strings.TrimSpace(v), ".")

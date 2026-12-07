@@ -592,7 +592,7 @@ var publicTLD = regexp.MustCompile(`^[a-z]{2,63}$`)
 // the app's host, no credentials. The runner aborts such a request without ending the round (a CDN, a tag manager).
 func publicThirdParty(u *url.URL, appHost string) bool {
 	host := strings.ToLower(u.Hostname())
-	if (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || host == strings.ToLower(appHost) || strings.Contains(host, ":") || !strings.Contains(host, ".") {
+	if (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || strings.EqualFold(host, appHost) || strings.Contains(host, ":") || !strings.Contains(host, ".") {
 		return false
 	}
 	return publicTLD.MatchString(host[strings.LastIndex(host, ".")+1:]) && !privateSuffix[host[strings.LastIndex(host, ".")+1:]]

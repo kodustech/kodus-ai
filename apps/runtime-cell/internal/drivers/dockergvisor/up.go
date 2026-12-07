@@ -13,13 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose/sandbox"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/recipe"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
-	"go.yaml.in/yaml/v3"
 )
 
 // Up runs the claim's compose project after the allowlist rewrite and the
@@ -593,13 +594,16 @@ func pinImages(file string, pins map[string]string) error {
 	if len(pins) == 0 {
 		return nil
 	}
-	raw, err := os.ReadFile(file)
+	raw, err := os.ReadFile(file) //nolint:gosec // G304: file is the compose file render created in the cell's WorkDir, never a name from the checkout
 	if err != nil {
 		return fmt.Errorf("dockergvisor: pin images: %w", err)
 	}
 	var root yaml.Node
-	if err := yaml.Unmarshal(raw, &root); err != nil || len(root.Content) == 0 {
-		return fmt.Errorf("dockergvisor: pin images: the rendered compose file does not parse: %v", err)
+	if err := yaml.Unmarshal(raw, &root); err != nil {
+		return fmt.Errorf("dockergvisor: pin images: the rendered compose file does not parse: %w", err)
+	}
+	if len(root.Content) == 0 {
+		return errors.New("dockergvisor: pin images: the rendered compose file is empty")
 	}
 	services := mappingValue(root.Content[0], "services")
 	if services == nil || services.Kind != yaml.MappingNode {

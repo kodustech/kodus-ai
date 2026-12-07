@@ -70,7 +70,10 @@ func browserRefusalOf(err error) protocol.StepResultBodyBrowserRefusal {
 			return protocol.StepResultBodyBrowserRefusalRunnerCrashed
 		case browser.RunnerDeadline:
 			return protocol.StepResultBodyBrowserRefusalDeadline
+		case browser.RunnerUnavailable:
+			return protocol.StepResultBodyBrowserRefusalRunnerUnavailable
 		}
+		// A kind this cell does not know (a newer runner) did not give a result either: unavailable, never its text.
 		return protocol.StepResultBodyBrowserRefusalRunnerUnavailable
 	case errors.As(err, &refused), errors.Is(err, browser.ErrJobRefused):
 		return protocol.StepResultBodyBrowserRefusalProbeRefused

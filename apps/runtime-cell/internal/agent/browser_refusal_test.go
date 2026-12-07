@@ -28,6 +28,7 @@ func TestBrowserProbeThatCannotPlayCarriesItsCategoryToTheHub(t *testing.T) {
 		{name: "steps refused", err: browser.ErrJobRefused, accept: true, want: protocol.StepResultBodyBrowserRefusalProbeRefused},
 		{name: "runner crashed", err: &browser.RunnerError{Kind: browser.RunnerCrashed, Err: errors.New(private)}, accept: true, want: protocol.StepResultBodyBrowserRefusalRunnerCrashed},
 		{name: "runner unavailable", err: &browser.RunnerError{Kind: browser.RunnerUnavailable, Err: errors.New(private)}, accept: true, want: protocol.StepResultBodyBrowserRefusalRunnerUnavailable},
+		{name: "runner of an unknown kind", err: &browser.RunnerError{Kind: browser.RunnerKind("oom"), Err: errors.New(private)}, accept: true, want: protocol.StepResultBodyBrowserRefusalRunnerUnavailable},
 		{name: "runner deadline", err: &browser.RunnerError{Kind: browser.RunnerDeadline, Err: errors.New(private)}, accept: true, want: protocol.StepResultBodyBrowserRefusalDeadline},
 		{name: "session deadline", err: fmt.Errorf("%s: %w", private, context.DeadlineExceeded), accept: true, want: protocol.StepResultBodyBrowserRefusalDeadline},
 		{name: "any other error", err: errors.New(private), accept: true, want: protocol.StepResultBodyBrowserRefusalRunnerUnavailable},

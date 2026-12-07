@@ -167,7 +167,8 @@ func run(log *slog.Logger, args []string) error {
 
 	git := gitsource.GitHub{APIBase: st.GitAPI, KeepPersonalTokens: st.Dev}
 	bindingReader, err := environmentBindingReader()
-	if err != nil {
+	// Unconfigured leaves bindingReader nil: the cell reads no bindings.
+	if err != nil && !errors.Is(err, errBindingsUnconfigured) {
 		return err
 	}
 	cfg := agent.Config{
@@ -288,7 +289,12 @@ func buildAgent(log *slog.Logger, st settings, cfg *agent.Config, drv opened, ho
 		cfg.Outbound = outboundCalls{control.OutboundReader{Endpoints: eps, HTTP: &http.Client{Transport: cellTLS, Timeout: 10 * time.Second}}}
 	}
 
-	if err := observeDriver(cfg, st, reg, log, hostMemoryLessClaims(readHostMemory, dockercli.CLI{}, cfg.CellID)); err != nil {
+	// Memory readings end with the process: the context recovery uses.
+	processCtx := cfg.RecoveryContext
+	if processCtx == nil {
+		processCtx = context.Background()
+	}
+	if err := observeDriver(cfg, st, reg, log, hostMemoryLessClaims(processCtx, readHostMemory, dockercli.CLI{}, cfg.CellID)); err != nil {
 		return fail(fmt.Errorf("memory admission: %w", err))
 	}
 	a, err := agent.New(*cfg)

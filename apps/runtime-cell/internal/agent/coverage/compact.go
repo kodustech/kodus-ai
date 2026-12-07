@@ -245,7 +245,7 @@ func compactPass(ctx context.Context, dir string, minAge time.Duration) (st Comp
 	return st, len(folded) >= maxCompactFiles, nil
 }
 
-// ErrLost: a compaction removed the files it folded and could not write the
+// ErrLost is a compaction that removed the files it folded and could not write the
 // merge: their coverage is gone.
 var ErrLost = errors.New("coverage: compact: lost coverage, no room for the merge")
 

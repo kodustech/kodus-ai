@@ -164,8 +164,15 @@ func pullGrantCache(ctx context.Context, creds *driver.StoreCreds, repo driver.S
 	if err := os.MkdirAll(blobDir, 0o700); err != nil {
 		return st, err
 	}
+	// Every blob is written through the root of blobDir: a name that would
+	// leave it fails, whatever the grant's digests said.
+	blobRoot, err := os.OpenRoot(blobDir)
+	if err != nil {
+		return st, err
+	}
+	defer func() { _ = blobRoot.Close() }()
 	for _, b := range blobs {
-		if err := fetchGrantBlob(get, b, blobDir); err != nil {
+		if err := fetchGrantBlob(get, b, blobRoot); err != nil {
 			return st, err
 		}
 		st.Blobs++
@@ -173,7 +180,7 @@ func pullGrantCache(ctx context.Context, creds *driver.StoreCreds, repo driver.S
 	}
 	sum := sha256.Sum256(body)
 	mdigest := "sha256:" + hex.EncodeToString(sum[:])
-	if err := os.WriteFile(filepath.Join(blobDir, strings.TrimPrefix(mdigest, "sha256:")), body, 0o600); err != nil {
+	if err := blobRoot.WriteFile(strings.TrimPrefix(mdigest, "sha256:"), body, 0o600); err != nil {
 		return st, err
 	}
 	idx, err := json.Marshal(map[string]any{
@@ -198,7 +205,7 @@ func pullGrantCache(ctx context.Context, creds *driver.StoreCreds, repo driver.S
 }
 
 // fetchGrantBlob writes one blob, refused unless its bytes are its size and its digest.
-func fetchGrantBlob(get func(path, accept string) (*http.Response, error), b grantDescriptor, blobDir string) error {
+func fetchGrantBlob(get func(path, accept string) (*http.Response, error), b grantDescriptor, blobRoot *os.Root) error {
 	resp, err := get("/blobs/"+b.Digest, "")
 	if err != nil {
 		return fmt.Errorf("dockergvisor: cache blob: %w", errors.Unwrap(err))
@@ -207,8 +214,7 @@ func fetchGrantBlob(get func(path, accept string) (*http.Response, error), b gra
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("dockergvisor: cache blob: status %d", resp.StatusCode)
 	}
-	path := filepath.Join(blobDir, strings.TrimPrefix(b.Digest, "sha256:"))
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := blobRoot.OpenFile(strings.TrimPrefix(b.Digest, "sha256:"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}

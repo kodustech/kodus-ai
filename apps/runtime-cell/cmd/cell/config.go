@@ -27,7 +27,7 @@ import (
 // bundle in every RUN step, by the digest of its reproducible build. The
 // release workflow publishes it and stops when it builds another digest;
 // change it only with builder-image/README.md.
-const defaultBuilderImage = "ghcr.io/kodustech/kodus-runtime-builder@sha256:07f926354bfd21b8af9526f63924a0ca4e8cf89dfe56527e6dd7ed68ca5d16c1"
+const defaultBuilderImage = "ghcr.io/kodustech/kodus-runtime-builder@sha256:4e24f4feed66eb0cd6e51c6d7dfea08950d790fc1ec034369d2d52a7c2072ac9"
 
 // builderTrustsCellCA reports whether the builder image's RUN steps trust
 // the cell CA (builder-image/exec-ca-bundle.patch): the cell's own builder by

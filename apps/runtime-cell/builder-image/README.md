@@ -58,7 +58,9 @@ its provenance next to it. The build is reproducible: the cell pins its digest (
 `defaultBuilderImage`), and both the release and the pull-request check (`runtime-cell.yml`, job `builder-image`)
 fail when the digest they build is not that one. Revision 2 gave the same index twice on an amd64 host
 (`sha256:07f92635…`); that host rebuilt revision 1 as `sha256:e704b2d1…`, not the `f4c8f1e1…` the dev VM gave, so
-the pull-request job's first run on a GitHub runner is what confirms the pin.
+the pull-request job's first run on a GitHub runner is what confirms the pin. The setuid `newuidmap`/`newgidmap`
+layer (2026-12-04) changed the image, not `buildkitd`: GitHub runners build it as `sha256:4e24f4fe…` on every
+from-scratch run, the current pin. Any change to the Dockerfile moves the digest: update the pin in the same commit.
 
 A cell knows its builder honours `execCABundle` by the pinned digest, under any name (a local registry of the same
 digest): only then does it mount the bundle and sign the builder as an inspect source. A local build of a new patch
