@@ -469,8 +469,10 @@ export function formatTaskForJudge(task: Task): string {
     if (task.url) {
         sections.push(`Links:\n- ${task.url}`);
     }
-    if (task.coverageNotes?.length) {
-        sections.push(`Coverage notes:\n${task.coverageNotes.join('\n')}`);
+    if (task.unreadDocuments?.length) {
+        sections.push(
+            `Coverage notes:\nCoverage incomplete: not every document of this task was read (${task.unreadDocuments.join('; ')}). What they contain is unknown, so do not assume it.`,
+        );
     }
     return sections.join('\n\n');
 }

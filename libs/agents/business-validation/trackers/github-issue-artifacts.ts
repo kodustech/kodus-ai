@@ -11,10 +11,10 @@ import { MAX_DOCUMENTS, MAX_RELATED_CHARS } from './tracker';
 export interface IssueArtifactContext {
     documents: NonNullable<TaskLinks['documents']>;
     /**
-     * Present when some artifact was not read in full: plain sentences for
-     * `Task.coverageNotes`, never part of the description or its criteria.
+     * Present when some artifact was not read in full: by name and why, for
+     * `Task.unreadDocuments`, never part of the description or its criteria.
      */
-    coverageNotes?: string[];
+    unreadDocuments?: string[];
     /** Raw text of each document folded in, for criteria detection. */
     sourceTexts: Array<{ label: string; text: string }>;
     /** True when at least one artifact document was read, whatever its text. */
@@ -125,10 +125,13 @@ export function artifactContext(
         if (
             typeof a.number !== 'number' ||
             typeof a.name !== 'string' ||
-            typeof a.content !== 'string' ||
-            !a.content.trim()
+            typeof a.content !== 'string'
         ) {
-            unread.push(`${label} (invalid or empty)`);
+            unread.push(`${label} (invalid)`);
+        } else if (!a.content.trim()) {
+            // Read, and there is nothing in it: no criteria went unchecked,
+            // as `relate` counts a blank document.
+            continue;
         } else if (documents.length >= MAX_DOCUMENTS) {
             unread.push(`${label} (over the ${MAX_DOCUMENTS}-document limit)`);
         } else {
@@ -175,12 +178,6 @@ export function artifactContext(
         documents,
         sourceTexts,
         hasArtifacts: documents.length > 0,
-        ...(unread.length
-            ? {
-                  coverageNotes: [
-                      `Coverage incomplete: not every artifact of this issue was read (${unread.join('; ')}). What they contain is unknown, so do not assume it.`,
-                  ],
-              }
-            : {}),
+        ...(unread.length ? { unreadDocuments: unread } : {}),
     };
 }

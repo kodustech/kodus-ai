@@ -10,6 +10,9 @@ import {
     type RunComment,
     type RunReference,
     type RunTask,
+    type RunNotJudged,
+    type RunThinTask,
+    type RunTimeout,
 } from './validation-run.model';
 import type { PullRequestRuns } from './pull-request-view';
 import { standingRank } from './run-classification';
@@ -29,6 +32,9 @@ export interface ValidationRunRecord {
     headSha?: string;
     outcome: string;
     skipReason?: string;
+    timeout?: RunTimeout;
+    notJudged?: RunNotJudged[];
+    thinTasks?: RunThinTask[];
     passed?: boolean;
     references: RunReference[];
     attempts: Array<{
@@ -242,6 +248,9 @@ export class ValidationRunRepository {
             previewId: 1,
             outcome: 1,
             skipReason: 1,
+            timeout: 1,
+            notJudged: 1,
+            thinTasks: 1,
             passed: 1,
             tasks: 1,
         };

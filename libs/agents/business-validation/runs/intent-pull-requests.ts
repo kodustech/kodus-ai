@@ -7,6 +7,8 @@ import {
     authorsByPr,
     gapFate,
     type GapFate,
+    metTask,
+    uncheckedOf,
     standingPerPr,
     newestFirst,
     notChecked,
@@ -85,16 +87,30 @@ const notCheckedFor =
 // prototype key (`constructor`, `__proto__`) and call it.
 const RULES = new Map<string, Rule>(
     Object.entries({
-        met: (run) =>
-            run.outcome === 'validated' && run.passed ? [] : undefined,
+        met: (run) => (metTask(run) ? [] : undefined),
         not_met: (run) =>
-            run.outcome === 'validated' && !run.passed
-                ? requirementsWhere(
-                      run,
-                      (r) =>
-                          (r.state === 'missing' || r.state === 'partial') &&
-                          !r.accepted,
-                  )
+            run.outcome === 'validated' && !metTask(run)
+                ? [
+                      ...requirementsWhere(
+                          run,
+                          (r) =>
+                              (r.state === 'missing' ||
+                                  r.state === 'partial') &&
+                              !r.accepted,
+                      ),
+                      // A task Kody didn't check is why it isn't met (#2747).
+                      ...uncheckedOf(run).map((t) => ({
+                          state: 'not_checked',
+                          text: t.title ? `${t.id} · ${t.title}` : t.id,
+                      })),
+                      // And a document it didn't read (#2724).
+                      ...run.tasks.flatMap((t) =>
+                          (t.unreadDocuments ?? []).map((doc) => ({
+                              state: 'not_read',
+                              text: `${t.id}: ${doc}`,
+                          })),
+                      ),
+                  ]
                 : undefined,
         not_in_task: checked((run) =>
             run.tasks.flatMap((t) =>
