@@ -56,6 +56,7 @@ const (
 	FeatureSecretToken           = "secretToken"
 	FeatureEnvironmentBindings   = "environmentBindings"
 	FeatureBrowserRefusal        = "browserRefusal"
+	FeatureVaultRelay            = "vaultRelay"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -111,6 +112,7 @@ var CellFeatures = []string{
 	FeatureSecretToken,
 	FeatureEnvironmentBindings,
 	FeatureBrowserRefusal,
+	FeatureVaultRelay,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):

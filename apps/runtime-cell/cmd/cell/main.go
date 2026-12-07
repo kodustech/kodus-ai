@@ -165,12 +165,13 @@ func run(log *slog.Logger, args []string) error {
 	}
 
 	git := gitsource.GitHub{APIBase: st.GitAPI, KeepPersonalTokens: st.Dev}
-	bindingReader, err := environmentBindingReader(st.Cert, st.Key)
+	bindingReader, err := environmentBindingReader(st.Cert, st.Key, st.CA)
 	if err != nil {
 		return err
 	}
 	cfg := agent.Config{
 		BindingReader:        bindingReader,
+		VaultRelay:           os.Getenv("RUNTIME_OPENBAO_VIA_HUB") != "",
 		SealWithoutEnforcers: st.Dev && st.Driver == "fake",
 		MaxClaimSteps:        st.MaxClaimSteps,
 		Dev:                  st.Dev,

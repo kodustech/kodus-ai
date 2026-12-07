@@ -780,6 +780,7 @@ export class ClaimService {
                 organizationId: req.organizationId, claimId: ids.claimId, ttlSeconds: claimTokenTtlSeconds(new Date(hardExpiresAt), this.now()),
                 environment: { id: req.environmentId, refs: req.environmentBindings.map(b => b.ref + '-v' + b.version) },
             }) : undefined;
+            if (bindingToken || secretsToken) await this.store.markClaimSecrets(ids.claimId);
             reply = req.consumer === 'sandbox'
                 ? await this.connections.request(
                       cellId,

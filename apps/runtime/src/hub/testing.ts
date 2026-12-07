@@ -141,6 +141,13 @@ export class InMemoryHubStore implements HubStore {
     async liveClaimsOfCell(cellId: string) {
         return [...this.claims.values()].filter((c) => c.cellId === cellId && LIVE_CLAIM_STATES.includes(c.state));
     }
+    readonly secretClaims = new Set<string>();
+    async markClaimSecrets(claimId: string) {
+        this.secretClaims.add(claimId);
+    }
+    async cellHoldsSecretClaim(cellId: string) {
+        return (await this.liveClaimsOfCell(cellId)).some((c) => this.secretClaims.has(c.claimId));
+    }
     async syncEvictedBuildStates(cellId: string, rows: EvictedBuildStateRow[]) {
         this.evictions.set(cellId, rows.map((r) => ({ ...r })));
     }

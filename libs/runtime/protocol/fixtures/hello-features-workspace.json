@@ -66,7 +66,8 @@
         "buildManifests",
         "secretToken",
         "environmentBindings",
-        "browserRefusal"
+        "browserRefusal",
+        "vaultRelay"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

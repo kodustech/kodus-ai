@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net"
 	"os"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent"
@@ -15,8 +17,10 @@ import (
 // hub granted the claim. To an OpenBao that requires a client certificate it
 // presents the cell's identity (certFile, keyFile: -cert and -key, re-read
 // after each renewal), or RUNTIME_OPENBAO_CLIENT_CERT_FILE and
-// RUNTIME_OPENBAO_CLIENT_KEY_FILE when both are set.
-func environmentBindingReader(certFile, keyFile string) (agent.BindingReader, error) {
+// RUNTIME_OPENBAO_CLIENT_KEY_FILE when both are set. With
+// RUNTIME_OPENBAO_VIA_HUB (wss://hub) it reaches OpenBao through the hub's
+// vault relay, the hub verified against hubCA (-ca).
+func environmentBindingReader(certFile, keyFile, hubCA string) (agent.BindingReader, error) {
 	address := os.Getenv("RUNTIME_OPENBAO_ADDR")
 	if address == "" {
 		return nil, nil
@@ -47,9 +51,19 @@ func environmentBindingReader(certFile, keyFile string) (agent.BindingReader, er
 	if err != nil {
 		return nil, errors.New("the OpenBao client certificate does not load")
 	}
+	var dial func(context.Context, string, string) (net.Conn, error)
+	if hub := os.Getenv("RUNTIME_OPENBAO_VIA_HUB"); hub != "" {
+		hubRoots, err := tlsutil.Pool(hubCA)
+		if err != nil {
+			return nil, errors.New("the hub CA does not load")
+		}
+		if dial, err = injector.HubRelayDialer(hub, &tls.Config{RootCAs: hubRoots, GetClientCertificate: clientCert, MinVersion: tls.VersionTLS13}); err != nil {
+			return nil, errors.New("RUNTIME_OPENBAO_VIA_HUB must be wss://host[:port]")
+		}
+	}
 	return func(ctx context.Context, org, env, id, token string) (string, error) {
 		scope := injector.SecretScope{OrganizationID: org, EnvironmentID: env}
-		reader, err := injector.NewOpenBaoReader(injector.OpenBaoReaderConfig{Address: address, Mount: mount, Roots: roots, ClientCertificate: clientCert, Scope: scope, Token: func(context.Context) (string, error) { return token, nil }})
+		reader, err := injector.NewOpenBaoReader(injector.OpenBaoReaderConfig{Address: address, Mount: mount, Roots: roots, ClientCertificate: clientCert, Dial: dial, Scope: scope, Token: func(context.Context) (string, error) { return token, nil }})
 		if err != nil {
 			return "", err
 		}

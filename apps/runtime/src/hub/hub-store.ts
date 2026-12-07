@@ -214,6 +214,10 @@ export interface ClaimRepository {
     liveClaimsOfEnvironment(orgId: string, environmentId: string): Promise<ClaimRow[]>;
     /** Claims the hub believes live on a cell (heartbeat reconciliation). */
     liveClaimsOfCell(cellId: string): Promise<ClaimRow[]>;
+    /** The hub minted an OpenBao token for this claim (its secrets, or an environment credential). */
+    markClaimSecrets(claimId: string): Promise<void>;
+    /** Whether the cell holds a live claim the hub minted an OpenBao token for: the vault relay's admission. */
+    cellHoldsSecretClaim(cellId: string): Promise<boolean>;
 }
 
 /**
@@ -612,6 +616,16 @@ export class PgHubStore implements HubStore {
             [...LIVE_CLAIM_STATES],
         ]);
         return r.rows.map((x) => this.claimRow(x));
+    }
+    async markClaimSecrets(claimId: string) {
+        await this.pool.query(`UPDATE runtime.runtime_claims SET secrets_at = COALESCE(secrets_at, now()) WHERE claim_id = $1`, [claimId]);
+    }
+    async cellHoldsSecretClaim(cellId: string) {
+        const r = await this.pool.query(
+            `SELECT 1 FROM runtime.runtime_claims WHERE cell_id = $1 AND released_at IS NULL AND state = ANY($2::text[]) AND secrets_at IS NOT NULL LIMIT 1`,
+            [cellId, [...LIVE_CLAIM_STATES]],
+        );
+        return (r.rowCount ?? 0) > 0;
     }
     async approvedHosts(orgId: string, environmentId: string) {
         return (await this.approvedEgress(orgId, environmentId)).allow;

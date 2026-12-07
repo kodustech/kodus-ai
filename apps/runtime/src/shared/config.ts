@@ -60,6 +60,11 @@ export interface RuntimeConfig {
      * token and the worker by bearer token, for the docker e2e with the TS
      * fake cell. Refused in the production image and without explicit tokens.
      */
+    /**
+     * RUNTIME_OPENBAO_RELAY=on: cells reach OpenBao through the hub (/cells/vault, hub/gateway/vault-relay.ts), to
+     * RUNTIME_OPENBAO_ADDR's host and port and nowhere else. Off (unset): cells dial OpenBao themselves.
+     */
+    openBaoRelay?: { host: string; port: number };
     testOnlyPlaintext?: { internalToken: string; fleetToken?: string; cellTokens: Record<string, { token: string; owner: 'kodus' | 'customer'; orgId?: string }> };
     /** Base URL of a hub's internal listener (Run events, a release when no replica holds the cell). */
     hubUrl: string;
@@ -315,6 +320,7 @@ export function loadRuntimeConfig(env: Env = process.env): RuntimeConfig {
         rabbitUrl: required(env, 'RUNTIME_RABBITMQ_URL', 'amqp://guest:guest@localhost:5672'),
         streamDir: required(env, 'RUNTIME_STREAM_DIR', '/tmp/kody-runtime-streams'),
         streamStore: z.enum(['file', 'postgres']).parse(env.RUNTIME_STREAM_STORE || 'postgres'),
+        ...openBaoRelay(env),
         tls: env.RUNTIME_TLS_CA
             ? {
                   ca: file(env, 'RUNTIME_TLS_CA')!,
@@ -791,4 +797,16 @@ export function microvmReposOf(raw: string | undefined): string[] {
         if (!/^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)+$/.test(n)) throw new Error(`RUNTIME_MICROVM_REPOS: "${n}" is not an owner/repo name`);
     }
     return [...new Set(names)];
+}
+
+/** RUNTIME_OPENBAO_RELAY (on/off, default off) with the host and port of RUNTIME_OPENBAO_ADDR. */
+export function openBaoRelay(env: NodeJS.ProcessEnv): { openBaoRelay?: { host: string; port: number } } {
+    const flag = (env.RUNTIME_OPENBAO_RELAY ?? '').trim();
+    if (flag === '' || flag === 'off') return {};
+    if (flag !== 'on') throw new Error('RUNTIME_OPENBAO_RELAY must be on or off');
+    const addr = env.RUNTIME_OPENBAO_ADDR?.trim();
+    if (!addr) throw new Error('RUNTIME_OPENBAO_RELAY=on needs RUNTIME_OPENBAO_ADDR');
+    const url = new URL(addr);
+    if (url.protocol !== 'https:') throw new Error('RUNTIME_OPENBAO_ADDR must be an https origin');
+    return { openBaoRelay: { host: url.hostname, port: Number(url.port || 443) } };
 }

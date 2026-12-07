@@ -38,7 +38,8 @@ const SECRETS: ClaimSecret[] = [{ id: 'npm_token', name: 'NPM_TOKEN', hosts: ['n
 
 function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens?: ClaimSecretTokens) {
     const logs: HubLogLine[] = [];
-    const hub = new CellHub(new InMemoryHubStore(), new InMemoryRunStreamStore(), new RuntimeMetrics(), {
+    const store = new InMemoryHubStore();
+    const hub = new CellHub(store, new InMemoryRunStreamStore(), new RuntimeMetrics(), {
         replicaId: 'r1',
         replicaUrl: 'http://hub',
         ca: CA,
@@ -143,7 +144,7 @@ function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens
             environmentBindings: [{ consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 }],
         });
     };
-    return { run, preview, sandbox, logs, runAndRelease, runWithBinding };
+    return { run, preview, sandbox, logs, runAndRelease, runWithBinding, store };
 }
 
 const refs = (secrets: ClaimSecret[] = SECRETS): OrgSecretRefs & { asked: string[] } => {
@@ -213,6 +214,21 @@ describe("the token a claim's secrets are read with", () => {
         expect(ttlMinutes).toBeGreaterThan(0);
         expect(ttlMinutes).toBeLessThanOrEqual(6 * 60);
         expect(JSON.stringify(ctx.logs)).not.toContain(TOKEN);
+    });
+
+    // The vault relay (cell-vault-relay.ts) admits a cell's stream only while it holds such a claim, on any hub replica.
+    it('the store records that the cell holds a live claim with secrets, until the claim ends', async () => {
+        const ctx = setup(refs(), ['secrets', 'secretToken'], tokens());
+        expect(await ctx.store.cellHoldsSecretClaim('cell-a')).toBe(false);
+        await ctx.run('base');
+        expect(await ctx.store.cellHoldsSecretClaim('cell-a')).toBe(true);
+        const none = setup(refs(), ['secrets', 'secretToken'], tokens());
+        await none.run('pr', true);
+        expect(await none.store.cellHoldsSecretClaim('cell-a')).toBe(false);
+        const released = setup(refs(), ['secrets', 'secretToken'], tokens());
+        await released.runAndRelease();
+        await tick();
+        expect(await released.store.cellHoldsSecretClaim('cell-a')).toBe(false);
     });
 
     it('the token ends with the claim: revoked when it is released', async () => {

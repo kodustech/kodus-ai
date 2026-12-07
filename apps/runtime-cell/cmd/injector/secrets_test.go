@@ -84,6 +84,34 @@ func TestSecretStoreClientCertificate(t *testing.T) {
 	}
 }
 
+// Through the hub: the cell identity is required (the hub admits the stream
+// on it), and the hub must be a wss origin.
+func TestSecretStoreViaHub(t *testing.T) {
+	ca, err := testpki.NewCA("hub cell CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := ca.Issue("cell-1", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := ca.WriteFiles(dir, "", leaf); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"-openbao-addr", "https://runtime-openbao:8200", "-openbao-hub-ca", filepath.Join(dir, "ca.pem")}
+	pair := []string{"-openbao-client-cert", filepath.Join(dir, "cert.pem"), "-openbao-client-key", filepath.Join(dir, "key.pem")}
+	if store, err := openSecretStore(t, append(append(base, pair...), "-openbao-via-hub", "wss://runtime-hub:8443")...); err != nil || store == nil {
+		t.Fatalf("via the hub: %v", err)
+	}
+	if _, err := openSecretStore(t, append(append(base, pair...), "-openbao-via-hub", "https://runtime-hub:8443")...); !errors.Is(err, injector.ErrVaultConfig) {
+		t.Errorf("a hub that is not wss: %v", err)
+	}
+	if _, err := openSecretStore(t, append(base, "-openbao-via-hub", "wss://runtime-hub:8443")...); !errors.Is(err, injector.ErrVaultConfig) {
+		t.Errorf("via the hub with no cell identity: %v", err)
+	}
+}
+
 func TestNoSecretStoreFlagsMeansNoStore(t *testing.T) {
 	if store, err := openSecretStore(t); err != nil || store != nil {
 		t.Fatalf("store %v, err %v", store, err)

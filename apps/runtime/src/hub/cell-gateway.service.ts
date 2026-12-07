@@ -12,6 +12,7 @@ import { MAX_FRAME_BYTES } from '@libs/runtime/protocol';
 import { RUNTIME_CONFIG, RuntimeConfig } from '../shared/config';
 import { CellHub } from './cell-hub';
 import { peerCert } from './gateway/peer-cert';
+import { VAULT_RELAY_MAX_BYTES, VAULT_RELAY_MAX_MS, VAULT_RELAY_PATH, VaultRelay } from './gateway/vault-relay';
 import type { CellCredential } from './hub-types';
 
 export { peerCert } from './gateway/peer-cert';
@@ -36,6 +37,7 @@ export class CellGatewayService implements OnModuleInit, OnApplicationShutdown {
     private revocations?: NodeJS.Timeout;
     private silence?: NodeJS.Timeout;
     private prImages?: NodeJS.Timeout;
+    private vaultRelay?: VaultRelay;
 
     constructor(
         private readonly adapterHost: HttpAdapterHost,
@@ -67,8 +69,29 @@ export class CellGatewayService implements OnModuleInit, OnApplicationShutdown {
                 tls.destroy();
             }
         });
+        const relayTo = this.config.openBaoRelay;
+        if (relayTo) {
+            this.vaultRelay = new VaultRelay(
+                { host: relayTo.host, port: relayTo.port, maxBytes: VAULT_RELAY_MAX_BYTES, maxMs: VAULT_RELAY_MAX_MS },
+                (cellId) => this.hub.cellHoldsSecretClaim(cellId),
+                (level, msg, fields) => this.logger[level === 'warn' ? 'warn' : 'log']({ msg, ...fields }),
+            );
+        }
         server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
             const url = new URL(req.url ?? '/', 'http://hub');
+            if (url.pathname === VAULT_RELAY_PATH && this.vaultRelay) {
+                const relay = this.vaultRelay;
+                void this.authenticate(req)
+                    .then((cred) => {
+                        if (!cred) {
+                            socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+                            return socket.destroy();
+                        }
+                        return relay.handleUpgrade(req, socket, head, cred.cellId);
+                    })
+                    .catch(() => socket.destroy());
+                return;
+            }
             if (url.pathname !== '/cells') return socket.destroy();
             void this.authenticate(req)
                 .then((cred) => {
@@ -132,5 +155,6 @@ export class CellGatewayService implements OnModuleInit, OnApplicationShutdown {
         if (this.prImages) clearInterval(this.prImages);
         for (const c of this.wss?.clients ?? []) c.close(1012, 'hub restarting');
         this.wss?.close();
+        this.vaultRelay?.close();
     }
 }

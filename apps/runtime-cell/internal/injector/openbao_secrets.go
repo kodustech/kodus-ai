@@ -84,6 +84,8 @@ type OpenBaoSecretsConfig struct {
 	// identity, read again after a renewal (tlsutil.ReloadingCertificate).
 	// Nil presents none.
 	ClientCertificate func(*tls.CertificateRequestInfo) (*tls.Certificate, error)
+	// Dial replaces the direct TCP dial (HubRelayDialer: through the hub). Nil dials directly.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // OpenBaoSecrets reads orgs/<org>/secrets/<id> from a KV v2 mount, latest
@@ -115,7 +117,7 @@ func NewOpenBaoSecrets(cfg OpenBaoSecretsConfig) (*OpenBaoSecrets, error) {
 	if cfg.Timeout < 100*time.Millisecond || cfg.Timeout > 10*time.Second {
 		return nil, ErrVaultConfig
 	}
-	transport, client := openBaoClient(cfg.Roots, cfg.ClientCertificate, cfg.Timeout)
+	transport, client := openBaoClient(cfg.Roots, cfg.ClientCertificate, cfg.Dial, cfg.Timeout)
 	return &OpenBaoSecrets{transport: transport, client: client, address: address, mount: cfg.Mount, token: cfg.Token, timeout: cfg.Timeout, slots: make(chan struct{}, 16)}, nil
 }
 
@@ -131,7 +133,7 @@ func openBaoAddress(raw string) (string, error) {
 // openBaoClient never takes a proxy from the environment (an HTTPS_PROXY is
 // not authority to reroute vault requests) and never follows a redirect. It
 // presents clientCert when OpenBao asks for a client certificate.
-func openBaoClient(roots *x509.CertPool, clientCert func(*tls.CertificateRequestInfo) (*tls.Certificate, error), timeout time.Duration) (*http.Transport, *http.Client) {
+func openBaoClient(roots *x509.CertPool, clientCert func(*tls.CertificateRequestInfo) (*tls.Certificate, error), dial func(context.Context, string, string) (net.Conn, error), timeout time.Duration) (*http.Transport, *http.Client) {
 	if roots != nil {
 		roots = roots.Clone()
 	}
@@ -147,6 +149,9 @@ func openBaoClient(roots *x509.CertPool, clientCert func(*tls.CertificateRequest
 		MaxIdleConnsPerHost:    16,
 		MaxIdleConns:           16,
 		IdleConnTimeout:        30 * time.Second,
+	}
+	if dial != nil {
+		transport.DialContext = dial
 	}
 	return transport, &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
@@ -313,8 +318,9 @@ type AppRoleToken struct {
 	Mount        string // the AppRole auth mount; "" is approle
 	Timeout      time.Duration
 	Now          func() time.Time
-	// ClientCertificate as in OpenBaoSecretsConfig.
+	// ClientCertificate and Dial as in OpenBaoSecretsConfig.
 	ClientCertificate func(*tls.CertificateRequestInfo) (*tls.Certificate, error)
+	Dial              func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	once    sync.Once
 	client  *http.Client
@@ -341,7 +347,7 @@ func (a *AppRoleToken) Token(ctx context.Context) (string, error) {
 		if a.initErr == nil && (!openBaoMount.MatchString(a.Mount) || a.RoleIDFile == "" || a.SecretIDFile == "") {
 			a.initErr = ErrVaultConfig
 		}
-		_, a.client = openBaoClient(a.Roots, a.ClientCertificate, a.Timeout)
+		_, a.client = openBaoClient(a.Roots, a.ClientCertificate, a.Dial, a.Timeout)
 	})
 	if a.initErr != nil {
 		return "", a.initErr

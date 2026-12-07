@@ -203,6 +203,17 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         expect(await store.claim(r.claimId)).toMatchObject({ cellId: 'cell-a', state: 'released' });
     });
 
+    it('a cell holds a secret claim only while a claim it was minted an OpenBao token for is live (vault relay admission)', async () => {
+        const c = claim('bound');
+        await store.insertClaim(c);
+        expect(await store.cellHoldsSecretClaim('cell-a')).toBe(false);
+        await store.markClaimSecrets(c.claimId);
+        expect(await store.cellHoldsSecretClaim('cell-a')).toBe(true);
+        expect(await store.cellHoldsSecretClaim('cell-c')).toBe(false);
+        await store.transitionClaim(c.claimId, ['bound'], 'released', { reason: 'released' });
+        expect(await store.cellHoldsSecretClaim('cell-a')).toBe(false);
+    });
+
     it('never rebinds a compromised claim: it keeps its cell and its violation', async () => {
         const c = claim('bound');
         await store.insertClaim(c);
