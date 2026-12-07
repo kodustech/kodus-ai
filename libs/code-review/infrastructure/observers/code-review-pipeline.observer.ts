@@ -6,6 +6,7 @@ import {
     IAutomationExecutionService,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
 import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
+import { CheckRunRecord } from '@libs/automation/domain/automationExecution/interfaces/check-run-record.interface';
 import { CodeReviewPipelineContext } from '@libs/code-review/pipeline/context/code-review-pipeline.context';
 import { SUMMARY_GENERATION_FAILED_REASON } from '@libs/code-review/pipeline/constants/error-reasons';
 import { describePipelineError } from '@libs/code-review/utils/describe-pipeline-error';
@@ -56,56 +57,104 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
     }
 
     /**
-     * Persist the platform check-run reference into the execution's
-     * dataExecution while the review is running. The checkRunId otherwise
-     * lives only in the in-memory observer context, so if the process dies
-     * mid-review nothing can finalize the check — the stale-review watchdog
-     * cron reads this to complete orphaned checks. The completion path
-     * overwrites dataExecution, so this key is only reliable (and only
-     * needed) while status is IN_PROGRESS.
+     * Store the platform check on the execution's row as soon as it exists.
+     * The stale-review watchdog reads it to conclude a check the run could
+     * not: a process that died mid-review, or a conclusion the platform
+     * refused (#1849).
      */
     private async persistCheckRunInfo(
         context: CodeReviewPipelineContext,
         observerContext: PipelineObserverContext,
     ): Promise<void> {
         const checkRunId = observerContext.checkRunId;
-        const executionUuid = context.pipelineMetadata?.lastExecution?.uuid;
 
-        if (!checkRunId || !executionUuid) {
+        if (!checkRunId) {
             return;
         }
 
-        const headSha = context.pullRequest?.head?.sha;
-        const [owner, repo] = context.repository?.fullName?.split('/') || [];
+        await this.recordCheckRun(context, checkRunId);
+    }
+
+    /**
+     * Post the conclusion and record it on the row, concluded or not: a
+     * conclusion the platform refused is posted again by the watchdog.
+     */
+    private async concludeCheck(
+        ...args: Parameters<IPipelineChecksService['finalizeCheck']>
+    ): Promise<void> {
+        const context = args[1];
+        const finalized = await this.pipelineChecksService.finalizeCheck(
+            ...args,
+        );
+
+        if (!finalized) {
+            return;
+        }
+
+        if (!finalized.written) {
+            this.logger.warn({
+                message: 'Check conclusion left for the stale-review watchdog',
+                context: CodeReviewPipelineObserver.name,
+                metadata: {
+                    executionUuid:
+                        context.pipelineMetadata?.lastExecution?.uuid,
+                    checkRunId: finalized.checkRunId,
+                    platformType: context.platformType,
+                    conclusion: finalized.conclusion,
+                    organizationId:
+                        context.organizationAndTeamData?.organizationId,
+                },
+            });
+        }
+
+        await this.recordCheckRun(context, finalized.checkRunId, {
+            conclusion: finalized.conclusion,
+            output: finalized.output,
+            ...(finalized.written
+                ? {
+                      concludedAt: new Date().toISOString(),
+                      concludedBy: 'pipeline' as const,
+                  }
+                : {}),
+        });
+    }
+
+    private async recordCheckRun(
+        context: CodeReviewPipelineContext,
+        checkRunId: string | number,
+        outcome?: Pick<
+            CheckRunRecord,
+            'conclusion' | 'output' | 'concludedAt' | 'concludedBy'
+        >,
+    ): Promise<void> {
+        const executionUuid = context.pipelineMetadata?.lastExecution?.uuid;
+
+        if (!executionUuid) {
+            return;
+        }
+
+        const [owner, name] = context.repository?.fullName?.split('/') || [];
 
         try {
-            const execution =
-                await this.automationExecutionService.findById(executionUuid);
-
-            if (!execution) {
-                return;
-            }
-
-            await this.automationExecutionService.update(
-                { uuid: executionUuid },
-                {
-                    dataExecution: {
-                        ...(execution.dataExecution || {}),
-                        checkRun: {
-                            id: checkRunId,
-                            headSha,
-                            repository: { owner, name: repo },
-                        },
-                    },
-                },
-            );
+            await this.automationExecutionService.mergeCheckRun(executionUuid, {
+                id: checkRunId,
+                headSha: context.pullRequest?.head?.sha,
+                repository: { owner, name },
+                ...outcome,
+            });
         } catch (error) {
             this.logger.warn({
                 message:
-                    'Failed to persist check run info for stale-review recovery',
+                    'Failed to record the review check for stale-review recovery',
                 context: CodeReviewPipelineObserver.name,
                 error,
-                metadata: { executionUuid, checkRunId },
+                metadata: {
+                    executionUuid,
+                    checkRunId,
+                    conclusion: outcome?.conclusion,
+                    organizationId:
+                        context.organizationAndTeamData?.organizationId,
+                },
             });
         }
     }
@@ -131,7 +180,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         if (context.statusInfo.status === AutomationStatus.SKIPPED) {
             const reason = context.statusInfo.message;
 
-            await this.pipelineChecksService.finalizeCheck(
+            await this.concludeCheck(
                 observerContext,
                 context,
                 CheckConclusion.SKIPPED,
@@ -222,7 +271,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
                                 comment?.deliveryStatus === DeliveryStatus.SENT,
                         ),
                 );
-            await this.pipelineChecksService.finalizeCheck(
+            await this.concludeCheck(
                 observerContext,
                 context,
                 partialReview
@@ -238,7 +287,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
 
         if (hasCriticalError) {
             const failureReason = this.buildPipelineFailureReason(context);
-            await this.pipelineChecksService.finalizeCheck(
+            await this.concludeCheck(
                 observerContext,
                 context,
                 CheckConclusion.FAILURE,
@@ -250,7 +299,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
 
         if (hasPartialError) {
             const partialReason = this.buildPipelineFailureReason(context);
-            await this.pipelineChecksService.finalizeCheck(
+            await this.concludeCheck(
                 observerContext,
                 context,
                 CheckConclusion.NEUTRAL,
@@ -263,7 +312,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         const humanReview =
             context.noPendingReviewFindings && humanReviewCandidate(context);
         if (humanReview) {
-            await this.pipelineChecksService.finalizeCheck(
+            await this.concludeCheck(
                 observerContext,
                 context,
                 CheckConclusion.SUCCESS,
@@ -272,7 +321,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
             );
             return;
         }
-        await this.pipelineChecksService.finalizeCheck(
+        await this.concludeCheck(
             observerContext,
             context,
             CheckConclusion.SUCCESS,
