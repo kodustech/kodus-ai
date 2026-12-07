@@ -16,6 +16,8 @@ import { magicModal } from "@components/ui/magic-modal";
 import { toast } from "@components/ui/toaster/use-toast";
 import { updateConnection } from "@services/codeManagement/fetch";
 import type { RepositorySelection } from "@services/codeManagement/repositorySelection";
+import type { WebhookCreationFailure } from "@services/codeManagement/webhookCreationFailures";
+import type { getIntegrationConfig } from "@services/integrations/integrationConfig/fetch";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import type { getConnections } from "@services/setup/fetch";
@@ -32,12 +34,17 @@ import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { AuthMode, type AwaitedReturnType } from "src/core/types";
 import { cn } from "src/core/utils/components";
 
-import { CODE_MANAGEMENT_PLATFORMS, connectionLabel } from "../_constants";
+import {
+    connectionLabel,
+    getCodeManagementPlatform,
+    type CodeManagementPlatformKey,
+} from "../_constants";
 import { ConnectionAccessModal } from "./_modals/connection-access-modal";
 import { RenameConnectionModal } from "./_modals/rename-connection-modal";
 import { ResetIntegrationModal } from "./_modals/reset-integration-modal";
 import { UpdateTokenIntegrationModal } from "./_modals/update-token-integration-modal";
 import { ReviewAllRepositoriesCard } from "./review-all-repositories-card";
+import { GitRepositoriesTable } from "./table";
 
 // Platforms this card can rotate a token for. GitHub is OAuth-app driven on
 // connect so there is no PAT to rotate; Azure Repos and Bitbucket are out too,
@@ -51,7 +58,11 @@ export const GitConnectedProvider = ({
     connections,
     showConnectionActions = false,
     repositoryCount,
+    repositories,
+    webhookFailures,
+    webhookFailuresUnavailable,
     initialRepositorySelection,
+    repositorySelectionUnavailable = false,
     reviewsAllRepositories = false,
     children,
 }: {
@@ -62,11 +73,17 @@ export const GitConnectedProvider = ({
     showConnectionActions?: boolean;
     /** Number of repositories currently configured under this connection. */
     repositoryCount?: number;
+    /** Repositories rendered inside this connection card so removal stays in sync with mode changes. */
+    repositories?: AwaitedReturnType<typeof getIntegrationConfig>;
+    webhookFailures?: Record<string, WebhookCreationFailure>;
+    webhookFailuresUnavailable?: boolean;
     /** Per-connection "review every repository" state; shown inline when provided. */
     initialRepositorySelection?: RepositorySelection;
+    /** True when the server could not read the stored selection for this connection. */
+    repositorySelectionUnavailable?: boolean;
     /** The sync adds every repository, so adding by hand is hidden. */
     reviewsAllRepositories?: boolean;
-    /** Repositories table rendered inside the same connection card. */
+    /** Optional custom content rendered inside the card when `repositories` is not supplied. */
     children?: ReactNode;
 }) => {
     const router = useRouter();
@@ -95,12 +112,13 @@ export const GitConnectedProvider = ({
     }
     const isReviewAll =
         initialRepositorySelection !== undefined
-            ? selectionMode === "all"
+            ? !repositorySelectionUnavailable && selectionMode === "all"
             : reviewsAllRepositories;
 
-    const platformKey =
-        connection.platformName.toLowerCase() as keyof typeof CODE_MANAGEMENT_PLATFORMS;
-    const platform = CODE_MANAGEMENT_PLATFORMS[platformKey];
+    const platformKey = connection.platformName.toLowerCase();
+    const platform = getCodeManagementPlatform(connection.platformName);
+    const platformDisplayName =
+        platform?.platformName ?? connection.platformName;
     const label = connectionLabel(connection, connections);
 
     // A GitLab connection made through OAuth stays OAuth: the modal saves a
@@ -122,14 +140,16 @@ export const GitConnectedProvider = ({
         ? `/settings/git/repositories?connectionId=${encodeURIComponent(connection.connectionId)}`
         : "/settings/git/repositories";
 
+    const effectiveRepositoryCount =
+        repositoryCount ?? repositories?.length ?? undefined;
     const repositoryCountLabel =
-        repositoryCount === undefined
+        effectiveRepositoryCount === undefined
             ? null
-            : repositoryCount === 0
+            : effectiveRepositoryCount === 0
               ? "No repositories"
-              : repositoryCount === 1
+              : effectiveRepositoryCount === 1
                 ? "1 repository"
-                : `${repositoryCount} repositories`;
+                : `${effectiveRepositoryCount} repositories`;
 
     const resumeReviews = async () => {
         if (!connection.connectionId) return;
@@ -157,9 +177,11 @@ export const GitConnectedProvider = ({
         <Card color="lv1">
             <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
                 <div className="flex min-w-0 items-center gap-3">
-                    <span className="bg-card-lv2 flex size-9 shrink-0 items-center justify-center rounded-lg *:size-5">
-                        <platform.svg />
-                    </span>
+                    {platform && (
+                        <span className="bg-card-lv2 flex size-9 shrink-0 items-center justify-center rounded-lg *:size-5">
+                            <platform.svg />
+                        </span>
+                    )}
 
                     <div className="flex min-w-0 flex-col gap-0.5">
                         <span className="text-text-primary truncate text-sm font-semibold">
@@ -168,7 +190,7 @@ export const GitConnectedProvider = ({
                         <span className="text-text-tertiary flex flex-wrap items-center gap-x-1.5 text-xs tabular-nums">
                             {connection.connectionName?.trim() && (
                                 <>
-                                    <span>{platform.platformName}</span>
+                                    <span>{platformDisplayName}</span>
                                     {repositoryCountLabel && (
                                         <span aria-hidden>·</span>
                                     )}
@@ -274,9 +296,11 @@ export const GitConnectedProvider = ({
                                         magicModal.show(() => (
                                             <UpdateTokenIntegrationModal
                                                 host={connection.config?.host}
-                                                platformKey={platformKey}
+                                                platformKey={
+                                                    platformKey as CodeManagementPlatformKey
+                                                }
                                                 platformName={
-                                                    platform.platformName
+                                                    platformDisplayName
                                                 }
                                                 teamId={teamId}
                                                 connectionId={
@@ -344,17 +368,33 @@ export const GitConnectedProvider = ({
                     platformName={connection.platformName}
                     connectionId={connection.connectionId}
                     initialSelection={initialRepositorySelection}
+                    unavailable={repositorySelectionUnavailable}
+                    hasOtherConnections={
+                        showConnectionActions || (connections?.length ?? 0) > 1
+                    }
                     onModeChange={setSelectionMode}
                 />
             )}
 
-            {children && (
+            {(repositories !== undefined || children) && (
                 <div
                     className={cn(
                         "transition-opacity",
                         !reviewEnabled && "opacity-60",
                     )}>
-                    {children}
+                    {repositories !== undefined ? (
+                        <GitRepositoriesTable
+                            platformName={connection.platformName}
+                            repositories={repositories}
+                            webhookFailures={webhookFailures}
+                            webhookFailuresUnavailable={
+                                webhookFailuresUnavailable
+                            }
+                            reviewsAllRepositories={isReviewAll}
+                        />
+                    ) : (
+                        children
+                    )}
                 </div>
             )}
         </Card>

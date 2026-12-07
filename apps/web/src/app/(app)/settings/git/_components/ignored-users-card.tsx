@@ -32,7 +32,7 @@ import {
 } from "src/core/components/ui/popover";
 import { cn } from "src/core/utils/components";
 
-import { CODE_MANAGEMENT_PLATFORMS } from "../_constants";
+import { getCodeManagementPlatform } from "../_constants";
 
 type OrganizationMember = {
     id: string;
@@ -55,11 +55,7 @@ export const IgnoredUsersCard = ({
     connectionName?: string;
     platformName?: string;
 }) => {
-    const platform = platformName
-        ? CODE_MANAGEMENT_PLATFORMS[
-              platformName.toLowerCase() as keyof typeof CODE_MANAGEMENT_PLATFORMS
-          ]
-        : undefined;
+    const platform = getCodeManagementPlatform(platformName);
     const ownLists = connectionId
         ? autoLicenseAssignmentConfig?.connections?.[connectionId]
         : undefined;

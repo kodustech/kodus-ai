@@ -16,7 +16,7 @@ import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
-import { CODE_MANAGEMENT_PLATFORMS } from "../_constants";
+import { getCodeManagementPlatform } from "../_constants";
 import { EnableReviewAllModal } from "./_modals/enable-review-all-modal";
 
 const POLL_MS = 5_000;
@@ -99,12 +99,18 @@ export const ReviewAllRepositoriesCard = ({
     platformName,
     connectionId,
     initialSelection,
+    unavailable = false,
+    hasOtherConnections = false,
     embedded = false,
     onModeChange,
 }: {
     platformName: string;
     connectionId?: string;
     initialSelection: RepositorySelection;
+    /** True when the server could not read the stored selection. */
+    unavailable?: boolean;
+    /** True when the workspace has other Git connections that may already own repositories. */
+    hasOtherConnections?: boolean;
     embedded?: boolean;
     onModeChange?: (mode: "manual" | "all") => void;
 }) => {
@@ -122,8 +128,11 @@ export const ReviewAllRepositoriesCard = ({
     }
 
     const running =
-        selection.mode === "all" && selection.sync?.status === "running";
-    const waitingForFirstSync = selection.mode === "all" && !selection.sync;
+        !unavailable &&
+        selection.mode === "all" &&
+        selection.sync?.status === "running";
+    const waitingForFirstSync =
+        !unavailable && selection.mode === "all" && !selection.sync;
 
     useEffect(() => {
         if (!running && !waitingForFirstSync) return;
@@ -188,9 +197,7 @@ export const ReviewAllRepositoriesCard = ({
     };
 
     const readablePlatformName =
-        CODE_MANAGEMENT_PLATFORMS[
-            platformName.toLowerCase() as keyof typeof CODE_MANAGEMENT_PLATFORMS
-        ]?.platformName ?? platformName;
+        getCodeManagementPlatform(platformName)?.platformName ?? platformName;
 
     const onToggle = (checked: boolean) => {
         if (!checked) {
@@ -226,14 +233,27 @@ export const ReviewAllRepositoriesCard = ({
                     </CardTitle>
                 )}
                 <p className="text-text-secondary text-xs">
-                    Review every repository this {readablePlatformName}{" "}
-                    connection can see, including ones created later. Archived
-                    repositories are skipped
-                    {selection.includeForksAndMirrors
-                        ? "."
-                        : ", and so are forks and mirrors."}
+                    {unavailable ? (
+                        <span className="text-warning">
+                            Could not load automatic repository sync settings.
+                            Reload the page to try again.
+                        </span>
+                    ) : (
+                        <>
+                            Review every repository this {readablePlatformName}{" "}
+                            connection can see, including ones created later.
+                            Archived repositories are skipped
+                            {selection.includeForksAndMirrors
+                                ? ""
+                                : ", along with forks and mirrors"}
+                            {hasOtherConnections
+                                ? " and repositories already assigned to another connection"
+                                : ""}
+                            .
+                        </>
+                    )}
                 </p>
-                {selection.mode === "all" && (
+                {!unavailable && selection.mode === "all" && (
                     <div className="pt-1.5">
                         <SyncStatusLine sync={selection.sync} />
                     </div>
@@ -243,8 +263,8 @@ export const ReviewAllRepositoriesCard = ({
             <Switch
                 size={embedded ? "sm" : "md"}
                 aria-label="Review every repository"
-                checked={selection.mode === "all"}
-                disabled={!canEdit || saving}
+                checked={!unavailable && selection.mode === "all"}
+                disabled={unavailable || !canEdit || saving}
                 loading={saving}
                 onCheckedChange={onToggle}
             />

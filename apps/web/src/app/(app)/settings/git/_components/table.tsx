@@ -145,7 +145,7 @@ export const GitRepositoriesTable = ({
                     }
                     data={repositories}
                     pageSize={25}
-                    state={{ globalFilter: query }}
+                    state={{ globalFilter: trimmedQuery }}
                     onGlobalFilterChange={setQuery}
                     EmptyComponent={
                         <span className="text-text-secondary text-sm">

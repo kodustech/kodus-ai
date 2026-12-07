@@ -369,12 +369,29 @@ describe('CreateIntegrationUseCase — connections', () => {
             selectionMode: 'all',
         });
 
-        await useCase.execute({
+        const result = await useCase.execute({
             integrationType: 'gitlab',
             newConnection: true,
             organizationAndTeamData: { teamId: TEAM },
         });
-        expect(codeManagementService.createAuthIntegration).toHaveBeenCalled();
+        expect(codeManagementService.createAuthIntegration).toHaveBeenCalledTimes(
+            1,
+        );
+        expect(codeManagementService.createAuthIntegration).toHaveBeenCalledWith(
+            expect.objectContaining({
+                newConnection: true,
+                organizationAndTeamData: {
+                    organizationId: ORG,
+                    teamId: TEAM,
+                },
+            }),
+            'gitlab',
+        );
+        expect(result).toEqual({
+            success: true,
+            status: 'SUCCESS',
+            integrationId: 'new-conn',
+        });
     });
 
     it('adds a new GitHub connection when the sealed authorization asked for one, whatever the request says', async () => {

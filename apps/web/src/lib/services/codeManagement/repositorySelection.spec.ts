@@ -4,6 +4,7 @@ import {
     fetchRepositorySelection,
     previewRepositorySelection,
 } from "./repositorySelection";
+import { CODE_MANAGEMENT_API_PATHS } from "./types";
 
 jest.mock("src/core/utils/axios", () => ({
     axiosAuthorized: { fetcher: jest.fn(), put: jest.fn() },
@@ -44,7 +45,10 @@ it("hands the progress card the selection, not the API envelope", async () => {
     await expect(fetchRepositorySelection("team-1", "conn-2")).resolves.toEqual(
         selection,
     );
-    expect(fetcher).toHaveBeenCalledWith(expect.any(String), {
-        params: { teamId: "team-1", connectionId: "conn-2" },
-    });
+    expect(fetcher).toHaveBeenCalledWith(
+        CODE_MANAGEMENT_API_PATHS.REPOSITORY_SELECTION,
+        {
+            params: { teamId: "team-1", connectionId: "conn-2" },
+        },
+    );
 });

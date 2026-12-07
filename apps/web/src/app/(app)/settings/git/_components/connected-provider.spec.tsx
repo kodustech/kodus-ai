@@ -176,18 +176,14 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         render(
             <GitConnectedProvider
                 connection={connection}
-                repositoryCount={1}
+                repositories={[makeRepo(1)]}
                 initialRepositorySelection={{
                     mode: "manual",
                     includeForksAndMirrors: false,
                     sync: null,
                 }}
-                showConnectionActions>
-                <GitRepositoriesTable
-                    platformName="GITHUB"
-                    repositories={[makeRepo(1)]}
-                />
-            </GitConnectedProvider>,
+                showConnectionActions
+            />,
         );
 
         expect(screen.getByText("Review every repository")).toBeInTheDocument();
@@ -196,6 +192,9 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
                 /Review every repository this GitHub connection can see/i,
             ),
         ).toBeInTheDocument();
+        expect(
+            screen.getByText(/already assigned to another connection/i),
+        ).toBeInTheDocument();
         const toggle = screen.getByRole("switch", {
             name: /review every repository/i,
         });
@@ -203,7 +202,34 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         expect(screen.getByText("Add repository")).toBeInTheDocument();
     });
 
-    it("shows inline repository search once a connection has 5 or more repositories", () => {
+    it("disables the Review every repository switch when selection state could not be loaded", () => {
+        const connection = makeConnection({ connectionId: "conn-2" });
+
+        render(
+            <GitConnectedProvider
+                connection={connection}
+                repositories={[makeRepo(1)]}
+                initialRepositorySelection={{
+                    mode: "manual",
+                    includeForksAndMirrors: false,
+                    sync: null,
+                }}
+                repositorySelectionUnavailable
+                showConnectionActions
+            />,
+        );
+
+        expect(
+            screen.getByText(
+                /Could not load automatic repository sync settings/i,
+            ),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole("switch", { name: /review every repository/i }),
+        ).toBeDisabled();
+    });
+
+    it("shows inline repository search once a connection has 5 or more repositories and trims whitespace consistently", () => {
         const repos = [1, 2, 3, 4, 5].map(makeRepo);
 
         render(
@@ -213,7 +239,7 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         const searchInput = screen.getByPlaceholderText("Find repository");
         expect(searchInput).toBeInTheDocument();
 
-        fireEvent.change(searchInput, { target: { value: "service-3" } });
+        fireEvent.change(searchInput, { target: { value: "  service-3  " } });
 
         expect(screen.getByText("1 of 5")).toBeInTheDocument();
         expect(screen.getByText("service-3")).toBeInTheDocument();

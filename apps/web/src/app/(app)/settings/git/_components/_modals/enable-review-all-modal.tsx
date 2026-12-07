@@ -38,6 +38,8 @@ export const EnableReviewAllModal = ({
         initialIncludeForksAndMirrors,
     );
     const [result, setResult] = useState<{
+        teamId: string;
+        connectionId?: string;
         includeForksAndMirrors: boolean;
         preview?: RepositorySelectionPreview;
         error?: string;
@@ -48,11 +50,19 @@ export const EnableReviewAllModal = ({
 
         previewRepositorySelection(teamId, includeForksAndMirrors, connectionId)
             .then((preview) => {
-                if (!cancelled) setResult({ includeForksAndMirrors, preview });
+                if (!cancelled)
+                    setResult({
+                        teamId,
+                        connectionId,
+                        includeForksAndMirrors,
+                        preview,
+                    });
             })
             .catch(() => {
                 if (!cancelled)
                     setResult({
+                        teamId,
+                        connectionId,
                         includeForksAndMirrors,
                         error: `Could not list the repositories on ${platformName}. Check the integration and try again.`,
                     });
@@ -63,8 +73,10 @@ export const EnableReviewAllModal = ({
         };
     }, [teamId, connectionId, includeForksAndMirrors, platformName]);
 
-    // Only the answer for the current checkbox state counts.
+    // Only the answer for the current team, connection, and checkbox state counts.
     const current =
+        result?.teamId === teamId &&
+        result?.connectionId === connectionId &&
         result?.includeForksAndMirrors === includeForksAndMirrors
             ? result
             : undefined;
