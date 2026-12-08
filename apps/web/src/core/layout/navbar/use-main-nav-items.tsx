@@ -104,8 +104,13 @@ export const useMainNavItems = () => {
     // the page); Issues lives inside the Cockpit; Library is reached from
     // Kody Rules.
     const items = useMemo(() => {
+        // The Runtime is an alpha whether or not the org holds the license,
+        // so the Alpha tag stays; the padlock sits beside it when locked.
         const runtimeBadge = runtimeLocked ? (
-            <LockIcon className="size-3.5" />
+            <span className="flex items-center gap-1.5">
+                {ALPHA_BADGE}
+                <LockIcon className="size-3.5" />
+            </span>
         ) : (
             ALPHA_BADGE
         );
