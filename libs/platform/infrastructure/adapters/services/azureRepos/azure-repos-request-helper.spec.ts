@@ -1,3 +1,8 @@
+import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
+
+import { encrypt } from '@libs/common/utils/crypto';
+
+import { codeHostCredentialRefusal } from '../code-host-credential-refusal';
 import { AzureReposRequestHelper } from './azure-repos-request-helper';
 
 /**
@@ -404,5 +409,69 @@ describe('AzureReposRequestHelper.getRepositoryContentFile — branch or tag', (
             helper.getRepositoryContentFile({ ...params, branch: 'main' }),
         ).rejects.toThrow('404');
         expect(axiosInstance.get).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('AzureReposRequestHelper — a refused PAT (#2202)', () => {
+    /**
+     * Azure DevOps answers a PAT it does not accept with a 302 to its
+     * sign-in page, which axios follows to a 203 HTML page, unless the
+     * client asks for a plain 401 with `X-TFS-FedAuthRedirect: Suppress`.
+     * Measured against dev.azure.com on 2026-12-08.
+     */
+    const fakeAzure = async (config: InternalAxiosRequestConfig) => {
+        if (config.headers?.['X-TFS-FedAuthRedirect'] !== 'Suppress') {
+            return {
+                status: 203,
+                statusText: 'Non-Authoritative Information',
+                data: '<html><title>Sign in to your account</title></html>',
+                headers: { 'content-type': 'text/html; charset=utf-8' },
+                config,
+            };
+        }
+        throw new AxiosError(
+            'Request failed with status code 401',
+            AxiosError.ERR_BAD_REQUEST,
+            config,
+            null,
+            {
+                status: 401,
+                statusText: 'Unauthorized',
+                data: { message: 'TF400813: The user is not authorized' },
+                headers: { 'content-type': 'application/json' },
+                config,
+            },
+        );
+    };
+
+    beforeEach(() => {
+        const realCreate = axios.create.bind(axios);
+        jest.spyOn(axios, 'create').mockImplementation((config) => {
+            const instance = realCreate(config);
+            instance.defaults.adapter = fakeAzure;
+            return instance;
+        });
+    });
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('rejects the commit list with a readable 401 instead of reading the sign-in page as no commits', async () => {
+        const helper = new AzureReposRequestHelper();
+
+        const error = await helper
+            .getCommitsForPullRequest({
+                orgName: 'acme',
+                token: encrypt('not-a-valid-pat'),
+                projectId: 'proj',
+                repositoryId: 'repo',
+                prId: 7,
+            })
+            .then(
+                () => undefined,
+                (e: unknown) => e,
+            );
+
+        expect(error).toBeDefined();
+        expect(codeHostCredentialRefusal(error)).toEqual({ status: 401 });
     });
 });
