@@ -6,7 +6,7 @@ The product side of a Run's publication: it turns a `RuntimePublishRequested` fr
 - Whether the product worker loads the Runtime at all: `runtime-feature.ts` `isKodyRuntimeEnabled` (`RUNTIME_ENABLED`, else `RUNTIME_RUN_TOKEN_SECRET`), read by `apps/worker/src/worker.module.ts`.
 - The publisher's wiring: `runtime-publish.module.ts` `RuntimePublishModule` binds every port token of `domain/runtime-publish.ports.ts` to a product service or an adapter of `infrastructure/`, and reads `API_FRONTEND_URL` and `RUNTIME_PREVIEW_DOMAIN` once.
 - The PR observation gate the webhook handlers take: `runtime-pull-request-gate.module.ts` `RuntimePullRequestGateModule` (global), `pullRequestGateOf` (membership or the environment's own row, `libs/runtime/api/infrastructure/membership-pull-request.gate.ts`).
-- In-memory doubles of its stores for specs: `testing.ts` `InMemoryRunTargetStore`, `InMemoryPublicationStore`, `InMemoryCommentSlotStore`.
+- In-memory doubles of its stores for specs: `testing.ts` `InMemoryRunTargetStore`, `InMemoryPublicationStore`, `InMemoryCommentSlotStore`, `InMemoryEvidenceImageLinkStore`.
 
 ## Subfolders
 - `domain/`: the rules and ports: run target, publication keys and claims, comment slot, environment, redrive policy, the renderer, the Run page view.
@@ -22,7 +22,7 @@ The product side of a Run's publication: it turns a `RuntimePublishRequested` fr
 ## Rules and limits
 - Where to publish comes only from the product's `runtime_run_targets` row, re-checked against the org's integration config; nothing in the Runtime's message names a target.
 - Only structured fields reach the PR, through the product's renderer; Runtime free text is refused (`unstructured_body`).
-- The Runtime never reads or writes this lib's tables (`runtime_run_targets`, `runtime_publications`, `runtime_pr_comments`, all in the product Postgres).
+- The Runtime never reads or writes this lib's tables (`runtime_run_targets`, `runtime_publications`, `runtime_pr_comments`, `runtime_evidence_links`, all in the product Postgres).
 - Off (`isKodyRuntimeEnabled` false), the worker imports none of these modules: no queue declared, no outbox row, no PR event recorded.
 - Production code never imports `testing.ts`; specs in `libs/runtime/api/__tests__` and `apps/runtime/src/e2e` do.
 - `runtime_publications` has no retention yet.
@@ -47,6 +47,8 @@ Imports these Runtime modules:
 - [`libs/runtime-publish/application`](application/AGENTS.md)
 - [`libs/runtime-publish/domain`](domain/AGENTS.md)
 - [`libs/runtime-publish/infrastructure`](infrastructure/AGENTS.md)
+- [`libs/runtime/api`](../runtime/api/AGENTS.md)
+- [`libs/runtime/api/domain`](../runtime/api/domain/AGENTS.md)
 - [`libs/runtime/api/infrastructure`](../runtime/api/infrastructure/AGENTS.md)
 
 Imported by:

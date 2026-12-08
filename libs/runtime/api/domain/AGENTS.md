@@ -33,7 +33,7 @@ The domain layer of the product's Runtime API: the ports every use case depends 
 
 ## Module map
 
-Files (33, tests apart): `budget.ts`, `cell-token.ts`, `deterministic-id.ts`, `egress.ts`, `env-tools.ts`, `environment-configuration.ts`, `external-findings.ts`, `fork-policy.ts`, `llm-spend.ts`, `machine-minutes-today.ts`, `machine-size-plan.ts`, `model-turn.ts`, `organization-purge.ts`, `pool.ts`, `ports.ts`, `previews.ts`, `provider-quota.ts`, `pull-request-runs.ts`, `push-setup.ts`, `run-cost-summary.ts`, `run-cost.ts`, `run-token.ts`, `runtime-billing.ts`, `runtime-commands.ts`, `runtime-health.ts`, `runtime-speed.ts`, `secrets.ts`, `setup-calls.ts`, `suite-view.ts`, `suite.ts`, `trigger-rules.ts`, `usage-report.ts`, `webhook-reconciler.ts`
+Files (34, tests apart): `budget.ts`, `cell-token.ts`, `deterministic-id.ts`, `egress.ts`, `env-tools.ts`, `environment-configuration.ts`, `evidence-object.ts`, `external-findings.ts`, `fork-policy.ts`, `llm-spend.ts`, `machine-minutes-today.ts`, `machine-size-plan.ts`, `model-turn.ts`, `organization-purge.ts`, `pool.ts`, `ports.ts`, `previews.ts`, `provider-quota.ts`, `pull-request-runs.ts`, `push-setup.ts`, `run-cost-summary.ts`, `run-cost.ts`, `run-token.ts`, `runtime-billing.ts`, `runtime-commands.ts`, `runtime-health.ts`, `runtime-speed.ts`, `secrets.ts`, `setup-calls.ts`, `suite-view.ts`, `suite.ts`, `trigger-rules.ts`, `usage-report.ts`, `webhook-reconciler.ts`
 
 Imports these Runtime modules:
 
@@ -52,6 +52,7 @@ Imported by:
 - [`apps/runtime/src/shared/persistence`](../../../../apps/runtime/src/shared/persistence/AGENTS.md)
 - [`apps/runtime/src/worker/preview`](../../../../apps/runtime/src/worker/preview/AGENTS.md)
 - [`apps/runtime/src/worker/setup`](../../../../apps/runtime/src/worker/setup/AGENTS.md)
+- [`libs/runtime-publish`](../../../runtime-publish/AGENTS.md)
 - [`libs/runtime/api`](../AGENTS.md)
 - [`libs/runtime/api/application`](../application/AGENTS.md)
 - [`libs/runtime/api/application/recipe-author`](../application/recipe-author/AGENTS.md)

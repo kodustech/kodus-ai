@@ -60,6 +60,7 @@ To see where one Run stopped, on the dev stack VM: `ssh <vm> 'bash -s' -- <run-i
 | [cell-distribution.md](cell-distribution.md) | How a cell release reaches a cell | partial | cutting a cell release |
 | [host-providers.md](host-providers.md) | Where Runs execute: pools, agent37, fleet | partial | fleet, pools, host lifecycle |
 | [preview-urls.md](preview-urls.md) | Open a Run's system in a browser | partial | preview edge, tunnel, settings |
+| [evidence-images.md](evidence-images.md) | Screenshots in the PR comment: public image links | implemented (not proven on a Run) | the comment's images, `GET /runtime/public/evidence/:token` |
 | [persistent-state.md](persistent-state.md) | Tool layer (built), data-only reset (built), hibernating preview (not) | partial | tool layers, reset modes |
 
 ### Operations
@@ -85,7 +86,7 @@ To see where one Run stopped, on the dev stack VM: `ssh <vm> 'bash -s' -- <run-i
 
 ### Product & reports
 
-Covered above: [usage-report.md](usage-report.md), [kept-checks.md](kept-checks.md), [intent-oracle.md](intent-oracle.md), [preview-urls.md](preview-urls.md), [exercised-lines.md](exercised-lines.md).
+Covered above: [evidence-images.md](evidence-images.md), [usage-report.md](usage-report.md), [kept-checks.md](kept-checks.md), [intent-oracle.md](intent-oracle.md), [preview-urls.md](preview-urls.md), [exercised-lines.md](exercised-lines.md).
 
 ### Proposals (nothing or little built)
 

@@ -47,6 +47,6 @@ Imports these Runtime modules:
 
 Imported by:
 
-- none
+- [`libs/runtime-publish`](../../runtime-publish/AGENTS.md)
 
 <!-- module-map:end -->
