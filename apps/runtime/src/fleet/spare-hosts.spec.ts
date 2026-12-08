@@ -103,6 +103,17 @@ describe('spare hosts: refill', () => {
         expect((await w.spareStore.all())[0].state).toBe('stopped');
     });
 
+    it('a stop whose answer timed out is waited for, not failed', async () => {
+        const w = world();
+        const stop = w.provider.stop.bind(w.provider);
+        w.provider.stop = async (id: string) => {
+            await stop(id);
+            throw new ProviderError('transient', 'timeout');
+        };
+        await w.spareStore.insertCreating({ hostTag: 'host-spare-s', organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1' });
+        expect(await makeSpare({ hostTag: 'host-spare-s', poolId: w.poolId, pool: w.pool, provider: w.provider, template: 'tpl-1', organizationId: 'org-a', environmentId: 'env-1' }, w.sd)).toBe(true);
+    });
+
     it('a spare that does not stop is destroyed and its row dropped', async () => {
         const w = world();
         w.provider.stop = async () => undefined; // never reaches stopped

@@ -223,8 +223,12 @@ export async function makeSpare(
         providerId = host.providerId;
         await d.store.setProvider(s.hostTag, providerId);
         if (!(await waitFor(s.provider, providerId, 'running', poll, d))) throw new Error('not_running');
-        await s.provider.stop!(providerId);
-        if (!(await waitFor(s.provider, providerId, 'stopped', poll, d))) throw new Error('not_stopped');
+        // agent37's stop answers past 30 s on a VM that just booted, and may have been taken anyway: a timed-out stop is asked again while the VM still runs.
+        const stop = (id: string) => s.provider.stop!(id).catch((e: unknown) => {
+            if (!(e instanceof ProviderError && e.retryable)) throw e;
+        });
+        await stop(providerId);
+        if (!(await waitFor(s.provider, providerId, 'stopped', poll, d, stop))) throw new Error('not_stopped');
         if (!(await d.store.markStopped(s.hostTag))) throw new Error('row_gone');
         d.log('fleet.spare.stopped', { poolId: s.poolId, environmentId: s.environmentId, providerId });
         return true;
@@ -237,11 +241,12 @@ export async function makeSpare(
     }
 }
 
-async function waitFor(provider: HostProvider, providerId: string, want: 'running' | 'stopped', poll: { attempts: number; intervalMs: number }, d: SpareDeps) {
+async function waitFor(provider: HostProvider, providerId: string, want: 'running' | 'stopped', poll: { attempts: number; intervalMs: number }, d: SpareDeps, again?: (id: string) => Promise<void>) {
     for (let i = 0; i < poll.attempts; i++) {
         const h = await provider.get(providerId).catch(() => undefined);
         if (h === null || h?.state === 'gone' || h?.state === 'failed') return false;
         if (h?.state === want) return true;
+        if (again && h?.state === 'running' && i % 10 === 9) await again(providerId);
         await d.sleep(poll.intervalMs);
     }
     return false;
