@@ -14,7 +14,7 @@ export class PlacementSuiteDemand implements SuiteHostDemand {
     private noPool: number[] | undefined;
 
     constructor(
-        private readonly demand: Pick<PgSuiteDemand, 'request' | 'status' | 'end'>,
+        private readonly demand: Pick<PgSuiteDemand, 'request' | 'status' | 'end' | 'orgLoad'>,
         private readonly pools: Pick<HostPoolReader, 'list'>,
         private readonly scope: { organizationId: string; suiteRunId: string },
     ) {}
@@ -31,10 +31,28 @@ export class PlacementSuiteDemand implements SuiteHostDemand {
 
     /** The account ceiling of the pool the shards' demand goes to (`maxHosts` on its status); undefined: none known or no such pool. */
     async maxHosts(): Promise<number | undefined> {
-        const placement = candidatePools(await this.pools.list(), { organizationId: this.scope.organizationId, consumer: 'suite', suiteRunId: this.scope.suiteRunId, shard: 0 });
+        return (await this.shardPool())?.maxHosts;
+    }
+
+    /**
+     * The hosts this suite run may plan for so its org does not drain the pool (fleet fair share, reconcile.ts `fairOrder`): the
+     * pool's ceiling split between this org and every other org with open demand on it, less what this org already asks for
+     * there outside this run; at least one. Alone on the pool, the org gets all of it. Undefined: no ceiling known.
+     */
+    async fairShare(): Promise<number | undefined> {
+        const pool = await this.shardPool();
+        if (!pool?.maxHosts) return undefined;
+        const load = await this.demand.orgLoad(pool.poolId, this.scope.organizationId, this.scope.suiteRunId);
+        return Math.max(1, Math.floor(pool.maxHosts / (load.otherOrgs + 1)) - load.ownElsewhere);
+    }
+
+    /** The perRun pool a claim of this run's shards goes to (placement's first candidate); none: undefined. */
+    private async shardPool() {
+        const pools = await this.pools.list();
+        const placement = candidatePools(pools, { organizationId: this.scope.organizationId, consumer: 'suite', suiteRunId: this.scope.suiteRunId, shard: 0 });
         const first = placement?.pools[0];
         if (!first || !placement.perRun.includes(first)) return undefined;
-        return (await this.pools.list()).find((p) => p.poolId === first)?.maxHosts;
+        return pools.find((p) => p.poolId === first);
     }
 
     async status(): Promise<SuiteShardHost[]> {

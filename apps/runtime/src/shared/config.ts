@@ -657,6 +657,8 @@ export interface FleetConfig extends RuntimeConfig {
     hubPublicUrl: string;
     hubCa: string;
     reconcileIntervalMs: number;
+    /** RUNTIME_FLEET_ORG_MIN_HOSTS (1..1000, default 1): the hosts an org may always hold of a pool before its fair share holds it back while other orgs wait. */
+    orgMinHosts: number;
     /** Seals the fleet token inside the host workflow's step outputs (RUNTIME_SECRET_SEAL_KEY). */
     secretSealKey: Buffer;
     /** agent37 (RUNTIME_AGENT37_API_KEY; RUNTIME_AGENT37_API_URL, RUNTIME_AGENT37_EXEC_URL, RUNTIME_AGENT37_INSTANCE_DOMAIN): absent, no agent37 pool is scalable. */
@@ -702,6 +704,7 @@ export function loadFleetConfig(env: Env = process.env): FleetConfig {
         hubPublicUrl,
         hubCa: base.tls?.ca ?? '',
         reconcileIntervalMs: boundedInt(env, 'RUNTIME_FLEET_RECONCILE_MS', 15_000, 1_000, 300_000),
+        orgMinHosts: boundedInt(env, 'RUNTIME_FLEET_ORG_MIN_HOSTS', 1, 1, 1_000),
         templateFreshness: {
             maxAgeDays: boundedInt(env, 'RUNTIME_FLEET_TEMPLATE_MAX_AGE_DAYS', DEFAULT_TEMPLATE_FRESHNESS.maxAgeDays, 0, 3_650),
             maxMainCommits: boundedInt(env, 'RUNTIME_FLEET_TEMPLATE_MAX_MAIN_COMMITS', DEFAULT_TEMPLATE_FRESHNESS.maxMainCommits, 0, 100_000),

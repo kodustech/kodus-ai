@@ -239,7 +239,7 @@ The engine then splits them:
 3. **Shard count.** `N = clamp(ceil(totalMs / targetShardMs), 1, suite.shards, pool headroom)` with `targetShardMs` of
    8 min: a small suite is not spread over 3 hosts that each pay a PR build. The target is cut to 80% of the shard cap
    and, in Run mode, of the time left to the Run's deadline (`shardTargetMs`), so a plan never gives a shard more work
-   than it may use; `suite.shards` (committed recipes only) stays the ceiling, and a suite that does not fit even there is the recipe's to widen.
+   than it may use; `suite.shards` (committed recipes only) stays the ceiling, and a suite that does not fit even there is the recipe's to widen. The pool headroom is also cut to the org's fair share of the pool (`PlacementSuiteDemand.fairShare`: the pool's `maxHosts` split between this org and the other orgs with open demand on it, less the org's own open demand outside this run, at least 1; alone on the pool, the whole pool), so one org's suites cannot hold every host while other orgs' Runs wait.
 6. **A shard that boots late.** A shard's specs are `pending` until its command starts. A shard that has finished its own
    specs takes half of the pending specs (every other one, longest first) and runs them in its claim, which holds the PR
    build, while its cap and the Run's deadline leave time; the late shard then runs what is left, and when siblings took

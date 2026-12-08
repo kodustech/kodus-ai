@@ -517,6 +517,13 @@ describe('loadFleetConfig', () => {
         expect(loadFleetConfig({ ...env, RUNTIME_FLEET_INSTALLATION: 'mine', RUNTIME_FLEET_HUB_PUBLIC_URL: 'https://vm-a.example:3410' }).installation).toBe('mine');
     });
 
+    it('lets each org hold one host before its fair share of a pool holds it back, and reads RUNTIME_FLEET_ORG_MIN_HOSTS', () => {
+        const env = { RUNTIME_DATABASE_URL: 'postgres://u:p@db:5432/kodus_runtime', RUNTIME_SECRET_SEAL_KEY: Buffer.alloc(32, 7).toString('base64') };
+        expect(loadFleetConfig(env).orgMinHosts).toBe(1);
+        expect(loadFleetConfig({ ...env, RUNTIME_FLEET_ORG_MIN_HOSTS: '4' }).orgMinHosts).toBe(4);
+        expect(() => loadFleetConfig({ ...env, RUNTIME_FLEET_ORG_MIN_HOSTS: '0' })).toThrow(/RUNTIME_FLEET_ORG_MIN_HOSTS/);
+    });
+
     it('refuses the fake provider, a missing installation and the dev seal key in the production image', () => {
         const prod = { RUNTIME_PRODUCTION_IMAGE: '1', RUNTIME_RELEASE_VERSION: 'r1', RUNTIME_SECRET_SEAL_KEY: Buffer.alloc(32, 7).toString('base64'), RUNTIME_FLEET_HUB_PUBLIC_URL: 'https://hub.example:3410' };
         expect(() => loadFleetConfig(prod)).toThrow(/RUNTIME_FLEET_INSTALLATION/);

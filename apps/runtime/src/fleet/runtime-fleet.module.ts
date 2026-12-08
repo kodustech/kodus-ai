@@ -183,7 +183,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         this.reconciler = new FleetReconciler(
             new PgDistributedLocks(this.pool),
             { store, start: (input) => engine.start(input), providerFor: (k) => this.providers.get(k), installation: c.installation, now: () => Date.now(), log, hub, templates: warmTemplates, // A kept build host is named by its row, in use or stopped: never an orphan.
-            templateSetupHosts: async () => [...(await templateStore.buildingSetupHosts()), ...(await keptHosts.all()).map((k) => k.hostTag)], metrics: this.metrics },
+            templateSetupHosts: async () => [...(await templateStore.buildingSetupHosts()), ...(await keptHosts.all()).map((k) => k.hostTag)], metrics: this.metrics, orgMinHosts: c.orgMinHosts },
             c.reconcileIntervalMs,
             { prune: (now) => pruneFleetHistory(store, now) },
         );
