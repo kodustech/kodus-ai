@@ -459,13 +459,34 @@ describe('CodeReviewPipelineObserver', () => {
     // The conclusion has to survive a failed post (#1849): the stale-review
     // watchdog posts it again from what the run recorded on its row.
     describe('recording the check conclusion', () => {
+        const NOW = new Date('2026-12-08T12:00:00.000Z');
         const reference = {
             id: 77,
             headSha: 'sha-1',
             repository: { owner: 'owner', name: 'repo' },
         };
 
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
         beforeEach(() => {
+            // Only the clock: the observer awaits real promises.
+            jest.useFakeTimers({
+                now: NOW,
+                doNotFake: [
+                    'hrtime',
+                    'nextTick',
+                    'performance',
+                    'queueMicrotask',
+                    'setImmediate',
+                    'clearImmediate',
+                    'setInterval',
+                    'clearInterval',
+                    'setTimeout',
+                    'clearTimeout',
+                ],
+            });
             context.pullRequest = {
                 number: 123,
                 head: { sha: 'sha-1' },
@@ -527,7 +548,7 @@ describe('CodeReviewPipelineObserver', () => {
                 ...reference,
                 conclusion: CheckConclusion.FAILURE,
                 output: { title: 'Code Review Failed', summary: 'unreachable' },
-                concludedAt: expect.any(String),
+                concludedAt: NOW.toISOString(),
                 concludedBy: 'pipeline',
             });
         });
@@ -557,6 +578,7 @@ describe('CodeReviewPipelineObserver', () => {
                 { status: AutomationStatus.SKIPPED, message: 'No changes' },
                 [],
                 CheckConclusion.SKIPPED,
+                '_pipelineEndSkipped',
             ],
             [
                 'partial',
@@ -569,16 +591,18 @@ describe('CodeReviewPipelineObserver', () => {
                     },
                 ],
                 CheckConclusion.NEUTRAL,
+                '_pipelineEndPartial',
             ],
             [
                 'successful',
                 { status: AutomationStatus.SUCCESS },
                 [],
                 CheckConclusion.SUCCESS,
+                '_pipelineEndSuccess',
             ],
         ])(
             'records the conclusion of a %s run',
-            async (_case, statusInfo, errors, conclusion) => {
+            async (_case, statusInfo, errors, conclusion, stageName) => {
                 context.statusInfo = statusInfo as any;
                 context.errors = errors as any;
                 mockPipelineCheckService.finalizeCheck.mockImplementation(
@@ -597,10 +621,13 @@ describe('CodeReviewPipelineObserver', () => {
 
                 expect(
                     mockAutomationExecutionService.mergeCheckRun,
-                ).toHaveBeenCalledWith(
-                    'exec-1',
-                    expect.objectContaining({ ...reference, conclusion }),
-                );
+                ).toHaveBeenCalledWith('exec-1', {
+                    ...reference,
+                    conclusion,
+                    output: { title: stageName, summary: 'summary' },
+                    concludedAt: NOW.toISOString(),
+                    concludedBy: 'pipeline',
+                });
             },
         );
 

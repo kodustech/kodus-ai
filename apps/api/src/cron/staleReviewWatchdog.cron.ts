@@ -261,10 +261,9 @@ export class StaleReviewWatchdogCronProvider {
             return 'already_concluded';
         }
 
-        const posted = await this.postConclusion(
-            execution,
-            INTERRUPTED_OUTCOME,
-        );
+        // A run that decided its conclusion before it died keeps it.
+        const outcome = this.recordedOutcome(checkRun) ?? INTERRUPTED_OUTCOME;
+        const posted = await this.postConclusion(execution, outcome);
 
         if (posted === null) {
             return 'no_check';
@@ -273,9 +272,7 @@ export class StaleReviewWatchdogCronProvider {
         try {
             await this.automationExecutionService.mergeCheckRun(
                 execution.uuid,
-                posted
-                    ? this.concludedRecord(INTERRUPTED_OUTCOME)
-                    : INTERRUPTED_OUTCOME,
+                posted ? this.concludedRecord(outcome) : outcome,
             );
         } catch (error) {
             this.logger.warn({
@@ -333,15 +330,9 @@ export class StaleReviewWatchdogCronProvider {
     ): Promise<'concluded' | 'failed' | 'gaveUp'> {
         const dataExecution = execution.dataExecution || {};
         const checkRun: CheckRunRecord = dataExecution.checkRun;
-        const recorded = !!checkRun.conclusion;
-        const outcome = recorded
-            ? {
-                  conclusion: checkRun.conclusion,
-                  output:
-                      checkRun.output ??
-                      this.outcomeFromStatus(execution).output,
-              }
-            : this.outcomeFromStatus(execution);
+        const recordedOutcome = this.recordedOutcome(checkRun);
+        const recorded = !!recordedOutcome;
+        const outcome = recordedOutcome ?? this.outcomeFromStatus(execution);
         const attempt = (checkRun.sweepAttempts ?? 0) + 1;
         const metadata = {
             executionUuid: execution.uuid,
@@ -403,6 +394,17 @@ export class StaleReviewWatchdogCronProvider {
         }
     }
 
+    private recordedOutcome(
+        checkRun: CheckRunRecord | undefined,
+    ): CheckOutcome | undefined {
+        if (!checkRun?.conclusion || !checkRun.output) {
+            return undefined;
+        }
+        return { conclusion: checkRun.conclusion, output: checkRun.output };
+    }
+
+    // The stage's fixed text only: the row's errorMessage can carry raw
+    // provider errors, which must not reach a check anyone on the PR reads.
     private outcomeFromStatus(
         execution: AutomationExecutionEntity,
     ): CheckOutcome {
@@ -411,13 +413,7 @@ export class StaleReviewWatchdogCronProvider {
             OUTCOME_BY_STATUS[AutomationStatus.ERROR];
         const { title, summary } = checkStageMap[stage];
 
-        return {
-            conclusion,
-            output: {
-                title,
-                summary: execution.errorMessage?.trim() || summary,
-            },
-        };
+        return { conclusion, output: { title, summary } };
     }
 
     private concludedRecord(outcome: CheckOutcome): Partial<CheckRunRecord> {

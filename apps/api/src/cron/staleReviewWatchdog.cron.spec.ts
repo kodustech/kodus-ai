@@ -33,6 +33,10 @@ describe('StaleReviewWatchdogCronProvider', () => {
     let lock: { release: jest.Mock };
     let distributedLockService: { acquire: jest.Mock };
 
+    const NOW = new Date('2026-12-08T12:00:00.000Z');
+    const STALE_MESSAGE =
+        'Code review interrupted — the review process stopped unexpectedly (e.g. service restart) and did not complete. Push a new commit or start a new review to retry.';
+
     const staleExecutionWithCheck = {
         uuid: 'stale-uuid-1',
         pullRequestNumber: 42,
@@ -67,6 +71,22 @@ describe('StaleReviewWatchdogCronProvider', () => {
     };
 
     beforeEach(async () => {
+        // Only the clock: the cron awaits real promises.
+        jest.useFakeTimers({
+            now: NOW,
+            doNotFake: [
+                'hrtime',
+                'nextTick',
+                'performance',
+                'queueMicrotask',
+                'setImmediate',
+                'clearImmediate',
+                'setInterval',
+                'clearInterval',
+                'setTimeout',
+                'clearTimeout',
+            ],
+        });
         automationExecutionService = {
             findStaleInProgress: jest.fn().mockResolvedValue([]),
             updateCodeReview: jest.fn().mockResolvedValue({}),
@@ -108,6 +128,7 @@ describe('StaleReviewWatchdogCronProvider', () => {
 
     afterEach(() => {
         jest.clearAllMocks();
+        jest.useRealTimers();
     });
 
     it('does nothing when the lock is not acquired', async () => {
@@ -243,7 +264,7 @@ describe('StaleReviewWatchdogCronProvider', () => {
             conclusion: CheckConclusion.FAILURE,
             output: {
                 title: 'Code Review Interrupted',
-                summary: expect.any(String),
+                summary: STALE_MESSAGE,
             },
         };
 
@@ -258,7 +279,7 @@ describe('StaleReviewWatchdogCronProvider', () => {
                 automationExecutionService.mergeCheckRun,
             ).toHaveBeenCalledWith('stale-uuid-1', {
                 ...interrupted,
-                concludedAt: expect.any(String),
+                concludedAt: NOW.toISOString(),
                 concludedBy: 'watchdog',
             });
         });
@@ -297,14 +318,61 @@ describe('StaleReviewWatchdogCronProvider', () => {
                 automationExecutionService.updateCodeReview,
             ).toHaveBeenCalledWith(
                 { uuid: 'stale-uuid-1' },
-                expect.objectContaining({ status: AutomationStatus.ERROR }),
-                expect.any(String),
+                {
+                    status: AutomationStatus.ERROR,
+                    errorMessage: STALE_MESSAGE,
+                },
+                STALE_MESSAGE,
                 'Kody Review Finished',
             );
             expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
             expect(
                 automationExecutionService.mergeCheckRun,
             ).not.toHaveBeenCalled();
+        });
+
+        it('posts the conclusion the run recorded before it died, not "Interrupted"', async () => {
+            const output = {
+                title: 'Code Review Complete',
+                summary:
+                    'Review finished successfully. Suggestions (if any) were posted as PR/file comments.',
+            };
+            automationExecutionService.findStaleInProgress.mockResolvedValue([
+                {
+                    ...staleExecutionWithCheck,
+                    dataExecution: {
+                        ...staleExecutionWithCheck.dataExecution,
+                        checkRun: {
+                            ...staleExecutionWithCheck.dataExecution.checkRun,
+                            conclusion: CheckConclusion.SUCCESS,
+                            output,
+                        },
+                    },
+                },
+            ]);
+
+            await provider.handleCron();
+
+            expect(checksAdapter.updateCheckRun).toHaveBeenCalledWith({
+                checkRunId: staleExecutionWithCheck.dataExecution.checkRun.id,
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+                repository:
+                    staleExecutionWithCheck.dataExecution.checkRun.repository,
+                status: CheckStatus.COMPLETED,
+                conclusion: CheckConclusion.SUCCESS,
+                output,
+            });
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('stale-uuid-1', {
+                conclusion: CheckConclusion.SUCCESS,
+                output,
+                concludedAt: NOW.toISOString(),
+                concludedBy: 'watchdog',
+            });
         });
     });
 
@@ -399,7 +467,7 @@ describe('StaleReviewWatchdogCronProvider', () => {
             ).toHaveBeenCalledWith('finished-uuid-1', {
                 conclusion: CheckConclusion.SUCCESS,
                 output,
-                concludedAt: expect.any(String),
+                concludedAt: NOW.toISOString(),
                 concludedBy: 'watchdog',
             });
         });
@@ -407,11 +475,12 @@ describe('StaleReviewWatchdogCronProvider', () => {
         it.each([
             [
                 AutomationStatus.ERROR,
-                'Code review failed: provider unreachable',
+                'request to https://llm.internal/v1?key=sk-test failed: ECONNRESET',
                 CheckConclusion.FAILURE,
                 {
                     title: 'Code Review Failed',
-                    summary: 'Code review failed: provider unreachable',
+                    summary:
+                        'An error occurred during the review. Please check the logs for details.',
                 },
             ],
             [
@@ -430,7 +499,7 @@ describe('StaleReviewWatchdogCronProvider', () => {
                 CheckConclusion.SKIPPED,
                 {
                     title: 'Code Review Skipped',
-                    summary: 'No new commits since the last run.',
+                    summary: 'Review skipped.',
                 },
             ],
             [
@@ -444,7 +513,7 @@ describe('StaleReviewWatchdogCronProvider', () => {
                 },
             ],
         ])(
-            'derives the conclusion of a %s run that recorded none',
+            'derives the conclusion of a %s run that recorded none, never from its stored error',
             async (status, errorMessage, conclusion, output) => {
                 automationExecutionService.findUnconcludedChecks.mockResolvedValue(
                     [finished({ status, errorMessage })],
@@ -452,9 +521,17 @@ describe('StaleReviewWatchdogCronProvider', () => {
 
                 await provider.handleCron();
 
-                expect(checksAdapter.updateCheckRun).toHaveBeenCalledWith(
-                    expect.objectContaining({ conclusion, output }),
-                );
+                expect(checksAdapter.updateCheckRun).toHaveBeenCalledWith({
+                    checkRunId: 654321,
+                    organizationAndTeamData: {
+                        organizationId: 'org-1',
+                        teamId: 'team-1',
+                    },
+                    repository: { owner: 'owner', name: 'repo' },
+                    status: CheckStatus.COMPLETED,
+                    conclusion,
+                    output,
+                });
             },
         );
 
@@ -471,9 +548,21 @@ describe('StaleReviewWatchdogCronProvider', () => {
             expect(checksAdapterFactory.getAdapter).toHaveBeenCalledWith(
                 PlatformType.FORGEJO,
             );
-            expect(checksAdapter.updateCheckRun).toHaveBeenCalledWith(
-                expect.objectContaining({ checkRunId: 'sha:abc123' }),
-            );
+            expect(checksAdapter.updateCheckRun).toHaveBeenCalledWith({
+                checkRunId: 'sha:abc123',
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+                repository: { owner: 'owner', name: 'repo' },
+                status: CheckStatus.COMPLETED,
+                conclusion: CheckConclusion.FAILURE,
+                output: {
+                    title: 'Code Review Failed',
+                    summary:
+                        'An error occurred during the review. Please check the logs for details.',
+                },
+            });
         });
 
         it('counts a refused post as an attempt', async () => {
@@ -500,15 +589,21 @@ describe('StaleReviewWatchdogCronProvider', () => {
             expect(
                 automationExecutionService.mergeCheckRun,
             ).toHaveBeenCalledWith('finished-uuid-1', { sweepAttempts: 12 });
-            expect(logger.warn).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    message: 'Giving up concluding a review check left open',
-                    metadata: expect.objectContaining({
-                        executionUuid: 'finished-uuid-1',
-                        attempt: 12,
-                    }),
-                }),
-            );
+            expect(logger.warn).toHaveBeenCalledWith({
+                message: 'Giving up concluding a review check left open',
+                context: 'StaleReviewWatchdogCronProvider',
+                metadata: {
+                    executionUuid: 'finished-uuid-1',
+                    checkRunId: 654321,
+                    platformType: PlatformType.GITHUB,
+                    organizationId: 'org-1',
+                    pullRequestNumber: undefined,
+                    status: AutomationStatus.ERROR,
+                    conclusion: CheckConclusion.FAILURE,
+                    source: 'derived',
+                    attempt: 12,
+                },
+            });
         });
 
         it('counts a row it cannot post for as an attempt', async () => {
@@ -543,10 +638,16 @@ describe('StaleReviewWatchdogCronProvider', () => {
 
             expect(
                 automationExecutionService.mergeCheckRun,
-            ).toHaveBeenLastCalledWith(
-                'finished-uuid-2',
-                expect.objectContaining({ concludedBy: 'watchdog' }),
-            );
+            ).toHaveBeenLastCalledWith('finished-uuid-2', {
+                conclusion: CheckConclusion.FAILURE,
+                output: {
+                    title: 'Code Review Failed',
+                    summary:
+                        'An error occurred during the review. Please check the logs for details.',
+                },
+                concludedAt: NOW.toISOString(),
+                concludedBy: 'watchdog',
+            });
             expect(lock.release).toHaveBeenCalled();
         });
 
