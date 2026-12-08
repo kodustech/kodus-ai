@@ -29,7 +29,8 @@ export const jestConfigFor = (layer) =>
     UNIT_PROJECT_LAYERS.has(layer) ? 'jest.config.ts' : 'jest.integration.config.ts';
 // One Jest process runs at most this many suites. --runInBand keeps every
 // suite's modules in one heap, and the whole unit layer in one process ran
-// out of the 768 MB the child gets (NODE_OPTIONS below).
+// out of the 1536 MB the child gets (NODE_OPTIONS below; Jest's ESM mode,
+// which the config requires, needs more than the 768 MB it once had).
 export const JEST_BATCH_SIZE = 16;
 const TEST_FILE = /(?:\.spec\.tsx?|\.e2e-spec\.ts|\.test\.[cm]?[jt]s)$/;
 export class ValidationError extends Error {
@@ -182,7 +183,7 @@ export function childEnvironment(parent, scratch) {
         TZ: 'UTC',
         LANG: 'C.UTF-8',
         // jest.config.ts refuses to load without it (Jest's ESM support).
-        NODE_OPTIONS: '--experimental-vm-modules --max-old-space-size=768',
+        NODE_OPTIONS: '--experimental-vm-modules --max-old-space-size=1536',
     };
 }
 
