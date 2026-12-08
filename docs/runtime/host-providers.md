@@ -590,7 +590,8 @@ perRun:
 - **What a spare is.** A host created from the environment's ready template and stopped once the provider says `running`,
   before it ever enrolls: it is created with no bootstrap, so its disk is the template's disk, with no identity and no Run's
   code. One row per spare (`runtime_spare_hosts`, keyed by its provider tag): organization, environment, pool, the template it
-  was made from, `creating` or `stopped`.
+  was made from and a hash of the pool's host class (size and network allow list are fixed at create: a spare of an older class is
+  never taken and the sweep ends it), `creating`, `stopped` or `in_use` (taken, until the host row names its provider id).
 - **Refill.** The reconcile pass, on a pass that left no Run waiting (as warm hosts), makes spares up to `perEnvironment` for
   each environment whose Runs asked the pool within `idleHours`, from its ready template only, at most `maxHosts` in the pool.
 - **Use.** A Run's or a first-pass suite shard's host (`run:`, `suite:`), about to be created from its environment's template,

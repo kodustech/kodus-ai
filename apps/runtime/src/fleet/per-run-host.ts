@@ -8,7 +8,7 @@ import type { EgressHostsReader } from './egress-hosts';
 import type { FleetMetrics } from './fleet-metrics';
 import { collectHostLogs, HOST_LOG_PIECE_CHARS, hostLogLines, scrubLogs } from './host-logs';
 import type { FleetStore, HostFailure } from './fleet-store';
-import { SPARE_RESUME_LIMIT_MS, type SpareHostStore } from './spare-hosts';
+import { classHashOf, SPARE_RESUME_LIMIT_MS, type SpareHostStore } from './spare-hosts';
 
 // The perRun lifecycle (docs/runtime/host-providers.md §7.0): one DBOS
 // workflow per host, `fleet.perRun:<hostId>`. Create from the environment's
@@ -514,7 +514,7 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
 async function resumeSpare(input: PerRunHostInput, pool: HostPool, provider: HostProvider, template: string, sealed: string, d: PerRunHostDeps): Promise<ProviderHost | null> {
     const { hostId, poolId } = input;
     const r = await d.step('spare.resume', async (): Promise<{ host: ProviderHost; tag: string; ms: number } | { failed: string; tag: string } | null> => {
-        const s = await d.spares!.take({ organizationId: input.organizationId, environmentId: input.environmentId ?? '', poolId, template });
+        const s = await d.spares!.take({ organizationId: input.organizationId, environmentId: input.environmentId ?? '', poolId, template, classHash: classHashOf(pool) });
         if (!s?.providerId) return null;
         const t0 = d.now();
         const until = t0 + SPARE_RESUME_LIMIT_MS;

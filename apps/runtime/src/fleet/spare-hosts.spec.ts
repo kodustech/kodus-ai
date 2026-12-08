@@ -5,7 +5,7 @@ import { devSealKey } from '../testing/dev-seal-key';
 
 import { runPerRunHost, type PerRunHostDeps, type TemplateResolver } from './per-run-host';
 import { reconcileOnce, type ReconcileDeps } from './reconcile';
-import { makeSpare, MemorySpareHostStore, refillSpares, sweepSpares, type SpareDeps } from './spare-hosts';
+import { classHashOf, makeSpare, MemorySpareHostStore, refillSpares, sweepSpares, type SpareDeps } from './spare-hosts';
 import { FakeClock, FakeHubFleet, InMemoryFleetStore, RecordingSteps } from './testing';
 
 // Stopped spare hosts (docs/runtime/host-providers.md section 7.0.2): made from a ready template and stopped before they ever
@@ -57,7 +57,7 @@ async function stoppedSpares(w: ReturnType<typeof world>, n: number) {
     const tags: string[] = [];
     for (let i = 0; i < n; i++) {
         const hostTag = `host-spare-${i}`;
-        await w.spareStore.insertCreating({ hostTag, organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1' });
+        await w.spareStore.insertCreating({ hostTag, organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1', classHash: classHashOf(w.pool) });
         expect(await makeSpare({ hostTag, poolId: w.poolId, pool: w.pool, provider: w.provider, template: 'tpl-1', organizationId: 'org-a', environmentId: 'env-1' }, w.sd)).toBe(true);
         tags.push(hostTag);
     }
@@ -97,7 +97,7 @@ describe('spare hosts: refill', () => {
     it('a create whose answer timed out is found and stopped, not remade', async () => {
         const w = world();
         w.provider.failNextCreateAfterMaking(new ProviderError('transient', 'timeout'));
-        await w.spareStore.insertCreating({ hostTag: 'host-spare-t', organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1' });
+        await w.spareStore.insertCreating({ hostTag: 'host-spare-t', organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1', classHash: classHashOf(w.pool) });
         expect(await makeSpare({ hostTag: 'host-spare-t', poolId: w.poolId, pool: w.pool, provider: w.provider, template: 'tpl-1', organizationId: 'org-a', environmentId: 'env-1' }, w.sd)).toBe(true);
         expect(w.provider.hosts.size).toBe(1);
         expect((await w.spareStore.all())[0].state).toBe('stopped');
@@ -110,14 +110,14 @@ describe('spare hosts: refill', () => {
             await stop(id);
             throw new ProviderError('transient', 'timeout');
         };
-        await w.spareStore.insertCreating({ hostTag: 'host-spare-s', organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1' });
+        await w.spareStore.insertCreating({ hostTag: 'host-spare-s', organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1', classHash: classHashOf(w.pool) });
         expect(await makeSpare({ hostTag: 'host-spare-s', poolId: w.poolId, pool: w.pool, provider: w.provider, template: 'tpl-1', organizationId: 'org-a', environmentId: 'env-1' }, w.sd)).toBe(true);
     });
 
     it('a spare that does not stop is destroyed and its row dropped', async () => {
         const w = world();
         w.provider.stop = async () => undefined; // never reaches stopped
-        await w.spareStore.insertCreating({ hostTag: 'host-spare-x', organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1' });
+        await w.spareStore.insertCreating({ hostTag: 'host-spare-x', organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1', classHash: classHashOf(w.pool) });
         expect(await makeSpare({ hostTag: 'host-spare-x', poolId: w.poolId, pool: w.pool, provider: w.provider, template: 'tpl-1', organizationId: 'org-a', environmentId: 'env-1' }, w.sd)).toBe(false);
         expect(await w.spareStore.all()).toEqual([]);
         expect([...w.provider.hosts.values()][0].state).toBe('gone');
@@ -229,8 +229,8 @@ describe('spare hosts: a Run host resumes one', () => {
     it('two hosts never take the same spare', async () => {
         const w = world();
         await stoppedSpares(w, 1);
-        const a = await w.spareStore.take({ organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1' });
-        const b = await w.spareStore.take({ organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1' });
+        const a = await w.spareStore.take({ organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1', classHash: classHashOf(w.pool) });
+        const b = await w.spareStore.take({ organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1', classHash: classHashOf(w.pool) });
         expect(a).not.toBeNull();
         expect(b).toBeNull();
     });
@@ -252,6 +252,16 @@ describe('spare hosts: sweep and orphans', () => {
         expect(await sweepSpares(pools(v), () => v.provider, v.sd)).toHaveLength(1);
     });
 
+    it('a spare made before the pool class changed is neither taken nor kept', async () => {
+        const w = world();
+        await stoppedSpares(w, 1);
+        const old = classHashOf(w.pool);
+        (w.pool.hostClass as { name: string }).name = 'fake-2';
+        expect(await w.spareStore.take({ organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1', classHash: classHashOf(w.pool) })).toBeNull();
+        expect(classHashOf(w.pool)).not.toBe(old);
+        expect(await sweepSpares(pools(w), () => w.provider, w.sd)).toHaveLength(1);
+    });
+
     it('ends every spare of a pool that turned spares off', async () => {
         const w = world();
         await stoppedSpares(w, 1);
@@ -263,7 +273,7 @@ describe('spare hosts: sweep and orphans', () => {
         const w = world();
         const [, second] = await stoppedSpares(w, 2);
         // The second was taken by a Run host that recorded its provider id.
-        const taken = (await w.spareStore.take({ organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1' }))!;
+        const taken = (await w.spareStore.take({ organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1', classHash: classHashOf(w.pool) }))!;
         await w.spareStore.drop(taken.hostTag);
         await w.store.insertHost({ hostId: 'host-run-9', poolId: w.poolId, provider: 'fake', boundKey: 'run:org-a/r-9', organizationId: 'org-a' });
         await w.store.moveHost('host-run-9', 'provisioning', 'created', { providerId: taken.providerId! });

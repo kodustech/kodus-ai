@@ -1,4 +1,4 @@
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 
 import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 import { cellBaseOf, type HostPool } from '@libs/runtime/fleet/pool';
@@ -23,6 +23,8 @@ export interface SpareHost {
     poolId: string;
     /** The template it was made from: only a host created from the same template takes it. */
     template: string;
+    /** The pool's host class when it was made (`classHashOf`): its network list and size are fixed at create, so a spare of an older class is never taken. */
+    classHash: string;
     providerId: string | null;
     state: SpareState;
     /** Milliseconds since the row last moved. */
@@ -34,7 +36,11 @@ export interface SpareTakeKey {
     environmentId: string;
     poolId: string;
     template: string;
+    classHash: string;
 }
+
+/** What a host is made with besides its template: the class (size, disk, network allow list). */
+export const classHashOf = (pool: HostPool) => createHash('sha256').update(JSON.stringify(pool.hostClass)).digest('hex').slice(0, 16);
 
 export interface SpareHostStore {
     /** Moves one `stopped` spare of this key, oldest first, to `in_use` and returns it: one host takes it. null when there is none. */
@@ -53,6 +59,7 @@ const rowOf = (x: any): SpareHost => ({
     environmentId: x.environment_id,
     poolId: x.pool_id,
     template: x.template,
+    classHash: x.class_hash ?? '',
     providerId: x.provider_id ?? null,
     state: x.state,
     ageMs: Number(x.age_ms ?? 0),
@@ -65,21 +72,22 @@ export class PgSpareHostStore implements SpareHostStore {
         const r = await this.db.query(
             `UPDATE runtime.runtime_spare_hosts SET state = 'in_use', updated_at = now() WHERE host_tag = (
                SELECT host_tag FROM runtime.runtime_spare_hosts
-                WHERE pool_id = $1 AND org_id = $2 AND environment_id = $3 AND template = $4 AND state = 'stopped' AND provider_id IS NOT NULL
+                WHERE pool_id = $1 AND org_id = $2 AND environment_id = $3 AND template = $4 AND class_hash = $5 AND state = 'stopped' AND provider_id IS NOT NULL
                 ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED)
              RETURNING *, 0 AS age_ms`,
-            [k.poolId, k.organizationId, k.environmentId, k.template],
+            [k.poolId, k.organizationId, k.environmentId, k.template, k.classHash],
         );
         return r.rows[0] ? rowOf(r.rows[0]) : null;
     }
 
     async insertCreating(s: Omit<SpareHost, 'providerId' | 'state' | 'ageMs'>) {
-        await this.db.query(`INSERT INTO runtime.runtime_spare_hosts (host_tag, org_id, environment_id, pool_id, template, state) VALUES ($1, $2, $3, $4, $5, 'creating')`, [
+        await this.db.query(`INSERT INTO runtime.runtime_spare_hosts (host_tag, org_id, environment_id, pool_id, template, class_hash, state) VALUES ($1, $2, $3, $4, $5, $6, 'creating')`, [
             s.hostTag,
             s.organizationId,
             s.environmentId,
             s.poolId,
             s.template,
+            s.classHash,
         ]);
     }
 
@@ -107,7 +115,7 @@ export class MemorySpareHostStore implements SpareHostStore {
     constructor(private readonly now: () => number = Date.now) {}
     async take(k: SpareTakeKey) {
         const hit = [...this.rows.values()]
-            .filter((r) => r.poolId === k.poolId && r.organizationId === k.organizationId && r.environmentId === k.environmentId && r.template === k.template && r.state === 'stopped' && r.providerId)
+            .filter((r) => r.poolId === k.poolId && r.organizationId === k.organizationId && r.environmentId === k.environmentId && r.template === k.template && r.classHash === k.classHash && r.state === 'stopped' && r.providerId)
             .sort((a, b) => a.at - b.at)[0];
         if (!hit) return null;
         Object.assign(hit, { state: 'in_use', at: this.now() });
@@ -171,6 +179,7 @@ const templateReq = (poolId: string, pool: HostPool, organizationId: string, env
 export async function refillSpares(poolId: string, pool: HostPool, provider: HostProvider, d: SpareDeps, inFlight: Set<Promise<unknown>> = new Set()): Promise<string[]> {
     const cfg = pool.perRun.spares;
     if (!cfg || !provider.stop) return [];
+    const classHash = classHashOf(pool);
     const rows = (await d.store.all()).filter((r) => r.poolId === poolId && r.state !== 'in_use');
     let total = rows.length;
     const started: string[] = [];
@@ -178,10 +187,10 @@ export async function refillSpares(poolId: string, pool: HostPool, provider: Hos
         if (total >= cfg.maxHosts) break;
         const template = await d.templates.resolve(templateReq(poolId, pool, env.organizationId, env.environmentId));
         if (!template) continue;
-        const have = rows.filter((r) => r.organizationId === env.organizationId && r.environmentId === env.environmentId && r.template === template).length;
+        const have = rows.filter((r) => r.organizationId === env.organizationId && r.environmentId === env.environmentId && r.template === template && r.classHash === classHash).length;
         for (let n = have; n < cfg.perEnvironment && total < cfg.maxHosts; n++) {
             const hostTag = newSpareTag();
-            await d.store.insertCreating({ hostTag, organizationId: env.organizationId, environmentId: env.environmentId, poolId, template });
+            await d.store.insertCreating({ hostTag, organizationId: env.organizationId, environmentId: env.environmentId, poolId, template, classHash });
             total++;
             started.push(hostTag);
             const p = makeSpare({ hostTag, poolId, pool, provider, template, ...env }, d).finally(() => inFlight.delete(p));
@@ -275,6 +284,7 @@ export async function sweepSpares(pools: Array<{ poolId: string; pool: HostPool 
             const cfg = p.pool.perRun.spares;
             if (!recent.has(r.poolId)) recent.set(r.poolId, new Set((await d.recentEnvironments(r.poolId, cfg.idleHours * 3_600_000)).map((e) => `${e.organizationId}/${e.environmentId}`)));
             if (!recent.get(r.poolId)!.has(`${r.organizationId}/${r.environmentId}`)) why = 'idle';
+            else if (r.classHash !== classHashOf(p.pool)) why = 'class_changed';
             else if ((await d.templates.resolve(templateReq(r.poolId, p.pool, r.organizationId, r.environmentId))) !== r.template) why = 'template_replaced';
             else if (provider && r.providerId) {
                 const h = await provider.get(r.providerId).catch(() => undefined);
