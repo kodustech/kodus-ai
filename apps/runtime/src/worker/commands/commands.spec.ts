@@ -201,7 +201,11 @@ describe('AmqpPublishRequester', () => {
         const req = shopRunRequest();
         await projection.upsert(req.runId, { state: 'queued', organizationId: req.organizationId, requestedAt: req.requestedAt });
         await runRuntimeRun(req, deps);
-        for (const p of published.filter((x) => !x.progress)) {
+        // The open check (in progress while the Run boots) has no report yet: the product words it from its own table.
+        const open = published.filter((x) => x.check && x.check.status !== 'completed');
+        expect(open.map((x) => x.check!.status)).toEqual(['in_progress']);
+        for (const p of open) expect(p.comment).toBeUndefined();
+        for (const p of published.filter((x) => !x.progress && !open.includes(x))) {
             expect(p.report).toBeDefined();
             expect(p.comment).toBeUndefined();
         }

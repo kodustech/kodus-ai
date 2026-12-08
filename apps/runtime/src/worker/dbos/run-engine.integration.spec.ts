@@ -117,7 +117,8 @@ const runWorkflow = DBOS.registerWorkflow(async (req: RuntimeRunRequested) => ru
         const mine = slow.published.filter((p) => p.runId === req.runId);
         // One progress edit per phase (screen 6), then the verdict: one check and one comment.
         expect(mine.filter((p) => p.progress).map((p) => p.progress!.phase)).toEqual(['booting', 'applying', 'testing', 'reporting']);
-        expect(mine.filter((p) => !p.progress).map((p) => p.kind)).toEqual(['check', 'comment']);
+        // The check goes in progress when the Run boots, under the key the verdict closes.
+        expect(mine.filter((p) => !p.progress).map((p) => [p.kind, p.check?.status])).toEqual([['check', 'in_progress'], ['check', 'completed'], ['comment', undefined]]);
     }, 60_000);
 
     it('cancels a Run in the middle, then the stop step supersedes it and releases its claims', async () => {
@@ -137,7 +138,8 @@ const runWorkflow = DBOS.registerWorkflow(async (req: RuntimeRunRequested) => ru
         expect(await slow.claims.forRun(req.organizationId, req.runId)).toEqual([]);
         // No verdict was published for the cancelled Run, only the cancelled check.
         const mine = slow.published.filter((p) => p.runId === req.runId);
-        expect(mine.filter((p) => !p.progress).map((p) => [p.kind, p.check?.conclusion])).toEqual([['check', 'cancelled']]);
+        // The open check it showed while it ran (in progress) is closed by the cancelled one.
+        expect(mine.filter((p) => !p.progress).map((p) => [p.kind, p.check?.status, p.check?.conclusion])).toEqual([['check', 'in_progress', undefined], ['check', 'completed', 'cancelled']]);
     }, 60_000);
 
     it('checkpoints a 200-step workflow (T6 cost)', async () => {

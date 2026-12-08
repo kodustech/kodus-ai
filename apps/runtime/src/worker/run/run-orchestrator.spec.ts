@@ -29,7 +29,8 @@ const seed = async (projection: any, req: ReturnType<typeof shopRunRequest>) =>
 
 
 /** The publications after the progress comments: the check and the result. */
-const finalOnly = <T extends { progress?: unknown }>(published: T[]) => published.filter((p) => !p.progress);
+/** The final publications: neither a progress comment nor the open check (queued, in progress) the Run moves before its verdict. */
+const finalOnly = <T extends { progress?: unknown; check?: { status: string } }>(published: T[]) => published.filter((p) => !p.progress && (!p.check || p.check.status === 'completed'));
 
 describe('Run image pin from acquired manifests (#2505)', () => {
     const concrete = 'kodus-bake/fixture@' + 'a'.repeat(40);
@@ -238,6 +239,10 @@ describe('runRuntimeRun', () => {
             [`${req.runId}:1:comment:reporting`, 'reporting'],
         ]);
         expect(published.find((p) => p.progress?.phase === 'reporting')!.progress).toMatchObject({ tested: { done: 2, total: 2 }, regressions: 1 });
+        // The check the Run showed as queued moves to in progress when it boots, under the key its verdict closes.
+        const open = published.filter((p) => p.kind === 'check' && p.check?.status !== 'completed');
+        expect(open.map((p) => [p.key, p.check!.status])).toEqual([[`${req.runId}:1:check`, 'in_progress']]);
+        expect(published.indexOf(open[0])).toBeLessThan(published.findIndex((p) => p.progress?.phase === 'applying'));
         const out = finalOnly(published);
         const kinds = out.map((p) => p.kind);
         expect(kinds).toEqual(['check', 'comment']);

@@ -57,7 +57,8 @@ sequenceDiagram
 - **Claims.** `claim` is atomic (`infrastructure/typeorm-publication.store.ts`: one conditional UPDATE, else an INSERT … ON CONFLICT DO NOTHING):
   - a live claim answers `busy`, which throws so the broker retries;
   - a published or skipped key answers `duplicate`;
-  - a check key moves forward only to a later status: queued < in_progress < completed.
+  - a check key moves forward only to a later status: queued < in_progress < completed. The Run posts its check `queued` when it is enqueued and `in_progress` when it boots, under the verdict's key;
+  - an open check status skipped as `checks_unavailable` or `stale_check` (a Run again on a head an earlier Run closed) is claimed again by the verdict only, which meets the head's check slot again (`isReopenableForVerdict`).
 - **Schema.** The table and its indexes come from the product migration `MoveRuntimeProductStoresToPostgres2026111200000000` (entities in `infrastructure/runtime-publication.models.ts`).
 - **Deferred:** `runtime_publications` has no retention.
 
@@ -68,7 +69,7 @@ Publication keys are per message, so on their own they cannot stop two phases of
 - **One comment per environment.** A PR can run in several environments (its repository's own, and others where it is a member). Each keeps its own comment, slot and marker (`domain/publish-environment.ts`): the environment the repository is the primary of uses `environment_key = ''`, the legacy marker and the legacy slot, so comments posted before stay edited in place; another environment uses a 16-hex digest of its primary's repository id and the marker `<!-- kody-runtime:comment env=<digest> -->`. The environment is read from the Run target's workspace, whose first entry is the primary. Migration `AddRuntimePullRequestCommentEnvironment2026111300000000` adds the column (default `''`) and rebuilds the key, once.
 
 - **Acquire.** An upsert takes the slot when there is no lease or the lease has expired. A live lease fails the upsert's condition, which answers `null`. The use case asks again for up to 10 s (`DEFAULT_SLOT_WAIT`, token `RUNTIME_PUBLISH_SLOT_WAIT_TOKEN`), since a Run's last progress and its report arrive about a second apart. A slot still held after that throws `PublicationBusyError`, and the broker retries.
-- **Order.** `commentOrderOf` is the Run's `requestedAt` in milliseconds × 10, plus the phase (1 to 4) or 9 for the result. A message with an order lower than the slot's is completed as `skipped: stale_comment`. An older Run or a late phase never overwrites a newer one.
+- **Order.** `commentOrderOf` is the Run's `requestedAt` in milliseconds × 10, plus the phase (0 `queued`, posted when the Run is enqueued; 1 to 4 while it runs) or 9 for the result. A message with an order lower than the slot's is completed as `skipped: stale_comment`. An older Run or a late phase never overwrites a newer one.
 - **Edit vs create.**
   - With a comment id in the slot, the comment is edited.
   - An edit that fails with 403, 404 or 410 means the comment is gone or no longer Kody's, so a new one is created. Any other error is thrown and retried; it never creates a duplicate.

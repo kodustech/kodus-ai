@@ -20,6 +20,8 @@ import { runSpanAttributes } from '../run/run-orchestrator';
 import type { PrAdmissionStore, PrAdmissionDecision, RunDeliveryContext } from '../../shared/admission/pr-admission-store';
 import type { DistributedLocks } from '../../shared/persistence/locks';
 import { readyTarget } from '../env/ready-check';
+import { postsOpenStates, queuedPublications } from '../run/open-publications';
+import type { PublishRequester } from '../run/ports';
 import { recipeChangedInPr } from '../run/recipe-change';
 import { recipeForClaimOf } from '../setup/recipe-for-claim';
 import type { CommandStore } from '../../shared/persistence/pg-command-store';
@@ -69,8 +71,11 @@ export class RunRequestedHandler implements CommandHandler {
         private readonly locks: DistributedLocks,
         private readonly admissions: PrAdmissionStore,
         private readonly setups?: Pick<EnvironmentSetupStore, 'get'>,
-        /** RUNTIME_SETUP_HEALTH_PATH: the ready path when the recipe names none, as the setup's. */
-        private readonly opts: { healthPath?: string; previews?: PullRequestPreviews } = {},
+        /**
+         * RUNTIME_SETUP_HEALTH_PATH: the ready path when the recipe names none, as the setup's. `publisher`: the
+         * product's publish requests, for the queued comment and check (absent: the PR hears of the Run once it boots).
+         */
+        private readonly opts: { healthPath?: string; previews?: PullRequestPreviews; publisher?: PublishRequester } = {},
     ) {}
 
     async handle(body: Record<string, unknown>, delivery?: RunDeliveryContext): Promise<HandlerResult> {
@@ -169,6 +174,10 @@ export class RunRequestedHandler implements CommandHandler {
         if (refusal.reason === 'unknown_redelivery') return { invalid: 'unknown_redelivery', detail: 'pr_admission_unknown_redelivery' };
     }
 
+    private announceQueued(req: RuntimeRunRequested): Promise<void> {
+        return publishQueued(this.opts.publisher, this.logger, req);
+    }
+
     async requested(incoming: RuntimeRunRequested, delivery?: RunDeliveryContext): Promise<HandlerResult> {
         const scope = { organizationId: incoming.organizationId, repositoryId: incoming.repository.id, prNumber: incoming.pullRequest.number };
         const key = prLockKey(scope);
@@ -231,11 +240,24 @@ export class RunRequestedHandler implements CommandHandler {
                 }
                 await this.engine.start(req);
                 this.logger.log({ msg: 'run.enqueued', runId: req.runId, organizationId: req.organizationId });
+                await this.announceQueued(req);
                 // A newer Run of the PR replaces its older Runs' previews (the comment now opens this one).
                 await expirePreviews(this.opts.previews, this.logger, { ...scope, keepRunId: req.runId, why: 'newer_run' });
             }),
             req.traceparent,
         );
+    }
+}
+
+/**
+ * Says on the PR that the Run waits in the queue, once it is enqueued: before, the first word was the booting
+ * comment, once the workflow started. Its keys are the Run's own, so a redelivery is a duplicate for the
+ * product, and booting, the progress and the verdict replace it. Best effort: the Run never fails for it.
+ */
+async function publishQueued(publisher: PublishRequester | undefined, logger: Logger, req: RuntimeRunRequested): Promise<void> {
+    if (!publisher || !postsOpenStates(req)) return;
+    for (const msg of queuedPublications(req)) {
+        await publisher.request(msg).catch((e) => logger.warn({ msg: 'run.queued_publish_failed', runId: req.runId, kind: msg.kind, error: (e as Error).name }));
     }
 }
 

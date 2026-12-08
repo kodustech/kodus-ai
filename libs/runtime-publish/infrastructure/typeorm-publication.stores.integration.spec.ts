@@ -116,6 +116,23 @@ const schema = `runtime_publications_it_${process.pid}`;
         expect(await store.findCheckRunId(`${runId}:1:comment`)).toBeNull();
     });
 
+    it('an open check phase skipped as unavailable or stale is claimed again by the verdict only; any other skip is final', async () => {
+        for (const reason of ['checks_unavailable', 'stale_check']) {
+            const runId = randomUUID();
+            const key = `${runId}:1:check`;
+            const check = (rank: number) => claim({ runId, key, kind: 'check', checkRank: rank });
+            await store.claim(check(1), NOW);
+            await store.complete(key, { status: 'skipped', reason });
+            expect((await store.claim(check(2), plus(1_000))).state).toBe('duplicate');
+            expect((await store.claim(check(3), plus(2_000))).state).toBe('claimed');
+        }
+        const runId = randomUUID();
+        const key = `${runId}:1:check`;
+        await store.claim(claim({ runId, key, kind: 'check', checkRank: 1 }), NOW);
+        await store.complete(key, { status: 'skipped', reason: 'superseded_by_final' });
+        expect((await store.claim(claim({ runId, key, kind: 'check', checkRank: 3 }), plus(1_000))).state).toBe('duplicate');
+    });
+
     it('a check has its verdict on the PR only once its completed status is published', async () => {
         const runId = randomUUID();
         const key = `${runId}:1:check`;

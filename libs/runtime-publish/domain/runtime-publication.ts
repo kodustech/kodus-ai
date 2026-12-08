@@ -198,21 +198,24 @@ export function canClaim(
         case 'published':
             return request.kind === 'check' && advancesCheck;
         case 'skipped':
-            // An open phase that gave up on creating the check (checks_unavailable)
-            // never swallows the verdict: the final check may still try. Any other
-            // skip is final.
+            // An open phase that gave up on creating the check (checks_unavailable), or that an
+            // earlier Run's verdict on the head made stale (stale_check), never swallows the verdict:
+            // the final check may still try, and meets the head's check slot again. Any other skip is final.
             return isReopenableForVerdict(existing, request);
     }
 }
 
-/** A check skipped as checks_unavailable, which the final (completed) check may claim again. */
+/** Skips of an open check phase that the final (completed) check of the same key may claim again. */
+export const REOPENABLE_CHECK_SKIPS = ['checks_unavailable', 'stale_check'] as const;
+
+/** A check phase skipped as checks_unavailable or stale_check, which the final (completed) check may claim again. */
 export function isReopenableForVerdict(
     existing: Pick<RuntimePublication, 'status' | 'reason' | 'checkRank'>,
     request: Pick<ClaimRequest, 'kind' | 'checkRank'>,
 ): boolean {
     return (
         existing.status === 'skipped' &&
-        existing.reason === 'checks_unavailable' &&
+        (REOPENABLE_CHECK_SKIPS as readonly string[]).includes(existing.reason ?? '') &&
         request.kind === 'check' &&
         request.checkRank === CHECK_STATUS_RANK.completed &&
         (existing.checkRank ?? 0) < CHECK_STATUS_RANK.completed

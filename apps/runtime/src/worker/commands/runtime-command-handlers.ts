@@ -8,7 +8,7 @@ import { EVIDENCE_STORE } from '../evidence/evidence.service';
 import type { EvidenceStore } from '../../shared/evidence/file-evidence-store';
 import type { DistributedLocks } from '../../shared/persistence/locks';
 import { ORGANIZATION_PURGE_STORE, type OrganizationPurgeStore } from '../../shared/persistence/organization-purge';
-import type { CellDataPurger, ClaimReleaser } from '../run/ports';
+import type { CellDataPurger, ClaimReleaser, PublishRequester } from '../run/ports';
 import type { CommandStore } from '../../shared/persistence/pg-command-store';
 import { RunEngineService } from '../dbos/run-engine.service';
 import { PREVIEW_SERVICE } from '../preview/preview.service';
@@ -56,6 +56,8 @@ export const POOL_TARGET_SENDER = Symbol('POOL_TARGET_SENDER');
 /** Ends a claim through the hub (HubClaimReleaser): the organization purge releases the claims it finds live. */
 export const CLAIM_RELEASER = Symbol('CLAIM_RELEASER');
 export const CELL_DATA_PURGER = Symbol('CELL_DATA_PURGER');
+/** The product's publish requests (AmqpPublishRequester): a Run says it is queued on the PR once enqueued. */
+export const RUN_PUBLISH_REQUESTER = Symbol('RUN_PUBLISH_REQUESTER');
 /** The cluster-wide PR lock (Postgres advisory locks in production). */
 export const CONSUMER_LOCKS = Symbol('CONSUMER_LOCKS');
 
@@ -78,6 +80,8 @@ export interface CommandHandlerDeps {
     /** RUNTIME_SETUP_HEALTH_PATH: the ready path when the recipe names none. */
     healthPath?: string;
     previews?: PullRequestPreviews;
+    /** The product's publish requests: a Run says it is queued on the PR once enqueued. */
+    publisher?: PublishRequester;
     prSessions?: Pick<PullRequestSessions, 'forget'>;
     /** The organization purge: without its store and releaser that command is not handled (the consumer dead-letters it). */
     organizationPurge?: { store: OrganizationPurgeStore; releaser: ClaimReleaser; evidence: Pick<EvidenceStore, 'deletePrefix'> | null; cells?: CellDataPurger | null };
@@ -98,7 +102,7 @@ export interface CommandHandlerDeps {
 export function runtimeCommandHandlers(deps: CommandHandlerDeps): CommandHandler[] {
     const { engine, projection, commands, admissions, locks, previews } = deps;
     return [
-        new RunRequestedHandler(engine, projection, commands, locks, admissions, deps.setups, { healthPath: deps.healthPath, ...(previews ? { previews } : {}) }),
+        new RunRequestedHandler(engine, projection, commands, locks, admissions, deps.setups, { healthPath: deps.healthPath, ...(previews ? { previews } : {}), ...(deps.publisher ? { publisher: deps.publisher } : {}) }),
         new RunCancelRequestedHandler(engine, projection, locks, admissions, previews, deps.prSessions, deps.warn, deps.suiteCancel),
         new ForkApprovedHandler(projection, commands, engine),
         new EgressApprovedHandler(commands, deps.egress),
@@ -151,6 +155,7 @@ export const runtimeCommandHandlersProvider: FactoryProvider<CommandHandler[]> =
         SUITE_SELECTION_STATE,
         SUITE_BASELINE_REQUESTS,
         PgSuiteQuarantine,
+        RUN_PUBLISH_REQUESTER,
     ],
     useFactory: (
         engine: RunEngine,
@@ -174,6 +179,7 @@ export const runtimeCommandHandlersProvider: FactoryProvider<CommandHandler[]> =
         suiteSelection: SuiteSelectionWrites,
         suiteBaselineRequests: SuiteBaselineRequestWrites,
         catalog: PgSuiteQuarantine,
+        publisher: PublishRequester,
     ) => {
         const logger = new Logger('RuntimeCommandConsumer');
         return runtimeCommandHandlers({
@@ -189,6 +195,7 @@ export const runtimeCommandHandlersProvider: FactoryProvider<CommandHandler[]> =
             lessons,
             healthPath: config.setup.healthPath,
             previews,
+            publisher,
             prSessions,
             organizationPurge: { store: purgeStore, releaser, evidence, cells },
             // The suite workflow is the engine's; a retry reads the runs it left.
