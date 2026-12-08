@@ -1185,6 +1185,24 @@ function summarySentence(
     return boot ? `Kody booted main and this PR in ${boot} and ${ran}` : `Kody ${ran}`;
 }
 
+const MAX_SAME_ROUTES = 5;
+
+/**
+ * What answered as on main, as one line: the reader sees the rest held
+ * without scanning the table. Nothing when no check did.
+ */
+function sameAsMainLine(paths: readonly ReportPath[]): string | undefined {
+    const same = paths.filter((p) => p.verdict === 'not_reproduced');
+    if (!same.length) return undefined;
+    // A probe outside the PR's paths has no route to name: it counts, its request stays in the table.
+    const routes = [...new Set(same.map((p) => p.entryPoint).filter((e) => e !== OUTSIDE_DIFF))];
+    const head = `- ✅ **Everything else answers as on main**: ${plural(same.length, 'check')}`;
+    if (!routes.length) return `${head}.`;
+    const shown = routes.slice(0, MAX_SAME_ROUTES).map(code).join(', ');
+    const more = routes.length - MAX_SAME_ROUTES;
+    return `${head} on ${shown}${more > 0 ? ` and ${plural(more, 'more route')}` : ''}.`;
+}
+
 /**
  * New endpoints, one line per route: the route is what the reader reviews, and
  * each request already has its row in the table below.
@@ -1194,14 +1212,14 @@ function newEndpointLines(paths: readonly ReportPath[], links: RuntimeLinks): st
     for (const p of paths) byRoute.set(p.entryPoint, [...(byRoute.get(p.entryPoint) ?? []), p]);
     return [...byRoute.values()].map((group) => {
         const first = group[0];
-        if (group.length === 1) return `- ${withEvidence(`${shownPath(first)}: new on this PR, main has no such route (${formatObserved(first.base)}). It answered ${formatObserved(first.pr)}.`, first, links)}`;
+        if (group.length === 1) return `- ✅ ${withEvidence(`${shownPath(first)}: new on this PR, main has no such route (${formatObserved(first.base)}). It answered ${formatObserved(first.pr)}.`, first, links)}`;
         const answers = new Map<string, number>();
         for (const p of group) {
             const pr = formatObserved(p.pr);
             answers.set(pr, (answers.get(pr) ?? 0) + 1);
         }
         const answered = [...answers].map(([pr, count]) => `${count} answered ${pr}`).join(', ');
-        return `- ${shownPath(first)}: new on this PR, main has no such route (${formatObserved(first.base)}). ${group.length} checks: ${answered}.`;
+        return `- ✅ ${shownPath(first)}: new on this PR, main has no such route (${formatObserved(first.base)}). ${group.length} checks: ${answered}.`;
     });
 }
 
@@ -1267,15 +1285,15 @@ export function renderReportComment(
         }
         const boot = bootRegression(report) ? bootErrorLine(report) : undefined;
         for (const p of regressions) {
-            lines.push(`- **Regression** ${pathLine(p, links, report.paths)}`);
+            lines.push(`- ❌ **Regression** ${pathLine(p, links, report.paths)}`);
             if (boot && p.findingKind === 'pr_destabilizes_machine') lines.push(`  - ${boot}`);
         }
         for (const p of newEndpointErrors) {
-            lines.push(`- **Error on a new endpoint** ${pathLine(p, links, report.paths)} The route this PR adds fails.`);
+            lines.push(`- ❌ **Error on a new endpoint** ${pathLine(p, links, report.paths)} The route this PR adds fails.`);
         }
         for (const p of intended) {
             lines.push(
-                `- **Intended change** ${pathLine(p, links, report.paths)} ${INTENDED_BY_TEXT[p.intendedBy ?? 'test']}`,
+                `- 🟡 **Intended change** ${pathLine(p, links, report.paths)} ${INTENDED_BY_TEXT[p.intendedBy ?? 'test']}`,
             );
         }
     }
@@ -1286,13 +1304,16 @@ export function renderReportComment(
 
     lines.push(...intentLines(report));
 
+    const same = sameAsMainLine(report.paths);
+    if (same) lines.push('', same);
+
     const blocked = couldNotTest(report, links);
     if (blocked.length) lines.push('', '**Could not test**', '', ...blocked);
 
     const visual = report.paths.filter(isVisualChange);
     if (visual.length) {
         lines.push('', '**Visual changes**', '', ...visual.map((p) =>
-            `- **Visual change** ${pathLine(p, links)} ${VISUAL_CHANGE_ONLY_REASON}`,
+            `- 🟡 **Visual change** ${pathLine(p, links)} ${VISUAL_CHANGE_ONLY_REASON}`,
         ));
     }
 
@@ -1334,20 +1355,19 @@ function intentLines(report: RuntimeRunReport): string[] {
     const intent = report.intent;
     if (!intent || intent.state === 'off' || intent.state === 'unavailable') return [];
     const lines: string[] = [];
+    if (intent.mismatches.length || intent.described.length) lines.push('', '**What the PR says, checked**', '');
     if (intent.mismatches.length) {
-        lines.push('', '**PR expectations**', '');
         const regressionRoutes = new Set(report.paths.filter(isRegression).map((p) => p.entryPoint));
         const coveredRequests = new Set(report.paths.filter((p) => regressionRoutes.has(p.entryPoint)).map((p) => p.probeId));
         for (const m of intent.mismatches) {
             const difference = `Expected ${code(m.expected)}, received ${code(m.received)}.`;
             lines.push(coveredRequests.has(m.probeId)
-                ? `- ${code(m.request)}: ${difference}`
-                : `- ${code(m.request)}: ${sourceWords(m.source)} says ${quoteSpan(m.quote)} ${difference}`);
+                ? `- ❌ ${code(m.request)}: ${difference}`
+                : `- ❌ ${code(m.request)}: ${sourceWords(m.source)} says ${quoteSpan(m.quote)} ${difference}`);
         }
     }
     if (intent.described.length) {
-        lines.push('', '**Described changes**', '');
-        for (const d of intent.described) lines.push(`- ${code(d.entryPoint)}: changed as ${sourceWords(d.source)} says: ${quoteSpan(d.quote)}`);
+        for (const d of intent.described) lines.push(`- ✅ ${code(d.entryPoint)}: changed as ${sourceWords(d.source)} says: ${quoteSpan(d.quote)}`);
     }
     if (intent.assertions > 0) {
         // A finding that names leaves its description does not read: the assertions held on the fields they read, not on the whole answer.

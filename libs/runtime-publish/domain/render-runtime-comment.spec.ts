@@ -287,7 +287,7 @@ describe('renderReportComment (screen 7)', () => {
 
     it('a stack with no dashboard URL ends a finding line at its sentence, with no bare evidence label', () => {
         const body = renderReportComment(report(), runtimeLinks(undefined, { runId: RUN, repositoryId: 'repo-1' }));
-        expect(body).toContain('- **Regression** `POST /orders`: 400 on main, 500 on this PR.\n');
+        expect(body).toContain('- ❌ **Regression** `POST /orders`: 400 on main, 500 on this PR.\n');
         expect(body).not.toContain('Command and output');
         const reply = renderSuggestionReply(report().paths[0], {});
         expect(reply).toBe('**Ran it: confirmed.** I sent `POST /orders` to main and to this pull request: 400 on main, 500 here.');
@@ -298,7 +298,7 @@ describe('renderReportComment (screen 7)', () => {
         expect(body.startsWith('### 🔴 Kody Proof · 1 regression\n')).toBe(true);
         expect(body).toContain('Kody booted main and this PR in 1m 48s and ran the same 2 checks on both: 1 regression.');
         expect(body).toContain('- Confirmed 1 review suggestion: `POST /orders`.');
-        expect(body).toContain(`- **Regression** \`POST /orders\`: 400 on main, 500 on this PR. [Command and output](${RUN_URL})`);
+        expect(body).toContain(`- ❌ **Regression** \`POST /orders\`: 400 on main, 500 on this PR. [Command and output](${RUN_URL})`);
         expect(body).toContain('- `POST /payments`: missing `STRIPE_TEST_KEY`. [Add it](https://app.kodus.test/settings/code-review/repo-1/kody-runtime)');
         expect(body).toContain(`Commit \`a1b2c3d\` · [Open in Kodus](${RUN_URL}) · [Re-run](${RUN_URL}#run-again)`);
     });
@@ -314,7 +314,7 @@ describe('renderReportComment (screen 7)', () => {
             links,
         );
         const lines = body.split('\n');
-        const at = lines.findIndex((l) => l.startsWith('- **Regression** `boot`: the machine fails on this PR'));
+        const at = lines.findIndex((l) => l.startsWith('- ❌ **Regression** `boot`: the machine fails on this PR'));
         expect(lines[at + 1]).toMatch(/^ {2}- Boot output on this PR: `#14 2\.31 go: verifying module: .*….*lookup sum\.golang\.org: no such host`$/);
         expect(lines[at + 1].length).toBeLessThan(200);
         expect(body).not.toContain('**Could not test**');
@@ -467,7 +467,7 @@ describe('renderReportComment (screen 7)', () => {
         const r = report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [] });
         const body = renderReportComment(r, links);
         expect(body.split('\n')[0]).toBe('### 🟡 Kody Proof · Partly tested · 1 intended change');
-        expect(body).toContain('- **Intended change** `POST /orders`');
+        expect(body).toContain('- 🟡 **Intended change** `POST /orders`');
         expect(renderCheckOutput(r, links).conclusion).toBe('action_required');
         expect(body).toContain('A test that already existed on main expects it.');
     });
@@ -617,7 +617,7 @@ describe('browser probe paths (ADR-071)', () => {
     it('says how many steps passed on each side, which step fails and how much of the screen changed', () => {
         const body = renderReportComment(browserReport([failingStep]), links);
         expect(body).toContain(
-            `- **Regression** \`GET /\` (reaches \`public/app.js\`): browser steps 4/4 passed on main, 3/4 on this PR; step 4 \`expectText #orders\` fails on this PR; 1.3% of the screen changed. [Screenshots and video](${RUN_URL})`,
+            `- ❌ **Regression** \`GET /\` (reaches \`public/app.js\`): browser steps 4/4 passed on main, 3/4 on this PR; step 4 \`expectText #orders\` fails on this PR; 1.3% of the screen changed. [Screenshots and video](${RUN_URL})`,
         );
         expect(body).toContain('| 🔴 Regression | `GET /` (reaches `public/app.js`) | 4/4 steps | 3/4 steps |');
         expect(body).not.toContain('step.3.value');
@@ -627,7 +627,7 @@ describe('browser probe paths (ADR-071)', () => {
     it('a step that reads differently on both sides names the step, never the value', () => {
         const body = renderReportComment(browserReport([valueDiffers]), links);
         expect(body).toContain(
-            `- **Regression** \`GET /\` (reaches \`public/index.html\`): browser steps 3/3 passed on main, 3/3 on this PR; step 2 \`getAttribute #place\` differs. [Screenshots and video](${RUN_URL})`,
+            `- ❌ **Regression** \`GET /\` (reaches \`public/index.html\`): browser steps 3/3 passed on main, 3/3 on this PR; step 2 \`getAttribute #place\` differs. [Screenshots and video](${RUN_URL})`,
         );
         expect(body).toContain('| 🔴 Regression | `GET /` (reaches `public/index.html`) | 3/3 steps | 3/3 steps |');
     });
@@ -636,7 +636,7 @@ describe('browser probe paths (ADR-071)', () => {
         const result = report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [pixelsOnly], uncovered: [] });
         const body = renderReportComment(result, links);
         expect(body).toContain(
-            `- **Visual change** \`GET /orders\`: browser steps 4/4 passed on main, 4/4 on this PR; 3% of the screen changed. [Screenshots and video](${RUN_URL})`,
+            `- 🟡 **Visual change** \`GET /orders\`: browser steps 4/4 passed on main, 4/4 on this PR; 3% of the screen changed. [Screenshots and video](${RUN_URL})`,
         );
         expect(body).toContain('Is this appearance change intended?');
         expect(body).toContain('| 🟡 Visual change | `GET /orders` | 4/4 steps | 4/4 steps |');
@@ -681,7 +681,7 @@ describe('browser probe paths (ADR-071)', () => {
         delete old.pixelDiffPercent;
         const body = renderReportComment(browserReport([old]), links);
         expect(body).toContain(
-            `- **Regression** \`GET /\` (reaches \`public/app.js\`): n/a on main, n/a on this PR, differs in \`steps\`, \`step.3.value\`. [Command and output](${RUN_URL})`,
+            `- ❌ **Regression** \`GET /\` (reaches \`public/app.js\`): n/a on main, n/a on this PR, differs in \`steps\`, \`step.3.value\`. [Command and output](${RUN_URL})`,
         );
         expect(body).toContain('| 🔴 Regression | `GET /` (reaches `public/app.js`) | n/a | n/a |');
     });
@@ -879,7 +879,7 @@ describe('routes the PR adds (demo-shop#4)', () => {
         expect(body).not.toContain('**Findings**');
         expect(body).toContain('**New endpoints**');
         // One line per route, not one per request: the route is what the reader reviews.
-        expect(body).toContain('- `POST /orders/preview`: new on this PR, main has no such route (404). 2 checks: 1 answered 200, 1 answered 400.');
+        expect(body).toContain('- ✅ `POST /orders/preview`: new on this PR, main has no such route (404). 2 checks: 1 answered 200, 1 answered 400.');
         expect(body).not.toContain('New behavior this PR adds');
         expect(body).toContain('| 🟢 New endpoint | `POST /orders/preview` · `preview-total` | 404 | 200 |');
         expect(body).toContain('ran the same 3 checks on both: 0 regressions, 2 on new endpoints.');
@@ -897,9 +897,9 @@ describe('routes the PR adds (demo-shop#4)', () => {
         expect(check.summary).toContain('1 error on a new endpoint reproduced out of 3 checks.');
         const body = renderReportComment(failing, links);
         expect(body).not.toContain('**Regression**');
-        expect(body).toContain('- **Error on a new endpoint** `POST /orders/preview` · `preview-total`: 502 on this PR; main has no such route (404).');
+        expect(body).toContain('- ❌ **Error on a new endpoint** `POST /orders/preview` · `preview-total`: 502 on this PR; main has no such route (404).');
         expect(body).toContain('The route this PR adds fails.');
-        expect(body).toContain('- `POST /orders/preview`: new on this PR, main has no such route (404). It answered 400.');
+        expect(body).toContain('- ✅ `POST /orders/preview`: new on this PR, main has no such route (404). It answered 400.');
         expect(body).toContain('| 🔴 New endpoint error | `POST /orders/preview` · `preview-total` | 404 | 502 |');
     });
 
@@ -909,7 +909,27 @@ describe('routes the PR adds (demo-shop#4)', () => {
             uncovered: [],
         });
         expect(renderCheckOutput(removed, links)).toMatchObject({ conclusion: 'failure', title: '1 regression' });
-        expect(renderReportComment(removed, links)).toContain('- **Regression** `POST /orders/preview`: 200 on main, 404 on this PR.');
+        expect(renderReportComment(removed, links)).toContain('- ❌ **Regression** `POST /orders/preview`: 200 on main, 404 on this PR.');
+    });
+});
+
+describe('a comment that reads like a verdict per claim', () => {
+    const passed = (entryPoint: string, probeId: string): ReportPath => ({ entryPoint, probeId, verdict: 'not_reproduced', base: { status: 200 }, pr: { status: 200 } });
+
+    it('closes with what answered as on main, in one line, instead of leaving the reader to scan the table', () => {
+        const green = report({ state: 'no_regressions', verdictState: 'no_regressions', uncovered: [], paths: [passed('GET /orders', 'list'), passed('GET /orders/:id', 'one'), passed('GET /orders/:id', 'missing')] });
+        const body = renderReportComment(green, links);
+        expect(body).toContain('- ✅ **Everything else answers as on main**: 3 checks on `GET /orders`, `GET /orders/:id`.');
+    });
+
+    it('names at most five routes and counts the rest', () => {
+        const many = report({ state: 'no_regressions', verdictState: 'no_regressions', uncovered: [], paths: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((r) => passed(`GET /${r}`, r)) });
+        expect(renderReportComment(many, links)).toContain('- ✅ **Everything else answers as on main**: 7 checks on `GET /a`, `GET /b`, `GET /c`, `GET /d`, `GET /e` and 2 more routes.');
+    });
+
+    it('says nothing of the kind when no check answered as on main', () => {
+        const none = report({ state: 'regression', verdictState: 'regression', uncovered: [], paths: [{ entryPoint: 'POST /orders', probeId: 'p', verdict: 'finding', findingKind: 'behavior_change', intent: 'unintended', base: { status: 400 }, pr: { status: 500 } }] });
+        expect(renderReportComment(none, links)).not.toContain('Everything else answers as on main');
     });
 });
 
@@ -945,9 +965,9 @@ describe('what the PR describes (docs/runtime/intent-oracle.md)', () => {
         expect(RuntimeRunReportSchema.parse(kr7)).toBeTruthy();
         expect(renderCheckOutput(kr7, links)).toMatchObject({ conclusion: 'success', title: 'No regressions in what was tested · 1 new endpoint · 1 not what the PR describes' });
         const body = renderReportComment(kr7, links);
-        expect(body).toContain('**PR expectations**');
+        expect(body).toContain('**What the PR says, checked**');
         expect(body).toContain(
-            "- `POST /orders/quote {\"item\":\"monitor\",\"quantity\":2,\"coupon\":\"SAVE20\"}`: the description says `'charge' is what the card is charged, so it must equal 'total'.` Expected `$.charge = $.total (320)`, received `400`.",
+            "- ❌ `POST /orders/quote {\"item\":\"monitor\",\"quantity\":2,\"coupon\":\"SAVE20\"}`: the description says `'charge' is what the card is charged, so it must equal 'total'.` Expected `$.charge = $.total (320)`, received `400`.",
         );
         expect(body).toContain('Kody checked 2 claims from what the PR describes: 1 held.');
         expect(body).toContain('| 🟡 PR expectation missed | `POST /orders/quote` · `intent-1` | 404 | 200 |');
@@ -957,7 +977,7 @@ describe('what the PR describes (docs/runtime/intent-oracle.md)', () => {
     it('keeps expectations on a regression route to the request and the observed difference', () => {
         const r = { ...kr7, paths: [quoteRoute({ verdict: 'finding', findingKind: 'behavior_change' }), mismatch] };
         const body = renderReportComment(r, links);
-        expect(body).toContain('**PR expectations**');
+        expect(body).toContain('**What the PR says, checked**');
         expect(body).toContain('Expected `$.charge = $.total (320)`, received `400`.');
         expect(body).not.toContain('the description says');
     });
@@ -974,8 +994,8 @@ describe('what the PR describes (docs/runtime/intent-oracle.md)', () => {
         expect(RuntimeRunReportSchema.parse(described)).toBeTruthy();
         expect(renderCheckOutput(described, links)).toMatchObject({ conclusion: 'success', title: 'No regressions in what was tested · 1 described change' });
         const body = renderReportComment(described, links);
-        expect(body).toContain('**Described changes**');
-        expect(body).toContain("- `GET /orders/:id`: changed as the description says: `'total' is 'unitPrice × quantity'.`");
+        expect(body).toContain('**What the PR says, checked**');
+        expect(body).toContain("- ✅ `GET /orders/:id`: changed as the description says: `'total' is 'unitPrice × quantity'.`");
         expect(body).toContain('Kody checked 1 claim from what the PR describes: it held.');
         // A change the PR announced is what it should do: green, not a warning.
         expect(body).toContain('| 🟢 Described change | `GET /orders/:id` | 200 | 200 |');
@@ -1296,8 +1316,8 @@ describe('two probes of one route', () => {
     it('name their case in the findings too', () => {
         const signUp = (probeId: string) => ({ entryPoint: 'POST /auth/signUp', probeId, verdict: 'finding' as const, findingKind: 'behavior_change' as const, intent: 'unintended' as const, base: { status: 400 }, pr: { status: 201 } });
         const body = renderReportComment(report({ paths: [signUp('signup-invalid-email'), signUp('signup-password-no-symbol')], uncovered: [] }), links);
-        expect(body).toContain('- **Regression** `POST /auth/signUp` · `signup-invalid-email`: 400 on main, 201 on this PR.');
-        expect(body).toContain('- **Regression** `POST /auth/signUp` · `signup-password-no-symbol`: 400 on main, 201 on this PR.');
+        expect(body).toContain('- ❌ **Regression** `POST /auth/signUp` · `signup-invalid-email`: 400 on main, 201 on this PR.');
+        expect(body).toContain('- ❌ **Regression** `POST /auth/signUp` · `signup-password-no-symbol`: 400 on main, 201 on this PR.');
     });
 });
 
@@ -1393,7 +1413,7 @@ describe('a finding on an array field names its undescribed leaf (docs/runtime/m
     it('says which leaf changed, from what to what, and what the description mentions, in place of the field name', () => {
         const body = run(finding());
         expect(body).toContain(
-            `- **Regression** \`${route}\`: not described by the PR: \`applinks.details[0].paths[0]\` changed from \`"/share/*"\` to \`"/shares/*"\`. The description only mentions \`appIDs\`. (1 other change matches what the PR describes.) [Command and output](${RUN_URL})`,
+            `- ❌ **Regression** \`${route}\`: not described by the PR: \`applinks.details[0].paths[0]\` changed from \`"/share/*"\` to \`"/shares/*"\`. The description only mentions \`appIDs\`. (1 other change matches what the PR describes.) [Command and output](${RUN_URL})`,
         );
         expect(body).not.toContain('differs in');
     });
@@ -1404,7 +1424,7 @@ describe('a finding on an array field names its undescribed leaf (docs/runtime/m
         expect(body).toContain(
             `: not described by the PR: \`applinks.details[0].paths[0]\` changed from \`"/share/*"\` to \`"/shares/*"\`. Described and matching the PR: \`applinks.details[0].appIDs[0]\` changed from \`"TEAM.app.one"\` to \`"TEAM.app.two"\`. [Command and output]`,
         );
-        const finding1 = body.split('\n').find((l) => l.startsWith('- **Regression**')) ?? '';
+        const finding1 = body.split('\n').find((l) => l.startsWith('- ❌ **Regression**')) ?? '';
         expect(finding1.indexOf('not described by the PR')).toBeLessThan(finding1.indexOf('Described and matching'));
     });
 
@@ -1456,7 +1476,7 @@ describe('a finding on an array field names its undescribed leaf (docs/runtime/m
     it('without leaves the old line and the old held sentence are unchanged', () => {
         const plain = finding({ leafChanges: undefined });
         const body = run(plain);
-        expect(body).toContain(`- **Regression** \`${route}\`: 200 on main, 200 on this PR, differs in \`json.applinks.details\`. [Command and output](${RUN_URL})`);
+        expect(body).toContain(`- ❌ **Regression** \`${route}\`: 200 on main, 200 on this PR, differs in \`json.applinks.details\`. [Command and output](${RUN_URL})`);
         expect(body).toContain('Kody checked 1 claim from what the PR describes: it held.');
     });
 

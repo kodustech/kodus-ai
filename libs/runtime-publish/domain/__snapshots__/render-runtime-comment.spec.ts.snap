@@ -7,8 +7,8 @@ exports[`browser probe paths (ADR-071) renders the demo-shop comment 1`] = `
 
 **Findings**
 
-- **Regression** \`GET /\` (reaches \`public/app.js\`): browser steps 4/4 passed on main, 3/4 on this PR; step 4 \`expectText #orders\` fails on this PR; 1.3% of the screen changed. [Screenshots and video](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
-- **Regression** \`GET /\` (reaches \`public/index.html\`): browser steps 3/3 passed on main, 3/3 on this PR; step 2 \`getAttribute #place\` differs. [Screenshots and video](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
+- ❌ **Regression** \`GET /\` (reaches \`public/app.js\`): browser steps 4/4 passed on main, 3/4 on this PR; step 4 \`expectText #orders\` fails on this PR; 1.3% of the screen changed. [Screenshots and video](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
+- ❌ **Regression** \`GET /\` (reaches \`public/index.html\`): browser steps 3/3 passed on main, 3/3 on this PR; step 2 \`getAttribute #place\` differs. [Screenshots and video](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
 
 **Checks run (2)**
 
@@ -31,7 +31,9 @@ exports[`renderReportComment (screen 7) renders findings, what could not be test
 **Findings**
 
 - Confirmed 1 review suggestion: \`POST /orders\`.
-- **Regression** \`POST /orders\`: 400 on main, 500 on this PR. [Command and output](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
+- ❌ **Regression** \`POST /orders\`: 400 on main, 500 on this PR. [Command and output](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
+
+- ✅ **Everything else answers as on main**: 1 check on \`GET /orders\`.
 
 **Could not test**
 
