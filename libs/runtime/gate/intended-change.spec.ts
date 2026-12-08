@@ -496,6 +496,13 @@ describe('decideNewQueryParam: a query parameter the diff introduces and the des
         expect(d.reason).toBe('main ignores the query parameter "kind" and the PR, which reads it at src/routes/listings.js:8 and describes it, refuses this value (400): new behavior, not a regression');
     });
 
+    it('a percent-encoded parameter name is read as its name, and a malformed escape beside it is skipped, never thrown', () => {
+        expect(decide(REFUSED, { request: '/listings?%6Bind=refurbished' }).d.verdict).toBe('finding');
+        expect(decide(REFUSED, { request: '/listings?%6Bind=refurbished' }).d.intendedChange).toHaveLength(1);
+        const { d } = decide(REFUSED, { request: '/listings?%E0%A4%A=1&kind=refurbished&%ZZ=2' });
+        expect(d.intendedChange).toHaveLength(1);
+    });
+
     it('a 422 refusal and a parameter among others the PR also introduces', () => {
         const { d } = decide({ ...REFUSED, status: '422' }, { request: '/listings?kind=refurbished&utm=x' });
         expect(d.intendedChange).toEqual([{ field: 'status', base: '200', pr: '422', file: LISTINGS, line: 8 }]);

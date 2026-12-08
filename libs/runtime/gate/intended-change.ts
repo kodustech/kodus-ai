@@ -748,14 +748,9 @@ function queryParamsOf(request: string): string[] {
     const at = request.indexOf('?');
     if (at < 0) return [];
     const query = request.slice(at + 1).split('#', 1)[0];
-    const names = query.split('&').map((pair) => {
-        const raw = pair.split('=', 1)[0];
-        try {
-            return decodeURIComponent(raw);
-        } catch {
-            return '';
-        }
-    });
+    // A name is ASCII (the filter below): an escape decodes only to an ASCII character, and any other escape
+    // (malformed, or a byte of a multi-byte character) leaves a % the filter drops.
+    const names = query.split('&').map((pair) => pair.split('=', 1)[0].replace(/%([0-7][0-9A-Fa-f])/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))));
     return [...new Set(names.filter((n) => /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(n)))];
 }
 
