@@ -1083,6 +1083,10 @@ services:
     db_postgres:
         image: docker.io/pgvector/pgvector:pg16
         container_name: db_postgres
+        # The default 100 connections do not cover the product apps plus the Runtime pools: the
+        # Runtime worker's store pool alone is sized from its concurrency (38 by default,
+        # docs/runtime/knobs.md RUNTIME_PG_POOL_MAX), beside its lock pool and DBOS's own.
+        command: postgres -c max_connections=300
         ports:
             - '5432:5432'
         environment:

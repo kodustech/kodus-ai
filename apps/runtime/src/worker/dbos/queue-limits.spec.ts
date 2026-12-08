@@ -1,3 +1,5 @@
+import { loadWorkerConfig, workflowSlotsPerReplica } from '../../shared/config';
+import { DEV_SECRET_SEAL_KEY_HEX } from '../../testing/dev-seal-key';
 import { MACHINE_QUEUE_POLL_MS, queueRegistrations } from './queue-limits';
 
 const names = { execution: 'runtime-executions', admission: 'runtime-admissions', finalize: 'runtime-admission-finalizers', runs: 'runtime-runs', setups: 'runtime-setups' };
@@ -55,5 +57,19 @@ describe('queueRegistrations', () => {
         expect(durable['runtime-suites']).toEqual(q['runtime-suites']);
         // Without the names or the limits, no suite queue exists.
         expect(Object.keys(Object.fromEntries(queueRegistrations(settings, names)))).not.toContain('runtime-suites');
+    });
+
+    // The Postgres pool is sized from workflowSlotsPerReplica (shared/config.ts): it must count exactly the workflows these queues let one replica run.
+    it.each([
+        ['default', {}],
+        ['durable admission', { RUNTIME_DURABLE_ADMISSION: '1' }],
+        ['a capped replica', { RUNTIME_WORKER_CONCURRENCY: '3', RUNTIME_SETUP_CONCURRENCY: '2' }],
+        ['a small global limit', { RUNTIME_GLOBAL_CONCURRENCY: '2', RUNTIME_DURABLE_ADMISSION: '1' }],
+    ])('counts the same per-replica workflows the queues allow (%s)', (_label, env) => {
+        const c = loadWorkerConfig({ RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX, ...env });
+        const regs = queueRegistrations(c, { ...names, suites: 'runtime-suites' });
+        const perReplica = regs.reduce((sum, [, o]) => sum + Math.min(o.workerConcurrency ?? o.globalConcurrency!, o.globalConcurrency!), 0);
+        expect(workflowSlotsPerReplica(c)).toBe(perReplica);
+        expect(c.pg.poolMax).toBeGreaterThanOrEqual(perReplica);
     });
 });

@@ -1,5 +1,5 @@
 import { DEV_SECRET_SEAL_KEY_HEX } from '../testing/dev-seal-key';
-import { loadRuntimeConfig, loadSetupConfig, loadWorkerConfig } from './config';
+import { loadRuntimeConfig, loadSetupConfig, loadWorkerConfig, PG_POOL_HEADROOM, workflowSlotsPerReplica } from './config';
 import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT, DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
 import { signUploadGrant } from '@libs/runtime/contracts/evidence';
 import { UploadGrantSchema } from '@libs/runtime/protocol/messages';
@@ -110,15 +110,42 @@ describe('runtime config', () => {
                 .admission.perOrgExecuting,
         ).toBe(1);
     });
-    it('runs 4 setups across the app and 10 workflows per replica unless set, never above the global limit', () => {
+    it('runs 10 setups across the app and the whole global limit per replica unless set, never above the global limit', () => {
         const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
         const c = loadWorkerConfig(base);
-        expect([c.setupConcurrency, c.workerConcurrency, c.admission.globalSetups]).toEqual([4, 10, 4]);
+        expect([c.setupConcurrency, c.workerConcurrency, c.admission.globalSetups]).toEqual([10, 20, 10]);
         const small = loadWorkerConfig({ ...base, RUNTIME_GLOBAL_CONCURRENCY: '3' });
         expect([small.setupConcurrency, small.workerConcurrency]).toEqual([3, 3]);
-        expect(loadWorkerConfig({ ...base, RUNTIME_SETUP_CONCURRENCY: '1', RUNTIME_WORKER_CONCURRENCY: '20' }).workerConcurrency).toBe(20);
+        expect(loadWorkerConfig({ ...base, RUNTIME_SETUP_CONCURRENCY: '1', RUNTIME_WORKER_CONCURRENCY: '5' }).workerConcurrency).toBe(5);
         for (const [name, bad] of [['RUNTIME_SETUP_CONCURRENCY', '0'], ['RUNTIME_WORKER_CONCURRENCY', '21'], ['RUNTIME_WORKER_CONCURRENCY', '0']])
             expect(() => loadWorkerConfig({ ...base, [name]: bad })).toThrow(new RegExp(name));
+    });
+    it('sizes the store pool from the workflows one replica runs at once, plus headroom', () => {
+        const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
+        // 20 Runs + 10 setups + 4 suites on one replica.
+        const c = loadWorkerConfig(base);
+        expect(workflowSlotsPerReplica(c)).toBe(34);
+        expect(c.pg.poolMax).toBe(34 + PG_POOL_HEADROOM);
+        // A replica limited to 5: 5 Runs + 5 setups + 4 suites.
+        const capped = loadWorkerConfig({ ...base, RUNTIME_WORKER_CONCURRENCY: '5' });
+        expect(workflowSlotsPerReplica(capped)).toBe(14);
+        expect(capped.pg.poolMax).toBe(14 + PG_POOL_HEADROOM);
+        // Durable admission: Runs and setups share the execution queue; the admission and finalize attempts run beside them.
+        const durable = loadWorkerConfig({ ...base, RUNTIME_DURABLE_ADMISSION: '1' });
+        expect(workflowSlotsPerReplica(durable)).toBe(20 + 4 + 2 * 8);
+        expect(durable.pg.poolMax).toBe(40 + PG_POOL_HEADROOM);
+        // An explicit size at or above the need wins.
+        expect(loadWorkerConfig({ ...base, RUNTIME_PG_POOL_MAX: '150' }).pg.poolMax).toBe(150);
+        expect(loadWorkerConfig({ ...base, RUNTIME_PG_POOL_MAX: String(34 + PG_POOL_HEADROOM) }).pg.poolMax).toBe(34 + PG_POOL_HEADROOM);
+    });
+    it('refuses to boot with a store pool smaller than the workflows it serves, naming the knobs', () => {
+        const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
+        expect(() => loadWorkerConfig({ ...base, RUNTIME_PG_POOL_MAX: '10' })).toThrow(
+            new RegExp(`RUNTIME_PG_POOL_MAX \\(10\\) is below the ${34 + PG_POOL_HEADROOM} connections .*RUNTIME_WORKER_CONCURRENCY`),
+        );
+        expect(() => loadWorkerConfig({ ...base, RUNTIME_PG_POOL_MAX: String(34 + PG_POOL_HEADROOM - 1) })).toThrow(/RUNTIME_PG_POOL_MAX/);
+        // Lowering the concurrency makes the same pool fit: 2 Runs + 2 setups + 1 suite.
+        expect(loadWorkerConfig({ ...base, RUNTIME_PG_POOL_MAX: String(5 + PG_POOL_HEADROOM), RUNTIME_WORKER_CONCURRENCY: '2', RUNTIME_SUITE_CONCURRENCY: '1' }).pg.poolMax).toBe(5 + PG_POOL_HEADROOM);
     });
     it('keeps a Run green only when half its measured changed lines ran, unless RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT says another share from 0 to 100', () => {
         const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };

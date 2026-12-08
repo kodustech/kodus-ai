@@ -38,6 +38,9 @@ services:
     runtime-postgres:
         image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
         container_name: kodus_runtime_postgres
+        # The Runtime worker's store pool is sized from its concurrency (38 by default,
+        # docs/runtime/knobs.md RUNTIME_PG_POOL_MAX), beside its lock pool, DBOS's pool and the hub's.
+        command: postgres -c max_connections=200
         environment:
             POSTGRES_USER: runtime
             POSTGRES_PASSWORD: runtime
