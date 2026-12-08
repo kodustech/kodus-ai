@@ -1,6 +1,6 @@
 import { isDocumentation } from '@libs/runtime/entry-points/no-effect';
 
-import type { LeafChange } from '@libs/runtime/run/leaf-changes';
+import { type LeafChange, leafChanges } from '@libs/runtime/run/leaf-changes';
 
 import type { GateDecision, GateStep } from './gate';
 import { isMeasureField } from './gate';
@@ -31,7 +31,13 @@ import { HTML_TEXT_FIELD } from './html-fields';
 //   `.txt` explains nothing;
 // - a one-word value counts only as a whole string literal on a row that
 //   names its key in key position (`role: "x"`, `"role": "x"`,
-//   `role = "x"`), never a key or a value inside another string.
+//   `role = "x"`), never a key or a value inside another string;
+// - a JSON key the PR's answer gains (a field main does not have, or a key
+//   each element of a list gains) is explained when an added row of a
+//   reachable file names it in key position (`discount: x`) or puts it into
+//   a string literal a removed row held (a query's column list), and no removed
+//   row of that file holds it (kr-shop #50). A removed field, a changed
+//   value, an element a list gains or a key shorter than 3 characters is not.
 
 /** One difference the diff explains: what main showed, what the PR shows, and the added line that says so. */
 export interface IntendedChange {
@@ -173,7 +179,7 @@ const explainsNothing = (path: string) => isDocumentation(path) || TEST_PATH.som
  * file's first line when its content came with the diff. A patch that does
  * not parse adds none; test files and project documents add none.
  */
-export function changeBlocksOf(files: readonly IntendedChangeDiffFile[]): ChangeBlock[] {
+export function changeBlocksOf(files: readonly IntendedChangeDiffFile[], opts: { additions?: boolean } = {}): ChangeBlock[] {
     const blocks: ChangeBlock[] = [];
     for (const f of files) {
         if (!f.patch || explainsNothing(f.path)) continue;
@@ -185,7 +191,8 @@ export function changeBlocksOf(files: readonly IntendedChangeDiffFile[]): Change
         let onBase: CommentState = {};
         let onHead: CommentState = {};
         const close = () => {
-            if (open && open.removed.length && open.added.length) blocks.push(open);
+            // With `additions`, a block that only adds rows is kept too (an added key often sits on a row of its own).
+            if (open && open.added.length && (open.removed.length || opts.additions)) blocks.push(open);
             open = undefined;
         };
         for (const row of f.patch.split('\n')) {
@@ -315,6 +322,113 @@ function explainPair(base: string, pr: string, blocks: ChangeBlock[], key?: stri
         if (added) return { file: b.file, line: added.line };
     }
     return undefined;
+}
+
+const wordsOf = (text: string): string[] => text.match(/[A-Za-z0-9_$]+/g) ?? [];
+const stringsOf = (code: string) => segmentsOf(code).filter((s) => s.string).map((s) => s.text);
+
+/**
+ * Whether the added row's string literal is a removed row's literal with
+ * `word` put in, and nothing else changed (a query's column list gains
+ * `status`): its words, every `word` taken out, are the removed literal's
+ * words in order. A word that only shows in a new message is not added there.
+ */
+const addsWordToString = (added: string, removed: readonly string[], word: string) => {
+    const before = removed.flatMap(stringsOf).map((t) => wordsOf(t).join(' '));
+    return stringsOf(added).some((t) => {
+        const words = wordsOf(t);
+        return words.includes(word) && before.includes(words.filter((w) => w !== word).join(' '));
+    });
+};
+
+/**
+ * The added row that adds the JSON key `key` to an answer: a row of a block
+ * (pure additions included, `changeBlocksOf` with `additions`) that names
+ * the key in key position or puts it as a word into a string literal a
+ * removed row of the block held (a column a query starts selecting), in a
+ * file none of whose removed rows holds it (a moved or reworded line
+ * adds nothing). A key shorter than 3 characters or with no letter is never
+ * explained.
+ */
+function explainAddedKey(key: string, blocks: readonly ChangeBlock[]): { file: string; line: number } | undefined {
+    if (key.length < 3 || !/\p{L}/u.test(key)) return undefined;
+    const removedIn = new Set(blocks.filter((b) => b.removed.some((r) => holds(r, key))).map((b) => b.file));
+    for (const b of blocks) {
+        if (removedIn.has(b.file)) continue;
+        const added = b.added.find((a) => namesKey(a.text, key) || addsWordToString(a.text, b.removed, key));
+        if (added) return { file: b.file, line: added.line };
+    }
+    return undefined;
+}
+
+/** The key a leaf path ends with (`[0].status` gives `status`); undefined when it ends with an index or a quoted key. */
+const lastKeyOfLeaf = (path: string): string | undefined => {
+    if (path.endsWith(']')) return undefined;
+    const key = path.split('.').pop();
+    return key && /^[A-Za-z_$][A-Za-z0-9_$-]*$/.test(key) ? key : undefined;
+};
+
+/** An added leaf whose key the diff adds (`explainAddedKey`); every other leaf is undefined. */
+function explainAddedLeaf(leaf: LeafChange, blocks: readonly ChangeBlock[]): { file: string; line: number } | undefined {
+    if (leaf.kind !== 'added' || leaf.base !== undefined) return undefined;
+    const key = lastKeyOfLeaf(leaf.path);
+    return key ? explainAddedKey(key, blocks) : undefined;
+}
+
+/**
+ * The JSON fields only the PR has, when the diff adds each one's key: the
+ * first segment of the path main has no field under is the added key, and
+ * it must be a name, never an array index (an element a list gains).
+ */
+function explainAdditions(prOnly: readonly string[], base: Record<string, string>, blocks: readonly ChangeBlock[]): IntendedChange[] | undefined {
+    const onBase = new Set<string>();
+    for (const f of Object.keys(base)) {
+        const parts = f.split('.');
+        for (let i = 1; i <= parts.length; i++) onBase.add(parts.slice(0, i).join('.'));
+    }
+    const out: IntendedChange[] = [];
+    const seen = new Set<string>();
+    for (const f of prOnly) {
+        const parts = f.split('.');
+        let root: string | undefined;
+        for (let i = 2; i <= parts.length && !root; i++) if (!onBase.has(parts.slice(0, i).join('.'))) root = parts.slice(0, i).join('.');
+        if (!root) return undefined;
+        if (seen.has(root)) continue;
+        seen.add(root);
+        const key = root.slice(root.lastIndexOf('.') + 1);
+        if (/^\d+$/.test(key)) return undefined;
+        const at = explainAddedKey(key, blocks);
+        if (!at) return undefined;
+        out.push({ field: root, base: '', pr: clip(key), ...at });
+    }
+    return out;
+}
+
+/**
+ * A JSON field that holds an object or an array on both sides whose every
+ * differing leaf is a key the diff adds (each order gains `status`); any
+ * other leaf (a changed or removed value, an element a list gains) leaves it
+ * unexplained, as does a leaf diff cut by its caps.
+ */
+function explainAddedLeaves(field: string, base: string, pr: string, blocks: readonly ChangeBlock[]): IntendedChange[] | undefined {
+    const container = (text: string) => {
+        try {
+            const v = JSON.parse(text);
+            return v !== null && typeof v === 'object';
+        } catch {
+            return false;
+        }
+    };
+    if (!container(base) || !container(pr)) return undefined;
+    const { leaves, truncated } = leafChanges(base, pr, field === 'json' ? {} : { prefix: field.slice('json.'.length) });
+    if (truncated || !leaves.length) return undefined;
+    const out: IntendedChange[] = [];
+    for (const leaf of leaves) {
+        const at = explainAddedLeaf(leaf, blocks);
+        if (!at) return undefined;
+        out.push({ field: leaf.path.startsWith('[') ? `json${leaf.path}` : `json.${leaf.path}`, base: '', pr: clip(lastKeyOfLeaf(leaf.path)!), ...at });
+    }
+    return out;
 }
 
 /** What differs between two texts once their common leading and trailing parts are set aside, by `split`. */
@@ -497,8 +611,11 @@ export function decideIntendedChange<D extends GateDecision>(
     const differing = decision.differingFields;
     if (!base || !pr || !differing.length) return decision;
     const reachable = new Set(opts.reachableFiles);
-    const blocks = changeBlocksOf(opts.diff.filter((f) => reachable.has(f.path)));
-    if (!blocks.length) return decision;
+    const files = opts.diff.filter((f) => reachable.has(f.path));
+    const blocks = changeBlocksOf(files);
+    // An added key often sits on a row of its own: its rule reads the blocks that only add rows too.
+    const additionBlocks = changeBlocksOf(files, { additions: true });
+    if (!additionBlocks.length) return decision;
 
     const changes: IntendedChange[] = [];
     const explainedValues = new Set<number>();
@@ -528,10 +645,23 @@ export function decideIntendedChange<D extends GateDecision>(
             continue;
         }
         // The status is never explained (see the top of this file), nor any field that is not a JSON value.
+        if (field === 'json') {
+            // The whole answer is one object or list (`GET /orders`): only its added keys can be explained.
+            const added = explainAddedLeaves(field, b, p, additionBlocks);
+            if (!added) return decision;
+            changes.push(...added);
+            continue;
+        }
         if (!JSON_FIELD.test(field)) return decision;
         const bl = stringLiteralOf(b);
         const pl = stringLiteralOf(p);
-        if (bl === undefined || pl === undefined) return decision;
+        if (bl === undefined || pl === undefined) {
+            // An object or a list whose every differing leaf is a key the diff adds (each order gains `status`).
+            const added = explainAddedLeaves(field, b, p, additionBlocks);
+            if (!added) return decision;
+            changes.push(...added);
+            continue;
+        }
         // A one-word value is a common token: the changed line must name the key it sits under.
         const oneWord = !/\s/.test(norm(bl)) || !/\s/.test(norm(pl));
         const key = oneWord ? jsonKeyOf(field) : undefined;
@@ -541,7 +671,8 @@ export function decideIntendedChange<D extends GateDecision>(
         changes.push({ field, base: clip(norm(bl)), pr: clip(norm(pl)), ...at });
     }
     if (baseOnly.length || prOnly.length) {
-        const renamed = explainRenames(baseOnly, prOnly, base.fields, pr.fields, blocks);
+        // Fields only the PR has: keys the diff adds. Any field main loses goes through the rename rule, never this one.
+        const renamed = baseOnly.length ? explainRenames(baseOnly, prOnly, base.fields, pr.fields, blocks) : explainAdditions(prOnly, base.fields, additionBlocks);
         if (!renamed) return decision;
         changes.push(...renamed);
     }
@@ -555,7 +686,8 @@ export function decideIntendedChange<D extends GateDecision>(
     } else if (readOnOneSide.length) return decision;
 
     const first = changes[0];
-    const said = `"${first.base}" on main, "${first.pr}" on the PR, as ${first.file}:${first.line} changes it${changes.length > 1 ? ` (and ${changes.length - 1} more)` : ''}`;
+    const more = changes.length > 1 ? ` (and ${changes.length - 1} more)` : '';
+    const said = first.base === '' ? `"${first.pr}" added on the PR, as ${first.file}:${first.line} adds it${more}` : `"${first.base}" on main, "${first.pr}" on the PR, as ${first.file}:${first.line} changes it${more}`;
     if (skipped.length) {
         const { findingKind: _kind, ...rest } = decision;
         return {
@@ -574,13 +706,18 @@ export function decideIntendedChange<D extends GateDecision>(
  * two values are strings is spelled by the diff when one change block of a
  * file the probed route is declared in removes main's literal and adds the
  * PR's, with the same strictness as a whole field (`explainPair`, a one-word
- * value only on a row that names its key). Added, removed and reordered
- * leaves and values that are not strings are never spelled.
+ * value only on a row that names its key). An added leaf is spelled when the
+ * diff adds its key (`explainAddedKey`, kr-shop #50). Removed and reordered
+ * leaves, an element a list gains and other values that are not strings are
+ * never spelled.
  */
 export function leafSpelledByDiff(opts: { diff: readonly IntendedChangeDiffFile[]; reachableFiles: readonly string[] }): (leaf: LeafChange) => boolean {
     const reachable = new Set(opts.reachableFiles);
-    const blocks = changeBlocksOf(opts.diff.filter((f) => reachable.has(f.path)));
+    const files = opts.diff.filter((f) => reachable.has(f.path));
+    const blocks = changeBlocksOf(files);
+    const additionBlocks = changeBlocksOf(files, { additions: true });
     return (leaf) => {
+        if (leaf.kind === 'added') return explainAddedLeaf(leaf, additionBlocks) !== undefined;
         if (!blocks.length || leaf.kind !== 'changed' || leaf.base === undefined || leaf.pr === undefined) return false;
         const bl = stringLiteralOf(leaf.base);
         const pl = stringLiteralOf(leaf.pr);
