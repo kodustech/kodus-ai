@@ -436,6 +436,8 @@ export class FakeSuiteDemand implements SuiteHostDemand {
     readonly stuck = new Set<number>();
     /** When set, every host stays starting until the clock reaches it (a host that takes long to register). */
     readyAt?: number;
+    /** A shard listed here stays starting until the clock reaches its time (a host the provider made late). */
+    readonly readyAtOf = new Map<number, number>();
     /** When set, every shard stays queued (the fleet has made no host: the account is full) until the clock reaches it. */
     queuedUntil?: number;
     /** The account ceiling the pool reports; unset: none. */
@@ -452,7 +454,8 @@ export class FakeSuiteDemand implements SuiteHostDemand {
         return [...this.asked].sort((a, b) => a - b).map((shard): SuiteShardHost => {
             if (this.failed.has(shard)) return { shard, state: 'failed', failure: 'host_unavailable' };
             if (queued) return { shard, state: 'queued' };
-            return { shard, state: this.stuck.has(shard) || late ? 'starting' : 'ready' };
+            const lateHere = (this.readyAtOf.get(shard) ?? -Infinity) > this.clock.now();
+            return { shard, state: this.stuck.has(shard) || late || lateHere ? 'starting' : 'ready' };
         });
     }
     async end() {

@@ -637,12 +637,14 @@ export class SuiteEngine {
         // No host came at all: every spec is infra, on shard 0, for the fresh-host retry.
         const runs: ShardRun[] = (plan.length === 0 ? [{ shard: 0, specs: inputs.specs.map((s) => s.path) }] : plan).map((p) => ({ shard: p.shard, planned: p.specs, done: new Map(), missing: new Map() }));
         for (const r of runs) ctx.shards.set(r.shard, r);
-        ctx.demandShards = new Set(plan.length === 0 ? [] : ready);
+        // With the queue a shard whose host comes after the wait still joins: its demand stays asked while specs are queued.
+        const late = plan.length > 0 && queue ? shards.filter((s) => !ready.includes(s)) : [];
+        ctx.demandShards = new Set(plan.length === 0 ? [] : [...ready, ...late]);
         if (plan.length === 0) {
             for (const p of runs[0].planned) runs[0].missing.set(p, 'infra');
             await this.recordNoHost(ctx);
         } else if (queue) {
-            await this.runQueued(ctx, runs);
+            await this.runQueued(ctx, runs, late);
         } else {
             for (const r of runs) for (const spec of r.planned) ctx.pending.set(spec, r.shard);
             await Promise.all(runs.map(async (r) => {
@@ -1003,7 +1005,7 @@ export class SuiteEngine {
      * that has a host pulls the next ones until it is empty. What nobody finished is reported where it belongs: a spec nobody took is
      * `not_run` (`infra` when no shard got its claim), one a lost shard held past its attempts is `infra` for the fresh host.
      */
-    private async runQueued(ctx: RunCtx, runs: readonly ShardRun[]): Promise<void> {
+    private async runQueued(ctx: RunCtx, runs: readonly ShardRun[], late: readonly number[] = []): Promise<void> {
         const { req, inputs } = ctx;
         const q = this.d.queue!;
         const safe = inputs.specs.filter((s) => SPEC_SAFE.test(s.path));
@@ -1013,14 +1015,15 @@ export class SuiteEngine {
             runs[0].missing.set(s.path, 'not_run');
         }
         await q.seed(req.organizationId, req.suiteRunId, queueEntries({ specs: safe, stats: ctx.stats, failedBefore: inputs.order?.failedBefore ?? [], diffCoverage: inputs.order?.diffCoverage ?? {} }));
-        await Promise.all(
-            runs.map((r) =>
+        await Promise.all([
+            ...runs.map((r) =>
                 this.held(ctx, 'firstPass', async () => {
                     await this.driveShard(ctx, r);
                     await this.keepArtifacts(ctx, r);
                 }),
             ),
-        );
+            ...late.map((shard) => this.joinLate(ctx, shard)),
+        ]);
         const allBlocked = runs.every((r) => r.blocked);
         // A spec nobody ever held (no shard could start) is recorded on the shard the balance gives it, not on shard 0: the stored plan
         // keeps the spread the run asked for, by the stored durations, else by size, the same rule a fixed plan follows.
@@ -1032,6 +1035,40 @@ export class SuiteEngine {
         }
         await this.adoptStored(ctx, runs);
         await this.d.runs.savePlan(req.organizationId, req.suiteRunId, [...ctx.shards.values()].map((s) => ({ shard: s.shard, specs: s.planned })));
+    }
+
+    /**
+     * A shard whose host was not up when the host wait ended: it keeps watching its host while specs are still queued, and once the
+     * host is up it pulls from the queue like the others. Dropped (its demand no longer asked) when the queue has nothing left to
+     * hand out, its host failed, or the run stopped. The provider made 4 of 6 shard hosts 11 to 15 minutes after they were asked,
+     * past the 10-minute wait, and each was destroyed on arrival while 2 shards ran 74 specs (dev 2026-12-08, suite cea68aca).
+     */
+    private async joinLate(ctx: RunCtx, shard: number): Promise<void> {
+        const { req } = ctx;
+        const clock = this.d.clock;
+        try {
+            for (;;) {
+                if (ctx.stop.signal.aborted || this.cancelled(ctx) || ctx.leaked) return;
+                if ((ctx.inputs.deadlineAt ?? Infinity) <= clock.now()) return;
+                if ((await this.d.queue!.counts(req.organizationId, req.suiteRunId)).queued === 0) return;
+                const state = (await this.d.demand.status()).find((h) => h.shard === shard)?.state;
+                if (state === 'ready') {
+                    const run: ShardRun = { shard, planned: [], done: new Map(), missing: new Map() };
+                    ctx.shards.set(shard, run);
+                    this.d.log?.({ msg: 'suite.shard_joined_late', suiteRunId: req.suiteRunId, 'kodus.organization.id': req.organizationId, shard });
+                    await this.held(ctx, 'firstPass', async () => {
+                        await this.driveShard(ctx, run);
+                        await this.keepArtifacts(ctx, run);
+                    });
+                    return;
+                }
+                if (state !== undefined && !waitingHost(state)) return;
+                await clock.sleep(HOST_POLL_MS);
+                await this.keepDemand(ctx);
+            }
+        } finally {
+            if (!ctx.shards.has(shard)) ctx.demandShards.delete(shard);
+        }
     }
 
     /**
