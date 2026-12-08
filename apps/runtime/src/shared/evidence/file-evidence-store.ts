@@ -1,14 +1,14 @@
 import { promises as fs } from 'fs';
 import { dirname, join, relative, resolve, sep } from 'path';
 
-import { evidenceKey, evidenceOrganizationPrefix, InvalidEvidenceKeyError } from '@libs/runtime/contracts/evidence';
+import { EVIDENCE_RETENTION_DAYS, evidenceKey, evidenceOrganizationPrefix, InvalidEvidenceKeyError } from '@libs/runtime/contracts/evidence';
 
 // The evidence object store on a local volume (§8, self-hosted and dev): one
 // file per key {orgId}/{runId}/{side}/{stepId}/{type}, 0600 under 0700
 // directories, kept 30 days (§11). The key is always rebuilt from its parts
 // with evidenceKey, so a path from anywhere else never reaches the disk.
 
-export const EVIDENCE_RETENTION_DAYS = 30;
+export { EVIDENCE_RETENTION_DAYS };
 
 export interface EvidenceObject {
     body: Buffer;

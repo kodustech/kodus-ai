@@ -32,6 +32,17 @@ export interface RuntimeLinks {
     settings?: string;
     /** Preview URLs, when the org has them on (previewLinks): the app's preview pages, never a preview host. */
     preview?: PreviewLinks;
+    /**
+     * Public screenshot URLs of browser probes, by probe id (evidence-image-link.ts): main's and the PR's,
+     * each one a URL the product minted, shown by browserEvidenceTable. Absent: the comment shows no image.
+     */
+    images?: Record<string, BrowserEvidenceImages>;
+}
+
+/** One browser probe's screenshots for the comment: the same step on main and on this PR. */
+export interface BrowserEvidenceImages {
+    base?: string;
+    pr?: string;
 }
 
 /** The comment's preview line (docs/runtime/preview-urls.md §8.1): two pages of the dashboard that open each side. */
@@ -691,6 +702,38 @@ const browserPathLine = (p: ReportPath, links: RuntimeLinks) => {
     return withEvidence(`${shownPath(p)}: ${parts.join('; ')}${differs}.`, p, links);
 };
 
+/** The most browser probes whose screenshots one comment shows. */
+export const MAX_BROWSER_EVIDENCE_TABLES = 5;
+
+/**
+ * The probes whose screenshots the comment shows (browserEvidenceTable): a browser regression or a
+ * visual change, at most MAX_BROWSER_EVIDENCE_TABLES. The publisher mints image links for these only.
+ */
+export function browserEvidenceProbeIds(report: RuntimeRunReport): string[] {
+    const shown = provenView(report).paths.filter((p) => isBrowserPath(p) && (isRegression(p) || isVisualChange(p)));
+    return [...new Set(shown.map((p) => p.probeId))].slice(0, MAX_BROWSER_EVIDENCE_TABLES);
+}
+
+/** Only a URL the product built: http(s), nothing that could close the attribute or the tag. */
+const IMAGE_URL = /^https?:\/\/[A-Za-z0-9._~:/@%-]+$/;
+
+/**
+ * A browser probe's screenshots side by side, as lines under its finding
+ * (indented to sit inside the list item): `| main | this PR |` and one row of
+ * images. The alt text is fixed and the URLs are the product's own, so no
+ * text from the PR or the Runtime reaches an HTML attribute. Nothing for a
+ * path that is not a browser probe's, or without an image.
+ */
+export function browserEvidenceTable(p: ReportPath, links: Pick<RuntimeLinks, 'images'>): string[] {
+    if (!isBrowserPath(p)) return [];
+    const images = links.images?.[p.probeId];
+    const base = images?.base && IMAGE_URL.test(images.base) ? images.base : undefined;
+    const pr = images?.pr && IMAGE_URL.test(images.pr) ? images.pr : undefined;
+    if (!base && !pr) return [];
+    const img = (url: string | undefined, alt: string) => (url ? `<img src="${url}" width="400" alt="${alt}">` : 'No screenshot');
+    return ['', '  | main | this PR |', '  |---|---|', `  | ${img(base, 'Screenshot on main')} | ${img(pr, 'Screenshot on this PR')} |`];
+}
+
 const MAX_LEAVES_SHOWN = 3;
 
 /** The key a read path ends in, without its array indexes: `applinks.details[0].appIDs` is `appIDs`. */
@@ -1302,7 +1345,7 @@ export function renderReportComment(
         }
         const boot = bootRegression(report) ? bootErrorLine(report) : undefined;
         for (const p of regressions) {
-            lines.push(`- ❌ **Regression** ${pathLine(p, links, report.paths)}`);
+            lines.push(`- ❌ **Regression** ${pathLine(p, links, report.paths)}`, ...browserEvidenceTable(p, links));
             if (boot && p.findingKind === 'pr_destabilizes_machine') lines.push(`  - ${boot}`);
         }
         for (const p of newEndpointErrors) {
@@ -1329,9 +1372,10 @@ export function renderReportComment(
 
     const visual = report.paths.filter(isVisualChange);
     if (visual.length) {
-        lines.push('', '**Visual changes**', '', ...visual.map((p) =>
+        lines.push('', '**Visual changes**', '', ...visual.flatMap((p) => [
             `- 🟡 **Visual change** ${pathLine(p, links)} ${VISUAL_CHANGE_ONLY_REASON}`,
-        ));
+            ...browserEvidenceTable(p, links),
+        ]));
     }
 
     if (report.paths.length) {

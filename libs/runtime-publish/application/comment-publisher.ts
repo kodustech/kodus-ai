@@ -8,6 +8,7 @@ import { COMMENT_PHASES, type RuntimePublishRequested } from '@libs/runtime/run'
 import { commentMarkerOf, publishEnvironmentOf } from '../domain/publish-environment';
 import type { PullRequestCommentSlotStore, PullRequestRef } from '../domain/pull-request-comment-slot';
 import {
+    browserEvidenceProbeIds,
     hasCommentMarker,
     renderProgressComment,
     renderReportComment,
@@ -19,6 +20,7 @@ import {
 } from '../domain/render-runtime-comment';
 import type { PublicationStore, PublishedCommentRef } from '../domain/runtime-publication';
 import type { CodeManagementPort, CommentAuthorPort, CommentSlotWait, OwnCommentAuthor, PlatformComment } from '../domain/runtime-publish.ports';
+import type { EvidenceImagesPort } from './evidence-images';
 import { PublicationBusyError, PublicationFailedError, type PublishOptions, type PublishOutcome, type PublishTarget } from './publication-outcome';
 
 type Logger = ReturnType<typeof createLogger>;
@@ -37,6 +39,8 @@ export class CommentPublisher {
         private readonly logger: Logger,
         /** Absent: who Kody posts as is unknown, so a lost create is never adopted (a new comment is posted). */
         private readonly authors?: CommentAuthorPort,
+        /** Absent: the report shows no screenshot (evidence-images.ts). */
+        private readonly evidenceImages?: EvidenceImagesPort,
     ) {}
 
     /**
@@ -81,8 +85,9 @@ export class CommentPublisher {
                 return { outcome: 'skipped', key: msg.key, reason: 'stale_comment' };
             }
             const commentOrder = order ?? slot.commentOrder;
-            const links = withPreview(runtimeLinks(this.dashboardUrl, { runId: msg.runId, repositoryId: scope.repositoryId }), this.dashboardUrl, msg.runId, target.preview);
             const fallback = !!options.fallback && !!msg.report;
+            const images = !fallback && msg.report ? await this.imagesOf(msg, scope.organizationId) : undefined;
+            const links = withImages(withPreview(runtimeLinks(this.dashboardUrl, { runId: msg.runId, repositoryId: scope.repositoryId }), this.dashboardUrl, msg.runId, target.preview), images);
             const params = {
                 organizationAndTeamData,
                 repository: { id: repository.id, name: repository.name },
@@ -144,6 +149,28 @@ export class CommentPublisher {
                     metadata: { key: msg.key },
                 }),
             );
+        }
+    }
+
+    /**
+     * Public screenshot links for the browser findings the report shows, for
+     * the org of the Run target (never the message's). A failure only leaves
+     * the images out: the report is never held back by them.
+     */
+    private async imagesOf(msg: RuntimePublishRequested, organizationId: string): Promise<RuntimeLinks['images']> {
+        if (!this.evidenceImages || !msg.report) return undefined;
+        const probeIds = browserEvidenceProbeIds(msg.report);
+        if (!probeIds.length) return undefined;
+        try {
+            return await this.evidenceImages.imagesFor({ organizationId, runId: msg.runId, requestedAt: msg.report.requestedAt, probeIds });
+        } catch (error) {
+            this.logger.warn({
+                message: 'Could not mint the Runtime screenshot links; the report goes out without images',
+                context: PUBLISH_LOG_CONTEXT,
+                error,
+                metadata: { key: msg.key },
+            });
+            return undefined;
         }
     }
 
@@ -265,6 +292,9 @@ export function isOwnComment(comment: any, own: OwnCommentAuthor): boolean {
     const author = comment?.user?.id ?? comment?.author?.id ?? comment?.user?.uuid ?? comment?.author?.uuid;
     return author !== undefined && author !== null && author !== '' && own.userIds.includes(String(author));
 }
+
+const withImages = (links: RuntimeLinks, images: RuntimeLinks['images']): RuntimeLinks =>
+    images && Object.keys(images).length ? { ...links, images } : links;
 
 /** The comment body: the progress, the report, or the short notice that stands in for an undeliverable report. */
 function commentBodyOf(

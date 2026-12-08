@@ -513,6 +513,7 @@ Read by the product API and worker (`libs/runtime/api`, `libs/runtime-publish`, 
 | `RUNTIME_ENV_SESSION_URL` | `libs/runtime/api/infrastructure/http-env-session.client.ts:41` | API | url, unset | worker env-session listener the API calls for /mcp/env and previews | if /mcp/env is used |
 | `RUNTIME_DEV_GIT_STUB_FILE` | `libs/runtime/api/infrastructure/dev-stub-git.adapter.ts:19` | API | file path, unset | dev stub for Git; refused in production | never in production |
 | `API_FRONTEND_URL` | `libs/runtime/api/infrastructure/runtime-api.config.ts:37` | API, product worker | url | Kodus address for links in what the API posts on a PR (not Runtime-specific) | yes (links) |
+| `API_URL` | `libs/runtime-publish/runtime-publish.module.ts` | product worker | url, unset | public API address the PR comment's screenshot links point to (`/runtime/public/evidence/:token`, docs/runtime/evidence-images.md); unset: the comment has no images and the module warns at boot (not Runtime-specific: SSO uses it too) | yes (screenshots) |
 | `RUNTIME_CRON_WEBHOOK_RECONCILER` | `libs/runtime/api/infrastructure/runtime-cron-schedules.ts:18` | API cron | cron expr, */10 * * * * | webhook reconciler tick | no |
 | `RUNTIME_CRON_PRODUCT_RETENTION` | `libs/runtime/api/infrastructure/runtime-cron-schedules.ts:19` | API cron | cron expr, */10 * * * * | product retention tick | no |
 | `RUNTIME_CRON_PR_SESSION_SWEEP` | `libs/runtime/api/infrastructure/runtime-cron-schedules.ts:20` | API cron | cron expr, */30 * * * * | PR session sweep | no |

@@ -36,7 +36,7 @@ The publisher's adapters: the broker consumer and the redrive cron that drive th
 
 ## Module map
 
-Files (14, tests apart): `integration-config-repository.resolver.ts`, `otel-publish.metrics.ts`, `pg-run-target.store.ts`, `platform-comment-author.ts`, `product-preview-offer.reader.ts`, `pull-request-suggestion.resolver.ts`, `runtime-publication-redrive.cron.ts`, `runtime-publication.models.ts`, `runtime-publish-requested.consumer.ts`, `runtime-run-target.model.ts`, `typeorm-check-slot.store.ts`, `typeorm-comment-slot.store.ts`, `typeorm-publication.store.ts`, `typeorm-run-target.store.ts`
+Files (16, tests apart): `integration-config-repository.resolver.ts`, `otel-publish.metrics.ts`, `pg-run-target.store.ts`, `platform-comment-author.ts`, `product-preview-offer.reader.ts`, `projection-browser-screenshot.reader.ts`, `pull-request-suggestion.resolver.ts`, `runtime-publication-redrive.cron.ts`, `runtime-publication.models.ts`, `runtime-publish-requested.consumer.ts`, `runtime-run-target.model.ts`, `typeorm-check-slot.store.ts`, `typeorm-comment-slot.store.ts`, `typeorm-evidence-image-link.store.ts`, `typeorm-publication.store.ts`, `typeorm-run-target.store.ts`
 
 Imports these Runtime modules:
 

@@ -10,6 +10,7 @@ The publisher's rules, ports and wording: where a Run publishes, when a delivery
 - What reaches the PR: `render-runtime-comment.ts` (`renderProgressComment`, `renderReportComment`, `renderCheckOutput`, `renderBareCheckOutput`, `renderSuggestionReply`, `renderUndeliveredReportComment`, `renderUndeliveredCheckOutput`, `partlyTestedReasons`, `code`, `runtimeLinks`, `RUNTIME_COMMENT_MARKER`); `render-skipped-trigger.ts` `renderSkippedTriggerReply`, `skippedTriggerReplyKey`, `skippedTriggerMarker`.
 - What the suite check says: `render-suite-check.ts` `renderSuiteCheckOutput`, `suiteCheckNameOf` (`Kody Runtime e2e`, with the environment when the PR is in a member repository): title, summary table, the selection sentence for each `FullReason`, the baseline and the drift with the "update the branch to confirm" hint, and (drift and `selection.reachUnknown` set) why a failure cannot be confirmed; every sentence is the product's. `pull-request-check-slot.ts` `suiteCheckOrderOf` orders it.
 - What the Run page says was published: `run-publication-view.ts` `runPublicationViewOf`.
+- Public screenshot links of the comment: `evidence-image-link.ts` (`EVIDENCE_IMAGE_TYPES`, token format and hash, `screenshotPairOf`, `isImageKeyOf`, the `EvidenceImageLinkStore` port); the table is `render-runtime-comment.ts` `browserEvidenceTable` (docs/runtime/evidence-images.md).
 - What the publisher needs from the product: `runtime-publish.ports.ts` (repository resolver, code management, checks, comment author, suggestion resolver, metrics, preview offer, `CHECKS_PLATFORMS`, `KODY_RUNTIME_CHECK_NAME`); `pull-request-observation-gate.ts` `RuntimePullRequestGate`.
 
 ## Does not own
@@ -37,7 +38,7 @@ The publisher's rules, ports and wording: where a Run publishes, when a delivery
 
 ## Module map
 
-Files (12, tests apart): `publication-redrive.ts`, `publish-environment.ts`, `pull-request-check-slot.ts`, `pull-request-comment-slot.ts`, `pull-request-observation-gate.ts`, `render-runtime-comment.ts`, `render-skipped-trigger.ts`, `render-suite-check.ts`, `run-publication-view.ts`, `run-target.ts`, `runtime-publication.ts`, `runtime-publish.ports.ts`
+Files (13, tests apart): `evidence-image-link.ts`, `publication-redrive.ts`, `publish-environment.ts`, `pull-request-check-slot.ts`, `pull-request-comment-slot.ts`, `pull-request-observation-gate.ts`, `render-runtime-comment.ts`, `render-skipped-trigger.ts`, `render-suite-check.ts`, `run-publication-view.ts`, `run-target.ts`, `runtime-publication.ts`, `runtime-publish.ports.ts`
 
 Imports these Runtime modules:
 

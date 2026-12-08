@@ -15,8 +15,11 @@ import { GithubModule } from '@libs/platform/modules/github.module';
 import { PlatformCoreModule } from '@libs/platform/modules/platform-core.module';
 import { PULL_REQUESTS_REPOSITORY_TOKEN, type IPullRequestsRepository } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.repository';
 import { PlatformDataModule } from '@libs/platformData/platformData.module';
+import { RUNTIME_RUN_PROJECTION_STORE } from '@libs/runtime/api/domain/ports';
 import { TypeOrmSql } from '@libs/runtime/api/infrastructure/typeorm-sql';
+import { RuntimeApiModule } from '@libs/runtime/api/runtime-api.module';
 
+import { EvidenceImageMinter, RUNTIME_PUBLISH_EVIDENCE_IMAGES_TOKEN } from './application/evidence-images';
 import { PublishRuntimeRequestUseCase } from './application/publish-runtime-request.use-case';
 import { PublishSuiteCheckUseCase } from './application/publish-suite-check.use-case';
 import { RedriveRuntimePublicationsUseCase } from './application/redrive-runtime-publications.use-case';
@@ -38,12 +41,14 @@ import { IntegrationConfigRepositoryResolver } from './infrastructure/integratio
 import { OtelPublishMetrics } from './infrastructure/otel-publish.metrics';
 import { PlatformCommentAuthor } from './infrastructure/platform-comment-author';
 import { ProductPreviewOfferReader } from './infrastructure/product-preview-offer.reader';
+import { ProjectionBrowserScreenshotReader, type RunVerdictsReader } from './infrastructure/projection-browser-screenshot.reader';
 import { PullRequestSuggestionResolver } from './infrastructure/pull-request-suggestion.resolver';
 import { RuntimePublicationRedriveCron } from './infrastructure/runtime-publication-redrive.cron';
 import { RuntimePublishRequestedConsumer } from './infrastructure/runtime-publish-requested.consumer';
 import { RuntimeRunTargetModel } from './infrastructure/runtime-run-target.model';
 import { TypeOrmCheckSlotStore } from './infrastructure/typeorm-check-slot.store';
 import { TypeOrmCommentSlotStore } from './infrastructure/typeorm-comment-slot.store';
+import { TypeOrmEvidenceImageLinkStore } from './infrastructure/typeorm-evidence-image-link.store';
 import { TypeOrmPublicationStore } from './infrastructure/typeorm-publication.store';
 import { TypeOrmRunTargetStore } from './infrastructure/typeorm-run-target.store';
 
@@ -62,6 +67,8 @@ import { TypeOrmRunTargetStore } from './infrastructure/typeorm-run-target.store
         forwardRef(() => IntegrationConfigCoreModule),
         // The review record a reply answers (pullRequests): read through the product's repository.
         forwardRef(() => PlatformDataModule),
+        // The Run projection (read-only Runtime database), for the screenshots of browser findings.
+        forwardRef(() => RuntimeApiModule),
     ],
     providers: [
         GithubChecksService,
@@ -140,6 +147,22 @@ import { TypeOrmRunTargetStore } from './infrastructure/typeorm-run-target.store
             provide: RUNTIME_PUBLISH_PREVIEW_OFFER_TOKEN,
             useFactory: (source: DataSource) => new ProductPreviewOfferReader(new TypeOrmSql(source), process.env.RUNTIME_PREVIEW_DOMAIN),
             inject: [DataSource],
+        },
+        {
+            // Public screenshot links of browser findings in the report comment (docs/runtime/evidence-images.md):
+            // served by the API at API_URL; empty, the comment shows no image.
+            provide: RUNTIME_PUBLISH_EVIDENCE_IMAGES_TOKEN,
+            useFactory: (source: DataSource, runs: RunVerdictsReader) => {
+                const apiUrl = process.env.API_URL ?? '';
+                if (!apiUrl) {
+                    createLogger('RuntimePublishModule').warn({
+                        message: 'API_URL is empty: Runtime comments go out without screenshots',
+                        context: 'RuntimePublishModule',
+                    });
+                }
+                return new EvidenceImageMinter(new TypeOrmEvidenceImageLinkStore(new TypeOrmSql(source)), new ProjectionBrowserScreenshotReader(runs), apiUrl);
+            },
+            inject: [DataSource, RUNTIME_RUN_PROJECTION_STORE],
         },
         PublishRuntimeRequestUseCase,
         PublishSuiteCheckUseCase,

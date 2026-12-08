@@ -122,6 +122,7 @@ import { SandboxCapacityModule } from '@libs/sandbox/modules/sandbox-capacity.mo
 import { RuntimeSettingsController } from './controllers/runtime/runtime-settings.controller';
 import { RuntimeEntitlementController } from './controllers/runtime/runtime-entitlement.controller';
 import { RuntimeLlmGatewayController } from './controllers/runtime/runtime-llm-gateway.controller';
+import { RuntimePublicEvidenceController } from './controllers/runtime/runtime-public-evidence.controller';
 import { RuntimePullRequestRunsController } from './controllers/runtime/runtime-pull-request-runs.controller';
 import { TeamCliKeyRepositoriesController } from './controllers/runtime/team-cli-key-repositories.controller';
 import { RuntimeOncallGuard } from './controllers/runtime/runtime-oncall.guard';
@@ -256,6 +257,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         RuntimeEntitlementController,
         SandboxCapacityController,
         RuntimeLlmGatewayController,
+        RuntimePublicEvidenceController,
         RuntimePullRequestRunsController,
         TeamCliKeyRepositoriesController,
     ],

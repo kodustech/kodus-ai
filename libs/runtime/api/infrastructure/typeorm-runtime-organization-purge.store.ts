@@ -25,6 +25,7 @@ export const RUNTIME_PRODUCT_ORGANIZATION_TABLES: readonly string[] = [
     'runtime_publications',
     'runtime_pr_comments',
     'runtime_pr_checks',
+    'runtime_evidence_links',
     'runtime_reconciled_heads',
     'runtime_push_setups',
     'runtime_kept_checks',

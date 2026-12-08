@@ -7,6 +7,7 @@ import {
     type PullRequestCommentSlotStore,
     type PullRequestRef,
 } from './domain/pull-request-comment-slot';
+import type { EvidenceImageLink, EvidenceImageLinkStore } from './domain/evidence-image-link';
 import { CHECK_SLOT_LEASE_MS, type PullRequestCheckRef, type PullRequestCheckSlot, type PullRequestCheckSlotStore } from './domain/pull-request-check-slot';
 import { type RunTarget, RunTargetConflictError, type RunTargetScope, type RunTargetStore, sameRunTarget } from './domain/run-target';
 import {
@@ -231,5 +232,22 @@ export class InMemoryCheckSlotStore implements PullRequestCheckSlotStore {
         if (!row || row.leaseOwner !== owner) return;
         const { leaseOwner: _o, leaseUntil: _u, ...rest } = row;
         this.rows.set(this.keyOf(ref), rest);
+    }
+}
+
+/** runtime_evidence_links in memory: one link per token hash, read only before it expires. */
+export class InMemoryEvidenceImageLinkStore implements EvidenceImageLinkStore {
+    readonly rows = new Map<string, EvidenceImageLink>();
+
+    async insert(links: readonly EvidenceImageLink[]): Promise<void> {
+        for (const l of links) {
+            if (this.rows.has(l.tokenHash)) throw new Error('duplicate evidence link token');
+        }
+        for (const l of links) this.rows.set(l.tokenHash, { ...l });
+    }
+
+    async findLive(tokenHash: string, now: Date): Promise<EvidenceImageLink | null> {
+        const row = this.rows.get(tokenHash);
+        return row && Date.parse(row.expiresAt) > now.getTime() ? { ...row } : null;
     }
 }

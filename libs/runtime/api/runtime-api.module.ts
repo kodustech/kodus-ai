@@ -18,6 +18,8 @@ import { GithubModule } from '@libs/platform/modules/github.module';
 import { PlatformModule } from '@libs/platform/modules/platform.module';
 import { RUNTIME_RUN_TARGET_STORE_TOKEN } from '@libs/runtime-publish/domain/run-target';
 import { RUNTIME_PUBLICATION_READER_TOKEN } from '@libs/runtime-publish/domain/runtime-publication';
+import { RUNTIME_EVIDENCE_IMAGE_LINK_STORE_TOKEN } from '@libs/runtime-publish/domain/evidence-image-link';
+import { TypeOrmEvidenceImageLinkStore } from '@libs/runtime-publish/infrastructure/typeorm-evidence-image-link.store';
 import { RUNTIME_SKIPPED_TRIGGER_REPLY_TOKEN, SkippedTriggerReplyPublisher } from '@libs/runtime-publish/application/skipped-trigger-reply';
 import { IntegrationConfigRepositoryResolver } from '@libs/runtime-publish/infrastructure/integration-config-repository.resolver';
 import { PlatformCommentAuthor } from '@libs/runtime-publish/infrastructure/platform-comment-author';
@@ -54,6 +56,9 @@ import {
     RevokeRuntimeCellUseCase,
 } from './application/use-cases/cells.use-cases';
 import { GetRuntimeRunEvidenceUseCase } from './application/use-cases/get-run-evidence.use-case';
+import { GetPublicEvidenceImageUseCase } from './application/use-cases/public-evidence-image.use-case';
+import { RUNTIME_EVIDENCE_OBJECT_READER } from './domain/evidence-object';
+import { HttpEvidenceObjectReader } from './infrastructure/http-evidence-object.reader';
 import { RuntimePoolController } from './application/pool-controller.service';
 import { RuntimePoolSchedulerCron } from './infrastructure/runtime-pool-scheduler.cron';
 import { RuntimePullRequestSessionSweepCron } from './infrastructure/runtime-pr-session-sweep.cron';
@@ -260,6 +265,7 @@ const useCases = [
     GetRuntimeRunUseCase,
     ReadRuntimeRunStreamUseCase,
     GetRuntimeRunEvidenceUseCase,
+    GetPublicEvidenceImageUseCase,
     GetRuntimeRunReproductionUseCase,
     RunRuntimeAgainUseCase,
     GetRuntimeRunSuiteUseCase,
@@ -614,6 +620,18 @@ const useCases = [
             provide: RUNTIME_PUBLICATION_READER_TOKEN,
             inject: [TypeOrmSql],
             useFactory: (sql: TypeOrmSql) => new TypeOrmPublicationReader(sql),
+        },
+        {
+            // Public screenshot links of the PR comment (product Postgres): the product worker writes them, the API serves them.
+            provide: RUNTIME_EVIDENCE_IMAGE_LINK_STORE_TOKEN,
+            inject: [TypeOrmSql],
+            useFactory: (sql: TypeOrmSql) => new TypeOrmEvidenceImageLinkStore(sql),
+        },
+        {
+            // The bytes of one evidence key, read server side for a public image link.
+            provide: RUNTIME_EVIDENCE_OBJECT_READER,
+            inject: [RUNTIME_API_CONFIG],
+            useFactory: (config: RuntimeApiConfig) => new HttpEvidenceObjectReader(config),
         },
         IntegrationConfigRepositoryResolver,
         {
