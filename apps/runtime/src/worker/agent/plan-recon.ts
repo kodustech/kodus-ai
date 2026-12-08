@@ -191,3 +191,34 @@ export function keepFirstStatuses(revised: PlannedProbe[], first: PlannedProbe[]
         return { ...p, assertions: { ...(p.assertions ?? was), kind: 'http', status: was.status } };
     });
 }
+
+/** A request an API answers, never a page: a method that sends data, a body, or a header asking for or sending JSON. */
+function apiShaped(spec: Extract<Probe['spec'], { kind: 'http' }>): boolean {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(spec.method)) return true;
+    if (spec.body !== undefined && spec.body !== '') return true;
+    return Object.entries(spec.headers ?? {}).some(([k, v]) => ['content-type', 'accept'].includes(k.toLowerCase()) && JSON_TYPE.test(v));
+}
+
+/**
+ * The revised plan without the API requests base answered with an HTML page
+ * that the revision round sent again unchanged (same probe id, method and
+ * path): the request reached a web app's catch-all, not the handler, so both
+ * sides answer the same page and the gate would count an untested change as
+ * tested (POST /v1/order answered by a dashboard's catch-all). Each one
+ * becomes a cannotProve line; a probe whose request the round changed is kept.
+ */
+export function withoutHtmlAnsweredApiProbes(revised: PlannedProbe[], answers: ReconAnswer[]): { probes: PlannedProbe[]; cannotProve: string[] } {
+    const html = new Map(answers.filter((a) => !a.error && !!a.contentType && HTML.test(a.contentType)).map((a) => [a.probeId, a.request]));
+    const probes: PlannedProbe[] = [];
+    const cannotProve: string[] = [];
+    for (const p of revised) {
+        const spec = p.probe.spec;
+        const request = html.get(p.probe.id);
+        if (spec.kind === 'http' && request !== undefined && request === requestOf(p) && apiShaped(spec)) {
+            cannotProve.push(`${p.entryPoint}: ${request} answered an HTML page on base (it reached a web app, not the API handler) and the revised plan sent it unchanged`.slice(0, 500));
+            continue;
+        }
+        probes.push(p);
+    }
+    return { probes, cannotProve };
+}

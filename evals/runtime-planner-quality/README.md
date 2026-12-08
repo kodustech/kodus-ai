@@ -60,7 +60,10 @@ Per planned Run, all code (no judge):
   whose verdict moves reads `recorded → regated`. A trace exported before `replay` existed is scored as recorded.
 - **relevant probe:** for a case whose diff reaches a route, one probe matches a `reaches` entry (method, a path regex
   with the mount prefix, an optional request media type and a body, or a browser probe).
-- **right Run** (the headline): verdict accepted and, where the diff reaches a route, a relevant probe.
+- **page counted as tested:** an API-shaped http probe (a method that sends data, a body, or a JSON header) that every
+  recorded round on both sides answered with an HTML page, and that did not report a finding: the request reached a
+  web app's catch-all, not the handler, so it proves nothing about the change. The Run line reads `page-counted-as-tested`.
+- **right Run** (the headline): verdict accepted, no page counted as tested and, where the diff reaches a route, a relevant probe.
 - **probe precision:** probes matching `reaches` over all probes, on cases whose diff reaches a route.
 - **path under the prefix:** http probes whose path matches the case's `prefix` (the app's API mount), over http probes.
 - **expectation:** a probe's `assertions.status` equals the status base answered. A route the PR adds (base 404, PR

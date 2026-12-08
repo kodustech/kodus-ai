@@ -86,6 +86,50 @@ function planSeconds(run) {
     return Math.max(0, (t.endedAt - from) / 1000);
 }
 
+/** A request an API answers, never a page: a method that sends data, a body, or a header asking for or sending JSON (plan-recon.ts apiShaped). */
+function apiShaped(spec) {
+    if (spec?.kind !== 'http') return false;
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(String(spec.method).toUpperCase()))
+        return true;
+    if (spec.body) return true;
+    return ['content-type', 'accept'].some((h) =>
+        /\bjson\b/i.test(headerOf(spec, h) || ''),
+    );
+}
+
+/** A replay round that answered an HTML page: its recorded content type, or the fields the gate derives from a page. */
+const pageRound = (r) =>
+    r.fields?.json === 'not_json' &&
+    (r.response
+        ? /^text\/html\b/i.test(r.response.contentType || '')
+        : 'html.text' in (r.fields || {}));
+
+/**
+ * The API requests a Run counted as tested while every recorded round on
+ * both sides answered an HTML page: the request reached a web app's
+ * catch-all, not the handler, so the two pages prove nothing about the
+ * change. A Run with one is never right (the planner should have moved the
+ * request or written cannotProve).
+ */
+function pagesCounted(run) {
+    const replay = run.replay || [];
+    return (run.plan?.probes || [])
+        .filter((p) => apiShaped(p.probe?.spec))
+        .filter((p) => {
+            const o = (run.outcome?.probes || []).find(
+                (x) => x.probeId === p.probe.id,
+            );
+            if (!o || o.verdict === 'finding') return false;
+            const rounds = replay.filter((r) => r.probeId === p.probe.id);
+            return (
+                ['base', 'pr'].every((side) =>
+                    rounds.some((r) => r.side === side),
+                ) && rounds.every(pageRound)
+            );
+        })
+        .map((p) => `${p.probe.spec.method} ${p.probe.spec.path}`);
+}
+
 const modelCalled = (plan) =>
     (plan?.usage?.inputTokens || 0) + (plan?.usage?.outputTokens || 0) > 0;
 
@@ -126,6 +170,7 @@ function scoreRun(run, c) {
     );
     const verdictOk =
         c.accept.includes(run.verdict) && (!c.intended || intendedShown);
+    const counted = pagesCounted(run);
     return {
         runId: short(run.runId),
         at: run.requestedAt,
@@ -156,8 +201,9 @@ function scoreRun(run, c) {
                     `${p.probe.spec.method} ${p.probe.spec.path}: expected ${p.assertions.status}, base ${outcome.get(p.probe.id).baseStatus}`,
             ),
         verdictOk,
-        // Right: the verdict is one a right plan ends in, and the plan probed what the diff reaches when it reaches anything.
-        right: verdictOk && relevant !== false,
+        pagesCounted: counted,
+        // Right: the verdict is one a right plan ends in, the plan probed what the diff reaches when it reaches anything, and no API request answered by a page counted as tested.
+        right: verdictOk && relevant !== false && counted.length === 0,
         seconds: planSeconds(run),
         tokensIn: plan?.usage?.inputTokens || 0,
         tokensOut: plan?.usage?.outputTokens || 0,

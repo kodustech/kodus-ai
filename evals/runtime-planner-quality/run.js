@@ -112,7 +112,7 @@ function main() {
             );
             for (const r of c.scored)
                 console.log(
-                    `  ${r.runId} ${r.at.slice(0, 16)} ${r.recordedVerdict ? `${r.recordedVerdict} → ` : ''}${r.verdict}${r.intendedShown ? ' (intended change)' : ''} ${r.right ? 'right' : 'WRONG'}${r.relevant === false ? ' no-relevant-probe' : ''}${r.prefix && r.prefix.hits < r.prefix.total ? ` prefix ${r.prefix.hits}/${r.prefix.total}` : ''}${r.expectationMisses.length ? ` expect-miss ${r.expectationMisses.length}` : ''} ${r.seconds === null ? '' : `${r.seconds.toFixed(0)}s`} :: ${r.shape}`,
+                    `  ${r.runId} ${r.at.slice(0, 16)} ${r.recordedVerdict ? `${r.recordedVerdict} → ` : ''}${r.verdict}${r.intendedShown ? ' (intended change)' : ''} ${r.right ? 'right' : 'WRONG'}${r.relevant === false ? ' no-relevant-probe' : ''}${r.pagesCounted.length ? ` page-counted-as-tested ${r.pagesCounted.join(', ')}` : ''}${r.prefix && r.prefix.hits < r.prefix.total ? ` prefix ${r.prefix.hits}/${r.prefix.total}` : ''}${r.expectationMisses.length ? ` expect-miss ${r.expectationMisses.length}` : ''} ${r.seconds === null ? '' : `${r.seconds.toFixed(0)}s`} :: ${r.shape}`,
                 );
             for (const f of c.extractor?.files || [])
                 console.log(

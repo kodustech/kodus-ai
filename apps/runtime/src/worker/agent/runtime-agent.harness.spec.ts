@@ -378,6 +378,26 @@ describe('RuntimeAgent: the reconnaissance pass before the replay (planner-eval.
         expect(plan.usage).toEqual({ inputTokens: 20, outputTokens: 4 });
     });
 
+    // Regression (a Firebase functions mirror): POST /v1/order reached the dashboard's catch-all, recon flagged the HTML page, the revision sent the same
+    // request again, and the gate counted two identical pages as a tested change (no_regressions).
+    it('an API request base answered with an HTML page, sent again unchanged by the revision, goes to cannotProve and never to the gate', async () => {
+        const post = (): RunPlanResponse => {
+            const r = planned('/v1/order', 201);
+            if (r.status !== 'planned') throw new Error('planned');
+            const p0 = r.plan.probes[0] as any;
+            p0.entryPoint = 'POST /v1/order';
+            p0.probe.spec = { ...p0.probe.spec, method: 'POST', body: '{"items":[]}', headers: { 'content-type': 'application/json' } };
+            return r;
+        };
+        const p = planner([post(), post()]);
+        const e = env('', () => ({ status: 200, contentType: 'text/html; charset=utf-8', body: '<!doctype html><title>Dashboard</title>' }));
+        const plan = await new RuntimeAgent(noLlm, e, p.client).plan(input);
+        expect(p.calls).toHaveLength(2);
+        expect(plan.probes).toEqual([]);
+        expect(plan.cannotProve).toEqual([expect.stringMatching(/^POST \/v1\/order: POST \/v1\/order answered an HTML page on base/)]);
+        expect(plan.recon).toEqual({ probes: 1, doubts: 1, revised: true });
+    });
+
     it('a revision round that does not plan leaves the first plan', async () => {
         const p = planner([planned('/missing'), { status: 'no_plan', reason: 'the token budget ran out', rejected: [], usage, steps: 3 }]);
         const e = env('', () => ({ status: 404, contentType: 'text/plain', body: 'Not Found' }));

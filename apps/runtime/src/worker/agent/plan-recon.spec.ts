@@ -1,6 +1,6 @@
 import { type PlannedProbe, ReconAnswerSchema, RUN_PLAN_LIMITS } from '@libs/runtime/contracts/run-plan';
 
-import { keepFirstStatuses, reconDoubts, reconOnBase } from './plan-recon';
+import { keepFirstStatuses, reconDoubts, reconOnBase, withoutHtmlAnsweredApiProbes } from './plan-recon';
 
 // What a probe's first answer from base says about the probe itself: does
 // the request reach the app, and can its compared fields show a change. Never
@@ -156,5 +156,27 @@ describe('reconOnBase with given requests', () => {
         const { sent, answer } = await recon([{ status: 422, body: '{}' }]);
         expect(sent).toEqual(['POST /api/products']);
         expect(answer.doubts).toEqual([expect.stringContaining('the given requests failed on base: given request 1 (POST /api/products) answered 422')]);
+    });
+});
+
+describe('withoutHtmlAnsweredApiProbes', () => {
+    const html = (request: string) => ({ probeId: 'p', request, status: 200, contentType: 'text/html; charset=utf-8', doubts: ['base answered an HTML page'] });
+    const http = (method: 'GET' | 'POST', path: string, over: Record<string, unknown> = {}): PlannedProbe =>
+        planned(path, { entryPoint: `${method} ${path}`, probe: { ...planned(path).probe, spec: { kind: 'http', target: { service: 'app', port: 8080 }, method, path, timeoutMs: 30_000, ...over } } });
+
+    it('moves an API request base answered with HTML, kept unchanged, to cannotProve', () => {
+        const r = withoutHtmlAnsweredApiProbes([http('POST', '/v1/order', { body: '{}' })], [html('POST /v1/order')]);
+        expect(r.probes).toEqual([]);
+        expect(r.cannotProve).toEqual([expect.stringContaining('POST /v1/order: POST /v1/order answered an HTML page')]);
+    });
+
+    it('a GET with a JSON accept header is API-shaped too', () => {
+        expect(withoutHtmlAnsweredApiProbes([http('GET', '/v1/order', { headers: { Accept: 'application/json' } })], [html('GET /v1/order')]).probes).toEqual([]);
+    });
+
+    it('keeps a probe the revision moved, a plain GET of a page, and a probe whose answer was not HTML', () => {
+        expect(withoutHtmlAnsweredApiProbes([http('POST', '/api/v1/order', { body: '{}' })], [html('POST /v1/order')]).probes).toHaveLength(1);
+        expect(withoutHtmlAnsweredApiProbes([http('GET', '/orders')], [html('GET /orders')]).probes).toHaveLength(1);
+        expect(withoutHtmlAnsweredApiProbes([http('POST', '/v1/order', { body: '{}' })], [{ ...html('POST /v1/order'), contentType: 'application/json' }]).probes).toHaveLength(1);
     });
 });
