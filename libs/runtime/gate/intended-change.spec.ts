@@ -1,7 +1,7 @@
 import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 
 import { decideProbe, type GateDecision, type GateStep } from './gate';
-import { browserStepKindsOf, changeBlocksOf, decideIntendedChange, decideNewQueryParam, leafSpelledByDiff } from './intended-change';
+import { browserStepKindsOf, changeBlocksOf, decideDescribedAdditions, decideDescribedRefusal, decideIntendedChange, decideNewQueryParam, leafSpelledByDiff } from './intended-change';
 import { normalizeFields } from './probe-fields';
 
 // A difference the PR's diff spells out is the change it means, not a
@@ -685,5 +685,149 @@ describe('an HTTP probe of an HTML page: compared by its visible text and its ma
             answered('pr', 2, page(MAIN, { build: '0c0ffee1', requestId: 'y' })),
         ];
         expect(gate(steps)).toMatchObject({ verdict: 'not_reproduced', differingFields: [] });
+    });
+});
+
+describe('decideDescribedRefusal: a refusal the diff adds and the description names', () => {
+    const ROUTE = 'src/routes/booking.js';
+    const PATCH = [
+        '@@ -10,6 +10,7 @@',
+        "     if (!shows.some((s) => s.id === showId)) return res.status(400).json({ error: 'unknown show' });",
+        "     if (!Number.isInteger(seats) || seats < 1) return res.status(400).json({ error: 'seats must be a positive integer' });",
+        "+    if (seats > left(showId)) return res.status(409).json({ error: 'not enough seats', left: left(showId) });",
+        '     const booking = book(showId, seats);',
+        '     res.status(201).json(booking);',
+        ' });',
+    ].join('\n');
+    const DIFF = [{ path: ROUTE, patch: PATCH }];
+    const DESCRIPTION = 'Seats: booking more than what is left answers 409 with `left`.';
+    // Main does not know the show the PR added, so it refuses it differently: the PR's answer is its new refusal.
+    const MAIN = { status: '400', 'json.error': '"unknown show"' };
+    const REFUSED = { status: '409', 'json.error': '"not enough seats"', 'json.left': '0' };
+    const decide = (pr: Record<string, string> = REFUSED, opts: Partial<Parameters<typeof decideDescribedRefusal>[2]> = {}, base: Record<string, string> = MAIN) => {
+        const steps = rounds(base, pr);
+        const decision = gate(steps);
+        expect(decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        return { decision, d: decideDescribedRefusal(decision, steps, { diff: DIFF, reachableFiles: [ROUTE], description: DESCRIPTION, ...opts }) };
+    };
+
+    it('the PR answers the refusal an added row spells and the description names: the change the PR means, with that row', () => {
+        const { d } = decide();
+        expect(d.verdict).toBe('finding');
+        expect(d.intendedChange).toEqual([{ field: 'status', base: '400', pr: '409', file: ROUTE, line: 12 }]);
+        expect(d.reason).toBe('the PR answers 409 as src/routes/booking.js:12 adds it and its description states: a described refusal, not a regression');
+    });
+
+    it('the description may quote the message instead of a key', () => {
+        const { d } = decide(REFUSED, { description: 'Booking past the limit answers 409 "not enough seats".' });
+        expect(d.intendedChange).toEqual([{ field: 'status', base: '400', pr: '409', file: ROUTE, line: 12 }]);
+    });
+
+    describe('stays a regression', () => {
+        const unchanged = (...args: Parameters<typeof decide>) => {
+            const { decision, d } = decide(...args);
+            expect(d).toBe(decision);
+        };
+
+        it('the description never names the status, or names it with nothing of the answer', () => {
+            unchanged(REFUSED, { description: 'Booking past the limit is refused with `left`.' });
+            unchanged(REFUSED, { description: 'Booking past the limit answers 409.' });
+            unchanged(REFUSED, { description: undefined });
+            unchanged(REFUSED, { description: 'Booking past the limit answers 4090 with `left`.' });
+        });
+
+        it('the added row answers another message, or another status', () => {
+            unchanged({ ...REFUSED, 'json.error': '"sold out"' });
+            unchanged({ ...REFUSED, status: '422' }, { description: 'Booking past the limit answers 422 with `left`.' });
+        });
+
+        it('a field of the answer the added row does not name', () => {
+            unchanged({ ...REFUSED, 'json.retry': '"later"' });
+        });
+
+        it('a 5xx or a 2xx is never a described refusal', () => {
+            unchanged({ status: '500', 'json.error': '"not enough seats"', 'json.left': '0' }, { description: 'Booking past the limit answers 500 with `left`.' });
+            unchanged({ status: '201', 'json.id': '"b1"' }, { description: 'Booking answers 201 with `id`.' });
+        });
+
+        it('the row is in a file the route is not declared in, or a test file', () => {
+            unchanged(REFUSED, { reachableFiles: [] });
+            unchanged(REFUSED, { diff: [{ path: 'test/booking.spec.js', patch: PATCH }], reachableFiles: ['test/booking.spec.js'] });
+        });
+
+        it('main answered 2xx: the PR now refuses a request main served', () => {
+            unchanged(REFUSED, {}, { status: '201', 'json.id': '"b1"' });
+        });
+    });
+});
+
+describe('decideDescribedAdditions: an answer that only gains what the diff adds and the description names', () => {
+    const DATA = 'src/data/shows.js';
+    const PATCH = [
+        '@@ -1,5 +1,7 @@',
+        ' module.exports = [',
+        "-    { id: 1, name: 'jazz', priceCents: 4500 },",
+        "-    { id: 2, name: 'rock', priceCents: 1900 },",
+        "+    { id: 1, name: 'jazz', priceCents: 4500, seats: 40 },",
+        "+    { id: 2, name: 'rock', priceCents: 1900, seats: 8 },",
+        "+    { id: 3, name: 'opera', priceCents: 6900, seats: 15 },",
+        "+    { id: 4, name: 'ballet', priceCents: 8900, seats: 0 },",
+        ' ];',
+    ].join('\n');
+    const DIFF = [{ path: DATA, patch: PATCH }];
+    const DESCRIPTION = 'Seats: shows carry `seats`. Two new shows (opera, ballet with no seats left).';
+    const MAIN = { status: '200', json: '[{"id":1,"name":"jazz","priceCents":4500},{"id":2,"name":"rock","priceCents":1900}]' };
+    const GAINED =
+        '[{"id":1,"name":"jazz","priceCents":4500,"seats":40},{"id":2,"name":"rock","priceCents":1900,"seats":8},{"id":3,"name":"opera","priceCents":6900,"seats":15},{"id":4,"name":"ballet","priceCents":8900,"seats":0}]';
+    const decide = (prJson: string = GAINED, opts: Partial<Parameters<typeof decideDescribedAdditions>[2]> = {}, base: Record<string, string> = MAIN) => {
+        const steps = rounds(base, { status: '200', json: prJson });
+        const decision = gate(steps);
+        expect(decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        return { decision, d: decideDescribedAdditions(decision, steps, { diff: DIFF, description: DESCRIPTION, ...opts }) };
+    };
+
+    it('each element gains a key the description names and the diff adds, and the list gains elements both name: the change the PR means', () => {
+        const { d } = decide();
+        expect(d.verdict).toBe('finding');
+        expect(d.intendedChange).toEqual([
+            { field: 'json[0].seats', base: '', pr: 'seats', file: DATA, line: 2 },
+            { field: 'json[1].seats', base: '', pr: 'seats', file: DATA, line: 3 },
+            { field: 'json[2]', base: '', pr: 'opera', file: DATA, line: 4 },
+            { field: 'json[3]', base: '', pr: 'ballet', file: DATA, line: 5 },
+        ]);
+        expect(d.reason).toBe('the PR only adds to the answer what its diff adds and its description names ("seats" at src/data/shows.js:2, and 3 more): a described addition, not a regression');
+    });
+
+    describe('stays a regression', () => {
+        const unchanged = (...args: Parameters<typeof decide>) => {
+            const { decision, d } = decide(...args);
+            expect(d).toBe(decision);
+        };
+
+        it('a value main had changes or goes away', () => {
+            unchanged(GAINED.replace('"priceCents":4500', '"priceCents":4600'));
+            unchanged(GAINED.replace('{"id":2,"name":"rock","priceCents":1900,"seats":8},', ''));
+        });
+
+        it('the description does not name the added key, or the new elements', () => {
+            unchanged(GAINED, { description: 'Seats: shows carry seats. Two new shows (opera, ballet).' });
+            unchanged(GAINED, { description: 'Seats: shows carry `seats`. Two new shows.' });
+            unchanged(GAINED, { description: undefined });
+        });
+
+        it('a new element with a key no element of main has and the description does not name', () => {
+            unchanged(GAINED.replace('"name":"ballet"', '"name":"ballet","hidden":true'));
+        });
+
+        it('the diff does not add what the answer gains, or only a test file does', () => {
+            unchanged(GAINED, { diff: [] });
+            unchanged(GAINED, { diff: [{ path: 'test/fixtures/shows.js', patch: PATCH }] });
+        });
+
+        it('a status that changes too', () => {
+            const steps = rounds(MAIN, { status: '206', json: GAINED });
+            const decision = gate(steps);
+            expect(decideDescribedAdditions(decision, steps, { diff: DIFF, description: DESCRIPTION })).toBe(decision);
+        });
     });
 });

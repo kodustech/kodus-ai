@@ -848,3 +848,183 @@ export function decideNewQueryParam<D extends GateDecision>(
     }
     return decision;
 }
+
+/** The status codes and quoted names a description states: a number as a whole token, a key in backticks, a message in quotes. */
+const namesStatus = (description: string, status: string) => new RegExp(`(?<![\\w.])${escapeRegExp(status)}(?![\\w.])`).test(description);
+const backticked = (description: string) => new Set([...description.matchAll(/`([^`\n]{1,64})`/g)].map((m) => m[1].trim()));
+const quotes = (description: string, literal: string) => ['"', "'", '`', '“'].some((q) => description.includes(`${q}${literal}${q === '“' ? '”' : q}`));
+const namesWord = (description: string, word: string) => new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(word)}(?![A-Za-z0-9_])`, 'i').test(description);
+
+const is4xx = (status: string | undefined) => status !== undefined && /^4\d\d$/.test(status);
+const healthyObserver = (steps: readonly GateStep[]) => steps.filter((s) => s.executor === 'observer' && s.transport === 'ok' && s.vmHealth === 'ok' && !s.timedOut);
+/** `json.key` one level deep: the key; anything else (the status, a nested path, a non-JSON field) undefined. */
+const topKeyOf = (field: string) => (/^json\.[A-Za-z_$][A-Za-z0-9_$-]*$/.test(field) ? field.slice('json.'.length) : undefined);
+
+/**
+ * A refusal the PR adds and describes is the change it means, not a
+ * regression (calibration: a stock limit a PR adds answers 409 where main,
+ * which lacks the item the PR added, answered 400). A `behavior_change`
+ * finding whose status differs is marked the PR's intended change only when
+ * all of these hold, and is otherwise returned unchanged:
+ *
+ * - every healthy base round answered a 4xx and every healthy PR round the
+ *   same 4xx: main already refused this request, the PR refuses it another
+ *   way (a request main served and the PR refuses stays a regression);
+ * - one added row of a file the probed route is declared in holds that
+ *   status as a token, names in key position every other field that differs
+ *   (one level, `error`, `available`) and holds the PR's string value of
+ *   each of them whole: the diff spells this very answer;
+ * - the description or title names the status as a token, with a differing
+ *   key in backticks or the PR's message in quotes.
+ *
+ * The status alone is never explained by the diff (top of this file): here the
+ * description states it and the diff spells the whole answer.
+ */
+export function decideDescribedRefusal<D extends GateDecision>(
+    decision: D,
+    steps: GateStep[],
+    opts: { diff: readonly IntendedChangeDiffFile[]; reachableFiles: readonly string[]; description?: string },
+): D {
+    if (decision.kind !== 'verdict' || decision.verdict !== 'finding' || decision.findingKind !== 'behavior_change' || decision.intendedChange) return decision;
+    const description = opts.description;
+    if (!description || !decision.differingFields.includes('status')) return decision;
+    const observer = healthyObserver(steps);
+    const base = observer.filter((s) => s.side === 'base').sort((a, b) => a.round - b.round);
+    const pr = observer.filter((s) => s.side === 'pr').sort((a, b) => a.round - b.round);
+    if (!base.length || !pr.length) return decision;
+    const status = pr[0].fields.status;
+    if (!is4xx(status) || !pr.every((s) => s.fields.status === status) || !base.every((s) => is4xx(s.fields.status))) return decision;
+    if (!namesStatus(description, status!)) return decision;
+    const fields = decision.differingFields.filter((f) => f !== 'status');
+    const keys = fields.map(topKeyOf);
+    if (keys.some((k) => k === undefined)) return decision;
+    const literals = fields.map((f) => stringLiteralOf(pr[0].fields[f] ?? '')).filter((l): l is string => l !== undefined);
+    const named = backticked(description);
+    if (!keys.some((k) => named.has(k!)) && !literals.some((l) => quotes(description, l))) return decision;
+    const reachable = new Set(opts.reachableFiles);
+    const blocks = changeBlocksOf(opts.diff.filter((f) => reachable.has(f.path)), { additions: true });
+    for (const b of blocks) {
+        const row = b.added.find((a) => holds(a.text, status!) && keys.every((k) => namesKey(a.text, k!)) && literals.every((l) => holdsString(a.text, l)));
+        if (!row) continue;
+        return {
+            ...decision,
+            reason: `the PR answers ${status} as ${b.file}:${row.line} adds it and its description states: a described refusal, not a regression`,
+            intendedChange: [{ field: 'status', base: base[0].fields.status!, pr: status!, file: b.file, line: row.line }],
+        } as D;
+    }
+    return decision;
+}
+
+type PathSegment = string | number;
+/** A leaf path (`[3]`, `items[0].stock`) as segments; undefined for a quoted key. */
+function segmentsOfLeaf(path: string): PathSegment[] | undefined {
+    const out: PathSegment[] = [];
+    const re = /\[(\d+)\]|\.?([A-Za-z_$][A-Za-z0-9_$-]*)/gy;
+    let m: RegExpExecArray | null;
+    let at = 0;
+    while (at < path.length && (m = re.exec(path))) {
+        out.push(m[1] !== undefined ? Number(m[1]) : m[2]);
+        at = re.lastIndex;
+    }
+    return at === path.length ? out : undefined;
+}
+const valueAt = (root: unknown, path: readonly PathSegment[]): unknown =>
+    path.reduce<unknown>((v, s) => (v !== null && typeof v === 'object' ? (v as Record<string | number, unknown>)[s] : undefined), root);
+const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** An element's string values specific enough to name it (`webcam`): 3 characters or more, with a letter. */
+const namingValues = (element: Record<string, unknown>) => Object.values(element).filter((v): v is string => typeof v === 'string' && v.trim().length >= 3 && /\p{L}/u.test(v));
+
+/**
+ * An answer that only gains what the PR adds and describes is the change it
+ * means, not a regression (calibration: a catalog whose items gain `stock`
+ * and that gains two items). A `behavior_change` finding is marked the PR's
+ * intended change only when all of these hold, and is otherwise returned
+ * unchanged:
+ *
+ * - the status is the same and every differing field is a JSON object or list
+ *   on both sides whose every differing leaf is added: nothing main answered
+ *   changes, moves or goes away, so no caller of main loses anything;
+ * - an added key: the description names it in backticks and an added row of
+ *   the diff names it in key position (`explainAddedKey`), the row that also
+ *   holds a value of the same element when there is one;
+ * - an added element of a list: each of its keys is a key main's elements of
+ *   that list have or one the description names in backticks, and one of its
+ *   string values is a word of the description that an added row holds whole.
+ *
+ * The rows may be in any file of the diff but a test or a document: what an
+ * answer lists often lives in a data file the route only reads, which the
+ * agent's mapping reached (never trusted alone, `decideIntendedChange`); here
+ * the description must name every addition too.
+ */
+export function decideDescribedAdditions<D extends GateDecision>(
+    decision: D,
+    steps: GateStep[],
+    opts: { diff: readonly IntendedChangeDiffFile[]; description?: string },
+): D {
+    if (decision.kind !== 'verdict' || decision.verdict !== 'finding' || decision.findingKind !== 'behavior_change' || decision.intendedChange) return decision;
+    const description = opts.description;
+    const differing = decision.differingFields;
+    if (!description || !differing.length || !differing.every((f) => f === 'json' || JSON_FIELD.test(f))) return decision;
+    const observer = healthyObserver(steps);
+    const base = observer.filter((s) => s.side === 'base').sort((a, b) => a.round - b.round)[0];
+    const pr = observer.filter((s) => s.side === 'pr').sort((a, b) => a.round - b.round)[0];
+    if (!base || !pr) return decision;
+    const named = backticked(description);
+    const blocks = changeBlocksOf(opts.diff, { additions: true });
+    if (!blocks.length) return decision;
+    const changes: IntendedChange[] = [];
+    for (const field of differing) {
+        const b = parsedJson(base.fields[field] ?? '');
+        const p = parsedJson(pr.fields[field] ?? '');
+        if (!b.ok || !p.ok || b.value === null || p.value === null || typeof b.value !== 'object' || typeof p.value !== 'object') return decision;
+        const prefix = field === 'json' ? '' : field.slice('json.'.length);
+        const { leaves, truncated } = leafChanges(base.fields[field], pr.fields[field], prefix ? { prefix } : {});
+        if (truncated || !leaves.length) return decision;
+        const strip = (path: string) => (prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path);
+        for (const leaf of leaves) {
+            if (leaf.kind !== 'added' || leaf.base !== undefined) return decision;
+            const segments = segmentsOfLeaf(strip(leaf.path));
+            if (!segments?.length) return decision;
+            const last = segments[segments.length - 1];
+            const fieldName = leaf.path.startsWith('[') ? `json${leaf.path}` : `json.${leaf.path}`;
+            if (typeof last === 'string') {
+                if (!named.has(last)) return decision;
+                const owner = valueAt(p.value, segments.slice(0, -1));
+                const ownValues = isObject(owner) ? namingValues(owner) : [];
+                const rows = blocks.flatMap((x) => x.added.map((a) => ({ file: x.file, ...a })));
+                const at = explainAddedKey(last, blocks);
+                if (!at) return decision;
+                const better = rows.find((r) => namesKey(r.text, last) && ownValues.some((v) => holdsString(r.text, v)));
+                changes.push({ field: fieldName, base: '', pr: clip(last), ...(better ? { file: better.file, line: better.line } : at) });
+                continue;
+            }
+            const element = valueAt(p.value, segments);
+            const siblings = valueAt(b.value, segments.slice(0, -1));
+            if (!isObject(element) || !Array.isArray(siblings)) return decision;
+            const known = new Set(siblings.filter(isObject).flatMap((e) => Object.keys(e)));
+            if (!Object.keys(element).every((k) => known.has(k) || named.has(k))) return decision;
+            let found: IntendedChange | undefined;
+            for (const v of namingValues(element)) {
+                if (!namesWord(description, v)) continue;
+                for (const x of blocks) {
+                    const row = x.added.find((a) => holdsString(a.text, v));
+                    if (row) {
+                        found = { field: fieldName, base: '', pr: clip(v), file: x.file, line: row.line };
+                        break;
+                    }
+                }
+                if (found) break;
+            }
+            if (!found) return decision;
+            changes.push(found);
+        }
+    }
+    if (!changes.length) return decision;
+    const first = changes[0];
+    const more = changes.length > 1 ? `, and ${changes.length - 1} more` : '';
+    return {
+        ...decision,
+        reason: `the PR only adds to the answer what its diff adds and its description names ("${first.pr}" at ${first.file}:${first.line}${more}): a described addition, not a regression`,
+        intendedChange: changes,
+    } as D;
+}

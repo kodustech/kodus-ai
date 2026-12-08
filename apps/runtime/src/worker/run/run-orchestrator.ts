@@ -1830,6 +1830,8 @@ async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[])
         pages: t.browserIntents.length,
         dropped: out.dropped.length,
         ...(out.dropped.length ? { droppedReasons: out.dropped.map((d) => d.reason) } : {}),
+        // Numbers only: an answer cut at its budget (cut) or prose (json false) is why a Run got no intent probe.
+        ...(out.turns ? { turns: out.turns } : {}),
     });
 }
 

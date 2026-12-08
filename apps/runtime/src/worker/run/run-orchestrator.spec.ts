@@ -1683,6 +1683,74 @@ describe('a query parameter the PR introduces, describes and refuses a value of'
     });
 });
 
+describe('a refusal the PR adds and describes, and an answer that only gains what it adds and names', () => {
+    // The intent author's turn may fail (an answer that is not JSON twice): these decide from the diff and the description alone.
+    const http = (status: number, body: string) => ({ http: { status, headers: {}, body } });
+    const CONTROLLER = [
+        "@Controller('bookings')",
+        'export class BookingsController {',
+        '    @Post()',
+        '    book(@Body() b: { showId: number; seats: number }) {',
+        "        if (!SHOWS.some((s) => s.id === b.showId)) throw new BadRequestException({ error: 'unknown show' });",
+        "        if (b.seats > left(b.showId)) throw new HttpException({ error: 'not enough seats', left: left(b.showId) }, 409);",
+        '        return this.bookings.book(b);',
+        '    }',
+        '}',
+    ].join('\n');
+    const PATCH = [
+        '@@ -4,4 +4,5 @@',
+        '     book(@Body() b: { showId: number; seats: number }) {',
+        "         if (!SHOWS.some((s) => s.id === b.showId)) throw new BadRequestException({ error: 'unknown show' });",
+        "+        if (b.seats > left(b.showId)) throw new HttpException({ error: 'not enough seats', left: left(b.showId) }, 409);",
+        '         return this.bookings.book(b);',
+        '     }',
+    ].join('\n');
+    const FILE = 'src/bookings/bookings.controller.ts';
+    const PROBE = {
+        entryPoint: 'POST /bookings',
+        probe: {
+            id: 'book-past-the-limit',
+            purpose: 'booking more seats than are left',
+            expected: '409',
+            compare: ['status', 'json'],
+            spec: { kind: 'http', target: { service: 'web', port: 3000 }, method: 'POST', path: '/bookings', body: '{"showId":4,"seats":3}', timeoutMs: 120000 },
+        },
+    };
+    const run = async (description?: string) => {
+        const fake = new FakeEnvironmentRuntime({
+            shop: {
+                ...SCENARIOS.shop,
+                probes: {
+                    'book-past-the-limit': {
+                        base: () => http(400, '{"error":"unknown show"}'),
+                        pr: () => http(409, '{"error":"not enough seats","left":0}'),
+                    },
+                },
+            },
+        });
+        const h = inMemoryRunDeps({ env: fake });
+        const base = shopRunRequest();
+        const req = shopRunRequest({ diff: [{ path: FILE, patch: PATCH, content: CONTROLLER }], pullRequest: { ...base.pullRequest, description } });
+        jest.spyOn(h.deps.agent, 'plan').mockResolvedValue({ probes: [PROBE as any], tests: [], claims: [], rejected: [], cannotProve: [], explored: 0 });
+        await seed(h.projection, req);
+        const result = await runRuntimeRun(req, h.deps);
+        const probe = (await h.projection.get(req.runId))!.probes!.find((p) => p.probeId === 'book-past-the-limit')!;
+        return { result, probe };
+    };
+
+    it('a described refusal is the intended change, with the row that answers it', async () => {
+        const { result, probe } = await run('Seats: booking more than what is left answers 409 with `left`.');
+        expect(result.state).not.toBe('regression');
+        expect(probe).toMatchObject({ verdict: 'finding', intent: 'intended', intendedChange: [{ field: 'status', base: '400', pr: '409', file: FILE, line: 6 }] });
+    });
+
+    it('stays a regression when the description does not state it', async () => {
+        const { result, probe } = await run('Bookings are faster now.');
+        expect(result).toMatchObject({ state: 'regression', conclusion: 'failure' });
+        expect(probe.intendedChange).toBeUndefined();
+    });
+});
+
 describe('a changed page served by a service the recipe does not expose', () => {
     const VUE = '<template>\n  <p>Welcome back</p>\n</template>\n';
     const PATCH = '@@ -1,3 +1,3 @@\n <template>\n-  <p>Welcome</p>\n+  <p>Welcome back</p>\n </template>';

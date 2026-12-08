@@ -82,4 +82,19 @@ describe('IntentAuthor', () => {
         expect(calls).toHaveLength(2);
         expect(out).toMatchObject({ status: 'authored', probes: [], dropped: [{ reason: 'the answer is not the JSON object asked for' }], usage: { inputTokens: 20, outputTokens: 10 } });
     });
+
+    it('says, per turn, how long the answer was and whether it was the JSON asked for: numbers only, never its text', async () => {
+        const turns = [
+            { task: 'runtime.intent_author' as const, text: '{"probes":[{"quote":"`quantity` 11 or more', usage: { inputTokens: 900, outputTokens: 16_000 } },
+            { task: 'runtime.intent_author' as const, text: 'I would test the quote.', usage: { inputTokens: 950, outputTokens: 7 } },
+        ];
+        const out = await new IntentAuthor(new RecordedLlmGateway(turns, { maxTokensPerRun: 100_000 })).author(input, ctx);
+        expect(out).toMatchObject({
+            status: 'authored',
+            turns: [
+                { outputTokens: 16_000, chars: 42, json: false, cut: true },
+                { outputTokens: 7, chars: 23, json: false, cut: false },
+            ],
+        });
+    });
 });

@@ -7,6 +7,8 @@ import {
     leafSpelledByDiff,
     decideNewEndpoint,
     decideNewQueryParam,
+    decideDescribedAdditions,
+    decideDescribedRefusal,
     browserIntentChecksFor,
     decideBrowserIntent,
     decideStatedIntent,
@@ -152,15 +154,22 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
             reachableFiles: routeFilesOf(t.entryPoints, entryPoint),
             ...(planned.probe.spec.kind === 'browser' ? { browserStepKinds: browserStepKindsOf(planned.probe.spec.steps) } : {}),
         });
-        // A query parameter main never read, which the PR starts reading and describes, and refuses a value of: new behavior (decideNewQueryParam).
+        // Rules that need the PR's description beside its diff (they never lean on the intent author's turn, which may fail):
+        // a query parameter main never read (decideNewQueryParam), a refusal the diff spells and the text states
+        // (decideDescribedRefusal), an answer that only gains what the diff adds and the text names (decideDescribedAdditions).
+        const description = [req.pullRequest.title, req.pullRequest.description].filter(Boolean).join('\n');
+        const reachableFiles = routeFilesOf(t.entryPoints, entryPoint);
         const intended =
             planned.probe.spec.kind === 'http'
-                ? decideNewQueryParam(spelled, steps, {
-                      diff: req.diff,
-                      reachableFiles: routeFilesOf(t.entryPoints, entryPoint),
-                      request: planned.probe.spec.path,
-                      description: [req.pullRequest.title, req.pullRequest.description].filter(Boolean).join('\n'),
-                  })
+                ? decideDescribedAdditions(
+                      decideDescribedRefusal(
+                          decideNewQueryParam(spelled, steps, { diff: req.diff, reachableFiles, request: planned.probe.spec.path, description }),
+                          steps,
+                          { diff: req.diff, reachableFiles, description },
+                      ),
+                      steps,
+                      { diff: req.diff, description },
+                  )
                 : spelled;
         const decision = skewedByIdentity(intended, planned.probe, ready.identityMismatch);
         const intendedChange = decision.intendedChange?.map((c) => ({ ...c, base: redactPatterns(c.base).text, pr: redactPatterns(c.pr).text }));

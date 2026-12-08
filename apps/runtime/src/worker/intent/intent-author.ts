@@ -23,9 +23,36 @@ import type { RethrowPredicate } from './intent-classifier';
 // the Run with its base comparison only.
 
 export type IntentAuthorResult =
-    | { status: 'authored'; version: string; probes: IntentProbe[]; rules?: IntentProbe[]; browserIntents?: BrowserIntent[]; dropped: { reason: string }[]; usage: LlmResponse['usage'] }
+    | {
+          status: 'authored';
+          version: string;
+          probes: IntentProbe[];
+          rules?: IntentProbe[];
+          browserIntents?: BrowserIntent[];
+          dropped: { reason: string }[];
+          usage: LlmResponse['usage'];
+          /** Each turn's answer in numbers (never its text): why a Run ended with no intent probe (an answer cut at its budget, or prose). */
+          turns?: IntentAuthorTurn[];
+      }
     | { status: 'no_stated_intent'; version: string }
     | { status: 'unavailable'; version: string; reason: string };
+
+export interface IntentAuthorTurn {
+    outputTokens: number;
+    /** The answer's length in characters. */
+    chars: number;
+    /** Whether it was the JSON object asked for. */
+    json: boolean;
+    /** It spent the whole output budget: the answer was likely cut. */
+    cut: boolean;
+}
+
+const turnOf = (res: LlmResponse): IntentAuthorTurn => ({
+    outputTokens: res.usage.outputTokens,
+    chars: res.text.length,
+    json: isIntentAnswer(res.text),
+    cut: res.usage.outputTokens >= INTENT_AUTHOR_LIMITS.maxOutputTokens,
+});
 
 export interface StatedIntentAuthor {
     author(input: IntentAuthorInput, ctx: { runId: string; organizationId: string; runToken: string }): Promise<IntentAuthorResult>;
@@ -45,12 +72,23 @@ export class IntentAuthor implements StatedIntentAuthor {
             const ask = (m: typeof messages) => this.llm.complete({ ...ctx, task: 'runtime.intent_author', messages: m, maxOutputTokens: INTENT_AUTHOR_LIMITS.maxOutputTokens });
             let res = await ask(messages);
             let usage = res.usage;
-            if (!isIntentAnswer(res.text)) {
+            const turns = [turnOf(res)];
+            if (!turns[0].json) {
                 res = await ask([...messages, { role: 'user', content: INTENT_AUTHOR_RETRY }]);
                 usage = { inputTokens: usage.inputTokens + res.usage.inputTokens, outputTokens: usage.outputTokens + res.usage.outputTokens };
+                turns.push(turnOf(res));
             }
             const checked = checkIntentProbes(res.text, input);
-            return { status: 'authored', version, probes: checked.probes, ...(checked.rules ? { rules: checked.rules } : {}), ...(checked.browserIntents ? { browserIntents: checked.browserIntents } : {}), dropped: checked.dropped, usage };
+            return {
+                status: 'authored',
+                version,
+                probes: checked.probes,
+                ...(checked.rules ? { rules: checked.rules } : {}),
+                ...(checked.browserIntents ? { browserIntents: checked.browserIntents } : {}),
+                dropped: checked.dropped,
+                usage,
+                turns,
+            };
         } catch (e) {
             if (this.opts.rethrow?.(e)) throw e;
             return { status: 'unavailable', version, reason: `intent author unavailable: ${(e as Error)?.message ?? 'error'}`.slice(0, 300) };
