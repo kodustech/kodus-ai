@@ -218,13 +218,18 @@ export class RuntimePullRequestTriggerUseCase {
             context: RuntimePullRequestTriggerUseCase.name,
             metadata: { ...metadata, ...(reply ? { reply } : {}) },
         });
-        await this.askSuite(ev);
+        await this.askSuite(ev, facts);
         return outcome;
     }
 
-    /** The suite's CI trigger, after the Run decision and independent of it: whatever it does, the Run's outcome stands. */
-    private async askSuite(ev: RuntimePullRequestObserved): Promise<void> {
-        if (!this.suiteCi || ev.event === 'comment' || ev.event === 'closed') return;
+    /**
+     * Proof Flows (the e2e suite, CI mode), after the Run decision and independent of it: whatever it does, the Run's outcome
+     * stands, and the Run never starts or stops it. The PR's own events ask for it; a comment only with `@kody proof --all`, from
+     * someone the decision found allowed to ask.
+     */
+    private async askSuite(ev: RuntimePullRequestObserved, facts: DecisionFacts): Promise<void> {
+        if (!this.suiteCi || ev.event === 'closed') return;
+        if (ev.event === 'comment' && (ev.flows !== true || facts.commenterAllowed !== true)) return;
         try {
             await this.suiteCi.onPullRequest(ev);
         } catch (error) {

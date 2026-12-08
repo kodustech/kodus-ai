@@ -13,6 +13,7 @@ import {
     normalizeReviewDirective,
     isReviewCommand,
     isRuntimeCommand,
+    isRuntimeAllCommand,
     isForceReviewCommand,
     isHeavyReviewCommand,
     isKodyMentionNonReview,
@@ -94,6 +95,17 @@ describe('Runtime commands alongside review flags', () => {
     // Only a handler that knows the org has the Runtime takes it away from the chat.
     it('is still a chat mention as far as the markers can tell', () => {
         expect(isKodyMentionNonReview('@kody runtime please')).toBe(true);
+    });
+});
+
+describe('@kody proof --all', () => {
+    it.each(['@kody proof --all', '@kody runtime --all', '@kody proof --force --all', '  @KODY proof --all please'])('asks for Proof Flows too on %s', (text) => {
+        expect(isRuntimeCommand(text)).toBe(true);
+        expect(isRuntimeAllCommand(text)).toBe(true);
+    });
+
+    it.each(['@kody proof', '@kody proof --allx', '@kody proof --all-the-things', '@kody review --all', 'see --all\n@kody proof', '@kody proofs --all'])('does not on %s', (text) => {
+        expect(isRuntimeAllCommand(text)).toBe(false);
     });
 });
 

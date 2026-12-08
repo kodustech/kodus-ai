@@ -63,6 +63,17 @@ describe('asking for the suite of a pull request (CI mode)', () => {
         });
     });
 
+    it('a suite asked by hand is a run of its own on the same head, and the same comment asks for the same run', async () => {
+        const ids: string[] = [];
+        for (const askedBy of [undefined, 'c-1', 'c-1', 'c-2']) {
+            const w = world();
+            await w.step.requestCi({ environment: env(), prNumber: 42, ...(askedBy ? { askedBy } : {}) });
+            ids.push(commands(w.outbox)[0].suiteRunId);
+        }
+        expect(ids[1]).toBe(ids[2]);
+        expect(new Set(ids).size).toBe(3);
+    });
+
     it('issues one suite_requested of mode ci with the PR, the main commit of the template, the changed files and one token per claim', async () => {
         const w = world();
         const out = await w.step.requestCi({ environment: env(), prNumber: 42 });

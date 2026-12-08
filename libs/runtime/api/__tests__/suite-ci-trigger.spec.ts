@@ -57,6 +57,13 @@ describe('the CI trigger', () => {
         }
     });
 
+    it('runs on `@kody proof --all` even where the switch is off, as a run of its own keyed by the comment', async () => {
+        const w = world({ suiteCi: false, env: { ...environment, suiteCi: false } });
+        expect(await w.trigger.onPullRequest(event({ event: 'comment', flows: true, commentId: 'c-9' }))).toMatchObject({ status: 'requested' });
+        expect(w.asked).toEqual([{ environment: { ...environment, suiteCi: false }, prNumber: 42, askedBy: 'c-9' }]);
+        expect(await world({ env: null }).trigger.onPullRequest(event({ event: 'comment', flows: true }))).toEqual({ status: 'skipped', reason: 'no_environment' });
+    });
+
     it('never throws: a suite that cannot be asked for is logged, and the Run trigger goes on', async () => {
         const w = world();
         w.requester.requestCi.mockRejectedValueOnce(new Error('git down'));
