@@ -502,6 +502,26 @@ describe('the first pass of a suite run', () => {
             expect(w.demand.requested.length).toBeLessThanOrEqual(3);
         });
 
+        // Dev 2026-12-08: a Run-mode suite was cancelled (its row closed) while one shard still waited on the hub for its claim; the
+        // run waited for that acquire, so the claims its siblings held stayed taken for 35 more minutes, until the cells were revoked.
+        it('a cancel while a shard still waits for its claim ends the run at once and releases every claim, the late one when it comes', async () => {
+            const w = world({ acquireDelayMs: (r) => (r.shard === 0 ? 60 * MIN : undefined), specs: Object.fromEntries(names.map((n) => [n, { ms: 10 * MIN }])) }, { maxShards: 2 });
+            const stop = new AbortController();
+            const started = w.clock.now();
+            const sleep = w.clock.sleep;
+            w.clock.sleep = async (ms) => {
+                await sleep(ms);
+                if (!stop.signal.aborted && w.clock.now() - started >= 2 * MIN) stop.abort();
+            };
+            const out = await w.engine.run(request(), { ...w.inputs(names), signal: stop.signal });
+            expect(out.state).toBe('cancelled');
+            expect(w.clock.now() - started).toBeLessThan(10 * MIN);
+            const held = [...w.cell.claims.values()];
+            expect(held.length).toBeGreaterThan(0);
+            expect(held.every((c) => c.released)).toBe(true);
+            expect(w.demand.ended).toBe(1);
+        });
+
         it('a cancel before the hosts came takes no claim at all', async () => {
             const w = world({ specs: { 'a.cy.ts': {} } }, { maxShards: 1 });
             const stop = new AbortController();

@@ -800,7 +800,7 @@ export class SuiteEngine {
         await this.requestDemand(ctx, [shard]);
         if (!(await this.waitForHosts(ctx, [shard])).includes(shard) || this.cancelled(ctx)) return undefined;
         const stopKeeping = this.watchClaimWait(ctx, shard, `suite:${req.suiteRunId}:${shard}:${attempt}`);
-        const claim = await acquireSuiteClaim(this.d.env, {
+        const acquiring = acquireSuiteClaim(this.d.env, {
             organizationId: req.organizationId,
             environmentId: req.environmentId,
             runId: req.suiteRunId,
@@ -810,7 +810,17 @@ export class SuiteEngine {
             suiteRunId: req.suiteRunId,
             shard,
             ...this.prImageAsk(ctx, side),
-        }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, side))).finally(stopKeeping);
+        }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, side)));
+        // A cancel does not wait for the hub's answer (the PR build may hold it for the whole deadline): released when it comes.
+        const cancel = this.cancelWait(ctx);
+        const claim = await Promise.race([acquiring, cancel.cancelled]).finally(() => {
+            cancel.stop();
+            stopKeeping();
+        });
+        if (claim === 'cancelled') {
+            void settledCleanup(acquiring.then((c) => this.adopt(ctx, c, false)), 'suite_cleanup');
+            return undefined;
+        }
         if (isBlocked(claim)) return undefined;
         ctx.claims.push(claim.claimId);
         ctx.claimShards.set(claim.claimId, shard);
@@ -860,7 +870,7 @@ export class SuiteEngine {
         }
         // The shard's host is bound to the shard (`suite:<org>/<run>/<shard>`), not to the key: a retry under a new key lands on the same host.
         const baseKey = `suite:${req.suiteRunId}:${shard.shard}`;
-        let claim: Claim | Blocked | 'drained';
+        let claim: Claim | Blocked | 'drained' | 'cancelled';
         let lastKey: string | undefined;
         for (let attempt = 0; ; attempt++) {
             const idempotencyKey = attempt === 0 ? baseKey : `${baseKey}:${attempt}`;
@@ -880,8 +890,22 @@ export class SuiteEngine {
             }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, ctx.side)));
             // A claim that boots for long (the PR build on its host) is not waited for once siblings have taken all of its specs.
             const drained = new Promise<'drained'>((resolve) => ctx.drained.set(shard.shard, () => resolve('drained')));
+            // A cancel (the Run ended, a newer push, the row closed by hand) is not waited out either: the hub may hold the acquire
+            // for the whole PR build, and the run ends only once every shard has, so its siblings' claims stayed taken meanwhile.
+            const cancel = this.cancelWait(ctx);
             const stopKeeping = this.watchClaimWait(ctx, shard.shard, idempotencyKey);
-            claim = await Promise.race([acquiring, drained]).finally(stopKeeping);
+            claim = await Promise.race([acquiring, drained, cancel.cancelled]).finally(() => {
+                cancel.stop();
+                stopKeeping();
+            });
+            if (claim === 'cancelled') {
+                // It still comes up some day: released the moment it does. Its specs were not run.
+                void settledCleanup(acquiring.then((c) => this.adopt(ctx, c, false)), 'suite_cleanup');
+                for (const s of shard.planned) if (SPEC_SAFE.test(s)) shard.missing.set(s, 'not_run');
+                for (const s of shard.planned) ctx.pending.delete(s);
+                await this.markShard(ctx, shard.shard, 'finished');
+                return;
+            }
             if (claim === 'drained') {
                 // It still comes up some day: released the moment it does.
                 void settledCleanup(acquiring.then((c) => this.adopt(ctx, c, false)), 'suite_cleanup');
@@ -1500,6 +1524,21 @@ export class SuiteEngine {
         if (!down) return mark('probe_failed');
         if (down.length === 0) return mark('answering');
         await this.diagnoseDown(ctx, col, targets, down, key);
+    }
+
+    /** Settles 'cancelled' once the run is cancelled (its input signal, or halted by a row ended by hand); `stop` drops the listeners. */
+    private cancelWait(ctx: RunCtx): { cancelled: Promise<'cancelled'>; stop: () => void } {
+        const signals = [ctx.inputs.signal, ctx.halted.signal].filter((x): x is AbortSignal => !!x);
+        let stop = () => undefined as void;
+        const cancelled = new Promise<'cancelled'>((resolve) => {
+            if (signals.some((s) => s.aborted)) return resolve('cancelled');
+            const done = () => resolve('cancelled');
+            for (const s of signals) s.addEventListener('abort', done, { once: true });
+            stop = () => {
+                for (const s of signals) s.removeEventListener('abort', done);
+            };
+        });
+        return { cancelled, stop: () => stop() };
     }
 
     private cancelled(ctx: RunCtx): boolean {
