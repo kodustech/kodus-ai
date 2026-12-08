@@ -61,7 +61,8 @@ let server: http.Server;
 beforeAll(async () => {
     server = http.createServer((req, res) => {
         const path = (req.url ?? '').split('?')[0];
-        const found = answers[path];
+        // Own keys only: a path like /constructor must not reach a prototype method.
+        const found = Object.hasOwn(answers, path) ? answers[path] : undefined;
         if (found === 'drop') {
             req.socket.destroy();
             return;
