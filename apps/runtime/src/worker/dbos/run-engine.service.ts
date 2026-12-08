@@ -1,6 +1,6 @@
 import { memberTokensOf } from '@libs/runtime/run/run-workspace';
 import { DBOS } from '@dbos-inc/dbos-sdk';
-import { jsonTupleHex } from '@libs/runtime/contracts/derive-id';
+import { jsonTupleHex, suiteRunIdOfRun } from '@libs/runtime/contracts/derive-id';
 import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit, Optional } from '@nestjs/common';
 
 import type { RuntimeEnvironmentSetupRequested, RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
@@ -13,8 +13,8 @@ import type { DistributedLocks } from '../../shared/persistence/locks';
 import type { CommandStore } from '../../shared/persistence/pg-command-store';
 import { admissionWaitMs, type AdmissionReason, type AdmissionRecord, type AdmissionRef } from '../../shared/admission/admission-contract';
 import type { TimeoutCause } from '@libs/runtime/contracts/enums';
-import { awaitForkApproval, finalizeStoppedRun, QUEUE_TIMEOUT_MS, RUN_TIMEOUT_MS, RunOptions, runRuntimeRun } from '../run/run-orchestrator';
-import type { ForkApprovalMessage, RunDeps } from '../run/ports';
+import { awaitForkApproval, finalizeStoppedRun, QUEUE_TIMEOUT_MS, RUN_TIMEOUT_MS, RunOptions, runRuntimeRun, runSuiteStage } from '../run/run-orchestrator';
+import type { ForkApprovalMessage, RunDeps, SuiteStageQueue, SuiteStageStopped } from '../run/ports';
 import { ENVIRONMENT_SETUP_SERVICE, EnvironmentSetupService } from '../setup/environment-setup.service';
 import { SUITE_SERVICE, type SuiteService } from '../suite/suite-service';
 import { RUN_DEPS_FACTORY, RunDepsFactory } from './run-deps.factory';
@@ -44,6 +44,13 @@ export const SUITE_QUEUE = 'runtime-suites';
 export const SUITE_WORKFLOW = 'runtimeSuite';
 /** One workflow per suite run: a request delivered twice, or a retry with the same key, finds it. */
 export const suiteWorkflowId = (suiteRunId: string) => `suite:${suiteRunId}`;
+/**
+ * A Run's e2e suite stage (docs/runtime/e2e-suites.md 10.2): a workflow of its own on SUITE_QUEUE, enqueued by the Run's workflow
+ * (its child) and cancelled when the Run ends, so it counts against the suite caps and never holds the Run's queue slot.
+ */
+export const RUN_SUITE_WORKFLOW = 'runtimeRunSuite';
+/** The stage's workflow is the suite run its Run names: the same id on every replay, and the one `cancelSuite` (a PR's cancel) reaches. */
+export const runSuiteWorkflowId = (req: Pick<RuntimeRunRequested, 'organizationId' | 'runId'>) => suiteWorkflowId(suiteRunIdOfRun(req.organizationId, req.runId));
 export const ADMISSION_QUEUE = 'runtime-admissions';
 export const EXECUTION_QUEUE = 'runtime-executions';
 export const ADMISSION_WORKFLOW = 'runtimeAdmission';
@@ -65,6 +72,9 @@ interface SetupWorkflowOptions {
     admissionRef?: AdmissionRef;
     admissionBlocker?: { kind: 'resources' | 'platform'; signature: string; message: string };
 }
+/** A suite stage's DBOS status as its Run reads it when it stops it. */
+const stageWhere = (status: string | undefined): SuiteStageStopped =>
+    status === undefined ? 'absent' : status === 'ENQUEUED' || status === 'DELAYED' ? 'queued' : status === 'PENDING' ? 'running' : 'ended';
 const runRef = (req: Pick<RuntimeRunRequested, 'organizationId' | 'runId'>): AdmissionRef => ({ organizationId: req.organizationId, kind: 'run', key: req.runId });
 const terminalAdmission = (reason: AdmissionReason): StopState => reason === 'deadline' || reason === 'attempt_limit' ? 'timed_out' : reason === 'cancelled' ? 'cancelled' : 'errored';
 /** A Run the admission ended at its deadline or attempt limit never got room: Kodus's capacity, not a slow Run. */
@@ -119,6 +129,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
     private setupWorkflow?: (cmd: RuntimeEnvironmentSetupRequested, opts?: SetupWorkflowOptions) => Promise<unknown>;
     private admissionWorkflow?: (ref: AdmissionRef, generation: number) => Promise<void>;
     private suiteWorkflow?: (cmd: RuntimeSuiteRequested) => Promise<unknown>;
+    private runSuiteWorkflow?: (req: RuntimeRunRequested, input: { deadlineAt: string }) => Promise<unknown>;
     private sweeper?: NodeJS.Timeout;
     private lastRetentionAt = 0;
     launched = false;
@@ -200,6 +211,12 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         if (suite) {
             // The suite's steps are the service's own (`suite:start`, `suite:run`): a replay takes what it journalled.
             this.suiteWorkflow = DBOS.registerWorkflow(async (cmd: RuntimeSuiteRequested) => suite.run(cmd, dbosStep, { cancellationSignal: () => DBOS.stepStatus?.cancelSignal }), { name: SUITE_WORKFLOW });
+            // A Run's suite stage, on the same queue: the Run's own stage (its deps' `suite`) with the Run's canaries and deadline.
+            this.runSuiteWorkflow = DBOS.registerWorkflow(
+                async (req: RuntimeRunRequested, input: { deadlineAt: string }) =>
+                    runSuiteStage(req, { ...factory.forRun(req), step: dbosStep, cancellationSignal: () => DBOS.stepStatus?.cancelSignal }, input.deadlineAt),
+                { name: RUN_SUITE_WORKFLOW },
+            );
         }
         if (this.config.durableAdmission) {
             this.admissionWorkflow = DBOS.registerWorkflow(async (ref: AdmissionRef, generation: number) => this.admission!.attempt(ref, generation, {
@@ -348,6 +365,8 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         }
         await DBOS.cancelWorkflow(run.runId);
         if ((await DBOS.getWorkflowStatus(approvedRunWorkflowId(run.runId))) !== null) await DBOS.cancelWorkflow(approvedRunWorkflowId(run.runId));
+        // The Run's suite stage ends with it; a cancelled Run workflow can no longer stop it itself.
+        if (this.runSuiteWorkflow) await this.cancelSuite(suiteRunIdOfRun(run.organizationId, run.runId));
         return this.finalize(run, state, reason, false, timeoutCause);
     }
 
@@ -365,9 +384,36 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         return DBOS.retrieveWorkflow(runId).getResult();
     }
 
+    /**
+     * Where a Run enqueues its suite stage and stops it: the stage's workflow on SUITE_QUEUE, partitioned by the Run's org, its id
+     * the Run's suite run. Both calls run in the Run's workflow body, where DBOS records them (the enqueue as a child workflow).
+     * Absent when this worker has no suite queue or the Run's deps have no stage.
+     */
+    private suiteQueueFor(deps: Pick<RunDeps, 'suite'>): SuiteStageQueue | undefined {
+        const workflow = this.runSuiteWorkflow;
+        if (!workflow || !deps.suite) return undefined;
+        return {
+            start: async (req, input) => {
+                await DBOS.startWorkflow(workflow, { workflowID: runSuiteWorkflowId(req), queueName: SUITE_QUEUE, enqueueOptions: { queuePartitionKey: req.organizationId } })(req, input);
+            },
+            stop: async (req) => {
+                const id = runSuiteWorkflowId(req);
+                const where = stageWhere((await DBOS.getWorkflowStatus(id))?.status);
+                if (where === 'queued' || where === 'running') await DBOS.cancelWorkflow(id);
+                return where;
+            },
+        };
+    }
+
+    /** A Run's deps, with the suite queue when the Run has a stage. */
+    private withSuiteQueue<D extends Pick<RunDeps, 'suite'>>(deps: D): D & Pick<RunDeps, 'suiteQueue'> {
+        const suiteQueue = this.suiteQueueFor(deps);
+        return suiteQueue ? { ...deps, suiteQueue } : deps;
+    }
+
     private async executeRun(req: RuntimeRunRequested, opts: RunOptions): Promise<unknown> {
         const ref = opts.admissionRef;
-        if (!ref) return runRuntimeRun(req, { ...this.depsFactory.forRun(req), step: dbosStep, cancellationSignal: () => DBOS.stepStatus?.cancelSignal }, opts);
+        if (!ref) return runRuntimeRun(req, this.withSuiteQueue({ ...this.depsFactory.forRun(req), step: dbosStep, cancellationSignal: () => DBOS.stepStatus?.cancelSignal }), opts);
         if (!this.admission) throw new Error('admission coordinator unavailable');
         const executionId = opts.forkApproved ? approvedRunWorkflowId(req.runId) : req.runId;
         const decision = await dbosStep('admission:execute', () => this.admission!.begin(ref, executionId));
@@ -386,9 +432,9 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
                 completed = true;
                 return { state };
             }
-            const result = await runRuntimeRun(req, {
+            const result = await runRuntimeRun(req, this.withSuiteQueue({
                 ...this.depsFactory.forRun(req, decision.ticket), step: dbosStep, cancellationSignal: () => DBOS.stepStatus?.cancelSignal,
-            }, { ...opts, noCapacityWait: true, onRunEnded: finishOnce });
+            }), { ...opts, noCapacityWait: true, onRunEnded: finishOnce });
             completed = true;
             return result;
         } finally {

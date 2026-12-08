@@ -1,5 +1,5 @@
 import { EnvironmentRuntime, FakeEnvironmentRuntime, isBlocked } from '@libs/runtime/environment';
-import type { RuntimePublishRequested } from '@libs/runtime/run';
+import type { RuntimePublishRequested, RuntimeRunRequested, SuiteStageResult } from '@libs/runtime/run';
 import { InMemoryRunProjectionStore, InMemoryRunStreamStore } from '@libs/runtime/run/testing';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
@@ -10,7 +10,8 @@ import { CanaryGuardedLlmGateway, CanaryVault, HmacCanaryVault, isCanaryLeak } f
 import { IntentAuthor } from '../intent/intent-author';
 import { IntentClassifier } from '../intent/intent-classifier';
 import shopTurns from '../agent/fixtures/shop-orders.json';
-import type { RunClaims, RunDeps, RunLogEvent } from './ports';
+import type { RunClaims, RunDeps, RunLogEvent, SuiteStageQueue, SuiteStageStopped } from './ports';
+import { runSuiteStage } from './run-orchestrator';
 
 /**
  * The hub's claim rows, in memory: the environment below records a claim on
@@ -121,4 +122,73 @@ export function inMemoryRunDeps(opts: { env?: EnvironmentRuntime; turns?: Record
         log: { info: (e) => void logged.push(e), warn: (e) => void logged.push({ ...e, level: 'warn' }) },
     };
     return { deps, projection, stream, published, claims, env, llm, canaries, logged };
+}
+
+type QueuedStage = { req: RuntimeRunRequested; deadlineAt: string; state: 'queued' | 'running' | 'ended'; abort: AbortController; done?: Promise<SuiteStageResult | undefined> };
+
+/**
+ * The suite queue in memory (the engine's is DBOS's `runtime-suites`, `RunEngineService`): `start` holds the Run's suite stage as a
+ * workflow of its own and runs `runSuiteStage` beside the Run while the queue has room (`room`, the org's suite cap; past it the
+ * stage waits queued), with a step runner of its own, so none of its steps is a step of the Run. `stop` cancels it as
+ * DBOS.cancelWorkflow does: a queued stage never runs, a running one sees its cancel signal abort, and neither is waited for.
+ * The enqueue and the stop are recorded as steps of the Run (`suite:enqueue`, `suite:stop`), where the engine's DBOS calls take
+ * their places in the Run's workflow. Reads the Run's deps when it is called, so a test may change them after wiring it.
+ */
+export class InMemorySuiteQueue implements SuiteStageQueue {
+    readonly started: Array<{ runId: string; deadlineAt: string }> = [];
+    readonly stopped: Array<{ runId: string; where: SuiteStageStopped }> = [];
+    private readonly stages = new Map<string, QueuedStage>();
+
+    constructor(
+        private readonly deps: RunDeps,
+        private readonly opts: { room?: number } = {},
+    ) {}
+
+    async start(req: RuntimeRunRequested, input: { deadlineAt: string }): Promise<void> {
+        await this.deps.step('suite:enqueue', async () => {
+            if (this.stages.has(req.runId)) return;
+            this.started.push({ runId: req.runId, deadlineAt: input.deadlineAt });
+            this.stages.set(req.runId, { req, deadlineAt: input.deadlineAt, state: 'queued', abort: new AbortController() });
+            this.pump();
+        });
+    }
+
+    async stop(req: RuntimeRunRequested): Promise<SuiteStageStopped> {
+        return this.deps.step('suite:stop', async () => {
+            const stage = this.stages.get(req.runId);
+            const where: SuiteStageStopped = stage ? stage.state : 'absent';
+            if (stage && stage.state !== 'ended') {
+                stage.state = 'ended';
+                stage.abort.abort();
+                this.pump();
+            }
+            this.stopped.push({ runId: req.runId, where });
+            return where;
+        });
+    }
+
+    /** Resolves once the Run's stage has ended (its body returned or threw), or at once when it never ran. */
+    async settled(runId: string): Promise<SuiteStageResult | undefined> {
+        return this.stages.get(runId)?.done;
+    }
+
+    private pump(): void {
+        const room = this.opts.room ?? Infinity;
+        let running = [...this.stages.values()].filter((s) => s.state === 'running').length;
+        for (const stage of this.stages.values()) {
+            if (running >= room) return;
+            if (stage.state !== 'queued') continue;
+            stage.state = 'running';
+            running++;
+            const deps: RunDeps = { ...this.deps, step: (_name, fn) => fn(), cancellationSignal: () => stage.abort.signal };
+            const end = () => {
+                if (stage.state === 'running') stage.state = 'ended';
+                this.pump();
+            };
+            stage.done = runSuiteStage(stage.req, deps, stage.deadlineAt).then(
+                (r) => (end(), r),
+                () => (end(), undefined),
+            );
+        }
+    }
 }

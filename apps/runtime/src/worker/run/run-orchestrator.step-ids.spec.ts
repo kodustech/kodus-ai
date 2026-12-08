@@ -7,7 +7,7 @@ import { shopRunRequest } from '../../e2e/fixtures';
 import { devSealKey } from '../../testing/dev-seal-key';
 import { SCENARIOS } from '../../fake-cell/scenarios';
 import { HmacCanaryVault } from '../canary/canary';
-import { inMemoryRunDeps } from './testing';
+import { InMemorySuiteQueue, inMemoryRunDeps } from './testing';
 import { acquireRequest, finalizeStoppedRun, runRuntimeRun } from './run-orchestrator';
 
 // A resumed workflow replays its steps by id, in order (DBOS matches each
@@ -186,7 +186,7 @@ describe('a Run replayed from its recorded steps asks for the same step ids, eac
             },
         ],
         [
-            'a Run whose e2e suite runs beside it as one step of its own, started before the machines boot',
+            'a Run whose e2e suite runs beside it as a workflow of its own on the suite queue, enqueued before the machines boot',
             () => {
                 const req = shopRunRequest();
                 const suite = { mainSha: 'c'.repeat(40), repoToken: sealSecret('ghs_s0', devSealKey(), req.runId) };
@@ -196,6 +196,7 @@ describe('a Run replayed from its recorded steps asks for the same step ids, eac
                     (h) => {
                         // Its own inner steps are many and timed by the suite; none of them is a step of the Run.
                         h.deps.suite = { run: async (_r, step) => (await step('suite:start', async () => 1), await step('suite:run', async () => 2), { status: 'ran', state: 'passed' }) };
+                        h.deps.suiteQueue = new InMemorySuiteQueue(h.deps);
                     },
                 ];
             },
@@ -216,8 +217,10 @@ describe('a Run replayed from its recorded steps asks for the same step ids, eac
         expect(r.replayRan).toBe(0);
         expect(r.replay.state).toBe(r.first.state);
         if (/e2e suite/.test(_name)) {
-            expect(r.firstIds.filter((id) => id.startsWith('suite:'))).toEqual(['suite:stage']);
-            expect(r.firstIds.indexOf('suite:stage')).toBeLessThan(r.firstIds.indexOf('booting:at'));
+            // The enqueue and the stop take their places in the Run's workflow; the suite's own steps are its workflow's.
+            expect(r.firstIds.filter((id) => id.startsWith('suite:'))).toEqual(['suite:enqueue', 'suite:stop']);
+            expect(r.firstIds.indexOf('suite:enqueue')).toBeLessThan(r.firstIds.indexOf('booting:at'));
+            expect(r.firstIds[r.firstIds.length - 1]).toBe('suite:stop');
         }
     });
 });

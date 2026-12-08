@@ -6,7 +6,8 @@ import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
 import { isolatedDatabase } from '../../testing/isolated-database';
 import { InMemoryCommandStore, InMemoryDistributedLocks } from '../../shared/persistence/testing';
-import { RunEngineService, SUITE_WORKFLOW, suiteWorkflowId } from './run-engine.service';
+import type { SuiteStage, SuiteStageQueue } from '../run/ports';
+import { RUN_SUITE_WORKFLOW, RunEngineService, runSuiteWorkflowId, SUITE_WORKFLOW, suiteWorkflowId } from './run-engine.service';
 
 // The suite as a DBOS workflow of the real RunEngineService, against a real Postgres: the handler's start returns once DBOS
 // holds it, the same suite run starts once, and the work is journalled as the steps the service names.
@@ -35,9 +36,22 @@ const suite = {
         return step('suite:run', async () => ({ status: 'ran', suiteRunId: cmd.suiteRunId, state: 'passed', replayed: false }));
     },
 };
+/** A Run's suite stage (runtimeRunSuite) that runs until its workflow is cancelled: the Run ids whose stage started, and those that saw the cancel. */
+const stageStarted: string[] = [];
+const stageCancelled: string[] = [];
+const stage: SuiteStage = {
+    run: async (req, step, opts) =>
+        step('suite:run', async () => {
+            stageStarted.push(req.runId);
+            const signal = opts?.cancellationSignal?.();
+            await new Promise<void>((resolve) => (signal?.aborted ? resolve() : signal?.addEventListener('abort', () => resolve())));
+            stageCancelled.push(req.runId);
+            return { status: 'ran' as const, state: 'cancelled' as const };
+        }),
+};
 const engine = new RunEngineService(
     { databaseUrl: url, globalConcurrency: 4, partitionConcurrency: 2, suitePerOrg: 2, suiteConcurrency: 2, dbosLogLevel: 'warn', sweeper: false } as any,
-    { forRun: () => ({}) as any, forStop: () => ({}) as any, reap: async () => 0 },
+    { forRun: () => ({ suite: stage, canaries: { forRun: () => [] } }) as any, forStop: () => ({}) as any, reap: async () => 0 },
     new InMemoryRunProjectionStore(),
     new RuntimeMetrics(),
     new InMemoryCommandStore(),
@@ -98,6 +112,32 @@ const cmd = (id: string): RuntimeSuiteRequested => ({
         expect((await DBOS.getWorkflowStatus(workflowId))?.status).toBe('CANCELLED');
         // A suite that was never started has nothing to cancel.
         await expect(engine.cancelSuite('0b5c2f6e-6f1d-4c53-9a43-1d1f5f3a9c99')).resolves.toBeUndefined();
+    }, 60_000);
+
+    // docs/runtime/e2e-suites.md 10.2: a Run's suite stage is a workflow of its own on the suite queue, so the org's suite cap
+    // (RUNTIME_SUITE_PER_ORG, 2 here) holds it like any suite, and the stop its Run asks for cancels it, queued or running.
+    it("a Run's suite stage waits on the suite queue behind the org's cap, and its Run's stop cancels it, queued or running", async () => {
+        const queue = (engine as unknown as { suiteQueueFor(d: { suite?: SuiteStage }): SuiteStageQueue }).suiteQueueFor({ suite: stage });
+        const runReq = (n: number) => ({ runId: `0b5c2f6e-6f1d-4c53-9a43-1d1f5f3a9d0${n}`, organizationId: 'org-stage', suite: { mainSha: 'a'.repeat(40), repoToken: 'sealed:v1:x' } }) as any;
+        const [first, second, third] = [1, 2, 3].map(runReq);
+        for (const r of [first, second, third]) await queue.start(r, { deadlineAt: '2026-11-23T13:17:00.000Z' });
+        // The same Run asks again (a replay, a redelivery): the same workflow, nothing more on the queue.
+        await queue.start(first, { deadlineAt: '2026-11-23T13:17:00.000Z' });
+        for (let i = 0; i < 100 && stageStarted.length < 2; i++) await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setTimeout(r, 1_000));
+        expect(stageStarted.sort()).toEqual([first.runId, second.runId].sort());
+        const waiting = await DBOS.getWorkflowStatus(runSuiteWorkflowId(third));
+        expect(waiting).toMatchObject({ status: 'ENQUEUED', workflowName: RUN_SUITE_WORKFLOW, queueName: 'runtime-suites' });
+        // Its Run ends while it waits: cancelled, it never runs.
+        await expect(queue.stop(third)).resolves.toBe('queued');
+        await expect(queue.stop(first)).resolves.toBe('running');
+        await expect(queue.stop(second)).resolves.toBe('running');
+        for (let i = 0; i < 100 && stageCancelled.length < 2; i++) await new Promise((r) => setTimeout(r, 100));
+        expect(stageCancelled.sort()).toEqual([first.runId, second.runId].sort());
+        await new Promise((r) => setTimeout(r, 1_000));
+        expect(stageStarted).not.toContain(third.runId);
+        expect((await DBOS.getWorkflowStatus(runSuiteWorkflowId(third)))?.status).toBe('CANCELLED');
+        await expect(queue.stop(third)).resolves.toBe('ended');
     }, 60_000);
 
     it('has no suite to start when the worker has no suite service', async () => {
