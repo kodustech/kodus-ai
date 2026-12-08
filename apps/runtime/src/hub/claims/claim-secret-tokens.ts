@@ -79,6 +79,9 @@ export interface OpenBaoClaimTokensConfig {
     mount: string;
     /** PEM of the CA that signs OpenBao's certificate; undefined: the system roots. */
     ca?: string;
+    /** The hub's client certificate and key (PEM) for a listener with client_cert_required; undefined: none presented. */
+    clientCert?: string;
+    clientKey?: string;
     /** The hub's AppRole (kodus-runtime-hub): it mints and revokes, and reads no secret. */
     roleIdFile: string;
     secretIdFile: string;
@@ -105,8 +108,20 @@ export function loadOpenBaoClaimTokensConfig(env: NodeJS.ProcessEnv = process.en
     const mount = env.RUNTIME_OPENBAO_MOUNT?.trim() || CLAIM_SECRETS_MOUNT;
     if (mount !== CLAIM_SECRETS_MOUNT) throw new Error(`RUNTIME_OPENBAO_MOUNT must be ${CLAIM_SECRETS_MOUNT} (or unset): the shipped claim policies read that mount only`);
     const caFile = env.RUNTIME_OPENBAO_CA_FILE?.trim();
-    return { address: url.origin, mount, ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}), roleIdFile, secretIdFile, timeoutMs: 5_000,
+    return { address: url.origin, mount, ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}), ...openBaoClientCertificate(env), roleIdFile, secretIdFile, timeoutMs: 5_000,
         sweepEveryMs: requireEnvInt('RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS', env.RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS, CLAIM_TOKEN_SWEEP_DEFAULT_SECONDS, 30, 3600) * 1000 };
+}
+
+/**
+ * RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE: the client certificate the hub presents to an
+ * OpenBao listener that requires one (client_cert_required, prod). Both or neither; the key's text never reaches a log.
+ */
+function openBaoClientCertificate(env: NodeJS.ProcessEnv): { clientCert?: string; clientKey?: string } {
+    const certFile = env.RUNTIME_OPENBAO_CLIENT_CERT_FILE?.trim();
+    const keyFile = env.RUNTIME_OPENBAO_CLIENT_KEY_FILE?.trim();
+    if (!certFile && !keyFile) return {};
+    if (!certFile || !keyFile) throw new Error('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE go together');
+    return { clientCert: readFileSync(certFile, 'utf8'), clientKey: readFileSync(keyFile, 'utf8') };
 }
 
 /** The org segment of a store path and an entity's metadata: what the API writes and the injector reads. */
@@ -369,6 +384,8 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
                 {
                     method,
                     ca: this.config.ca,
+                    cert: this.config.clientCert,
+                    key: this.config.clientKey,
                     minVersion: 'TLSv1.2',
                     timeout: this.config.timeoutMs,
                     agent: false,

@@ -18,6 +18,9 @@ export interface OpenBaoSecretVaultConfig {
     mount: string;
     /** PEM of the CA that signs OpenBao's certificate; undefined: the system roots. */
     ca?: string;
+    /** The API's client certificate and key (PEM) for a listener with client_cert_required; undefined: none presented. */
+    clientCert?: string;
+    clientKey?: string;
     roleIdFile: string;
     secretIdFile: string;
     timeoutMs: number;
@@ -37,7 +40,12 @@ export function loadOpenBaoSecretVaultConfig(env: NodeJS.ProcessEnv = process.en
     const mount = env.RUNTIME_OPENBAO_MOUNT?.trim() || 'runtime-kv';
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(mount)) throw new Error('RUNTIME_OPENBAO_MOUNT is not a mount name');
     const caFile = env.RUNTIME_OPENBAO_CA_FILE?.trim();
-    return { address: url.origin, mount, ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}), roleIdFile, secretIdFile, timeoutMs: 5_000 };
+    // The client certificate a listener with client_cert_required (prod) asks for. Both or neither; the key never reaches a log.
+    const certFile = env.RUNTIME_OPENBAO_CLIENT_CERT_FILE?.trim();
+    const keyFile = env.RUNTIME_OPENBAO_CLIENT_KEY_FILE?.trim();
+    if (!certFile !== !keyFile) throw new Error('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE go together');
+    const client = certFile && keyFile ? { clientCert: readFileSync(certFile, 'utf8'), clientKey: readFileSync(keyFile, 'utf8') } : {};
+    return { address: url.origin, mount, ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}), ...client, roleIdFile, secretIdFile, timeoutMs: 5_000 };
 }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/;
@@ -182,6 +190,8 @@ export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
                 {
                     method,
                     ca: this.config.ca,
+                    cert: this.config.clientCert,
+                    key: this.config.clientKey,
                     minVersion: 'TLSv1.2',
                     timeout: this.config.timeoutMs,
                     agent: false,

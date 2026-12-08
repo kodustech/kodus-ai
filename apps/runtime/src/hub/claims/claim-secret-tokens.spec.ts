@@ -1,6 +1,10 @@
-import { chmodSync, mkdtempSync, writeFileSync } from 'fs';
+import { execFileSync } from 'child_process';
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { createServer, type Server } from 'https';
+import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import type { TLSSocket } from 'tls';
 
 import { CLAIM_ENVIRONMENT_POLICY, CLAIM_ORG_POLICY, CLAIM_TOKEN_MAX_REFS, CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, claimTokenTtlSeconds, loadOpenBaoClaimTokensConfig, OpenBaoClaimModelOutdatedError, OpenBaoClaimSecretTokens, processAccessorStore, startClaimSecretTokens, type ClaimTokenAccessorStore } from './claim-secret-tokens';
 
@@ -424,5 +428,55 @@ describe('loadOpenBaoClaimTokensConfig', () => {
         expect(() => loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_MOUNT: 'runtime-kv2' })).toThrow('RUNTIME_OPENBAO_MOUNT must be runtime-kv');
         expect(loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_MOUNT: ' runtime-kv ' })?.mount).toBe('runtime-kv');
         expect(loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_MOUNT: '' })?.mount).toBe('runtime-kv');
+    });
+});
+
+describe('the hub presents its client certificate to OpenBao (mTLS, client_cert_required)', () => {
+    /** A self-signed P-256 certificate for `cn` (SAN = cn), written as PEM files. */
+    const selfSigned = (cn: string) => {
+        const key = join(dir, `${cn}.key`);
+        const cert = join(dir, `${cn}.pem`);
+        execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', `/CN=${cn}`, '-addext', `subjectAltName=DNS:${cn}`], { stdio: 'ignore' });
+        chmodSync(key, 0o600);
+        return { cert, key, certPem: readFileSync(cert, 'utf8'), keyPem: readFileSync(key, 'utf8') };
+    };
+    const server = selfSigned('localhost');
+    const client = selfSigned('runtime-hub-openbao-client');
+    let bao: Server;
+    let origin = '';
+    const peers: string[] = [];
+
+    beforeAll(async () => {
+        // Like the prod listener: a client without a certificate from the client CA does not finish the handshake.
+        bao = createServer({ cert: server.certPem, key: server.keyPem, ca: client.certPem, requestCert: true, rejectUnauthorized: true }, (req, res) => {
+            peers.push(String((req.socket as TLSSocket).getPeerCertificate().subject?.CN ?? ''));
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ auth: { client_token: 'hub-session-token', lease_duration: 3600 }, data: { 'token/': { accessor: ACCESSOR } } }));
+        });
+        await new Promise<void>((resolve) => bao.listen(0, '127.0.0.1', resolve));
+        origin = `https://localhost:${(bao.address() as AddressInfo).port}`;
+    });
+    afterAll(() => new Promise<void>((resolve) => bao.close(() => resolve())));
+
+    const env = (extra: Record<string, string> = {}) => ({
+        RUNTIME_OPENBAO_ADDR: origin, RUNTIME_OPENBAO_ROLE_ID_FILE: roleIdFile, RUNTIME_OPENBAO_SECRET_ID_FILE: secretIdFile, RUNTIME_OPENBAO_CA_FILE: server.cert, ...extra,
+    });
+
+    it('reads the client certificate and key files, both or neither', () => {
+        expect(loadOpenBaoClaimTokensConfig(env())).not.toHaveProperty('clientCert');
+        const cfg = loadOpenBaoClaimTokensConfig(env({ RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert, RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }));
+        expect(cfg?.clientCert).toBe(client.certPem);
+        expect(cfg?.clientKey).toBe(client.keyPem);
+        expect(() => loadOpenBaoClaimTokensConfig(env({ RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert }))).toThrow('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE');
+        expect(() => loadOpenBaoClaimTokensConfig(env({ RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }))).toThrow('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE');
+    });
+
+    it('presents the certificate on every call, and without one the store refuses the handshake', async () => {
+        const withCert = new OpenBaoClaimSecretTokens(loadOpenBaoClaimTokensConfig(env({ RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert, RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }))!);
+        await withCert.checkModel();
+        expect(peers.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(peers)).toEqual(new Set(['runtime-hub-openbao-client']));
+
+        const without = new OpenBaoClaimSecretTokens(loadOpenBaoClaimTokensConfig(env())!);
+        await expect(without.checkModel()).rejects.toMatchObject({ code: 'unreachable' });
     });
 });
