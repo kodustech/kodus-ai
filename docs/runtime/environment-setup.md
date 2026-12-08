@@ -68,7 +68,7 @@ sequenceDiagram
   RUNTIME_SETUP_PER_ORG` (1 to 8, default 2) and partitioned by organization (`:189`, `:269`). In plain words: **up to
   two setups per organization run at a time by default**; the next setup of the same org waits for one to end, even
   for another environment. Setups of different
-  orgs run in parallel, up to `RUNTIME_SETUP_CONCURRENCY` (default 4, never above `RUNTIME_GLOBAL_CONCURRENCY`;
+  orgs run in parallel, up to `RUNTIME_SETUP_CONCURRENCY` (default 10, never above `RUNTIME_GLOBAL_CONCURRENCY`;
   `apps/runtime/src/worker/dbos/queue-limits.ts` `queueRegistrations`). Under durable admission the admission store
   holds the same limit (`globalSetups`, a setup past it waits as `setup_limit`).
 - With durable admission on, a setup is accepted by the admission store first (`run-engine.service.ts:245-262`),

@@ -135,8 +135,9 @@ export interface WorkerConfig extends RuntimeConfig {
     /** RUNTIME_BROKER_PREFETCH (1..100, default 10): unacked deliveries per lane (run, control). */
     brokerPrefetch: number;
     /**
-     * The Runtime Postgres pools. poolMax (RUNTIME_PG_POOL_MAX, 2..200, default 10) serves the stores and
-     * DBOS steps; lockPoolMax (two lanes of prefetch, plus the maintenance lock) holds the PR locks, so a
+     * The Runtime Postgres pools. poolMax (RUNTIME_PG_POOL_MAX, 2..1000) serves the stores and DBOS
+     * steps; its default is workflowSlotsPerReplica + PG_POOL_HEADROOM, and the worker refuses to boot
+     * with a smaller explicit value; lockPoolMax (two lanes of prefetch, plus the maintenance lock) holds the PR locks, so a
      * lock holder never waits on its own pool for a second connection. connectionTimeoutMs
      * (RUNTIME_PG_CONNECTION_TIMEOUT_MS, 100..60000, default 5000): a wait for a connection fails instead of hanging.
      */
@@ -155,8 +156,10 @@ export interface WorkerConfig extends RuntimeConfig {
      */
     setupPerOrg: number;
     /**
-     * RUNTIME_SETUP_CONCURRENCY (1..64, default 4, never above RUNTIME_GLOBAL_CONCURRENCY): setups
-     * that run at once across the app. A setup builds and bakes on a cell at full size and may ask
+     * RUNTIME_SETUP_CONCURRENCY (1..64, default 10, never above RUNTIME_GLOBAL_CONCURRENCY): setups
+     * that run at once across the app. 10 lets ~50 orgs onboarding at once (one setup each) clear in
+     * about 5 rounds instead of 13 at 4, and under durable admission, where setups share the execution
+     * slots with Runs, keeps setups to half of the default global 20. A setup builds and bakes on a cell at full size and may ask
      * the LLM for a recipe; it waits its turn on the setup queue, or as setup_limit under durable admission.
      */
     setupConcurrency: number;
@@ -169,9 +172,10 @@ export interface WorkerConfig extends RuntimeConfig {
     /** RUNTIME_SUITE_BASELINE_CADENCE_HOURS (1..720, default 24): main goes no longer than this without a full suite run; between them a baseline runs only when the suite digest or the coverage map needs it (docs/runtime/e2e-suites.md 7.2). */
     suiteBaselineCadenceHours: number;
     /**
-     * RUNTIME_WORKER_CONCURRENCY (1..global, default min(10, RUNTIME_GLOBAL_CONCURRENCY)): Runs and
-     * setups one replica runs at once, so one replica never takes every global slot while its
-     * Postgres pool (RUNTIME_PG_POOL_MAX) serves a share of them.
+     * RUNTIME_WORKER_CONCURRENCY (1..global, default RUNTIME_GLOBAL_CONCURRENCY): workflows one replica
+     * runs at once on each machine-work queue (Runs, setups, suites; DBOS applies it per queue). The
+     * default lets a single replica use every global slot; with N replicas set it to about global / N.
+     * The store pool (RUNTIME_PG_POOL_MAX) is sized from it (workflowSlotsPerReplica).
      */
     workerConcurrency: number;
     /**
@@ -475,6 +479,49 @@ function executorIdOf(env: Env, productionImage: boolean): string | undefined {
     return id;
 }
 
+/**
+ * Store pool connections kept beside one per workflow: the sweeper and maintenance tick, the broker
+ * handlers' reads (the PR locks have their own pool), the evidence server and projection reads.
+ */
+export const PG_POOL_HEADROOM = 4;
+
+/** The concurrency knobs one replica's queues are sized from (worker/dbos/queue-limits.ts). */
+type ReplicaSlotSettings = Pick<WorkerConfig, 'globalConcurrency' | 'durableAdmission' | 'setupConcurrency' | 'suiteConcurrency' | 'workerConcurrency'> & {
+    admission: Pick<WorkerConfig['admission'], 'attemptConcurrency'>;
+};
+
+/**
+ * The workflows one worker replica may run at once, as queueRegistrations sizes its DBOS queues:
+ * RUNTIME_WORKER_CONCURRENCY applies to each machine-work queue (Runs, setups, suites; under durable
+ * admission Runs and setups share the execution queue), and the admission and finalize attempts have
+ * no per-replica limit. Each may hold a store pool connection at once; the suite queue is counted
+ * whether or not this worker has a suite service.
+ */
+export function workflowSlotsPerReplica(c: ReplicaSlotSettings): number {
+    const replica = (global: number) => Math.min(c.workerConcurrency, global);
+    const suites = replica(Math.min(c.suiteConcurrency, c.globalConcurrency));
+    if (c.durableAdmission) return replica(c.globalConcurrency) + suites + 2 * c.admission.attemptConcurrency;
+    return replica(c.globalConcurrency) + replica(Math.min(c.setupConcurrency, c.globalConcurrency)) + suites;
+}
+
+/**
+ * RUNTIME_PG_POOL_MAX: default workflowSlotsPerReplica + PG_POOL_HEADROOM; an explicit value
+ * below that is refused at boot, since workflows past the pool wait for a connection and fail
+ * after RUNTIME_PG_CONNECTION_TIMEOUT_MS.
+ */
+function storePoolMax(env: Env, c: ReplicaSlotSettings): number {
+    const needed = Math.max(2, workflowSlotsPerReplica(c) + PG_POOL_HEADROOM);
+    const poolMax = boundedInt(env, 'RUNTIME_PG_POOL_MAX', needed, 2, 1000);
+    if (poolMax < needed) {
+        throw new Error(
+            `RUNTIME_PG_POOL_MAX (${poolMax}) is below the ${needed} connections this replica's workflows need ` +
+                `(${workflowSlotsPerReplica(c)} at once from RUNTIME_WORKER_CONCURRENCY, RUNTIME_GLOBAL_CONCURRENCY, RUNTIME_SETUP_CONCURRENCY, RUNTIME_SUITE_CONCURRENCY` +
+                `${c.durableAdmission ? ' and RUNTIME_ADMISSION_ATTEMPT_CONCURRENCY' : ''}, plus ${PG_POOL_HEADROOM} headroom): raise it, unset it, or lower RUNTIME_WORKER_CONCURRENCY`,
+        );
+    }
+    return poolMax;
+}
+
 export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
     const base = loadRuntimeConfig(env);
     if (base.durableAdmission && env.RUNTIME_SWEEPER === 'false') throw new Error('RUNTIME_DURABLE_ADMISSION requires RUNTIME_SWEEPER for durable repair');
@@ -503,7 +550,11 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
     const evidenceStore = z.enum(['file', 's3']).parse(env.RUNTIME_EVIDENCE_STORE || 'file');
     const brokerRetryDelayMs = retrySetting(env, 'RUNTIME_COMMAND_RETRY_DELAY_MS', 'WORKFLOW_QUEUE_WORKER_RETRY_DELAY_MS', 1000, 1, 60_000);
     const brokerPrefetch = boundedInt(env, 'RUNTIME_BROKER_PREFETCH', 10, 1, 100);
-    const setupConcurrency = Math.min(boundedInt(env, 'RUNTIME_SETUP_CONCURRENCY', 4, 1, 64), base.globalConcurrency);
+    const setupConcurrency = Math.min(boundedInt(env, 'RUNTIME_SETUP_CONCURRENCY', 10, 1, 64), base.globalConcurrency);
+    const suiteConcurrency = Math.min(boundedInt(env, 'RUNTIME_SUITE_CONCURRENCY', 4, 1, 64), base.globalConcurrency);
+    const workerConcurrency = boundedInt(env, 'RUNTIME_WORKER_CONCURRENCY', base.globalConcurrency, 1, base.globalConcurrency);
+    const attemptConcurrency = boundedInt(env, 'RUNTIME_ADMISSION_ATTEMPT_CONCURRENCY', 8, 1, 128);
+    const poolMax = storePoolMax(env, { globalConcurrency: base.globalConcurrency, durableAdmission: base.durableAdmission, setupConcurrency, suiteConcurrency, workerConcurrency, admission: { attemptConcurrency } });
     const queueTimeoutMs = boundedInt(env, 'RUNTIME_QUEUE_TIMEOUT_MS', 30 * 60_000, 5 * 60_000, 4 * 60 * 60_000);
     const isolationMinimum = IsolationMinimumSchema.parse(env.RUNTIME_ISOLATION_MINIMUM || (base.productionImage ? 'kernel' : 'any'));
     const microvmRepos = microvmReposOf(env.RUNTIME_MICROVM_REPOS);
@@ -512,7 +563,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
         ...base,
         brokerPrefetch,
         pg: {
-            poolMax: boundedInt(env, 'RUNTIME_PG_POOL_MAX', 10, 2, 200),
+            poolMax,
             lockPoolMax: 2 * brokerPrefetch + 1,
             connectionTimeoutMs: boundedInt(env, 'RUNTIME_PG_CONNECTION_TIMEOUT_MS', 5000, 100, 60_000),
         },
@@ -531,7 +582,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
             maxPayloadBytes: boundedInt(env, 'RUNTIME_ADMISSION_MAX_PAYLOAD_BYTES', ADMISSION_BYTE_LIMITS.maxPayloadBytes, 1024, 64 * 1024 * 1024),
             globalBacklogBytes: boundedInt(env, 'RUNTIME_ADMISSION_GLOBAL_BACKLOG_BYTES', ADMISSION_BYTE_LIMITS.globalBacklogBytes, 1024, 1024 * 1024 * 1024),
             orgBacklogBytes: boundedInt(env, 'RUNTIME_ADMISSION_ORG_BACKLOG_BYTES', ADMISSION_BYTE_LIMITS.orgBacklogBytes, 1024, 1024 * 1024 * 1024),
-            attemptConcurrency: boundedInt(env, 'RUNTIME_ADMISSION_ATTEMPT_CONCURRENCY', 8, 1, 128),
+            attemptConcurrency,
             attemptPerOrg: boundedInt(env, 'RUNTIME_ADMISSION_ATTEMPT_ORG_CONCURRENCY', 1, 1, 16),
             globalSetups: setupConcurrency,
             retryMs: boundedInt(env, 'RUNTIME_ADMISSION_RETRY_MS', 5000, 100, 60_000),
@@ -542,10 +593,10 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
         setupPerOrg: boundedInt(env, 'RUNTIME_SETUP_PER_ORG', 2, 1, 8),
         setupConcurrency,
         suitePerOrg: boundedInt(env, 'RUNTIME_SUITE_PER_ORG', 2, 1, 8),
-        suiteConcurrency: Math.min(boundedInt(env, 'RUNTIME_SUITE_CONCURRENCY', 4, 1, 64), base.globalConcurrency),
+        suiteConcurrency,
         suiteMaxHosts: boundedInt(env, 'RUNTIME_SUITE_MAX_HOSTS', 8, 1, 16),
         suiteBaselineCadenceHours: boundedInt(env, 'RUNTIME_SUITE_BASELINE_CADENCE_HOURS', 24, 1, 720),
-        workerConcurrency: boundedInt(env, 'RUNTIME_WORKER_CONCURRENCY', Math.min(10, base.globalConcurrency), 1, base.globalConcurrency),
+        workerConcurrency,
         roundSnapshots: flag01(env, 'RUNTIME_ROUND_SNAPSHOTS', '1'),
         capacityWaitMaxMs: boundedInt(env, 'RUNTIME_CAPACITY_WAIT_MAX_MS', 30 * 60_000, 0, 30 * 60_000),
         queueTimeoutMs,

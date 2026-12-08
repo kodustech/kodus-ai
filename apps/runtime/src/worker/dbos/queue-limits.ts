@@ -46,10 +46,11 @@ function limited(global: number, partition: number | undefined, worker: number |
 }
 
 /**
- * The worker's DBOS queues and their limits. A replica runs at most workerConcurrency Runs
- * and setups at once, so one replica cannot take every global slot while its Postgres
- * pool (RUNTIME_PG_POOL_MAX) serves a share of them. Setups, which build and bake on a cell
- * at full size and may ask the LLM for a recipe, have a global limit of their own.
+ * The worker's DBOS queues and their limits. A replica runs at most workerConcurrency workflows
+ * on each machine-work queue; the store pool (RUNTIME_PG_POOL_MAX) is sized from what these
+ * queues allow one replica (workflowSlotsPerReplica in shared/config.ts, kept equal by
+ * queue-limits.spec.ts). Setups, which build and bake on a cell at full size and may ask the
+ * LLM for a recipe, have a global limit of their own.
  */
 export function queueRegistrations(c: QueueLimitSettings, names: { execution: string; admission: string; finalize: string; runs: string; setups: string; suites?: string }): Registration[] {
     const suites = suiteQueue(c, names.suites);

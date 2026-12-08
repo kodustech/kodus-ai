@@ -71,7 +71,7 @@ Order for an incident: org stop, check `runtime_runs` terminal, then the revert 
 | LLM tokens per setup | 1,600,000 | `RUNTIME_LLM_MAX_TOKENS_PER_SETUP` (`:78`) | API | recipe author stops |
 | Manual Runs per PR per 24 h (`@kody runtime`, Run again, Run on this PR) | 10 | none: constant `COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY` (`libs/runtime/api/domain/trigger-rules.ts:173`), code change | product worker | skip `comment_runs_per_day_reached` |
 | Org concurrency | 2 | `RUNTIME_ORG_CONCURRENCY` (`config.ts:342`) | worker | Runs queue |
-| Global concurrency | 20 | `RUNTIME_GLOBAL_CONCURRENCY` (`:343`); worker replica `RUNTIME_WORKER_CONCURRENCY` (default min(10, global)) | worker | Runs queue |
+| Global concurrency | 20 | `RUNTIME_GLOBAL_CONCURRENCY` (`:343`); worker replica `RUNTIME_WORKER_CONCURRENCY` (default global) | worker | Runs queue |
 | Shared claims per org | 8 | `RUNTIME_ORG_SHARED_CLAIM_CAP` (`:344`) | hub, worker | `org_capacity` wait |
 | Machine minutes per org per UTC day | 10,000 | `RUNTIME_MACHINE_MINUTES_PER_ORG_DAY` (`:345`; 0 = unlimited, counted) | hub | claims refused `machine_minutes_exhausted`; org can lower via `PATCH /runtime/settings/machine-minutes` |
 | Queue wait | 30 min | `RUNTIME_QUEUE_TIMEOUT_MS` (5 min to 4 h, `:481`) | worker | Run state `timed_out` "N min in the queue"; the PR check is `neutral`, "No capacity to run in time" (nothing ran, not the PR's fault) |
