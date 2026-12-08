@@ -593,6 +593,8 @@ describe('GitHub installation linking', () => {
                                 base.organizationAndTeamData,
                             authMode: 'token',
                             host: undefined,
+                            networkCode: 'ECONNRESET',
+                            hostRequest: '/user',
                         },
                     },
                 ],

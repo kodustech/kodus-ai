@@ -454,8 +454,10 @@ describe('BitbucketDataCenterService.createAuthIntegration', () => {
         expect(metadata).toEqual({
             organizationAndTeamData: ORG,
             host: HOST,
+            hostStatus: 401,
             reason: expect.stringContaining('(401)'),
         });
+        expect(JSON.stringify(metadata)).not.toContain('test-secret');
         // What the logger writes for that error keeps the status only.
         const line = writtenError(logged);
         expect(JSON.parse(line).err.response).toEqual({ status: 401 });

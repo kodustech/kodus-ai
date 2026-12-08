@@ -325,11 +325,113 @@ describe('toIntegrationLinkError', () => {
         const err = fail({
             status: 500,
             request: {},
+            response: { status: 500 },
             cause: fail({ status: 401, request: {} }),
         });
 
         expect(toIntegrationLinkError(err, 'GitHub')).toBe(err);
     });
+
+    it.each([
+        'UND_ERR_SOCKET',
+        'UND_ERR_CONNECT_TIMEOUT',
+        'UND_ERR_HEADERS_TIMEOUT',
+        'UND_ERR_BODY_TIMEOUT',
+    ])(
+        'answers a connection fetch dropped (%s) with a worded 503, not a host 500',
+        (code) => {
+            // octokit's shape: RequestError(500) -> fetch's TypeError -> undici's error.
+            const err = fail(
+                {
+                    status: 500,
+                    request: {
+                        method: 'GET',
+                        url: 'https://ghes.example.test',
+                    },
+                    cause: Object.assign(new TypeError('fetch failed'), {
+                        cause: fail({ code }, 'other side closed'),
+                    }),
+                },
+                'other side closed',
+            );
+
+            const mapped = toIntegrationLinkError(
+                err,
+                'GitHub',
+            ) as HttpException;
+
+            expect(mapped).toBeInstanceOf(ServiceUnavailableException);
+            expect(mapped.message).toBe(
+                `Kodus could not reach the GitHub host (${code}). Try again in a few minutes, and check that the host accepts connections from Kodus.`,
+            );
+            expect(mapped.cause).toBe(err);
+        },
+    );
+
+    it.each([
+        [
+            'octokit, a fetch failure with no known code',
+            fail({ status: 500, request: { method: 'GET', url: '/user' } }),
+            'GitHub',
+        ],
+        [
+            // The bitbucket client keeps only the message of the fetch error.
+            'the Bitbucket Cloud client, the network error discarded',
+            fail(
+                {
+                    status: 500,
+                    headers: {},
+                    error: undefined,
+                    request: { method: 'GET', url: '/2.0/user' },
+                },
+                'request to https://api.bitbucket.org/2.0/user failed, reason: ',
+            ),
+            'Bitbucket Cloud',
+        ],
+    ])(
+        'answers a request the host never answered (%s) with a worded 503',
+        (_shape, err, provider) => {
+            const mapped = toIntegrationLinkError(
+                err,
+                provider,
+            ) as HttpException;
+
+            expect(mapped).toBeInstanceOf(ServiceUnavailableException);
+            expect(mapped.message).toBe(
+                `Kodus could not reach the ${provider} host. Try again in a few minutes, and check that the host accepts connections from Kodus.`,
+            );
+            expect(mapped.cause).toBe(err);
+        },
+    );
+
+    it.each([
+        [
+            'octokit',
+            fail({ status: 500, request: {}, response: { status: 500 } }),
+        ],
+        [
+            'the Bitbucket Cloud client',
+            fail({
+                status: 500,
+                request: {},
+                headers: { 'content-type': 'application/json' },
+                error: { error: { message: 'boom' } },
+            }),
+        ],
+        [
+            'fetch Response headers',
+            fail({
+                status: 500,
+                request: {},
+                headers: new Headers({ 'content-type': 'application/json' }),
+            }),
+        ],
+    ])(
+        "leaves a host's own 500 (%s) to the exception filter",
+        (_client, err) => {
+            expect(toIntegrationLinkError(err, 'GitHub')).toBe(err);
+        },
+    );
 });
 
 describe('isIntegrationLinkRefusal', () => {
@@ -422,7 +524,7 @@ describe('logIntegrationLinkFailure', () => {
                     message: 'Failed to create GitLab integration',
                     context: 'GitlabService',
                     error: original,
-                    metadata,
+                    metadata: { ...metadata, networkCode: 'ECONNRESET' },
                 },
             ],
         ]);
@@ -454,9 +556,215 @@ describe('logIntegrationLinkFailure', () => {
                     message: 'GitHub integration refused',
                     context: 'GithubService',
                     error: original,
-                    metadata: { ...metadata, reason: answer.message },
+                    metadata: {
+                        ...metadata,
+                        hostStatus: 401,
+                        reason: answer.message,
+                    },
                 },
             ],
         ]);
+    });
+    // The stored log record keeps only an error's name, message and stack, so
+    // what the host answered travels as named fields.
+    describe('host details', () => {
+        const details = (err: Error) => {
+            const log = logger();
+            logIntegrationLinkFailure(log, {
+                provider: 'GitHub',
+                context: 'GithubService',
+                err,
+                linkError: toIntegrationLinkError(err, 'GitHub'),
+                metadata,
+            });
+            const [call] = [...log.warn.mock.calls, ...log.error.mock.calls];
+            const {
+                organizationAndTeamData: _org,
+                reason: _reason,
+                ...rest
+            } = call[0].metadata;
+            return rest;
+        };
+
+        it('names the request octokit sent, without its query', () => {
+            const err = fail({
+                status: 404,
+                request: {
+                    method: 'GET',
+                    url: 'https://ghes.example.test/api/v3/orgs/acme/repos?per_page=100',
+                },
+                response: { status: 404 },
+            });
+
+            expect(details(err)).toEqual({
+                hostStatus: 404,
+                hostRequest:
+                    'GET https://ghes.example.test/api/v3/orgs/acme/repos',
+            });
+        });
+
+        it("joins axios's base URL and path the way axios does, without credentials or query", () => {
+            const err = fail({
+                config: {
+                    method: 'get',
+                    baseURL: 'https://kodus:pw@git.example.test/api/v4/',
+                    url: '/projects?private_token=abc#top',
+                },
+                request: {},
+                response: { status: 403 },
+            });
+
+            expect(details(err)).toEqual({
+                hostStatus: 403,
+                hostRequest: 'GET https://git.example.test/api/v4/projects',
+            });
+        });
+
+        it('takes an absolute axios URL as it is', () => {
+            const err = fail({
+                config: {
+                    method: 'post',
+                    baseURL: 'https://ignored.example.test',
+                    url: 'https://gitlab.example.test/oauth/token?code=abc',
+                },
+                request: {},
+                response: { status: 401 },
+            });
+
+            expect(details(err).hostRequest).toBe(
+                'POST https://gitlab.example.test/oauth/token',
+            );
+        });
+
+        it('drops the credentials of a protocol-relative URL', () => {
+            const err = fail({
+                config: {
+                    method: 'get',
+                    url: '//kodus:pw@git.example.test/api/v4/user?private_token=abc',
+                },
+                request: {},
+                response: { status: 401 },
+            });
+
+            expect(details(err).hostRequest).toBe(
+                'GET //git.example.test/api/v4/user',
+            );
+        });
+
+        it('keeps only the path of a URL with no host', () => {
+            const err = fail({
+                config: { method: 'get', url: '/user?token=abc#x' },
+                request: {},
+                response: { status: 401 },
+            });
+
+            expect(details(err).hostRequest).toBe('GET /user');
+        });
+
+        it("reads the request of a fetch client's cause (gitbeaker)", () => {
+            const err = fail({
+                cause: {
+                    request: new Request(
+                        'https://gitlab.example.test/api/v4/user?x=1',
+                    ),
+                    response: { status: 401 },
+                },
+            });
+
+            expect(details(err)).toEqual({
+                hostStatus: 401,
+                hostRequest: 'GET https://gitlab.example.test/api/v4/user',
+            });
+        });
+
+        it('names the network code, and no host status, for a connection that dropped', () => {
+            const err = fail({
+                status: 500,
+                request: {
+                    method: 'GET',
+                    url: 'https://ghes.example.test/api/v3/user',
+                },
+                cause: Object.assign(new TypeError('fetch failed'), {
+                    cause: fail({ code: 'UND_ERR_SOCKET' }),
+                }),
+            });
+
+            expect(details(err)).toEqual({
+                networkCode: 'UND_ERR_SOCKET',
+                hostRequest: 'GET https://ghes.example.test/api/v3/user',
+            });
+        });
+
+        it('gives no host status for a request the host never answered', () => {
+            const err = fail({
+                status: 500,
+                request: { method: 'GET', url: 'https://api.example.test/u' },
+            });
+
+            expect(details(err)).toEqual({
+                hostRequest: 'GET https://api.example.test/u',
+            });
+        });
+
+        it('carries when a rate limit lifts', () => {
+            const err = fail({
+                status: 403,
+                request: { method: 'GET', url: 'https://api.github.com/user' },
+                response: {
+                    status: 403,
+                    headers: {
+                        'x-ratelimit-remaining': '0',
+                        'x-ratelimit-reset': '1796770000',
+                        'retry-after': '120',
+                        'x-github-request-id': 'kept-out',
+                    },
+                },
+            });
+
+            expect(details(err)).toEqual({
+                hostStatus: 403,
+                hostRequest: 'GET https://api.github.com/user',
+                retryAfter: '120',
+                rateLimitReset: new Date(1796770000 * 1000).toISOString(),
+            });
+        });
+
+        it("reads GitLab's rate-limit reset header", () => {
+            const err = fail({
+                cause: {
+                    response: {
+                        status: 429,
+                        headers: new Headers({
+                            'ratelimit-reset': '1796770000',
+                        }),
+                    },
+                },
+            });
+
+            expect(details(err)).toEqual({
+                hostStatus: 429,
+                rateLimitReset: new Date(1796770000 * 1000).toISOString(),
+            });
+        });
+
+        it('leaves out a rate-limit reset no date can hold, and still logs', () => {
+            const err = fail({
+                status: 429,
+                request: { method: 'GET', url: 'https://api.github.com/user' },
+                response: {
+                    status: 429,
+                    headers: { 'x-ratelimit-reset': '1e20' },
+                },
+            });
+
+            expect(details(err)).toEqual({
+                hostStatus: 429,
+                hostRequest: 'GET https://api.github.com/user',
+            });
+        });
+
+        it('adds nothing for a fault of our own', () => {
+            expect(details(new TypeError('boom'))).toEqual({});
+        });
     });
 });
