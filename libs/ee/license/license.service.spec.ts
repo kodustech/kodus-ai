@@ -284,23 +284,23 @@ describe('LicenseService.unassignLicenses', () => {
             await service.unassignLicenses(orgTeam, ['a', 'b'], 'FORGEJO'),
         ).toEqual({ revoked: ['a'], failed: ['b'] });
         expect(warn).toHaveBeenCalledTimes(1);
-        expect(warn).toHaveBeenCalledWith(
-            expect.objectContaining({
-                message: 'Billing refused to release the seats',
-                metadata: expect.objectContaining({
-                    organizationId: 'org-1',
-                    teamId: 'team-1',
-                    gitTool: 'forgejo',
-                    failedGitIds: ['b'],
-                    refusals: [
-                        {
-                            gitId: 'b',
-                            reason: 'invalid input value for enum',
-                        },
-                    ],
-                }),
-            }),
-        );
+        expect(warn).toHaveBeenCalledWith({
+            message: 'Billing refused to release the seats',
+            context: 'LicenseService',
+            serviceName: 'LicenseService unassignLicenses',
+            metadata: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                gitTool: 'forgejo',
+                failedGitIds: ['b'],
+                refusals: [
+                    {
+                        gitId: 'b',
+                        reason: 'invalid input value for enum',
+                    },
+                ],
+            },
+        });
     });
 
     it('does not warn when billing releases every seat', async () => {
@@ -367,24 +367,24 @@ describe('LicenseService.assignLicense', () => {
             false,
         );
         expect(warn).toHaveBeenCalledTimes(1);
-        expect(warn).toHaveBeenCalledWith(
-            expect.objectContaining({
-                message: 'Billing refused the seat',
-                metadata: expect.objectContaining({
-                    organizationId: 'org-1',
-                    teamId: 'team-1',
-                    integrationId: 'conn-1',
-                    userGitId: '7',
-                    gitTool: 'forgejo',
-                    refusals: [
-                        {
-                            gitId: '7',
-                            reason: 'invalid input value for enum billing.user_licenses_git_tool_enum: "forgejo"',
-                        },
-                    ],
-                }),
-            }),
-        );
+        expect(warn).toHaveBeenCalledWith({
+            message: 'Billing refused the seat',
+            context: 'LicenseService',
+            serviceName: 'LicenseService assignLicense',
+            metadata: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                integrationId: 'conn-1',
+                userGitId: '7',
+                gitTool: 'forgejo',
+                refusals: [
+                    {
+                        gitId: '7',
+                        reason: 'invalid input value for enum billing.user_licenses_git_tool_enum: "forgejo"',
+                    },
+                ],
+            },
+        });
     });
 
     it('returns false without a refusal warn when the billing call throws', async () => {
