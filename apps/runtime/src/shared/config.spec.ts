@@ -136,14 +136,24 @@ describe('runtime config', () => {
         for (const bad of ['-1', '1800001', '1.5', 'soon'])
             expect(() => loadWorkerConfig({ ...base, RUNTIME_CAPACITY_WAIT_MAX_MS: bad })).toThrow(/RUNTIME_CAPACITY_WAIT_MAX_MS/);
     });
-    it('times a Run out after 30 min in the queue unless RUNTIME_QUEUE_TIMEOUT_MS says otherwise, between 5 min and 4 h (P16)', () => {
+    // A 50-org burst at the default 20 Runs at once is three waves; a Run holds its slot up to 45 min (plus up to 30 min for
+    // room on a host), so the last wave starts within ~90 min. 30 min timed out the tail of every burst as "no capacity".
+    it('times a Run out after 2 h in the queue unless RUNTIME_QUEUE_TIMEOUT_MS says otherwise, between 5 min and 4 h (P16)', () => {
         const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
-        expect(loadWorkerConfig(base).queueTimeoutMs).toBe(30 * 60_000);
+        expect(loadWorkerConfig(base).queueTimeoutMs).toBe(2 * 60 * 60_000);
+        expect(loadWorkerConfig({ ...base, RUNTIME_QUEUE_TIMEOUT_MS: '1800000' }).queueTimeoutMs).toBe(30 * 60_000);
         expect(loadWorkerConfig({ ...base, RUNTIME_QUEUE_TIMEOUT_MS: '7200000' }).queueTimeoutMs).toBe(2 * 60 * 60_000);
         for (const bad of ['299999', '14400001', '1.5', 'later'])
             expect(() => loadWorkerConfig({ ...base, RUNTIME_QUEUE_TIMEOUT_MS: bad })).toThrow(/RUNTIME_QUEUE_TIMEOUT_MS/);
         // Durable admission waits as long as the queue does.
         expect(loadWorkerConfig({ ...base, RUNTIME_QUEUE_TIMEOUT_MS: '7200000' }).admission.waitMs).toBe(2 * 60 * 60_000);
+    });
+    it('gives durable admission enough attempts to last the queue budget unless RUNTIME_ADMISSION_MAX_ATTEMPTS says otherwise', () => {
+        const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
+        // 2 h of 5 s retries: 360 attempts (the old default) ran out at 30 min, before the deadline.
+        expect(loadWorkerConfig(base).admission.maxAttempts).toBe(1440);
+        expect(loadWorkerConfig({ ...base, RUNTIME_QUEUE_TIMEOUT_MS: '1800000' }).admission.maxAttempts).toBe(360);
+        expect(loadWorkerConfig({ ...base, RUNTIME_ADMISSION_MAX_ATTEMPTS: '50' }).admission.maxAttempts).toBe(50);
     });
     it('asks every Run and setup claim at least kernel isolation in the production image, any elsewhere, unless RUNTIME_ISOLATION_MINIMUM says otherwise (F4)', () => {
         const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };

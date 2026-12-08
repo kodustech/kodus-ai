@@ -31,6 +31,8 @@ export type Env = Record<string, string | undefined>;
 
 /** What the hub admits a code sandbox that asks no size at, on a cell that does not say (RUNTIME_SANDBOX_MEMORY_MB). */
 export const DEFAULT_SANDBOX_MEMORY_MB = 2048;
+/** RUNTIME_QUEUE_TIMEOUT_MS's default, 2 h (WorkerConfig.queueTimeoutMs says why). */
+export const DEFAULT_QUEUE_TIMEOUT_MS = 2 * 60 * 60_000;
 
 export interface RuntimeConfig {
     /** Opt-in durable admission; enable on both hub and worker after release validation. */
@@ -182,13 +184,14 @@ export interface WorkerConfig extends RuntimeConfig {
     /**
      * RUNTIME_CAPACITY_WAIT_MAX_MS (0..1800000, default 1800000, 30 min): the longest a Run side waits
      * for room on a host (no free slot, no memory, the org's cap); past it the Run ends timed_out with
-     * the no_capacity card. Never more than what is left of the Run's 30 min queue budget; 0: no wait.
+     * the no_capacity card. Never more than what is left of the Run's queue budget; 0: no wait.
      */
     capacityWaitMaxMs: number;
     /**
-     * RUNTIME_QUEUE_TIMEOUT_MS (300000..14400000, default 1800000, 30 min): how long a Run may wait in
-     * the queue (behind its org's RUNTIME_ORG_CONCURRENCY and RUNTIME_GLOBAL_CONCURRENCY) before it
-     * ends timed_out. Raise it with the concurrency for bursts larger than an org's slots clear in it.
+     * RUNTIME_QUEUE_TIMEOUT_MS (300000..14400000, default 7200000, 2 h): how long a Run may wait in
+     * the queue (behind its org's RUNTIME_ORG_CONCURRENCY and RUNTIME_GLOBAL_CONCURRENCY, oldest
+     * first) before it ends timed_out. 2 h: a 50-org burst at the default 20 Runs at once is three
+     * waves, and a Run holds its slot up to 45 min, so the last wave starts within ~90 min.
      */
     queueTimeoutMs: number;
     /**
@@ -504,7 +507,8 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
     const brokerRetryDelayMs = retrySetting(env, 'RUNTIME_COMMAND_RETRY_DELAY_MS', 'WORKFLOW_QUEUE_WORKER_RETRY_DELAY_MS', 1000, 1, 60_000);
     const brokerPrefetch = boundedInt(env, 'RUNTIME_BROKER_PREFETCH', 10, 1, 100);
     const setupConcurrency = Math.min(boundedInt(env, 'RUNTIME_SETUP_CONCURRENCY', 4, 1, 64), base.globalConcurrency);
-    const queueTimeoutMs = boundedInt(env, 'RUNTIME_QUEUE_TIMEOUT_MS', 30 * 60_000, 5 * 60_000, 4 * 60 * 60_000);
+    const queueTimeoutMs = boundedInt(env, 'RUNTIME_QUEUE_TIMEOUT_MS', DEFAULT_QUEUE_TIMEOUT_MS, 5 * 60_000, 4 * 60 * 60_000);
+    const admissionRetryMs = boundedInt(env, 'RUNTIME_ADMISSION_RETRY_MS', 5000, 100, 60_000);
     const isolationMinimum = IsolationMinimumSchema.parse(env.RUNTIME_ISOLATION_MINIMUM || (base.productionImage ? 'kernel' : 'any'));
     const microvmRepos = microvmReposOf(env.RUNTIME_MICROVM_REPOS);
     const executorId = executorIdOf(env, base.productionImage);
@@ -527,14 +531,15 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
             perOrgWaiting: boundedInt(env, 'RUNTIME_ADMISSION_ORG_WAITING', 100, 1, 10_000),
             globalExecuting: base.globalConcurrency,
             perOrgExecuting: Math.min(base.partitionConcurrency, base.globalConcurrency),
-            maxAttempts: boundedInt(env, 'RUNTIME_ADMISSION_MAX_ATTEMPTS', 360, 1, 3600),
+            // Enough retries to last the queue budget (a fixed 360 ran out at 30 min of 5 s retries).
+            maxAttempts: boundedInt(env, 'RUNTIME_ADMISSION_MAX_ATTEMPTS', Math.min(3600, Math.ceil(queueTimeoutMs / admissionRetryMs)), 1, 3600),
             maxPayloadBytes: boundedInt(env, 'RUNTIME_ADMISSION_MAX_PAYLOAD_BYTES', ADMISSION_BYTE_LIMITS.maxPayloadBytes, 1024, 64 * 1024 * 1024),
             globalBacklogBytes: boundedInt(env, 'RUNTIME_ADMISSION_GLOBAL_BACKLOG_BYTES', ADMISSION_BYTE_LIMITS.globalBacklogBytes, 1024, 1024 * 1024 * 1024),
             orgBacklogBytes: boundedInt(env, 'RUNTIME_ADMISSION_ORG_BACKLOG_BYTES', ADMISSION_BYTE_LIMITS.orgBacklogBytes, 1024, 1024 * 1024 * 1024),
             attemptConcurrency: boundedInt(env, 'RUNTIME_ADMISSION_ATTEMPT_CONCURRENCY', 8, 1, 128),
             attemptPerOrg: boundedInt(env, 'RUNTIME_ADMISSION_ATTEMPT_ORG_CONCURRENCY', 1, 1, 16),
             globalSetups: setupConcurrency,
-            retryMs: boundedInt(env, 'RUNTIME_ADMISSION_RETRY_MS', 5000, 100, 60_000),
+            retryMs: admissionRetryMs,
             leaseMs: boundedInt(env, 'RUNTIME_ADMISSION_LEASE_MS', 30_000, 30_000, 120_000),
             // A durable request waits for its execution as long as a Run waits in the queue.
             waitMs: queueTimeoutMs,

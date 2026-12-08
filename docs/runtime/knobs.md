@@ -21,7 +21,7 @@ Silent degradations first (nothing refuses to start; a core path just gets worse
 | 9 | Cell `-gvisor-mem-limit` empty = 4g, `-gvisor-max-builds` 0 = half the CPUs (`config.go:429,442`) | Large Go or JS builds hit the 4g default; build concurrency halves on small hosts | set per host class |
 | 10 | Cell `-gvisor-sandbox-image` empty, `-sandbox-pool` 0, `-gvisor-browser-image` empty, `-preview` false, `-gvisor-claim-limits` off | No code sandboxes (custom agents, sandbox claims), browser probes refused with `browser_unavailable`, no previews, no aggregate CPU/memory cgroup between tenants | set what the host class is meant to serve |
 | 11 | Worker `RUNTIME_LLM_GATEWAY_URL` unset (`config.ts`) | Recorded responses instead of a real LLM; `RUNTIME_PLANNER_HOST=worker` refuses to start without it | the product gateway URL |
-| 12 | `RUNTIME_ORG_CONCURRENCY` 2, `RUNTIME_GLOBAL_CONCURRENCY` 20, `RUNTIME_WORKER_CONCURRENCY` min(10, global), `RUNTIME_QUEUE_TIMEOUT_MS` 30 min | One org never runs more than 2 Runs at once; bursts queue and end `timed_out` after 30 min | raise with host capacity |
+| 12 | `RUNTIME_ORG_CONCURRENCY` 2, `RUNTIME_GLOBAL_CONCURRENCY` 20, `RUNTIME_WORKER_CONCURRENCY` min(10, global), `RUNTIME_QUEUE_TIMEOUT_MS` 2 h | One org never runs more than 2 Runs at once; bursts queue oldest first (the queue line) and end `timed_out` after 2 h | raise with host capacity |
 | 13 | `RUNTIME_ISOLATION_MINIMUM` is `kernel` in the production image | A cell or pool below kernel isolation (local-docker, fake) is never placed; claims wait and end `no_capacity` | keep it; make pools satisfy it (`labels.isolation`) |
 | 14 | API `RUNTIME_DATABASE_READ_URL` unset (`libs/runtime/api/infrastructure/runtime-api.config.ts:105`) | Cell reader answers 503 and the egress reader reads nothing | the read-only Runtime Postgres URL |
 | 15 | `RUNTIME_RUN_TOKEN_SECRET` unset and `RUNTIME_ENABLED` unset (`libs/runtime-publish/runtime-feature.ts:10`) | The product runs no Runtime at all: no consumers, no outbox rows, no Run can be enqueued | set the secret (or `RUNTIME_ENABLED=true`) |
@@ -387,7 +387,7 @@ Loaders: hub `loadRuntimeConfig`, worker `loadWorkerConfig` (includes the hub se
 | `RUNTIME_SUITE_BASELINE_CADENCE_HOURS` | `apps/runtime/src/shared/config.ts:520` | worker | int 1..720, 24 | main goes no longer than this without a full suite run | no |
 | `RUNTIME_ROUND_SNAPSHOTS` | `apps/runtime/src/shared/config.ts:522` | worker | 0\|1, 1 | each Run side keeps its ready claim as a round snapshot; resets restore it | no (on) |
 | `RUNTIME_CAPACITY_WAIT_MAX_MS` | `apps/runtime/src/shared/config.ts:523` | worker | int 0..1800000, 1800000 | longest a Run side waits for room on a host, then ends timed_out with no_capacity; 0: no wait | tune |
-| `RUNTIME_QUEUE_TIMEOUT_MS` | `apps/runtime/src/shared/config.ts:481` | worker | int 300000..14400000, 1800000 | how long a Run may wait in the queue before timed_out | tune for bursts |
+| `RUNTIME_QUEUE_TIMEOUT_MS` | `apps/runtime/src/shared/config.ts:481` | worker | int 300000..14400000, 7200000 (2 h) | how long a Run may wait in the queue before timed_out. 2 h: a 50-org burst at the default 20 Runs at once is three waves, a Run holds its slot up to 45 min, so the last wave starts within ~90 min (30 min, the old default, timed out every burst's tail as "no capacity") | tune for bursts |
 | `RUNTIME_DBOS_RETENTION_DAYS` | `apps/runtime/src/shared/config.ts:526` | worker | int 8..3650, 30 | hourly retention deletes terminal DBOS workflows older than this | no |
 | `RUNTIME_RUN_RETENTION_DAYS` | `apps/runtime/src/shared/config.ts:527` | worker | int 30..3650, 365 | hourly retention deletes ended Run projection rows older than this | no |
 | `RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT` | `apps/runtime/src/shared/config.ts:528` | worker, API | int 0..100, 50 | share of measured changed lines a green Run must run to stay green; 0 never downgrades | no |
@@ -398,7 +398,7 @@ Loaders: hub `loadRuntimeConfig`, worker `loadWorkerConfig` (includes the hub se
 | `RUNTIME_ENV_SESSION_PORT` | `apps/runtime/src/shared/config.ts:548` | worker | int >= 1, unset = off | env-session listener the API /mcp/env tools call | if /mcp/env is used |
 | `RUNTIME_ADMISSION_GLOBAL_WAITING` | `apps/runtime/src/shared/config.ts:499` | worker | int 1..10000, 1000 | durable admission: waiting requests across the app | no |
 | `RUNTIME_ADMISSION_ORG_WAITING` | `apps/runtime/src/shared/config.ts:500` | worker | int 1..10000, 100 | durable admission: waiting requests per org | no |
-| `RUNTIME_ADMISSION_MAX_ATTEMPTS` | `apps/runtime/src/shared/config.ts:503` | worker | int 1..3600, 360 | durable admission: attempts per request | no |
+| `RUNTIME_ADMISSION_MAX_ATTEMPTS` | `apps/runtime/src/shared/config.ts:503` | worker | int 1..3600, ceil(`RUNTIME_QUEUE_TIMEOUT_MS` / `RUNTIME_ADMISSION_RETRY_MS`) capped at 3600 (1440 at the defaults) | durable admission: attempts per request; the default lasts the queue budget (a fixed 360 ran out at 30 min) | no |
 | `RUNTIME_ADMISSION_MAX_PAYLOAD_BYTES` | `apps/runtime/src/shared/config.ts:504` | worker | int 1024..64MiB, contract default | durable admission: payload size cap | no |
 | `RUNTIME_ADMISSION_GLOBAL_BACKLOG_BYTES` | `apps/runtime/src/shared/config.ts:505` | worker | int 1024..1GiB, contract default | durable admission: backlog bytes, app | no |
 | `RUNTIME_ADMISSION_ORG_BACKLOG_BYTES` | `apps/runtime/src/shared/config.ts:506` | worker | int 1024..1GiB, contract default | durable admission: backlog bytes, per org | no |
@@ -616,7 +616,8 @@ Not configurable at runtime; change in code and release. Where an env var overri
 
 | Constant | Where | Value | Effect |
 |---|---|---|---|
-| `QUEUE_TIMEOUT_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:109` | 30 min | default of RUNTIME_QUEUE_TIMEOUT_MS (env wins); Run queued longer ends timed_out |
+| `QUEUE_TIMEOUT_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:109` | 30 min | fallback for a RunDeps without `queueTimeoutMs` (tests); the worker always passes RUNTIME_QUEUE_TIMEOUT_MS (default `DEFAULT_QUEUE_TIMEOUT_MS`, 2 h, `apps/runtime/src/shared/config.ts`) |
+| `QUEUE_LINE_EVERY_MS` | `apps/runtime/src/worker/dbos/run-engine.service.ts` | 2 s | how often each replica releases the Runs queue line (also after every enqueue); one replica at a time (lock `runtime-worker/queue-line`). Non-durable path only |
 | `RUN_TIMEOUT_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:123` | 45 min | booting/testing budget of a Run |
 | `SUITE_STAGE_MARGIN_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:125` | 5 min | time a Run keeps for exercised read, verdict and publish after the suite stage |
 | `BASE_FIRST_MAX_MS / BASE_FIRST_POLL_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:346` | 20 s / 1 s | how long the PR side waits for the base side to start first |
