@@ -324,7 +324,7 @@ function explainPair(base: string, pr: string, blocks: ChangeBlock[], key?: stri
     return undefined;
 }
 
-const wordsOf = (text: string) => text.match(/[A-Za-z0-9_$]+/g) ?? [];
+const wordsOf = (text: string): string[] => text.match(/[A-Za-z0-9_$]+/g) ?? [];
 const stringsOf = (code: string) => segmentsOf(code).filter((s) => s.string).map((s) => s.text);
 
 /**

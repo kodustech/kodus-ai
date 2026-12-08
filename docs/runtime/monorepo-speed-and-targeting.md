@@ -477,6 +477,13 @@ healthy round, the same rounds `responseDiffOf` already reads.
   (`explainedArrays`, `:192`), as today;
 - by the diff's text: the existing intended-change rule for string leaves (`intended-change.ts`: removed and added in one
   block, distinctive, in code reachable by the route) applied to the leaf's two values instead of the whole field.
+- by the diff adding the key (2026-12-08, kr-shop #50): an *added* leaf, or a JSON field only the PR answers, whose key
+  an added row of a reachable file names in key position (`discountCents: discount`) or puts into a string literal a
+  removed row of the same block held (a query's column list gaining `status`), with no removed row of that file holding
+  the key (`explainAddedKey`). It applies to the whole decision too (`decideIntendedChange`): a finding whose every
+  difference is such an addition is the PR's intended change (`intendedBy: 'diff'`). Never explained: a removed field
+  or leaf, a changed value, an element a list gains (an index-only leaf), a key under 3 characters, a word that only
+  shows in a new message, and the status (a 201 that becomes 409 needs a held assertion).
 Everything else is *undescribed*. Reading is whole segments, never substrings, so `/share/*` cannot be "read" by an
 assertion about `shares`.
 
