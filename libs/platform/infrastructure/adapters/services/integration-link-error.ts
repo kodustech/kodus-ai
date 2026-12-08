@@ -233,9 +233,23 @@ export function isIntegrationLinkRefusal(err: unknown): err is HttpException {
 }
 
 /**
+ * The host error behind an answer this module mapped (kept as `cause`), or
+ * undefined for an answer our own code raised. The logger keeps an error's
+ * own fields, never its cause, so the cause is what gets logged.
+ */
+export function hostErrorBehind(linkError: unknown): Error | undefined {
+    return linkError instanceof HttpException &&
+        linkError.cause instanceof Error
+        ? linkError.cause
+        : undefined;
+}
+
+/**
  * One log per failed link: a refusal as a warning with the reason the user
- * sees, a fault as an error with the original error. `metadata` must carry
- * named fields only: link params hold tokens.
+ * sees, a fault as an error, each with what the host said when there was a
+ * host error behind it. A token link's own catch may have mapped the error
+ * already, so `err` can be the answer itself. `metadata` must carry named
+ * fields only: link params hold tokens.
  */
 export function logIntegrationLinkFailure(
     logger: Pick<SimpleLogger, 'warn' | 'error'>,
@@ -248,10 +262,12 @@ export function logIntegrationLinkFailure(
     },
 ): void {
     const { provider, context, err, linkError, metadata } = params;
+    const hostError = hostErrorBehind(linkError);
     if (isIntegrationLinkRefusal(linkError)) {
         logger.warn({
             message: `${provider} integration refused`,
             context,
+            ...(hostError && { error: hostError }),
             metadata: { ...metadata, reason: linkError.message },
         });
         return;
@@ -259,7 +275,7 @@ export function logIntegrationLinkFailure(
     logger.error({
         message: `Failed to create ${provider} integration`,
         context,
-        error: err,
+        error: hostError ?? err,
         metadata,
     });
 }

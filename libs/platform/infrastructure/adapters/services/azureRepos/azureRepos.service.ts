@@ -3257,7 +3257,9 @@ export class AzureReposService implements Omit<
                 });
 
                 if (!res.success) {
-                    throw new BadRequestException(res.status);
+                    throw new BadRequestException(
+                        'Azure DevOps shows no repositories this token can read in the organization. Check the organization name and that the token has the Code (Read) scope.',
+                    );
                 }
             }
 
@@ -3370,54 +3372,40 @@ export class AzureReposService implements Omit<
         return user ?? null;
     }
 
+    /**
+     * Whether the token reads a repository in the organization. A host error
+     * is thrown, not read as "no repositories": the link words what Azure
+     * DevOps said (a refused token, an unknown organization).
+     */
     private async checkRepositoryPermissions(params: {
         token: string;
         orgUrl: string;
         orgName: string;
     }) {
-        try {
-            const projects = await this.azureReposRequestHelper.getProjects({
-                orgName: params.orgName,
-                token: params.token,
-            });
+        const projects = await this.azureReposRequestHelper.getProjects({
+            orgName: params.orgName,
+            token: params.token,
+        });
 
-            const repositories = [];
-
-            for (const project of projects) {
-                const prjectRepositories =
-                    await this.azureReposRequestHelper.getRepositories({
-                        orgName: params.orgName,
-                        token: params.token,
-                        projectId: project.id,
-                    });
-
-                repositories.push(...prjectRepositories);
-            }
-
-            if (repositories.length === 0) {
+        for (const project of projects) {
+            const projectRepositories =
+                await this.azureReposRequestHelper.getRepositories({
+                    orgName: params.orgName,
+                    token: params.token,
+                    projectId: project.id,
+                });
+            if (projectRepositories?.length) {
                 return {
-                    success: false,
-                    status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
+                    success: true,
+                    status: CreateAuthIntegrationStatus.SUCCESS,
                 };
             }
-
-            return {
-                success: true,
-                status: CreateAuthIntegrationStatus.SUCCESS,
-            };
-        } catch (error) {
-            this.logger.error({
-                message:
-                    'Failed to list repositories when creating integration',
-                context: this.checkRepositoryPermissions.name,
-                error: error,
-                metadata: { params },
-            });
-            return {
-                success: false,
-                status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
-            };
         }
+
+        return {
+            success: false,
+            status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
+        };
     }
 
     async handleIntegration(

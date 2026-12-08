@@ -1,6 +1,5 @@
 import {
     getGithubTokenConfig,
-    getGithubTokenErrorMessage,
     isValidGithubEnterpriseUrl,
     resolveGithubTokenHost,
 } from "./github-token-config";
@@ -87,20 +86,6 @@ describe("github-token-config", () => {
             expect(
                 isValidGithubEnterpriseUrl("ftp://github.acme.internal"),
             ).toBe(false);
-        });
-    });
-
-    describe("getGithubTokenErrorMessage", () => {
-        it("returns a host-aware message in self-hosted mode", () => {
-            expect(getGithubTokenErrorMessage({ selfHosted: true })).toBe(
-                "Invalid Token or GitHub Enterprise URL",
-            );
-        });
-
-        it("returns the token-only message in cloud mode", () => {
-            expect(getGithubTokenErrorMessage({ selfHosted: false })).toBe(
-                "Invalid Token",
-            );
         });
     });
 });

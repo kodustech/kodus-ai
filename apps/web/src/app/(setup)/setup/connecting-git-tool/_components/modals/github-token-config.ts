@@ -8,10 +8,6 @@ type ResolveGithubTokenHostParams = {
     selfHostedUrl?: string;
 };
 
-type GetGithubTokenErrorMessageParams = {
-    selfHosted: boolean;
-};
-
 export const getGithubTokenConfig = ({
     githubEnterpriseServerPatEnabled,
 }: GithubTokenConfigParams) => ({
@@ -41,8 +37,3 @@ export const isValidGithubEnterpriseUrl = (url: string) => {
         return false;
     }
 };
-
-export const getGithubTokenErrorMessage = ({
-    selfHosted,
-}: GetGithubTokenErrorMessageParams) =>
-    selfHosted ? "Invalid Token or GitHub Enterprise URL" : "Invalid Token";
