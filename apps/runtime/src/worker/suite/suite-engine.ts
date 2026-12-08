@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+
 import { cleanMainExecution } from './pg-suite-main-results';
 import type { PgSuiteQuarantine } from './pg-suite-quarantine';
 import { SUITE_ARTIFACT_BUDGET_BYTES } from '@libs/runtime/contracts/evidence';
@@ -319,6 +321,9 @@ const answered = (r: StepResult | EnvError): r is StepResult => 'transport' in r
 
 /** `{specs}` filled: Cypress takes a comma list, Playwright the files as arguments. */
 export const fillSpecs = (config: Pick<SuiteConfig, 'runner' | 'command'>, specs: readonly string[]): string => config.command.replace(/\{specs\}/g, specs.join(config.runner === 'cypress' ? ',' : ' '));
+
+/** A short name of a pulled batch, the same for the same specs: it keeps a replayed pull's step ids apart from an earlier one's. */
+const batchTag = (specs: readonly string[]): string => createHash('sha256').update(specs.join('\n')).digest('hex').slice(0, 8);
 
 /** A runner reports a spec relative to its own directory or to the repository; the planned path is the one that is stored. */
 function plannedNameOf(reported: string, planned: ReadonlySet<string>): string {
@@ -1080,12 +1085,17 @@ export class SuiteEngine {
             // The recipe's spec cap bounds the pull: one spec that hangs must not hold the shard up to its own cap.
             const capMs = batchCapMs(batch.length, inputs.config.specTimeoutMs);
             const budget = capMs !== undefined && capMs < left ? capMs : left;
+            // The key names the batch, not only its number: a replayed step (the worker restarted mid-pass) counts from 0 again but
+            // pulls other specs, and the cell refuses a step id it saw with another command (step_conflict), which ended every shard
+            // at its first pull and left the queue to the fresh host (dev 2026-12-08, suite 45c59a93).
+            const tag = batchTag(batch);
             const ran = this.collectsCoverage(ctx)
-                ? await this.runWithCoverage(ctx, claimId, shard.shard, ordered[0], `${req.suiteRunId}-${shard.shard}-c${n}`, budget, beat)
-                : await this.runSpecs(ctx, { claimId, shard: shard.shard }, 'shard', ordered, `${req.suiteRunId}-${shard.shard}-q${n}`, { timeoutMs: budget, crashRetries: 1, clear: false, beat });
+                ? await this.runWithCoverage(ctx, claimId, shard.shard, ordered[0], `${req.suiteRunId}-${shard.shard}-c${n}-${tag}`, budget, beat)
+                : await this.runSpecs(ctx, { claimId, shard: shard.shard }, 'shard', ordered, `${req.suiteRunId}-${shard.shard}-q${n}-${tag}`, { timeoutMs: budget, crashRetries: 1, clear: false, beat });
             // The cap ended it (not the shard's cap or the deadline): what the runner had not started goes back to the others.
             // Only the command's own timeout at the pull's cap counts: a runner that exited, a gate wait or a crash retry never does.
-            const returned = budget < left && ran.timedOut ? await this.giveBackAfterCap(ctx, shard, ran, ordered) : [];
+            // At the shard's own cap what it did not run goes back too: a sibling with time left takes it instead of the fresh host.
+            const returned = !ran.timedOut ? [] : budget < left ? await this.giveBackAfterCap(ctx, shard, ran, ordered) : ran.survived ? [] : await this.handBackAtShardCap(ctx, shard, ran);
             for (const [spec, r] of ran.done) shard.done.set(spec, r);
             for (const [spec, why] of ran.missing) shard.missing.set(spec, why);
             if (ran.cause) shard.cause = ran.cause;
@@ -1124,6 +1134,23 @@ export class SuiteEngine {
         const back = inOrder ? await q.giveBack(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, specs) : (await q.release(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, new Date(this.d.clock.now()), specs)).requeued;
         for (const spec of back) {
             ran.missing.delete(spec);
+            shard.planned = shard.planned.filter((s) => s !== spec);
+        }
+        return back;
+    }
+
+    /**
+     * The shard's own cap stopped its pull: the specs it did not finish go back to the queue (each spends the attempt it was handed
+     * out with, since the runner may have been in any of them) and a sibling still inside its cap runs them. What has no attempt
+     * left stays `not_run` here. Returns the specs that went back.
+     */
+    private async handBackAtShardCap(ctx: RunCtx, shard: ShardRun, ran: Ran): Promise<string[]> {
+        const specs = [...ran.missing].filter(([, why]) => why === 'not_run').map(([spec]) => spec);
+        if (specs.length === 0) return [];
+        const back = (await this.d.queue!.release(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, new Date(this.d.clock.now()), specs)).requeued;
+        for (const spec of back) {
+            ran.missing.delete(spec);
+            ctx.shardCapped.delete(spec);
             shard.planned = shard.planned.filter((s) => s !== spec);
         }
         return back;

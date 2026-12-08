@@ -540,6 +540,10 @@ export class FakeSuiteCell {
     private readonly xml = new Map<string, string>();
     private readonly attempts = new Map<string, number>();
     private readonly lost = new Set<string>();
+    /** The command each step id was first sent with: the cell refuses a step id it saw with another command (step_conflict, S-30). */
+    readonly stepCommands = new Map<string, string>();
+    /** Step ids refused because they came back with another command. */
+    readonly stepConflicts: string[] = [];
 
     constructor(
         private readonly clock: { now(): number; sleep?(ms: number): Promise<void> },
@@ -579,6 +583,12 @@ export class FakeSuiteCell {
         const claim = this.claims.get(claimId);
         if (!claim || claim.released) return { code: 'lease_expired' };
         this.execServices.push({ stepId: req.stepId, ...(req.service !== undefined ? { service: req.service } : {}) });
+        const seen = this.stepCommands.get(req.stepId);
+        if (seen !== undefined && seen !== req.command) {
+            this.stepConflicts.push(req.stepId);
+            return { stepId: req.stepId, exitCode: -1, stdout: '', stderr: 'step_conflict', truncated: false, durationMs: 0, transport: 'lost' };
+        }
+        this.stepCommands.set(req.stepId, req.command);
         if (req.service !== undefined && this.world.refusesService) return { code: 'exec_service_unavailable' };
         const ok = (stdout: string): StepResult => ({ stepId: req.stepId, exitCode: 0, stdout, stderr: '', truncated: false, durationMs: 1, transport: 'ok' });
         if (req.stepId.includes(':probe:')) {
