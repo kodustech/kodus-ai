@@ -69,12 +69,20 @@ export class PgSuiteBaselineRequests {
         );
     }
 
-    /** The command was issued: the request is no longer queued. Only the organization's own request moves. */
-    async markStarted(organizationId: string, environmentId: string, mainSha: string): Promise<void> {
-        await this.pool.query(
-            `UPDATE runtime.runtime_suite_baseline_requests SET state = 'started', started_at = now(), updated_at = now()
-              WHERE organization_id = $1 AND environment_id = $2 AND main_sha = $3 AND state = 'queued'`,
+    /**
+     * The command was issued: the request is no longer queued. Only the organization's own request moves. Returns false when a newer
+     * main commit superseded it before its workflow started (it waited behind other suites): that workflow runs nothing.
+     */
+    async markStarted(organizationId: string, environmentId: string, mainSha: string): Promise<boolean> {
+        const r = await this.pool.query(
+            `WITH moved AS (
+               UPDATE runtime.runtime_suite_baseline_requests SET state = 'started', started_at = now(), updated_at = now()
+                WHERE organization_id = $1 AND environment_id = $2 AND main_sha = $3 AND state = 'queued' RETURNING state)
+             SELECT (SELECT state FROM moved) AS moved,
+                    (SELECT state FROM runtime.runtime_suite_baseline_requests WHERE organization_id = $1 AND environment_id = $2 AND main_sha = $3) AS state`,
             [organizationId, environmentId, mainSha],
         );
+        const row = r.rows[0] as { moved?: string | null; state?: string | null } | undefined;
+        return !(row && !row.moved && row.state === 'superseded');
     }
 }

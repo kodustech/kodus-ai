@@ -1,3 +1,4 @@
+import { suitePriorityOf } from './run-engine.service';
 import { MACHINE_QUEUE_POLL_MS, queueRegistrations } from './queue-limits';
 
 const names = { execution: 'runtime-executions', admission: 'runtime-admissions', finalize: 'runtime-admission-finalizers', runs: 'runtime-runs', setups: 'runtime-setups' };
@@ -55,5 +56,14 @@ describe('queueRegistrations', () => {
         expect(durable['runtime-suites']).toEqual(q['runtime-suites']);
         // Without the names or the limits, no suite queue exists.
         expect(Object.keys(Object.fromEntries(queueRegistrations(settings, names)))).not.toContain('runtime-suites');
+    });
+});
+
+describe('the suite queue order', () => {
+    it("dequeues a PR's suite (CI or a Run's) before a main baseline or a shadow run, which wait behind it", () => {
+        expect(suitePriorityOf('ci')).toBe(0);
+        expect(suitePriorityOf('run')).toBe(0);
+        expect(suitePriorityOf('baseline')).toBeGreaterThan(suitePriorityOf('ci'));
+        expect(suitePriorityOf('shadow')).toBeGreaterThan(suitePriorityOf('ci'));
     });
 });

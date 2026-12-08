@@ -41,6 +41,12 @@ export const SETUP_QUEUE = 'runtime-setups';
 export const SETUP_WORKFLOW = 'runtimeEnvironmentSetup';
 /** E2E suite runs (docs/runtime/e2e-suites.md section 11): their own queue, RUNTIME_SUITE_PER_ORG per org at a time, so a suite that holds several hosts for tens of minutes never takes a Run's or a setup's slot. */
 export const SUITE_QUEUE = 'runtime-suites';
+
+/**
+ * A PR's suite (CI mode, a Run's) is dequeued before a main baseline or a shadow run: a person waits on the PR's check, while a
+ * baseline only refreshes what main does. DBOS dequeues lower values first; the order within one priority stays first in, first out.
+ */
+export const suitePriorityOf = (mode: RuntimeSuiteRequested['mode']): number => (mode === 'baseline' || mode === 'shadow' ? 10 : 0);
 export const SUITE_WORKFLOW = 'runtimeSuite';
 /** One workflow per suite run: a request delivered twice, or a retry with the same key, finds it. */
 export const suiteWorkflowId = (suiteRunId: string) => `suite:${suiteRunId}`;
@@ -317,7 +323,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         const handle = await DBOS.startWorkflow(this.suiteWorkflow, {
             workflowID: suiteWorkflowId(cmd.suiteRunId),
             queueName: SUITE_QUEUE,
-            enqueueOptions: { queuePartitionKey: cmd.organizationId },
+            enqueueOptions: { queuePartitionKey: cmd.organizationId, priority: suitePriorityOf(cmd.mode) },
         })(cmd);
         return handle.workflowID;
     }

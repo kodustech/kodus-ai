@@ -122,7 +122,7 @@ export type SuiteServiceResult =
     /** The engine ran (or had run: `replayed`); `state` is the run's. */
     | { status: 'ran'; suiteRunId: string; state: SuiteRunState; replayed: boolean; /** A canary was found in an artifact (the Run that holds the suite halts). */ leaked?: boolean }
     /** The environment has no suite to run: no run row. */
-    | { status: 'off'; reason: 'no_suite' | 'baseline_disabled' | 'baseline_lazy' }
+    | { status: 'off'; reason: 'no_suite' | 'baseline_disabled' | 'baseline_lazy' | 'baseline_superseded' }
     /** The run could not start; it ended neutral, with the reason. */
     | { status: 'unavailable'; suiteRunId: string; state: 'neutral'; reason: 'template_missing' | 'no_host' | 'list_failed' | 'no_repository' | 'no_specs'; blocker?: string };
 
@@ -190,7 +190,11 @@ export class SuiteService {
 
     private async start(cmd: RuntimeSuiteRequested): Promise<Started | Extract<SuiteServiceResult, { status: 'off' }>> {
         // The baseline request is answered once a workflow holds it, whatever the recipe says: it is not asked for again.
-        if (cmd.mode === 'baseline' && !cmd.fullBaseline) await this.d.baselineRequests?.markStarted(cmd.organizationId, cmd.environmentId, cmd.mainSha).catch(() => undefined);
+        if (cmd.mode === 'baseline' && !cmd.fullBaseline) {
+            // A newer main commit superseded the request while this workflow waited in the queue: main has moved on, nothing runs.
+            const current = await this.d.baselineRequests?.markStarted(cmd.organizationId, cmd.environmentId, cmd.mainSha).catch(() => true);
+            if (current === false) return { status: 'off', reason: 'baseline_superseded' };
+        }
         if (cmd.mode === 'shadow') await this.d.shadows?.markStarted(cmd.organizationId, cmd.suiteRunId).catch(() => undefined);
         const setup = await admittedSetup(this.d.setups,cmd.environmentId,cmd.organizationId,cmd.setupKey);
         const content = setup?.organizationId === cmd.organizationId && setup.recipe?.state === 'found' ? setup.recipe.content : undefined;
