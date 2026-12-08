@@ -40,7 +40,7 @@ The verdict of one probe: a pure function that compares the normalized fields of
 
 ## Module map
 
-Files (8, tests apart): `gate.ts`, `html-fields.ts`, `index.ts`, `intended-change.ts`, `kept-check.ts`, `probe-fields.ts`, `stability.ts`, `stated-intent.ts`
+Files (9, tests apart): `browser-intent.ts`, `gate.ts`, `html-fields.ts`, `index.ts`, `intended-change.ts`, `kept-check.ts`, `probe-fields.ts`, `stability.ts`, `stated-intent.ts`
 
 Imports these Runtime modules:
 

@@ -1,6 +1,6 @@
 import type { PlannedProbe } from '@libs/runtime/contracts/run-plan';
 
-import { checkIntentProbes, hasStatedIntent, INTENT_AUTHOR_LIMITS, intentAuthorMessages, type IntentAuthorInput, requestTemplatesOf } from './intent-author';
+import { checkIntentProbes, hasStatedIntent, INTENT_AUTHOR_LIMITS, intentAuthorMessages, type IntentAuthorInput, pageTemplatesOf, requestTemplatesOf } from './intent-author';
 
 // The intent author writes executable assertions from what the PR says it does
 // (docs/runtime/intent-oracle.md): the PR's text and linked tasks, the entry
@@ -328,5 +328,87 @@ describe('the author prompt (kr-shop #8, #28 on release v1e)', () => {
     it('says request values come from the text or a template, and $request reads the body itself', () => {
         expect(system.content).toMatch(/Never send a value neither the text nor a template gives/);
         expect(system.content).toContain('$request.quantity, never $request.body.quantity');
+    });
+});
+
+describe('browser intent checks: what a page shows (kr-shop #50 on the dev VM)', () => {
+    const SENTENCE = "The orders page shows each order's status.";
+    const ordersPage: PlannedProbe = {
+        entryPoint: 'GET /',
+        probe: {
+            id: 'orders-page',
+            origin: 'agent',
+            purpose: "the orders page draws each order's status",
+            expected: 'paid',
+            compare: ['pixels'],
+            spec: {
+                kind: 'browser',
+                target: { service: 'app', port: 3000 },
+                steps: [{ goto: '/' }, { waitFor: '#orders' }, { expectText: ['#orders', 'paid'] }, { screenshot: 'orders' }],
+                timeoutMs: 30_000,
+            },
+        },
+    } as PlannedProbe;
+    const pageInput = (over: Partial<IntentAuthorInput> = {}) =>
+        input({ description: `Adds a status column.\n\n${SENTENCE} A new order is labelled "pending".`, pageTemplates: pageTemplatesOf([ordersPage]), ...over });
+    const page = (over: Record<string, unknown> = {}) => ({
+        quote: SENTENCE,
+        source: 'description',
+        page: '/',
+        assertions: [{ kind: 'eachLineIncludes', selector: '#orders', anyOf: ['pending', 'paid', 'shipped'] }],
+        ...over,
+    });
+    const withPages = (pages: unknown[]) => JSON.stringify({ probes: [], pages });
+
+    it('hands the author the planned browser probes as pages and the selectors they read, never what the planner expected', () => {
+        expect(pageTemplatesOf([ordersPage])).toEqual([{ page: '/', selectors: ['#orders'] }]);
+        const user = intentAuthorMessages(pageInput())[1].content;
+        expect(user).toContain('"pageTemplates":[{"page":"/","selectors":["#orders"]}]');
+        expect(user).not.toContain('"paid"');
+        expect(intentAuthorMessages(pageInput())[0].content).toContain('eachLineIncludes');
+    });
+
+    it('keeps a sentence of the description about a page as a browser intent check, quoted and closed', () => {
+        const checked = checkIntentProbes(withPages([page(), page({ assertions: [{ kind: 'textIncludes', selector: '#orders', value: 'pending' }] })]), pageInput());
+        expect(checked.browserIntents).toEqual([
+            { id: 'intent-page-1', page: '/', intent: { quote: SENTENCE, source: 'description' }, assertions: [{ kind: 'eachLineIncludes', selector: '#orders', anyOf: ['pending', 'paid', 'shipped'] }] },
+            { id: 'intent-page-2', page: '/', intent: { quote: SENTENCE, source: 'description' }, assertions: [{ kind: 'textIncludes', selector: '#orders', value: 'pending' }] },
+        ]);
+        expect(checked.probes).toEqual([]);
+    });
+
+    it('drops a page check whose quote, page, selector, label or source it cannot stand behind', () => {
+        const checked = checkIntentProbes(
+            withPages([
+                page({ quote: 'The orders page shows the price.' }),
+                page({ page: '/admin' }),
+                page({ assertions: [{ kind: 'eachLineIncludes', selector: 'h1', anyOf: ['paid'] }] }),
+                page({ assertions: [{ kind: 'textIncludes', selector: '#orders', value: 'refunded' }] }),
+                page({ assertions: [{ kind: 'click', selector: '#orders' }] }),
+            ]),
+            pageInput(),
+        );
+        expect(checked.browserIntents).toBeUndefined();
+        expect(checked.dropped.map((d) => d.reason)).toEqual([
+            'page 1: the quote is not in the description',
+            'page 2: / is the only page a planned browser probe opens; /admin is not one',
+            'page 3: an assertion reads a selector no planned browser probe of / reads',
+            'page 3: no assertion left',
+            'page 4: a textIncludes label is not in its source',
+            'page 4: no assertion left',
+            'page 5: an assertion outside the closed set (textIncludes, eachLineIncludes) was dropped',
+            'page 5: no assertion left',
+        ]);
+    });
+
+    it("never from Kody's summary (kr-shop #52): it explains nothing", () => {
+        const summary = `<!-- kody-pr-summary:start -->\n${SENTENCE}\n<!-- kody-pr-summary:end -->`;
+        const checked = checkIntentProbes(withPages([page({ source: 'kody-summary' })]), pageInput({ description: summary }));
+        expect(checked.browserIntents).toBeUndefined();
+        expect(checked.dropped).toEqual([{ reason: "page 1: a sentence of Kody's summary never explains what a page shows" }]);
+    });
+
+    it('an answer with only probes still parses (pages are optional)', () => {
+        expect(checkIntentProbes(JSON.stringify({ probes: [] }), pageInput())).toEqual({ probes: [], dropped: [] });
     });
 });

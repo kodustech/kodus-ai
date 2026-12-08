@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { type BrowserIntent, type BrowserIntentAssertion, BrowserIntentAssertionSchema, BROWSER_INTENT_LIMITS } from '@libs/runtime/contracts/browser-intent';
 import { type IntentAssertion, IntentAssertionSchema, INTENT_ASSERTION_LIMITS, isRouteInvariant, KODY_SUMMARY_SOURCE, type StatedIntent } from '@libs/runtime/contracts/probe-assertions';
 import type { IntentProbe, PlannedProbe } from '@libs/runtime/contracts/run-plan';
 import { HttpProbeSchema, ProbeSchema } from '@libs/runtime/probe/probe.schema';
@@ -16,7 +17,7 @@ import { redactPatterns } from '@libs/runtime/redaction';
 
 export const INTENT_AUTHOR_AGENT_ID = 'runtime-intent-author';
 /** Its prompt and checks: a Run records it. Change it with any change to what the author is told or allowed. */
-export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-08.1';
+export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-08.2';
 
 export const INTENT_AUTHOR_LIMITS = {
     maxProbes: 8,
@@ -31,6 +32,9 @@ export const INTENT_AUTHOR_LIMITS = {
     timeoutMs: 30_000,
     /** The planner's requests the prompt carries as templates. */
     requestTemplates: 20,
+    /** The planned browser probes' pages the prompt carries, and the page checks kept. */
+    pageTemplates: 10,
+    maxPages: 6,
     /**
      * Output tokens one turn asks for: 8 compact probes fit well under it, a
      * reasoning model's thinking too (kr-shop #8 was cut at the gateway's 8192).
@@ -60,6 +64,44 @@ export interface IntentAuthorInput {
     baseAnswers?: ReadonlyArray<{ request: string; status?: number; bodyStart?: string }>;
     /** The planner's requests to these routes (`requestTemplatesOf`): the shape of a request the app takes. */
     requestTemplates?: ReadonlyArray<RequestTemplate>;
+    /** The pages the planned browser probes open and the selectors their expectText steps read (`pageTemplatesOf`). */
+    pageTemplates?: ReadonlyArray<PageTemplate>;
+}
+
+/** A page a planned browser probe opens first and the selectors its expectText steps read: never the text it expected. */
+export interface PageTemplate {
+    page: string;
+    selectors: string[];
+}
+
+/** A page path as a page check names it: the path alone, query and trailing slash aside (gate/browser-intent.ts). */
+const pagePathOf = (path: string) => {
+    const p = path.split(/[?#]/)[0] || '/';
+    return p.length > 1 ? p.replace(/\/+$/, '') : p;
+};
+
+/**
+ * The planned browser probes as page templates: the page each opens first and
+ * the selectors its expectText steps read, merged per page. Never the text a
+ * step expected, its purpose or its expectation: the planner read the diff,
+ * and the author's values come from the PR's text alone.
+ */
+export function pageTemplatesOf(planned: readonly PlannedProbe[]): PageTemplate[] {
+    const pages = new Map<string, Set<string>>();
+    for (const p of planned) {
+        const spec = p.probe.spec;
+        if (spec.kind !== 'browser') continue;
+        const first = spec.steps[0];
+        if (!first || !('goto' in first)) continue;
+        const page = pagePathOf(first.goto);
+        const selectors = spec.steps.flatMap((st) => ('expectText' in st ? [st.expectText[0].trim()] : []));
+        if (!selectors.length) continue;
+        if (!pages.has(page) && pages.size >= INTENT_AUTHOR_LIMITS.pageTemplates) continue;
+        const set = pages.get(page) ?? new Set<string>();
+        for (const sel of selectors) set.add(sel);
+        pages.set(page, set);
+    }
+    return [...pages].map(([page, selectors]) => ({ page, selectors: [...selectors] }));
 }
 
 /** A header whose value may carry a credential: never handed on, whatever its value. */
@@ -169,7 +211,8 @@ const SYSTEM = [
     'request: {"method":"GET|POST|PUT|PATCH|DELETE","path":"/route?query","body":<JSON value, optional>}. requestTemplates are requests that reach these routes: copy the shape of the one for your route (its body fields, such as a required item) and change only values. The text wins: when it names a route, a parameter or a field, use the name the text gives even where a template differs (a template may copy a bug). Never add a field neither the text nor a template has. Never send a value neither the text nor a template gives (a probe with an exact assertion that does is dropped): use the values of the examples and the seed the text gives.',
     'assertions, at most 6 per probe, only these: {"kind":"status","status":400}; {"kind":"equals","path":"$.total","value":320}; {"kind":"sameAs","path":"$.charge","other":"$.total"}; {"kind":"computed","path":"$.total","expr":"$.unitPrice * $.quantity","tolerance":0.01}; {"kind":"every","path":"$[*].item","value":"keyboard"} (every element of an array, also $.items[*].sku; an empty array fails unless "allowEmpty":true); {"kind":"includes","path":"$","value":"at most 10 units per order"} (the string at a path, or on $ any string of the answer, contains the text). Paths are $ (the whole JSON answer), then .key or [index]; .length is the length of an array ($.length, $.items.length). expr uses + - * /, numbers, parentheses, $.path of the answer and $request.path of the JSON body of the request ($request.quantity, never $request.body.quantity). tolerance is absolute, 0.01 by default.',
     'For a filter claim (returns only X), assert every on the filtered field ({"kind":"every","path":"$[*].item","value":"keyboard"}) plus $.length when the text gives the count. For a claim of all, none or at most, assert $.length (or the array\'s .length), every, or the whole value, never one element: one element holds for a list that is still wrong. A quoted message in the text (an error, a label) is asserted with includes, never equals on the whole body. For a rule between fields, write it over the answer\'s fields ($.unitPrice * $.quantity), never a number copied from one example.',
-    `At most ${INTENT_AUTHOR_LIMITS.maxProbes} probes. Answer with compact JSON on one line, no prose, no code fence: {"probes":[{"quote":"...","source":"description","request":{...},"assertions":[...]}]}.`,
+    'A sentence that states what a page shows (a list, a label, a column), on a page of pageTemplates, gets a page check instead of a probe: {"quote":"...","source":"description","page":"/orders","assertions":[...]}. page is one pageTemplates page; each assertion reads one selector that page\'s template lists, exactly as written. Only these, at most 4: {"kind":"textIncludes","selector":"#orders","value":"pending"} (the text the selector shows contains a label the source quotes, copied exactly); {"kind":"eachLineIncludes","selector":"#orders","anyOf":["pending","paid","shipped"]} (each row of a list or table shows one of these words: for "each order shows its status", list the values that field takes). Never a page check from "kody-summary". Assert only what the sentence says the page shows: a page check is how a difference on that page is judged intended, so a wider one hides a bug.',
+    `At most ${INTENT_AUTHOR_LIMITS.maxProbes} probes and ${INTENT_AUTHOR_LIMITS.maxPages} page checks. Answer with compact JSON on one line, no prose, no code fence: {"probes":[{"quote":"...","source":"description","request":{...},"assertions":[...]}],"pages":[{"quote":"...","source":"description","page":"/","assertions":[...]}]} ("pages" only when there is a page check).`,
 ].join('\n');
 
 /** The author's one model turn: the system rules and the PR's text as data. */
@@ -180,6 +223,7 @@ export function intentAuthorMessages(input: IntentAuthorInput): Array<{ role: 's
         sources: sources.map((s) => ({ source: s.source, text: s.text })),
         entryPoints: input.entryPoints.slice(0, INTENT_AUTHOR_LIMITS.entryPoints).map((e) => ({ route: e.id, ...(e.added ? { addedByThisPullRequest: true } : {}) })),
         ...(input.requestTemplates?.length ? { requestTemplates: input.requestTemplates.slice(0, INTENT_AUTHOR_LIMITS.requestTemplates) } : {}),
+        ...(input.pageTemplates?.length ? { pageTemplates: input.pageTemplates.slice(0, INTENT_AUTHOR_LIMITS.pageTemplates) } : {}),
         ...(input.baseAnswers?.length ? { baseAnswers: input.baseAnswers.slice(0, INTENT_AUTHOR_LIMITS.baseAnswers) } : {}),
     };
     // The token-pattern net runs on every prompt in the gateway too; a secret pasted into a PR never reaches the model from here.
@@ -189,7 +233,7 @@ export function intentAuthorMessages(input: IntentAuthorInput): Array<{ role: 's
     ];
 }
 
-const AnswerSchema = z.object({ probes: z.array(z.unknown()) });
+const AnswerSchema = z.object({ probes: z.array(z.unknown()), pages: z.array(z.unknown()).optional() });
 
 const ItemSchema = z.object({
     quote: z.string().min(1).max(INTENT_ASSERTION_LIMITS.quoteChars),
@@ -200,6 +244,13 @@ const ItemSchema = z.object({
         headers: HttpProbeSchema.shape.headers,
         body: z.unknown().optional(),
     }),
+    assertions: z.array(z.unknown()).min(1),
+});
+
+const PageItemSchema = z.object({
+    quote: z.string().min(1).max(INTENT_ASSERTION_LIMITS.quoteChars),
+    source: z.string().min(1).max(300),
+    page: z.string().startsWith('/').max(BROWSER_INTENT_LIMITS.pageChars),
     assertions: z.array(z.unknown()).min(1),
 });
 
@@ -294,6 +345,13 @@ export interface CheckedIntentProbes {
      * summary, which explains nothing. Absent when there is none.
      */
     rules?: IntentProbe[];
+    /**
+     * Browser intent checks (docs/runtime/intent-oracle.md "Browser intent
+     * checks"): a sentence of the author's text about what a page shows,
+     * read on the planned browser probes of that page. Ids `intent-page-<n>`.
+     * Never from Kody's summary. Absent when there is none.
+     */
+    browserIntents?: BrowserIntent[];
 }
 
 /**
@@ -359,7 +417,60 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
         }
         probes.push(built);
     }
-    return { probes, dropped, ...(rules.length ? { rules } : {}) };
+    const browserIntents = checkPages(answer.data.pages ?? [], input, sources, dropped);
+    return { probes, dropped, ...(rules.length ? { rules } : {}), ...(browserIntents.length ? { browserIntents } : {}) };
+}
+
+/** The page checks of the answer, checked like the probes: quote in its source, a planned page and selector, a closed assertion. */
+function checkPages(items: unknown[], input: IntentAuthorInput, sources: Map<string, string>, dropped: { reason: string }[]): BrowserIntent[] {
+    const out: BrowserIntent[] = [];
+    const templates = new Map((input.pageTemplates ?? []).map((t) => [pagePathOf(t.page), new Set(t.selectors.map((x) => x.trim()))]));
+    if (items.length > INTENT_AUTHOR_LIMITS.maxPages) dropped.push({ reason: `pages: only the first ${INTENT_AUTHOR_LIMITS.maxPages} are kept` });
+    for (const [i, raw] of items.slice(0, INTENT_AUTHOR_LIMITS.maxPages).entries()) {
+        const at = `page ${i + 1}`;
+        const item = PageItemSchema.safeParse(raw);
+        if (!item.success) {
+            const issue = item.error.issues[0];
+            dropped.push({ reason: `${at}: ${issue ? `${issue.path.join('.') || 'page'}: ${issue.message}` : 'invalid page check'}` });
+            continue;
+        }
+        const { quote, source } = item.data;
+        if (source === KODY_SUMMARY_SOURCE) {
+            dropped.push({ reason: `${at}: a sentence of Kody's summary never explains what a page shows` });
+            continue;
+        }
+        const sourceText = sources.get(source);
+        if (sourceText === undefined) {
+            dropped.push({ reason: `${at}: its source is neither the description nor a task the PR links` });
+            continue;
+        }
+        const quoted = normalized(quote);
+        if (quoted.length < INTENT_AUTHOR_LIMITS.minQuoteChars || !sourceText.includes(quoted)) {
+            dropped.push({ reason: `${at}: the quote is not in the ${source === 'description' ? 'description' : 'task it cites'}` });
+            continue;
+        }
+        const page = pagePathOf(item.data.page);
+        const selectors = templates.get(page);
+        if (!selectors) {
+            const known = [...templates.keys()].join(', ') || 'none';
+            dropped.push({ reason: `${at}: ${known} ${templates.size === 1 ? 'is the only page' : 'are the pages'} a planned browser probe opens; ${page.slice(0, 80)} is not one` });
+            continue;
+        }
+        const assertions: BrowserIntentAssertion[] = [];
+        for (const a of item.data.assertions.slice(0, BROWSER_INTENT_LIMITS.maxAssertions)) {
+            const parsed = BrowserIntentAssertionSchema.safeParse(a);
+            if (!parsed.success) dropped.push({ reason: `${at}: an assertion outside the closed set (textIncludes, eachLineIncludes) was dropped` });
+            else if (!selectors.has(parsed.data.selector)) dropped.push({ reason: `${at}: an assertion reads a selector no planned browser probe of ${page.slice(0, 80)} reads` });
+            else if (parsed.data.kind === 'textIncludes' && !sourceText.includes(normalized(parsed.data.value))) dropped.push({ reason: `${at}: a textIncludes label is not in its source` });
+            else assertions.push(parsed.data);
+        }
+        if (!assertions.length) {
+            dropped.push({ reason: `${at}: no assertion left` });
+            continue;
+        }
+        out.push({ id: `intent-page-${out.length + 1}`, page, intent: { quote: quoted, source: source as StatedIntent['source'] }, assertions });
+    }
+    return out;
 }
 
 /** One intent probe as the observer sends it, its sentence and assertions beside it; else why its request is refused. */

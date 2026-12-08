@@ -134,7 +134,7 @@ function outcomeOf(check: StatedIntentCheck, a: IntentAssertion, answer: IntentA
 const healthy = (s: GateStep) => s.transport === 'ok' && s.vmHealth === 'ok' && !s.timedOut;
 
 /** The PR rounds the assertions are checked on: every observer round of the PR, healthy and on one pinned image; else none. */
-function prRounds(steps: GateStep[], pinnedImageId: string): GateStep[] {
+export function prRounds(steps: GateStep[], pinnedImageId: string): GateStep[] {
     const pr = steps.filter((s) => s.executor === 'observer' && s.side === 'pr').sort((a, b) => a.round - b.round);
     if (!pr.length || !pr.every(healthy)) return [];
     const images = new Set(pr.map((s) => s.imageId));
