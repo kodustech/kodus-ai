@@ -152,6 +152,15 @@ describe('planTests on the harness (the Grafana PR)', () => {
         expect(state.browserExplore?.request.target).toEqual({ service: 'web', port: 8080 });
     });
 
+    // Behavior: a refactor that moves a route's guards (not found, validation) into another place can change which one
+    // answers first; one probe per guard, each failing alone, answers the same on both sides. The planner is told to
+    // also send a request that fails two guards at once, where the order shows.
+    it('tells the planner to probe the order of moved or reordered guards with a request that fails two at once', () => {
+        const prompt = testPlannerSystemPrompt(['src/routes/cart.js']);
+        expect(prompt).toContain('the order in which its guards answer is behavior');
+        expect(prompt).toContain('fails two guards at once');
+    });
+
     // Behavior: a UI change on an app whose recipe declares the test user's login is planned signed in: the planner is told
     // every browser probe signs in before its steps, so a screen behind the login is reachable, not a cannotProve.
     it('tells the planner that browser probes start signed in when the recipe declares a login, with no credential value', () => {
