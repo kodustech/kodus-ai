@@ -665,3 +665,42 @@ test('the same request answered by JSON is right; one moved to cannotProve is no
     });
     assert.deepEqual(scoreRun(dropped, orderLabel).pagesCounted, []);
 });
+
+// A probe whose request errors the same way on both sides (a malformed payload answered 500): the changed code was
+// never compared, so the probe failed. Its pair: an expectation that fails on a 200 both sides answer alike stays pre-existing.
+const sameAnswerRun = (status, recordedVerdict) => {
+    const round = (side, n) => ({
+        index: 0,
+        probeId: 'create-order',
+        side,
+        round: n,
+        transport: 'ok',
+        vmHealth: 'ok',
+        timedOut: false,
+        expectedHolds: false,
+        fields: { status, 'json': 'not_json', 'body.sha256': 'same' },
+        response: { contentType: 'text/plain', body: status === '500' ? 'Internal Server Error' : 'ok' },
+    });
+    return pageRun({
+        verdict: 'partly_tested',
+        plan: {
+            source: 'plan',
+            probes: [{ entryPoint: 'POST /order', probe: { id: 'create-order', spec: { kind: 'http', method: 'POST', path: '/order' } } }],
+            usage: { inputTokens: 0, outputTokens: 0 },
+        },
+        outcome: { probes: [{ probeId: 'create-order', entryPoint: 'POST /order', verdict: recordedVerdict, differingFields: [] }] },
+        replay: [round('base', 1), round('base', 2), round('pr', 1)],
+    });
+};
+
+test('regate: a request that errors 500 on both sides against its expectation is inconclusive, not pre_existing', () => {
+    const r = regateRun(sameAnswerRun('500', 'pre_existing'), currentGate());
+    assert.equal(r.outcome.probes[0].verdict, 'inconclusive');
+    assert.equal(r.outcome.probes[0].regatedFrom, 'pre_existing');
+});
+
+test('regate: an expectation that fails on the same 200 on both sides stays pre_existing', () => {
+    const r = regateRun(sameAnswerRun('200', 'pre_existing'), currentGate());
+    assert.equal(r.outcome.probes[0].verdict, 'pre_existing');
+    assert.equal(r.outcome.probes[0].regatedFrom, undefined);
+});

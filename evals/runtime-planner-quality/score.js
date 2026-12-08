@@ -489,7 +489,10 @@ function regateRun(run, regate) {
         }
         if (repeated) assumedRounds++;
         const before = gate(recorded);
-        if (before.kind === 'verdict' && before.verdict === now.verdict)
+        // A gate verdict the current gate no longer gives on the same rounds moves too (a gate change, not only new fields);
+        // a later step's verdict (a new endpoint, a described change) stands when the fields decide as before.
+        const gateMoved = ['finding', 'not_reproduced', 'pre_existing', 'inconclusive'].includes(o.verdict) && o.verdict !== now.verdict;
+        if (before.kind === 'verdict' && before.verdict === now.verdict && !gateMoved)
             return explain(asFinding(o, now), {
                 ...o,
                 ...(o.verdict === 'finding'

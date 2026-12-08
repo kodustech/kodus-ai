@@ -75,6 +75,10 @@ export function reconDoubts(p: PlannedProbe, a: Omit<ReconAnswer, 'doubts'>, ent
         doubts.push(
             `base answered ${a.status}: the input was refused before the handler ran; read the validator and the body it answered, send a valid request (body, content-type, the probe's "role" or credential) and keep your expected status`,
         );
+    // The app errored on the request itself: base and the PR would answer the same 5xx and the changed code is never compared
+    // (the gate leaves it inconclusive). The planner reads the body base answered and fixes the payload, unless it predicted the error.
+    if (a.status !== undefined && a.status >= 500 && p.assertions?.status !== a.status)
+        doubts.push(`base answered ${a.status}: the request errored before it showed any behavior; read the body it answered and the handler, fix the payload (body fields, ids the given steps create, the probe's "role") and keep your expected status`);
     const html = !!a.contentType && HTML.test(a.contentType);
     const json = !!a.contentType && JSON_TYPE.test(a.contentType);
     if (html) doubts.push('base answered an HTML page: if this is an API route, the request reached the web app instead (a missing mount prefix); if it is a page, it is compared by its visible text and the shape of its markup');

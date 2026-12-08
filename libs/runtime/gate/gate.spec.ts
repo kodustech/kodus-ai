@@ -1,4 +1,4 @@
-import { checkClaims, HANDLER_NOT_REACHED, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
+import { checkClaims, HANDLER_NOT_REACHED, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
 import { normalizeFields } from './probe-fields';
 
 const IMAGE = 'ami-0abc';
@@ -111,11 +111,22 @@ describe('decideProbe (ADR-050)', () => {
     it('expected fails the same way on both sides: pre_existing', () => {
         const fail = { expectedHolds: false };
         const d = decide([
-            step('base', 1, { status: '500' }, fail),
-            step('base', 2, { status: '500' }, fail),
-            step('pr', 1, { status: '500' }, fail),
+            step('base', 1, { status: '200', 'json.total': '10' }, fail),
+            step('base', 2, { status: '200', 'json.total': '10' }, fail),
+            step('pr', 1, { status: '200', 'json.total': '10' }, fail),
         ]);
         expect(d).toMatchObject({ verdict: 'pre_existing' });
+    });
+
+    it.each(['500', '502', '400', '422'])('a request that errors %s on both sides against its expectation is the probe failing, not pre_existing', (status) => {
+        const fail = { expectedHolds: false };
+        const d = decide([step('base', 1, { status }, fail), step('base', 2, { status }, fail), step('pr', 1, { status }, fail)]);
+        expect(d).toMatchObject({ verdict: 'inconclusive' });
+        expect((d as { reason: string }).reason.startsWith(REQUEST_FAILED_BOTH_SIDES)).toBe(true);
+    });
+
+    it('a 500 the probe expected on both sides is not_reproduced', () => {
+        expect(decide([step('base', 1, { status: '500' }), step('base', 2, { status: '500' }), step('pr', 1, { status: '500' })])).toMatchObject({ verdict: 'not_reproduced' });
     });
 
     it('masks a field that varies between base rounds and still decides on the rest', () => {

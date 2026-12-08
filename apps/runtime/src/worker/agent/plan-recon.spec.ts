@@ -34,6 +34,16 @@ describe('reconDoubts', () => {
         }
     });
 
+    // Regression (mirror PR #7): base answered 500 to a malformed POST /order, no doubt was raised, the replay compared two 500s and the gate called it pre-existing.
+    it('a 5xx on a probe that expects success is a doubt that asks for the payload to be fixed', () => {
+        const post = planned('/order', { entryPoint: 'POST /order', assertions: { kind: 'http', status: 201 } });
+        const d = reconDoubts(post, answer({ status: 500, contentType: 'application/json', bodyStart: '{"error":"internal"}' }), []);
+        expect(d).toEqual([expect.stringContaining('500')]);
+        expect(d[0]).toContain('fix the payload');
+        const expected500 = planned('/order', { entryPoint: 'POST /order', assertions: { kind: 'http', status: 500 } });
+        expect(reconDoubts(expected500, answer({ status: 500, contentType: 'application/json', bodyStart: '{}' }), [])).toEqual([]);
+    });
+
     it('a 422 is no doubt when the probe was planned to expect it', () => {
         const post = planned('/order', { entryPoint: 'POST /order', assertions: { kind: 'http', status: 422 } });
         expect(reconDoubts(post, answer({ status: 422, contentType: 'application/json', bodyStart: '{}' }), [])).toEqual([]);
@@ -70,9 +80,8 @@ describe('reconDoubts', () => {
         expect(doubts).toEqual([expect.stringContaining('different bodies'), expect.stringContaining('bodyIncludes')]);
     });
 
-    it('a JSON answer on the path the plan names is no doubt, whatever its status (a 5xx stays the plan\'s prediction to judge)', () => {
+    it('a JSON 2xx answer on the path the plan names is no doubt (a 5xx is one unless the plan predicted it)', () => {
         expect(reconDoubts(planned('/api/x'), answer({ status: 200, contentType: 'application/json', bodyStart: '{}' }), [])).toEqual([]);
-        expect(reconDoubts(planned('/api/x'), answer({ status: 500, contentType: 'application/json', bodyStart: '{}' }), [])).toEqual([]);
     });
 });
 
