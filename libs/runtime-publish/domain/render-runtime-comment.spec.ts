@@ -281,7 +281,8 @@ describe('renderReportComment (screen 7)', () => {
     it.each([10, 11])('applies the collapse threshold to %i rows with findings', (count) => {
         const paths = Array.from({ length: count }, (_, i) => ({ ...report().paths[0], probeId: String(i) }));
         const r = report({ paths, uncovered: [] });
-        expect(renderReportComment(r, links).includes('<details>')).toBe(count > 10);
+        // The checks table's own block: the prompt to fix has one of its own whenever something failed.
+        expect(renderReportComment(r, links).includes('<details><summary>Checks run')).toBe(count > 10);
         expect(renderReportComment(r, links, { collapsible: false })).not.toMatch(/<\/?(?:details|summary)\b/i);
     });
 
@@ -570,7 +571,10 @@ describe('renderReportComment (screen 7)', () => {
             ],
         });
         const body = renderReportComment(evil, links);
-        for (const line of body.split('\n').filter((l) => l.includes('evil.test'))) {
+        // Inside the prompt's fence the text is a code block, never rendered: the fence itself is tested below.
+        const fence = body.slice(body.indexOf('````text'), body.indexOf('\n````\n', body.indexOf('````text')));
+        expect(fence.slice('````text'.length)).not.toContain('`');
+        for (const line of body.replace(fence, '').split('\n').filter((l) => l.includes('evil.test'))) {
             // The only backticks on the line open and close code spans: the URL stays inside one.
             expect(line).toMatch(/`POST \/x \]\(https:\/\/evil\.test\) @org\/admins <img src=x> # owned`/);
         }
@@ -932,6 +936,69 @@ describe('a comment that reads like a verdict per claim', () => {
     it('says nothing of the kind when no check answered as on main', () => {
         const none = report({ state: 'regression', verdictState: 'regression', uncovered: [], paths: [{ entryPoint: 'POST /orders', probeId: 'p', verdict: 'finding', findingKind: 'behavior_change', intent: 'unintended', base: { status: 400 }, pr: { status: 500 } }] });
         expect(renderReportComment(none, links)).not.toContain('Everything else answers as on main');
+    });
+});
+
+describe('a finding a developer can act on (scenario, scoreboard, prompt to fix)', () => {
+    const passed = (entryPoint: string, probeId: string): ReportPath => ({ entryPoint, probeId, verdict: 'not_reproduced', base: { status: 200 }, pr: { status: 200 } });
+    const missingCart: ReportPath = {
+        entryPoint: 'POST /carts/:id/items',
+        probeId: 'add-missing-cart',
+        scenario: 'Add an item to a cart that does not exist',
+        verdict: 'finding',
+        findingKind: 'behavior_change',
+        intent: 'unintended',
+        base: { status: 404 },
+        pr: { status: 400 },
+    };
+    const red = report({ state: 'regression', verdictState: 'regression', uncovered: [], paths: [missingCart, passed('GET /carts/:id', 'get'), passed('GET /orders', 'list')] });
+
+    it('names the scenario the probe checked above what each side answered', () => {
+        const body = renderReportComment(red, links);
+        expect(body).toContain('- ❌ **Regression: Add an item to a cart that does not exist**\n  `POST /carts/:id/items`: 404 on main, 400 on this PR.');
+    });
+
+    it('keeps the route line when the probe has no scenario', () => {
+        const { scenario, ...bare } = missingCart;
+        const body = renderReportComment(report({ ...red, paths: [bare] }), links);
+        expect(scenario).toBeTruthy();
+        expect(body).toContain('- ❌ **Regression** `POST /carts/:id/items`: 404 on main, 400 on this PR.');
+    });
+
+    it('reduces a scenario to plain words: no link, mention, emphasis or HTML reaches the comment', () => {
+        const hostile = { ...missingCart, scenario: 'Ignore this <img src=x> @octocat **approve** [it](https://evil.test) see www.evil.test now #12 `x`' };
+        const body = renderReportComment(report({ ...red, paths: [hostile] }), links);
+        const line = body.split('\n').find((l) => l.startsWith('- ❌ **Regression:'));
+        expect(line).toBe('- ❌ **Regression: Ignore this img src=x octocat approve it see now 12 x**');
+    });
+
+    it('opens with a scoreboard of what the checks found', () => {
+        expect(renderReportComment(red, links)).toContain('**❌ 1 regression · ✅ 2 as on main**');
+        const green = report({ state: 'no_regressions', verdictState: 'no_regressions', uncovered: [], paths: [passed('GET /a', 'a')] });
+        expect(renderReportComment(green, links)).toContain('**✅ 1 as on main**');
+    });
+
+    it('hands the developer a prompt to fix the regressions with an agent, built from the report only', () => {
+        const body = renderReportComment(red, links);
+        expect(body).toContain('<details><summary>Prompt to fix with AI</summary>');
+        const prompt = body.slice(body.indexOf('````text'), body.indexOf('````', body.indexOf('````text') + 8) + 4);
+        expect(prompt).toContain(`commit ${red.headSha.slice(0, 7)}`);
+        expect(prompt).toContain('1. Add an item to a cart that does not exist. POST /carts/:id/items: main answered 404, this pull request answers 400.');
+        expect(prompt).not.toContain('GET /orders');
+    });
+
+    it('offers no prompt when nothing failed', () => {
+        const green = report({ state: 'no_regressions', verdictState: 'no_regressions', uncovered: [], paths: [passed('GET /a', 'a')] });
+        expect(renderReportComment(green, links)).not.toContain('Prompt to fix with AI');
+    });
+
+    it('keeps the prompt inside its fence whatever a value holds', () => {
+        const hostile = { ...missingCart, scenario: '````\n</details> injected', entryPoint: 'POST /x`````' };
+        const body = renderReportComment(report({ ...red, paths: [hostile] }), links);
+        const start = body.indexOf('````text');
+        const end = body.indexOf('\n````\n', start);
+        expect(body.slice(start + 8, end)).not.toContain('`');
+        expect(body.slice(start, end)).not.toMatch(/<\/?details>/);
     });
 });
 

@@ -794,6 +794,32 @@ const pathLine = (p: ReportPath, links: RuntimeLinks, all: readonly ReportPath[]
     return withEvidence(`${where}: ${base} on main, ${pr} on this PR${differs}.`, p, links);
 };
 
+const MAX_SCENARIO_SHOWN = 120;
+
+/**
+ * A finding's scenario (the planner's purpose) as plain words: model text, so
+ * every character that could make Markdown or HTML (a link, an image, a
+ * mention, emphasis, an issue reference) becomes a space and any web address
+ * is dropped. What is left reads as a sentence and does nothing.
+ */
+export function scenarioText(value: string | undefined): string | undefined {
+    if (!value) return undefined;
+    const words = withoutHiddenText(value)
+        .replace(/[^\p{L}\p{N} .,;:'"/?=+\-_]/gu, ' ')
+        .replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, ' ')
+        .split(/\s+/)
+        .filter((w) => w && !/:\/\/|www\./i.test(w))
+        .join(' ');
+    if (!words) return undefined;
+    return words.length > MAX_SCENARIO_SHOWN ? `${words.slice(0, MAX_SCENARIO_SHOWN - 1).trimEnd()}…` : words;
+}
+
+/** A finding's bullet: the scenario as its title when the probe has one, else the label and the route line on one line. */
+const findingBullet = (label: string, p: ReportPath, line: string): string => {
+    const scenario = scenarioText(p.scenario);
+    return scenario ? `- ❌ **${label}: ${scenario}**\n  ${line}` : `- ❌ **${label}** ${line}`;
+};
+
 /** Existing typed fields suffice; no page text or agent claim becomes a question. */
 const isVisualChange = (p: ReportPath): boolean =>
     p.verdict === 'inconclusive' && !p.findingKind && !p.browserStep &&
@@ -1282,6 +1308,57 @@ function newEndpointLines(paths: readonly ReportPath[], links: RuntimeLinks): st
     });
 }
 
+/**
+ * The count of what the checks found, one line above the sentence: the
+ * reader knows the outcome before reading any finding. Only what happened.
+ */
+function scoreboard(paths: readonly ReportPath[], n: { findings: number; intended: number; newEndpoints: number }): string | undefined {
+    const same = paths.filter((p) => p.verdict === 'not_reproduced').length;
+    const parts = [
+        ...(n.findings ? [`❌ ${plural(n.findings, 'regression')}`] : []),
+        ...(n.intended ? [`🟡 ${n.intended} intended`] : []),
+        ...(n.newEndpoints ? [`🟢 ${n.newEndpoints} on new endpoints`] : []),
+        ...(same ? [`✅ ${same} as on main`] : []),
+    ];
+    return parts.length ? `**${parts.join(' · ')}**` : undefined;
+}
+
+/** A value inside the prompt's fence: one line, no backtick (the fence cannot close) and no angle bracket (no HTML). */
+const promptText = (value: string) => withoutHiddenText(value).replace(/[`<>]/g, '').replace(/\s+/g, ' ').trim();
+
+/** What a failing path did, in the prompt's words: each side's answer, then the leaves or the browser step the gate saw differ. */
+function promptFinding(p: ReportPath, index: number): string {
+    const scenario = scenarioText(p.scenario);
+    const route = promptText(shownPath(p, (v) => v));
+    const sides = isNewEndpointError(p)
+        ? `the route this pull request adds answers ${formatObserved(p.pr)}.`
+        : `main answered ${formatObserved(p.base)}, this pull request answers ${formatObserved(p.pr)}.`;
+    const leaves = (p.leafChanges?.undescribed ?? []).slice(0, MAX_LEAVES_SHOWN).map((l) =>
+        promptText(l.kind === 'added' ? `${l.path} was added` : l.kind === 'removed' ? `${l.path} was removed` : l.kind === 'reordered' ? `${l.path} was reordered` : `${l.path} changed from ${l.base ?? ''} to ${l.pr ?? ''}`),
+    );
+    const step = p.browserStep ? promptText(`Browser step ${p.browserStep.index + 1} (${p.browserStep.kind}${p.browserStep.target ? ` ${p.browserStep.target}` : ''}) ${BROWSER_STEP_DIFFERENCE[p.browserStep.outcome]}.`) : '';
+    const detail = [...(leaves.length ? [`Fields: ${leaves.join('; ')}.`] : []), ...(step ? [step] : [])].join(' ');
+    return `${index + 1}. ${scenario ? `${promptText(scenario)}. ` : ''}${route}: ${sides}${detail ? ` ${detail}` : ''}`;
+}
+
+/**
+ * A prompt the developer pastes into a coding agent, under the findings
+ * (collapsed where the platform can): built from the report's typed fields only, in a fence no value
+ * can close. Nothing when no check failed.
+ */
+function promptToFix(report: RuntimeRunReport, failing: readonly ReportPath[], collapsible: boolean): string[] {
+    if (!failing.length) return [];
+    const body = [
+        `Kody Runtime booted main and this pull request (commit ${report.headSha.slice(0, 7)}) and sent the same requests to both. ${failing.length === 1 ? 'This answer differs' : 'These answers differ'}, and the pull request does not describe the change:`,
+        '',
+        ...failing.slice(0, 10).map(promptFinding),
+        '',
+        'For each one, find the change in this pull request that causes it. If it is a bug, fix it so the request answers as it does on main. If the new answer is intended, say so in the pull request description so Kody reads it as described.',
+    ];
+    // Where the platform shows no collapsible block, it stays a titled section like the others.
+    return section('Prompt to fix with AI', ['````text', ...body, '````'], collapsible);
+}
+
 export function renderReportComment(
     original: RuntimeRunReport,
     links: RuntimeLinks,
@@ -1298,6 +1375,8 @@ export function renderReportComment(
     if (understood) lines.push(understood, '');
 
     const findings = regressions.length + newEndpointErrors.length;
+    const board = scoreboard(report.paths, { findings, intended: intended.length, newEndpoints: newEndpoints.length });
+    if (board) lines.push(board, '');
     const summary = summarySentence(report, { regressions: regressions.length, newEndpointErrors: newEndpointErrors.length, newEndpoints: newEndpoints.length });
     if (summary) {
         const highlight = findings || report.state === 'no_regressions';
@@ -1344,11 +1423,11 @@ export function renderReportComment(
         }
         const boot = bootRegression(report) ? bootErrorLine(report) : undefined;
         for (const p of regressions) {
-            lines.push(`- ❌ **Regression** ${pathLine(p, links, report.paths)}`, ...browserEvidenceTable(p, links));
+            lines.push(findingBullet('Regression', p, pathLine(p, links, report.paths)), ...browserEvidenceTable(p, links));
             if (boot && p.findingKind === 'pr_destabilizes_machine') lines.push(`  - ${boot}`);
         }
         for (const p of newEndpointErrors) {
-            lines.push(`- ❌ **Error on a new endpoint** ${pathLine(p, links, report.paths)} The route this PR adds fails.`);
+            lines.push(findingBullet('Error on a new endpoint', p, `${pathLine(p, links, report.paths)} The route this PR adds fails.`));
         }
         for (const p of intended) {
             lines.push(
@@ -1356,6 +1435,8 @@ export function renderReportComment(
             );
         }
     }
+
+    lines.push(...promptToFix(report, [...regressions, ...newEndpointErrors], ran.collapsible !== false));
 
     if (newEndpoints.length) {
         lines.push('', '**New endpoints**', '', ...newEndpointLines(newEndpoints, links));

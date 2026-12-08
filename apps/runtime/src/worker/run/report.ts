@@ -53,6 +53,12 @@ export function leafChangesReportOf(p: ProbeVerdict): { leafChanges?: NonNullabl
     };
 }
 
+/** A finding's scenario: the planner's purpose on one line, cut to the report's 160 characters; nothing when it has none. */
+export function scenarioOf(scenarios: ReadonlyMap<string, string> | undefined, probeId: string | undefined): { scenario?: string } {
+    const text = probeId ? scenarios?.get(probeId)?.replace(/\s+/g, ' ').trim() : undefined;
+    return text ? { scenario: clip(text, 160) } : {};
+}
+
 export function observedOf(steps: GateStep[], stepIds: string[] | undefined): Observed | undefined {
     const step = steps.find((s) => stepIds?.includes(s.stepId));
     if (!step) return undefined;
@@ -169,6 +175,8 @@ export function buildReport(args: {
     diagnosis?: RuntimeRunReport['diagnosis'];
     /** The plan block's changeIntent: what the planner understood the PR to change. */
     changeIntent?: string;
+    /** Each finding's probe purpose (the projection's reproduction), by probe id: the comment names the scenario with it. */
+    scenarios?: ReadonlyMap<string, string>;
 }): RuntimeRunReport {
     // A report built now seals every probe by its own proof: a decisive verdict no pair of observed sides backs is inconclusive here.
     // A stored report without `proof` on its paths is a legacy one and renders as stored (libs/runtime-publish).
@@ -178,6 +186,7 @@ export function buildReport(args: {
         probeId: clip(p.probeId || 'probe', 128),
         ...(p.exercised ? { exercised: clip(p.exercised, 256) } : {}),
         ...(p.via ? { via: clip(p.via, 512) } : {}),
+        ...scenarioOf(args.scenarios, p.probeId),
         verdict: p.verdict,
         ...(p.findingKind ? { findingKind: p.findingKind } : {}),
         ...(p.intent ? { intent: p.intent } : {}),

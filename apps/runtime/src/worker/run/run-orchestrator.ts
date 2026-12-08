@@ -696,6 +696,7 @@ export async function publish(
                       partlyTestedCheck: req.partlyTestedCheck,
                       diagnosis,
                       changeIntent: current?.plan?.changeIntent,
+                      scenarios: new Map((current?.reproduction?.probes ?? []).map((p) => [p.probeId, p.purpose])),
                   }),
                   canaries,
               );

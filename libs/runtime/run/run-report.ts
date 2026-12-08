@@ -165,6 +165,11 @@ export const ReportPathSchema = z.strictObject({
     exercised: z.string().min(1).max(256).optional(),
     /** The changed file with no route of its own that this route reaches, by the agent's mapping (never coverage). */
     via: label.optional(),
+    /**
+     * What the probe checks, in the planner's words (its `purpose`), for a finding only: the comment names the
+     * scenario with it. Model text, so the comment reduces it to plain words (render-runtime-comment.ts scenarioText).
+     */
+    scenario: z.string().min(1).max(160).optional(),
     verdict: z.enum(VERDICTS),
     findingKind: z.enum(FINDING_KINDS).optional(),
     intent: z.enum(FINDING_INTENTS).optional(),
