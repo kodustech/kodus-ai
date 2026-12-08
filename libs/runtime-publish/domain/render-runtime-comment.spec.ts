@@ -1007,15 +1007,16 @@ describe('what the PR describes (docs/runtime/intent-oracle.md)', () => {
     });
 
     it('says only the comparison with main ran when the PR describes nothing Kody can check', () => {
-        const line = "This pull request's description and linked tasks describe no behavior Kody can check, so only the comparison with main ran.";
+        // A refactor promises nothing new: comparing every answer with main is the check, not a fallback.
+        const line = "The description and linked tasks promise no new behavior Kody can check, so Kody compared every answer with main.";
         for (const intent of [
             { state: 'no_stated_intent' as const, assertions: 0, held: 0, mismatches: [], described: [] },
             { state: 'checked' as const, assertions: 0, held: 0, mismatches: [], described: [] },
         ]) {
             expect(renderReportComment(report({ intent }), links)).toContain(line);
         }
-        expect(renderReportComment(report({ intent: { state: 'off', assertions: 0, held: 0, mismatches: [], described: [] } }), links)).not.toContain('describe no behavior');
-        expect(renderReportComment(report(), links)).not.toContain('describe no behavior');
+        expect(renderReportComment(report({ intent: { state: 'off', assertions: 0, held: 0, mismatches: [], described: [] } }), links)).not.toContain('promise no new behavior');
+        expect(renderReportComment(report(), links)).not.toContain('promise no new behavior');
     });
 
     it("the PR's sentence cannot break out of its code span", () => {
@@ -1120,8 +1121,12 @@ describe('why a Run is partly tested', () => {
         );
     });
 
-    it('the not-tested list names the file, without the extractor prefix', () => {
-        expect(renderReportComment(commentOnlyGoChange, links)).toContain('- `pkg/cmd/grafana/main.go`: no probe reached it');
+    it('the not-tested list names the file, without the extractor prefix, and does not claim no request ran its code', () => {
+        // A file with no route of its own (a service, a helper) may well run under a tested route:
+        // "no probe reached it" contradicted the changed-lines count on the same comment.
+        const body = renderReportComment(commentOnlyGoChange, links);
+        expect(body).toContain('- `pkg/cmd/grafana/main.go`: no route of its own, and Kody did not tie it to a route it tested');
+        expect(body).not.toContain('`pkg/cmd/grafana/main.go`: no probe reached it');
     });
 
     it('the check summary gives the cause as counts, never a file', () => {
@@ -1488,6 +1493,12 @@ describe('a finding on an array field names its undescribed leaf (docs/runtime/m
 
 describe('what Kody understood and why it did not fully test', () => {
     const intent = 'changes the login section copy in the dashboard';
+
+    it('shows the whole intent sentence, up to the length the planner may write', () => {
+        const long = `${'moves cart, catalog and order logic into service modules behind a shared async wrapper '.repeat(3)}`.trim().slice(0, 200);
+        const body = renderReportComment(report({ changeIntent: long }), links);
+        expect(body).toContain(`**What Kody understood this PR does:** \`${long}\``);
+    });
 
     it('leads with one sentence of the PR intent, right under the heading', () => {
         const withIntent = report({ changeIntent: intent });

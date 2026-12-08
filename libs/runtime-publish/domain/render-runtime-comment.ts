@@ -126,12 +126,17 @@ const withoutHiddenText = (value: string) => value.replace(/[\u00AD\u061C\u180E\
 
 /** Untrusted text as an inline code span: one line, no backticks, no hidden text, cut. */
 export function code(value: string): string {
+    return codeUpTo(value, MAX_CODE);
+}
+
+/** `code` with its own length: for a sentence whose producer already bounds it. */
+function codeUpTo(value: string, max: number): string {
     const flat = withoutHiddenText(value)
         .replace(/[`\r\n\t]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
     const cut =
-        flat.length > MAX_CODE ? `${flat.slice(0, MAX_CODE - 1)}…` : flat;
+        flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
     return `\`${cut || ' '}\``;
 }
 
@@ -339,6 +344,15 @@ const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
             : u.reason === 'inconclusive' && u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent
               ? `the probe was not sent: ${quoteSpan(u.probeNotSent)}`
               : UNCOVERED_LABEL[u.reason];
+
+/**
+ * A changed file with no route of its own (a service, a helper) may run under a
+ * tested route: the list says Kody did not tie it to one, never that nothing ran it.
+ */
+const notTestedLabel = (u: RuntimeRunReport['uncovered'][number]): string =>
+    u.reason === 'no_probe' && !u.noProbeCause && u.entryPoint.startsWith(UNMAPPED_PREFIX)
+        ? 'no route of its own, and Kody did not tie it to a route it tested'
+        : uncoveredLabelOf(u);
 
 /** "main" and "this PR" for the side whose first round was set aside as cold. */
 function coldStartLine(p: RuntimeRunReport['paths'][number], cell: (s: string) => string): string | undefined {
@@ -1134,8 +1148,11 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
 }
 
 /** What the test planner understood the PR to change, as the comment's first sentence. The planner wrote it: an untrusted code span. */
+/** The planner's sentence is at most 200 characters (CHANGE_INTENT_MAX): shown whole, never cut mid-word. */
+const CHANGE_INTENT_SHOWN = 200;
+
 function intentSentence(report: RuntimeRunReport): string | undefined {
-    return report.changeIntent ? `**What Kody understood this PR does:** ${code(report.changeIntent.trim().replace(/\.+$/, ""))}` : undefined;
+    return report.changeIntent ? `**What Kody understood this PR does:** ${codeUpTo(report.changeIntent.trim().replace(/\.+$/, ""), CHANGE_INTENT_SHOWN)}` : undefined;
 }
 
 /**
@@ -1332,7 +1349,7 @@ export function renderReportComment(
     const notTested = report.uncovered.filter((u) => u.reason !== 'blocker');
     if (notTested.length) {
         lines.push(...section(`Not tested (${notTested.length})`, notTested.map(
-            (u) => `- ${entryPointLabel(u.entryPoint)}: ${uncoveredLabelOf(u)}`,
+            (u) => `- ${entryPointLabel(u.entryPoint)}: ${notTestedLabel(u)}`,
         ), ran.collapsible !== false));
     }
 
@@ -1380,7 +1397,7 @@ function intentLines(report: RuntimeRunReport): string[] {
         // It never says the object is fine: an undescribed leaf changed next to the ones the assertions read.
         lines.push('', withLeaves.length ? `${held}, only on the fields ${intent.assertions === 1 ? 'it reads' : 'they read'}${names.length ? ` (${names.map(code).join(', ')})` : ''}; it says nothing of the undescribed ${withLeaves.length > 1 || (withLeaves[0].leafChanges?.undescribedCount ?? 1) > 1 ? 'changes' : 'change'} above.` : `${held}.`);
     } else {
-        lines.push('', "This pull request's description and linked tasks describe no behavior Kody can check, so only the comparison with main ran.");
+        lines.push('', "The description and linked tasks promise no new behavior Kody can check, so Kody compared every answer with main.");
     }
     return lines;
 }
