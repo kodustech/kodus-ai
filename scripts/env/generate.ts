@@ -174,7 +174,7 @@ function renderEnvTemplate(sections: SchemaSection[]): string {
 // just well-known local fixtures, and putting them in 1P adds friction
 // for zero gain.
 function templateValueFor(item: SchemaItem): string {
-    if (item.sensitive && item.value === '') {
+    if (item.sensitive && item.value === '' && item.vault !== 'none') {
         return `op://${ONEPASSWORD_VAULT}/${item.name}/${ONEPASSWORD_FIELD}`;
     }
     return item.value;
@@ -231,6 +231,7 @@ function audienceBadge(item: SchemaItem): string {
 
     let base: string;
     if (others.length === 0) base = 'Self-hosted Enterprise';
+    else if (others.includes('runtime')) base = 'Kody Runtime';
     else if (others.includes('both'))
         base = item.installerComment ? '⚙️ Both (opt-in)' : '⚙️ Both';
     else if (others.includes('cloud') && !others.includes('self-hosted'))
