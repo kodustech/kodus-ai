@@ -1,4 +1,5 @@
 import { parseHostPool } from '@libs/runtime/fleet/pool';
+import { ProviderError } from '@libs/runtime/fleet/provider-error';
 import { FakeHostProvider } from '@libs/runtime/fleet/testing';
 import { devSealKey } from '../testing/dev-seal-key';
 
@@ -91,6 +92,15 @@ describe('spare hosts: refill', () => {
         expect(await refillSpares(w.poolId, w.pool, w.provider, w.sd, inFlight)).toHaveLength(2);
         await Promise.all([...inFlight]);
         expect((await w.spareStore.all()).every((r) => r.environmentId === 'env-1')).toBe(true);
+    });
+
+    it('a create whose answer timed out is found and stopped, not remade', async () => {
+        const w = world();
+        w.provider.failNextCreateAfterMaking(new ProviderError('transient', 'timeout'));
+        await w.spareStore.insertCreating({ hostTag: 'host-spare-t', organizationId: 'org-a', environmentId: 'env-1', poolId: w.poolId, template: 'tpl-1' });
+        expect(await makeSpare({ hostTag: 'host-spare-t', poolId: w.poolId, pool: w.pool, provider: w.provider, template: 'tpl-1', organizationId: 'org-a', environmentId: 'env-1' }, w.sd)).toBe(true);
+        expect(w.provider.hosts.size).toBe(1);
+        expect((await w.spareStore.all())[0].state).toBe('stopped');
     });
 
     it('a spare that does not stop is destroyed and its row dropped', async () => {

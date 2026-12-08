@@ -210,9 +210,14 @@ export async function makeSpare(
             ...(egressHosts ? { egressHosts } : {}),
         };
         // agent37 answers a create only once the VM runs, minutes in a burst: an aborted answer may hide a host it made, adopted here.
+        // A timed-out answer (agent37 answers past 90 s in a burst) is waited for over the poll budget, not abandoned and remade.
         const host = await s.provider.create(req).catch(async (e: unknown) => {
-            const found = s.provider.findByHost ? await s.provider.findByHost(req.tags).catch(() => null) : null;
-            if (found) return found;
+            if (!s.provider.findByHost || !(e instanceof ProviderError && e.retryable)) throw e;
+            for (let i = 0; i < poll.attempts; i++) {
+                const found = await s.provider.findByHost(req.tags).catch(() => null);
+                if (found) return found;
+                await d.sleep(poll.intervalMs);
+            }
             throw e;
         });
         providerId = host.providerId;
