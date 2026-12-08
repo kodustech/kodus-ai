@@ -224,15 +224,17 @@ describe('BitbucketPullRequestHandler deterministic logic', () => {
             expect(call(event)).toBe(true);
         });
     });
-    // getCommitsForPullRequestForCodeReview returns null when Bitbucket rejects
-    // the call (dead credentials, 2FA); reading `.length` on it logged a
-    // misleading TypeError on every such webhook (87/day).
+    // getCommitsForPullRequestForCodeReview returns null when Bitbucket fails
+    // the call for a non-transient reason; reading `.length` on it logged a
+    // misleading TypeError on every such webhook (87/day). A refused
+    // credential throws instead.
     describe('shouldTriggerCodeReview on pullrequest:updated', () => {
         const buildHandler = (commits: unknown) => {
             const codeManagement = {
-                getCommitsForPullRequestForCodeReview: jest
-                    .fn()
-                    .mockResolvedValue(commits),
+                getCommitsForPullRequestForCodeReview:
+                    commits instanceof Error
+                        ? jest.fn().mockRejectedValue(commits)
+                        : jest.fn().mockResolvedValue(commits),
             };
             const h = new BitbucketPullRequestHandler(
                 {
@@ -276,6 +278,31 @@ describe('BitbucketPullRequestHandler deterministic logic', () => {
 
             await expect(h.shouldTriggerCodeReview(params)).resolves.toBe(true);
             expect(h.logger.error).not.toHaveBeenCalled();
+        });
+
+        it('still reviews the open PR when Bitbucket refuses the credential, logging a warning with the organization', async () => {
+            const h = buildHandler(
+                Object.assign(new Error('Unauthorized'), {
+                    name: 'HTTPError',
+                    status: 401,
+                    request: {},
+                }),
+            );
+
+            await expect(h.shouldTriggerCodeReview(params)).resolves.toBe(true);
+            expect(h.logger.error).not.toHaveBeenCalled();
+            expect(h.logger.warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    metadata: expect.objectContaining({
+                        organizationAndTeamData: {
+                            organizationId: 'org-1',
+                            teamId: 'team-1',
+                        },
+                        reason: 'code_host_credential_rejected',
+                        status: 401,
+                    }),
+                }),
+            );
         });
 
         it('skips the review when the head commit was already analyzed', async () => {

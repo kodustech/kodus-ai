@@ -13,14 +13,18 @@ describe('EMAIL_TEMPLATE_REGISTRY', () => {
      * Representative payloads — minimum fields the email builders need.
      * SYSTEM-only events that aren't email-bearing are excluded.
      */
-    const EMAIL_PAYLOADS: Partial<Record<NotificationEvent, Record<string, unknown>>> = {
+    const EMAIL_PAYLOADS: Partial<
+        Record<NotificationEvent, Record<string, unknown>>
+    > = {
         [NotificationEvent.AUTH_EMAIL_CONFIRMATION]: {
             token: 't',
             organizationName: 'Acme',
         },
         [NotificationEvent.AUTH_FORGOT_PASSWORD]: { token: 't' },
         [NotificationEvent.TEAM_MEMBER_INVITED]: {
-            user: { teamMember: [{ name: 'Alex', team: { name: 'Engineering' } }] },
+            user: {
+                teamMember: [{ name: 'Alex', team: { name: 'Engineering' } }],
+            },
             inviterEmail: 'jane@acme.com',
             inviteLink: 'https://example.com/i/x',
         },
@@ -120,6 +124,12 @@ describe('EMAIL_TEMPLATE_REGISTRY', () => {
             prUrl: 'https://github.com/acme/api/pull/1',
             repoName: 'acme/api',
         },
+        [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: {
+            platform: 'Bitbucket',
+            httpStatus: 401,
+            repoName: 'acme/api',
+            prUrl: 'https://bitbucket.org/acme/api/pull-requests/1',
+        },
         [NotificationEvent.REVIEW_SKIPPED_NO_LICENSE]: {
             prUrl: 'https://github.com/acme/api/pull/1',
             repoName: 'acme/api',
@@ -190,6 +200,25 @@ describe('EMAIL_TEMPLATE_REGISTRY', () => {
         },
     );
 
+    describe('CODE_HOST_CREDENTIAL_REJECTED', () => {
+        it('names the host in the subject and links to the Git settings', () => {
+            const result = EMAIL_TEMPLATE_REGISTRY[
+                NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED
+            ]!(
+                EMAIL_PAYLOADS[
+                    NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED
+                ]!,
+                CTX,
+            );
+            const html = renderToStaticMarkup(result.react);
+
+            expect(result.subject).toContain('Bitbucket');
+            expect(html).toContain('https://app.example.com/settings/git');
+            expect(html).toContain('HTTP 401');
+            expect(html).toContain('acme/api');
+        });
+    });
+
     describe('REVIEW_FAILED', () => {
         it('threads repoName into the subject so admins can filter their inbox', () => {
             const result = EMAIL_TEMPLATE_REGISTRY[
@@ -248,7 +277,11 @@ describe('normaliseRuleList', () => {
     it('reduces rule objects to their title', () => {
         expect(
             normaliseRuleList([
-                { title: 'Avoid nested ternaries', rule: '...', severity: 'medium' },
+                {
+                    title: 'Avoid nested ternaries',
+                    rule: '...',
+                    severity: 'medium',
+                },
                 { title: 'Prefer early returns', rule: '...', severity: 'low' },
             ]),
         ).toEqual(['Avoid nested ternaries', 'Prefer early returns']);
@@ -277,7 +310,11 @@ describe('normaliseRuleList', () => {
     // of the list keeps the list and the count telling the same story.
     it('drops empty titles rather than rendering a blank bullet', () => {
         expect(
-            normaliseRuleList([{ title: '' }, '', { title: 'Prefer early returns' }]),
+            normaliseRuleList([
+                { title: '' },
+                '',
+                { title: 'Prefer early returns' },
+            ]),
         ).toEqual(['Prefer early returns']);
     });
 

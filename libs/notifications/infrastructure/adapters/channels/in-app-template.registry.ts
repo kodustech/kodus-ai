@@ -1,4 +1,5 @@
 import { APP_LINKS, rulesPageLink } from '../../../domain/catalog/app-links';
+import { describeCodeHostRefusal } from '../../../domain/catalog/code-host-credential';
 import { NotificationEvent } from '../../../domain/catalog/events';
 import {
     autoPausedRuleLink,
@@ -195,6 +196,11 @@ export const IN_APP_TEMPLATE_REGISTRY: Partial<
         title: 'BYOK monthly spend limit exceeded',
         body: `Your BYOK spend ($${m.spentUsd ?? 0}) has passed your $${m.monthlyLimitUsd ?? 0} monthly limit. We won't notify you again this month. Reviews continue to run — set a hard cap with your model provider if you need to stop spend.`,
         ctaUrl: APP_LINKS.tokenUsage,
+    }),
+
+    [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: (m) => ({
+        ...describeCodeHostRefusal(m),
+        ctaUrl: APP_LINKS.gitSettings,
     }),
 
     [NotificationEvent.BUSINESS_LOGIC_SOURCE_UNAVAILABLE]: (m) => ({

@@ -478,6 +478,10 @@ export class AzureReposRequestHelper {
             headers: {
                 'Authorization': `Basic ${Buffer.from(`:${decrypt(token)}`).toString('base64')}`,
                 'Content-Type': 'application/json',
+                // Without it, Azure answers a PAT it does not accept with a
+                // redirect to its sign-in page (203 HTML), which reads as an
+                // empty result instead of a 401 (#2202).
+                'X-TFS-FedAuthRedirect': 'Suppress',
             },
         });
 
