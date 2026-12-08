@@ -24,7 +24,7 @@ async function bootstrap() {
     process.once('SIGTERM', () => void shutdownOtel());
 }
 
-/** `runtime-fleet apply -f <dir>` (§5.2): writes pool specs and exits; it starts no loop and holds no provider key. */
+/** `runtime-fleet apply -f <dir>`, or `apply` with RUNTIME_FLEET_POOLS (§5.2): writes pool specs and exits; it starts no loop and holds no provider key. */
 async function command(argv: string[]) {
     const config = loadFleetApplyConfig();
     const code = await runFleetCommand(argv, {
@@ -36,6 +36,7 @@ async function command(argv: string[]) {
         out: (line) => process.stdout.write(`${line}\n`),
         err: (line) => process.stderr.write(`${line}\n`),
         allowFake: config.allowFake,
+        poolsFromEnv: config.poolsFromEnv,
     });
     process.exit(code);
 }

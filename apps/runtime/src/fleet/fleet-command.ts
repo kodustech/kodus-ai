@@ -8,10 +8,14 @@ import { resolvePoolDocuments, type PoolDocument, type PoolSpecWriter } from './
 // The runtime-fleet entrypoint's one-shot commands (docs/runtime/host-providers.md §5.2), run from the deploy
 // pipeline with the same image as the long-running process:
 //   runtime-fleet apply -f <file|dir> [-f ...] [--dry-run]
+//   runtime-fleet apply [--dry-run]            (documents from RUNTIME_FLEET_POOLS)
 // A folder is read recursively for .yaml, .yml and .json files, in path order. Every document of every file is
-// checked before anything is written; one bad document and nothing is written.
+// checked before anything is written; one bad document and nothing is written. With no -f the same YAML (or JSON)
+// documents come from RUNTIME_FLEET_POOLS, for a container whose image carries no pool files (an ECS one-off task
+// fed from a secret); -f wins when both are given. The variable's content is never printed: it may name credentials.
 
-export const FLEET_USAGE = 'usage: runtime-fleet apply -f <file|dir> [-f <file|dir> ...] [--dry-run]';
+export const POOLS_ENV = 'RUNTIME_FLEET_POOLS';
+export const FLEET_USAGE = `usage: runtime-fleet apply -f <file|dir> [-f <file|dir> ...] [--dry-run], or runtime-fleet apply [--dry-run] with ${POOLS_ENV} set`;
 
 export interface FleetCommandDeps {
     /** Opened only when there is something to write. */
@@ -19,6 +23,8 @@ export interface FleetCommandDeps {
     out(line: string): void;
     err(line: string): void;
     allowFake: boolean;
+    /** RUNTIME_FLEET_POOLS: the pool documents when no -f is given. */
+    poolsFromEnv?: string;
 }
 
 const POOL_FILE = new Set(['.yaml', '.yml', '.json']);
@@ -45,17 +51,30 @@ function readDocuments(paths: string[]): { ok: true; docs: PoolDocument[] } | { 
             return { ok: false, error: `${root}: no such file or folder` };
         }
         for (const file of files) {
-            try {
-                yaml.loadAll(readFileSync(file, 'utf8'), (doc) => {
-                    if (doc !== null && doc !== undefined) docs.push({ source: `${file}#${docs.filter((d) => d.source.startsWith(`${file}#`)).length + 1}`, doc });
-                });
-            } catch (e) {
-                const line = (e as { mark?: { line?: number } }).mark?.line;
-                return { ok: false, error: `${file}: not valid YAML${line !== undefined ? ` (line ${line + 1})` : ''}` };
-            }
+            const error = parseInto(docs, readFileSync(file, 'utf8'), file);
+            if (error) return { ok: false, error };
         }
     }
     return { ok: true, docs };
+}
+
+/** Appends the documents of one text, each tagged `<label>#<n>`; on a parse error, why (never a line of the text). */
+function parseInto(docs: PoolDocument[], text: string, label: string): string | undefined {
+    try {
+        yaml.loadAll(text, (doc) => {
+            if (doc !== null && doc !== undefined) docs.push({ source: `${label}#${docs.filter((d) => d.source.startsWith(`${label}#`)).length + 1}`, doc });
+        });
+        return undefined;
+    } catch (e) {
+        const line = (e as { mark?: { line?: number } }).mark?.line;
+        return `${label}: not valid YAML${line !== undefined ? ` (line ${line + 1})` : ''}`;
+    }
+}
+
+function readEnvDocuments(text: string): { ok: true; docs: PoolDocument[] } | { ok: false; error: string } {
+    const docs: PoolDocument[] = [];
+    const error = parseInto(docs, text, POOLS_ENV);
+    return error ? { ok: false, error } : { ok: true, docs };
 }
 
 export async function runFleetCommand(argv: string[], d: FleetCommandDeps): Promise<number> {
@@ -74,11 +93,12 @@ export async function runFleetCommand(argv: string[], d: FleetCommandDeps): Prom
             return 2;
         }
     }
-    if (!paths.length) {
+    const fromEnv = !paths.length && d.poolsFromEnv?.trim() ? d.poolsFromEnv : undefined;
+    if (!paths.length && fromEnv === undefined) {
         d.err(FLEET_USAGE);
         return 2;
     }
-    const read = readDocuments(paths);
+    const read = fromEnv !== undefined ? readEnvDocuments(fromEnv) : readDocuments(paths);
     if (read.ok === false) {
         d.err(read.error);
         return 1;

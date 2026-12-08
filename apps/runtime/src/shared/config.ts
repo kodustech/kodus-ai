@@ -737,6 +737,8 @@ export interface FleetApplyConfig {
     databaseUrl: string;
     /** `fake` pools are accepted only outside the production image, with RUNTIME_FLEET_FAKE_PROVIDER=1. */
     allowFake: boolean;
+    /** RUNTIME_FLEET_POOLS: pool documents (YAML or JSON) for `apply` without -f. May name credentials: never log it. */
+    poolsFromEnv?: string;
 }
 
 export function loadFleetApplyConfig(env: Env = process.env): FleetApplyConfig {
@@ -744,7 +746,7 @@ export function loadFleetApplyConfig(env: Env = process.env): FleetApplyConfig {
     const databaseUrl = required(env, 'RUNTIME_DATABASE_URL', productionImage ? undefined : 'postgres://runtime:runtime@localhost:5442/kodus_runtime');
     const allowFake = flag01(env, 'RUNTIME_FLEET_FAKE_PROVIDER');
     if (allowFake && productionImage) throw new Error('refused in the production image: RUNTIME_FLEET_FAKE_PROVIDER');
-    return { databaseUrl, allowFake };
+    return { databaseUrl, allowFake, poolsFromEnv: env.RUNTIME_FLEET_POOLS };
 }
 
 /** The Runtime database URL with `_fleet` after its name: the fleet's DBOS system database by default. */

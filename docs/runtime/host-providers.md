@@ -310,7 +310,11 @@ Who edits:
 - **Kodus Cloud.** Pools and classes are files in the infrastructure repository (kodus-infra), reviewed like any
   other infra change, and applied by `runtime-fleet apply -f pools/` from the deploy pipeline. `apply` validates
   (every class resolves, `min ≤ max`, labels from a closed set, prices within `MAX_USD_PER_HOST_HOUR`), writes the
-  spec and its hash, and never touches hosts: the loop does. A Kodus admin screen may change only `min`, `max`, `warm`
+  spec and its hash, and never touches hosts: the loop does. Where the image carries no pool files (Kodus Cloud runs
+  the fleet image on ECS), `runtime-fleet apply` with no `-f` reads the same documents from `RUNTIME_FLEET_POOLS`
+  (YAML, `---` between documents, JSON accepted), injected from a secret into a one-off task of the fleet task
+  definition; same parser and checks, errors name `RUNTIME_FLEET_POOLS#<n>`, the content is never printed, and `-f`
+  wins when both are given. A Kodus admin screen may change only `min`, `max`, `warm`
   and `cordoned` at runtime (break glass), recorded as events, and the next `apply` restates the file.
 - **Self-hosted.** The installer writes one static pool (`self-hosted`, scope `kodus`, because in a full self-hosted
   install every cell serves the install's orgs) at install time; a customer who wants a cloud pool adds the same files
@@ -1244,7 +1248,7 @@ agent37 first. Each step is a commit with its tests written first.
 | 5 | `runtime-fleet` process: entrypoint, its own DBOS app, the reconcile loop under `DistributedLocks`, the `perRun` host workflow with the `fake` provider; layering rule | Built | Workflow specs (registration timeout, destroy on failure, TTL extension, restart idempotency); module-resolution case |
 | 6 | agent37 adapter, recorded-response conformance, opt-in live test | Built | Conformance on recorded responses; error mapping table |
 | 7 | Template step: setup host, wait for the bake, seal, save `kodus-env-…`, record, replace the older one | Interface and fake-tested flow; live part after the spike. Until then a Run host starts from its class's cell base (`agent37.base`, `kodus-cell-…`) and builds cold; a pool without a ready base is not scalable (`base_missing`) | Flow spec on fakes; `per-run-host.spec.ts`, `reconcile.spec.ts` |
-| 7a | `runtime-fleet apply -f <dir>` (5.2): validates the file set, writes spec, hash and weight in one transaction | Built (20/11); prune of pools no file names is not | `pool-apply.spec.ts`, `fleet-command.spec.ts`, `pool-apply.integration.spec.ts` |
+| 7a | `runtime-fleet apply -f <dir>` (5.2): validates the file set, writes spec, hash and weight in one transaction; with no `-f`, the documents of `RUNTIME_FLEET_POOLS` | Built (20/11; env source 08/12); prune of pools no file names is not | `pool-apply.spec.ts`, `fleet-command.spec.ts`, `pool-apply.integration.spec.ts` |
 | 7b | Deployable: nest project, image stage and bake target, dev compose profile `runtime-fleet` with its own client certificate | Built (20/11), except `package.json` `build:runtime`/`build:apps`, which the owner changes | `deployable.spec.ts` |
 | 8 | agent37 live check (below, validation layer `agent37-live`) and the live template | Needs the key | — |
 | 9 | microVM runs environments (`RunsEnvironments = true`) after the P3 review | Not started | fcregress, KVM suite |

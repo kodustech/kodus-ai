@@ -310,7 +310,7 @@ Removes orphaned cell resources; run by a timer or looped. 8 flags. Env: `KODUS_
 
 ## Control plane (`apps/runtime`, `libs/runtime`, `libs/runtime-publish`)
 
-Loaders: hub `loadRuntimeConfig`, worker `loadWorkerConfig` (includes the hub set), fleet `loadFleetConfig`, `runtime-fleet apply` `loadFleetApplyConfig` (only `RUNTIME_DATABASE_URL` and `RUNTIME_FLEET_FAKE_PROVIDER`), edge `loadPreviewEdgeConfig`, all in `apps/runtime/src/shared/config.ts`. Integer knobs are validated at boot; a bad value stops the process without echoing it. 97 hub and worker variables.
+Loaders: hub `loadRuntimeConfig`, worker `loadWorkerConfig` (includes the hub set), fleet `loadFleetConfig`, `runtime-fleet apply` `loadFleetApplyConfig` (only `RUNTIME_DATABASE_URL`, `RUNTIME_FLEET_FAKE_PROVIDER` and `RUNTIME_FLEET_POOLS`), edge `loadPreviewEdgeConfig`, all in `apps/runtime/src/shared/config.ts`. Integer knobs are validated at boot; a bad value stops the process without echoing it. 97 hub and worker variables.
 
 ### Hub and worker (`apps/runtime/src/hub`, `src/worker`)
 
@@ -434,6 +434,7 @@ Fleet also reads the hub and worker variables marked "fleet" above. 12 fleet-onl
 | `RUNTIME_AGENT37_EXEC_URL` | `apps/runtime/src/shared/config.ts:649` | fleet | url, https://sandbox.agent37.app | agent37 exec plane | no |
 | `RUNTIME_AGENT37_INSTANCE_DOMAIN` | `apps/runtime/src/shared/config.ts:650` | fleet | domain, agent37.app | instance URLs the dead-man touch hits | no |
 | `RUNTIME_FLEET_FAKE_PROVIDER` | `apps/runtime/src/shared/config.ts:608` | fleet, fleet apply | 0\|1, 0 | in-process fake provider and fake pools; refused in production | never in production |
+| `RUNTIME_FLEET_POOLS` | `apps/runtime/src/shared/config.ts:749` | fleet apply | YAML documents separated by `---` (JSON accepted), unset | the `HostClass` and `HostPool` documents `runtime-fleet apply` writes when it gets no `-f` (an image with no pool files, e.g. an ECS one-off task fed from a secret); same parser and schema as files, errors name `RUNTIME_FLEET_POOLS#<n>`; `-f` wins when both are given; neither: refused with the usage; content never printed | yes where pools are not files (Kodus Cloud ECS) |
 
 ### Preview edge (`apps/runtime/src/edge`)
 
