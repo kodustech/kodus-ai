@@ -5,16 +5,21 @@ import { mainHistoryOf, PlacementSuiteDemand } from './suite-adapters';
 
 const pool = (over: Partial<PoolView>): PoolView => ({ poolId: 'agent37-1', scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', weight: 1, labels: {}, cordoned: false, scalable: true, ...over });
 
-function world(pools: PoolView[], status: SuiteShardHost[] = []) {
+function world(pools: PoolView[], status: SuiteShardHost[] = [], load = { otherOrgs: 0, ownElsewhere: 0 }) {
     const requests: Array<Record<string, unknown>> = [];
     const ended: string[] = [];
+    const loads: unknown[][] = [];
     const demand = {
         request: async (d: Record<string, unknown>) => void requests.push(d),
         status: async () => status,
         end: async (_org: string, run: string) => void ended.push(run),
+        orgLoad: async (...a: unknown[]) => {
+            loads.push(a);
+            return load;
+        },
     };
     const adapter = new PlacementSuiteDemand(demand as never, { list: async () => pools }, { organizationId: 'org-a', suiteRunId: 'run-1' });
-    return { adapter, requests, ended };
+    return { adapter, requests, ended, loads };
 }
 const ask = { organizationId: 'org-a', environmentId: 'env-1', suiteRunId: 'run-1', shards: [0, 1] };
 
@@ -37,6 +42,25 @@ describe('the host demand of a suite run', () => {
         expect(await world([pool({ maxHosts: 1 })]).adapter.maxHosts()).toBe(1);
         expect(await world([pool({})]).adapter.maxHosts()).toBeUndefined();
         expect(await world([pool({ scope: 'org:org-b', maxHosts: 1 })]).adapter.maxHosts()).toBeUndefined();
+    });
+
+    it("gives a suite its org's fair share of the pool: the ceiling split between the orgs with demand on it, less what the org holds elsewhere", async () => {
+        // Alone: the whole pool.
+        expect(await world([pool({ maxHosts: 32 })]).adapter.fairShare()).toBe(32);
+        // Another org asks the pool too: half.
+        const two = world([pool({ maxHosts: 32 })], [], { otherOrgs: 1, ownElsewhere: 0 });
+        expect(await two.adapter.fairShare()).toBe(16);
+        expect(two.loads).toEqual([['agent37-1', 'org-a', 'run-1']]);
+        // The org's other suite already holds 12 of its 16.
+        expect(await world([pool({ maxHosts: 32 })], [], { otherOrgs: 1, ownElsewhere: 12 }).adapter.fairShare()).toBe(4);
+        // Never below one host: a suite always runs, if slower.
+        expect(await world([pool({ maxHosts: 32 })], [], { otherOrgs: 0, ownElsewhere: 40 }).adapter.fairShare()).toBe(1);
+        expect(await world([pool({ maxHosts: 2 })], [], { otherOrgs: 5, ownElsewhere: 0 }).adapter.fairShare()).toBe(1);
+    });
+
+    it('has no fair share to give when the pool has no known ceiling or no perRun pool takes the shards', async () => {
+        expect(await world([pool({})]).adapter.fairShare()).toBeUndefined();
+        expect(await world([pool({ scope: 'org:org-b', maxHosts: 4 })]).adapter.fairShare()).toBeUndefined();
     });
 
     it('with no perRun pool for this org every asked shard is failed at once, so the engine does not wait ten minutes for a host that cannot come', async () => {

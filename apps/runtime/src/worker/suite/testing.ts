@@ -440,6 +440,8 @@ export class FakeSuiteDemand implements SuiteHostDemand {
     queuedUntil?: number;
     /** The account ceiling the pool reports; unset: none. */
     maxHosts?: () => Promise<number | undefined>;
+    /** The org's fair share of the pool; unset: none. */
+    fairShare?: () => Promise<number | undefined>;
     private asked = new Set<number>();
     async request(d: { shards: readonly number[] }) {
         this.requested.push([...d.shards]);

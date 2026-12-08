@@ -156,6 +156,8 @@ export interface SuiteHostDemand {
     end(): Promise<void>;
     /** The hosts the pool's provider account holds awake at once; undefined: no limit known. Absent: no limit. */
     maxHosts?(): Promise<number | undefined>;
+    /** The hosts this run's organization may plan for on the pool, its fair share beside other orgs' demand; undefined or absent: no share known. */
+    fairShare?(): Promise<number | undefined>;
 }
 
 export interface SuiteEngineDeps {
@@ -605,7 +607,10 @@ export class SuiteEngine {
         const { req, inputs } = ctx;
         // Never more shards than the account can hold awake at once: a plan past it holds the hosts that came and waits for ones
         // that cannot come until it ends (one 32 GB agent37 account fits one host). A smaller plan runs, longer.
-        const headroom = Math.min((await this.d.headroom?.()) ?? Number.MAX_SAFE_INTEGER, (await this.d.demand.maxHosts?.().catch((e: unknown) => { degrade('suite_demand', e); return undefined; })) ?? Number.MAX_SAFE_INTEGER);
+        // Nor more than its organization's fair share of the pool while other orgs ask for it: two suites of one org once planned every host
+        // for an hour, and other orgs' Runs ended in `capacity`. Alone on the pool, the share is the whole pool.
+        const ceiling = async (read: (() => Promise<number | undefined>) | undefined) => (await read?.().catch((e: unknown) => { degrade('suite_demand', e); return undefined; })) ?? Number.MAX_SAFE_INTEGER;
+        const headroom = Math.min((await this.d.headroom?.()) ?? Number.MAX_SAFE_INTEGER, await ceiling(this.d.demand.maxHosts?.bind(this.d.demand)), await ceiling(this.d.demand.fairShare?.bind(this.d.demand)));
         // The stored times are the wall time a spec costs a shard, the runner's own start included (stats are learned that way, see `conclude`).
         const timeLeftMs = inputs.deadlineAt !== undefined ? inputs.deadlineAt - clockNow(this.d) : undefined;
         const wanted = shardCount({

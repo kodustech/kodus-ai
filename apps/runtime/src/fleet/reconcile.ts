@@ -31,7 +31,15 @@ export interface ReconcileDeps {
     templateSetupHosts?(): Promise<string[]>;
     /** Absent: no metric. */
     metrics?: Pick<FleetMetrics, 'poolStatuses'>;
+    /**
+     * RUNTIME_FLEET_ORG_MIN_HOSTS: the hosts an organization may always hold before its fair share of a pool holds it back while
+     * other organizations wait (`fairShare`). Absent: `ORG_MIN_HOSTS_DEFAULT`.
+     */
+    orgMinHosts?: number;
 }
+
+/** What an organization may always hold of a pool, whatever its fair share comes to. */
+export const ORG_MIN_HOSTS_DEFAULT = 1;
 
 export interface ReconcileResult {
     started: string[];
@@ -95,7 +103,10 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
         let left = room;
         let reserved = 0;
         const warm = warmEnabled(p, d) ? await warmHosts(p, d) : [];
-        for (const demand of byPriority(await d.store.openDemand(p.poolId))) {
+        const open = byPriority(await d.store.openDemand(p.poolId));
+        // The demand that needs a host started on this pass, with the host it replaces (if any), in priority order.
+        const wants: Array<{ demand: Demand; replaces?: string }> = [];
+        for (const demand of open) {
             // A warm host of the Run's organization and environment, if one is ready, is the Run's host now.
             if (!demand.hostId && (await takeWarm(p, demand, warm, d))) continue;
             // A host already on its way is its workflow's; one never started (a start lost with its replica) starts now.
@@ -113,6 +124,9 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
                     continue;
                 }
             }
+            wants.push({ demand, replaces });
+        }
+        for (const { demand, replaces } of await fairOrder(p, open, wants, room, d)) {
             // The account holds no more hosts this pass: the demand waits, open, for a host to end.
             // A suite's shard also leaves the slots kept for Runs' hosts that have no machine yet.
             if (left <= 0 || (demand.boundKey.startsWith('suite:') && left - reserved <= 0)) {
@@ -140,14 +154,54 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
     return out;
 }
 
+/** The class of a demand: a Run's side (0), an environment setup's host or any other non-suite key (1), a suite's shard (2). */
+const classOf = (boundKey: string) => (boundKey.startsWith('run:') ? 0 : boundKey.startsWith('suite:') ? 2 : 1);
+
 /**
- * Open demand in the order the account's room goes to it: a Run's side before a suite shard (a Run's verdict waits on its
- * one host, and a person waits on the Run; a suite, a main baseline or a shadow included, runs on with the shards it has),
- * each kind oldest first. A baseline is not starved: it takes the room in any pass where no Run is waiting for it.
+ * Open demand in the order the account's room goes to it: a Run's side first (a Run's verdict waits on its one host, and a
+ * person waits on the Run), then an environment's setup (a Run or a template waits on it), then a suite's shard (a suite, a
+ * main baseline or a shadow included, runs on with the shards it has), each class oldest first. A baseline is not starved: it
+ * takes the room in any pass where nothing ahead of it waits.
  */
 function byPriority<T extends { boundKey: string }>(demand: T[]): T[] {
-    const rank = (k: string) => (k.startsWith('suite:') ? 1 : 0);
-    return demand.map((x, i) => ({ x, i })).sort((a, b) => rank(a.x.boundKey) - rank(b.x.boundKey) || a.i - b.i).map(({ x }) => x);
+    return demand.map((x, i) => ({ x, i })).sort((a, b) => classOf(a.x.boundKey) - classOf(b.x.boundKey) || a.i - b.i).map(({ x }) => x);
+}
+
+/**
+ * The order the pass hands out room when more than one organization waits for it (dev 2026-12: one org's two suites took ~32
+ * hosts for an hour and other orgs' Runs ended in `capacity`). Classes keep their order (`byPriority`); inside a class, first
+ * every org's demand up to its fair share, oldest first, then what is left, oldest first, so no room sits idle while anyone waits.
+ *
+ * An org's share is the pool's capacity (the hosts it holds now plus the room) split between the organizations with open
+ * demand on it, at least `orgMinHosts`; the hosts an org already holds count against it. One org alone, or a pool with no
+ * known ceiling, is not held back at all: a single-org installation still gets the whole pool.
+ */
+async function fairOrder<T extends { demand: Demand }>(p: StoredPool, open: Demand[], wants: T[], room: number, d: ReconcileDeps): Promise<T[]> {
+    if (!Number.isFinite(room) || new Set(wants.map((w) => w.demand.organizationId)).size < 2) return wants;
+    const held = new Map<string, number>();
+    let total = 0;
+    for (const h of await d.store.liveHosts(p.poolId)) {
+        if (h.state === 'failed' || !h.organizationId) continue;
+        held.set(h.organizationId, (held.get(h.organizationId) ?? 0) + 1);
+        total++;
+    }
+    const orgs = new Set(open.map((x) => x.organizationId)).size;
+    const share = Math.max(d.orgMinHosts ?? ORG_MIN_HOSTS_DEFAULT, Math.floor((total + room) / orgs));
+    const out: T[] = [];
+    for (const cls of [0, 1, 2]) {
+        const later: T[] = [];
+        for (const w of wants) {
+            if (classOf(w.demand.boundKey) !== cls) continue;
+            const org = w.demand.organizationId;
+            const has = held.get(org) ?? 0;
+            if (has < share) {
+                held.set(org, has + 1);
+                out.push(w);
+            } else later.push(w);
+        }
+        out.push(...later);
+    }
+    return out;
 }
 
 async function statusOf(p: StoredPool, d: ReconcileDeps): Promise<{ scalable: boolean; reason?: string; hostClass?: { memoryMb: number; cpus: number }; maxHosts?: number | null; room: number; account?: AccountUse }> {

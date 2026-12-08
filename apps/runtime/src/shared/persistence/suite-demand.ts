@@ -59,6 +59,22 @@ export class PgSuiteDemand {
             .sort((a, b) => a.shard - b.shard);
     }
 
+    /**
+     * An org's load on a pool, the input of a suite's fair share: how many other organizations have open demand (live, not failed)
+     * on it, and how many open demand rows the org itself has there outside this suite run (its other suites, its Runs, its setups).
+     */
+    async orgLoad(poolId: string, organizationId: string, suiteRunId: string): Promise<{ otherOrgs: number; ownElsewhere: number }> {
+        const prefix = `suite:${organizationId}/${suiteRunId}/`;
+        const r = await this.pool.query(
+            `SELECT count(DISTINCT organization_id) FILTER (WHERE organization_id <> $2)::int AS other_orgs,
+                    count(*) FILTER (WHERE organization_id = $2 AND left(bound_key, length($3::text)) <> $3::text)::int AS own_elsewhere
+               FROM runtime.runtime_pool_demand
+              WHERE pool_id = $1 AND failed_at IS NULL AND expires_at > now()`,
+            [poolId, organizationId, prefix],
+        );
+        return { otherOrgs: Number(r.rows[0]?.other_orgs ?? 0), ownElsewhere: Number(r.rows[0]?.own_elsewhere ?? 0) };
+    }
+
     /** Ends the run's demand now: the fleet retires its hosts as soon as no claim holds them. */
     async end(organizationId: string, suiteRunId: string): Promise<void> {
         const prefix = `suite:${organizationId}/${suiteRunId}/`;

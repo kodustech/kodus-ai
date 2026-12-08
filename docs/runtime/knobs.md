@@ -418,7 +418,7 @@ Loaders: hub `loadRuntimeConfig`, worker `loadWorkerConfig` (includes the hub se
 
 ### Fleet (`apps/runtime/src/fleet`)
 
-Fleet also reads the hub and worker variables marked "fleet" above. 9 fleet-only variables.
+Fleet also reads the hub and worker variables marked "fleet" above. 12 fleet-only variables.
 
 | Variable | Where | Reads | Type / default | Effect | Must set? |
 |---|---|---|---|---|---|
@@ -426,6 +426,7 @@ Fleet also reads the hub and worker variables marked "fleet" above. 9 fleet-only
 | `RUNTIME_FLEET_INSTALLATION` | `apps/runtime/src/shared/config.ts:605` | fleet | slug <= 63 chars; dev: dev-<hash> | tag on every host of this installation; the orphan pass lists and destroys by it | yes in production |
 | `RUNTIME_FLEET_SYSTEM_DATABASE_URL` | `apps/runtime/src/shared/config.ts:611` | fleet | url, RUNTIME_DATABASE_URL name + _fleet | fleet own DBOS system database; must differ from the Runtime DB | no |
 | `RUNTIME_FLEET_RECONCILE_MS` | `apps/runtime/src/shared/config.ts:625` | fleet | int 1000..300000, 15000 | reconcile loop interval | no |
+| `RUNTIME_FLEET_ORG_MIN_HOSTS` | `apps/runtime/src/shared/config.ts:656` | fleet | int 1..1000, 1 | fair share of a perRun pool across organizations (`reconcile.ts` `fairOrder`): when two or more orgs wait for room in one pass, each org first gets up to `max(this, floor((hosts the pool holds + room) / orgs with open demand))` counting the hosts it already holds, oldest first; the room left then goes to anyone, so one org alone still gets the whole pool. Room order is always Run sides, then setups, then suite shards. Raising it weakens the share (a value at or above the pool's ceiling turns it off) | tune |
 | `RUNTIME_FLEET_TEMPLATE_MAX_AGE_DAYS` | `apps/runtime/src/shared/config.ts:627` | fleet | int 0..3650, 14 | rebuild a ready template older than this though inputs did not change; 0 turns the bound off | tune (stale template = cold PR builds) |
 | `RUNTIME_FLEET_TEMPLATE_MAX_MAIN_COMMITS` | `apps/runtime/src/shared/config.ts:628` | fleet | int 0..100000, 100 | rebuild a ready template this many main commits behind; 0 turns it off | tune |
 | `RUNTIME_AGENT37_API_KEY` | `apps/runtime/src/shared/config.ts:622` | fleet | string (secret, never log), unset | agent37 credential; absent: no agent37 pool is scalable; set: agent37 builds the environment templates | yes for agent37 pools |

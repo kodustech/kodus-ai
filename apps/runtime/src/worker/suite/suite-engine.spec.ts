@@ -85,6 +85,26 @@ describe('the first pass of a suite run', () => {
         expect(Object.values(statusOf(out))).toEqual(['passed', 'passed', 'passed']);
     });
 
+    it("plans no more shards than its organization's fair share of the pool, so one org's suites cannot take every host", async () => {
+        // A fleet audit (2026-12): two suites of one org planned ~32 hosts for 45-90 min; other orgs' Runs ended in `capacity`.
+        const w = world({ specs: { 'a.cy.ts': { ms: 9 * MIN }, 'b.cy.ts': { ms: 8 * MIN }, 'c.cy.ts': { ms: 4 * MIN }, 'd.cy.ts': { ms: 4 * MIN } } });
+        w.demand.maxHosts = async () => 8;
+        w.demand.fairShare = async () => 2;
+        const out = await w.engine.run(request(), w.inputs(['a.cy.ts', 'b.cy.ts', 'c.cy.ts', 'd.cy.ts']));
+        expect(w.demand.requested[0]).toEqual([0, 1]);
+        expect(Object.values(statusOf(out))).toEqual(['passed', 'passed', 'passed', 'passed']);
+    });
+
+    it('a fair share it cannot read does not stop the suite: it plans under the account ceiling as before', async () => {
+        const w = world({ specs: { 'a.cy.ts': { ms: 9 * MIN }, 'b.cy.ts': { ms: 8 * MIN } } });
+        w.demand.fairShare = async () => {
+            throw new Error('db down');
+        };
+        const out = await w.engine.run(request(), w.inputs(['a.cy.ts', 'b.cy.ts']));
+        expect(w.demand.requested[0]).toEqual([0, 1]);
+        expect(Object.values(statusOf(out))).toEqual(['passed', 'passed']);
+    });
+
     it('keeps asking for the hosts while it waits for them, so a host that registers after the demand row would lapse still serves its shard', async () => {
         // dev, 2026-11-25: the suite asked once, the rows lapsed after 120 s, and the three hosts that registered at 3 min
         // were ended as served the second they came; every spec was infra.

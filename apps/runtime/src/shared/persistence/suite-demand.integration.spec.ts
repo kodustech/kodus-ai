@@ -73,6 +73,21 @@ const POOL = 'agent37-eu-perrun';
         expect(await demand.status('org-b', 'sr-1')).toEqual([]);
     });
 
+    it("reads an org's load on the pool: the other orgs with open demand there, and its own open demand outside this suite run", async () => {
+        await ask([0, 1]);
+        await ask([0, 1, 2], { suiteRunId: 'sr-2' });
+        await ask([0], { organizationId: 'org-b' });
+        await ask([0], { organizationId: 'org-c' });
+        await ask([0], { organizationId: 'org-d', poolId: 'another-pool' });
+        // Failed and lapsed demand is nobody's load.
+        await ask([0], { organizationId: 'org-e' });
+        await pool.query(`UPDATE runtime.runtime_pool_demand SET failed_at = now(), failure = 'registration_timeout' WHERE organization_id = 'org-e'`);
+        await ask([3], { suiteRunId: 'sr-3' });
+        await pool.query(`UPDATE runtime.runtime_pool_demand SET expires_at = now() WHERE bound_key = 'suite:org-a/sr-3/3'`);
+        expect(await demand.orgLoad(POOL, 'org-a', 'sr-1')).toEqual({ otherOrgs: 2, ownElsewhere: 3 });
+        expect(await demand.orgLoad(POOL, 'org-z', 'sr-1')).toEqual({ otherOrgs: 3, ownElsewhere: 0 });
+    });
+
     it('ends the demand of one suite run at once, so its hosts are retired without waiting for the time to live; other runs keep theirs', async () => {
         await ask([0, 1]);
         await ask([0], { suiteRunId: 'sr-2' });

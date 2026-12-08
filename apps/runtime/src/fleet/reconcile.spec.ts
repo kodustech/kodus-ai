@@ -295,6 +295,86 @@ describe('the fleet reconcile pass', () => {
         expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1', 'run:org-a/r-2']);
     });
 
+    // Fair share (docs/runtime/knobs.md, RUNTIME_FLEET_ORG_MIN_HOSTS): one org's suites took ~32 hosts for an hour and other orgs' Runs
+    // timed out on capacity. A pass splits the room among the orgs that ask, oldest first within each org, and gives what is left to anyone.
+    describe('fair share of hosts across organizations', () => {
+        const roomFor = (w: ReturnType<typeof world>, room: number, active = 0) =>
+            (w.provider.quotas = async () => ({ canStart: room > 0, activeHosts: active, maxActiveHosts: active + room, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true }));
+        const shard = (w: ReturnType<typeof world>, org: string, run: string, n: number) =>
+            w.store.addDemand({ poolId: w.poolId, boundKey: `suite:${org}/${run}/${n}`, organizationId: org, environmentId: 'env-1', runId: run });
+
+        it("splits the room between two orgs' suites, though one org asked first for more than all of it", async () => {
+            const w = world();
+            roomFor(w, 4);
+            for (const n of [0, 1, 2, 3]) shard(w, 'org-a', 'sa', n);
+            for (const n of [0, 1]) shard(w, 'org-b', 'sb', n);
+            await reconcileOnce(w.deps);
+            expect(w.started.map((s) => s.boundKey)).toEqual(['suite:org-a/sa/0', 'suite:org-a/sa/1', 'suite:org-b/sb/0', 'suite:org-b/sb/1']);
+        });
+
+        it('one org alone takes the whole pool', async () => {
+            const w = world();
+            roomFor(w, 3);
+            for (const n of [0, 1, 2, 3]) shard(w, 'org-a', 'sa', n);
+            await reconcileOnce(w.deps);
+            expect(w.started.map((s) => s.boundKey)).toEqual(['suite:org-a/sa/0', 'suite:org-a/sa/1', 'suite:org-a/sa/2']);
+        });
+
+        it('room an org under its share does not need goes to the others: nothing is left idle while someone waits', async () => {
+            const w = world();
+            roomFor(w, 4);
+            for (const n of [0, 1, 2, 3]) shard(w, 'org-a', 'sa', n);
+            shard(w, 'org-b', 'sb', 0);
+            await reconcileOnce(w.deps);
+            expect(w.started.map((s) => s.boundKey)).toEqual(['suite:org-a/sa/0', 'suite:org-a/sa/1', 'suite:org-b/sb/0', 'suite:org-a/sa/2']);
+        });
+
+        it('counts the hosts an org already holds: the one free slot goes to the org that holds none, not to the older demand', async () => {
+            const w = world();
+            for (const n of [0, 1, 2]) {
+                shard(w, 'org-a', 'sa', n);
+                const hostId = fleetHostId(w.poolId, `suite:org-a/sa/${n}`);
+                await w.store.claimDemand(w.poolId, `suite:org-a/sa/${n}`, hostId);
+                await w.store.insertHost({ hostId, poolId: w.poolId, provider: 'fake', boundKey: `suite:org-a/sa/${n}`, organizationId: 'org-a' });
+                await w.store.moveHost(hostId, 'ready', 'registered', { providerId: `p-${n}` });
+            }
+            shard(w, 'org-a', 'sa', 3);
+            shard(w, 'org-b', 'sb', 0);
+            roomFor(w, 1, 3);
+            await reconcileOnce(w.deps);
+            expect(w.started.map((s) => s.boundKey)).toEqual(['suite:org-b/sb/0']);
+        });
+
+        it("a Run side goes before a setup, and a setup before a suite's shard, whatever their age", async () => {
+            const w = world();
+            roomFor(w, 2);
+            shard(w, 'org-a', 'sa', 0);
+            w.store.addDemand({ poolId: w.poolId, boundKey: 'setup:org-a/abc', organizationId: 'org-a', environmentId: 'env-1', runId: null });
+            w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-1/base', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+            await reconcileOnce(w.deps);
+            expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1/base', 'setup:org-a/abc']);
+        });
+
+        it("another org's Run is never held behind a suite's shard, and Runs of two orgs share the room too", async () => {
+            const w = world();
+            roomFor(w, 2);
+            shard(w, 'org-a', 'sa', 0);
+            for (const r of [1, 2, 3]) w.store.addDemand({ poolId: w.poolId, boundKey: `run:org-a/r-${r}`, organizationId: 'org-a', environmentId: 'env-1', runId: `r-${r}` });
+            w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-b/r-9', organizationId: 'org-b', environmentId: 'env-1', runId: 'r-9' });
+            await reconcileOnce(w.deps);
+            expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1', 'run:org-b/r-9']);
+        });
+
+        it('the minimum an org may take before its share holds it back is a knob', async () => {
+            const w = world();
+            roomFor(w, 4);
+            for (const n of [0, 1, 2, 3]) shard(w, 'org-a', 'sa', n);
+            for (const n of [0, 1]) shard(w, 'org-b', 'sb', n);
+            await reconcileOnce({ ...w.deps, orgMinHosts: 3 });
+            expect(w.started.map((s) => s.boundKey)).toEqual(['suite:org-a/sa/0', 'suite:org-a/sa/1', 'suite:org-a/sa/2', 'suite:org-b/sb/0']);
+        });
+    });
+
     it('leaves a pooled pool alone: its loop is not built', async () => {
         const w = world();
         const pooledId = w.store.addPool(parseHostPool({ ...perRun, name: 'aws-later', lifecycle: 'pooled', capacity: { min: 0, max: 2, warm: 1 } }));
