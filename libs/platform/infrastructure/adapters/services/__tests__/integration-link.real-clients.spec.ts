@@ -8,7 +8,9 @@ import { CreateAuthIntegrationStatus } from '@libs/core/domain/enums';
 
 import { AzureReposRequestHelper } from '../azureRepos/azure-repos-request-helper';
 import { AzureReposService } from '../azureRepos/azureRepos.service';
+import { BitbucketCloudService } from '../bitbucket/bitbucket-cloud.service';
 import { ForgejoService } from '../forgejo.service';
+import { GithubService } from '../github/github.service';
 
 import { writtenError } from './written-log';
 
@@ -17,6 +19,22 @@ import { writtenError } from './written-log';
 jest.mock('@libs/ee/configs/environment', () => ({
     environment: { API_CLOUD_MODE: false },
 }));
+
+// Bitbucket Cloud's address is fixed: the real client, pointed at the server.
+let mockBitbucketBaseUrl = '';
+jest.mock('bitbucket', () => {
+    const actual = jest.requireActual('bitbucket');
+    return {
+        ...actual,
+        Bitbucket: function (options: Record<string, unknown>) {
+            return new actual.Bitbucket({
+                ...options,
+                baseUrl: mockBitbucketBaseUrl,
+                notice: false,
+            });
+        },
+    };
+});
 
 /**
  * Forgejo and Azure links through their real HTTP clients, against a local
@@ -27,7 +45,14 @@ const TOKEN = 'secret-token-value';
 const ORG = { organizationId: 'org-1', teamId: 't1' };
 
 /** A JSON answer, or with `contentType` the body sent as it is. */
-type Answer = { status: number; body: unknown; contentType?: string };
+type Reply = {
+    status: number;
+    body: unknown;
+    contentType?: string;
+    headers?: Record<string, string>;
+};
+/** A reply, one picked from the request, or `drop`: the socket is destroyed. */
+type Answer = Reply | 'drop' | ((req: http.IncomingMessage) => Reply);
 let answers: Record<string, Answer> = {};
 let base = '';
 let server: http.Server;
@@ -35,12 +60,18 @@ let server: http.Server;
 beforeAll(async () => {
     server = http.createServer((req, res) => {
         const path = (req.url ?? '').split('?')[0];
-        const answer = answers[path] ?? {
+        const found = answers[path];
+        if (found === 'drop') {
+            req.socket.destroy();
+            return;
+        }
+        const answer = (typeof found === 'function' ? found(req) : found) ?? {
             status: 404,
             body: { message: 'not found' },
         };
         res.writeHead(answer.status, {
             'content-type': answer.contentType ?? 'application/json',
+            ...answer.headers,
         });
         res.end(
             answer.contentType
@@ -119,7 +150,12 @@ describe('Forgejo link, through the real Forgejo client', () => {
                     message: 'Forgejo integration refused',
                     context: 'ForgejoService',
                     error: (thrown as HttpException).cause,
-                    metadata: { ...metadata(), reason: words },
+                    metadata: {
+                        ...metadata(),
+                        hostStatus: 401,
+                        hostRequest: `GET ${base}/api/v1/user/repos`,
+                        reason: words,
+                    },
                 },
             ],
         ]);
@@ -127,6 +163,9 @@ describe('Forgejo link, through the real Forgejo client', () => {
         const line = writtenError(svc.logger.warn.mock.calls[0][0].error);
         expect(JSON.parse(line).error.status).toBe(401);
         expect(line).not.toContain(TOKEN);
+        expect(
+            JSON.stringify(svc.logger.warn.mock.calls[0][0].metadata),
+        ).not.toContain(TOKEN);
     });
 
     it('refuses in words a host that refuses the connection', async () => {
@@ -158,7 +197,11 @@ describe('Forgejo link, through the real Forgejo client', () => {
                     message: 'Failed to create Forgejo integration',
                     context: 'ForgejoService',
                     error: thrown,
-                    metadata: metadata(),
+                    metadata: {
+                        ...metadata(),
+                        hostStatus: 500,
+                        hostRequest: `GET ${base}/api/v1/user/repos`,
+                    },
                 },
             ],
         ]);
@@ -297,7 +340,12 @@ describe('Azure Repos link, through the real request helper', () => {
                     message: 'Azure Repos integration refused',
                     context: 'AzureReposService',
                     error: (thrown as HttpException).cause,
-                    metadata: { ...metadata, reason: words },
+                    metadata: {
+                        ...metadata,
+                        hostStatus: 401,
+                        hostRequest: `GET ${base}/${AZURE_ORG}/_apis/projects`,
+                        reason: words,
+                    },
                 },
             ],
         ]);
@@ -336,5 +384,78 @@ describe('Azure Repos link, through the real request helper', () => {
             'Azure DevOps shows no repositories this token can read in the organization. Check the organization name and that the token has the Code (Read) scope.',
         );
         expect(svc.logger.error).not.toHaveBeenCalled();
+    });
+});
+
+describe('a connection the host drops mid-request, through the real clients', () => {
+    const transient = (provider: string, code?: string) =>
+        `Kodus could not reach the ${provider} host${code ? ` (${code})` : ''}. Try again in a few minutes, and check that the host accepts connections from Kodus.`;
+
+    it('answers GitHub Enterprise with a worded 503, not a host 500', async () => {
+        answers['/api/v3/user'] = 'drop';
+        const svc: any = new GithubService(
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+        );
+        svc.logger = logger();
+
+        const thrown = await svc
+            .createAuthIntegration({
+                authMode: 'token',
+                token: TOKEN,
+                host: base,
+                organizationAndTeamData: ORG,
+            })
+            .catch((e: unknown) => e);
+
+        expect(thrown).toBeInstanceOf(HttpException);
+        expect((thrown as HttpException).getStatus()).toBe(503);
+        // Outside jest, octokit's error carries fetch's UND_ERR_SOCKET and the
+        // answer names it; under jest's module sandbox the socket error loses
+        // its code crossing realms, and the request with no answer is enough.
+        expect([
+            transient('GitHub', 'UND_ERR_SOCKET'),
+            transient('GitHub'),
+        ]).toContain((thrown as HttpException).message);
+        expect(svc.logger.warn).not.toHaveBeenCalled();
+        expect(svc.logger.error).toHaveBeenCalledTimes(1);
+        const { metadata } = svc.logger.error.mock.calls[0][0];
+        expect(metadata).toMatchObject({
+            hostRequest: `GET ${base}/api/v3/user`,
+        });
+        expect(metadata).not.toHaveProperty('hostStatus');
+        expect(JSON.stringify(metadata)).not.toContain(TOKEN);
+    });
+
+    it('answers Bitbucket Cloud with a worded 503, though its client drops the network error', async () => {
+        mockBitbucketBaseUrl = `${base}/2.0`;
+        answers['/2.0/user'] = 'drop';
+        const svc: any = Object.create(BitbucketCloudService.prototype);
+        svc.logger = logger();
+
+        const thrown = await svc
+            .createAuthIntegration({
+                authMode: 'token',
+                token: TOKEN,
+                email: 'kody@example.test',
+                organizationAndTeamData: ORG,
+            })
+            .catch((e: unknown) => e);
+
+        expect(thrown).toBeInstanceOf(HttpException);
+        expect((thrown as HttpException).getStatus()).toBe(503);
+        expect((thrown as HttpException).message).toBe(
+            transient('Bitbucket Cloud'),
+        );
+        expect(svc.logger.error).toHaveBeenCalledTimes(1);
+        const { metadata } = svc.logger.error.mock.calls[0][0];
+        expect(metadata).toMatchObject({
+            hostRequest: `GET ${base}/2.0/user`,
+        });
+        expect(metadata).not.toHaveProperty('hostStatus');
+        expect(JSON.stringify(metadata)).not.toContain(TOKEN);
     });
 });
