@@ -160,6 +160,14 @@ describe('PublishSuiteCheckUseCase', () => {
         expect(t.checks.runs.size).toBe(0);
     });
 
+    it('a neutral suite (failures nobody classified) never reads green as a commit status: it is a failure, the title says why', async () => {
+        const t = await setup();
+        t.checks.checksApi = false;
+        await t.useCase.execute(onTheWire(finalMsg({ report: report({ state: 'neutral', classes: { regression: 0, preExisting: 0, flaky: 0, unclassified: 2, infra: 0 }, annotations: [] }), check: { status: 'completed', conclusion: 'neutral' } })));
+        expect(t.checks.statuses).toEqual([expect.objectContaining({ conclusion: CheckConclusion.FAILURE })]);
+        expect(t.checks.statuses[0].description).toMatch(/not classified/i);
+    });
+
     it('logs one line per delivery with its outcome, and the API a write went through', async () => {
         logger.log.mockClear();
         const t = await setup();

@@ -184,7 +184,10 @@ export class PublishSuiteCheckUseCase {
         // A connection that cannot create check runs gets the check as a commit status.
         if (adapter.createCommitStatus && adapter.isChecksApiAvailable && !(await adapter.isChecksApiAvailable(organizationAndTeamData))) {
             this.logVia(msg, 'commit_status', platformType);
-            const result = await adapter.createCommitStatus({ organizationAndTeamData, repository: repo, sha: scope.headSha, context: checkName, status, conclusion, description: rendered.title, targetUrl: links.run });
+            // A status has no neutral, and the platform maps it to success: a suite whose failures nobody could classify would read
+            // green on the PR. It reads as a failure instead, the title saying why (Gabriel, 2026-12-08).
+            const statusConclusion = conclusion === CheckConclusion.NEUTRAL ? CheckConclusion.FAILURE : conclusion;
+            const result = await adapter.createCommitStatus({ organizationAndTeamData, repository: repo, sha: scope.headSha, context: checkName, status, conclusion: statusConclusion, description: rendered.title, targetUrl: links.run });
             if (result === 'permission_missing') {
                 await this.publications.complete(msg.key, { status: 'skipped', reason: 'status_permission_missing' });
                 return { outcome: 'skipped', key: msg.key, reason: 'status_permission_missing' };
