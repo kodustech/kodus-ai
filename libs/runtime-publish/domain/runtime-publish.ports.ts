@@ -87,6 +87,11 @@ export interface PlatformComment {
 
 /** The slice of CodeManagementService the publisher uses. */
 export interface CodeManagementPort {
+    /**
+     * The Git connection that serves this repository, when the team has several of one platform. Without it every call is
+     * resolved by org and team alone, which refuses a team with two connections (`connection_ambiguous`).
+     */
+    connectionIdFor?(organizationAndTeamData: OrganizationAndTeamData, repository: { id?: string; fullName?: string; name?: string }): Promise<string | undefined>;
     getTypeIntegration(
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<PlatformType>;

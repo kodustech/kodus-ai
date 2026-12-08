@@ -9,6 +9,7 @@ import { RUNTIME_PR_COMMENT_SLOT_STORE_TOKEN, type PullRequestCommentSlotStore }
 import { storableRequestOf } from '../domain/publication-redrive';
 import { RUNTIME_RUN_TARGET_STORE_TOKEN, type RunTargetStore } from '../domain/run-target';
 import { CHECK_STATUS_RANK, type PublicationScope, type PublicationStore } from '../domain/runtime-publication';
+import { withConnectionOf } from './connection-of';
 import {
     RUNTIME_PUBLICATION_STORE_TOKEN,
     RUNTIME_PUBLISH_CHECKS_TOKEN,
@@ -280,14 +281,14 @@ export class PublishRuntimeRequestUseCase {
             prNumber: stored.pullRequestNumber,
             headSha: stored.headSha,
         };
-        const organizationAndTeamData = {
+        const team = {
             organizationId: scope.organizationId,
             teamId: scope.teamId,
         };
         // Defense in depth: the stored org and team must still own the stored
         // repository in the product's integration config.
         const repository = await this.repositories.resolve(
-            organizationAndTeamData,
+            team,
             scope.repositoryId,
         );
         if (!repository) {
@@ -310,6 +311,11 @@ export class PublishRuntimeRequestUseCase {
                 }),
             };
         }
+        const organizationAndTeamData = await withConnectionOf(
+            this.codeManagement,
+            team,
+            repository,
+        );
         const platformType = await this.codeManagement.getTypeIntegration(
             organizationAndTeamData,
         );

@@ -13,6 +13,7 @@ import { renderSuiteCheckOutput, suiteCheckNameOf } from '../domain/render-suite
 import { runtimeLinks } from '../domain/render-runtime-comment';
 import { RUNTIME_RUN_TARGET_STORE_TOKEN, type RunTargetStore } from '../domain/run-target';
 import { CHECK_STATUS_RANK, type PublicationScope, type PublicationStore } from '../domain/runtime-publication';
+import { withConnectionOf } from './connection-of';
 import {
     CHECKS_PLATFORMS,
     RUNTIME_PUBLICATION_STORE_TOKEN,
@@ -52,7 +53,7 @@ export class PublishSuiteCheckUseCase {
         @Inject(RUNTIME_RUN_TARGET_STORE_TOKEN) private readonly targets: Pick<RunTargetStore, 'get'>,
         @Inject(RUNTIME_PUBLICATION_STORE_TOKEN) private readonly publications: PublicationStore,
         @Inject(RUNTIME_PUBLISH_REPOSITORY_RESOLVER_TOKEN) private readonly repositories: RepositoryResolver,
-        @Inject(RUNTIME_PUBLISH_CODE_MANAGEMENT_TOKEN) private readonly codeManagement: Pick<CodeManagementPort, 'getTypeIntegration'>,
+        @Inject(RUNTIME_PUBLISH_CODE_MANAGEMENT_TOKEN) private readonly codeManagement: Pick<CodeManagementPort, 'getTypeIntegration' | 'connectionIdFor'>,
         @Inject(RUNTIME_PUBLISH_CHECKS_TOKEN) private readonly checks: ChecksPort,
         @Optional() @Inject(RUNTIME_PUBLISH_DASHBOARD_URL_TOKEN) private readonly dashboardUrl?: string,
         @Optional() @Inject(RUNTIME_PR_CHECK_SLOT_STORE_TOKEN) private readonly slots?: PullRequestCheckSlotStore,
@@ -121,10 +122,11 @@ export class PublishSuiteCheckUseCase {
         if (stored.attempt !== msg.attempt) return this.refuse('attempt_mismatch', msg);
         if (!stored.organizationId || !stored.teamId || !stored.repositoryId || !stored.pullRequestNumber || !stored.headSha || !stored.platform) return this.refuse('incomplete_record', msg);
         const scope: PublicationScope = { organizationId: stored.organizationId, teamId: stored.teamId, repositoryId: stored.repositoryId, prNumber: stored.pullRequestNumber, headSha: stored.headSha };
-        const organizationAndTeamData = { organizationId: scope.organizationId, teamId: scope.teamId };
+        const team = { organizationId: scope.organizationId, teamId: scope.teamId };
         // The stored org and team must still own the stored repository in the product's integration config.
-        const repository = await this.repositories.resolve(organizationAndTeamData, scope.repositoryId);
+        const repository = await this.repositories.resolve(team, scope.repositoryId);
         if (!repository) return this.refuse('repository_not_in_org', msg);
+        const organizationAndTeamData = await withConnectionOf(this.codeManagement, team, repository);
         const names = [stored.repositoryName, stored.repositoryFullName].filter(Boolean);
         if (names.length > 0 && !names.some((n) => n === repository.name || n === repository.fullName)) return this.refuse('repository_mismatch', msg);
         const platformType = await this.codeManagement.getTypeIntegration(organizationAndTeamData);
