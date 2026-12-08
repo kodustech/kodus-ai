@@ -52,4 +52,21 @@ export class RuntimePullRequestCommentModel {
     @Column('timestamptz', { name: 'updated_at' }) updatedAt: Date;
 }
 
-export const RUNTIME_PUBLICATION_MODELS = [RuntimePublicationModel, RuntimePullRequestCommentModel];
+/**
+ * A public link to one screenshot of a browser probe (domain/evidence-image-link.ts): the SHA-256 of its token, never
+ * the token, and the exact evidence key it serves until expires_at. Migration AddRuntimeEvidenceImageLinks2026120800000000.
+ */
+@Entity('runtime_evidence_links')
+@Index('IDX_runtime_evidence_links_expires_at', ['expiresAt'])
+@Index('IDX_runtime_evidence_links_organization', ['organizationId'])
+export class RuntimeEvidenceImageLinkModel {
+    @PrimaryColumn('text', { name: 'token_hash', primaryKeyConstraintName: 'PK_runtime_evidence_links' }) tokenHash: string;
+    @Column('text', { name: 'organization_id' }) organizationId: string;
+    @Column('text', { name: 'run_id' }) runId: string;
+    @Column('text', { name: 'evidence_key' }) evidenceKey: string;
+    @Column('text', { name: 'content_type' }) contentType: string;
+    @Column('timestamptz', { name: 'expires_at' }) expiresAt: Date;
+    @Column('timestamptz', { name: 'created_at' }) createdAt: Date;
+}
+
+export const RUNTIME_PUBLICATION_MODELS = [RuntimePublicationModel, RuntimePullRequestCommentModel, RuntimeEvidenceImageLinkModel];

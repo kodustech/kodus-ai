@@ -31,6 +31,7 @@ import {
 } from '../domain/runtime-publish.ports';
 import { CheckPublisher } from './check-publisher';
 import { CommentPublisher } from './comment-publisher';
+import { type EvidenceImagesPort, RUNTIME_PUBLISH_EVIDENCE_IMAGES_TOKEN } from './evidence-images';
 import { PublicationBusyError, PublicationFailedError, type PublishOptions, type PublishOutcome, type PublishTarget, type RefusalReason } from './publication-outcome';
 import { ReplyPublisher } from './reply-publisher';
 
@@ -130,8 +131,12 @@ export class PublishRuntimeRequestUseCase {
         @Optional()
         @Inject(RUNTIME_PR_CHECK_SLOT_STORE_TOKEN)
         checkSlots?: PullRequestCheckSlotStore,
+        // Public screenshot links for browser findings (evidence-images.ts); absent, the report shows no image.
+        @Optional()
+        @Inject(RUNTIME_PUBLISH_EVIDENCE_IMAGES_TOKEN)
+        evidenceImages?: EvidenceImagesPort,
     ) {
-        this.comments = new CommentPublisher(publications, commentSlots, codeManagement, slotWait, dashboardUrl, this.logger, authors);
+        this.comments = new CommentPublisher(publications, commentSlots, codeManagement, slotWait, dashboardUrl, this.logger, authors, evidenceImages);
         this.checkRuns = new CheckPublisher(publications, checks, dashboardUrl, this.logger, checkSlots);
         this.replies = new ReplyPublisher(publications, codeManagement, suggestions, dashboardUrl);
     }

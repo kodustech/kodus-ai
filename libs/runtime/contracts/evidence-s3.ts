@@ -118,12 +118,16 @@ export function evidenceServedType(type: string): string {
  * cached. The signature covers those overrides, so the URL cannot ask for
  * another type or an inline disposition.
  */
-export function presignEvidenceRead(cfg: S3EvidenceConfig, input: { key: string; ttlSeconds: number; now?: Date }): SignedEvidenceUrl {
+export function presignEvidenceRead(
+    cfg: S3EvidenceConfig,
+    /** `server`: the URL names the endpoint this process calls (RUNTIME_EVIDENCE_S3_ENDPOINT), for a read the server makes itself; default the public one. */
+    input: { key: string; ttlSeconds: number; now?: Date; server?: boolean },
+): SignedEvidenceUrl {
     const [, , side, stepId, type] = input.key.split('/');
     const ttl = Math.min(Math.max(1, Math.floor(input.ttlSeconds)), EVIDENCE_MAX_TTL_SECONDS);
     const now = input.now ?? new Date();
     const served = evidenceServedType(type ?? '');
-    const loc = s3ObjectLocation(cfg, evidenceObjectKey(cfg, input.key), { public: true });
+    const loc = s3ObjectLocation(cfg, evidenceObjectKey(cfg, input.key), { public: !input.server });
     const url = presignUrl({
         method: 'GET',
         ...loc,

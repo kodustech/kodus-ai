@@ -113,6 +113,14 @@ export function suiteArtifactKey(input: { organizationId: string; suiteRunId: st
 export const isEvidenceUploadType = (t: string): t is EvidenceUploadType => (EVIDENCE_UPLOAD_TYPES as readonly string[]).includes(t);
 export const isEvidenceContentType = (t: string): t is EvidenceContentType => (EVIDENCE_CONTENT_TYPES as readonly string[]).includes(t);
 
+/**
+ * How long evidence is kept (§11): the file store's sweep and the S3 bucket's
+ * lifecycle rule both delete an object this many days after it was written.
+ * A public link to an evidence image (libs/runtime-publish/domain/evidence-image-link.ts)
+ * never outlives it.
+ */
+export const EVIDENCE_RETENTION_DAYS = 30;
+
 /** Evidence URLs live at most 5 minutes (§7). */
 export const EVIDENCE_MAX_TTL_SECONDS = 300;
 

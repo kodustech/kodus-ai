@@ -6,6 +6,7 @@ import { DataSource } from 'typeorm';
 import { createLogger } from '@libs/core/log/logger';
 import { kodyRuntimeEnabledInThisProcess } from '@libs/runtime-publish/runtime-feature';
 import { PR_CHECKS_RETENTION_DAYS, RUNTIME_PR_CHECKS_TABLE } from '@libs/runtime-publish/infrastructure/typeorm-check-slot.store';
+import { RUNTIME_EVIDENCE_LINKS_TABLE } from '@libs/runtime-publish/infrastructure/typeorm-evidence-image-link.store';
 import { type DistributedLock, DistributedLockService } from '@libs/core/workflow/infrastructure/distributed-lock.service';
 
 import { ENV_AUDIT_RETENTION_DAYS, RUNTIME_ENV_AUDIT_TABLE } from './typeorm-env-audit.store';
@@ -21,7 +22,7 @@ export const RETENTION_BATCH = 5_000;
 /**
  * What the Mongo TTL indexes did, as explicit deletes on an index of the time
  * column: a row past its expires_at (the setup token, the model turn, the
- * per-day counter, a reservation that never settled), an env audit row
+ * per-day counter, a reservation that never settled, a public screenshot link), an env audit row
  * older than 90 days, a reconciled head older than 30 days, and a PR check
  * slot untouched for 30 days whose lease is not held. A row past its time but not swept yet reads as before
  * (Mongo's TTL monitor also lagged); nothing decides on that lag.
@@ -32,6 +33,8 @@ export const RUNTIME_PRODUCT_RETENTION: ReadonlyArray<{ table: string; expired: 
     { table: SETUP_CALL_COUNTS_TABLE, expired: 'expires_at <= now()' },
     { table: RUNTIME_LLM_BUDGET_TABLE, expired: 'expires_at IS NOT NULL AND expires_at <= now()' },
     { table: RUNTIME_LLM_RESERVATIONS_TABLE, expired: 'expires_at <= now()' },
+    // A public screenshot link past the evidence retention (evidence-image-link.ts): the API already refuses it.
+    { table: RUNTIME_EVIDENCE_LINKS_TABLE, expired: 'expires_at <= now()' },
     { table: RUNTIME_ENV_AUDIT_TABLE, expired: `at < now() - interval '${ENV_AUDIT_RETENTION_DAYS} days'` },
     { table: RUNTIME_RECONCILED_HEADS_TABLE, expired: `updated_at < now() - interval '${RECONCILED_HEADS_RETENTION_DAYS} days'` },
     {
