@@ -181,7 +181,8 @@ export function childEnvironment(parent, scratch) {
         CI: 'true',
         TZ: 'UTC',
         LANG: 'C.UTF-8',
-        NODE_OPTIONS: '--max-old-space-size=768',
+        // jest.config.ts refuses to load without it (Jest's ESM support).
+        NODE_OPTIONS: '--experimental-vm-modules --max-old-space-size=768',
     };
 }
 

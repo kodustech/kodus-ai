@@ -136,7 +136,8 @@ test('runner passes a clean explicit environment and a private home', () => {
         ].sort(),
     );
     assert.equal(env.HOME, '/owned');
-    assert.equal(env.NODE_OPTIONS, '--max-old-space-size=768');
+    // jest.config.ts refuses to load without --experimental-vm-modules.
+    assert.equal(env.NODE_OPTIONS, '--experimental-vm-modules --max-old-space-size=768');
     assert.equal(env.DBOS__CLOUD, 'false');
 });
 
