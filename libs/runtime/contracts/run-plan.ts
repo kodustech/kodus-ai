@@ -305,6 +305,19 @@ const names = (line: string, what: string) => line === what || line.startsWith(`
  * point is not one of the diff stays, labelled `unmapped` (coverage is the
  * observer's log, S-32), and is reported in `unlabelled`.
  */
+/**
+ * An item whose entryPoint and via were written inside its probe ({probe: {entryPoint, via, id, spec}}) labelled as
+ * if written beside it: the strict probe schema refused the whole probe for those two keys, and a plan whose last
+ * submission stood without it left the route untested (kr-shop#51: two regressions missed). A label the item itself
+ * carries wins; any other unknown key inside the probe is still refused.
+ */
+function withInnerLabels(item: any): any {
+    const inner = item?.probe;
+    if (!inner || typeof inner !== 'object' || Array.isArray(inner) || !('entryPoint' in inner || 'via' in inner)) return item;
+    const { entryPoint, via, ...probe } = inner;
+    return { ...(entryPoint !== undefined ? { entryPoint } : {}), ...(via !== undefined ? { via } : {}), ...item, probe };
+}
+
 export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan {
     const out: any = raw && typeof raw === 'object' ? raw : {};
     const probes: PlannedProbe[] = [];
@@ -313,7 +326,8 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
     const ids = new Set<string>();
     const items: any[] = Array.isArray(out.probes) ? out.probes : [];
     if (items.length > RUN_PLAN_LIMITS.maxProbes) rejected.push({ reason: `probes: only the first ${RUN_PLAN_LIMITS.maxProbes} are kept` });
-    for (const item of items.slice(0, RUN_PLAN_LIMITS.maxProbes)) {
+    for (const raw of items.slice(0, RUN_PLAN_LIMITS.maxProbes)) {
+        const item = withInnerLabels(raw);
         // A probe written flat in the item ({entryPoint, id, spec, ...}) is the same probe.
         const { entryPoint: _ep, via: _via, assertions: rawAssertions, given: rawGiven, ...flat } = item ?? {};
         const rawProbe = { ...(item?.probe ?? flat) };

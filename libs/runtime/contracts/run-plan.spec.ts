@@ -308,3 +308,33 @@ describe('the one-sentence intent of a plan (what the PR changes)', () => {
         expect(submit(undefined)).toBeUndefined();
     });
 });
+
+describe('a probe whose labels were written inside it', () => {
+    // kr-shop#51: the planner wrote {probe: {entryPoint, via, id, spec}}; the strict probe schema refused both cart
+    // probes ("Unrecognized keys"), the last submission stood without them and two regressions went untested.
+    const viaScope = { mapped: ['POST /orders'], unmappedFiles: ['src/services/cart-service.js'] };
+
+    it('reads entryPoint and via written inside the probe as the item labels', () => {
+        const plan = checkPlanSubmission(
+            { probes: [{ probe: { ...declared, entryPoint: 'POST /carts/:id/items', via: 'src/services/cart-service.js' } }] },
+            viaScope,
+        );
+        expect(plan.rejected).toEqual([]);
+        expect(plan.probes).toHaveLength(1);
+        expect(plan.probes[0]).toMatchObject({ entryPoint: 'POST /carts/:id/items', via: 'src/services/cart-service.js' });
+        expect(plan.probes[0].probe).not.toHaveProperty('entryPoint');
+        expect(plan.probes[0].probe).not.toHaveProperty('via');
+    });
+
+    it('keeps the labels of the item over the ones inside the probe', () => {
+        const plan = checkPlanSubmission({ probes: [{ entryPoint: 'POST /orders', probe: { ...declared, entryPoint: 'GET /elsewhere' } }] }, viaScope);
+        expect(plan.rejected).toEqual([]);
+        expect(plan.probes[0].entryPoint).toBe('POST /orders');
+    });
+
+    it('still refuses any other unknown key inside the probe', () => {
+        const plan = checkPlanSubmission({ probes: [{ entryPoint: 'POST /orders', probe: { ...declared, owner: 'x' } }] }, viaScope);
+        expect(plan.probes).toEqual([]);
+        expect(plan.rejected[0].reason).toContain('Unrecognized key');
+    });
+});
