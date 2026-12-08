@@ -751,9 +751,12 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         const stuck: Awaited<ReturnType<typeof DBOS.listWorkflows>> = [];
         // A Run held in the queue line is queued like an enqueued one. Durable admission holds its executions
         // DELAYED until its own deadline, which ends them: the sweep leaves those to it.
-        const sweptStatuses: Array<'CANCELLED' | 'ERROR' | 'ENQUEUED' | 'DELAYED'> = ['CANCELLED', 'ERROR', 'ENQUEUED', ...(this.config.durableAdmission ? [] : ['DELAYED' as const])];
+        // PENDING only for a Run workflow of another release (otherReleaseRun), never on its own.
+        const sweptStatuses: Array<'CANCELLED' | 'ERROR' | 'ENQUEUED' | 'DELAYED' | 'PENDING'> = ['CANCELLED', 'ERROR', 'ENQUEUED', 'DELAYED', 'PENDING'];
+        const ownSwept = new Set<string>(['CANCELLED', 'ERROR', 'ENQUEUED', ...(this.config.durableAdmission ? [] : ['DELAYED'])]);
         for (let i = 0; i < ids.length; i += SWEEP_BATCH) {
-            stuck.push(...(await DBOS.listWorkflows({ workflowIDs: ids.slice(i, i + SWEEP_BATCH), status: sweptStatuses, loadInput: false, loadOutput: false })));
+            const listed = await DBOS.listWorkflows({ workflowIDs: ids.slice(i, i + SWEEP_BATCH), status: sweptStatuses, loadInput: false, loadOutput: false });
+            stuck.push(...listed.filter((wf) => ownSwept.has(wf.status) || otherReleaseRun(wf, this.config.releaseVersion)));
         }
         // The Run's own workflow before its fork gate, as when they were listed by name.
         stuck.sort((a, b) => Number(b.workflowName === RUN_WORKFLOW) - Number(a.workflowName === RUN_WORKFLOW));
@@ -765,6 +768,11 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             seen.add(runId);
             const run = await this.projection.get(runId);
             if (!run || isTerminal(run.state)) continue;
+            if (otherReleaseRun(wf, this.config.releaseVersion)) {
+                this.logger.warn({ msg: 'sweep.other_release', runId, status: wf.status, release: wf.applicationVersion });
+                await this.stop(stoppedRun(run), 'errored', OTHER_RELEASE_REASON);
+                continue;
+            }
             if (isQueuedStatus(wf.status) && now.getTime() - wf.createdAt <= this.queueTimeoutMs) continue;
             const { state, reason, timeoutCause } = stopOfStuckWorkflow(wf.status, this.queueTimeoutMs);
             this.logger.warn({ msg: 'sweep.finalize', runId, status: wf.status, state });
@@ -794,6 +802,20 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
  * the intent is not recorded here, so the sweep claims only what it knows,
  * never that the Run ran past a limit.
  */
+/** Why the sweep ends a Run whose workflow belongs to a release no worker runs any more. */
+export const OTHER_RELEASE_REASON = 'Kodus was updated while this Run was in flight; run it again';
+
+/**
+ * A Run workflow, not yet ended, of a release other than this worker's. A deploy sets a new
+ * RUNTIME_RELEASE_VERSION and stops the old worker before the new one starts (no two releases run
+ * at once); DBOS recovers only workflows of its own version, and resumeWorkflow keeps a workflow's
+ * version, so this one never runs again: ended now, not after the 45 min or the queue limit (or
+ * never, for one PENDING while still queued). A fork's approval gate is left alone: it waits on an
+ * approval, not on a worker.
+ */
+export const otherReleaseRun = (wf: { workflowName: string; status: string; applicationVersion?: string }, release: string | undefined) =>
+    wf.workflowName === RUN_WORKFLOW && (wf.status === 'PENDING' || isQueuedStatus(wf.status)) && !!release && !!wf.applicationVersion && wf.applicationVersion !== release;
+
 /** A workflow still waiting in the Runs queue: enqueued, or held in its line (DELAYED). */
 const isQueuedStatus = (status: string) => status === 'ENQUEUED' || status === 'DELAYED';
 
