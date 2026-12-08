@@ -35,6 +35,13 @@ import { createNestedConditions } from '@libs/core/infrastructure/repositories/m
 import { AutomationExecutionModel } from './schemas/automationExecution.model';
 import { TeamAutomationModel } from './schemas/teamAutomation.model';
 
+// The written dataExecution, with the stored `checkRun` laid over it when
+// there is one.
+const KEEP_STORED_CHECK_RUN = `CASE WHEN "dataExecution"->'checkRun' IS NULL
+    THEN CAST(:dataExecutionWrite AS jsonb)
+    ELSE CAST(:dataExecutionWrite AS jsonb) || jsonb_build_object('checkRun', "dataExecution"->'checkRun')
+END`;
+
 @Injectable()
 export class AutomationExecutionRepository implements IAutomationExecutionRepository {
     private readonly logger = createLogger(AutomationExecutionRepository.name);
@@ -100,12 +107,29 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
     ): Promise<AutomationExecutionEntity> {
         try {
             const conditions = this.getFilterConditions(filter);
+            const { dataExecution, ...rest } = data;
+            // Only mergeCheckRun writes `checkRun`; a dataExecution built from
+            // an older copy of the row must not take it away.
+            const keepsCheckRun =
+                dataExecution !== null && typeof dataExecution === 'object';
 
-            const updateResult =
-                await this.automationExecutionRepository.update(
-                    conditions,
-                    data,
-                );
+            const updateResult = await this.automationExecutionRepository
+                .createQueryBuilder()
+                .update()
+                .set(
+                    keepsCheckRun
+                        ? {
+                              ...rest,
+                              dataExecution: () => KEEP_STORED_CHECK_RUN,
+                          }
+                        : data,
+                )
+                .where(conditions)
+                .setParameter(
+                    'dataExecutionWrite',
+                    keepsCheckRun ? JSON.stringify(dataExecution) : null,
+                )
+                .execute();
 
             if (updateResult.affected === 0) {
                 this.logger.warn({
@@ -184,8 +208,9 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
         filter: UnconcludedCheckFilter,
     ): Promise<AutomationExecutionEntity[]> {
         // A newer run on the same commit reuses the open GitHub check, and
-        // every Forgejo run on a commit posts under the same id: that run owns
-        // the check now. A newer run still in progress may be about to.
+        // every Forgejo run on a commit posts under the same id, from any PR
+        // on that commit: that run owns the check now. A newer run still in
+        // progress on the same PR may be about to.
         const rows = await this.automationExecutionRepository
             .createQueryBuilder('automation_execution')
             .where('automation_execution.createdAt >= :createdAfter', {
@@ -217,9 +242,9 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                     SELECT 1 FROM automation_execution newer
                     WHERE newer.team_automation_id = automation_execution.team_automation_id
                       AND newer."repositoryId" = automation_execution."repositoryId"
-                      AND newer."pullRequestNumber" = automation_execution."pullRequestNumber"
                       AND newer."createdAt" > automation_execution."createdAt"
-                      AND (newer.status = :inProgress
+                      AND ((newer."pullRequestNumber" = automation_execution."pullRequestNumber"
+                            AND newer.status = :inProgress)
                            OR newer."dataExecution"->'checkRun'->>'id' = automation_execution."dataExecution"->'checkRun'->>'id')
                 )`,
                 { inProgress: AutomationStatus.IN_PROGRESS },

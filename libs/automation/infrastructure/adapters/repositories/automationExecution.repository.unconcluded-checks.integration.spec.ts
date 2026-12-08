@@ -313,21 +313,69 @@ const MAX_ATTEMPTS = 12;
                 expect(await unconcluded()).toContain(older);
             });
 
-            it('ignores a newer run on another PR that shares the check id', async () => {
+            it('leaves a check shared with a newer run on another PR to that run', async () => {
                 if (!canRun) return;
+                // Two PRs on one commit share Forgejo's status and can share a
+                // reused GitHub check.
                 const shared = openCheck('sha:same-head');
                 const older = await seed({
                     createdMinutesAgo: 120,
                     data: { checkRun: shared },
                 });
                 await seed({
+                    status: 'success',
+                    createdMinutesAgo: 60,
+                    data: {
+                        checkRun: {
+                            ...shared,
+                            concludedAt: '2026-12-07T10:00:00.000Z',
+                        },
+                    },
+                });
+
+                expect(await unconcluded()).not.toContain(older);
+            });
+
+            it('does not wait for a run on another PR with a check of its own', async () => {
+                if (!canRun) return;
+                const older = await seed({
+                    createdMinutesAgo: 120,
+                    data: { checkRun: openCheck() },
+                });
+                await seed({
                     status: 'in_progress',
                     createdMinutesAgo: 10,
                     updatedMinutesAgo: 0,
-                    data: { checkRun: shared },
+                    data: { checkRun: openCheck() },
                 });
 
                 expect(await unconcluded()).toContain(older);
+            });
+
+            it('returns the oldest rows first, up to the limit', async () => {
+                if (!canRun) return;
+                const oldest = await seed({
+                    createdMinutesAgo: 23 * 60 + 5,
+                    data: { checkRun: openCheck() },
+                });
+                const second = await seed({
+                    createdMinutesAgo: 23 * 60 + 4,
+                    data: { checkRun: openCheck() },
+                });
+                await seed({
+                    createdMinutesAgo: 23 * 60 + 3,
+                    data: { checkRun: openCheck() },
+                });
+
+                const now = Date.now();
+                const rows = await repository.findUnconcludedChecks({
+                    createdAfter: new Date(now - (23 * 60 + 10) * 60 * 1000),
+                    settledBefore: new Date(now - 5 * 60 * 1000),
+                    maxAttempts: MAX_ATTEMPTS,
+                    limit: 2,
+                });
+
+                expect(rows.map((row) => row.uuid)).toEqual([oldest, second]);
             });
         });
 
@@ -374,6 +422,24 @@ const MAX_ATTEMPTS = 12;
                 });
             });
 
+            it('leaves the other runs of the PR untouched', async () => {
+                if (!canRun) return;
+                const pr = nextPr++;
+                const target = await seed({
+                    pullRequestNumber: pr,
+                    data: { checkRun: openCheck(61) },
+                });
+                const sibling = await seed({
+                    pullRequestNumber: pr,
+                    data: { checkRun: openCheck(62) },
+                });
+                const before = await dataOf(sibling);
+
+                await repository.mergeCheckRun(target, { sweepAttempts: 1 });
+
+                expect(await dataOf(sibling)).toEqual(before);
+            });
+
             it('reports a missing row', async () => {
                 if (!canRun) return;
                 await expect(
@@ -381,6 +447,96 @@ const MAX_ATTEMPTS = 12;
                         sweepAttempts: 1,
                     }),
                 ).resolves.toBe(false);
+            });
+        });
+
+        describe('update', () => {
+            const concluded = {
+                ...openCheck(77),
+                conclusion: 'SUCCESS',
+                concludedAt: '2026-12-07T10:00:00.000Z',
+                concludedBy: 'pipeline',
+            };
+
+            it('keeps the stored check when the write carries a dataExecution without it', async () => {
+                if (!canRun) return;
+                const uuid = await seed({
+                    status: 'in_progress',
+                    data: { checkRun: concluded },
+                });
+
+                await repository.update(
+                    { uuid },
+                    {
+                        status: 'success' as never,
+                        dataExecution: { platformType: 'GITHUB', reviewed: 3 },
+                    },
+                );
+
+                const [row] = await dataSource.query(
+                    `SELECT status, "dataExecution" FROM automation_execution WHERE uuid = $1`,
+                    [uuid],
+                );
+                expect(row).toEqual({
+                    status: 'success',
+                    dataExecution: {
+                        platformType: 'GITHUB',
+                        reviewed: 3,
+                        checkRun: concluded,
+                    },
+                });
+            });
+
+            it('keeps the stored check over a stale copy in the write', async () => {
+                if (!canRun) return;
+                const uuid = await seed({ data: { checkRun: concluded } });
+
+                await repository.update(
+                    { uuid },
+                    {
+                        dataExecution: {
+                            platformType: 'GITHUB',
+                            checkRun: openCheck(77),
+                        },
+                    },
+                );
+
+                expect((await dataOf(uuid)).dataExecution).toEqual({
+                    platformType: 'GITHUB',
+                    checkRun: concluded,
+                });
+            });
+
+            it('writes the dataExecution as given when no check is stored', async () => {
+                if (!canRun) return;
+                const uuid = await seed({});
+
+                await repository.update(
+                    { uuid },
+                    { dataExecution: { platformType: 'GITLAB', reviewed: 1 } },
+                );
+
+                expect((await dataOf(uuid)).dataExecution).toEqual({
+                    platformType: 'GITLAB',
+                    reviewed: 1,
+                });
+            });
+
+            it('leaves the dataExecution alone when the write has none', async () => {
+                if (!canRun) return;
+                const uuid = await seed({ data: { checkRun: concluded } });
+                const before = (await dataOf(uuid)).dataExecution;
+
+                await repository.update({ uuid }, { errorMessage: 'stopped' });
+
+                const [row] = await dataSource.query(
+                    `SELECT "errorMessage", "dataExecution" FROM automation_execution WHERE uuid = $1`,
+                    [uuid],
+                );
+                expect(row).toEqual({
+                    errorMessage: 'stopped',
+                    dataExecution: before,
+                });
             });
         });
     },

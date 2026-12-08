@@ -695,31 +695,17 @@ describe('AutomationCodeReviewService', () => {
         });
     });
 
-    // The pipeline stores its platform check on the row while it runs. The
-    // final write must keep it: the stale-review watchdog concludes, from
-    // there, a check the run could not (#1849).
-    describe('keeping the stored check', () => {
-        const checkRun = {
-            id: 77,
-            headSha: 'reviewed-sha',
-            repository: { owner: 'owner', name: 'repo' },
-            conclusion: 'FAILURE',
-            output: { title: 'Code Review Failed', summary: 'unreachable' },
-        };
-
+    // The pipeline stores its platform check on the row while it runs, and
+    // the repository keeps it through every update. The final write must not
+    // carry a copy of its own, which could be older than the stored one.
+    describe('leaving the stored check to the repository', () => {
         const finalWrite = () =>
             automationExecutionService.updateCodeReview.mock.calls.at(-1)![1];
-
-        beforeEach(() => {
-            automationExecutionService.findById.mockResolvedValue({
-                uuid: 'execution-1',
-                dataExecution: { platformType: 'github', checkRun },
-            });
-        });
 
         it.each([
             [
                 'finished',
+                'error',
                 () =>
                     codeReviewHandlerService.handlePullRequest.mockResolvedValue(
                         { statusInfo: { status: 'error' }, errors: [{}] },
@@ -727,6 +713,7 @@ describe('AutomationCodeReviewService', () => {
             ],
             [
                 'returned no result',
+                'error',
                 () =>
                     codeReviewHandlerService.handlePullRequest.mockResolvedValue(
                         undefined,
@@ -734,73 +721,35 @@ describe('AutomationCodeReviewService', () => {
             ],
             [
                 'threw',
+                'error',
                 () =>
                     codeReviewHandlerService.handlePullRequest.mockRejectedValue(
                         new Error('pipeline escaped'),
                     ),
             ],
-        ])('keeps it when the run %s', async (_case, arrange) => {
-            arrange();
+            [
+                'succeeded',
+                'success',
+                () =>
+                    codeReviewHandlerService.handlePullRequest.mockResolvedValue(
+                        { statusInfo: { status: 'success' } },
+                    ),
+            ],
+        ])(
+            'writes no check and reads none back when the run %s',
+            async (_case, status, arrange) => {
+                arrange();
 
-            await service.run!(makePayload());
+                await service.run!(makePayload());
 
-            expect(automationExecutionService.findById).toHaveBeenCalledWith(
-                'execution-1',
-            );
-            expect(finalWrite()).toEqual(
-                expect.objectContaining({
-                    status: 'error',
-                    dataExecution: expect.objectContaining({ checkRun }),
-                }),
-            );
-        });
-
-        it('lets the run data win over every other stored key', async () => {
-            automationExecutionService.findById.mockResolvedValue({
-                uuid: 'execution-1',
-                dataExecution: {
-                    checkRun,
-                    lastAnalyzedCommit: { sha: 'stale' },
-                },
-            });
-            codeReviewHandlerService.handlePullRequest.mockResolvedValue({
-                statusInfo: { status: 'success' },
-                lastAnalyzedCommit: { sha: 'reviewed-sha' },
-            });
-
-            await service.run!(makePayload());
-
-            expect(finalWrite().dataExecution).toEqual(
-                expect.objectContaining({
-                    checkRun,
-                    lastAnalyzedCommit: { sha: 'reviewed-sha' },
-                }),
-            );
-        });
-
-        it('writes no check for a run that never stored one', async () => {
-            automationExecutionService.findById.mockResolvedValue({
-                uuid: 'execution-1',
-                dataExecution: { platformType: 'github' },
-            });
-
-            await service.run!(makePayload());
-
-            expect(finalWrite().dataExecution).not.toHaveProperty('checkRun');
-        });
-
-        it('still writes the final status when the row cannot be read', async () => {
-            automationExecutionService.findById.mockRejectedValue(
-                new Error('postgres unreachable'),
-            );
-
-            await expect(service.run!(makePayload())).resolves.toBe(
-                'Automation executed successfully',
-            );
-            expect(finalWrite()).toEqual(
-                expect.objectContaining({ status: 'success' }),
-            );
-            expect(finalWrite().dataExecution).not.toHaveProperty('checkRun');
-        });
+                expect(
+                    automationExecutionService.findById,
+                ).not.toHaveBeenCalled();
+                expect(finalWrite().status).toBe(status);
+                expect(finalWrite().dataExecution).not.toHaveProperty(
+                    'checkRun',
+                );
+            },
+        );
     });
 });
