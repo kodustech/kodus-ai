@@ -7,7 +7,7 @@ import { getPermissions } from "@services/permissions/fetch";
 import { getTeams } from "@services/teams/fetch";
 import { auth } from "src/core/config/auth";
 import { FEATURE_FLAGS } from "src/core/config/feature-flags";
-import { isKodyRuntimeReleased } from "src/core/feature-gate/kody-runtime";
+import { getKodyRuntimeAccess } from "src/core/feature-gate/kody-runtime";
 import { isFeatureEnabled } from "src/core/feature-gate/resolver";
 import {
     getUsersWithLicense,
@@ -33,7 +33,7 @@ export const getLayoutData = cache(async (teamId: string) => {
         kodusProviderFeatureFlag,
         deterministicEvidenceFeatureFlag,
         conditionalPrApprovalFeatureFlag,
-        kodyRuntimeFeatureFlag,
+        kodyRuntimeAccess,
         deepScanFeatureFlag,
         ultraReviewFeatureFlag,
     ] = await Promise.all([
@@ -79,8 +79,9 @@ export const getLayoutData = cache(async (teamId: string) => {
                 }),
             )
             .catch(() => false),
-        // The API's licensed gate, in parallel with the rest; a failure hides it.
-        isKodyRuntimeReleased(),
+        // The API's licensed gate and release check, in parallel with the
+        // rest; a failure hides it.
+        getKodyRuntimeAccess(),
         isDeepScanEnabled().catch(() => false),
         releaseTrackPromise
             .then((releaseTrack) =>
@@ -104,7 +105,10 @@ export const getLayoutData = cache(async (teamId: string) => {
             kodusProvider: kodusProviderFeatureFlag,
             deterministicEvidence: deterministicEvidenceFeatureFlag,
             conditionalPrApproval: conditionalPrApprovalFeatureFlag,
-            kodyRuntime: kodyRuntimeFeatureFlag,
+            kodyRuntime: kodyRuntimeAccess === "enabled",
+            // Released to the org without a license: nav entries with a
+            // padlock and the locked preview on /runtime.
+            kodyRuntimeLocked: kodyRuntimeAccess === "locked",
             deepScan: deepScanFeatureFlag,
             ultraReview: ultraReviewFeatureFlag,
         },

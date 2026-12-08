@@ -15,9 +15,10 @@ export const FEATURE_FLAGS = {
      *  closed, so without this the toggles save but nothing would run. */
     deterministicEvidence: "deterministic-evidence",
     conditionalPrApproval: "conditional-pr-approval",
-    /** Kody Runtime — released by the org's release track (alpha), not a
-     *  flag service. Hides its nav, routes, PR list column and settings; the
-     *  API answers 404 to the same orgs. */
+    /** Kody Runtime — released by the org's release track (alpha) and
+     *  licensed (Teams/Enterprise), not a flag service. On: open. Released
+     *  without a license: `kodyRuntimeLocked` (nav padlock, locked preview).
+     *  Otherwise hidden; the API answers 404 to both closed states. */
     kodyRuntime: "kody-runtime",
     /** Deep scan — private alpha. Gates the menu entry, the page and its
      *  routing card; the API refuses the scans themselves. */
@@ -36,5 +37,45 @@ export type FeatureFlagKey = (typeof FEATURE_FLAGS)[keyof typeof FEATURE_FLAGS];
  */
 export const isReleasedTo = (
     flag: keyof typeof FEATURE_FLAGS | undefined,
-    flags: Partial<Record<keyof typeof FEATURE_FLAGS, boolean | undefined>>,
+    flags: LayoutFeatureFlags,
 ): boolean => !flag || flags[flag] === true;
+
+/**
+ * The flags the app layout hands to the client: one per catalog flag, plus
+ * the locked state of a paid feature that is released to the org without a
+ * license (shown with a padlock instead of hidden).
+ */
+export type LayoutFeatureFlags = Partial<
+    Record<keyof typeof FEATURE_FLAGS, boolean | undefined>
+> & {
+    kodyRuntimeLocked?: boolean;
+};
+
+/** The catalog flags that have a locked state, and the field that holds it. */
+const LOCKED_STATE: Partial<
+    Record<keyof typeof FEATURE_FLAGS, "kodyRuntimeLocked">
+> = {
+    kodyRuntime: "kodyRuntimeLocked",
+};
+
+/**
+ * Whether an entry behind `flag` is shown with a padlock: the feature is
+ * released to the org but not licensed to it. Never when it is open.
+ */
+export const isLockedFor = (
+    flag: keyof typeof FEATURE_FLAGS | undefined,
+    flags: LayoutFeatureFlags,
+): boolean => {
+    if (!flag || flags[flag] === true) return false;
+    const locked = LOCKED_STATE[flag];
+    return !!locked && flags[locked] === true;
+};
+
+/**
+ * Whether a nav entry or palette page behind `flag` is listed at all: open,
+ * or locked (with a padlock). Hidden otherwise.
+ */
+export const isListedTo = (
+    flag: keyof typeof FEATURE_FLAGS | undefined,
+    flags: LayoutFeatureFlags,
+): boolean => isReleasedTo(flag, flags) || isLockedFor(flag, flags);

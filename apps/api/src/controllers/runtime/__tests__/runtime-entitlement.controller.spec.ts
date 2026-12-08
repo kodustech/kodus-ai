@@ -9,7 +9,7 @@ import request = require('supertest');
 import { LicensedRuntimeRelease } from '@libs/ee/runtime/licensed-runtime-release.gate';
 import { JwtAuthGuard } from '@libs/identity/infrastructure/adapters/services/auth/jwt-auth.guard';
 import { GetRuntimeEntitlementUseCase } from '@libs/runtime/api/application/use-cases/runtime-entitlement.use-case';
-import { RUNTIME_RELEASE_GATE } from '@libs/runtime/api/domain/ports';
+import { RUNTIME_RELEASE_GATE, RUNTIME_RELEASE_TRACK } from '@libs/runtime/api/domain/ports';
 
 import { RuntimeEntitlementController } from '../runtime-entitlement.controller';
 
@@ -30,9 +30,10 @@ const USERS: Record<string, unknown> = {
 const bearer = (who: string) => `Bearer ${jwt.sign({ sub: who }, JWT_SECRET)}`;
 
 /**
- * GET /runtime/entitlement answers the web whether to show the Runtime: the bound gate's yes or no, behind the
- * global JWT guard only. The gate here is the real licensed composition over doubles of its two reads, so a
- * released but unlicensed org is a `false`, not a 404.
+ * GET /runtime/entitlement answers the web whether to show the Runtime: the bound gate's yes or no (`enabled`) and
+ * the release check alone (`released`), behind the global JWT guard only. The gate here is the real licensed
+ * composition over doubles of its two reads, so a released but unlicensed org is `enabled: false, released: true`
+ * (the web shows it locked), not a 404.
  */
 describe('GET /runtime/entitlement', () => {
     let app: INestApplication;
@@ -53,6 +54,7 @@ describe('GET /runtime/entitlement', () => {
             providers: [
                 GetRuntimeEntitlementUseCase,
                 { provide: RUNTIME_RELEASE_GATE, useValue: new LicensedRuntimeRelease(releaseTrack, entitlement) },
+                { provide: RUNTIME_RELEASE_TRACK, useValue: releaseTrack },
                 { provide: APP_GUARD, useClass: JwtAuthGuard },
             ],
         }).compile();
@@ -75,18 +77,18 @@ describe('GET /runtime/entitlement', () => {
 
     it('an org on the release track that holds the license is enabled', async () => {
         const res = await get('licensed').expect(200);
-        expect(res.body).toEqual({ enabled: true });
+        expect(res.body).toEqual({ enabled: true, released: true });
         expect(entitlement.isEntitled).toHaveBeenCalledWith(LICENSED);
     });
 
-    it('an org the Runtime is released to without a license gets false, not a 404', async () => {
+    it('an org the Runtime is released to without a license gets enabled false and released true, not a 404', async () => {
         const res = await get('unlicensed').expect(200);
-        expect(res.body).toEqual({ enabled: false });
+        expect(res.body).toEqual({ enabled: false, released: true });
     });
 
     it('an org the Runtime is not released to gets false without the license being asked', async () => {
         const res = await get('unreleased').expect(200);
-        expect(res.body).toEqual({ enabled: false });
+        expect(res.body).toEqual({ enabled: false, released: false });
         expect(entitlement.isEntitled).not.toHaveBeenCalled();
     });
 

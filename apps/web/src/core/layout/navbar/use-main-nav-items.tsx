@@ -16,6 +16,7 @@ import {
     type LucideIcon,
 } from "lucide-react";
 import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
+import { isListedTo, isLockedFor } from "src/core/config/feature-flags";
 import { useKodusCreditBalance } from "src/features/ee/byok/_hooks/use-kodus-credit-balance";
 import { isCockpitTierAllowed } from "src/features/ee/cockpit/_helpers/tier-policy";
 import { useSubscriptionContext } from "src/features/ee/subscription/_providers/subscription-context";
@@ -39,6 +40,7 @@ export type MainNavItem = {
         | "cockpit"
         | "deep-scan"
         | "repositories"
+        | "proof"
         | "environments"
         | "ai-providers"
         | "plugins";
@@ -76,7 +78,13 @@ export const useMainNavItems = () => {
         Action.Read,
         ResourceType.SecurityScan,
     );
-    const { deepScan, kodyRuntime } = useFeatureFlags();
+    const featureFlags = useFeatureFlags();
+    const { deepScan } = featureFlags;
+    // Like the Cockpit: an org the Runtime is released to sees its entries
+    // whether or not it holds the license; without one they carry a padlock
+    // and the /runtime layout renders the locked preview.
+    const runtimeListed = isListedTo("kodyRuntime", featureFlags);
+    const runtimeLocked = isLockedFor("kodyRuntime", featureFlags);
     const canReadRepositories = usePermission(
         Action.Read,
         ResourceType.GitSettings,
@@ -96,6 +104,11 @@ export const useMainNavItems = () => {
     // the page); Issues lives inside the Cockpit; Library is reached from
     // Kody Rules.
     const items = useMemo(() => {
+        const runtimeBadge = runtimeLocked ? (
+            <LockIcon className="size-3.5" />
+        ) : (
+            ALPHA_BADGE
+        );
         const items: Array<MainNavItem> = [
             {
                 id: "reviews",
@@ -150,8 +163,8 @@ export const useMainNavItems = () => {
                 label: "Proof",
                 icon: ShieldCheckIcon,
                 href: "/runtime/flows",
-                visible: canReadRuntimeEnvironments && kodyRuntime === true,
-                badge: ALPHA_BADGE,
+                visible: canReadRuntimeEnvironments && runtimeListed,
+                badge: runtimeBadge,
                 matcher: (path) =>
                     path.startsWith("/runtime/flows") ||
                     path.startsWith("/runtime/runs"),
@@ -163,8 +176,8 @@ export const useMainNavItems = () => {
                 label: "Environments",
                 icon: ContainerIcon,
                 href: "/runtime/environments",
-                visible: canReadRuntimeEnvironments && kodyRuntime === true,
-                badge: ALPHA_BADGE,
+                visible: canReadRuntimeEnvironments && runtimeListed,
+                badge: runtimeBadge,
                 matcher: (path) =>
                     path.startsWith("/runtime/environments") ||
                     path.startsWith("/runtime/settings"),
@@ -226,7 +239,8 @@ export const useMainNavItems = () => {
         canReadPlugins,
         canReadSecurityScans,
         deepScan,
-        kodyRuntime,
+        runtimeListed,
+        runtimeLocked,
         canReadRepositories,
         canReadRuntimeEnvironments,
         canEditOrg,

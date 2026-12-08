@@ -1173,3 +1173,11 @@ export interface RuntimeReleaseGate {
     /** False on any doubt: no org, a check that failed, an unknown track. */
     isEnabledFor(organizationId: string | undefined): Promise<boolean>;
 }
+
+/**
+ * The release check alone, without the license: whether the Runtime is released to the organization (its track,
+ * while the Runtime is in alpha). Only the entitlement asks it, to tell the web that an org may see the Runtime
+ * locked (released, not licensed) rather than not at all. Never opens Runtime work: entry points ask
+ * `RUNTIME_RELEASE_GATE`. Bound to `ReleaseTrackRuntimeRelease` in `runtime-release-gate.module.ts`.
+ */
+export const RUNTIME_RELEASE_TRACK = Symbol.for('RuntimeApi.ReleaseTrack');

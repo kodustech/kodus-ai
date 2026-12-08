@@ -16,8 +16,8 @@ The Runtime is a paid feature. An organization may use it when it is **released*
 | Binding | `libs/runtime/api/runtime-release-gate.module.ts` (`RUNTIME_RELEASE_GATE` factory), imported by `RuntimeApiModule` and `SandboxModule` | open |
 | Sandbox routing (`SANDBOX_PROVIDER=runtime`) | `libs/sandbox/infrastructure/providers/runtime-routed-sandbox.provider.ts` | open |
 | HTTP door | `apps/api/src/controllers/runtime/runtime-release.guard.ts`, held to every route by `__tests__/runtime-release-guard-coverage.spec.ts` | open |
-| The gate's answer for the web | `GET /runtime/entitlement` (`runtime-entitlement.controller.ts`, `GetRuntimeEntitlementUseCase`): `{ enabled }`, not behind the guard, so `false` instead of 404 | open |
-| Web: nav, /runtime routes, Usage tab, PR column | `apps/web/src/core/feature-gate/kody-runtime.ts` over `lib/services/runtime/entitlement.ts`; an answer it cannot read hides the Runtime | open |
+| The gate's answer for the web | `GET /runtime/entitlement` (`runtime-entitlement.controller.ts`, `GetRuntimeEntitlementUseCase`): `{ enabled, released }` (`released` is the release check alone, port `RUNTIME_RELEASE_TRACK`), not behind the guard, so `false` instead of 404 | open |
+| Web: nav, /runtime routes, Usage tab, PR column | `apps/web/src/core/feature-gate/kody-runtime.ts` (`enabled` / `locked` / `hidden`) over `lib/services/runtime/entitlement.ts`; locked preview in `apps/web/src/app/(app)/runtime/_components/runtime-locked-preview.tsx`; an answer it cannot read hides the Runtime | open |
 
 The EE folder holds the decision, not the Runtime: the Runtime's modules stay open, the parts a licensee must not edit are EE.
 
@@ -33,7 +33,10 @@ The same plans as heavy mode and Ultra review (`libs/ee/runtime/kody-runtime-pla
 
 - Answers are kept per organization for 5 minutes; a plan change reaches every API replica within that time.
 - License service unreachable (Cloud billing down): the last definite answer stands for up to 6 hours, then it denies. Nothing known: deny.
-- The web shows the Runtime only on `enabled: true` from `GET /runtime/entitlement`, asked once per page request in parallel with the layout's other calls; an error hides it.
+- The web reads `GET /runtime/entitlement` once per page request, in parallel with the layout's other calls, like the Cockpit:
+  - `enabled: true`: the Runtime is open (nav entries with the Alpha badge, /runtime pages, PR list column, PR page, routing settings, Usage tab).
+  - `released: true` without `enabled` (on the alpha track, no license granting it, including a license that cannot be read: `not_entitled` or `license_unavailable`): Proof and Environments stay in the nav and the command palette with a padlock, and /runtime renders the locked preview with the plan CTA (`See plans` in cloud, `Activate a license` self-hosted). The other Runtime surfaces stay off.
+  - Neither, or an error: hidden; /runtime is a 404.
 - A denial refuses new work only: routes 404, the PR trigger and the scheduled requesters skip, cell enrollment (`kcr_` minting) is refused, and a new code-review or custom-agent sandbox opens on the deployment's other provider (E2B with `API_E2B_KEY`, else local) instead of a Runtime cell; a sandbox already open stays where it is until it ends. A Run already accepted never asks again, so it finishes; enrolled cells keep renewing.
 - A caller built without the gate opens nothing (the scheduled requesters, the pool controller, the PR trigger).
 - Logs: `Kody Runtime is not licensed to this organization` with `metadata.reason` `not_entitled` (plan without the Runtime) or `license_unavailable`, once per org and reason.

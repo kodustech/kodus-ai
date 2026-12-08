@@ -24,13 +24,16 @@ describe("the app layout's Kody Runtime flag", () => {
     beforeEach(() => jest.clearAllMocks());
 
     it.each([
-        [{ enabled: true }, true],
-        [{ enabled: false }, false],
-    ])("comes from the API's entitlement answer, whatever the track: %j is %s", async (answer, shown) => {
+        [{ enabled: true, released: true }, true, false],
+        [{ enabled: false, released: true }, false, true],
+        [{ enabled: false, released: false }, false, false],
+        [{ enabled: false }, false, false],
+    ])("comes from the API's entitlement answer, whatever the track: %j is open %s, locked %s", async (answer, shown, locked) => {
         (getOrganizationReleaseTrack as jest.Mock).mockResolvedValue("alpha");
         (getRuntimeEntitlement as jest.Mock).mockResolvedValue(answer);
         const data = await getLayoutData("team-1");
         expect(data.featureFlags.kodyRuntime).toBe(shown);
+        expect(data.featureFlags.kodyRuntimeLocked).toBe(locked);
         expect(isFeatureEnabled).not.toHaveBeenCalledWith(expect.objectContaining({ feature: "kody-runtime" }));
     });
 
@@ -39,6 +42,7 @@ describe("the app layout's Kody Runtime flag", () => {
         (getRuntimeEntitlement as jest.Mock).mockRejectedValue(new Error("down"));
         const data = await getLayoutData("team-1");
         expect(data.featureFlags.kodyRuntime).toBe(false);
+        expect(data.featureFlags.kodyRuntimeLocked).toBe(false);
         expect(data.organizationName).toBe("Org");
     });
 

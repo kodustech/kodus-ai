@@ -50,7 +50,11 @@ import {
     TriangleAlertIcon,
 } from "lucide-react";
 import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
-import { FEATURE_FLAGS, isReleasedTo } from "src/core/config/feature-flags";
+import {
+    FEATURE_FLAGS,
+    isListedTo,
+    isLockedFor,
+} from "src/core/config/feature-flags";
 import { useAuth } from "src/core/providers/auth.provider";
 import { usePermissions } from "src/core/providers/permissions.provider";
 import {
@@ -76,7 +80,8 @@ const PAGES: Array<{
     icon: ComponentType<{ className?: string }>;
     keywords: string;
     gate?: GatedFeatureKey;
-    /** Listed only to an org the catalog feature is released to. */
+    /** Listed only to an org the catalog feature is released to; with a
+     *  padlock when it is released without a license (Kody Runtime). */
     release?: keyof typeof FEATURE_FLAGS;
     /** RBAC for the destination. A plan `gate` decides whether the feature is
      *  SOLD to this organization; this decides whether this ROLE may open it.
@@ -428,7 +433,7 @@ export const CommandPalette = ({
         () =>
             PAGES.filter(
                 (page) =>
-                    isReleasedTo(page.release, featureFlags) &&
+                    isListedTo(page.release, featureFlags) &&
                     (!page.permission ||
                         hasPermission({
                             permissions,
@@ -581,6 +586,15 @@ export const CommandPalette = ({
                                             <span className="text-text-tertiary ml-auto flex shrink-0 items-center gap-1 text-xs">
                                                 <LockIcon className="size-3.5" />
                                                 {GATE_PLAN_LABEL[page.gate]}
+                                            </span>
+                                        )}
+                                        {isLockedFor(
+                                            page.release,
+                                            featureFlags,
+                                        ) && (
+                                            <span className="text-text-tertiary ml-auto flex shrink-0 items-center gap-1 text-xs">
+                                                <LockIcon className="size-3.5" />
+                                                Teams
                                             </span>
                                         )}
                                     </CommandItem>
