@@ -1,7 +1,7 @@
 import { QUEUE_TIMEOUT_MS } from '../run/run-orchestrator';
 import { DBOS } from '@dbos-inc/dbos-sdk';
 
-import { approvedRunWorkflowId, queuedPastLimit, RUN_WORKFLOW, RunEngineService, runPastLimit, stopOfStuckWorkflow, SWEEP_BATCH, sweptTimeoutCause } from './run-engine.service';
+import { approvedRunWorkflowId, FORK_GATE_WORKFLOW, queuedPastLimit, RUN_QUEUE, RUN_WORKFLOW, RunEngineService, runPastLimit, stopOfStuckWorkflow, SWEEP_BATCH, sweptTimeoutCause } from './run-engine.service';
 
 describe('sweep: a queued Run with no workflow', () => {
     const now = new Date('2026-10-31T12:00:00Z');
@@ -139,32 +139,95 @@ describe('sweep: a Run whose workflow belongs to another release', () => {
         return { engine, stop, asked };
     }
 
-    it.each(['PENDING', 'ENQUEUED', 'DELAYED'])('a %s Run workflow of the previous release is ended now, with a reason that says to run it again', async (status) => {
-        const t = engineWith([run('testing')], [{ workflowID: 'run-a', workflowName: RUN_WORKFLOW, status, applicationVersion: 'v1', createdAt: now.getTime() }]);
+    function moverWith(live: any[], workflows: any[], config: any = {}) {
+        const t = engineWith(live, workflows);
+        (t.engine as any).config = { sweeper: false, releaseVersion: 'v2', ...config };
+        const cancel = jest.spyOn(DBOS, 'cancelWorkflow').mockResolvedValue(undefined as any);
+        const rewind = jest.spyOn(DBOS, 'rewindWorkflow').mockResolvedValue({ workflowID: 'run-a' } as any);
+        return { ...t, cancel, rewind };
+    }
+
+    it('a PENDING Run workflow of the previous release is ended now, with a reason that says to run it again', async () => {
+        const t = moverWith([run('testing')], [{ workflowID: 'run-a', workflowName: RUN_WORKFLOW, status: 'PENDING', applicationVersion: 'v1', createdAt: now.getTime() }]);
         await t.engine.sweep(now);
         expect(t.stop).toHaveBeenCalledTimes(1);
         expect(t.stop.mock.calls[0][1]).toBe('errored');
         expect(t.stop.mock.calls[0][2]).toMatch(/updated.*run it again/i);
+        expect(t.rewind).not.toHaveBeenCalled();
+    });
+
+    // A Run still in the queue never booted: nothing of it is held, so it goes on under the new release instead of asking the PR to run it again.
+    it.each(['ENQUEUED', 'DELAYED'])('a %s Run workflow of the previous release whose Run never booted moves to this release, on its queue and org', async (status) => {
+        const t = moverWith([run('queued')], [{ workflowID: 'run-a', workflowName: RUN_WORKFLOW, status, applicationVersion: 'v1', createdAt: now.getTime() }]);
+        await t.engine.sweep(now);
+        expect(t.stop).not.toHaveBeenCalled();
+        expect(t.cancel).toHaveBeenCalledWith('run-a');
+        expect(t.rewind).toHaveBeenCalledWith('run-a', { startStep: 0, applicationVersion: 'v2', queueName: RUN_QUEUE, queuePartitionKey: 'org-a' });
+        expect(t.cancel.mock.invocationCallOrder[0]).toBeLessThan(t.rewind.mock.invocationCallOrder[0]);
+    });
+
+    it('a queued Run workflow of the previous release whose Run already booted is ended, not moved', async () => {
+        const t = moverWith([run('booting')], [{ workflowID: 'run-a', workflowName: RUN_WORKFLOW, status: 'ENQUEUED', applicationVersion: 'v1', createdAt: now.getTime() }]);
+        await t.engine.sweep(now);
+        expect(t.rewind).not.toHaveBeenCalled();
+        expect(t.stop.mock.calls[0][2]).toMatch(/run it again/i);
+    });
+
+    // Durable admission holds its executions and schedules them itself: a rewind would put one on the queue behind its back.
+    it('under durable admission a queued Run workflow of the previous release is ended, not moved', async () => {
+        const t = moverWith([run('queued')], [{ workflowID: 'run-a', workflowName: RUN_WORKFLOW, status: 'ENQUEUED', applicationVersion: 'v1', createdAt: now.getTime() }], { durableAdmission: true });
+        (t.engine as any).admission = { store: { get: async () => null } };
+        await t.engine.sweep(now);
+        expect(t.rewind).not.toHaveBeenCalled();
+        expect(t.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('a Run that cannot be moved (DBOS refuses the rewind) is ended with the reason to run it again', async () => {
+        const t = moverWith([run('queued')], [{ workflowID: 'run-a', workflowName: RUN_WORKFLOW, status: 'ENQUEUED', applicationVersion: 'v1', createdAt: now.getTime() }]);
+        t.rewind.mockRejectedValue(new Error('boom'));
+        await t.engine.sweep(now);
+        expect(t.stop).toHaveBeenCalledTimes(1);
+        expect(t.stop.mock.calls[0][2]).toMatch(/run it again/i);
     });
 
     it("the approved fork's Run workflow of the previous release is ended too", async () => {
-        const t = engineWith([run('booting')], [{ workflowID: approvedRunWorkflowId('run-a'), workflowName: RUN_WORKFLOW, status: 'PENDING', applicationVersion: 'v1', createdAt: now.getTime() }]);
+        const t = moverWith([run('booting')], [{ workflowID: approvedRunWorkflowId('run-a'), workflowName: RUN_WORKFLOW, status: 'PENDING', applicationVersion: 'v1', createdAt: now.getTime() }]);
         await t.engine.sweep(now);
         expect(t.stop).toHaveBeenCalledTimes(1);
+        expect(t.rewind).not.toHaveBeenCalled();
     });
 
     it('a PENDING or freshly queued Run workflow of this release is left running', async () => {
         for (const status of ['PENDING', 'ENQUEUED', 'DELAYED']) {
-            const t = engineWith([run('testing')], [{ workflowID: 'run-a', workflowName: RUN_WORKFLOW, status, applicationVersion: 'v2', createdAt: now.getTime() }]);
+            const t = moverWith([run('testing')], [{ workflowID: 'run-a', workflowName: RUN_WORKFLOW, status, applicationVersion: 'v2', createdAt: now.getTime() }]);
             await t.engine.sweep(now);
             expect(t.stop).not.toHaveBeenCalled();
+            expect(t.rewind).not.toHaveBeenCalled();
             jest.restoreAllMocks();
         }
     });
 
-    it("a fork's approval gate of the previous release is not ended by the sweep (it waits on an approval, not on a worker)", async () => {
-        const t = engineWith([run('awaiting_approval')], [{ workflowID: 'run-a', workflowName: 'runtimeForkGate', status: 'PENDING', applicationVersion: 'v1', createdAt: now.getTime() }]);
+    // The gate waits on a maintainer, not on a worker: it is never ended for the deploy. Rewound in place under the same id, an approval
+    // already given is found by its first step (`fork:approved?` reads the stored approval) and one still to come is sent to the same id.
+    it("a fork's approval gate of the previous release moves to this release under the same id, and is not ended", async () => {
+        const t = moverWith([run('awaiting_approval')], [{ workflowID: 'run-a', workflowName: FORK_GATE_WORKFLOW, status: 'PENDING', applicationVersion: 'v1', createdAt: now.getTime() }]);
         await t.engine.sweep(now);
+        expect(t.stop).not.toHaveBeenCalled();
+        expect(t.cancel).toHaveBeenCalledWith('run-a');
+        expect(t.rewind).toHaveBeenCalledWith('run-a', { startStep: 0, applicationVersion: 'v2' });
+    });
+
+    it("a fork's approval gate of this release is left waiting", async () => {
+        const t = moverWith([run('awaiting_approval')], [{ workflowID: 'run-a', workflowName: FORK_GATE_WORKFLOW, status: 'PENDING', applicationVersion: 'v2', createdAt: now.getTime() }]);
+        await t.engine.sweep(now);
+        expect(t.stop).not.toHaveBeenCalled();
+        expect(t.rewind).not.toHaveBeenCalled();
+    });
+
+    it('a gate that cannot be moved is left as it was, to be tried again on the next sweep', async () => {
+        const t = moverWith([run('awaiting_approval')], [{ workflowID: 'run-a', workflowName: FORK_GATE_WORKFLOW, status: 'PENDING', applicationVersion: 'v1', createdAt: now.getTime() }]);
+        t.rewind.mockRejectedValue(new Error('boom'));
+        await expect(t.engine.sweep(now)).resolves.toBeUndefined();
         expect(t.stop).not.toHaveBeenCalled();
     });
 });

@@ -710,7 +710,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         const ownSwept = new Set<string>(['CANCELLED', 'ERROR', 'ENQUEUED', ...(this.config.durableAdmission ? [] : ['DELAYED'])]);
         for (let i = 0; i < ids.length; i += SWEEP_BATCH) {
             const listed = await DBOS.listWorkflows({ workflowIDs: ids.slice(i, i + SWEEP_BATCH), status: sweptStatuses, loadInput: false, loadOutput: false });
-            stuck.push(...listed.filter((wf) => ownSwept.has(wf.status) || otherReleaseRun(wf, this.config.releaseVersion)));
+            stuck.push(...listed.filter((wf) => ownSwept.has(wf.status) || otherReleaseRun(wf, this.config.releaseVersion) || otherReleaseGate(wf, this.config.releaseVersion)));
         }
         // The Run's own workflow before its fork gate, as when they were listed by name.
         stuck.sort((a, b) => Number(b.workflowName === RUN_WORKFLOW) - Number(a.workflowName === RUN_WORKFLOW));
@@ -722,7 +722,15 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             seen.add(runId);
             const run = await this.projection.get(runId);
             if (!run || isTerminal(run.state)) continue;
+            if (otherReleaseGate(wf, this.config.releaseVersion)) {
+                // The gate waits on a maintainer, not on a worker: it goes on under this release, same id (see moveToRelease).
+                await this.moveToRelease(wf, runId);
+                continue;
+            }
             if (otherReleaseRun(wf, this.config.releaseVersion)) {
+                // Still in the queue and never booted: nothing of it is held, so it goes on under this release. Durable
+                // admission schedules its own executions, so there the Run is ended as one that was running.
+                if (isQueuedStatus(wf.status) && run.state === 'queued' && !this.config.durableAdmission && (await this.moveToRelease(wf, runId, run.organizationId))) continue;
                 this.logger.warn({ msg: 'sweep.other_release', runId, status: wf.status, release: wf.applicationVersion });
                 await this.stop(stoppedRun(run), 'errored', OTHER_RELEASE_REASON);
                 continue;
@@ -746,6 +754,28 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             }
         }
     }
+
+    /**
+     * Moves a workflow of a release no worker runs to this one, in place: cancelled (DBOS rewinds only a workflow
+     * that ended), then rewound from its first step under this release's version, same id. A fork's gate keeps
+     * receiving its approval on that id, and its first step (`fork:approved?`) finds one already given; a queued
+     * Run goes back on the Runs queue under its org. False when DBOS refused: the caller decides what then.
+     */
+    private async moveToRelease(wf: { workflowID: string; status: string; applicationVersion?: string }, runId: string, organizationId?: string): Promise<boolean> {
+        try {
+            await DBOS.cancelWorkflow(wf.workflowID);
+            await DBOS.rewindWorkflow(wf.workflowID, {
+                startStep: 0,
+                applicationVersion: this.config.releaseVersion,
+                ...(organizationId ? { queueName: RUN_QUEUE, queuePartitionKey: organizationId } : {}),
+            });
+            this.logger.log({ msg: 'sweep.moved_to_release', runId, workflowId: wf.workflowID, status: wf.status, from: wf.applicationVersion, to: this.config.releaseVersion });
+            return true;
+        } catch (e) {
+            this.logger.warn({ msg: 'sweep.move_failed', runId, workflowId: wf.workflowID, error: (e as Error)?.message });
+            return false;
+        }
+    }
 }
 
 /**
@@ -767,6 +797,10 @@ export const OTHER_RELEASE_REASON = 'Kodus was updated while this Run was in fli
  * never, for one PENDING while still queued). A fork's approval gate is left alone: it waits on an
  * approval, not on a worker.
  */
+/** A fork's approval gate, still waiting, of a release other than this worker's (the same deploy as otherReleaseRun). */
+export const otherReleaseGate = (wf: { workflowName: string; status: string; applicationVersion?: string }, release: string | undefined) =>
+    wf.workflowName === FORK_GATE_WORKFLOW && wf.status === 'PENDING' && !!release && !!wf.applicationVersion && wf.applicationVersion !== release;
+
 export const otherReleaseRun = (wf: { workflowName: string; status: string; applicationVersion?: string }, release: string | undefined) =>
     wf.workflowName === RUN_WORKFLOW && (wf.status === 'PENDING' || isQueuedStatus(wf.status)) && !!release && !!wf.applicationVersion && wf.applicationVersion !== release;
 
