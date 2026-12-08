@@ -726,7 +726,7 @@ const pathLine = (p: ReportPath, links: RuntimeLinks, all: readonly ReportPath[]
         return withEvidence(`${where}: the machine fails on this PR (${pr}) and stays up on main.`, p, links);
     }
     if (isNewEndpointError(p) || isNewEndpoint(p)) {
-        return withEvidence(`${where}: no such route on main (${base}), ${pr} on this PR.`, p, links);
+        return withEvidence(`${where}: ${pr} on this PR; main has no such route (${base}).`, p, links);
     }
     if (isBrowserPath(p)) return browserPathLine(p, links);
     if (p.leafChanges && base === pr) return withEvidence(`${where}: ${leafSentence(p.leafChanges)}`, p, links);
@@ -752,7 +752,8 @@ const resultLabel = (p: ReportPath) => {
         case 'new_endpoint':
             return '🟢 New endpoint';
         case 'described_change':
-            return '🟡 Described change';
+            // The PR announced this change: it is what the PR should do, not a warning.
+            return '🟢 Described change';
         case 'intent_mismatch':
             return '🟡 PR expectation missed';
         case 'not_reproduced':
@@ -1134,7 +1135,7 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
 
 /** What the test planner understood the PR to change, as the comment's first sentence. The planner wrote it: an untrusted code span. */
 function intentSentence(report: RuntimeRunReport): string | undefined {
-    return report.changeIntent ? `Kody read this PR as: ${code(report.changeIntent.trim().replace(/\.+$/, ""))}` : undefined;
+    return report.changeIntent ? `**What Kody understood this PR does:** ${code(report.changeIntent.trim().replace(/\.+$/, ""))}` : undefined;
 }
 
 /**
@@ -1165,6 +1166,45 @@ function section(title: string, body: string[], collapse: boolean): string[] {
         : ['', `**${title}**`, '', ...body];
 }
 
+/**
+ * The one sentence under the heading: what Kody did and what it found, so the
+ * reader does not decode a row of counters.
+ */
+function summarySentence(
+    report: RuntimeRunReport,
+    n: { regressions: number; newEndpointErrors: number; newEndpoints: number },
+): string | undefined {
+    const boot = report.bootMs !== undefined ? formatDuration(report.bootMs) : undefined;
+    if (!report.paths.length) return boot ? `Kody booted main and this PR in ${boot}.` : undefined;
+    const found = [
+        plural(n.regressions, 'regression'),
+        ...(n.newEndpointErrors ? [plural(n.newEndpointErrors, 'error on a new endpoint', 'errors on new endpoints')] : []),
+        ...(n.newEndpoints ? [`${n.newEndpoints} on new endpoints`] : []),
+    ];
+    const ran = `ran the same ${plural(report.paths.length, 'check')} on both: ${found.join(', ')}.`;
+    return boot ? `Kody booted main and this PR in ${boot} and ${ran}` : `Kody ${ran}`;
+}
+
+/**
+ * New endpoints, one line per route: the route is what the reader reviews, and
+ * each request already has its row in the table below.
+ */
+function newEndpointLines(paths: readonly ReportPath[], links: RuntimeLinks): string[] {
+    const byRoute = new Map<string, ReportPath[]>();
+    for (const p of paths) byRoute.set(p.entryPoint, [...(byRoute.get(p.entryPoint) ?? []), p]);
+    return [...byRoute.values()].map((group) => {
+        const first = group[0];
+        if (group.length === 1) return `- ${withEvidence(`${shownPath(first)}: new on this PR, main has no such route (${formatObserved(first.base)}). It answered ${formatObserved(first.pr)}.`, first, links)}`;
+        const answers = new Map<string, number>();
+        for (const p of group) {
+            const pr = formatObserved(p.pr);
+            answers.set(pr, (answers.get(pr) ?? 0) + 1);
+        }
+        const answered = [...answers].map(([pr, count]) => `${count} answered ${pr}`).join(', ');
+        return `- ${shownPath(first)}: new on this PR, main has no such route (${formatObserved(first.base)}). ${group.length} checks: ${answered}.`;
+    });
+}
+
 export function renderReportComment(
     original: RuntimeRunReport,
     links: RuntimeLinks,
@@ -1180,21 +1220,11 @@ export function renderReportComment(
     const understood = intentSentence(report);
     if (understood) lines.push(understood, '');
 
-    const summary = [
-        report.bootMs !== undefined
-            ? `Booted in ${formatDuration(report.bootMs)}`
-            : undefined,
-        report.paths.length
-            ? plural(report.paths.length, 'check')
-            : undefined,
-        report.paths.length ? plural(regressions.length, 'regression') : undefined,
-        newEndpointErrors.length ? plural(newEndpointErrors.length, 'error on a new endpoint', 'errors on new endpoints') : undefined,
-        newEndpoints.length ? plural(newEndpoints.length, 'new endpoint') : undefined,
-    ].filter(Boolean);
     const findings = regressions.length + newEndpointErrors.length;
-    if (summary.length) {
+    const summary = summarySentence(report, { regressions: regressions.length, newEndpointErrors: newEndpointErrors.length, newEndpoints: newEndpoints.length });
+    if (summary) {
         const highlight = findings || report.state === 'no_regressions';
-        lines.push(`${highlight ? '> ' : ''}${summary.join(' · ')}`);
+        lines.push(`${highlight ? '> ' : ''}${summary}`);
     }
     if (report.cellOwner === 'customer') lines.push('', 'This ran on your own cell.');
     const exercised = exercisedFact(report.exercised?.summary);
@@ -1241,7 +1271,7 @@ export function renderReportComment(
             if (boot && p.findingKind === 'pr_destabilizes_machine') lines.push(`  - ${boot}`);
         }
         for (const p of newEndpointErrors) {
-            lines.push(`- **Error on a new endpoint** ${pathLine(p, links, report.paths)} The route this PR adds fails; main has no such route to compare with.`);
+            lines.push(`- **Error on a new endpoint** ${pathLine(p, links, report.paths)} The route this PR adds fails.`);
         }
         for (const p of intended) {
             lines.push(
@@ -1251,9 +1281,7 @@ export function renderReportComment(
     }
 
     if (newEndpoints.length) {
-        lines.push('', '**New endpoints**', '', ...newEndpoints.map((p) =>
-            `- **New endpoint** ${pathLine(p, links, report.paths)} New behavior this PR adds, not a regression.`,
-        ));
+        lines.push('', '**New endpoints**', '', ...newEndpointLines(newEndpoints, links));
     }
 
     lines.push(...intentLines(report));
@@ -1319,15 +1347,18 @@ function intentLines(report: RuntimeRunReport): string[] {
     }
     if (intent.described.length) {
         lines.push('', '**Described changes**', '');
-        for (const d of intent.described) lines.push(`- ${code(d.entryPoint)}: differs from main as ${sourceWords(d.source)} says: ${quoteSpan(d.quote)}`);
+        for (const d of intent.described) lines.push(`- ${code(d.entryPoint)}: changed as ${sourceWords(d.source)} says: ${quoteSpan(d.quote)}`);
     }
     if (intent.assertions > 0) {
         // A finding that names leaves its description does not read: the assertions held on the fields they read, not on the whole answer.
         const withLeaves = report.paths.filter((p) => p.verdict === 'finding' && p.leafChanges);
         const names = [...new Set(withLeaves.flatMap((p) => p.leafChanges?.mentions ?? []).map(lastKeyOf))].slice(0, 3);
-        const held = `${intent.held} of ${plural(intent.assertions, 'assertion')} from what the PR describes held`;
+        const outcome = intent.held === intent.assertions
+            ? (intent.assertions === 1 ? 'it held' : `all ${intent.assertions} held`)
+            : `${intent.held} held`;
+        const held = `Kody checked ${plural(intent.assertions, 'claim')} from what the PR describes: ${outcome}`;
         // It never says the object is fine: an undescribed leaf changed next to the ones the assertions read.
-        lines.push('', withLeaves.length ? `${held}, only on the fields they read${names.length ? ` (${names.map(code).join(', ')})` : ''}; it says nothing of the undescribed ${withLeaves.length > 1 || (withLeaves[0].leafChanges?.undescribedCount ?? 1) > 1 ? 'changes' : 'change'} above.` : `${held}.`);
+        lines.push('', withLeaves.length ? `${held}, only on the fields ${intent.assertions === 1 ? 'it reads' : 'they read'}${names.length ? ` (${names.map(code).join(', ')})` : ''}; it says nothing of the undescribed ${withLeaves.length > 1 || (withLeaves[0].leafChanges?.undescribedCount ?? 1) > 1 ? 'changes' : 'change'} above.` : `${held}.`);
     } else {
         lines.push('', "This pull request's description and linked tasks describe no behavior Kody can check, so only the comparison with main ran.");
     }

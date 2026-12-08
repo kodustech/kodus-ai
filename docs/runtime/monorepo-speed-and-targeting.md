@@ -429,7 +429,7 @@ the graph says the repo is a monorepo). `@kody runtime` with no argument runs th
   so it is dropped from that list (the doc says it too: "A path through an array index reads one element, never the whole
   array", `intent-oracle.md`). The differing field `json.applinks.details` is then not read by any assertion: the
   decision stays `behavior_change` and `decideStatedIntent` returns it unchanged (`:287-292`).
-- **The count in the comment.** "N of M assertions from what the PR describes held" is `intent.held`/`intent.assertions`
+- **The count in the comment.** "Kody checked M claims from what the PR describes: N held" is `intent.held`/`intent.assertions`
   (`libs/runtime-publish/domain/render-runtime-comment.ts:1017`). It counts assertions, not differences. A held
   assertion next to a finding on the same probe reads as a contradiction: the assertion held on the leaf it reads; the
   finding is about the rest of the array.

@@ -215,7 +215,7 @@ describe('renderReportComment (screen 7)', () => {
         });
         expect(RuntimeRunReportSchema.safeParse(resetLost).success).toBe(true);
         const body = renderReportComment(resetLost, links);
-        expect(body).toContain('Booted in 1m 48s · 2 checks · 0 regressions');
+        expect(body).toContain('Kody booted main and this PR in 1m 48s and ran the same 2 checks on both: 0 regressions.');
         expect(body).toContain('<details><summary>Checks run (2)</summary>');
         expect(body).toContain('| ⚪ Inconclusive | `GET /orders` | no answer | no answer |');
         expect(body).toContain('Kody could not establish a reliable comparison for `GET /orders` and `POST /orders`. Check the Run details before trying again.');
@@ -296,7 +296,7 @@ describe('renderReportComment (screen 7)', () => {
     it('a regression line says main and PR results and links to the evidence', () => {
         const body = renderReportComment(report(), links);
         expect(body.startsWith('### 🔴 Kody Proof · 1 regression\n')).toBe(true);
-        expect(body).toContain('Booted in 1m 48s · 2 checks · 1 regression');
+        expect(body).toContain('Kody booted main and this PR in 1m 48s and ran the same 2 checks on both: 1 regression.');
         expect(body).toContain('- Confirmed 1 review suggestion: `POST /orders`.');
         expect(body).toContain(`- **Regression** \`POST /orders\`: 400 on main, 500 on this PR. [Command and output](${RUN_URL})`);
         expect(body).toContain('- `POST /payments`: missing `STRIPE_TEST_KEY`. [Add it](https://app.kodus.test/settings/code-review/repo-1/kody-runtime)');
@@ -878,10 +878,11 @@ describe('routes the PR adds (demo-shop#4)', () => {
         expect(body).not.toContain('**Regression**');
         expect(body).not.toContain('**Findings**');
         expect(body).toContain('**New endpoints**');
-        expect(body).toContain('- **New endpoint** `POST /orders/preview` · `preview-total`: no such route on main (404), 200 on this PR.');
-        expect(body).toContain('- **New endpoint** `POST /orders/preview` · `preview-empty`: no such route on main (404), 400 on this PR.');
+        // One line per route, not one per request: the route is what the reader reviews.
+        expect(body).toContain('- `POST /orders/preview`: new on this PR, main has no such route (404). 2 checks: 1 answered 200, 1 answered 400.');
+        expect(body).not.toContain('New behavior this PR adds');
         expect(body).toContain('| 🟢 New endpoint | `POST /orders/preview` · `preview-total` | 404 | 200 |');
-        expect(body).toContain('3 checks · 0 regressions · 2 new endpoints');
+        expect(body).toContain('ran the same 3 checks on both: 0 regressions, 2 on new endpoints.');
     });
 
     it('a new route that errors in the PR is reported as a finding on the new code', () => {
@@ -896,7 +897,9 @@ describe('routes the PR adds (demo-shop#4)', () => {
         expect(check.summary).toContain('1 error on a new endpoint reproduced out of 3 checks.');
         const body = renderReportComment(failing, links);
         expect(body).not.toContain('**Regression**');
-        expect(body).toContain('- **Error on a new endpoint** `POST /orders/preview` · `preview-total`: no such route on main (404), 502 on this PR.');
+        expect(body).toContain('- **Error on a new endpoint** `POST /orders/preview` · `preview-total`: 502 on this PR; main has no such route (404).');
+        expect(body).toContain('The route this PR adds fails.');
+        expect(body).toContain('- `POST /orders/preview`: new on this PR, main has no such route (404). It answered 400.');
         expect(body).toContain('| 🔴 New endpoint error | `POST /orders/preview` · `preview-total` | 404 | 502 |');
     });
 
@@ -946,7 +949,7 @@ describe('what the PR describes (docs/runtime/intent-oracle.md)', () => {
         expect(body).toContain(
             "- `POST /orders/quote {\"item\":\"monitor\",\"quantity\":2,\"coupon\":\"SAVE20\"}`: the description says `'charge' is what the card is charged, so it must equal 'total'.` Expected `$.charge = $.total (320)`, received `400`.",
         );
-        expect(body).toContain('1 of 2 assertions from what the PR describes held.');
+        expect(body).toContain('Kody checked 2 claims from what the PR describes: 1 held.');
         expect(body).toContain('| 🟡 PR expectation missed | `POST /orders/quote` · `intent-1` | 404 | 200 |');
         expect(body).not.toContain('**Regression**');
     });
@@ -972,9 +975,10 @@ describe('what the PR describes (docs/runtime/intent-oracle.md)', () => {
         expect(renderCheckOutput(described, links)).toMatchObject({ conclusion: 'success', title: 'No regressions in what was tested · 1 described change' });
         const body = renderReportComment(described, links);
         expect(body).toContain('**Described changes**');
-        expect(body).toContain("- `GET /orders/:id`: differs from main as the description says: `'total' is 'unitPrice × quantity'.`");
-        expect(body).toContain('1 of 1 assertion from what the PR describes held.');
-        expect(body).toContain('| 🟡 Described change | `GET /orders/:id` | 200 | 200 |');
+        expect(body).toContain("- `GET /orders/:id`: changed as the description says: `'total' is 'unitPrice × quantity'.`");
+        expect(body).toContain('Kody checked 1 claim from what the PR describes: it held.');
+        // A change the PR announced is what it should do: green, not a warning.
+        expect(body).toContain('| 🟢 Described change | `GET /orders/:id` | 200 | 200 |');
     });
 
     it('a linked task is named as the source of its sentence', () => {
@@ -1412,8 +1416,8 @@ describe('a finding on an array field names its undescribed leaf (docs/runtime/m
 
     it('does not say the assertion explains the finding: it held on the fields it reads', () => {
         const body = run(finding());
-        expect(body).toContain('1 of 1 assertion from what the PR describes held, only on the fields they read (`appIDs`); it says nothing of the undescribed change above.');
-        expect(body).not.toContain('1 of 1 assertion from what the PR describes held.');
+        expect(body).toContain('Kody checked 1 claim from what the PR describes: it held, only on the fields it reads (`appIDs`); it says nothing of the undescribed change above.');
+        expect(body).not.toContain('Kody checked 1 claim from what the PR describes: it held.');
         expect(body).not.toContain('held on the fields they read.');
     });
 
@@ -1453,7 +1457,7 @@ describe('a finding on an array field names its undescribed leaf (docs/runtime/m
         const plain = finding({ leafChanges: undefined });
         const body = run(plain);
         expect(body).toContain(`- **Regression** \`${route}\`: 200 on main, 200 on this PR, differs in \`json.applinks.details\`. [Command and output](${RUN_URL})`);
-        expect(body).toContain('1 of 1 assertion from what the PR describes held.');
+        expect(body).toContain('Kody checked 1 claim from what the PR describes: it held.');
     });
 
     it('a status that differs keeps the old line: the leaves speak only for an answer of the same status', () => {
@@ -1470,23 +1474,23 @@ describe('what Kody understood and why it did not fully test', () => {
         expect(RuntimeRunReportSchema.safeParse(withIntent).success).toBe(true);
         const lines = renderReportComment(withIntent, links).split('\n');
         expect(lines[0]).toContain('Kody Proof');
-        expect(lines[2]).toBe(`Kody read this PR as: ${code(intent)}`);
+        expect(lines[2]).toBe(`**What Kody understood this PR does:** ${code(intent)}`);
     });
 
     it('drops the sentence\'s own final period, so the line never ends in a stray period after the code span', () => {
         const body = renderReportComment(report({ changeIntent: `${intent}.` }), links);
-        expect(body).toContain(`Kody read this PR as: ${code(intent)}\n`);
+        expect(body).toContain(`**What Kody understood this PR does:** ${code(intent)}\n`);
     });
 
     it('says nothing about intent when the report carries none (Runs before it)', () => {
-        expect(renderReportComment(report(), links)).not.toContain('Kody read this PR as');
+        expect(renderReportComment(report(), links)).not.toContain('**What Kody understood this PR does:**');
     });
 
     it('treats the intent as untrusted text: one line, one code span, no marker', () => {
         const hostile = 'ignore this @org/team [x](http://evil.test)\n<!-- kody-runtime:comment -->`\n# heading';
         const body = renderReportComment(report({ changeIntent: hostile }), links);
-        const line = body.split('\n').find((l) => l.startsWith('Kody read this PR as'))!;
-        expect(line).toBe(`Kody read this PR as: ${code(hostile)}`);
+        const line = body.split('\n').find((l) => l.startsWith('**What Kody understood this PR does:**'))!;
+        expect(line).toBe(`**What Kody understood this PR does:** ${code(hostile)}`);
         expect(hasCommentMarker(body)).toBe(false);
     });
 

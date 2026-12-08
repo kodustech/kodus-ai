@@ -3,7 +3,7 @@
 exports[`browser probe paths (ADR-071) renders the demo-shop comment 1`] = `
 "### 🔴 Kody Proof · 2 regressions
 
-> Booted in 1m 48s · 2 checks · 2 regressions
+> Kody booted main and this PR in 1m 48s and ran the same 2 checks on both: 2 regressions.
 
 **Findings**
 
@@ -26,7 +26,7 @@ Commit \`a1b2c3d\` · [Open in Kodus](https://app.kodus.test/runtime/runs/0b9f4c
 exports[`renderReportComment (screen 7) renders findings, what could not be tested, checks and the footer 1`] = `
 "### 🔴 Kody Proof · 1 regression
 
-> Booted in 1m 48s · 2 checks · 1 regression
+> Kody booted main and this PR in 1m 48s and ran the same 2 checks on both: 1 regression.
 
 **Findings**
 
