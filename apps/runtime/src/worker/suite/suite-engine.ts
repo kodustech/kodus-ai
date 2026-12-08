@@ -1673,28 +1673,19 @@ export class SuiteEngine {
         // 9.2: a spec that never reported (a lost shard, a crashed runner, a timeout) runs once more on a fresh host.
         const unreported = firstPass.filter((s) => (s.status === 'infra' || s.status === 'not_run') && !ctx.skipped.has(s.spec));
         const infraWas = new Map(unreported.filter((s) => s.status === 'infra').map((s) => [s.spec, s]));
-        const fresh = unreported.length > 0 ? await this.freshHostPass(ctx, unreported.map((s) => s.spec)) : undefined;
-        if (fresh) {
-            for (const entry of firstPass) {
-                const r = fresh.ran.done.get(entry.spec);
-                if (r && (entry.status === 'infra' || entry.status === 'not_run')) Object.assign(entry, { shard: FRESH_HOST_SHARD, status: r.status, result: r });
-            }
-        }
+        // It runs beside the PR and main re-runs, never before them: a cold host boots for tens of minutes (dev 2026-12-08: one infra
+        // spec held the re-runs 23 min). A spec it finds failing is a failure without a re-run of its own.
+        const freshRun = unreported.length > 0 ? this.freshHostPass(ctx, unreported.map((s) => s.spec)) : undefined;
+        // Awaited after the re-runs; a throw meanwhile is not an unhandled rejection.
+        freshRun?.catch(() => undefined);
 
-        // The failures: tests that failed, and the specs that stayed infra (a recovered one is informational).
+        // The failures of the first pass: tests that failed. The re-runs are planned from these alone.
         const failures: SuiteFailure[] = [];
         for (const entry of firstPass) {
             if (entry.status === 'failed') {
                 for (const t of entry.result!.tests.filter((x) => x.status === 'failed')) failures.push({ spec: entry.spec, title: t.title, kind: 'test', timedOut: false, errorSignature: signatureOf(t) });
             }
         }
-        const infraRerun: Record<string, Rerun> = {};
-        for (const spec of infraWas.keys()) {
-            failures.push({ spec, title: '', kind: 'infra', timedOut: false, errorSignature: '' });
-            infraRerun[testKey(spec, '')] = fresh?.ran.done.has(spec) ? { result: 'passed' } : { result: 'infra' };
-        }
-        const notRunSpecs = firstPass.filter((s) => s.status === 'not_run').map((s) => s.spec);
-
         const ran = firstPass.filter((s) => s.status === 'passed' || s.status === 'failed' || s.status === 'skipped').length;
         const testFailures = failures.filter((f) => f.kind === 'test');
         const { baseline, baseDrift } = ctx.baselineLookup ?? (await this.baselineOf(ctx));
@@ -1729,7 +1720,25 @@ export class SuiteEngine {
             main = mainSide.state === 'ran' ? { state: 'ran', results: this.rerunsOf(mainWanted, mainSide.ran, mainSide.ran.done.size === 0 && mainSide.ran.missing.size > 0) } : { state: mainSide.state };
         }
 
-        const mainHistory = await this.mainHistoryOf(ctx, [...new Set(testFailures.map((f) => f.spec))]);
+        const fresh = freshRun ? await freshRun : undefined;
+        if (fresh) {
+            for (const entry of firstPass) {
+                const r = fresh.ran.done.get(entry.spec);
+                if (r && (entry.status === 'infra' || entry.status === 'not_run')) {
+                    Object.assign(entry, { shard: FRESH_HOST_SHARD, status: r.status, result: r });
+                    if (r.status === 'failed') for (const t of r.tests.filter((x) => x.status === 'failed')) failures.push({ spec: entry.spec, title: t.title, kind: 'test', timedOut: false, errorSignature: signatureOf(t) });
+                }
+            }
+        }
+        // The specs that stayed infra (a recovered one is informational).
+        const infraRerun: Record<string, Rerun> = {};
+        for (const spec of infraWas.keys()) {
+            failures.push({ spec, title: '', kind: 'infra', timedOut: false, errorSignature: '' });
+            infraRerun[testKey(spec, '')] = fresh?.ran.done.has(spec) ? { result: 'passed' } : { result: 'infra' };
+        }
+        const notRunSpecs = firstPass.filter((s) => s.status === 'not_run').map((s) => s.spec);
+
+        const mainHistory = await this.mainHistoryOf(ctx, [...new Set(failures.filter((f) => f.kind === 'test').map((f) => f.spec))]);
         const classification = classifyFailures({
             failures,
             plan,

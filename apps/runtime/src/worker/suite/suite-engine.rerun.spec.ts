@@ -116,6 +116,16 @@ describe('re-running what failed in the first pass', () => {
         expect(w.cell.acquires.filter((a) => a.shard === 62)).toHaveLength(1);
     });
 
+    it('the fresh host runs beside the PR re-run, not before it: a cold host that comes late never holds the re-runs (dev 2026-12-08: 23 min)', async () => {
+        const w = world({ specs: { ...oks, 'reg.cy.ts': { pr: [{ fail: ERR }] }, 'lost.cy.ts': { ms: 10 * MIN, pr: ['omit', 'pass'] } } });
+        const out = await w.run();
+        const at = (phase: 'shard' | 'rerun_pr', spec: string) => w.runs.recordedAt('sr-1', phase, spec) ?? NaN;
+        // The fresh host's 10 min spec is still running when the PR re-run reports.
+        expect(at('rerun_pr', 'reg.cy.ts')).toBeLessThan(at('shard', 'lost.cy.ts'));
+        expect(classOf(out)['reg.cy.ts']).toBe('regression');
+        expect(out.firstPass.find((s) => s.spec === 'lost.cy.ts')?.status).toBe('passed');
+    });
+
     it('infra again on the fresh host is unclassified, never a regression, and the run fails whatever the gate', async () => {
         const w = world({ specs: { 'a.cy.ts': { pr: ['crash'] }, 'b.cy.ts': {} } });
         const out = await w.run();
