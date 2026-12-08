@@ -326,6 +326,12 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
             const known = rawProbe.compare.filter((c: unknown) => CompareFieldSchema.safeParse(c).success);
             rawProbe.compare = known.length ? known : ['status'];
         }
+        // The prompt says "the probe's role": a role written on the probe rather than in its HTTP spec is the same role
+        // (a mirror PR's planner lost its only probes to "Unrecognized key: role" twice).
+        if (typeof rawProbe.role === 'string' && rawProbe.spec?.kind === 'http' && rawProbe.spec.role === undefined) {
+            rawProbe.spec = { ...rawProbe.spec, role: rawProbe.role };
+            delete rawProbe.role;
+        }
         const parsed = ProbeSchema.safeParse({ ...rawProbe, origin: 'agent' });
         if (!parsed.success) {
             const issue = parsed.error.issues[0];
