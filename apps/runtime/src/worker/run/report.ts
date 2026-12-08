@@ -267,7 +267,9 @@ const nonEmpty = (s: string | undefined, max: number, fallback: string) => clip(
 /**
  * The intent oracle on the PR (docs/runtime/intent-oracle.md): each stated
  * intent that failed (its first failed assertion), the assertions that held
- * of all checked, and each described change with its sentence.
+ * of all checked, and each described change with its sentence. A rule-only
+ * intent's lent assertions were never played: its described change is listed,
+ * its assertions are not counted.
  */
 function intentOf(state: ReportIntent['state'], probes: ProbeVerdict[]): ReportIntent {
     const mismatches: ReportIntent['mismatches'] = [];
@@ -277,8 +279,10 @@ function intentOf(state: ReportIntent['state'], probes: ProbeVerdict[]): ReportI
     for (const p of probes) {
         for (const s of p.statedIntents ?? []) {
             if (!INTENT_SOURCE.test(s.source)) continue;
-            assertions += s.assertions;
-            held += s.held;
+            if (!s.ruleOnly) {
+                assertions += s.assertions;
+                held += s.held;
+            }
             const failed = s.failures[0];
             const base = { probeId: clip(p.probeId || 'probe', 128), quote: nonEmpty(s.quote, 500, 'quoted sentence'), source: s.source };
             if (failed) {

@@ -282,6 +282,46 @@ describe('request values come from the text (kr-shop #28 on release v1e)', () =>
     });
 });
 
+describe('a sentence whose request needs data made first is kept as a rule only (kr-shop #50)', () => {
+    const STOCK = 'Stock: products carry `stock`; adding more than what is left answers 409 with `available`.';
+    const cart = input({
+        description: `Adds stock to the shop.\n\n- ${STOCK}`,
+        entryPoints: [{ id: 'POST /carts/:id/items' }],
+        requestTemplates: [{ method: 'POST', path: '/carts/7/items', body: { productId: 1, quantity: 50 } }],
+    });
+    const stock = (over: Record<string, unknown> = {}) => ({
+        quote: STOCK,
+        source: 'description',
+        request: { method: 'POST', path: '/carts/{{cart_id}}/items', body: { productId: 1, quantity: 50 } },
+        assertions: [{ kind: 'status', status: 409 }],
+        ...over,
+    });
+
+    it('never played: it is still dropped with why, and kept as a rule with its quote, request and assertions', () => {
+        const checked = checkIntentProbes(answer([stock()]), cart);
+        expect(checked.probes).toEqual([]);
+        expect(checked.dropped).toEqual([{ reason: 'probe 1: its request sends id={{cart_id}}, which its source never gives' }]);
+        expect(checked.rules).toHaveLength(1);
+        const [rule] = checked.rules!;
+        expect(rule).toMatchObject({ entryPoint: 'POST /carts/{{cart_id}}/items', intent: { quote: STOCK, source: 'description' }, intentAssertions: [{ kind: 'status', status: 409 }] });
+        expect(rule.probe).toMatchObject({ id: 'intent-rule-1', spec: { kind: 'http', method: 'POST', path: '/carts/{{cart_id}}/items' } });
+    });
+
+    it('its ids never collide with a played probe: rules are `intent-rule-<n>`, played probes `intent-<n>`', () => {
+        const played = { ...stock(), request: { method: 'POST', path: '/carts/7/items', body: { productId: 1, quantity: 50 } } };
+        const checked = checkIntentProbes(answer([stock(), played]), cart);
+        expect(checked.probes.map((p) => p.probe.id)).toEqual(['intent-1']);
+        expect(checked.rules!.map((p) => p.probe.id)).toEqual(['intent-rule-1']);
+    });
+
+    it("a sentence of Kody's own summary, or one dropped for any other reason, is not kept as a rule", () => {
+        const summaryOnly = { ...cart, description: `<!-- kody-pr-summary:start -->Adds stock to the shop.\n\n- ${STOCK}<!-- kody-pr-summary:end -->` };
+        expect(checkIntentProbes(answer([stock({ source: 'kody-summary' })]), summaryOnly).rules).toBeUndefined();
+        expect(checkIntentProbes(answer([stock({ quote: 'adding more than what is left answers 400' })]), cart).rules).toBeUndefined();
+        expect(checkIntentProbes(answer([stock({ assertions: [{ kind: 'llm_judge', question: 'is it right?' }] })]), cart).rules).toBeUndefined();
+    });
+});
+
 describe('the author prompt (kr-shop #8, #28 on release v1e)', () => {
     const [system] = intentAuthorMessages(input());
 

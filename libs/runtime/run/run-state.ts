@@ -120,6 +120,8 @@ export interface ProbeStatedIntent {
     /** Assertions no round could evaluate: neither held nor failed. Absent on Runs before it. */
     inconclusive?: number;
     failures: Array<{ assertion: string; expected: string; received: string }>;
+    /** Lent by a rule-only intent (never played, docs/runtime/intent-oracle.md): it explains, it is not counted as checked. */
+    ruleOnly?: true;
 }
 
 /** Verdict of one probe, with the entry point it covers (ADR-044 coverage). */
