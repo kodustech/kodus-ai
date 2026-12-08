@@ -724,6 +724,17 @@ describe('the pull requests screens through membership', () => {
         await expect((await requestOf()).uc.execute({ user: user(Role.OWNER), body: { repositoryId: REPO, prNumber: 7, environmentId: 'env-9' } })).rejects.toBeInstanceOf(NotFoundException);
     });
 
+    it('Run on this PR in two environments with the same primary asks for two Runs, neither with the bare runId', async () => {
+        const t = await requestOf();
+        t.environments.rows.push(env({ environmentId: 'env-3' }));
+        await t.rows.add(member('env-3', REPO, 'acme/shop', { role: 'primary', triggers: false }));
+        const one = await t.uc.execute({ user: user(Role.OWNER), body: { repositoryId: REPO, prNumber: 7, environmentId: 'env-1' } });
+        const three = await t.uc.execute({ user: user(Role.OWNER), body: { repositoryId: REPO, prNumber: 7, environmentId: 'env-3' } });
+        expect(one.runId).toBe(deterministicUuid('dashboard', ORG, REPO, 7, SHA, 1, 'env-1'));
+        expect(three.runId).toBe(deterministicUuid('dashboard', ORG, REPO, 7, SHA, 1, 'env-3'));
+        expect(t.outbox.rows).toHaveLength(2);
+    });
+
     it("Run on this PR in an environment follows that environment's mode (its primary's), never a member's own", async () => {
         // acme/billing off for itself (or with no settings at all) still runs in acme/shop's environment.
         for (const billing of [[{ ...onRequest(BILLING), pilot: false, mode: 'off' as const }], []]) {
