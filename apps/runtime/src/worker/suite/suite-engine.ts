@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+
 import { cleanMainExecution } from './pg-suite-main-results';
 import type { PgSuiteQuarantine } from './pg-suite-quarantine';
 import { SUITE_ARTIFACT_BUDGET_BYTES } from '@libs/runtime/contracts/evidence';
@@ -322,6 +324,9 @@ const answered = (r: StepResult | EnvError): r is StepResult => 'transport' in r
 /** `{specs}` filled: Cypress takes a comma list, Playwright the files as arguments. */
 export const fillSpecs = (config: Pick<SuiteConfig, 'runner' | 'command'>, specs: readonly string[]): string => config.command.replace(/\{specs\}/g, specs.join(config.runner === 'cypress' ? ',' : ' '));
 
+/** A short name of a pulled batch, the same for the same specs: it keeps a replayed pull's step ids apart from an earlier one's. */
+const batchTag = (specs: readonly string[]): string => createHash('sha256').update(specs.join('\n')).digest('hex').slice(0, 8);
+
 /** A runner reports a spec relative to its own directory or to the repository; the planned path is the one that is stored. */
 function plannedNameOf(reported: string, planned: ReadonlySet<string>): string {
     if (planned.has(reported)) return reported;
@@ -637,12 +642,14 @@ export class SuiteEngine {
         // No host came at all: every spec is infra, on shard 0, for the fresh-host retry.
         const runs: ShardRun[] = (plan.length === 0 ? [{ shard: 0, specs: inputs.specs.map((s) => s.path) }] : plan).map((p) => ({ shard: p.shard, planned: p.specs, done: new Map(), missing: new Map() }));
         for (const r of runs) ctx.shards.set(r.shard, r);
-        ctx.demandShards = new Set(plan.length === 0 ? [] : ready);
+        // With the queue a shard whose host comes after the wait still joins: its demand stays asked while specs are queued.
+        const late = plan.length > 0 && queue ? shards.filter((s) => !ready.includes(s)) : [];
+        ctx.demandShards = new Set(plan.length === 0 ? [] : [...ready, ...late]);
         if (plan.length === 0) {
             for (const p of runs[0].planned) runs[0].missing.set(p, 'infra');
             await this.recordNoHost(ctx);
         } else if (queue) {
-            await this.runQueued(ctx, runs);
+            await this.runQueued(ctx, runs, late);
         } else {
             for (const r of runs) for (const spec of r.planned) ctx.pending.set(spec, r.shard);
             await Promise.all(runs.map(async (r) => {
@@ -805,7 +812,7 @@ export class SuiteEngine {
         await this.requestDemand(ctx, [shard]);
         if (!(await this.waitForHosts(ctx, [shard])).includes(shard) || this.cancelled(ctx)) return undefined;
         const stopKeeping = this.watchClaimWait(ctx, shard, `suite:${req.suiteRunId}:${shard}:${attempt}`);
-        const claim = await acquireSuiteClaim(this.d.env, {
+        const acquiring = acquireSuiteClaim(this.d.env, {
             organizationId: req.organizationId,
             environmentId: req.environmentId,
             runId: req.suiteRunId,
@@ -815,7 +822,17 @@ export class SuiteEngine {
             suiteRunId: req.suiteRunId,
             shard,
             ...this.prImageAsk(ctx, side),
-        }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, side))).finally(stopKeeping);
+        }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, side)));
+        // A cancel does not wait for the hub's answer (the PR build may hold it for the whole deadline): released when it comes.
+        const cancel = this.cancelWait(ctx);
+        const claim = await Promise.race([acquiring, cancel.cancelled]).finally(() => {
+            cancel.stop();
+            stopKeeping();
+        });
+        if (claim === 'cancelled') {
+            void settledCleanup(acquiring.then((c) => this.adopt(ctx, c, false)), 'suite_cleanup');
+            return undefined;
+        }
         if (isBlocked(claim)) return undefined;
         ctx.claims.push(claim.claimId);
         ctx.claimShards.set(claim.claimId, shard);
@@ -865,7 +882,7 @@ export class SuiteEngine {
         }
         // The shard's host is bound to the shard (`suite:<org>/<run>/<shard>`), not to the key: a retry under a new key lands on the same host.
         const baseKey = `suite:${req.suiteRunId}:${shard.shard}`;
-        let claim: Claim | Blocked | 'drained';
+        let claim: Claim | Blocked | 'drained' | 'cancelled';
         let lastKey: string | undefined;
         for (let attempt = 0; ; attempt++) {
             const idempotencyKey = attempt === 0 ? baseKey : `${baseKey}:${attempt}`;
@@ -885,8 +902,22 @@ export class SuiteEngine {
             }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, ctx.side)));
             // A claim that boots for long (the PR build on its host) is not waited for once siblings have taken all of its specs.
             const drained = new Promise<'drained'>((resolve) => ctx.drained.set(shard.shard, () => resolve('drained')));
+            // A cancel (the Run ended, a newer push, the row closed by hand) is not waited out either: the hub may hold the acquire
+            // for the whole PR build, and the run ends only once every shard has, so its siblings' claims stayed taken meanwhile.
+            const cancel = this.cancelWait(ctx);
             const stopKeeping = this.watchClaimWait(ctx, shard.shard, idempotencyKey);
-            claim = await Promise.race([acquiring, drained]).finally(stopKeeping);
+            claim = await Promise.race([acquiring, drained, cancel.cancelled]).finally(() => {
+                cancel.stop();
+                stopKeeping();
+            });
+            if (claim === 'cancelled') {
+                // It still comes up some day: released the moment it does. Its specs were not run.
+                void settledCleanup(acquiring.then((c) => this.adopt(ctx, c, false)), 'suite_cleanup');
+                for (const s of shard.planned) if (SPEC_SAFE.test(s)) shard.missing.set(s, 'not_run');
+                for (const s of shard.planned) ctx.pending.delete(s);
+                await this.markShard(ctx, shard.shard, 'finished');
+                return;
+            }
             if (claim === 'drained') {
                 // It still comes up some day: released the moment it does.
                 void settledCleanup(acquiring.then((c) => this.adopt(ctx, c, false)), 'suite_cleanup');
@@ -979,7 +1010,7 @@ export class SuiteEngine {
      * that has a host pulls the next ones until it is empty. What nobody finished is reported where it belongs: a spec nobody took is
      * `not_run` (`infra` when no shard got its claim), one a lost shard held past its attempts is `infra` for the fresh host.
      */
-    private async runQueued(ctx: RunCtx, runs: readonly ShardRun[]): Promise<void> {
+    private async runQueued(ctx: RunCtx, runs: readonly ShardRun[], late: readonly number[] = []): Promise<void> {
         const { req, inputs } = ctx;
         const q = this.d.queue!;
         const safe = inputs.specs.filter((s) => SPEC_SAFE.test(s.path));
@@ -989,14 +1020,15 @@ export class SuiteEngine {
             runs[0].missing.set(s.path, 'not_run');
         }
         await q.seed(req.organizationId, req.suiteRunId, queueEntries({ specs: safe, stats: ctx.stats, failedBefore: inputs.order?.failedBefore ?? [], diffCoverage: inputs.order?.diffCoverage ?? {} }));
-        await Promise.all(
-            runs.map((r) =>
+        await Promise.all([
+            ...runs.map((r) =>
                 this.held(ctx, 'firstPass', async () => {
                     await this.driveShard(ctx, r);
                     await this.keepArtifacts(ctx, r);
                 }),
             ),
-        );
+            ...late.map((shard) => this.joinLate(ctx, shard)),
+        ]);
         const allBlocked = runs.every((r) => r.blocked);
         // A spec nobody ever held (no shard could start) is recorded on the shard the balance gives it, not on shard 0: the stored plan
         // keeps the spread the run asked for, by the stored durations, else by size, the same rule a fixed plan follows.
@@ -1008,6 +1040,40 @@ export class SuiteEngine {
         }
         await this.adoptStored(ctx, runs);
         await this.d.runs.savePlan(req.organizationId, req.suiteRunId, [...ctx.shards.values()].map((s) => ({ shard: s.shard, specs: s.planned })));
+    }
+
+    /**
+     * A shard whose host was not up when the host wait ended: it keeps watching its host while specs are still queued, and once the
+     * host is up it pulls from the queue like the others. Dropped (its demand no longer asked) when the queue has nothing left to
+     * hand out, its host failed, or the run stopped. The provider made 4 of 6 shard hosts 11 to 15 minutes after they were asked,
+     * past the 10-minute wait, and each was destroyed on arrival while 2 shards ran 74 specs (dev 2026-12-08, suite cea68aca).
+     */
+    private async joinLate(ctx: RunCtx, shard: number): Promise<void> {
+        const { req } = ctx;
+        const clock = this.d.clock;
+        try {
+            for (;;) {
+                if (ctx.stop.signal.aborted || this.cancelled(ctx) || ctx.leaked) return;
+                if ((ctx.inputs.deadlineAt ?? Infinity) <= clock.now()) return;
+                if ((await this.d.queue!.counts(req.organizationId, req.suiteRunId)).queued === 0) return;
+                const state = (await this.d.demand.status()).find((h) => h.shard === shard)?.state;
+                if (state === 'ready') {
+                    const run: ShardRun = { shard, planned: [], done: new Map(), missing: new Map() };
+                    ctx.shards.set(shard, run);
+                    this.d.log?.({ msg: 'suite.shard_joined_late', suiteRunId: req.suiteRunId, 'kodus.organization.id': req.organizationId, shard });
+                    await this.held(ctx, 'firstPass', async () => {
+                        await this.driveShard(ctx, run);
+                        await this.keepArtifacts(ctx, run);
+                    });
+                    return;
+                }
+                if (state !== undefined && !waitingHost(state)) return;
+                await clock.sleep(HOST_POLL_MS);
+                await this.keepDemand(ctx);
+            }
+        } finally {
+            if (!ctx.shards.has(shard)) ctx.demandShards.delete(shard);
+        }
     }
 
     /**
@@ -1061,12 +1127,17 @@ export class SuiteEngine {
             // The recipe's spec cap bounds the pull: one spec that hangs must not hold the shard up to its own cap.
             const capMs = batchCapMs(batch.length, inputs.config.specTimeoutMs);
             const budget = capMs !== undefined && capMs < left ? capMs : left;
+            // The key names the batch, not only its number: a replayed step (the worker restarted mid-pass) counts from 0 again but
+            // pulls other specs, and the cell refuses a step id it saw with another command (step_conflict), which ended every shard
+            // at its first pull and left the queue to the fresh host (dev 2026-12-08, suite 45c59a93).
+            const tag = batchTag(batch);
             const ran = this.collectsCoverage(ctx)
-                ? await this.runWithCoverage(ctx, claimId, shard.shard, ordered[0], `${req.suiteRunId}-${shard.shard}-c${n}`, budget, beat)
-                : await this.runSpecs(ctx, { claimId, shard: shard.shard }, 'shard', ordered, `${req.suiteRunId}-${shard.shard}-q${n}`, { timeoutMs: budget, crashRetries: 1, clear: false, beat });
+                ? await this.runWithCoverage(ctx, claimId, shard.shard, ordered[0], `${req.suiteRunId}-${shard.shard}-c${n}-${tag}`, budget, beat)
+                : await this.runSpecs(ctx, { claimId, shard: shard.shard }, 'shard', ordered, `${req.suiteRunId}-${shard.shard}-q${n}-${tag}`, { timeoutMs: budget, crashRetries: 1, clear: false, beat });
             // The cap ended it (not the shard's cap or the deadline): what the runner had not started goes back to the others.
             // Only the command's own timeout at the pull's cap counts: a runner that exited, a gate wait or a crash retry never does.
-            const returned = budget < left && ran.timedOut ? await this.giveBackAfterCap(ctx, shard, ran, ordered) : [];
+            // At the shard's own cap what it did not run goes back too: a sibling with time left takes it instead of the fresh host.
+            const returned = !ran.timedOut ? [] : budget < left ? await this.giveBackAfterCap(ctx, shard, ran, ordered) : ran.survived ? [] : await this.handBackAtShardCap(ctx, shard, ran);
             for (const [spec, r] of ran.done) shard.done.set(spec, r);
             for (const [spec, why] of ran.missing) shard.missing.set(spec, why);
             if (ran.cause) shard.cause = ran.cause;
@@ -1105,6 +1176,23 @@ export class SuiteEngine {
         const back = inOrder ? await q.giveBack(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, specs) : (await q.release(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, new Date(this.d.clock.now()), specs)).requeued;
         for (const spec of back) {
             ran.missing.delete(spec);
+            shard.planned = shard.planned.filter((s) => s !== spec);
+        }
+        return back;
+    }
+
+    /**
+     * The shard's own cap stopped its pull: the specs it did not finish go back to the queue (each spends the attempt it was handed
+     * out with, since the runner may have been in any of them) and a sibling still inside its cap runs them. What has no attempt
+     * left stays `not_run` here. Returns the specs that went back.
+     */
+    private async handBackAtShardCap(ctx: RunCtx, shard: ShardRun, ran: Ran): Promise<string[]> {
+        const specs = [...ran.missing].filter(([, why]) => why === 'not_run').map(([spec]) => spec);
+        if (specs.length === 0) return [];
+        const back = (await this.d.queue!.release(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, new Date(this.d.clock.now()), specs)).requeued;
+        for (const spec of back) {
+            ran.missing.delete(spec);
+            ctx.shardCapped.delete(spec);
             shard.planned = shard.planned.filter((s) => s !== spec);
         }
         return back;
@@ -1505,6 +1593,21 @@ export class SuiteEngine {
         if (!down) return mark('probe_failed');
         if (down.length === 0) return mark('answering');
         await this.diagnoseDown(ctx, col, targets, down, key);
+    }
+
+    /** Settles 'cancelled' once the run is cancelled (its input signal, or halted by a row ended by hand); `stop` drops the listeners. */
+    private cancelWait(ctx: RunCtx): { cancelled: Promise<'cancelled'>; stop: () => void } {
+        const signals = [ctx.inputs.signal, ctx.halted.signal].filter((x): x is AbortSignal => !!x);
+        let stop = () => undefined as void;
+        const cancelled = new Promise<'cancelled'>((resolve) => {
+            if (signals.some((s) => s.aborted)) return resolve('cancelled');
+            const done = () => resolve('cancelled');
+            for (const s of signals) s.addEventListener('abort', done, { once: true });
+            stop = () => {
+                for (const s of signals) s.removeEventListener('abort', done);
+            };
+        });
+        return { cancelled, stop: () => stop() };
     }
 
     private cancelled(ctx: RunCtx): boolean {

@@ -682,10 +682,12 @@ export class PgHubStore implements HubStore {
         );
     }
     async syncEvictedBuildStates(cellId: string, rows: EvictedBuildStateRow[]) {
-        // One statement: the cell's rows become exactly its list.
+        // One statement: the cell's rows become exactly its list. An eviction dated before the cell was registered is not
+        // the cell's: a fleet host's disk image carried the ledger of the cell it was made from (dev 2026-12-08).
         await this.pool.query(
             `WITH listed AS (
-               SELECT * FROM unnest($2::text[], $3::text[], $4::timestamptz[], $5::integer[], $6::bigint[], $7::bigint[]) AS l(org_id, environment_id, evicted_at, rebuild_seconds, free_bytes, floor_bytes)),
+               SELECT * FROM unnest($2::text[], $3::text[], $4::timestamptz[], $5::integer[], $6::bigint[], $7::bigint[]) AS l(org_id, environment_id, evicted_at, rebuild_seconds, free_bytes, floor_bytes)
+                WHERE l.evicted_at >= COALESCE((SELECT c.created_at FROM runtime.runtime_cells c WHERE c.cell_id = $1), '-infinity'::timestamptz)),
              gone AS (
                DELETE FROM runtime.runtime_build_state_evictions e WHERE e.cell_id = $1
                 AND NOT EXISTS (SELECT 1 FROM listed l WHERE l.org_id = e.org_id AND l.environment_id = e.environment_id))

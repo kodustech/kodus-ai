@@ -66,7 +66,8 @@ export class RuntimeSuiteRequester {
 
     private readonly inputs: RuntimeSuiteInputs;
 
-    async requestCi(input: { environment: ProductEnvironment; prNumber: number }): Promise<SuiteCiOutcome> {
+    /** `askedBy`: the comment that asked for it by hand (`@kody proof --all`), a run of its own even on a head CI mode already ran. */
+    async requestCi(input: { environment: ProductEnvironment; prNumber: number; askedBy?: string }): Promise<SuiteCiOutcome> {
         const env = input.environment;
         if (!(await this.release?.isEnabledFor(env.organizationId))) return { status: 'skipped', reason: 'not_released' };
         const orgTeam = { organizationId: env.organizationId, teamId: env.teamId };
@@ -87,7 +88,7 @@ export class RuntimeSuiteRequester {
         const platform = await this.platforms.getTypeIntegration(orgTeam);
         if (!platform) return { status: 'skipped', reason: 'no_setup' };
 
-        const suiteRunId = uuidV5From(sha256(`suite-ci:${env.organizationId}:${env.environmentId}:${input.prNumber}:${head.headSha}`));
+        const suiteRunId = uuidV5From(sha256(`suite-ci:${env.organizationId}:${env.environmentId}:${input.prNumber}:${head.headSha}${input.askedBy ? `:asked:${input.askedBy}` : ''}`));
         const diff = await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber: input.prNumber, headSha: head.headSha });
         // A diff the product had to cut says nothing of the files it left out: unknown, so the whole suite runs.
         const { changedFiles, removedFiles } = this.inputs.changesOf(diff);

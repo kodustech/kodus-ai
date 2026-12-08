@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -43,13 +45,60 @@ func (d *Driver) diskShort(ctx context.Context) error {
 	if root := d.dataRootOf(ctx); root != "" {
 		disks = append(disks, struct{ what, path string }{"Docker's disk", root})
 	}
-	for _, disk := range disks {
-		n, err := free(disk.path)
-		if err == nil && n < margin {
-			return fmt.Errorf("%w: %s has %d MiB free, under the %d MiB margin above the cell's floor", driver.ErrDiskCapacity, disk.what, n>>20, margin>>20)
+	short := func() (string, int64) {
+		for _, disk := range disks {
+			if n, err := free(disk.path); err == nil && n < margin {
+				return disk.what, n
+			}
 		}
+		return "", 0
+	}
+	what, n := short()
+	if what != "" && d.reclaimKeptImages() > 0 {
+		// A host made from a template holds its bakes' images twice: loaded in
+		// Docker and as the template's tarballs. The copies Docker holds go
+		// before a workload is refused or a build stopped.
+		what, n = short()
+	}
+	if what != "" {
+		return fmt.Errorf("%w: %s has %d MiB free, under the %d MiB margin above the cell's floor", driver.ErrDiskCapacity, what, n>>20, margin>>20)
 	}
 	return nil
+}
+
+// reclaimKeptImages removes the template's tarballs (bake_keep.go) of the
+// images this host loaded back into Docker, and returns the bytes it freed.
+// Only a load that finished with the image listed counts: a tarball still
+// loading, given up on, or of an image Docker never had stays. A host that is
+// later sealed as a template writes the tarballs again (KeepBakeImages).
+func (d *Driver) reclaimKeptImages() int64 {
+	d.kept.mu.Lock()
+	var loaded []string
+	for ref, l := range d.kept.by {
+		select {
+		case <-l.done:
+			if !l.failed {
+				loaded = append(loaded, ref)
+			}
+		default:
+		}
+	}
+	d.kept.mu.Unlock()
+	var freed int64
+	for _, ref := range loaded {
+		path := filepath.Join(d.keptImagesDir(), keptImageFile(ref))
+		fi, err := os.Lstat(path)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			d.log().Warn("bake.image.reclaim_failed", "image", ref, "err", err)
+			continue
+		}
+		freed += fi.Size()
+		d.log().Info("bake.image.reclaimed", "image", ref, "bytes", fi.Size())
+	}
+	return freed
 }
 
 // diskMargin is the free space under which no new workload is created: the

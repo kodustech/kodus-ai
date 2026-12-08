@@ -146,6 +146,62 @@ describe('the dynamic spec queue in the first pass', () => {
         expect(drainedRowAtClose).toBe('finished');
     });
 
+    // A replayed step (the worker restarted mid-pass) numbers its pulls from 0 again but pulls other specs: the cell refuses a step id
+    // it saw with another command, so a key that is only the pull's number ended every shard at its first pull (dev 2026-12-08).
+    it('runs the queue on the shards when an earlier attempt of the step used the same pull numbers for other specs', async () => {
+        const w = world(sixWorld, { queue: true });
+        await wrongStats(w, six);
+        for (const shard of [0, 1]) for (const n of [0, 1, 2]) w.cell.stepCommands.set(`sr-1-${shard}-q${n}:start`, 'an earlier attempt of the step');
+        const out = await w.engine.run(request(), w.inputs(six));
+        expect(Object.values(statusOf(out))).toEqual(Array(6).fill('passed'));
+        expect(w.cell.stepConflicts).toEqual([]);
+        expect(w.cell.acquires.some((a) => a.shard === 62)).toBe(false);
+    });
+
+    // A shard that reaches its own cap mid-batch hands back what it did not finish: a sibling that came later (its cap is later) runs it,
+    // instead of the specs ending not_run and all going to one fresh host with a cap of its own.
+    it('hands the specs a shard did not finish at its own cap back to a sibling with time left', async () => {
+        const slow = ['s1', 's2', 's3', 's4'].map((n) => `${n}.cy.ts`);
+        const fast = Array.from({ length: 20 }, (_, i) => `f${i}.cy.ts`);
+        const w = world({ acquireDelayMs: (r) => (r.shard === 1 ? 4 * MIN : undefined), specs: { ...Object.fromEntries(slow.map((s) => [s, { ms: 3 * MIN }])), ...Object.fromEntries(fast.map((s) => [s, { ms: 10_000 }])) } }, { queue: true, cfg: { shardTimeoutMs: 10 * MIN } });
+        await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [...slow.map((spec) => ({ spec, status: 'passed' as const, durationMs: 45_000 })), ...fast.map((spec) => ({ spec, status: 'passed' as const, durationMs: 30_000 }))]);
+        const out = await w.engine.run(request(), w.inputs([...slow, ...fast]));
+        expect(Object.values(statusOf(out))).toEqual(Array(24).fill('passed'));
+        // Shard 0 took the four slow specs at once and its cap ended the fourth; shard 1 ran it in the first pass.
+        expect(out.firstPass.find((x) => x.spec === 's4.cy.ts')?.shard).toBe(1);
+        expect(w.cell.acquires.some((a) => a.shard === 62)).toBe(false);
+    });
+
+    // A host the provider makes after the 10-minute wait still joins: it pulls what is left instead of being destroyed on arrival
+    // while the shards that came run the whole suite (dev 2026-12-08: 4 of 6 hosts came 11 to 15 minutes late).
+    describe('a shard whose host comes after the host wait', () => {
+        const twelve = Array.from({ length: 12 }, (_, i) => `s${i}.cy.ts`);
+        const lateWorld = async () => {
+            const w = world({ specs: Object.fromEntries(twelve.map((s) => [s, { ms: 3 * MIN }])) }, { queue: true, cfg: { maxShards: 3 } });
+            await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', twelve.map((spec) => ({ spec, status: 'passed' as const, durationMs: 3 * MIN })));
+            return w;
+        };
+
+        it('joins and pulls from the queue while specs are left', async () => {
+            const w = await lateWorld();
+            w.demand.readyAtOf.set(2, w.clock.now() + 12 * MIN);
+            const out = await w.engine.run(request(), w.inputs(twelve));
+            expect(Object.values(statusOf(out))).toEqual(Array(12).fill('passed'));
+            expect(out.firstPass.some((x) => x.shard === 2)).toBe(true);
+            expect(w.cell.acquires.some((a) => a.shard === 62)).toBe(false);
+        });
+
+        it('is not waited for once nothing is left to hand out', async () => {
+            const w = await lateWorld();
+            w.demand.readyAtOf.set(2, w.clock.now() + 60 * MIN);
+            const t0 = w.clock.now();
+            const out = await w.engine.run(request(), w.inputs(twelve));
+            expect(Object.values(statusOf(out))).toEqual(Array(12).fill('passed'));
+            expect(w.cell.acquires.some((a) => a.shard === 2)).toBe(false);
+            expect(w.clock.now() - t0).toBeLessThan(40 * MIN);
+        });
+    });
+
     // With no shard's claim granted nothing can run the queue: every spec is infra and goes to the fresh host, as with a fixed plan.
     it('sends every spec to the fresh host when no shard got its claim', async () => {
         const w = world({ blocked: (r) => r.shard !== undefined && r.shard < 62, specs: Object.fromEntries(six.map((s) => [s, { ms: MIN }])) }, { queue: true });

@@ -186,6 +186,18 @@ describe('membership lookups', () => {
         expect(requester.request).toHaveBeenCalledTimes(1);
     });
 
+    it("create() keeps the primary's triggers and pair branches as asked: triggers false starts no Run on its PRs", async () => {
+        const environments = new Environments();
+        const rows = new InMemoryEnvironmentRepositories(environments.rows);
+        const members = new RuntimeEnvironmentMembers(environments, rows);
+        const requester = { request: jest.fn(async (e: ProductEnvironment) => e) };
+        const orgRepos = { list: async () => ({ teamId: TEAM, repositories: [{ repositoryId: REPO, repositoryName: 'acme/shop' }] }) };
+        const create = new CreateRuntimeEnvironmentUseCase(environments, orgRepos, realAuthorization(), requester as any, members);
+        const created = await create.execute({ user: user(Role.OWNER), repositories: [{ repositoryId: REPO, triggers: false, pairBranches: true }] });
+        expect(rows.rows).toEqual([expect.objectContaining({ environmentId: created.environmentId, repositoryId: REPO, role: 'primary', triggers: false, pairBranches: true })]);
+        expect(await members.triggeredBy(ORG, REPO)).toEqual([]);
+    });
+
     it('the webhook gate records a member repository too, and caches the answer', async () => {
         const memberships = { exists: jest.fn(async ({ where }: any) => where.repositoryId === BILLING) };
         const environments = { exists: jest.fn(async ({ where }: any) => where.repositoryId === REPO) };
@@ -352,6 +364,18 @@ describe('the PR trigger through membership', () => {
             [REPO, 'member', 'pull_request'],
         ]);
         expect((await t.targets.get(other.runId))!.workspace).toHaveLength(2);
+    });
+
+    it('two environments with the same primary each get their own Run, neither keeps the bare runId', async () => {
+        const t = await triggerOf();
+        t.environments.rows.push(env({ environmentId: 'env-3' }));
+        await t.rows.add(member('env-3', REPO, 'acme/shop', { role: 'primary' }));
+        const outcome: any = await t.useCase.execute(event());
+        const ids = outcome.outcomes.map((o: any) => o.runId);
+        expect(new Set(ids).size).toBe(3);
+        const byEnv = Object.fromEntries(t.requested().map((r) => [r.environment.environmentId, r.runId]));
+        expect(byEnv['env-1']).toBe(deterministicUuid('pull_request', ORG, REPO, 7, SHA, 'env-1'));
+        expect(byEnv['env-3']).toBe(deterministicUuid('pull_request', ORG, REPO, 7, SHA, 'env-3'));
     });
 
     it('a membership without triggers starts nothing in that environment', async () => {
@@ -698,6 +722,17 @@ describe('the pull requests screens through membership', () => {
         const named = await (await requestOf()).uc.execute({ user: user(Role.OWNER), body: { repositoryId: REPO, prNumber: 7, environmentId: 'env-2' } });
         expect(named).toEqual({ runId: deterministicUuid('dashboard', ORG, REPO, 7, SHA, 1, 'env-2'), attempt: 1, state: 'queued' });
         await expect((await requestOf()).uc.execute({ user: user(Role.OWNER), body: { repositoryId: REPO, prNumber: 7, environmentId: 'env-9' } })).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('Run on this PR in two environments with the same primary asks for two Runs, neither with the bare runId', async () => {
+        const t = await requestOf();
+        t.environments.rows.push(env({ environmentId: 'env-3' }));
+        await t.rows.add(member('env-3', REPO, 'acme/shop', { role: 'primary', triggers: false }));
+        const one = await t.uc.execute({ user: user(Role.OWNER), body: { repositoryId: REPO, prNumber: 7, environmentId: 'env-1' } });
+        const three = await t.uc.execute({ user: user(Role.OWNER), body: { repositoryId: REPO, prNumber: 7, environmentId: 'env-3' } });
+        expect(one.runId).toBe(deterministicUuid('dashboard', ORG, REPO, 7, SHA, 1, 'env-1'));
+        expect(three.runId).toBe(deterministicUuid('dashboard', ORG, REPO, 7, SHA, 1, 'env-3'));
+        expect(t.outbox.rows).toHaveLength(2);
     });
 
     it("Run on this PR in an environment follows that environment's mode (its primary's), never a member's own", async () => {

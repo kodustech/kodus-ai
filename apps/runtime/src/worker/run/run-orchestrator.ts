@@ -1,4 +1,3 @@
-import { ZodError } from 'zod';
 
 import type { EntryPoint } from '@libs/runtime/entry-points';
 import { analyzeDiff, type DiffAnalysis } from '@libs/runtime/entry-points/diff-analysis';
@@ -65,7 +64,7 @@ import { diagnosisOf } from './run-diagnosis';
 import { changesOnlyTheRecipe, memberNotBootedOf, recipeChangedInPr } from './recipe-change';
 import { planReuseKey } from './plan-reuse';
 import { TEST_PLANNER_VERSION } from '@libs/runtime/planner/test-planner.agent';
-import type { ForkApprovals, RunDeps, StepRunner } from './ports';
+import type { ForkApprovals, RunDeps } from './ports';
 import { RunLeaseHolds } from './lease-keeper';
 import { checkClaimLease, type ClaimLeaseFailed, throwClaimLeaseFailure } from '../env/claim-liveness';
 import { isCancellation } from '../workflow-cancellation';
@@ -2109,73 +2108,6 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     return finishRun(run, leak || ctx.securityViolation ? 'halted' : verdict.verdictState, verdict, exitNote);
 }
 
-/**
- * The e2e suite stage (docs/runtime/e2e-suites.md sections 10.2 and 12): only for a request that carries the suite section, on a
- * worker that has the stage. It needs nothing the Run learns while it boots and tests (the PR head, the merge base, the environment
- * and the suite's own tokens are all in the request), so it starts right after the Run is admitted and runs beside the boot, the
- * probes and the intent phases; the verdict never waits for it.
- *
- * Durability: the whole stage is ONE step of the workflow, started at a fixed place, whatever the timing of the rest (the early
- * plan's pattern: DBOS accepts concurrent steps "as long as they are started in a deterministic order"). The suite's own steps
- * (suite:start, suite:run, the publish steps) would otherwise be asked for at moments that depend on the clock, and a replay would
- * find them in another order. Inside the step they run as plain calls (suiteInnerStep): the engine is idempotent by suite run, so
- * a step that runs again after a crash finishes what was left; a replay that finds the step done reads its result.
- *
- * Failure isolation: a stage that fails is a suite that did not run (`unavailable`), recorded by the step, never a Run that
- * errored; a cancellation goes on up.
- */
-function startSuiteStage(run: RunScope): void {
-    const { deps, req, canaries } = run;
-    if (!deps.suite || !req.suite) return;
-    const suite = deps.suite;
-    const abort = new AbortController();
-    // The suite's own time (design 12.1, suiteDeadlineOf): the PR image's build, then the shards at their cap, ending in time for the
-    // verdict and the publish that follow. It starts before the machines have room, so the count is from the Run's start. The Run
-    // settles it after the Run ended, which the 45 min sweep (runPastLimit) does not read.
-    const deadlineAt = suiteDeadlineOf(run.startedAt.at);
-    const result = deps
-        .step('suite:stage', async (): Promise<SuiteStageResult> => {
-            try {
-                return await suite.run(req, suiteInnerStep(deps), {
-                    deadlineAt,
-                    // Read inside the step: the workflow's cancellation is the running step's. Our own abort (the Run ended before its verdict) stops it too.
-                    cancellationSignal: () => {
-                        const cancel = deps.cancellationSignal?.();
-                        return cancel ? AbortSignal.any([abort.signal, cancel]) : abort.signal;
-                    },
-                    ...(canaries.length ? { canaries } : {}),
-                });
-            } catch (e) {
-                if (isCancellation(e)) throw e;
-                // The Run goes on without its suite; the cause is the one place it is said.
-                deps.log?.warn({ msg: 'run.suite_stage_failed', runId: req.runId, error: safeFailure(e) });
-                return { status: 'unavailable', reason: 'stage_failed' };
-            }
-        })
-        // A cancellation reaches the workflow where the stage is settled; nothing is an unhandled rejection meanwhile.
-        .then((r): SuiteStageResult | undefined => r);
-    void observed(result);
-    run.suite = { result, abort };
-}
-
-/** The suite's steps inside the stage's one step: plain calls, with the retries a publish step has in the engine. */
-function suiteInnerStep(deps: RunDeps): StepRunner {
-    const attempts = 8;
-    return async (name, fn) => {
-        if (!(name === 'publish' || name.startsWith('publish:'))) return fn();
-        for (let n = 1; ; n++) {
-            try {
-                return await fn();
-            } catch (e) {
-                // A message the schema refuses is refused the same way every time: retried, it only held the workflow for ten minutes.
-                if (isCancellation(e) || e instanceof ZodError || n >= attempts) throw e;
-                const wait = 5_000 * 2 ** (n - 1);
-                await (deps.sleep ? deps.sleep(wait) : new Promise<void>((r) => setTimeout(r, wait)));
-            }
-        }
-    };
-}
-
 /** Stops the suite stage the Run started and waits for its step to end: no step is left running past the workflow. */
 async function stopSuiteStage(run: RunScope): Promise<void> {
     const started = run.suite;
@@ -2186,12 +2118,9 @@ async function stopSuiteStage(run: RunScope): Promise<void> {
 }
 
 /**
- * The end of the workflow with a suite still running: the suite ends with its Run, whatever the end (a verdict, errored,
- * timed_out, could_not_boot, skipped, cancelled, superseded, a halt for safety). The Run's state, comment and check are already
- * final (finishRun); the suite's commands are stopped, its claims and demand released and its row closed cancelled, and the
- * workflow returns once it has stopped. A suite left to run past its Run held the hosts the next Run needed (dev 2026-12-07:
- * the account's one host bound to a shard for 30 min while a Run waited for room), so the PR's own test path is never held by
- * a suite; on an account with room the suite runs beside the Run, and what it finished before the Run ended is in its check.
+ * A Run no longer starts a suite (Proof Flows has its own lifecycle, Gabriel 2026-12-08), so `run.suite` is only ever set by
+ * nothing; this stays so a workflow that replays from before the change still stops the stage it started and leaves no step
+ * running past the workflow.
  */
 async function settleSuiteStage(run: RunScope, cancelled: boolean): Promise<void> {
     const started = run.suite;
@@ -2241,8 +2170,9 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
             }
             const ended = await endBeforeBoot(run, { planGiven: !!providedPlan });
             if (ended) return ended;
-            // The suite needs only the request (the PR head, the merge base, the environment, its own inputs): it starts now and runs beside the Run.
-            startSuiteStage(run);
+            // A Run never starts the e2e suite: Proof Flows runs in its own lifecycle (CI mode, `@kody proof --all`), never tied to a
+            // Run (Gabriel, 2026-12-08, superseding 2026-12-07). A request from before that still names one is logged and runs without it.
+            if (req.suite) run.deps.log?.info({ msg: 'run.suite_section_ignored', runId: req.runId });
             // A given plan (an external finding's) has nothing to make while the PR boots.
             const booted = await bootSides(run, !providedPlan);
             const ready = await settleBoot(run, booted);

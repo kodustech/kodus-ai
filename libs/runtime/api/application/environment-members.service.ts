@@ -215,11 +215,15 @@ export class RuntimeEnvironmentMembers {
         return (await this.environmentsOf(organizationId, repositoryId)).filter((m) => m.member.triggers);
     }
 
-    /** Writes the environment's primary row (idempotent): what create() owes every new environment. */
-    async ensurePrimary(env: EnvironmentKey): Promise<void> {
+    /**
+     * Writes the environment's primary row (idempotent): what create() owes every new environment. `asked` is what the
+     * creator said of the primary (its triggers and pair branches); absent fields keep primaryOf's defaults.
+     */
+    async ensurePrimary(env: EnvironmentKey, asked: { triggers?: boolean; pairBranches?: boolean } = {}): Promise<void> {
         if (!this.repositories.add) return;
         const primary = primaryOf(env);
-        const { createdAt: _c, updatedAt: _u, ...row } = primary;
+        const { createdAt: _c, updatedAt: _u, ...own } = primary;
+        const row = { ...own, ...(asked.triggers !== undefined ? { triggers: asked.triggers } : {}), ...(asked.pairBranches !== undefined ? { pairBranches: asked.pairBranches } : {}) };
         try {
             await this.repositories.add(row);
         } catch (e) {

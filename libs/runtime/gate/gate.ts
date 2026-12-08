@@ -141,6 +141,13 @@ export const HANDLER_NOT_REACHED = 'the request was refused before the handler o
 /** A browser probe whose first step failed on every round of both sides: the runner never reached the page it tests. */
 export const BROWSER_NOT_REACHED = 'the browser never reached the page on either side (its first step failed on every round): the probe tested nothing of the app';
 const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
+/**
+ * The start of the reason of a probe whose request errored the same way on both sides against its own expectation (a 5xx,
+ * or the input refused with 400/422): the request itself is what broke, so nothing of the change was compared. It is the
+ * probe failing, never pre-existing evidence (a malformed payload once hid the change a mirror PR planted).
+ */
+export const REQUEST_FAILED_BOTH_SIDES = 'the request errored the same way on both sides, against its own expectation';
+const requestFailedStatus = (status: string | undefined) => status !== undefined && (/^5\d\d$/.test(status) || status === '400' || status === '422');
 /** A browser round's `steps` field (`ok` or `fail:<why>` per step, probe-fields.ts) whose first step failed. */
 const firstBrowserStepFailed = (steps: string | undefined) => typeof steps === 'string' && steps.startsWith('fail:');
 
@@ -370,6 +377,9 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         }
         if (onBase !== onPr) {
             return verdict('inconclusive', 'the expected behavior differs between base and PR, but no compared field shows it', { maskedFields: masked });
+        }
+        if (onBase === 'fails' && rounds.every((s) => requestFailedStatus(s.fields.status) && s.fields.status === refused)) {
+            return verdict('inconclusive', `${REQUEST_FAILED_BOTH_SIDES} (status ${refused}): the probe's request is broken; fix its payload from the error it answered`, { maskedFields: masked });
         }
         if (onBase === 'fails') {
             return verdict('pre_existing', 'the expected behavior fails the same way on base and PR', { maskedFields: masked });

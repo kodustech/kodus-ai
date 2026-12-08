@@ -86,6 +86,9 @@ type Store struct {
 	// views is where each build's throwaway view, the spares and their trash
 	// go: the state's root unless Config.ViewsRoot names another directory.
 	views string
+	// self is this cell's own id (Config.CellID): the eviction ledger keeps
+	// only what this cell recorded.
+	self string
 	// cell is the cell id the environments' directories are keyed by.
 	cell func() string
 	// minFree is the disk floor Evict keeps; zero: no eviction.
@@ -204,7 +207,7 @@ func New(c Config) (*Store, error) {
 		views = c.Root
 	}
 	s := &Store{
-		root: c.Root, views: views, cell: cell, minFree: c.MinFree, builderDir: c.BuilderDir, mounter: c.Mounter, freeBytes: c.FreeBytes,
+		root: c.Root, views: views, self: c.CellID, cell: cell, minFree: c.MinFree, builderDir: c.BuilderDir, mounter: c.Mounter, freeBytes: c.FreeBytes,
 		clock: clock.Or(c.Clock), log: c.Log, seedWait: c.SeedWait, holds: map[string]*stateHold{},
 		removing: map[string]bool{}, removeAll: os.RemoveAll,
 		spareViews: c.SpareViews, gen: map[string]uint64{}, spares: map[string]spareView{}, making: map[string]bool{},

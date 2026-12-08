@@ -2,6 +2,7 @@ package buildstate
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -129,5 +130,34 @@ func TestEvictionRecordsHowMuchSpaceTheVolumeHadAndWhatItNeeded(t *testing.T) {
 	}
 	if again := newStoreAt(t, st.root, &fakeMounter{}).Evicted(); len(again) != 1 || again[0].FreeBytes != 8<<30 || again[0].FloorBytes != 20<<30 {
 		t.Fatalf("after a restart evicted = %+v", again)
+	}
+}
+
+// A fleet host is made from another cell's disk image and inherits its ledger: the new cell evicted nothing, yet it
+// reported the template cell's eviction and the hub refused every PR side of that environment (dev 2026-12-08). Only
+// what this cell recorded survives a load; the same cell after a restart keeps its own entries.
+func TestALedgerCopiedFromAnotherCellsDiskIsDroppedAtLoad(t *testing.T) {
+	st, _ := newStore(t)
+	useAt(t, st, testEnv, fakeClock(st).Now())
+	evictAll(t, st)
+	if got := newStoreAt(t, st.root, &fakeMounter{}).Evicted(); len(got) != 1 {
+		t.Fatalf("the cell's own entry did not survive a restart: %+v", got)
+	}
+
+	other, err := New(Config{
+		Root: st.root, CellID: "cell-made-from-the-image", Cell: func() string { return testCell }, Mounter: &fakeMounter{},
+		BuilderDir: func(p string) error { return os.MkdirAll(p, 0o700) },
+		FreeBytes:  func(string) (int64, error) { return 1 << 40, nil },
+		Log:        slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(other.WaitRemovals)
+	if got := other.Evicted(); len(got) != 0 {
+		t.Fatalf("a new cell reports an eviction it did not make: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(st.evictedDir(), EnvKey(testCell, testOrg, testEnv))); !os.IsNotExist(err) {
+		t.Fatalf("the copied entry stayed on disk: %v", err)
 	}
 }

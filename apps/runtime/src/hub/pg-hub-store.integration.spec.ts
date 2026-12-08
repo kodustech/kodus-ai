@@ -175,6 +175,17 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         expect(old).not.toHaveProperty('freeBytes');
     });
 
+    it('keeps no eviction dated before the cell was registered: a fleet host inherits the ledger of its image cell', async () => {
+        const id = cellId();
+        await pool.query(`INSERT INTO runtime.runtime_cells (cell_id, owner, topology, status, created_at) VALUES ($1, 'kodus', 'fleet', 'connected', now())`, [id]);
+        const before = new Date(Date.now() - 3_600_000).toISOString();
+        const after = new Date(Date.now() + 1_000).toISOString();
+        await store.syncEvictedBuildStates(id, [{ orgId: 'org-a', environmentId: 'env-image', evictedAt: before }, { orgId: 'org-a', environmentId: 'env-own', evictedAt: after }]);
+        expect(await store.evictedBuildStateAt(id, 'org-a', 'env-image')).toBeNull();
+        expect(await store.evictedBuildStateAt(id, 'org-a', 'env-own')).toBe(after);
+        await pool.query('DELETE FROM runtime.runtime_cells WHERE cell_id = $1', [id]);
+    });
+
     it('keeps whether a claim is the PR side of a fork, through a rebind; a claim that says nothing is not', async () => {
         const fork = { ...claim(), side: 'pr', forkPullRequest: true };
         const own = claim();

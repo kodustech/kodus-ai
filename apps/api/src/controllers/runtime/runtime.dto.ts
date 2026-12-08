@@ -19,7 +19,9 @@ import {
     ValidateIf,
     IsObject,
     ValidateBy,
+    ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 
 import { EGRESS_APPROVAL_MODES, EGRESS_WHO_MAY_ADD, type EgressApprovalMode, type EgressWhoMayAdd } from '@libs/runtime/contracts/egress';
 import { FORK_PULL_REQUEST_POLICIES, type ForkPullRequestPolicy, PARTLY_TESTED_CHECKS, type PartlyTestedCheck } from '@libs/runtime/contracts/enums';
@@ -157,6 +159,17 @@ export class CreateRuntimeEnvironmentDto {
     recipe?: { content: string; files?: Array<{ path: string; content: string }> };
 }
 
+/** One .kodus/ build file. A class, not an inline type: implicit conversion turned each item of an untyped array into []. */
+export class RecipeBuildFileDto {
+    @IsString()
+    @ApiProperty({ description: 'Path under .kodus/.' })
+    path: string;
+
+    @IsString()
+    @ApiProperty({ description: 'File content.' })
+    content: string;
+}
+
 export class UpdateEnvironmentRecipeDto {
     @IsString()
     @IsNotEmpty()
@@ -167,8 +180,10 @@ export class UpdateEnvironmentRecipeDto {
     @IsOptional()
     @IsArray()
     @ArrayMaxSize(20)
-    @ApiPropertyOptional({ description: 'Optional auxiliary .kodus/ build files.', type: 'array' })
-    files?: Array<{ path: string; content: string }>;
+    @ValidateNested({ each: true })
+    @Type(() => RecipeBuildFileDto)
+    @ApiPropertyOptional({ description: 'Optional auxiliary .kodus/ build files.', type: [RecipeBuildFileDto] })
+    files?: RecipeBuildFileDto[];
 
     @IsOptional()
     @IsBoolean()

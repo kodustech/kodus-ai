@@ -23,7 +23,7 @@ import { explorationEvidence, exploredCommand, putStepOutput, type RunEvidence }
 import { stableStepId } from '../run/step-id';
 import type { SecurityViolation } from '../run/security-violation';
 import type { RunPlanClient } from './http-run-plan';
-import { keepFirstStatuses, reconOnBase } from './plan-recon';
+import { keepFirstStatuses, reconOnBase, withoutHtmlAnsweredApiProbes } from './plan-recon';
 import { LlmGateway, LlmMessage, LlmResponse } from './llm-gateway';
 
 // The agent explores the base machine and writes probes (docs §4). It never
@@ -280,7 +280,11 @@ export class RuntimeAgent {
                     usage,
                     ...(res.candidates && Object.keys(res.candidates).length ? { candidates: res.candidates } : {}),
                 };
-                if (first) return { ...plan, recon: { ...reconCount!, revised: true } };
+                if (first) {
+                    // An API request base answered with an HTML page, sent again unchanged, proves nothing: it goes to cannotProve, never to the gate.
+                    const kept = withoutHtmlAnsweredApiProbes(plan.probes, recon!.answers);
+                    return { ...plan, probes: kept.probes, cannotProve: [...plan.cannotProve, ...kept.cannotProve], recon: { ...reconCount!, revised: true } };
+                }
                 // Each http probe to base once before the replay; a doubt gets one revision round, while a round is left.
                 const http = plan.probes.filter((p) => p.probe.spec.kind === 'http');
                 if (!http.length || round >= RUN_PLAN_LIMITS.maxExecRounds) return plan;

@@ -13,7 +13,7 @@ const environment = { environmentId: 'env-1', organizationId: ORG, teamId: TEAM,
 function world(o: { suiteCi?: boolean; env?: object | null } = {}) {
     const asked: unknown[] = [];
     const requester = { requestCi: jest.fn(async (i: unknown) => (asked.push(i), { status: 'requested' as const, suiteRunId: 's' })) };
-    const trigger = new RuntimeSuiteCiTrigger({ suiteCi: o.suiteCi ?? true } as any, { findByRepository: async () => (o.env === undefined ? environment : o.env) } as any, requester);
+    const trigger = new RuntimeSuiteCiTrigger({ suiteCi: o.suiteCi ?? true } as any, { findByRepository: async () => (o.env === undefined ? environment : o.env), get: async (_o: string, id: string) => (id === 'env-2' ? { ...environment, environmentId: 'env-2' } : null) } as any, requester);
     return { trigger, asked, requester };
 }
 
@@ -55,6 +55,19 @@ describe('the CI trigger', () => {
             expect(await world({ suiteCi: true, env: { ...environment, suiteCi: unset } }).trigger.onPullRequest(event())).toMatchObject({ status: 'requested' });
             expect(await world({ suiteCi: false, env: { ...environment, suiteCi: unset } }).trigger.onPullRequest(event())).toEqual({ status: 'skipped', reason: 'disabled' });
         }
+    });
+
+    it('runs on `@kody proof --all` even where the switch is off, as a run of its own keyed by the comment', async () => {
+        const w = world({ suiteCi: false, env: { ...environment, suiteCi: false } });
+        expect(await w.trigger.onPullRequest(event({ event: 'comment', flows: true, commentId: 'c-9' }))).toMatchObject({ status: 'requested' });
+        expect(w.asked).toEqual([{ environment: { ...environment, suiteCi: false }, prNumber: 42, askedBy: 'c-9' }]);
+        expect(await world({ env: null }).trigger.onPullRequest(event({ event: 'comment', flows: true }))).toEqual({ status: 'skipped', reason: 'no_environment' });
+    });
+
+    it('runs `--all` on the environment the Proof Run was decided for, not whichever the repository lookup returns', async () => {
+        const w = world();
+        await w.trigger.onPullRequest(event({ event: 'comment', flows: true, commentId: 'c-9' }), 'env-2');
+        expect(w.asked).toEqual([{ environment: { ...environment, environmentId: 'env-2' }, prNumber: 42, askedBy: 'c-9' }]);
     });
 
     it('never throws: a suite that cannot be asked for is logged, and the Run trigger goes on', async () => {

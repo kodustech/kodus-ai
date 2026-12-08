@@ -44,6 +44,12 @@ import { RuntimeRunEnqueuer } from '../runtime-run-enqueuer.service';
 import { isAgentAuthor } from '../agent-author';
 
 
+/** The environment a `@kody proof` was decided for (a Run enqueued, or one already running on the head), when one was. */
+function proofEnvironmentOf(outcome: TriggerOutcome): string | undefined {
+    if (outcome.action !== 'per_environment') return undefined;
+    return outcome.outcomes.find((o) => o.action === 'enqueued' || (o.action === 'skipped' && o.reason === 'already_running'))?.environmentId;
+}
+
 /** Whether the PR's author is a bot or a coding agent (agent-author.ts); kept here for its importers. */
 export { isAgentAuthor };
 
@@ -218,15 +224,22 @@ export class RuntimePullRequestTriggerUseCase {
             context: RuntimePullRequestTriggerUseCase.name,
             metadata: { ...metadata, ...(reply ? { reply } : {}) },
         });
-        await this.askSuite(ev);
+        await this.askSuite(ev, facts, outcome);
         return outcome;
     }
 
-    /** The suite's CI trigger, after the Run decision and independent of it: whatever it does, the Run's outcome stands. */
-    private async askSuite(ev: RuntimePullRequestObserved): Promise<void> {
-        if (!this.suiteCi || ev.event === 'comment' || ev.event === 'closed') return;
+    /**
+     * Proof Flows (the e2e suite, CI mode), after the Run decision and independent of it: whatever it does, the Run's outcome
+     * stands, and the Run never starts or stops it. The PR's own events ask for it; a comment only with `@kody proof --all`, from
+     * someone the decision found allowed to ask.
+     */
+    private async askSuite(ev: RuntimePullRequestObserved, facts: DecisionFacts, outcome: TriggerOutcome): Promise<void> {
+        if (!this.suiteCi || ev.event === 'closed') return;
+        if (ev.event === 'comment' && (ev.flows !== true || facts.commenterAllowed !== true)) return;
         try {
-            await this.suiteCi.onPullRequest(ev);
+            const proofEnv = ev.event === 'comment' ? proofEnvironmentOf(outcome) : undefined;
+            const suite = await (proofEnv ? this.suiteCi.onPullRequest(ev, proofEnv) : this.suiteCi.onPullRequest(ev));
+            this.logger.log({ message: 'Runtime trigger: suite', context: RuntimePullRequestTriggerUseCase.name, metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber, event: ev.event, ...(suite ?? {}) } });
         } catch (error) {
             this.logger.warn({ message: 'Runtime trigger: the suite CI trigger failed', context: RuntimePullRequestTriggerUseCase.name, error: error instanceof Error ? error : undefined, metadata: { organizationId: ev.organizationId, prNumber: ev.prNumber } });
         }
@@ -386,6 +399,8 @@ export class RuntimePullRequestTriggerUseCase {
         const diffOf = async (o: OrgTeam, h: PullRequestHead) =>
             (diff ??= await this.git.getPullRequestDiff({ ...o, ...repo, prNumber: ev.prNumber, headSha: h.headSha }));
         const outcomes: Array<EnvironmentOutcome & { environmentId: string }> = [];
+        // Two environments can both have this repository as their primary: each Run then needs its own id.
+        const sharedPrimary = triggering.filter((m) => m.member.role === 'primary').length > 1;
         for (const membership of triggering) {
             // The PR repository controls enablement; the environment's primary supplies trigger rules.
             const outcome = await this.decideFor(
@@ -396,6 +411,7 @@ export class RuntimePullRequestTriggerUseCase {
                 diffOf,
                 facts,
                 enabled?.(membership.env.teamId, ev.repository.id),
+                sharedPrimary,
             );
             outcomes.push({ ...outcome, environmentId: membership.env.environmentId });
         }
@@ -415,6 +431,7 @@ export class RuntimePullRequestTriggerUseCase {
         diffOf: (orgTeam: OrgTeam, head: PullRequestHead) => Promise<PullRequestDiff>,
         facts: DecisionFacts,
         preference?: RuntimeReviewPreference,
+        sharedPrimary = false,
     ): Promise<EnvironmentOutcome> {
         const policyMode =
             typeof preference === 'object' && preference !== null
@@ -514,8 +531,8 @@ export class RuntimePullRequestTriggerUseCase {
         if (ofThis(await this.runs.findLive(key)).some((r) => r.headSha === head.headSha)) return { action: 'skipped', reason: 'already_running' };
 
         const triggerKind = ev.event === 'comment' ? 'comment' : 'pull_request';
-        // The environment the repository is the primary of keeps the id it always had; another one adds its own id.
-        const scope = member.role === 'primary' ? [] : [env.environmentId];
+        // The environment the repository is the only primary of keeps the id it always had; any other adds its own id.
+        const scope = member.role === 'primary' && !sharedPrimary ? [] : [env.environmentId];
         const runId =
             triggerKind === 'pull_request'
                 ? deterministicUuid('pull_request', ev.organizationId, ev.repository.id, ev.prNumber, head.headSha, ...scope)

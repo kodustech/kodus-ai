@@ -582,3 +582,125 @@ test('regate with recorded bodies: a text the diff does not change is a regressi
     assert.equal(assumed.assumedRounds, 1);
     assert.equal(assumed.outcome.probes[0].intent, 'intended');
 });
+
+// An API request a web app's catch-all answered: base and the PR both answer the same page, so the probe settles nothing.
+const pageAnsweredPost = (over = {}) => {
+    const round = (side, n) => ({
+        index: 0,
+        probeId: 'POST/v1/order',
+        side,
+        round: n,
+        transport: 'ok',
+        vmHealth: 'ok',
+        timedOut: false,
+        expectedHolds: true,
+        fields: {
+            'status': '200',
+            'json': 'not_json',
+            'html.text': 'Dashboard',
+            'html.markup.sha256': 'same',
+        },
+        response: {
+            contentType: 'text/html; charset=utf-8',
+            body: '<!doctype html><title>Dashboard</title>',
+        },
+    });
+    return run({
+        verdict: 'no_regressions',
+        plan: {
+            source: 'plan',
+            probes: [
+                probe('POST', '/v1/order', 200, {
+                    body: '{"items":[]}',
+                    headers: { 'content-type': 'application/json' },
+                }),
+            ],
+            usage: { inputTokens: 10, outputTokens: 5 },
+        },
+        outcome: {
+            probes: [
+                {
+                    probeId: 'POST/v1/order',
+                    entryPoint: 'POST /v1/order',
+                    verdict: 'not_reproduced',
+                    baseStatus: 200,
+                    prStatus: 200,
+                },
+            ],
+        },
+        replay: [round('base', 1), round('pr', 1)],
+        ...over,
+    });
+};
+const orderLabel = {
+    ...label,
+    reaches: [{ method: 'POST', path: '/v1/order$' }],
+    accept: ['no_regressions', 'partly_tested'],
+};
+
+test('an API request answered by an HTML page on both sides and counted as tested makes the Run wrong', () => {
+    const s = scoreRun(pageAnsweredPost(), orderLabel);
+    assert.deepEqual(s.pagesCounted, ['POST /v1/order']);
+    assert.equal(s.right, false);
+});
+
+test('the same request answered by JSON is right; one moved to cannotProve is not counted', () => {
+    const json = pageAnsweredPost();
+    for (const r of json.replay) {
+        r.fields = { 'status': '201', 'json.id': 'x' };
+        delete r.response;
+    }
+    assert.deepEqual(scoreRun(json, orderLabel).pagesCounted, []);
+    assert.equal(scoreRun(json, orderLabel).right, true);
+    const dropped = pageAnsweredPost({
+        verdict: 'partly_tested',
+        plan: {
+            source: 'plan',
+            probes: [],
+            cannotProve: ['POST /v1/order: answered an HTML page on base'],
+            usage: { inputTokens: 1, outputTokens: 1 },
+        },
+        outcome: { probes: [] },
+        replay: [],
+    });
+    assert.deepEqual(scoreRun(dropped, orderLabel).pagesCounted, []);
+});
+
+// A probe whose request errors the same way on both sides (a malformed payload answered 500): the changed code was
+// never compared, so the probe failed. Its pair: an expectation that fails on a 200 both sides answer alike stays pre-existing.
+const sameAnswerRun = (status, recordedVerdict) => {
+    const round = (side, n) => ({
+        index: 0,
+        probeId: 'create-order',
+        side,
+        round: n,
+        transport: 'ok',
+        vmHealth: 'ok',
+        timedOut: false,
+        expectedHolds: false,
+        fields: { status, 'json': 'not_json', 'body.sha256': 'same' },
+        response: { contentType: 'text/plain', body: status === '500' ? 'Internal Server Error' : 'ok' },
+    });
+    return pageRun({
+        verdict: 'partly_tested',
+        plan: {
+            source: 'plan',
+            probes: [{ entryPoint: 'POST /order', probe: { id: 'create-order', spec: { kind: 'http', method: 'POST', path: '/order' } } }],
+            usage: { inputTokens: 0, outputTokens: 0 },
+        },
+        outcome: { probes: [{ probeId: 'create-order', entryPoint: 'POST /order', verdict: recordedVerdict, differingFields: [] }] },
+        replay: [round('base', 1), round('base', 2), round('pr', 1)],
+    });
+};
+
+test('regate: a request that errors 500 on both sides against its expectation is inconclusive, not pre_existing', () => {
+    const r = regateRun(sameAnswerRun('500', 'pre_existing'), currentGate());
+    assert.equal(r.outcome.probes[0].verdict, 'inconclusive');
+    assert.equal(r.outcome.probes[0].regatedFrom, 'pre_existing');
+});
+
+test('regate: an expectation that fails on the same 200 on both sides stays pre_existing', () => {
+    const r = regateRun(sameAnswerRun('200', 'pre_existing'), currentGate());
+    assert.equal(r.outcome.probes[0].verdict, 'pre_existing');
+    assert.equal(r.outcome.probes[0].regatedFrom, undefined);
+});

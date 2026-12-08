@@ -12,6 +12,7 @@ import { EnqueueImplementationCheckUseCase } from '@libs/code-review/application
 import {
     hasReviewMarker,
     isForceReviewCommand,
+    isRuntimeAllCommand,
     isRuntimeCommand,
     isKodyMentionNonReview,
     isReviewCommand,
@@ -703,6 +704,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                             pullRequest: payload?.pull_request,
                             commenter: { id: payload?.sender?.id?.toString(), login: payload?.sender?.login },
                             commentId: payload?.comment?.id,
+                            ...(isRuntimeAllCommand(comment.body) ? { flows: true as const } : {}),
                             correlationId: params.correlationId,
                         });
                     }
@@ -1008,6 +1010,8 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         pullRequest?: any;
         commenter?: { id?: string; login?: string };
         commentId?: unknown;
+        /** `@kody proof --all`: a Proof Flows run is asked beside the Proof Run. */
+        flows?: true;
         /** The webhook job's correlation id: the Run's trace continues it (traceparentFor). */
         correlationId?: string;
     }): Promise<void> {
@@ -1036,6 +1040,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                 // The comment id lets the trigger read the comment (and its
                 // author) back from the Git API; sent once the schema takes it.
                 ...(acceptsCommentId && isCommentId(input.commentId) ? { commentId: String(input.commentId) } : {}),
+                ...(input.flows && event === 'comment' ? { flows: true } : {}),
                 observedAt: new Date().toISOString(),
                 // The webhook has no live span (the product exports none); its correlation id names the trace.
                 ...(input.correlationId ? { traceparent: traceparentFor(input.correlationId) } : {}),

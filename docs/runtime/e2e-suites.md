@@ -628,38 +628,26 @@ the suite run starts, updated at each phase (first pass, re-run), closed with th
   signature, and tells the author to use GitHub's Re-run on the check.
 - Links: the Run page (`apps/web .../runtime/runs/[runId]`) for Run mode, a new suite page for CI mode (section 13).
 
-### 10.2 The Run and the suite are independent (Run mode)
+### 10.2 Proof and Proof Flows are two separate things (decided 2026-12-08, Gabriel)
 
-The suite is a **stage that runs beside the Run**, not a part of its verdict (decided 2026-12-03). It uses its own hosts (the
-shard hosts of its setup template), never the Run's claims, and needs only the request (the PR head, the merge base, the
-environment and the suite's tokens), so it starts as soon as the Run is admitted and runs beside the Run's boot, probes and
-intent phases. One workflow step (`suite:stage`) holds the whole stage, so its inner steps never reorder the Run's own step ids.
+This supersedes the Run-mode stage (decided 2026-12-03) and "the suite ends with its Run" (decided 2026-12-07).
 
-The Run (boot, probes, replay, intent) publishes its own verdict (state, comment, check) as soon as its own testing ends, and
-never waits for the suite. The suite publishes only through its own check (10.1, `Kody Runtime e2e (<environment>)`). They may
-exchange data, but neither waits on nor brings down the other:
-
-- No suite finding, count or failure to finish enters the Run's verdict. The Run is what its probes decide, as if the repository
-  had no suite: a suite regression is not a Run finding (the kind `e2e_regression` is no longer produced by the Run), an
-  undecided or missing suite does not make the Run `partly_tested` or neutral.
-- The suite ends with its Run, whatever the end (decided 2026-12-07): a verdict, `errored` for any cause, `timed_out`,
-  `could_not_boot`, skipped, a side that stopped answering, a thrown error, a cancellation (a new head, a user cancel, the PR
-  closed) or a halt for safety. A suite left to run past its Run held the hosts the next Run needed (dev 2026-12-07: the account's
-  one host bound to a shard for 30 min while a Run waited for room); the PR's own test path is never held by a suite. On an
-  account with room the suite runs beside the Run, and what it finished before the Run ended is in its check (closed `cancelled`
-  when it had not finished). On a one-host account the shards get no host while the Run holds it, so the suite does not run.
-- The Run finishes first (state, comment, check, claims, admission slot freed by `onRunEnded`); then the workflow stops the
-  suite's step (`settleSuiteStage`: log `run.suite_stage_stopped` with `cause` `run_ended`, `run_cancelled` or `run_halted`) and
-  waits for it to stop: commands killed on the cell, claims and demand released, row closed `cancelled`. No step is left running
-  past the workflow, and the workflow does not stay open after the Run's end.
-- A Run whose workflow is gone or elsewhere (it published, or another worker runs it) is still reached when its PR is cancelled
-  (a new head, the PR closed): `SuiteCanceller.cancelPullRequest` closes its Run-mode suite's row by id (`cancelRun`), which the
-  engine running it reads as a cancel at its next demand refresh (`rowEnded`).
-- A canary found in a suite artifact is the suite's own: the engine stops the suite and ends it `failed` (a security outcome, never
-  green or neutral, `concludeLeaked`), shown in its own check. It does not halt the Run, which no longer waits for it.
+- A Proof Run (`@kody proof`, `@kody runtime`, a PR event that matches a rule) runs only the agent: boot, probes, replay,
+  intent. Its request never carries a `suite` section (`RuntimeRunRequestBuilder` builds none), and a Run never starts or
+  stops a suite. A worker that still receives a request with a section ignores it (log `run.suite_section_ignored`).
+- Proof Flows (the e2e suite) runs on its own lifecycle, in CI mode (10.3): on the PR's own events where the environment's
+  `suiteCi` switch (or `RUNTIME_SUITE_CI`) is on, and when a person asks with `@kody proof --all`. It publishes only its own
+  check (10.1) and is never cut by a Run ending. It stops on a new head or the PR closed (`SuiteCanceller`).
+- `@kody proof --all` asks for both at once: a Proof Run and a Proof Flows run on the same PR, started together, never
+  coupled. The comment asks for the suite even where `suiteCi` is off (a person asked), only from someone `whoCanAsk`
+  allows, and each such comment is a run of its own (`suiteRunId` includes the comment id, `requestCi` `askedBy`). Plain
+  `@kody proof` stays agent-only.
+- Capacity: a suite holds shard hosts for tens of minutes; the fleet serves a Run's demand before a suite shard's
+  (host-providers.md 6.3), so a Proof Run still gets room beside a running suite.
+- A canary found in a suite artifact is the suite's own: the engine ends the suite `failed` (`concludeLeaked`) in its check.
 
 The suite's classes (`regression`, `flaky`, `pre_existing`, `unclassified`, specs that did not run) and their cause words are
-shown in the suite's own check and on the Run page's e2e suite tab, not in the Run's verdict.
+shown in the suite's own check, not in a Run's verdict.
 
 ### 10.2a Why specs did not run
 
@@ -695,7 +683,7 @@ SuiteEngine(request) -> SuiteResult
 
 | | Run mode | CI mode | Baseline |
 |---|---|---|---|
-| Trigger | `RuntimeRunRequested` on a PR whose environment has a `suite` block, enabled for runs | PR event / `@kody runtime e2e` / a GitHub `check_suite` request | Template `ready` for a new main sha |
+| Trigger | none since 2026-12-08 (10.2): a Run never starts a suite | PR event (`suiteCi` on) / `@kody proof --all` | Template `ready` for a new main sha |
 | Sides | PR (suite), main/PR claims of the Run for probes | PR only | main only |
 | Publishes | the suite check; the Run's own check/comment and findings come from its probes, independent of the suite | the suite check only | nothing on GitHub; the baseline row and the environment page |
 | Kody verdict | the Run's own, from its probes (10.2), never from the suite | no | no |

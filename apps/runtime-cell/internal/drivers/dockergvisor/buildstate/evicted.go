@@ -55,6 +55,11 @@ type evictedEntry struct {
 	RebuildSeconds int64     `json:"rebuildSeconds,omitempty"`
 	FreeBytes      int64     `json:"freeBytes,omitempty"`
 	FloorBytes     int64     `json:"floorBytes,omitempty"`
+	// RecordedBy is the id of the cell whose eviction wrote the entry. A
+	// host made from another cell's disk image inherits that cell's ledger
+	// and has evicted nothing itself: its entries name another cell (or, from
+	// a cell before this field, none) and are dropped at load.
+	RecordedBy string `json:"recordedBy,omitempty"`
 }
 
 func (e evictedEntry) evicted() Evicted {
@@ -98,8 +103,10 @@ func ownerOf(dir string) (ownerMark, bool) {
 }
 
 // loadEvicted reads the ledger a previous run of the cell left. An entry
-// whose state exists again (a seed made it after) or that does not parse
-// is dropped.
+// whose state exists again (a seed made it after), that does not parse, or
+// that another cell recorded (a ledger copied with the disk image a fleet
+// host was made from: every new host reported the template cell's eviction
+// and the hub refused each PR side, dev 2026-12-08) is dropped.
 func (s *Store) loadEvicted() {
 	entries, _ := os.ReadDir(s.evictedDir())
 	for _, e := range entries {
@@ -110,7 +117,7 @@ func (s *Store) loadEvicted() {
 			_ = os.Remove(p)
 			continue
 		}
-		if _, err := os.Stat(s.EnvDir(en.Org, en.Env)); err == nil {
+		if _, err := os.Stat(s.EnvDir(en.Org, en.Env)); err == nil || en.RecordedBy != s.self {
 			_ = os.Remove(p)
 			continue
 		}
@@ -124,7 +131,7 @@ func (s *Store) loadEvicted() {
 // maxEvicted. The caller holds no lock.
 func (s *Store) recordEvicted(owner ownerMark, at time.Time, rebuild time.Duration, free, floor int64) {
 	key := EnvKey(s.cell(), owner.Org, owner.Env)
-	en := evictedEntry{Org: owner.Org, Env: owner.Env, At: at.UTC(), RebuildSeconds: int64(rebuild / time.Second), FreeBytes: max(free, 0), FloorBytes: floor}
+	en := evictedEntry{Org: owner.Org, Env: owner.Env, At: at.UTC(), RebuildSeconds: int64(rebuild / time.Second), FreeBytes: max(free, 0), FloorBytes: floor, RecordedBy: s.self}
 	if b, err := json.Marshal(en); err == nil {
 		if err := os.MkdirAll(s.evictedDir(), 0o700); err == nil {
 			_ = os.WriteFile(filepath.Join(s.evictedDir(), key), b, 0o600)

@@ -172,6 +172,15 @@ describe('the suite CI trigger on a PR event', () => {
         expect(suiteCi.onPullRequest).not.toHaveBeenCalled();
     });
 
+    it('is asked on `@kody proof --all` from someone allowed to ask, and not on a plain `@kody proof` or from someone who is not', async () => {
+        const suiteCi = { onPullRequest: jest.fn(async () => ({ status: 'requested', suiteRunId: 's' })) };
+        await (await setup({ suiteCi, canWrite: true })).useCase.execute(event({ event: 'comment', flows: true, commentId: 'c-1', commenter: { id: '42', login: 'maria' } }));
+        expect(suiteCi.onPullRequest).toHaveBeenCalledTimes(1);
+        expect(suiteCi.onPullRequest).toHaveBeenCalledWith(expect.objectContaining({ event: 'comment', flows: true }));
+        await (await setup({ suiteCi, canWrite: false })).useCase.execute(event({ event: 'comment', flows: true, commentId: 'c-2', commenter: { id: '43', login: 'eve' } }));
+        expect(suiteCi.onPullRequest).toHaveBeenCalledTimes(1);
+    });
+
     it('never changes what the Run trigger decided, whatever the suite trigger does', async () => {
         const plain = await setup();
         const expected = await plain.useCase.execute(event());

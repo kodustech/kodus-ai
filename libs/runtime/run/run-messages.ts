@@ -427,6 +427,8 @@ export const RuntimePullRequestObservedSchema = z.strictObject({
     commenter: z.strictObject({ id: z.string().max(128).optional(), login: z.string().max(256).optional() }).optional(),
     /** For `comment`: the platform's id of the `@kody runtime` comment, so the comment and its author can be read again from the Git API. */
     commentId: z.string().min(1).max(128).optional(),
+    /** For `comment`: `@kody proof --all` also asked for a Proof Flows run (the e2e suite, its own lifecycle and check). */
+    flows: z.literal(true).optional(),
     observedAt: z.iso.datetime(),
     /** The webhook's trace (W3C): the trigger and the Run it starts continue it. */
     traceparent: TraceparentSchema.optional(),

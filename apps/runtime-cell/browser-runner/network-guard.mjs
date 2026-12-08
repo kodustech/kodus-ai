@@ -47,6 +47,17 @@ function denialOfRequest(url,app,network,{fenced,denied,owned,ownPage}){
  * and retries or falls back, as it does on a flaky network, and the probe's own steps decide.
  */
 export const UPSTREAM_TIMEOUT_MS=3000;
+/**
+ * The one exception to the bound above: a GET of the page's script (fetch, xhr, EventSource) to the claim's OWN services
+ * is streamed (route.continue to the claim target) instead of buffered and cut. A Firestore listener holds its channel
+ * open until data comes; cut at 3 s, the page never receives any data and every round of such an app is inconclusive.
+ * Only a request whose target is a claim service is streamed (serviceURL: never an external host), never the page's own
+ * navigation, a frame's document, a script or style, or a request with a body. Chromium follows a redirect of a streamed
+ * request without asking the route again, so its response is checked when it comes: a 3xx or oversized headers still
+ * deny the round (the hop is inside the claim: foreign names do not resolve in the runner). Its body is bounded by the
+ * runner's memory, not 8 MiB. A streamed request is left out of the network measurement, like a tolerated subresource.
+ */
+export const STREAMED_TYPES=new Set(['fetch','xhr','eventsource']);
 /** What happened to a subresource the guard aborted without a denial. */
 export const SUBRESOURCE_OUTCOMES=['failed','timed_out','pending_at_fence'];
 /** The resource types counted, by Playwright's resourceType(); any other is counted as other. */
@@ -54,6 +65,8 @@ export const SUBRESOURCE_TYPES=['document','xhr','fetch','eventsource','websocke
 const typeOf=req=>{let t;try{t=req.resourceType?.();}catch{}return SUBRESOURCE_TYPES.includes(t)?t:'other';};
 /** The page's own top-level document: a navigation of the main frame. Anything else is a subresource. */
 const topDocument=(req)=>{try{return !!req.isNavigationRequest?.()&&!req.frame().parentFrame?.();}catch{return true;}};
+/** A request the guard streams to the claim (STREAMED_TYPES): the page's own GET, never a navigation or a body. */
+const streamed=req=>{try{return !req.isNavigationRequest?.()&&STREAMED_TYPES.has(typeOf(req))&&req.method?.()==='GET'&&!(req.postDataBuffer?.()?.length);}catch{return false;}};
 const timedOut=e=>e?.name==='TimeoutError'||/timeout/i.test(String(e?.message??''));
 const SOCKET_SCHEME={'http:':'ws:','https:':'wss:'};
 export function sameOriginSocket(raw,app){
@@ -101,6 +114,16 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
     const deny=category=>{if(!denied){denied=true;why=category;onDenied(category);}};
     const check=()=>{if(denied)throw new NetworkPolicyError(why);};
     const abort=async route=>{try{await route.abort('blockedbyclient');}catch{}};
+    // The response of a streamed request is checked when it comes (Chromium follows its redirect without the route).
+    const streaming=new WeakSet();
+    context.on?.('response',response=>{
+        let req;try{req=response.request();}catch{return;}
+        if(!streaming.has(req))return;
+        let status=0,headers={};try{status=response.status();headers=response.headers();}catch{}
+        if(status>=300&&status<400){deny(redirectsToLogin(req,headers,req.url())?'login_redirect':'redirect');return;}
+        const headerBytes=Object.entries(headers).reduce((n,[k,v])=>n+k.length+String(v).length,0);
+        if(headerBytes>32768)deny('oversized');
+    });
     // A WebSocket to the app's own origin (ws for http, wss for https, same
     // host and port) reaches the app, as a dev server's reload channel does;
     // its frames are passed through, never measured or compared. Any other
@@ -118,6 +141,8 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
             if(!target&&!denied&&!fenced&&owned&&req.frame().page()===owned&&(url.protocol==='http:'||url.protocol==='https:')&&publicThirdParty(url,app)){onBlocked(url.host);await abort(route);return;}
             if(denied||fenced||!owned||req.frame().page()!==owned||!target){deny(denialOfRequest(url,app,network,{fenced,denied,owned,ownPage:req.frame().page()===owned}));await abort(route);return;}
             if((req.postDataBuffer?.()?.length??0)>1024*1024){deny('oversized');await abort(route);return;}
+            // A long-lived request to the claim's own service streams (STREAMED_TYPES); every other request is fetched and checked.
+            if(!topDocument(req)&&streamed(req)){admitted=true;streaming.add(req);unmeasured.add(req);await route.continue(target===req.url()?{}:{url:target});return;}
             admitted=!topDocument(req);if(admitted)inFlight.set(req,route);
             response=await route.fetch({...(target===req.url()?{}:{url:target}),maxRedirects:0,timeout:Math.max(1,Math.min(UPSTREAM_TIMEOUT_MS,remaining()))});
             const headers=response.headers(),headerBytes=Object.entries(headers).reduce((n,[k,v])=>n+k.length+String(v).length,0);

@@ -168,6 +168,9 @@ export class RequestPullRequestRunUseCase {
         }
         if (!plans.length) throw new ConflictException('Every environment of this repository is already running this commit, skips it, or had the Runs asked by hand for today');
 
+        // Two environments whose primary is this repository would ask for the same Run (the attempt counts per
+        // environment): each then adds its own id, as the PR trigger does.
+        const sharedPrimary = found.filter((f) => f.member.role === 'primary').length > 1;
         const queued: Array<PullRequestRunQueued & { environmentId: string }> = [];
         for (const { m, fork, attempt, previousRunId } of plans) {
             // Asked again on a head that already ran: the other repositories boot the commits that Run pinned, with fresh tokens.
@@ -181,8 +184,8 @@ export class RequestPullRequestRunUseCase {
                 head,
                 // Asked by hand from Kodus, like Run again: it publishes, and it does not count against `@kody runtime`.
                 trigger: 'run_again',
-                // The environment the repository is the primary of keeps the id it always had; another one adds its own id.
-                runId: deterministicUuid('dashboard', organizationId, repositoryId, prNumber, head.headSha, attempt, ...(m.member.role === 'member' ? [m.env.environmentId] : [])),
+                // The environment the repository is the only primary of keeps the id it always had; any other adds its own id.
+                runId: deterministicUuid('dashboard', organizationId, repositoryId, prNumber, head.headSha, attempt, ...(m.member.role === 'primary' && !sharedPrimary ? [] : [m.env.environmentId])),
                 attempt,
                 ...(fork.fork ? { forkApprovalRequired: fork.approvalRequired } : {}),
             });

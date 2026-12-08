@@ -76,6 +76,15 @@ export const KODY_MENTION_NON_REVIEW_PATTERN =
 export const KODY_RUNTIME_COMMAND_PATTERN =
     /^\s*@kody\s+(?:proof|runtime)(?=\s|$)/i;
 
+/**
+ * `@kody proof --all`: the Proof Run and a Proof Flows run (the repository's e2e suite, in its own lifecycle with its own
+ * check) on the same PR, started together and never tied to each other. Plain `@kody proof` runs the Proof agent only.
+ */
+export const KODY_RUNTIME_ALL_COMMAND_PATTERN =
+    /^\s*@kody\s+(?:proof|runtime)(?=\s)[ \t]+[^\n]*?(?<![\w-])--all(?![\w-])/i;
+
+export const isRuntimeAllCommand = (text: string | undefined | null): boolean => !!text && KODY_RUNTIME_ALL_COMMAND_PATTERN.test(text);
+
 export const isRuntimeCommand = (text: string | undefined | null): boolean => {
     if (!text) return false;
     return KODY_RUNTIME_COMMAND_PATTERN.test(text);
