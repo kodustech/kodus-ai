@@ -1,3 +1,4 @@
+import type { BrowserIntent } from '@libs/runtime/contracts/browser-intent';
 import type { IntentProbe } from '@libs/runtime/contracts/run-plan';
 import {
     checkIntentProbes,
@@ -22,7 +23,7 @@ import type { RethrowPredicate } from './intent-classifier';
 // the Run with its base comparison only.
 
 export type IntentAuthorResult =
-    | { status: 'authored'; version: string; probes: IntentProbe[]; rules?: IntentProbe[]; dropped: { reason: string }[]; usage: LlmResponse['usage'] }
+    | { status: 'authored'; version: string; probes: IntentProbe[]; rules?: IntentProbe[]; browserIntents?: BrowserIntent[]; dropped: { reason: string }[]; usage: LlmResponse['usage'] }
     | { status: 'no_stated_intent'; version: string }
     | { status: 'unavailable'; version: string; reason: string };
 
@@ -49,7 +50,7 @@ export class IntentAuthor implements StatedIntentAuthor {
                 usage = { inputTokens: usage.inputTokens + res.usage.inputTokens, outputTokens: usage.outputTokens + res.usage.outputTokens };
             }
             const checked = checkIntentProbes(res.text, input);
-            return { status: 'authored', version, probes: checked.probes, ...(checked.rules ? { rules: checked.rules } : {}), dropped: checked.dropped, usage };
+            return { status: 'authored', version, probes: checked.probes, ...(checked.rules ? { rules: checked.rules } : {}), ...(checked.browserIntents ? { browserIntents: checked.browserIntents } : {}), dropped: checked.dropped, usage };
         } catch (e) {
             if (this.opts.rethrow?.(e)) throw e;
             return { status: 'unavailable', version, reason: `intent author unavailable: ${(e as Error)?.message ?? 'error'}`.slice(0, 300) };

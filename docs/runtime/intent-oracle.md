@@ -79,6 +79,23 @@ Paths are `$`, then `.key` or `[index]`; `$request.key` reads the request's JSON
 - **Output**: one turn asks for 16 000 output tokens (the product lowers it to the Run's budget) and compact JSON; an answer that is not the JSON asked for is asked again once, inside the same step, both turns counted.
 - **Steps**: `intent:author` after the plan, `phase:intent_probes` and the intent probes' rounds at the indexes after the plan's and the kept checks' (each keeps its index even when a planned twin plays it): a new `RUNTIME_RELEASE_VERSION`.
 
+## Browser intent checks
+
+> Status (2026-12-08): built and covered by specs (`libs/runtime/gate/browser-intent.spec.ts`, `apps/runtime/src/worker/run/run-browser-intent.spec.ts`); not yet run on the dev VM.
+
+kr-shop #50 (dev VM): "The orders page shows each order's status." The planner's browser probe on `/` read `#orders` in an `expectText` step, the text differed, and the gate called it a regression: the description's authority only reached HTTP probes. Option A was chosen: a sentence about a page becomes closed assertions, and it explains only the steps it covers. Option B (any difference on a page the description names is intended) was rejected: it hides a real bug on the same page.
+
+- **Input**: the author gets `pageTemplates` (`pageTemplatesOf`): the page each planned browser probe opens first (its first `goto`, query and trailing slash aside) and the selectors its `expectText` steps read. Never the text a step expected, its purpose or its expectation (the planner read the diff).
+- **Output**: `"pages":[{"quote","source","page","assertions"}]` beside `probes`; ids `intent-page-<n>` (`checkIntentProbes` `browserIntents`). Dropped with the reason when the quote is not in its source, the page is not a planned page, an assertion reads a selector that page's probes do not read (exact string), a `textIncludes` label is not in its source, or the source is Kody's summary (it never explains; nothing else a page check does, so none is kept).
+- **Closed set** (`contracts/browser-intent.ts`), read on the text the selector held on the PR (`step.N.value`, innerText of its first match, clipped at 512 by the cell): `textIncludes` (the text contains a label the source quotes); `eachLineIncludes` (every non-empty line, one per row of a list, contains one of `anyOf`, case aside; empty fails; a clipped text is inconclusive). The `anyOf` values may be the author's (the text says "status" without listing them): a wrong guess fails the check and the difference stays a regression.
+- **Never played**: a page check is read on each planned browser probe of its page (`browserIntentChecksFor`), on that probe's own PR rounds. Every assertion must hold on every PR round (pinned image, healthy); no step reading the selector, or an inconclusive one, explains nothing.
+- **A failed assertion** is recorded beside the planned verdict (`statedIntents`), which keeps its regression: the comment lists it under "Not what the PR describes" and the title adds `· N not what the PR describes`.
+- **Covered** (`decideBrowserIntent`), the narrowest definition: a `behavior_change` becomes `described_change` only when every differing field is covered:
+  - `step.N.value`: step N is an `expectText` whose selector is an assertion's selector, or inside it. "Inside" is only a descendant or child of an id selector (`#orders li`, `#orders > li` under `#orders`): never a selector list, a sibling (`~`, `+`), or a descendant of a class or tag selector (the step's first match may sit in another element). A `getAttribute` step is never covered (the sentences state text, not attributes).
+  - `steps` (each step's outcome): every position whose outcome differs is such a covered step, or a step the PR passed (`ok`) on every round that main never played (`fail:skipped` on every round: main stopped earlier at a covered step). A step the PR skipped or failed is not covered: it was not seen working.
+  - `pixels.N`: set aside only beside at least one covered text field. A screenshot difference alone never makes anything intended, and never keeps a regression when every text step that differs is covered (the picture of a list that gained a column changes with it).
+  - Anything else (another step's value, `network`, `console`, `dom`) is not covered: the finding stays a regression. When in doubt it stays a regression.
+
 ## Shown on the PR
 
 A section "Not what the PR describes" lists each failed assertion: the quoted sentence, the request, and the expected and received values. A line counts the assertions that held. A described change is listed with its sentence.

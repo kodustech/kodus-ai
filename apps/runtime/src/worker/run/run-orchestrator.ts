@@ -14,8 +14,9 @@ import {
     LATEST_IMAGE,
     markUnbackedClaims,
 } from '@libs/runtime/gate';
+import type { BrowserIntent } from '@libs/runtime/contracts/browser-intent';
 import type { IntentProbe } from '@libs/runtime/contracts/run-plan';
-import { hasStatedIntent, type IntentAuthorInput, requestTemplatesOf } from '@libs/runtime/planner/intent-author';
+import { hasStatedIntent, type IntentAuthorInput, pageTemplatesOf, requestTemplatesOf } from '@libs/runtime/planner/intent-author';
 import {
     canTransition,
     decideRunVerdict,
@@ -945,6 +946,8 @@ export interface TestedRun {
     intentProbes: IntentProbe[];
     /** Rule-only intents (checkIntentProbes `rules`): never played, only lent to planned probes of their route. */
     intentRules: IntentProbe[];
+    /** Browser intent checks (checkIntentProbes `browserIntents`): what the author's text says a page shows, read on the planned browser probes of that page. */
+    browserIntents: BrowserIntent[];
     intentChecks?: NonNullable<RuntimeRunProjection['intentChecks']>;
     /** A side whose app did not answer after its reset on the last rounds: the replay stopped and the Run ends partly tested (unreachable.ts). */
     unreachable?: UnreachableSide;
@@ -1763,7 +1766,8 @@ async function dropEarlyPlan(run: RunScope): Promise<void> {
 
 /**
  * What the intent author reads (docs/runtime/intent-oracle.md §3): the PR's text, the diff's HTTP routes and the
- * planner's requests to them as templates (their shape only), never the diff's content.
+ * planner's requests to them as templates (their shape only) and the pages and selectors its browser probes read
+ * (`pageTemplatesOf`, never the text they expected), never the diff's content.
  */
 function intentAuthorInput(req: RuntimeRunRequested, behavior: EntryPoint[], target: { service: string; port: number }, planned: AgentPlan['probes']): IntentAuthorInput {
     const routes = new Map<string, boolean>();
@@ -1775,8 +1779,14 @@ function intentAuthorInput(req: RuntimeRunRequested, behavior: EntryPoint[], tar
         entryPoints: [...routes].map(([id, added]) => ({ id, ...(added ? { added } : {}) })),
         target,
         ...requestTemplatesIn(planned, [...routes.keys()]),
+        ...pageTemplatesIn(planned),
     };
 }
+
+const pageTemplatesIn = (planned: AgentPlan['probes']) => {
+    const pageTemplates = pageTemplatesOf(planned);
+    return pageTemplates.length ? { pageTemplates } : {};
+};
 
 const requestTemplatesIn = (planned: AgentPlan['probes'], routes: string[]) => {
     const requestTemplates = requestTemplatesOf(planned, routes);
@@ -1809,6 +1819,7 @@ async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[])
     addTokens(tally, out.usage);
     t.intentProbes = out.probes;
     t.intentRules = out.rules ?? [];
+    t.browserIntents = out.browserIntents ?? [];
     t.intentChecks = { state: 'checked', version: out.version, probes: out.probes.length, dropped: out.dropped.length };
     // The reasons are the checks' own (checkIntentProbes), never the PR's text: what a later look at a missed bug needs (kr-shop #15).
     deps.log?.info({
@@ -1816,6 +1827,7 @@ async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[])
         runId: req.runId,
         probes: out.probes.length,
         rules: t.intentRules.length,
+        pages: t.browserIntents.length,
         dropped: out.dropped.length,
         ...(out.dropped.length ? { droppedReasons: out.dropped.map((d) => d.reason) } : {}),
     });
@@ -1904,6 +1916,7 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
         kept: [],
         intentProbes: [],
         intentRules: [],
+        browserIntents: [],
     };
     const securityOf = async (claimId: string) => (await deps.claims.securityViolations(req.organizationId, [claimId]))[0]?.signature;
     try {

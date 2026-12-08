@@ -72,6 +72,7 @@ Imports these Runtime modules:
 - [`apps/runtime/src/worker/setup`](setup/AGENTS.md)
 - [`apps/runtime/src/worker/suite`](suite/AGENTS.md)
 - [`libs/runtime/blockers`](../../../../libs/runtime/blockers/AGENTS.md)
+- [`libs/runtime/contracts`](../../../../libs/runtime/contracts/AGENTS.md)
 - [`libs/runtime/environment`](../../../../libs/runtime/environment/AGENTS.md)
 - [`libs/runtime/run`](../../../../libs/runtime/run/AGENTS.md)
 - [`libs/runtime/run/adapters`](../../../../libs/runtime/run/adapters/AGENTS.md)

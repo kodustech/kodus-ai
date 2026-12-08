@@ -6,6 +6,8 @@ import {
     decideIntendedChange,
     leafSpelledByDiff,
     decideNewEndpoint,
+    browserIntentChecksFor,
+    decideBrowserIntent,
     decideStatedIntent,
     leavesOfFinding,
     sameHttpRequest,
@@ -243,6 +245,10 @@ export async function replayKeptChecks(run: RunScope, ready: ReadySides, t: Test
 
 /** The request an intent probe sent, as the comment names it: method, path and body, redacted and cut. */
 function intentRequestOf(p: Probe): string {
+    if (p.spec.kind === 'browser') {
+        const first = p.spec.steps[0];
+        return first && 'goto' in first ? `page ${redactPatterns(first.goto.split(/[?#]/)[0]).text.slice(0, 250)}` : p.id;
+    }
     if (p.spec.kind !== 'http') return p.id;
     const text = `${p.spec.method} ${p.spec.path}${p.spec.body ? ` ${p.spec.body}` : ''}`;
     const clean = redactPatterns(text).text.replace(/\s+/g, ' ');
@@ -273,7 +279,7 @@ const checkOf = (p: IntentProbe): StatedIntentCheck => ({ probeId: p.probe.id, i
  */
 export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: TestedRun, securityOf: (claimId: string) => Promise<string | undefined>): Promise<void> {
     const { deps, req, canaries } = run;
-    if (!t.intentProbes.length && !t.intentRules.length) return;
+    if (!t.intentProbes.length && !t.intentRules.length && !t.browserIntents.length) return;
     if (t.intentProbes.length) await phase(deps, req, 'intent_probes', { probes: t.intentProbes.length });
     const firstIndex = t.plan.probes.length + (req.keptChecks?.length ?? 0);
     const policy = stabilityPolicyFor([]);
@@ -360,6 +366,10 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
     for (const [index, planned] of t.plan.probes.entries()) {
         const v = t.verdicts[index];
         if (!v || v.probeId !== planned.probe.id) continue;
+        if (planned.probe.spec.kind === 'browser') {
+            readBrowserIntents(run, ready, t, index, planned.probe);
+            continue;
+        }
         const { checks, explainOnly } = statedIntentChecksFor({ probe: planned.probe, entryPoint: v.entryPoint }, t.intentProbes, failedIntents, t.intentRules);
         if (!checks.length) continue;
         const ids = new Set([...(v.baseStepIds ?? []), ...(v.prStepIds ?? [])]);
@@ -383,6 +393,32 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
         };
         if (explained) deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
     }
+}
+
+/**
+ * The browser intent checks of a planned browser probe's page, read on its PR
+ * rounds (docs/runtime/intent-oracle.md "Browser intent checks"). A failed
+ * assertion is recorded beside the verdict, which keeps its regression; a
+ * difference every differing step of which the sentence covers becomes a
+ * described change.
+ */
+function readBrowserIntents(run: RunScope, ready: ReadySides, t: TestedRun, index: number, probe: Probe): void {
+    const checks = browserIntentChecksFor(probe, t.browserIntents);
+    const v = t.verdicts[index];
+    if (!checks.length || !v) return;
+    const ids = new Set([...(v.baseStepIds ?? []), ...(v.prStepIds ?? [])]);
+    const steps = t.allSteps.filter((s) => ids.has(s.stepId));
+    const { decision, statedIntents } = decideBrowserIntent(v, steps, probe, checks, { pinnedImageId: ready.pinnedImageId });
+    if (!statedIntents.length) return;
+    const explained = decision.verdict === 'described_change';
+    const { intendedChange: _ic, findingKind: _fk, intent: _in, leafChanges: _lc, ...rest } = v;
+    t.verdicts[index] = {
+        ...(explained ? rest : v),
+        verdict: decision.verdict,
+        reason: decision.reason,
+        statedIntents: cleanStatedIntents(statedIntents, intentRequestOf(probe)),
+    };
+    if (explained) run.deps.metrics.recordVerdict(decision.verdict, { orgId: run.req.organizationId });
 }
 
 /** A verdict's leaves, when it has any (values were redacted by the gate's `clean`, the Run's canaries included). */
