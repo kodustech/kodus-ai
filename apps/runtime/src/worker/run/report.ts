@@ -8,7 +8,7 @@ import { HANDLER_NOT_REACHED } from '@libs/runtime/gate/gate';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
 import { CHANGE_INTENT_MAX } from '@libs/runtime/contracts/run-plan';
 import { isSuiteFinding, reportProofOf, sealProbe } from '@libs/runtime/run';
-import type { Observed, ProbeVerdict, ReportBrowserStep, ReportPath, RunState, RuntimeRunReport, RuntimeRunRequested, Uncovered, VerdictState } from '@libs/runtime/run';
+import type { Observed, ProbeVerdict, ReproducibleProbe, ReportBrowserStep, ReportPath, RunState, RuntimeRunReport, RuntimeRunRequested, Uncovered, VerdictState } from '@libs/runtime/run';
 import { validationOnly } from '@libs/runtime/run/run-state';
 import type { RunBootFailure } from '@libs/runtime/run/boot-failure';
 import { isKeptCheckNotRun, KEPT_CHECK_SOURCE, type KeptCheckOutcome, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
@@ -57,6 +57,23 @@ export function leafChangesReportOf(p: ProbeVerdict): { leafChanges?: NonNullabl
 export function scenarioOf(scenarios: ReadonlyMap<string, string> | undefined, probeId: string | undefined): { scenario?: string } {
     const text = probeId ? scenarios?.get(probeId)?.replace(/\s+/g, ' ').trim() : undefined;
     return text ? { scenario: clip(text, 160) } : {};
+}
+
+const REPLAY_GIVEN_KEPT = 3;
+const REPLAY_BODY_CHARS = 500;
+
+/**
+ * The requests that replay one finding, from its reproduction (already redacted): the
+ * last setup requests, then the probe's own. Nothing for a browser or SQL probe.
+ */
+export function replayOf(p: Pick<ReproducibleProbe, 'spec' | 'given'>): ReportPath['replay'] | undefined {
+    if (p.spec.kind !== 'http') return undefined;
+    const one = (r: { method: string; path: string; body?: string }) => ({
+        method: r.method,
+        path: clip(r.path, 1_024),
+        ...(r.body ? { body: clip(r.body, REPLAY_BODY_CHARS) } : {}),
+    });
+    return { requests: [...(p.given ?? []).slice(-REPLAY_GIVEN_KEPT).map(one), one(p.spec)] };
 }
 
 export function observedOf(steps: GateStep[], stepIds: string[] | undefined): Observed | undefined {
@@ -177,6 +194,8 @@ export function buildReport(args: {
     changeIntent?: string;
     /** Each finding's probe purpose (the projection's reproduction), by probe id: the comment names the scenario with it. */
     scenarios?: ReadonlyMap<string, string>;
+    /** Each finding's replay (replayOf over the projection's reproduction), by probe id. */
+    replays?: ReadonlyMap<string, NonNullable<ReportPath['replay']>>;
 }): RuntimeRunReport {
     // A report built now seals every probe by its own proof: a decisive verdict no pair of observed sides backs is inconclusive here.
     // A stored report without `proof` on its paths is a legacy one and renders as stored (libs/runtime-publish).
@@ -187,6 +206,7 @@ export function buildReport(args: {
         ...(p.exercised ? { exercised: clip(p.exercised, 256) } : {}),
         ...(p.via ? { via: clip(p.via, 512) } : {}),
         ...scenarioOf(args.scenarios, p.probeId),
+        ...(p.probeId && args.replays?.get(p.probeId) ? { replay: args.replays.get(p.probeId) } : {}),
         verdict: p.verdict,
         ...(p.findingKind ? { findingKind: p.findingKind } : {}),
         ...(p.intent ? { intent: p.intent } : {}),

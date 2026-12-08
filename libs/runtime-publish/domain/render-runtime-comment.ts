@@ -795,6 +795,8 @@ const pathLine = (p: ReportPath, links: RuntimeLinks, all: readonly ReportPath[]
 };
 
 const MAX_SCENARIO_SHOWN = 120;
+/** The report's own cap on a scenario: the prompt to fix carries it whole. */
+const SCENARIO_MAX = 160;
 
 /**
  * A finding's scenario (the planner's purpose) as plain words: model text, so
@@ -802,7 +804,7 @@ const MAX_SCENARIO_SHOWN = 120;
  * mention, emphasis, an issue reference) becomes a space and any web address
  * is dropped. What is left reads as a sentence and does nothing.
  */
-export function scenarioText(value: string | undefined): string | undefined {
+export function scenarioText(value: string | undefined, max: number = MAX_SCENARIO_SHOWN): string | undefined {
     if (!value) return undefined;
     const words = withoutHiddenText(value)
         .replace(/[^\p{L}\p{N} .,;:'"/?=+\-_]/gu, ' ')
@@ -811,7 +813,7 @@ export function scenarioText(value: string | undefined): string | undefined {
         .filter((w) => w && !/:\/\/|www\./i.test(w))
         .join(' ');
     if (!words) return undefined;
-    return words.length > MAX_SCENARIO_SHOWN ? `${words.slice(0, MAX_SCENARIO_SHOWN - 1).trimEnd()}…` : words;
+    return words.length > max ? `${words.slice(0, max - 1).trimEnd()}…` : words;
 }
 
 /** A finding's bullet: the scenario as its title when the probe has one, else the label and the route line on one line. */
@@ -1328,7 +1330,7 @@ const promptText = (value: string) => withoutHiddenText(value).replace(/[`<>]/g,
 
 /** What a failing path did, in the prompt's words: each side's answer, then the leaves or the browser step the gate saw differ. */
 function promptFinding(p: ReportPath, index: number): string {
-    const scenario = scenarioText(p.scenario);
+    const scenario = scenarioText(p.scenario, SCENARIO_MAX);
     const route = promptText(shownPath(p, (v) => v));
     const sides = isNewEndpointError(p)
         ? `the route this pull request adds answers ${formatObserved(p.pr)}.`
@@ -1338,7 +1340,9 @@ function promptFinding(p: ReportPath, index: number): string {
     );
     const step = p.browserStep ? promptText(`Browser step ${p.browserStep.index + 1} (${p.browserStep.kind}${p.browserStep.target ? ` ${p.browserStep.target}` : ''}) ${BROWSER_STEP_DIFFERENCE[p.browserStep.outcome]}.`) : '';
     const detail = [...(leaves.length ? [`Fields: ${leaves.join('; ')}.`] : []), ...(step ? [step] : [])].join(' ');
-    return `${index + 1}. ${scenario ? `${promptText(scenario)}. ` : ''}${route}: ${sides}${detail ? ` ${detail}` : ''}`;
+    const head = `${index + 1}. ${scenario ? `${promptText(scenario).replace(/[.…]+$/, '')}. ` : ''}${route}: ${sides}${detail ? ` ${detail}` : ''}`;
+    const requests = (p.replay?.requests ?? []).map((r) => promptText(`${r.method} ${r.path}${r.body ? ` with body ${r.body}` : ''}`)).filter(Boolean);
+    return requests.length ? `${head}\n   Replay these requests on both branches, in order: ${requests.join('; ')}` : head;
 }
 
 /**

@@ -987,6 +987,20 @@ describe('a finding a developer can act on (scenario, scoreboard, prompt to fix)
         expect(prompt).not.toContain('GET /orders');
     });
 
+    it('gives the agent the requests to replay the regression, in order', () => {
+        const replayed = { ...missingCart, replay: { requests: [{ method: 'POST', path: '/carts' }, { method: 'POST', path: '/carts/{{cart_id}}/items', body: '{"productId":1,"quantity":0}' }] } };
+        const body = renderReportComment(report({ ...red, paths: [replayed] }), links);
+        expect(body).toContain('   Replay these requests on both branches, in order: POST /carts; POST /carts/{{cart_id}}/items with body {"productId":1,"quantity":0}');
+    });
+
+    it('carries the whole scenario in the prompt and never doubles its closing punctuation', () => {
+        const long = { ...missingCart, scenario: `${'Removal compares the raw path string '.repeat(3)}against the stored id.` };
+        const body = renderReportComment(report({ ...red, paths: [long] }), links);
+        const prompt = body.slice(body.indexOf('````text'));
+        expect(prompt).toContain('against the stored id. POST /carts/:id/items:');
+        expect(prompt).not.toMatch(/[.…]\. POST/);
+    });
+
     it('offers no prompt when nothing failed', () => {
         const green = report({ state: 'no_regressions', verdictState: 'no_regressions', uncovered: [], paths: [passed('GET /a', 'a')] });
         expect(renderReportComment(green, links)).not.toContain('Prompt to fix with AI');

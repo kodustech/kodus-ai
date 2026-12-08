@@ -77,7 +77,7 @@ import { claimIdFor } from '../../shared/claim-id';
 import { externalVerificationPlan } from './external-verification';
 import { keptOutcomesOf, type PlayedKeptCheck } from './kept-checks';
 import { planReportOf } from './plan-report';
-import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, probeNotSentOf, uncoveredByMemberNotBooted, uncoveredOf, unreachableTargetOf, buildReport, observedOf } from './report';
+import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, probeNotSentOf, uncoveredByMemberNotBooted, uncoveredOf, unreachableTargetOf, buildReport, observedOf, replayOf } from './report';
 import { buildCacheOf, buildStepsOf, phasesOf } from './build-steps';
 import { phase, runEvidence } from './run-helpers';
 import { exitedNoteOf, unreachableReason, type UnreachableSide } from './unreachable';
@@ -697,6 +697,7 @@ export async function publish(
                       diagnosis,
                       changeIntent: current?.plan?.changeIntent,
                       scenarios: new Map((current?.reproduction?.probes ?? []).map((p) => [p.probeId, p.purpose])),
+                      replays: new Map((current?.reproduction?.probes ?? []).flatMap((p) => { const r = replayOf(p); return r ? [[p.probeId, r] as const] : []; })),
                   }),
                   canaries,
               );

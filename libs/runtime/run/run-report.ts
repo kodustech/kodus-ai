@@ -170,6 +170,18 @@ export const ReportPathSchema = z.strictObject({
      * scenario with it. Model text, so the comment reduces it to plain words (render-runtime-comment.ts scenarioText).
      */
     scenario: z.string().min(1).max(160).optional(),
+    /**
+     * The requests that replay a finding, in order: the setup requests (its `given`, the last three) then the probe's
+     * own, as the reproduction keeps them (redacted, bodies cut to 500). The comment's prompt to fix lists them.
+     */
+    replay: z
+        .strictObject({
+            requests: z
+                .array(z.strictObject({ method: z.string().min(1).max(10), path: z.string().min(1).max(1_024), body: z.string().min(1).max(500).optional() }))
+                .min(1)
+                .max(4),
+        })
+        .optional(),
     verdict: z.enum(VERDICTS),
     findingKind: z.enum(FINDING_KINDS).optional(),
     intent: z.enum(FINDING_INTENTS).optional(),
