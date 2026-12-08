@@ -451,13 +451,11 @@ describe('a connection the host drops mid-request, through the real clients', ()
 
         expect(thrown).toBeInstanceOf(HttpException);
         expect((thrown as HttpException).getStatus()).toBe(503);
-        // Outside jest, octokit's error carries fetch's UND_ERR_SOCKET and the
-        // answer names it; under jest's module sandbox the socket error loses
-        // its code crossing realms, and the request with no answer is enough.
-        expect([
-            transient('GitHub', 'UND_ERR_SOCKET'),
-            transient('GitHub'),
-        ]).toContain((thrown as HttpException).message);
+        // Under jest's module sandbox the socket error loses its code crossing
+        // realms (outside jest the answer names UND_ERR_SOCKET, covered with a
+        // built error in integration-link-error.spec.ts); the request with no
+        // answer is what makes it a 503 here.
+        expect((thrown as HttpException).message).toBe(transient('GitHub'));
         expect(svc.logger.warn).not.toHaveBeenCalled();
         expect(svc.logger.error).toHaveBeenCalledTimes(1);
         const { metadata } = svc.logger.error.mock.calls[0][0];

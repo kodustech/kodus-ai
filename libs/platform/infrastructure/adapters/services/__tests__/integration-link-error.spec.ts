@@ -636,6 +636,31 @@ describe('logIntegrationLinkFailure', () => {
             );
         });
 
+        it('drops the credentials of a protocol-relative URL', () => {
+            const err = fail({
+                config: {
+                    method: 'get',
+                    url: '//kodus:pw@git.example.test/api/v4/user?private_token=abc',
+                },
+                request: {},
+                response: { status: 401 },
+            });
+
+            expect(details(err).hostRequest).toBe(
+                'GET //git.example.test/api/v4/user',
+            );
+        });
+
+        it('keeps only the path of a URL with no host', () => {
+            const err = fail({
+                config: { method: 'get', url: '/user?token=abc#x' },
+                request: {},
+                response: { status: 401 },
+            });
+
+            expect(details(err).hostRequest).toBe('GET /user');
+        });
+
         it("reads the request of a fetch client's cause (gitbeaker)", () => {
             const err = fail({
                 cause: {
@@ -719,6 +744,22 @@ describe('logIntegrationLinkFailure', () => {
             expect(details(err)).toEqual({
                 hostStatus: 429,
                 rateLimitReset: new Date(1796770000 * 1000).toISOString(),
+            });
+        });
+
+        it('leaves out a rate-limit reset no date can hold, and still logs', () => {
+            const err = fail({
+                status: 429,
+                request: { method: 'GET', url: 'https://api.github.com/user' },
+                response: {
+                    status: 429,
+                    headers: { 'x-ratelimit-reset': '1e20' },
+                },
+            });
+
+            expect(details(err)).toEqual({
+                hostStatus: 429,
+                hostRequest: 'GET https://api.github.com/user',
             });
         });
 

@@ -300,7 +300,11 @@ function bareUrl(url: string): string {
         const parsed = new URL(url);
         return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
     } catch {
-        return url.split(/[?#]/, 1)[0];
+        // No scheme: protocol-relative ("//user:pw@host/path") or a bare path.
+        const path = url.split(/[?#]/, 1)[0];
+        return path.startsWith('//')
+            ? `//${path.slice(2).replace(/^[^/]*@/, '')}`
+            : path;
     }
 }
 
@@ -345,13 +349,15 @@ function rateLimitDetails(link: ErrorLike): Record<string, string> {
         const reset =
             header(headers, 'x-ratelimit-reset') ??
             header(headers, 'ratelimit-reset');
-        const seconds = Number(reset);
+        // A date out of range throws on toISOString, and this runs while
+        // logging a failure: an unreadable header is left out instead.
+        const resetAt = new Date(Number(reset) * 1000);
         if (
             reset !== undefined &&
             details.rateLimitReset === undefined &&
-            Number.isFinite(seconds)
+            !Number.isNaN(resetAt.getTime())
         ) {
-            details.rateLimitReset = new Date(seconds * 1000).toISOString();
+            details.rateLimitReset = resetAt.toISOString();
         }
     }
     return details;
