@@ -56,6 +56,29 @@ describe('RunEngineService: the Runs wait in a line, oldest first', () => {
         await holding;
     });
 
+    it('a replica runs one pass at a time: callers meanwhile share one follow-up pass, so the lock pool needs one queue line connection', async () => {
+        let free!: () => void;
+        let passes = 0;
+        jest.spyOn(DBOS, 'listWorkflows').mockImplementation((async () => {
+            passes++;
+            if (passes === 1) await new Promise<void>((ok) => (free = ok));
+            return [];
+        }) as any);
+        const locks = new InMemoryDistributedLocks();
+        const tries = jest.spyOn(locks, 'tryWithLock');
+        const engine = build(locks);
+        const first = engine.releaseQueue();
+        await new Promise((r) => setImmediate(r));
+        const waiting = [engine.releaseQueue(), engine.releaseQueue(), engine.releaseQueue()];
+        expect(tries).toHaveBeenCalledTimes(1);
+        free();
+        await Promise.all([first, ...waiting]);
+        expect(passes).toBe(2);
+        expect(tries).toHaveBeenCalledTimes(2);
+        await engine.releaseQueue();
+        expect(passes).toBe(3);
+    });
+
     it('a Run still held in the line past the queue budget is swept as a capacity timeout, as one enqueued', () => {
         expect(stopOfStuckWorkflow('DELAYED', 2 * HOUR)).toEqual({ state: 'timed_out', reason: '120 min in the queue', timeoutCause: 'capacity' });
     });

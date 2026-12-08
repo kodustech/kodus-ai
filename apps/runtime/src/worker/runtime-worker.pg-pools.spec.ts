@@ -80,11 +80,11 @@ describe('runtime-worker Postgres pools', () => {
 
     it('sizes the lock pool to both lanes and always bounds the wait for a connection', () => {
         const options = runtimePgPoolOptions(config);
-        expect(options.locks.max).toBeGreaterThan(2 * config.brokerPrefetch);
+        expect(options.locks.max).toBe(2 * config.brokerPrefetch + 2);
         expect(options.store.connectionTimeoutMillis).toBe(5000);
         expect(options.locks.connectionTimeoutMillis).toBe(5000);
         expect(loadWorkerConfig({ RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX, RUNTIME_BROKER_PREFETCH: '4', RUNTIME_PG_POOL_MAX: '60', RUNTIME_PG_CONNECTION_TIMEOUT_MS: '250' }))
-            .toMatchObject({ brokerPrefetch: 4, pg: { poolMax: 60, lockPoolMax: 9, connectionTimeoutMs: 250 } });
+            .toMatchObject({ brokerPrefetch: 4, pg: { poolMax: 60, lockPoolMax: 10, connectionTimeoutMs: 250 } });
         for (const env of [{ RUNTIME_BROKER_PREFETCH: '0' }, { RUNTIME_PG_POOL_MAX: '1' }, { RUNTIME_PG_CONNECTION_TIMEOUT_MS: '0' }]) {
             expect(() => loadWorkerConfig({ RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX, ...env })).toThrow();
         }

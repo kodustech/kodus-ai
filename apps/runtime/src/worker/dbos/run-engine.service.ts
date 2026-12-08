@@ -143,6 +143,9 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
     private runSuiteWorkflow?: (req: RuntimeRunRequested, input: { deadlineAt: string }) => Promise<unknown>;
     private sweeper?: NodeJS.Timeout;
     private queueLine?: NodeJS.Timeout;
+    /** The queue line pass in flight on this replica, and the one queued behind it (releaseQueue). */
+    private queueLinePass?: Promise<string[]>;
+    private queueLineNext?: Promise<string[]>;
     private lastRetentionAt = 0;
     launched = false;
 
@@ -321,8 +324,30 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
      * the global and per-org limits have room (queue-line.ts). One replica at a time; a pass that finds
      * another one running does nothing (the next comes within QUEUE_LINE_EVERY_MS). Never throws: a
      * failed pass is logged, and a Run left held is released by the next one or swept at its queue limit.
+     *
+     * One pass at a time per replica: a call while one runs shares a single follow-up pass (the running
+     * one may have listed before the caller's Run). The broker handlers call it under their PR lock, so
+     * the lock pool counts one queue line connection per replica (WorkerConfig.pg.lockPoolMax), not one
+     * per handler.
      */
-    async releaseQueue(now = new Date()): Promise<string[]> {
+    releaseQueue(now?: Date): Promise<string[]> {
+        if (!this.queueLinePass) return this.startQueueLinePass(now);
+        this.queueLineNext ??= this.queueLinePass.then(() => {
+            this.queueLineNext = undefined;
+            return this.startQueueLinePass();
+        });
+        return this.queueLineNext;
+    }
+
+    private startQueueLinePass(now?: Date): Promise<string[]> {
+        const pass: Promise<string[]> = this.queueLineOnce(now ?? new Date()).finally(() => {
+            if (this.queueLinePass === pass) this.queueLinePass = undefined;
+        });
+        this.queueLinePass = pass;
+        return pass;
+    }
+
+    private async queueLineOnce(now: Date): Promise<string[]> {
         try {
             const released = await this.locks.tryWithLock(QUEUE_LINE_LOCK, async () => {
                 const listed = await DBOS.listWorkflows({ queueName: RUN_QUEUE, status: ['PENDING', 'ENQUEUED', 'DELAYED'], loadInput: false, loadOutput: false });

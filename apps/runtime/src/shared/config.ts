@@ -139,7 +139,7 @@ export interface WorkerConfig extends RuntimeConfig {
     /**
      * The Runtime Postgres pools. poolMax (RUNTIME_PG_POOL_MAX, 2..1000) serves the stores and DBOS
      * steps; its default is workflowSlotsPerReplica + PG_POOL_HEADROOM, and the worker refuses to boot
-     * with a smaller explicit value; lockPoolMax (two lanes of prefetch, plus the maintenance lock) holds the PR locks, so a
+     * with a smaller explicit value; lockPoolMax (two lanes of prefetch, plus the maintenance lock and the queue line's, one pass per replica) holds the PR locks, so a
      * lock holder never waits on its own pool for a second connection. connectionTimeoutMs
      * (RUNTIME_PG_CONNECTION_TIMEOUT_MS, 100..60000, default 5000): a wait for a connection fails instead of hanging.
      */
@@ -568,7 +568,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
         brokerPrefetch,
         pg: {
             poolMax,
-            lockPoolMax: 2 * brokerPrefetch + 1,
+            lockPoolMax: 2 * brokerPrefetch + 2,
             connectionTimeoutMs: boundedInt(env, 'RUNTIME_PG_CONNECTION_TIMEOUT_MS', 5000, 100, 60_000),
         },
         ...(executorId ? { executorId } : {}),
