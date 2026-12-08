@@ -14,6 +14,24 @@ const DEFER_LOCK_WAIT_MS = 500;
 const DEFER_RETRY_DELAY_MS = 2000;
 const DEFER_STATEMENT_TIMEOUT_MS = 10_000;
 
+/**
+ * Moves a record to the given config ($1) only while its own config is gone
+ * and the given one exists. Wrapped in a CTE so `query()` returns the rows.
+ */
+export const RELINK_IF_DANGLING_SQL = `WITH relinked AS (
+    UPDATE repositories r
+       SET integration_config_id = $1, "updatedAt" = NOW()
+     WHERE r.uuid = $2
+       AND NOT EXISTS (
+           SELECT 1 FROM integration_configs ic
+            WHERE ic.uuid = r.integration_config_id
+       )
+       AND EXISTS (
+           SELECT 1 FROM integration_configs ic WHERE ic.uuid = $1
+       )
+ RETURNING r.uuid
+) SELECT uuid FROM relinked`;
+
 @Injectable()
 export class RepositoryRepository implements IRepositoryRepository {
     private readonly logger = createLogger(RepositoryRepository.name);
@@ -99,19 +117,7 @@ export class RepositoryRepository implements IRepositoryRepository {
         }
 
         const relinked: Array<{ uuid: string }> = await this.repo.query(
-            `WITH relinked AS (
-                UPDATE repositories r
-                   SET integration_config_id = $1, "updatedAt" = NOW()
-                 WHERE r.uuid = $2
-                   AND NOT EXISTS (
-                       SELECT 1 FROM integration_configs ic
-                        WHERE ic.uuid = r.integration_config_id
-                   )
-                   AND EXISTS (
-                       SELECT 1 FROM integration_configs ic WHERE ic.uuid = $1
-                   )
-             RETURNING r.uuid
-             ) SELECT uuid FROM relinked`,
+            RELINK_IF_DANGLING_SQL,
             [integrationConfigId, record.uuid],
         );
 

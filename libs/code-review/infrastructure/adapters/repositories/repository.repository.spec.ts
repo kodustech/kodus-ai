@@ -1,4 +1,7 @@
-import { RepositoryRepository } from './repository.repository';
+import {
+    RELINK_IF_DANGLING_SQL,
+    RepositoryRepository,
+} from './repository.repository';
 
 describe('RepositoryRepository.findOrCreate', () => {
     it('relinks the record another insert won the race for', async () => {
@@ -27,7 +30,7 @@ describe('RepositoryRepository.findOrCreate', () => {
             platform: 'GITLAB',
         });
 
-        expect(repo.query).toHaveBeenCalledWith(expect.any(String), [
+        expect(repo.query).toHaveBeenCalledWith(RELINK_IF_DANGLING_SQL, [
             'repos-config-1',
             'rec-1',
         ]);

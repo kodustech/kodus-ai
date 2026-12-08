@@ -2,7 +2,10 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 
 const TAG = '[RelinkDanglingRepositoryRecords]';
 
-/** Each repository a REPOSITORIES config lists, by platform and external id. */
+/**
+ * Each repository an active connection's REPOSITORIES config lists, by
+ * platform and external id. Saves link only to active connections too.
+ */
 const LISTED = `
     SELECT ic.uuid AS config_id, ic.team_id, i.platform::text AS platform,
            e->>'id' AS external_id
@@ -12,7 +15,8 @@ const LISTED = `
            CASE WHEN jsonb_typeof(ic."configValue") = 'array'
                 THEN ic."configValue" ELSE '[]'::jsonb END
      ) e
-     WHERE ic."configKey" = 'repositories'`;
+     WHERE ic."configKey" = 'repositories'
+       AND i.status = true`;
 
 /** Repository records whose config row does not exist. */
 const DANGLING = `
@@ -25,12 +29,13 @@ const DANGLING = `
 
 /**
  * Points each repository record whose config row is gone at the REPOSITORIES
- * config that lists it. Older versions stored the team id there, and deleting
+ * config of the active connection that lists it. Older versions stored the team id there, and deleting
  * or resetting a Git connection removes its config rows but not the records.
  *
  * A record holding a team id goes to that team's config. Otherwise it is
  * relinked only when exactly one config in the instance lists it; a record
  * listed by several, or by none, is left for the next save of its repository.
+ * A record whose link changed while the migration ran keeps the new link.
  */
 export class RelinkDanglingRepositoryRecords2026120800000000 implements MigrationInterface {
     name = 'RelinkDanglingRepositoryRecords2026120800000000';
@@ -44,20 +49,20 @@ export class RelinkDanglingRepositoryRecords2026120800000000 implements Migratio
             WITH listed AS (${LISTED}),
             dangling AS (${DANGLING}),
             candidates AS (
-                SELECT DISTINCT d.uuid, l.config_id,
+                SELECT DISTINCT d.uuid, d.stored, l.config_id,
                        COALESCE(l.team_id = d.stored, false) AS same_team
                   FROM dangling d
                   JOIN listed l
                     ON l.platform = d.platform AND l.external_id = d.external_id
             ),
             ranked AS (
-                SELECT uuid, config_id, same_team,
+                SELECT uuid, stored, config_id, same_team,
                        bool_or(same_team) OVER (PARTITION BY uuid) AS any_same_team,
                        count(*) OVER (PARTITION BY uuid, same_team) AS n
                   FROM candidates
             ),
             chosen AS (
-                SELECT uuid, config_id
+                SELECT uuid, stored, config_id
                   FROM ranked
                  WHERE same_team = any_same_team AND n = 1
             ),
@@ -66,6 +71,8 @@ export class RelinkDanglingRepositoryRecords2026120800000000 implements Migratio
                    SET integration_config_id = c.config_id, "updatedAt" = NOW()
                   FROM chosen c
                  WHERE r.uuid = c.uuid
+                   -- Rechecked on the latest row version after a lock wait.
+                   AND r.integration_config_id IS NOT DISTINCT FROM c.stored
              RETURNING r.integration_config_id
             )
             SELECT i.organization_id AS "organizationId",
@@ -99,7 +106,7 @@ export class RelinkDanglingRepositoryRecords2026120800000000 implements Migratio
 
         const relinked = byTeam.reduce((sum, team) => sum + team.relinked, 0);
         console.log(
-            `${TAG} relinked ${relinked} record(s); still unlinked ${left.unlinked}: ${left.ambiguous} listed by more than one config, ${left.unlinked - left.ambiguous} listed by none`,
+            `${TAG} relinked ${relinked} record(s); still unlinked ${left.unlinked}: ${left.ambiguous} listed by more than one active connection, ${left.unlinked - left.ambiguous} by no active connection`,
         );
     }
 

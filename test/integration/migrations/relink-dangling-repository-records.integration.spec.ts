@@ -8,7 +8,7 @@
  * search_path points at that schema only, so the migration's unqualified
  * statements touch nothing else.
  *
- * Skips automatically if Postgres isn't reachable.
+ * Fails if Postgres isn't reachable; SKIP_INTEGRATION=true skips it.
  */
 require('dotenv').config();
 
@@ -37,6 +37,8 @@ const PG = {
 };
 const SCHEMA = `mig_relink_${randomUUID().replace(/-/g, '')}`;
 const TABLES = ['repositories', 'integration_configs', 'integrations'];
+const describePg =
+    process.env.SKIP_INTEGRATION === 'true' ? describe.skip : describe;
 
 const dataSource = (searchPath?: string) =>
     new KodusDataSource({
@@ -65,7 +67,7 @@ async function reachable(): Promise<boolean> {
     }
 }
 
-describe('RelinkDanglingRepositoryRecords migration (real Postgres)', () => {
+describePg('RelinkDanglingRepositoryRecords migration (real Postgres)', () => {
     let available = false;
     let admin: DataSource;
     let ds: DataSource;
@@ -81,15 +83,17 @@ describe('RelinkDanglingRepositoryRecords migration (real Postgres)', () => {
         platform?: string;
         listed?: unknown;
         configKey?: string;
+        status?: boolean;
     }) => {
         const integrationId = randomUUID();
         const configId = randomUUID();
         const teamId = params.teamId ?? randomUUID();
         await ds.query(
             `INSERT INTO integrations (uuid, status, platform, "integrationCategory", organization_id, team_id)
-             VALUES ($1, true, $2, 'CODE_MANAGEMENT', $3, $4)`,
+             VALUES ($1, $2, $3, 'CODE_MANAGEMENT', $4, $5)`,
             [
                 integrationId,
+                params.status ?? true,
                 params.platform ?? 'GITLAB',
                 params.organizationId ?? randomUUID(),
                 teamId,
@@ -149,6 +153,20 @@ describe('RelinkDanglingRepositoryRecords migration (real Postgres)', () => {
 
     const logged = () => log.mock.calls.map(([line]) => String(line));
 
+    const waitForRowLock = async () => {
+        for (let attempt = 0; attempt < 200; attempt++) {
+            const [{ waiting }] = await admin.query(
+                `SELECT count(*)::int AS waiting FROM pg_stat_activity
+                  WHERE datname = current_database()
+                    AND wait_event_type = 'Lock'
+                    AND query LIKE '%WITH listed AS (%'`,
+            );
+            if (waiting > 0) return;
+            await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        throw new Error('the migration never waited on the row lock');
+    };
+
     beforeAll(async () => {
         available = await reachable();
         if (!available) return;
@@ -185,10 +203,7 @@ describe('RelinkDanglingRepositoryRecords migration (real Postgres)', () => {
         it(
             name,
             async () => {
-                if (!available) {
-                    console.warn(`skipped (Postgres unreachable): ${name}`);
-                    return;
-                }
+                expect(available).toBe(true);
                 await fn();
             },
             60_000,
@@ -383,7 +398,7 @@ describe('RelinkDanglingRepositoryRecords migration (real Postgres)', () => {
     ])(
         'matches a %s repository whose id is %s',
         async (platform, _shape, listedId, storedId) => {
-            if (!available) return;
+            expect(available).toBe(true);
             const { configId, teamId } = await connection({
                 platform,
                 listed: [{ id: listedId, name: 'repo' }],
@@ -400,6 +415,69 @@ describe('RelinkDanglingRepositoryRecords migration (real Postgres)', () => {
         },
         60_000,
     );
+
+    itPg("never relinks to a disabled connection's config", async () => {
+        const id = nextId();
+        const { teamId } = await connection({
+            listed: [{ id }],
+            status: false,
+        });
+        const uuid = await record({
+            integrationConfigId: teamId,
+            externalId: id,
+        });
+
+        await up();
+
+        expect(await linkOf(uuid)).toBe(teamId);
+    });
+
+    itPg(
+        "relinks to the team's active connection, not its disabled one",
+        async () => {
+            const id = nextId();
+            const teamId = randomUUID();
+            await connection({ teamId, listed: [{ id }], status: false });
+            const active = await connection({ teamId, listed: [{ id }] });
+            const uuid = await record({
+                integrationConfigId: teamId,
+                externalId: id,
+            });
+
+            await up();
+
+            expect(await linkOf(uuid)).toBe(active.configId);
+        },
+    );
+
+    itPg('keeps a link another writer set while it was choosing', async () => {
+        const id = nextId();
+        const own = await connection({ listed: [{ id }] });
+        const other = await connection({ listed: [] });
+        const uuid = await record({
+            integrationConfigId: own.teamId,
+            externalId: id,
+        });
+        const writer = ds.createQueryRunner();
+        await writer.connect();
+        try {
+            await writer.startTransaction();
+            await writer.query(
+                `UPDATE repositories SET integration_config_id = $1 WHERE uuid = $2`,
+                [other.configId, uuid],
+            );
+            // The migration reads the record as dangling, then waits on the
+            // writer's row lock; the writer commits while it waits.
+            const migrating = up();
+            await waitForRowLock();
+            await writer.commitTransaction();
+            await migrating;
+        } finally {
+            await writer.release();
+        }
+
+        expect(await linkOf(uuid)).toBe(other.configId);
+    });
 
     itPg('changes nothing on a second run', async () => {
         const id = nextId();
@@ -449,12 +527,10 @@ describe('RelinkDanglingRepositoryRecords migration (real Postgres)', () => {
 
         await up();
 
-        expect(logged()).toEqual(
-            expect.arrayContaining([
-                `[RelinkDanglingRepositoryRecords] org ${organizationId} team ${relinked.teamId}: relinked 1`,
-                '[RelinkDanglingRepositoryRecords] relinked 1 record(s); still unlinked 2: 1 listed by more than one config, 1 listed by none',
-            ]),
-        );
+        expect(logged()).toEqual([
+            `[RelinkDanglingRepositoryRecords] org ${organizationId} team ${relinked.teamId}: relinked 1`,
+            '[RelinkDanglingRepositoryRecords] relinked 1 record(s); still unlinked 2: 1 listed by more than one active connection, 1 by no active connection',
+        ]);
     });
 
     itPg('runs through the migration runner', async () => {
