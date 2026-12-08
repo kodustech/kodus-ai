@@ -9,7 +9,7 @@ import {
     type SignedEvidenceUrl,
     type UploadGrant,
 } from './evidence';
-import { containerCredentials, containerCredentialsUrl } from './container-credentials';
+import { containerCredentials, containerCredentialsUrl, instanceRoleCredentials } from './container-credentials';
 import { type AwsCredentials, presignUrl } from './sigv4';
 
 // Evidence in an S3-compatible bucket (RUNTIME_EVIDENCE_STORE=s3), shared by
@@ -67,7 +67,8 @@ function endpointOf(name: string, raw: string): string {
 
 /**
  * RUNTIME_EVIDENCE_S3_*: validated at boot; a missing bucket or credential stops the process. With no key, an ECS
- * task signs with its role's credentials: the process awaits credentialsReady(config.credentials) before serving.
+ * task signs with its role's credentials, and a VM with RUNTIME_EVIDENCE_S3_INSTANCE_ROLE with its EC2 instance
+ * role's: the process awaits credentialsReady(config.credentials) before serving.
  */
 export function loadS3EvidenceConfig(env: Env): S3EvidenceConfig {
     const bucket = env.RUNTIME_EVIDENCE_S3_BUCKET?.trim() ?? '';
@@ -76,10 +77,15 @@ export function loadS3EvidenceConfig(env: Env): S3EvidenceConfig {
     if (!REGION.test(region)) throw new Error('RUNTIME_EVIDENCE_S3_REGION is not a region name');
     const accessKeyId = env.RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID?.trim();
     const secretAccessKey = env.RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY?.trim();
-    // No key: the task role's credentials (ECS), read at boot (credentialsReady) and refreshed before they expire.
-    const role = !accessKeyId && !secretAccessKey && containerCredentialsUrl(env) ? containerCredentials(env) : undefined;
+    const instanceRole = ['1', 'true'].includes((env.RUNTIME_EVIDENCE_S3_INSTANCE_ROLE ?? '').trim().toLowerCase());
+    if (instanceRole && (accessKeyId || secretAccessKey)) {
+        throw new Error('RUNTIME_EVIDENCE_S3_INSTANCE_ROLE and a static RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID are exclusive: set one');
+    }
+    // No key: the task role's credentials (ECS), or the EC2 instance role's when opted in; read at boot (credentialsReady) and refreshed before they expire.
+    const role =
+        accessKeyId || secretAccessKey ? undefined : containerCredentialsUrl(env) ? containerCredentials(env) : instanceRole ? instanceRoleCredentials() : undefined;
     if (!role && (!accessKeyId || !secretAccessKey)) {
-        throw new Error('RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID and RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY are required outside a container with an IAM role');
+        throw new Error('RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID and RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY are required outside a container with an IAM role (or RUNTIME_EVIDENCE_S3_INSTANCE_ROLE on an EC2 instance with one)');
     }
     const endpoint = endpointOf('RUNTIME_EVIDENCE_S3_ENDPOINT', env.RUNTIME_EVIDENCE_S3_ENDPOINT?.trim() || `https://s3.${region}.amazonaws.com`);
     const publicEndpoint = env.RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT?.trim() ? endpointOf('RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT', env.RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT.trim()) : endpoint;

@@ -61,6 +61,19 @@ describe('loadS3EvidenceConfig', () => {
         expect(typeof (c.credentials as { ready?: unknown }).ready).toBe('function');
     });
 
+    it("with no key and RUNTIME_EVIDENCE_S3_INSTANCE_ROLE, signs with the EC2 instance role's credentials", () => {
+        const c = loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: '', RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '', RUNTIME_EVIDENCE_S3_INSTANCE_ROLE: 'true' }));
+        expect(typeof (c.credentials as { ready?: unknown }).ready).toBe('function');
+    });
+
+    it('never falls back to the instance role unasked: on ECS on EC2 that is the host role, not the task role', () => {
+        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: '', RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '', RUNTIME_EVIDENCE_S3_INSTANCE_ROLE: 'false' }))).toThrow('ACCESS_KEY_ID');
+    });
+
+    it('a static key and the instance role together is refused, not one silently chosen', () => {
+        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_INSTANCE_ROLE: 'true' }))).toThrow('RUNTIME_EVIDENCE_S3_INSTANCE_ROLE');
+    });
+
     it('with no key and no task role, still refuses to start', () => {
         expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: '', RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '' }))).toThrow('ACCESS_KEY_ID');
     });

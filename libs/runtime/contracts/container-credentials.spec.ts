@@ -1,6 +1,6 @@
 import { inspect } from 'util';
 
-import { containerCredentials, containerCredentialsUrl } from './container-credentials';
+import { containerCredentials, containerCredentialsUrl, instanceRoleCredentials } from './container-credentials';
 
 const NOW = new Date('2026-12-08T12:00:00Z');
 const SECRET = 'not-a-real-role-secret-0000000000000000000';
@@ -68,5 +68,46 @@ describe('containerCredentials', () => {
         expect(schedule).toHaveBeenLastCalledWith(expect.any(Function), 30_000);
         await schedule.mock.calls.at(-1)[0]();
         expect(c.accessKeyId).toBe('ASIANEXT');
+    });
+});
+
+describe('instanceRoleCredentials (EC2, IMDSv2)', () => {
+    const IMDS = 'http://169.254.169.254';
+    const imds = (role: Response = answer({ Code: 'Success' })) =>
+        jest.fn(async (url: string, init: { method?: string }) => {
+            if (url === `${IMDS}/latest/api/token`) return init.method === 'PUT' ? new Response('imds-session', { status: 200 }) : new Response('', { status: 405 });
+            if (url === `${IMDS}/latest/meta-data/iam/security-credentials/`) return new Response('dev-evidence-role\n', { status: 200 });
+            if (url === `${IMDS}/latest/meta-data/iam/security-credentials/dev-evidence-role`) return role;
+            return new Response('', { status: 404 });
+        });
+
+    it('reads the role with an IMDSv2 session token, never an unsigned v1 call', async () => {
+        const fetchFn = imds();
+        const c = instanceRoleCredentials({ fetch: fetchFn, now: () => NOW, schedule: jest.fn() });
+        await c.ready();
+        expect(c.accessKeyId).toBe('ASIAROLE');
+        expect(c.secretAccessKey).toBe(SECRET);
+        expect(c.sessionToken).toBe(TOKEN);
+        const [tokenUrl, tokenInit] = fetchFn.mock.calls[0];
+        expect(tokenUrl).toBe(`${IMDS}/latest/api/token`);
+        expect(tokenInit.method).toBe('PUT');
+        expect(tokenInit.headers['X-aws-ec2-metadata-token-ttl-seconds']).toBeDefined();
+        for (const [, init] of fetchFn.mock.calls.slice(1)) expect(init.headers['X-aws-ec2-metadata-token']).toBe('imds-session');
+        for (const shown of [JSON.stringify(c), inspect(c, { depth: 5 })]) expect(shown).not.toContain(SECRET);
+    });
+
+    it('an instance with no role fails ready', async () => {
+        const fetchFn = jest.fn(async (url: string) => (url.endsWith('/api/token') ? new Response('t', { status: 200 }) : new Response('', { status: 404 })));
+        await expect(instanceRoleCredentials({ fetch: fetchFn, now: () => NOW, schedule: jest.fn() }).ready()).rejects.toThrow('instance role');
+    });
+
+    it('a role answer that is not Success fails ready', async () => {
+        await expect(instanceRoleCredentials({ fetch: imds(answer({ Code: 'AssumeRoleUnauthorizedAccess' })), now: () => NOW, schedule: jest.fn() }).ready()).rejects.toThrow('instance role');
+    });
+
+    it('refreshes 15 minutes before they expire', async () => {
+        const schedule = jest.fn();
+        await instanceRoleCredentials({ fetch: imds(), now: () => NOW, schedule }).ready();
+        expect(schedule).toHaveBeenLastCalledWith(expect.any(Function), 6 * 3600_000 - 15 * 60_000);
     });
 });
