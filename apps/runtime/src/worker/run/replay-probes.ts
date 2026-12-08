@@ -345,7 +345,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             ...(lanes ? { lanes } : {}),
             ...(responseDiff ? { responseDiff } : {}),
             ...(statusChange ? { statusChange } : {}),
-            ...leafChangesOf(leaves ?? leavesOfFinding(decision, steps, cleanLeaf)),
+            ...leafChangesOf(leaves ?? leavesOfFinding(decision, steps, cleanLeaf, leafSpelledByDiff({ diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) }))),
             source: 'intent',
             ...(statedIntents.length ? { statedIntents: cleanStatedIntents(statedIntents, intentRequestOf(ip.probe)) } : {}),
         });
@@ -366,6 +366,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             mismatch: false,
             pinnedImageId: ready.pinnedImageId,
             clean: (text) => redactCanaries(redactPatterns(text).text, canaries),
+            spelled: leafSpelledByDiff({ diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, v.entryPoint) }),
             ...(planned.probe.spec.kind === 'http' && planned.probe.spec.body ? { requestBody: planned.probe.spec.body } : {}),
         });
         const explained = decision.verdict === 'described_change';

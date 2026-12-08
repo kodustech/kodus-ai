@@ -1,7 +1,7 @@
 import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 
 import { decideProbe, type GateDecision, type GateStep } from './gate';
-import { browserStepKindsOf, changeBlocksOf, decideIntendedChange } from './intended-change';
+import { browserStepKindsOf, changeBlocksOf, decideIntendedChange, leafSpelledByDiff } from './intended-change';
 import { normalizeFields } from './probe-fields';
 
 // A difference the PR's diff spells out is the change it means, not a
@@ -291,6 +291,151 @@ describe('decideIntendedChange', () => {
         expect(d).toMatchObject({ verdict: 'inconclusive', intendedChange: [{ field: 'step.1.value', line: 35 }] });
         expect(d).not.toHaveProperty('findingKind');
         expect(d.reason).toContain('skipped steps 3, 4 after it');
+    });
+});
+
+// A checkout PR (shaped like kr-shop #50, synthetic): the basket's view gains three fields and the purchases'
+// queries select a new column. The diff spells each added key, so the additions are the PR's change; a removed
+// field, a changed value, a status or a key the diff never spells stays a regression.
+const BASKET = 'src/routes/basket.js';
+const BASKET_PATCH = [
+    '@@ -10,4 +10,12 @@',
+    '-function view(id, lines) {',
+    '-    return { id, lines, totalCents: totalCents(lines) };',
+    '+function view(id, basket) {',
+    '+    const total = totalCents(basket.lines);',
+    '+    const discount = discountCents(basket.voucher, total);',
+    '+    return {',
+    '+        id,',
+    '+        lines: basket.lines,',
+    '+        totalCents: total,',
+    '+        voucher: basket.voucher ? basket.voucher.code : null,',
+    '+        discountCents: discount,',
+    '+        payableCents: total - discount,',
+    '+    };',
+    ' }',
+    '@@ -30,2 +38,3 @@',
+    '-    res.status(201).json(view(req.params.id, lines));',
+    "+    if (quantity > left(baskets, productId)) return res.status(409).json({ error: 'not enough stock' });",
+    '+    res.status(201).json(view(req.params.id, basket));',
+].join('\n');
+const PURCHASES = 'src/routes/purchases.js';
+const PURCHASES_PATCH = [
+    '@@ -5,2 +5,3 @@',
+    "-    const { rows } = await pool.query('SELECT id, item, quantity FROM purchases ORDER BY id');",
+    '+    const { stage } = req.query;',
+    "+    const { rows } = await pool.query('SELECT id, item, quantity, stage FROM purchases ORDER BY id');",
+    '     res.json(rows);',
+    '@@ -12,1 +13,1 @@',
+    "-    const { rows } = await pool.query('SELECT id, item, quantity FROM purchases WHERE id = $1', [id]);",
+    "+    const { rows } = await pool.query('SELECT id, item, quantity, stage FROM purchases WHERE id = $1', [id]);",
+].join('\n');
+const checkoutDiff = [
+    { path: BASKET, patch: BASKET_PATCH },
+    { path: PURCHASES, patch: PURCHASES_PATCH },
+];
+const BASKET_MAIN = { status: '201', 'json.id': '"b1"', 'json.lines': '[]', 'json.totalCents': '0' };
+const BASKET_PR = { ...BASKET_MAIN, 'json.voucher': 'null', 'json.discountCents': '0', 'json.payableCents': '0' };
+const LIST_MAIN = JSON.stringify([
+    { id: 1, item: 'lamp', quantity: 1 },
+    { id: 2, item: 'desk', quantity: 2 },
+]);
+const LIST_PR = JSON.stringify([
+    { id: 1, item: 'lamp', quantity: 1, stage: 'placed' },
+    { id: 2, item: 'desk', quantity: 2, stage: 'placed' },
+]);
+
+describe('decideIntendedChange: fields the diff adds (kr-shop #50 shape)', () => {
+    it('explains the fields a response gains when the diff names each key where a key goes', () => {
+        const steps = rounds(BASKET_MAIN, BASKET_PR);
+        const decision = gate(steps);
+        expect(decision).toMatchObject({ verdict: 'finding', differingFields: ['json.voucher', 'json.discountCents', 'json.payableCents'] });
+
+        const d = decideIntendedChange(decision, steps, { diff: checkoutDiff, reachableFiles: [BASKET] });
+
+        expect(d.intendedChange).toEqual([
+            { field: 'json.voucher', base: '', pr: 'voucher', file: BASKET, line: 17 },
+            { field: 'json.discountCents', base: '', pr: 'discountCents', file: BASKET, line: 18 },
+            { field: 'json.payableCents', base: '', pr: 'payableCents', file: BASKET, line: 19 },
+        ]);
+        expect(d.reason).toBe('changed as the PR intended: "voucher" added on the PR, as src/routes/basket.js:17 adds it (and 2 more)');
+    });
+
+    it('explains a column a query starts selecting, as a scalar field and as a leaf of each element of a list', () => {
+        const one = rounds({ status: '200', 'json.id': '1' }, { status: '200', 'json.id': '1', 'json.stage': '"placed"' });
+        expect(decideIntendedChange(gate(one), one, { diff: checkoutDiff, reachableFiles: [PURCHASES] }).intendedChange).toEqual([
+            { field: 'json.stage', base: '', pr: 'stage', file: PURCHASES, line: 6 },
+        ]);
+
+        const list = rounds({ status: '200', json: LIST_MAIN }, { status: '200', json: LIST_PR });
+        expect(decideIntendedChange(gate(list), list, { diff: checkoutDiff, reachableFiles: [PURCHASES] }).intendedChange).toEqual([
+            { field: 'json[0].stage', base: '', pr: 'stage', file: PURCHASES, line: 6 },
+            { field: 'json[1].stage', base: '', pr: 'stage', file: PURCHASES, line: 6 },
+        ]);
+    });
+
+    describe('stays a regression', () => {
+        const unexplained = (base: Record<string, string>, pr: Record<string, string>, diff = checkoutDiff, reachableFiles = [BASKET, PURCHASES]) => {
+            const steps = rounds(base, pr);
+            const decision = gate(steps);
+            expect(decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+            expect(decideIntendedChange(decision, steps, { diff, reachableFiles })).toBe(decision);
+        };
+
+        it('a field the PR removes, next to the ones it adds', () => {
+            const { 'json.totalCents': _gone, ...pr } = BASKET_PR;
+            unexplained(BASKET_MAIN, pr);
+        });
+
+        it('a changed value of a field main had, next to the ones it adds', () => {
+            unexplained(BASKET_MAIN, { ...BASKET_PR, 'json.totalCents': '90' });
+        });
+
+        it('a status the PR changes, even with a row that sets it and a key it adds', () => {
+            unexplained({ status: '201', 'json.lines': '[]' }, { status: '409', 'json.lines': '[]', 'json.error': '"not enough stock"' });
+        });
+
+        it('an added field whose key the diff never spells', () => {
+            unexplained(BASKET_MAIN, { ...BASKET_PR, 'json.internalNote': '"x"' });
+        });
+
+        it('an added key the diff only calls (`left(...)`), never names as a key or a column', () => {
+            unexplained(BASKET_MAIN, { ...BASKET_MAIN, 'json.left': '3' });
+        });
+
+        it("an added key that shows only as a word of a new message ('not enough stock')", () => {
+            unexplained(BASKET_MAIN, { ...BASKET_MAIN, 'json.stock': '0' });
+        });
+
+        it('an added key spelled only in a file the probed route is not declared in', () => {
+            unexplained(BASKET_MAIN, BASKET_PR, checkoutDiff, [PURCHASES]);
+        });
+
+        it('an added key the diff also removes (a moved line)', () => {
+            const moved = [{ path: BASKET, patch: ['@@ -1,1 +1,1 @@', '-    voucher: basket.voucher,', '+    voucher: basket.voucher || null,'].join('\n') }];
+            unexplained(BASKET_MAIN, { ...BASKET_MAIN, 'json.voucher': 'null' }, moved, [BASKET]);
+        });
+
+        it('an element a list gains, even when its keys are ones the diff spells', () => {
+            const more = JSON.stringify([...JSON.parse(LIST_PR), { id: 3, item: 'chair', quantity: 1, stage: 'placed' }]);
+            unexplained({ status: '200', json: LIST_MAIN }, { status: '200', json: more });
+        });
+
+        it('a changed value inside a list element, next to a column the diff adds', () => {
+            const changed = JSON.stringify([
+                { id: 1, item: 'lamp', quantity: 5, stage: 'placed' },
+                { id: 2, item: 'desk', quantity: 2, stage: 'placed' },
+            ]);
+            unexplained({ status: '200', json: LIST_MAIN }, { status: '200', json: changed });
+        });
+    });
+
+    it('a leaf the diff adds is spelled for the leaf split of a finding; a removed or index-only leaf is not', () => {
+        const spelled = leafSpelledByDiff({ diff: checkoutDiff, reachableFiles: [PURCHASES] });
+        expect(spelled({ path: '[0].stage', kind: 'added', pr: '"placed"' })).toBe(true);
+        expect(spelled({ path: '[0].stage', kind: 'removed', base: '"placed"' })).toBe(false);
+        expect(spelled({ path: '[2]', kind: 'added', pr: '{}' })).toBe(false);
+        expect(spelled({ path: '[0].note', kind: 'added', pr: '"x"' })).toBe(false);
     });
 });
 
