@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/outbox"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 )
@@ -180,4 +182,60 @@ func (a *Agent) askedFloorMB(c *claims.Claim) int {
 		return 0
 	}
 	return asked
+}
+
+// memoryReadTimeout bounds the teardown's read of a claim's budget: it runs
+// before the machines go, and a slow read must not hold the release.
+const memoryReadTimeout = 5 * time.Second
+
+// mbOf is bytes in MB, rounded up and bounded as heartbeat memory is.
+func mbOf(b int64) int64 {
+	return int64(min(max(int((b+1<<20-1)>>20), 0), maxReportedMemoryMB))
+}
+
+// reportMemory says what the claim's memory came to (claim.memory, feature
+// claimMemoryPeak): read from its budget while the cell tears it down, before
+// the machines go. The kernel's peak of the whole budget (build included), the
+// largest working set read while the claim was ready, its OOM kills. One log
+// line always; the frame only to a hub whose hello ack accepts the feature.
+// Nothing when the cell has no budget to read, the machine is gone, or the
+// kernel does not keep a peak. Numbers only: nothing of the app leaves.
+func (a *Agent) reportMemory(ctx context.Context, c *claims.Claim) {
+	ref := c.Machines().Workload
+	if a.cfg.Parts.Health == nil || ref.MachineID == "" {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, memoryReadTimeout)
+	h, err := a.cfg.Parts.Health.MachineHealth(rctx, ref)
+	cancel()
+	if err != nil {
+		c.Log.Warn("claim.memory.unread", "err", err)
+		return
+	}
+	if !h.Running || h.PeakBytes <= 0 {
+		return
+	}
+	body := &protocol.ClaimMemoryBody{PeakMb: mbOf(h.PeakBytes), OomKills: int64(min(h.OOMKills, 1_000_000))} //nolint:gosec // G115: bounded above
+	attrs := []any{"peakMb", body.PeakMb, "oomKills", body.OomKills, "countedMb", a.countedMB(c.ID)}
+	if ws := c.ReadyWorkingSetPeak(); ws > 0 {
+		r := mbOf(ws)
+		body.ReadyPeakMb = &r
+		attrs = append(attrs, "readyPeakMb", r)
+	}
+	c.Log.Info("claim.memory", attrs...)
+	if !a.hubAccepts(protocol.FeatureClaimMemoryPeak) {
+		return
+	}
+	a.goTracked(func(ctx context.Context) {
+		_ = a.outbox.Deliver(ctx, outbox.Frame{ClaimID: c.ID, Kind: "claim.memory", Body: body, Log: c.Log})
+	})
+}
+
+// countedMB is what memory admission counts the claim for now, 0 when the
+// cell does no memory admission.
+func (a *Agent) countedMB(claimID string) int {
+	if a.mem == nil {
+		return 0
+	}
+	return a.mem.Count(claimID)
 }

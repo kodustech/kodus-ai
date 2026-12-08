@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
@@ -85,6 +86,10 @@ type Claim struct {
 	// Layers is what a sandbox claim asked of tool layers (sandbox.acquire
 	// toolLayers, layerBuild), fixed before the claim is added.
 	Layers LayerPlan
+
+	// readyWorkingSet is the largest working set of the claim's budget the
+	// cell read while it was ready (claim.memory readyPeakMb), in bytes.
+	readyWorkingSet atomic.Int64
 
 	mu          sync.Mutex
 	layerStates []driver.ToolLayerState
@@ -754,3 +759,18 @@ func (c *Claim) HasAppBindings() bool {
 	}
 	return false
 }
+
+// NoteReadyWorkingSet keeps b, a working set read while the claim was ready,
+// when it is the largest so far.
+func (c *Claim) NoteReadyWorkingSet(b int64) {
+	for {
+		cur := c.readyWorkingSet.Load()
+		if b <= cur || c.readyWorkingSet.CompareAndSwap(cur, b) {
+			return
+		}
+	}
+}
+
+// ReadyWorkingSetPeak is the largest working set read while the claim was
+// ready, 0 when none was.
+func (c *Claim) ReadyWorkingSetPeak() int64 { return c.readyWorkingSet.Load() }

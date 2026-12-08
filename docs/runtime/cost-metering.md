@@ -87,6 +87,15 @@ tests themselves are the record.
 | M5 | Confirmed, not fixed. Each aws-ec2 claim is one workload VM plus one observer (none for a sandbox, `agent/prepare.go`, `agent/sandbox.go`). Pricing per claim in both the Run page and `machineUsageOf` needs the cell's owner on the report's claim rows (join `runtime_cells`) |
 | L1, L8–L11, L12/L13 | Not started |
 
+**Memory used, not only reserved (2026-12-08).** `runtime_claims.memory_mb_boot` / `memory_mb_ready` are what admission
+counted. Next to them, migration 77 keeps what the round really used, from the cell's `claim.memory` frame (feature
+`claimMemoryPeak`, sent at teardown by a cell whose driver reads the claim's cgroup budget, today docker-gvisor):
+`memory_peak_mb` (the budget's `memory.peak`, build included; needs Linux 5.19+), `memory_ready_peak_mb` (the largest
+working set read while ready: each probe's health read and the workload watch, every 20 s) and `memory_oom_kills`. The
+hub logs `claim.memory` with both the used and the counted MB. Measuring only: no claim is sized from it yet (the next
+step: size from the environment's last N rounds plus a margin, and retry at the default on an OOM kill).
+`scripts/runtime/run-trace.sh` shows the numbers in its Claims section.
+
 ## 3. Research summary
 
 **FOCUS v1.4** (ratified 2026-06-04; [releases](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/releases)).

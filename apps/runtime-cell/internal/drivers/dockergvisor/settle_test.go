@@ -151,10 +151,15 @@ func TestMachineHealthCountsTheClaimsOOMKillsAndAStoppedHolder(t *testing.T) {
 	if p := d.Parts(); p.Health == nil || p.ReadyMemory == nil {
 		t.Fatal("no machine health or ready ceiling under a resizable budget")
 	}
-	limits.usage = claimlimits.Usage{CurrentBytes: 1 << 30, OOMKills: 3}
+	limits.usage = claimlimits.Usage{CurrentBytes: 1 << 30, FileBytes: 256 << 20, OOMKills: 3, PeakBytes: 3 << 30}
 	h, err := d.MachineHealth(context.Background(), w)
 	if err != nil || !h.Running || h.OOMKills != 3 {
 		t.Fatalf("health=%+v err=%v", h, err)
+	}
+	// The memory the claim's whole budget used (claim.memory): the kernel's peak, and what it holds now without the
+	// file cache the kernel can drop.
+	if h.PeakBytes != 3<<30 || h.WorkingSetBytes != 768<<20 {
+		t.Fatalf("health=%+v, want peak 3 GiB and working set 768 MiB", h)
 	}
 	c := docker.containers[w.MachineID]
 	c.PID = 0

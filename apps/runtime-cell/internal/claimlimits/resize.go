@@ -24,11 +24,13 @@ var (
 )
 
 // Usage is a budget's memory.current, the file and shmem lines of its
-// memory.stat, and the oom_kill count of its memory.events (hierarchical:
-// every container below it).
+// memory.stat, the oom_kill count of its memory.events (hierarchical:
+// every container below it), and its memory.peak: the most it ever held
+// (build included), 0 when the kernel has no such file (before 5.19).
 type Usage struct {
 	CurrentBytes, FileBytes, ShmemBytes int64
 	OOMKills                            uint64
+	PeakBytes                           int64
 }
 
 // WorkingSetBytes is what the subtree holds that the kernel cannot reclaim
@@ -64,6 +66,14 @@ func readUsage(g directory) (Usage, error) {
 		return Usage{}, fmt.Errorf("%w: read memory.events: %w", ErrUnavailable, err)
 	}
 	u.OOMKills = keyed(events)["oom_kill"]
+	// Optional: an older kernel has no memory.peak, and Usage also settles a
+	// ready claim and reads its OOM count, so an absent or unreadable peak is
+	// unknown (0), never an error.
+	if raw, perr := g.Read("memory.peak"); perr == nil {
+		if n, nerr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); nerr == nil && n > 0 {
+			u.PeakBytes = n
+		}
+	}
 	return u, nil
 }
 

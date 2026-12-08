@@ -164,6 +164,9 @@ func (a *Agent) checkWorkload(ctx context.Context, c *claims.Claim) {
 			c.Log.Warn("workload.health_unreadable", "err", herr)
 		} else {
 			oomKills, oomKnown = h.OOMKills, true
+			if h.Running {
+				c.NoteReadyWorkingSet(h.WorkingSetBytes) // claim.memory readyPeakMb
+			}
 		}
 	}
 	// A maintenance that began during the reads makes them untrustworthy.

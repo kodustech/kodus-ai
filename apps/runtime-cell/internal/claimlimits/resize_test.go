@@ -91,6 +91,32 @@ func TestUsageIsTheWorkingSetWithoutReclaimableFileCache(t *testing.T) {
 	}
 }
 
+// memory.peak (Linux 5.19+) is the most the budget ever held, the build included: the size a claim really needed.
+// A kernel without the file, or a value that is no byte count, reads as unknown (0), never as an error: Usage also
+// settles a ready claim and reads its OOM count, which must not fail on an older kernel.
+func TestUsageCarriesTheBudgetPeakWhenTheKernelHasIt(t *testing.T) {
+	f, r := testManager(t)
+	if _, err := f.Ensure(testKey, testLimits); err != nil {
+		t.Fatal(err)
+	}
+	n := r.dirs[testKey]
+	n.files["memory.current"] = "1000\n"
+	n.files["memory.stat"] = "file 0\nshmem 0\n"
+	n.files["memory.events"] = "oom_kill 0\n"
+	u, err := f.Usage(testKey)
+	if err != nil || u.PeakBytes != 0 {
+		t.Fatalf("no memory.peak: usage=%+v err=%v, want peak 0 (unknown)", u, err)
+	}
+	n.files["memory.peak"] = "4096\n"
+	if u, err = f.Usage(testKey); err != nil || u.PeakBytes != 4096 {
+		t.Fatalf("usage=%+v err=%v, want peak 4096", u, err)
+	}
+	n.files["memory.peak"] = "max\n"
+	if u, err = f.Usage(testKey); err != nil || u.PeakBytes != 0 {
+		t.Fatalf("a peak that is no byte count: usage=%+v err=%v, want peak 0", u, err)
+	}
+}
+
 func TestSystemdLowerGoesOverTheBusAndKeepsTheUnitVerifiable(t *testing.T) {
 	m, b, r := fakeSystemd(t)
 	name, err := m.Ensure(testKey, testLimits)

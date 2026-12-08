@@ -186,6 +186,20 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         expect((await store.claim(fork.claimId))!.forkPullRequest).toBe(true);
     });
 
+    it("keeps the memory a claim's cell read at teardown, for that cell only, and a rebind starts it over", async () => {
+        const c = claim();
+        await store.insertClaim(c);
+        expect((await store.claim(c.claimId))!.memoryUsed).toBeNull();
+        await store.transitionClaim(c.claimId, ['pending'], 'failed', { reason: 'not_ready' });
+        expect(await store.recordClaimMemory(c.claimId, 'cell-b', { peakMb: 1, oomKills: 0 })).toBe(false);
+        expect(await store.recordClaimMemory(c.claimId, 'cell-a', { peakMb: 3_100, readyPeakMb: 1_450, oomKills: 2 })).toBe(true);
+        expect((await store.claim(c.claimId))!.memoryUsed).toEqual({ peakMb: 3_100, readyPeakMb: 1_450, oomKills: 2 });
+        expect(await store.recordClaimMemory(c.claimId, 'cell-a', { peakMb: 900, oomKills: 0 })).toBe(true);
+        expect((await store.claim(c.claimId))!.memoryUsed).toEqual({ peakMb: 900, oomKills: 0 });
+        expect(await store.rebindClaim(c.claimId, { cellId: 'cell-c', leaseExpiresAt: c.leaseExpiresAt, hardExpiresAt: c.hardExpiresAt })).toBe(true);
+        expect((await store.claim(c.claimId))!.memoryUsed).toBeNull();
+    });
+
     it('rebinds an open claim to the cell of the retry, pending again, and leaves a released one alone', async () => {
         const c = claim();
         await store.insertClaim({ ...c, consumer: 'setup' });

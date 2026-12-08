@@ -1546,6 +1546,17 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
             PRIMARY KEY (claim_id, accessor));
         CREATE INDEX IF NOT EXISTS runtime_claim_token_accessors_expires_idx ON runtime.runtime_claim_token_accessors (expires_at);`,
     },
+    {
+        version: 77,
+        name: 'the memory a claim round actually used',
+        // claim.memory (feature claimMemoryPeak): the cell reads the claim's cgroup budget at teardown. memory_peak_mb is the
+        // kernel's peak of the whole round (build included), memory_ready_peak_mb the largest working set seen while ready,
+        // memory_oom_kills the kernel's kills in the budget. Next to memory_mb_boot and memory_mb_ready (what admission
+        // counted), so a claim can be sized from what its environment used. Null: no frame (a cell without claim budgets).
+        sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS memory_peak_mb integer;
+        ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS memory_ready_peak_mb integer;
+        ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS memory_oom_kills integer;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

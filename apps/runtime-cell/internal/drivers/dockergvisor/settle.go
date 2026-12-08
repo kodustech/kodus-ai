@@ -133,7 +133,7 @@ func (d *Driver) MachineHealth(ctx context.Context, ref driver.MachineRef) (driv
 	if err != nil {
 		return driver.MachineHealth{}, errors.Join(ErrResourceEnforcement, err)
 	}
-	return driver.MachineHealth{Running: true, OOMKills: u.OOMKills}, nil
+	return driver.MachineHealth{Running: true, OOMKills: u.OOMKills, PeakBytes: u.PeakBytes, WorkingSetBytes: u.WorkingSetBytes()}, nil
 }
 
 var (

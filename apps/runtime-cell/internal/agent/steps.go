@@ -395,6 +395,9 @@ func (a *Agent) machineHealth(ctx context.Context, ref driver.MachineRef) (drive
 // during the step, ok otherwise (and when it cannot be read).
 func (a *Agent) healthAfter(ctx context.Context, c *claims.Claim, stepID string, ref driver.MachineRef, before driver.MachineHealth, known bool) protocol.VMHealth {
 	after, err := a.cfg.Parts.Health.MachineHealth(ctx, ref)
+	if err == nil && after.Running {
+		c.NoteReadyWorkingSet(after.WorkingSetBytes) // claim.memory readyPeakMb
+	}
 	switch {
 	case err != nil:
 		c.Log.Warn("machine.health.unread", "step", stepID, "err", err)

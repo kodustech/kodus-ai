@@ -72,6 +72,7 @@
             "blocked",
             "egress.blocked",
             "claim.progress",
+            "claim.memory",
             "egress.policy",
             "preview.tunnel",
             "preview.route",
@@ -5235,6 +5236,32 @@
         "phase",
         "state",
         "at"
+      ],
+      "additionalProperties": false
+    },
+    "claim.memory": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "peakMb": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "readyPeakMb": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "oomKills": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        }
+      },
+      "required": [
+        "peakMb",
+        "oomKills"
       ],
       "additionalProperties": false
     },

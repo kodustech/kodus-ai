@@ -50,6 +50,7 @@ const (
 	MessageTypeBlocked         MessageType = "blocked"
 	MessageTypeEgressBlocked   MessageType = "egress.blocked"
 	MessageTypeClaimProgress   MessageType = "claim.progress"
+	MessageTypeClaimMemory     MessageType = "claim.memory"
 	MessageTypeEgressPolicy    MessageType = "egress.policy"
 	MessageTypePreviewTunnel   MessageType = "preview.tunnel"
 	MessageTypePreviewRoute    MessageType = "preview.route"
@@ -1543,6 +1544,12 @@ type ClaimProgressBody struct {
 	Phases []BootPhase            `json:"phases,omitempty"`
 }
 
+type ClaimMemoryBody struct {
+	PeakMb      int64  `json:"peakMb"`
+	ReadyPeakMb *int64 `json:"readyPeakMb,omitempty"`
+	OomKills    int64  `json:"oomKills"`
+}
+
 type EgressPolicyBody struct {
 	Allow    []string                            `json:"allow"`
 	Inspect  []ClaimAcquireBodyEgressInspectItem `json:"inspect,omitempty"`
@@ -1659,6 +1666,8 @@ func newBody(t MessageType) (any, bool) {
 		return new(EgressBlockedBody), true
 	case MessageTypeClaimProgress:
 		return new(ClaimProgressBody), true
+	case MessageTypeClaimMemory:
+		return new(ClaimMemoryBody), true
 	case MessageTypeEgressPolicy:
 		return new(EgressPolicyBody), true
 	case MessageTypePreviewTunnel:
@@ -1748,6 +1757,8 @@ func bodyType(body any) (MessageType, bool) {
 		return MessageTypeEgressBlocked, true
 	case ClaimProgressBody, *ClaimProgressBody:
 		return MessageTypeClaimProgress, true
+	case ClaimMemoryBody, *ClaimMemoryBody:
+		return MessageTypeClaimMemory, true
 	case EgressPolicyBody, *EgressPolicyBody:
 		return MessageTypeEgressPolicy, true
 	case PreviewTunnelBody, *PreviewTunnelBody:

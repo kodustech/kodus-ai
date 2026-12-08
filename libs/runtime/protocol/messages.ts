@@ -461,6 +461,12 @@ export const CELL_FEATURES = [
     // page's URL), so the Run report says why instead of "inconclusive". Sent only to a hub whose hello ack accepts it: an
     // older hub's strict decoder refuses the field. At the end, like the features before it.
     'browserRefusal',
+    // claim.memory (cell to hub): the memory a claim actually used, read from its cgroup budget when the cell tears it
+    // down (the kernel's peak of the whole claim, the build included, and the largest working set seen while it was
+    // ready), so a claim can later be sized from what its environment used instead of a fixed default. Numbers only.
+    // Sent only to a hub whose hello ack accepts it: an older hub's strict decoder refuses the message. At the end,
+    // like the features before it.
+    'claimMemoryPeak',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -537,7 +543,7 @@ export type ExercisedResult = z.infer<typeof ExercisedResultSchema>;
  * without `accepts`, so it never sees the field; an older cell never names
  * it, so it never gets an ack with `accepts` it would refuse.
  */
-export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal'] as const satisfies readonly CellFeature[];
+export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak'] as const satisfies readonly CellFeature[];
 export type HubAcceptedFeature = (typeof HUB_ACCEPTED_FEATURES)[number];
 
 /** What a hello ack's `accepts` names: the cell's features this hub accepts fields of. Empty: send `accepts` not at all. */
@@ -1483,6 +1489,15 @@ export const MessageBodySchemas = {
         // bootPhases. A boot the hub stops at its ceiling sends no
         // claim.failed: this is what says where it was.
         phases: BootPhasesSchema.optional(),
+    }),
+    // What a claim's memory came to (feature claimMemoryPeak, unsolicited, claimId, sent once its teardown read it): the
+    // kernel's peak of the claim's whole budget (memory.peak: build, boot and Run), the largest working set seen while it
+    // was ready (sampled by the cell's reads, file cache left out), and the kernel's OOM kills in the budget. In MB,
+    // bounded like heartbeat memory. A cell without claim budgets sends none.
+    'claim.memory': z.strictObject({
+        peakMb: memoryMb,
+        readyPeakMb: memoryMb.optional(),
+        oomKills: z.number().int().min(0).max(1_000_000),
     }),
     // The claim's full allowlist, replacing the previous one (an approved
     // egress request reaches live claims without a new claim).

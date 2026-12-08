@@ -410,6 +410,10 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 		if feature == protocol.FeatureWorkloadWatch && !a.workloadWatchEnabled() {
 			continue
 		}
+		// Only a driver that reads the claim's budget can say what its memory came to (claim.memory).
+		if feature == protocol.FeatureClaimMemoryPeak && a.cfg.Parts.Health == nil {
+			continue
+		}
 		// Only a cell that bakes has a bake to report as failed, and a seal to count the kept images for.
 		if feature == protocol.FeatureBakeOutcome && !a.cfg.Parts.Bakes() {
 			continue

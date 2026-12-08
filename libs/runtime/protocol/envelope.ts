@@ -109,6 +109,7 @@ export const CLAIM_SCOPED_TYPES: ReadonlySet<MessageType> = new Set<MessageType>
     'toollayer.built',
     'toollayer.failed',
     'image.pushed',
+    'claim.memory',
 ]);
 
 /** Types that answer another message: the envelope must name it (re). */

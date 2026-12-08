@@ -8,7 +8,7 @@ import { FleetTokenLedger } from '@libs/runtime/contracts/fleet-token';
 import { SANDBOX_ENVIRONMENT_ID } from '@libs/runtime/protocol/sandbox';
 
 import type { GrantRecord, ImageStoreBook, PrImage, PrImageRow } from './claims/image-store.service';
-import { BAKE_ASK_TTL_MS, PIN_EXPIRY_MARGIN_HOURS, type BakeAskRow, type CellSession, type ClaimBlockerRow, type ClaimCause, type ClaimMetering, type ClaimRow, type EvictedBuildStateRow, type HubStore, type RegisteredCell, type SandboxAuditRow, SHARED_IMAGE_BAKES_KEPT, type SharedBakeRecord, type StepRow } from './hub-store';
+import { BAKE_ASK_TTL_MS, PIN_EXPIRY_MARGIN_HOURS, type BakeAskRow, type CellSession, type ClaimBlockerRow, type ClaimCause, type ClaimMemoryUsed, type ClaimMetering, type ClaimRow, type EvictedBuildStateRow, type HubStore, type RegisteredCell, type SandboxAuditRow, SHARED_IMAGE_BAKES_KEPT, type SharedBakeRecord, type StepRow } from './hub-store';
 
 export class InMemoryHubStore implements HubStore {
     readonly sessions = new Map<string, CellSession & { connected: boolean; lastHeartbeatAt: number; freeSlots: number }>();
@@ -91,6 +91,12 @@ export class InMemoryHubStore implements HubStore {
         const c = this.claims.get(claimId);
         return c ? { ...c } : null;
     }
+    async recordClaimMemory(claimId: string, cellId: string, used: ClaimMemoryUsed) {
+        const c = this.claims.get(claimId);
+        if (!c || c.cellId !== cellId) return false;
+        c.memoryUsed = { ...used };
+        return true;
+    }
     async transitionClaim(claimId: string, from: readonly ClaimState[], to: ClaimState, cause: ClaimCause) {
         assertClaimTransition(from, to);
         const c = this.claims.get(claimId);
@@ -123,6 +129,7 @@ export class InMemoryHubStore implements HubStore {
             admittedAt: now,
             readyAt: null,
             start: null,
+            memoryUsed: null,
             releasedAt: null,
         });
         return true;

@@ -110,6 +110,19 @@ export interface ClaimRow {
     forkPullRequest?: boolean;
     /** How the round's workload came to be, as its claim.ready said (migration 24); null until then, or from a cell that does not say. */
     start?: ClaimStart | null;
+    /** What the round's memory came to, as its cell read it at teardown (claim.memory, migration 77); null until then, or from a cell without claim budgets. */
+    memoryUsed?: ClaimMemoryUsed | null;
+}
+
+/**
+ * The memory a claim round actually used (claim.memory, feature claimMemoryPeak), next to what admission counted for it
+ * (ClaimMetering bootMb, readyMb): the kernel's peak of the claim's whole budget, build included; the largest working
+ * set the cell saw while it was ready (sampled; absent when none was read); the kernel's OOM kills in the budget.
+ */
+export interface ClaimMemoryUsed {
+    peakMb: number;
+    readyPeakMb?: number;
+    oomKills: number;
 }
 
 /**
@@ -195,6 +208,8 @@ export interface ClaimRepository {
     /** false when the claim already exists. */
     insertClaim(c: ClaimRow & { leaseExpiresAt: string }): Promise<boolean>;
     claim(claimId: string): Promise<ClaimRow | null>;
+    /** Records what the claim's round on cellId used (claim.memory); false when the claim is not that cell's. */
+    recordClaimMemory(claimId: string, cellId: string, used: ClaimMemoryUsed): Promise<boolean>;
     /**
      * Moves the claim to `to` only when its current state is one of `from`; true when it moved.
      * Throws InvalidClaimTransitionError when any `from` may not reach `to` (contracts/enums.ts CLAIM_TRANSITIONS).
@@ -559,7 +574,18 @@ export class PgHubStore implements HubStore {
             releasedAt: x.released_at ? x.released_at.toISOString() : null,
             forkPullRequest: x.fork_pull_request === true,
             start: x.start_source ?? null,
+            memoryUsed:
+                x.memory_peak_mb != null
+                    ? { peakMb: x.memory_peak_mb, ...(x.memory_ready_peak_mb != null ? { readyPeakMb: x.memory_ready_peak_mb } : {}), oomKills: x.memory_oom_kills ?? 0 }
+                    : null,
         };
+    }
+    async recordClaimMemory(claimId: string, cellId: string, used: ClaimMemoryUsed) {
+        const r = await this.pool.query(
+            `UPDATE runtime.runtime_claims SET memory_peak_mb = $3, memory_ready_peak_mb = $4, memory_oom_kills = $5 WHERE claim_id = $1 AND cell_id = $2`,
+            [claimId, cellId, used.peakMb, used.readyPeakMb ?? null, used.oomKills],
+        );
+        return r.rowCount === 1;
     }
     async transitionClaim(claimId: string, from: readonly ClaimState[], to: ClaimState, cause: ClaimCause) {
         assertClaimTransition(from, to);
@@ -579,7 +605,8 @@ export class PgHubStore implements HubStore {
             `UPDATE runtime.runtime_claims
                 SET cell_id = $2, state = 'pending', lease_expires_at = $3, hard_expires_at = $4, released_at = NULL,
                     reason = 'reacquired', reason_detail = NULL, state_changed_at = now(),
-                    driver = $6, memory_mb_boot = $7, memory_mb_ready = $8, memory_allocatable_mb = $9, cpus = $10, workload_memory_mb = $11, admitted_at = now(), ready_at = NULL, start_source = NULL
+                    driver = $6, memory_mb_boot = $7, memory_mb_ready = $8, memory_allocatable_mb = $9, cpus = $10, workload_memory_mb = $11, admitted_at = now(), ready_at = NULL, start_source = NULL,
+                    memory_peak_mb = NULL, memory_ready_peak_mb = NULL, memory_oom_kills = NULL
               WHERE claim_id = $1 AND state = ANY($5::text[])`,
             [claimId, n.cellId, n.leaseExpiresAt, n.hardExpiresAt, [...REBINDABLE_CLAIM_STATES], ...meteringValues(n.metering)],
         );

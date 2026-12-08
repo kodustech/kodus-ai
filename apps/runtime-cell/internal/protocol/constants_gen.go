@@ -56,6 +56,7 @@ const (
 	FeatureSecretToken           = "secretToken"
 	FeatureEnvironmentBindings   = "environmentBindings"
 	FeatureBrowserRefusal        = "browserRefusal"
+	FeatureClaimMemoryPeak       = "claimMemoryPeak"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -111,6 +112,7 @@ var CellFeatures = []string{
 	FeatureSecretToken,
 	FeatureEnvironmentBindings,
 	FeatureBrowserRefusal,
+	FeatureClaimMemoryPeak,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):
@@ -140,6 +142,7 @@ var HubAcceptedFeatures = []string{
 	FeatureBakeOutcome,
 	FeatureBuildManifests,
 	FeatureBrowserRefusal,
+	FeatureClaimMemoryPeak,
 }
 
 // ClaimScopedTypeNames is CLAIM_SCOPED_TYPES (libs/runtime/protocol/envelope.ts): the message types that act on one claim, whose envelope must name it (claimId).
@@ -148,6 +151,7 @@ var ClaimScopedTypeNames = []string{
 	"claim.acquire",
 	"claim.exercised",
 	"claim.failed",
+	"claim.memory",
 	"claim.progress",
 	"claim.ready",
 	"claim.release",

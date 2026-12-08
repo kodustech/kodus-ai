@@ -44,7 +44,7 @@ export { CELL_CERT_HOURS } from './enrollment/cell-identity.service';
 export { CellUnavailableError, ClaimScopeError } from './hub-types';
 export type { CellCredential, ClaimRef, HubLogLine, IssuedIdentity, PeerCert, SocketLike } from './hub-types';
 
-const CELL_TO_HUB: ReadonlySet<MessageType> = new Set(['hello', 'heartbeat', 'claim.ready', 'claim.failed', 'claim.progress', 'step.result', 'step.stream', 'blocked', 'egress.blocked', 'image.shared', 'image.bake_failed', 'toollayer.built', 'toollayer.failed', 'image.pushed', 'org.purged', 'ack', 'nack']);
+const CELL_TO_HUB: ReadonlySet<MessageType> = new Set(['hello', 'heartbeat', 'claim.ready', 'claim.failed', 'claim.progress', 'step.result', 'step.stream', 'blocked', 'egress.blocked', 'image.shared', 'image.bake_failed', 'toollayer.built', 'toollayer.failed', 'image.pushed', 'claim.memory', 'org.purged', 'ack', 'nack']);
 
 /** How often a heartbeat's memory is written to the cell's session when only committed moved. */
 const MEMORY_PERSIST_MS = 5 * 60_000;
@@ -402,6 +402,15 @@ export class CellHub {
             case 'org.purged': {
                 // Acknowledged only for an (org, cell) this hub asked; a frame nobody asked for is refused, as any unsolicited one.
                 if (this.orgPurges.onPurged(conn, msg as Envelope<'org.purged'>) === 'unasked') return this.connections.nack(conn, msg.id, 'unknown_org_purge', 'no org.purge was asked of this cell for that organization');
+                this.connections.ack(conn, msg.id);
+                return;
+            }
+            case 'claim.memory': {
+                // What a claim's memory came to, read by its cell at teardown (after the hub released it, so any state).
+                if (!conn.features.includes('claimMemoryPeak')) return this.connections.nack(conn, msg.id, 'feature_not_named', 'claim.memory is sent only by a cell whose hello names claimMemoryPeak');
+                const claim = msg.claimId ? await this.store.claim(msg.claimId) : null;
+                if (!claim || claim.cellId !== conn.cred.cellId) return this.connections.nack(conn, msg.id, 'unknown_claim', 'claim is not held by this cell');
+                await this.claims.recordMemoryUsed(claim, msg.body as MessageBody<'claim.memory'>);
                 this.connections.ack(conn, msg.id);
                 return;
             }

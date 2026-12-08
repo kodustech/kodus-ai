@@ -414,6 +414,30 @@ export class ClaimService {
         return true;
     }
 
+    /**
+     * claim.memory: what the claim's round used, kept on its row next to what admission counted (metering), and one
+     * log line with both, so the sizing of an environment can be read from its Runs. Numbers only.
+     */
+    async recordMemoryUsed(claim: ClaimRow, used: MessageBody<'claim.memory'>): Promise<boolean> {
+        const recorded = await this.store.recordClaimMemory(claim.claimId, claim.cellId, { peakMb: used.peakMb, ...(used.readyPeakMb !== undefined ? { readyPeakMb: used.readyPeakMb } : {}), oomKills: used.oomKills });
+        this.log('info', 'claim.memory', {
+            cellId: claim.cellId,
+            claimId: claim.claimId,
+            runId: claim.runId ?? undefined,
+            orgId: claim.orgId,
+            environmentId: claim.environmentId ?? undefined,
+            side: claim.side,
+            consumer: claim.consumer ?? undefined,
+            peakMb: used.peakMb,
+            readyPeakMb: used.readyPeakMb,
+            oomKills: used.oomKills,
+            countedBootMb: claim.metering?.bootMb ?? undefined,
+            countedReadyMb: claim.metering?.readyMb ?? undefined,
+            recorded,
+        });
+        return recorded;
+    }
+
     /** The violation recorded on a compromised claim (its signature), for a step that asks for it later. */
     async violationOf(claimId: string): Promise<string | undefined> {
         return (await this.store.claimBlockers([claimId])).find((b) => b.kind === 'security_violation')?.signature;

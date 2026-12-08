@@ -66,3 +66,18 @@ func TestActiveStepsAreSeparateFromCancellationAndDelivery(t *testing.T) {
 		t.Fatalf("released claim accepted work: %v", err)
 	}
 }
+
+// The largest working set the cell read while the claim was ready (claim.memory readyPeakMb): a read never lowers it,
+// and a negative read (none) changes nothing.
+func TestReadyWorkingSetKeepsTheLargestRead(t *testing.T) {
+	c := New("claim-1", protocol.ClaimAcquireBody{}, slog.Default(), time.Now())
+	if c.ReadyWorkingSetPeak() != 0 {
+		t.Fatalf("a claim read nothing yet: %d", c.ReadyWorkingSetPeak())
+	}
+	for _, b := range []int64{300, 900, 500, -1, 0} {
+		c.NoteReadyWorkingSet(b)
+	}
+	if c.ReadyWorkingSetPeak() != 900 {
+		t.Fatalf("peak %d, want 900", c.ReadyWorkingSetPeak())
+	}
+}

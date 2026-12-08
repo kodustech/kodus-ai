@@ -906,10 +906,15 @@ type HealthReader interface {
 	MachineHealth(ctx context.Context, ref MachineRef) (MachineHealth, error)
 }
 
-// MachineHealth is HealthReader's answer.
+// MachineHealth is HealthReader's answer. The memory fields read the claim's
+// whole budget (every machine of the claim): PeakBytes the most it ever held,
+// the build included (0: the kernel does not say), WorkingSetBytes what it
+// holds now less the file cache the kernel can drop.
 type MachineHealth struct {
-	Running  bool
-	OOMKills uint64
+	Running         bool
+	OOMKills        uint64
+	PeakBytes       int64
+	WorkingSetBytes int64
 }
 
 // CoverageFlusher has a Run's instrumented services write the V8 coverage

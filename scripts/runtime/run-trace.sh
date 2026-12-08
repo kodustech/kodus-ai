@@ -61,9 +61,11 @@ section "Claims (one per side; reason says why it ended)"
 q <<SQL
 select side, state, coalesce(reason,'-'), coalesce(left(reason_detail,60),''), 'cell '||coalesce(left(cell_id,24),'-'),
        'start='||coalesce(start_source,'-'), 'mem '||coalesce(memory_mb_ready,memory_mb_boot,0)||'MB',
+       -- What the claim really used (claim.memory, migration 77), read through to_jsonb so an older schema still works.
+       'used peak '||coalesce(to_jsonb(c)->>'memory_peak_mb','-')||'MB ready '||coalesce(to_jsonb(c)->>'memory_ready_peak_mb','-')||'MB oom '||coalesce(to_jsonb(c)->>'memory_oom_kills','-'),
        to_char(created_at,'HH24:MI:SS'), 'admitted '||coalesce(to_char(admitted_at,'HH24:MI:SS'),'-'),
        'ready '||coalesce(to_char(ready_at,'HH24:MI:SS'),'-'), 'released '||coalesce(to_char(released_at,'HH24:MI:SS'),'-')
-from runtime.runtime_claims where run_id='$RID' and org_id='$ORG' order by created_at;
+from runtime.runtime_claims c where run_id='$RID' and org_id='$ORG' order by created_at;
 SQL
 
 section "Blockers the cell reported (a boot timeout is not one: the hub makes it, see bootFailure in Report)"

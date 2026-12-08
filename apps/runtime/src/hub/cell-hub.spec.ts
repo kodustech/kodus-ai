@@ -596,6 +596,38 @@ describe('CellHub', () => {
         expect(violations).toContain('unknown_claim');
     });
 
+    it("keeps the memory a claim used at its end (claim.memory) on the claim row and logs it, from its own cell and a cell that names claimMemoryPeak only", async () => {
+        const { hub, store, logs, violations, connect, acquireOn } = setup();
+        const MEM = ['seedsCache', 'claimSize', 'egressAllow', 'poolMachineSize', 'authoredFiles', 'claimMemoryPeak'];
+        const a = await connect('cell-a', 'kodus', { features: MEM, maxClaimSize: { memoryMb: 65_536, cpus: 16 } });
+        const claim: any = await acquireOn(a, 'cell-a');
+        // The cell reads it while tearing the claim down, after the hub released it.
+        const rel = hub.release(ref(claim.claimId));
+        await tick();
+        const req = a.sock.last('claim.release');
+        if (req) await a.onMessage(frame('cell-a', 'ack', {}, { re: req.id }));
+        await rel;
+        await a.onMessage(frame('cell-a', 'claim.memory', { peakMb: 3_100, readyPeakMb: 1_450, oomKills: 0 }, { claimId: claim.claimId }));
+        expect(a.sock.last()).toMatchObject({ type: 'ack' });
+        expect((await store.claim(claim.claimId))?.memoryUsed).toEqual({ peakMb: 3_100, readyPeakMb: 1_450, oomKills: 0 });
+        expect(logs.find((l) => l.msg === 'claim.memory')).toMatchObject({ level: 'info', cellId: 'cell-a', claimId: claim.claimId, runId: 'run-1', environmentId: 'shop', peakMb: 3_100, readyPeakMb: 1_450, oomKills: 0 });
+
+        // Another cell's frame for that claim is refused and changes nothing.
+        const b = await connect('cell-b', 'customer', { features: MEM, maxClaimSize: { memoryMb: 65_536, cpus: 16 } });
+        await b.onMessage(frame('cell-b', 'claim.memory', { peakMb: 1, oomKills: 9 }, { claimId: claim.claimId }));
+        expect(violations).toContain('unknown_claim');
+        expect((await store.claim(claim.claimId))?.memoryUsed?.peakMb).toBe(3_100);
+    });
+
+    it('refuses claim.memory from a cell whose hello did not name claimMemoryPeak', async () => {
+        const { store, connect, acquireOn } = setup();
+        const a = await connect('cell-a');
+        const claim: any = await acquireOn(a, 'cell-a');
+        await a.onMessage(frame('cell-a', 'claim.memory', { peakMb: 3_100, oomKills: 0 }, { claimId: claim.claimId }));
+        expect(a.sock.last()).toMatchObject({ type: 'nack', body: { code: 'feature_not_named' } });
+        expect((await store.claim(claim.claimId))?.memoryUsed ?? null).toBeNull();
+    });
+
     it('handles the frames of one connection in order (hello is done before the next frame)', async () => {
         const { hub, violations } = setup();
         const sock = new FakeSocket();

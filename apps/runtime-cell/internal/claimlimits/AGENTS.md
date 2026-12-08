@@ -4,7 +4,7 @@ One cgroup v2 budget (memory, CPU, pids) for the whole container subtree of a cl
 
 ## Owns
 - The port: `limits.go` `Limits`, `Manager` (`Ensure`, `Verify`, `Remove`), `systemd.go` `Lifecycle` (adds `Resizer`, `PruneEmpty`, `RequireEmpty`, `Close`), `ErrUnavailable`.
-- Lowering a ready claim's memory: `resize.go` `Resizer` (`Lower`, `Usage`), `Usage.WorkingSetBytes` (memory.current less the file cache that is not shmem). The cgroupfs backend writes memory.max; the systemd one sets `MemoryMax` over D-Bus. Both read the result back.
+- Lowering a ready claim's memory: `resize.go` `Resizer` (`Lower`, `Usage`), `Usage.WorkingSetBytes` (memory.current less the file cache that is not shmem), `Usage.PeakBytes` (memory.peak, 0 on a kernel without it; the agent's claim.memory). The cgroupfs backend writes memory.max; the systemd one sets `MemoryMax` over D-Bus. Both read the result back.
 - The cgroupfs backend: `limits.go` `FS` over a dedicated, operator-delegated root; `fs_linux.go` `New` (directory descriptors, `O_NOFOLLOW`, bounded reads, a lock on the root).
 - The systemd backend: `systemd.go` `Systemd`, one slice per claim under the cell's root slice (`RootSliceName`), over one D-Bus connection (`systemd_linux.go` `NewSystemd`); `systemd_properties.go` the exact unit properties it writes and reads back.
 - Which parent a container may name: `ValidateParent` (cgroupfs path), `ValidateDockerParent` (that or a generated slice name), used by `dockercli` and `compose/sandbox` before any docker call.
