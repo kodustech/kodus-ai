@@ -386,6 +386,8 @@ export class RuntimePullRequestTriggerUseCase {
         const diffOf = async (o: OrgTeam, h: PullRequestHead) =>
             (diff ??= await this.git.getPullRequestDiff({ ...o, ...repo, prNumber: ev.prNumber, headSha: h.headSha }));
         const outcomes: Array<EnvironmentOutcome & { environmentId: string }> = [];
+        // Two environments can both have this repository as their primary: each Run then needs its own id.
+        const sharedPrimary = triggering.filter((m) => m.member.role === 'primary').length > 1;
         for (const membership of triggering) {
             // The PR repository controls enablement; the environment's primary supplies trigger rules.
             const outcome = await this.decideFor(
@@ -396,6 +398,7 @@ export class RuntimePullRequestTriggerUseCase {
                 diffOf,
                 facts,
                 enabled?.(membership.env.teamId, ev.repository.id),
+                sharedPrimary,
             );
             outcomes.push({ ...outcome, environmentId: membership.env.environmentId });
         }
@@ -415,6 +418,7 @@ export class RuntimePullRequestTriggerUseCase {
         diffOf: (orgTeam: OrgTeam, head: PullRequestHead) => Promise<PullRequestDiff>,
         facts: DecisionFacts,
         preference?: RuntimeReviewPreference,
+        sharedPrimary = false,
     ): Promise<EnvironmentOutcome> {
         const policyMode =
             typeof preference === 'object' && preference !== null
@@ -514,8 +518,8 @@ export class RuntimePullRequestTriggerUseCase {
         if (ofThis(await this.runs.findLive(key)).some((r) => r.headSha === head.headSha)) return { action: 'skipped', reason: 'already_running' };
 
         const triggerKind = ev.event === 'comment' ? 'comment' : 'pull_request';
-        // The environment the repository is the primary of keeps the id it always had; another one adds its own id.
-        const scope = member.role === 'primary' ? [] : [env.environmentId];
+        // The environment the repository is the only primary of keeps the id it always had; any other adds its own id.
+        const scope = member.role === 'primary' && !sharedPrimary ? [] : [env.environmentId];
         const runId =
             triggerKind === 'pull_request'
                 ? deterministicUuid('pull_request', ev.organizationId, ev.repository.id, ev.prNumber, head.headSha, ...scope)

@@ -354,6 +354,18 @@ describe('the PR trigger through membership', () => {
         expect((await t.targets.get(other.runId))!.workspace).toHaveLength(2);
     });
 
+    it('two environments with the same primary each get their own Run, neither keeps the bare runId', async () => {
+        const t = await triggerOf();
+        t.environments.rows.push(env({ environmentId: 'env-3' }));
+        await t.rows.add(member('env-3', REPO, 'acme/shop', { role: 'primary' }));
+        const outcome: any = await t.useCase.execute(event());
+        const ids = outcome.outcomes.map((o: any) => o.runId);
+        expect(new Set(ids).size).toBe(3);
+        const byEnv = Object.fromEntries(t.requested().map((r) => [r.environment.environmentId, r.runId]));
+        expect(byEnv['env-1']).toBe(deterministicUuid('pull_request', ORG, REPO, 7, SHA, 'env-1'));
+        expect(byEnv['env-3']).toBe(deterministicUuid('pull_request', ORG, REPO, 7, SHA, 'env-3'));
+    });
+
     it('a membership without triggers starts nothing in that environment', async () => {
         const t = await triggerOf({ shopTriggersEnv2: false });
         expect(await t.useCase.execute(event())).toMatchObject({ action: 'enqueued' });
