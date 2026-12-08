@@ -27,7 +27,7 @@ const skip = !endpoint || process.env.SKIP_INTEGRATION === 'true';
         RUNTIME_EVIDENCE_S3_PREFIX: `it-${randomUUID().slice(0, 8)}`,
         RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: process.env.RUNTIME_IT_S3_ACCESS_KEY_ID ?? 'minioadmin',
         RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: process.env.RUNTIME_IT_S3_SECRET_ACCESS_KEY ?? 'minioadmin',
-    });
+    }, 'RUNTIME_');
     const s3 = new S3ObjectClient(cfg);
     const store = new S3EvidenceStore(cfg, s3);
     const ev: RunEvidence = { organizationId: 'org-it', store, uploads: { presigner: store } };

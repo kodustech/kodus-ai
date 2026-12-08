@@ -169,7 +169,7 @@ describe('Budget', () => {
         expect(setup).toMatchObject({ perRun: 1_600_000, perPullRequest: Number.MAX_SAFE_INTEGER, perOrgPerDay: 3_000_000 });
         expect(decideBudget({ run: 210_000, pullRequest: 0, orgToday: 0 }, setup)).toEqual({ allowed: true, remaining: 1_390_000 });
         // An operator can still lower it, and without the knob a setup keeps the Run's ceiling.
-        expect(setupBudgetLimits(loadRuntimeApiConfig({ RUNTIME_LLM_MAX_TOKENS_PER_SETUP: '250000' }).llmBudget).perRun).toBe(250_000);
+        expect(setupBudgetLimits(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP: '250000' }).llmBudget).perRun).toBe(250_000);
         expect(setupBudgetLimits(limits).perRun).toBe(100);
     });
 });
@@ -177,10 +177,10 @@ describe('Budget', () => {
 describe("The worker's exercised-lines threshold, as the API shows it", () => {
     it('reads the same variable as the worker, 50 when unset, and the default for a value outside 0 to 100', () => {
         expect(loadRuntimeApiConfig({}).exercisedLinesThresholdPercent).toBe(50);
-        expect(loadRuntimeApiConfig({ RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT: '0' }).exercisedLinesThresholdPercent).toBe(0);
-        expect(loadRuntimeApiConfig({ RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT: '80' }).exercisedLinesThresholdPercent).toBe(80);
+        expect(loadRuntimeApiConfig({ API_RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT: '0' }).exercisedLinesThresholdPercent).toBe(0);
+        expect(loadRuntimeApiConfig({ API_RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT: '80' }).exercisedLinesThresholdPercent).toBe(80);
         for (const bad of ['101', '-1', 'half', '12.5']) {
-            expect(loadRuntimeApiConfig({ RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT: bad }).exercisedLinesThresholdPercent).toBe(50);
+            expect(loadRuntimeApiConfig({ API_RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT: bad }).exercisedLinesThresholdPercent).toBe(50);
         }
     });
 });

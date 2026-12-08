@@ -4,9 +4,9 @@
 // the ceiling. The cell bounds it once more with its own maximum.
 
 export interface RuntimePoolPlan {
-    /** Machines kept ready when the admin chose nothing (RUNTIME_POOL_DEFAULT_SIZE). */
+    /** Machines kept ready when the admin chose nothing (API_RUNTIME_POOL_DEFAULT_SIZE). */
     defaultSize: number;
-    /** The most an admin may choose (RUNTIME_POOL_MAX_SIZE). */
+    /** The most an admin may choose (API_RUNTIME_POOL_MAX_SIZE). */
     maxSize: number;
 }
 

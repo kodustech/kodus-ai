@@ -73,7 +73,7 @@ function modelGateway() {
     const { loadRuntimeApiConfig } = engine('libs/runtime/api/infrastructure/runtime-api.config.ts');
     const { signRunToken } = engine('libs/runtime/api/domain/run-token.ts');
     const { InMemoryRunProjectionStore } = engine('libs/runtime/run/testing/in-memory-run-projection.store.ts');
-    const config = loadRuntimeApiConfig({ RUNTIME_RUN_TOKEN_SECRET: crypto.randomBytes(32).toString('hex') });
+    const config = loadRuntimeApiConfig({ API_RUNTIME_RUN_TOKEN_SECRET: crypto.randomBytes(32).toString('hex') });
     const route = orgRouteOrExit(MODEL);
     countTokens();
     const projections = new InMemoryRunProjectionStore();

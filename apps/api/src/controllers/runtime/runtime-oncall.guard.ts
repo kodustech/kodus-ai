@@ -3,7 +3,7 @@ import { CanActivate, ExecutionContext, Injectable, NotFoundException } from '@n
 import { loadRuntimeApiConfig } from '@libs/runtime/api/infrastructure/runtime-api.config';
 
 /**
- * The Kodus on-call only (RUNTIME_ONCALL_USER_IDS). Anyone else gets 404: the
+ * The Kodus on-call only (API_RUNTIME_ONCALL_USER_IDS). Anyone else gets 404: the
  * ops routes are not part of the tenant API and do not announce themselves.
  * Runs after the global JWT guard, so `request.user` is the session user.
  */

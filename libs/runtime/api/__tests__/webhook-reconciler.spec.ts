@@ -402,10 +402,10 @@ describe('Lost-webhook reconciler', () => {
     it('its settings default to conservative values and refuse nonsense', () => {
         expect(loadWebhookReconcilerConfig({})).toEqual({ enabled: false, windowMs: 24 * HOUR, graceMs: 10 * 60_000, perOrgPerTick: 2, perTick: 10, repositoriesPerTick: 100 });
         const set = loadWebhookReconcilerConfig({
-            RUNTIME_WEBHOOK_RECONCILER_ENABLED: 'true',
-            RUNTIME_WEBHOOK_RECONCILER_WINDOW_MINUTES: '999999',
-            RUNTIME_WEBHOOK_RECONCILER_GRACE_MINUTES: '-3',
-            RUNTIME_WEBHOOK_RECONCILER_PER_ORG_PER_TICK: '1.5',
+            API_RUNTIME_WEBHOOK_RECONCILER_ENABLED: 'true',
+            API_RUNTIME_WEBHOOK_RECONCILER_WINDOW_MINUTES: '999999',
+            API_RUNTIME_WEBHOOK_RECONCILER_GRACE_MINUTES: '-3',
+            API_RUNTIME_WEBHOOK_RECONCILER_PER_ORG_PER_TICK: '1.5',
         });
         expect(set).toMatchObject({ enabled: true, windowMs: 7 * 24 * HOUR, graceMs: 10 * 60_000, perOrgPerTick: 2 });
     });

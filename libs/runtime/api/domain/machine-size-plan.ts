@@ -8,7 +8,7 @@
 import { MACHINE_SIZE_PRESETS, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 
 export interface RuntimeMachineSizePlan {
-    /** The largest preset an admin may choose (RUNTIME_MACHINE_SIZE_MAX). */
+    /** The largest preset an admin may choose (API_RUNTIME_MACHINE_SIZE_MAX). */
     maxPreset: MachineSizePreset;
 }
 

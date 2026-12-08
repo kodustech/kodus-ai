@@ -20,11 +20,12 @@ const env = (over: Record<string, string> = {}) => ({
 const minio = () =>
     loadS3EvidenceConfig(
         env({ RUNTIME_EVIDENCE_S3_ENDPOINT: 'http://minio:9000', RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT: 'http://localhost:9000', RUNTIME_EVIDENCE_S3_FORCE_PATH_STYLE: '1', RUNTIME_EVIDENCE_S3_PREFIX: 'rt' }),
+        'RUNTIME_',
     );
 
 describe('loadS3EvidenceConfig', () => {
     it('defaults to AWS virtual-hosted URLs in the region, with no prefix', () => {
-        const c = loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_REGION: 'sa-east-1' }));
+        const c = loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_REGION: 'sa-east-1' }), 'RUNTIME_');
         expect(c).toMatchObject({ bucket: 'kodus-evidence', region: 'sa-east-1', endpoint: 'https://s3.sa-east-1.amazonaws.com', publicEndpoint: 'https://s3.sa-east-1.amazonaws.com', forcePathStyle: false, prefix: '' });
         expect(s3ObjectLocation(c, 'a/b')).toEqual({ origin: 'https://kodus-evidence.s3.sa-east-1.amazonaws.com', path: '/a/b' });
     });
@@ -37,7 +38,7 @@ describe('loadS3EvidenceConfig', () => {
     });
 
     it('never shows the secret: not in JSON, a spread or inspect', () => {
-        const c = loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_SESSION_TOKEN: 'session-token-value' }));
+        const c = loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_SESSION_TOKEN: 'session-token-value' }), 'RUNTIME_');
         expect(c.credentials.secretAccessKey).toBe(SECRET);
         expect(c.credentials.sessionToken).toBe('session-token-value');
         for (const shown of [JSON.stringify(c), JSON.stringify({ ...c.credentials }), inspect(c, { depth: 5 })]) {
@@ -47,35 +48,53 @@ describe('loadS3EvidenceConfig', () => {
     });
 
     it('refuses a missing bucket or credential, a bad prefix and an endpoint with credentials', () => {
-        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_BUCKET: '' }))).toThrow('BUCKET');
-        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '' }))).toThrow('SECRET_ACCESS_KEY');
-        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_PREFIX: '../x' }))).toThrow('PREFIX');
-        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_PREFIX: 'a b' }))).toThrow('PREFIX');
-        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ENDPOINT: 'https://u:p@s3.example.com' }))).toThrow('ENDPOINT');
+        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_BUCKET: '' }), 'RUNTIME_')).toThrow('BUCKET');
+        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '' }), 'RUNTIME_')).toThrow('SECRET_ACCESS_KEY');
+        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_PREFIX: '../x' }), 'RUNTIME_')).toThrow('PREFIX');
+        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_PREFIX: 'a b' }), 'RUNTIME_')).toThrow('PREFIX');
+        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ENDPOINT: 'https://u:p@s3.example.com' }), 'RUNTIME_')).toThrow('ENDPOINT');
     });
 
     it("with no key, signs with the task role's credentials (ECS), never a static key", () => {
         const c = loadS3EvidenceConfig(
             env({ RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: '', RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '', AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: '/v2/credentials/abc' }),
+            'RUNTIME_',
         );
         expect(typeof (c.credentials as { ready?: unknown }).ready).toBe('function');
     });
 
     it("with no key and RUNTIME_EVIDENCE_S3_INSTANCE_ROLE, signs with the EC2 instance role's credentials", () => {
-        const c = loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: '', RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '', RUNTIME_EVIDENCE_S3_INSTANCE_ROLE: 'true' }));
+        const c = loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: '', RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '', RUNTIME_EVIDENCE_S3_INSTANCE_ROLE: 'true' }), 'RUNTIME_');
         expect(typeof (c.credentials as { ready?: unknown }).ready).toBe('function');
     });
 
     it('never falls back to the instance role unasked: on ECS on EC2 that is the host role, not the task role', () => {
-        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: '', RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '', RUNTIME_EVIDENCE_S3_INSTANCE_ROLE: 'false' }))).toThrow('ACCESS_KEY_ID');
+        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: '', RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '', RUNTIME_EVIDENCE_S3_INSTANCE_ROLE: 'false' }), 'RUNTIME_')).toThrow('ACCESS_KEY_ID');
     });
 
     it('a static key and the instance role together is refused, not one silently chosen', () => {
-        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_INSTANCE_ROLE: 'true' }))).toThrow('RUNTIME_EVIDENCE_S3_INSTANCE_ROLE');
+        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_INSTANCE_ROLE: 'true' }), 'RUNTIME_')).toThrow('RUNTIME_EVIDENCE_S3_INSTANCE_ROLE');
     });
 
     it('with no key and no task role, still refuses to start', () => {
-        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: '', RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '' }))).toThrow('ACCESS_KEY_ID');
+        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: '', RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '' }), 'RUNTIME_')).toThrow('ACCESS_KEY_ID');
+    });
+
+    it("the product backend reads its own API_RUNTIME_EVIDENCE_S3_* names, never the Runtime's", () => {
+        const api = loadS3EvidenceConfig(
+            {
+                API_RUNTIME_EVIDENCE_S3_BUCKET: 'product-evidence',
+                API_RUNTIME_EVIDENCE_S3_REGION: 'sa-east-1',
+                API_RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: 'AKIDREADONLY',
+                API_RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: SECRET,
+                API_RUNTIME_EVIDENCE_S3_PREFIX: 'ev',
+            },
+            'API_RUNTIME_',
+        );
+        expect(api).toMatchObject({ bucket: 'product-evidence', region: 'sa-east-1', prefix: 'ev/' });
+        expect(api.credentials.accessKeyId).toBe('AKIDREADONLY');
+        // The Runtime's names set and the product's unset: no fallback, the product stops naming its own variable.
+        expect(() => loadS3EvidenceConfig(env(), 'API_RUNTIME_')).toThrow('API_RUNTIME_EVIDENCE_S3_BUCKET');
     });
 });
 
@@ -87,7 +106,7 @@ describe('presigned evidence URLs', () => {
     it('a grant is a presigned POST of the staging key: its content type and its size ceiling are in the signed policy, and the cell protocol accepts it', () => {
         for (const [cfg, url] of [
             [minio(), 'http://localhost:9000/kodus-evidence'],
-            [loadS3EvidenceConfig(env()), 'https://kodus-evidence.s3.us-east-1.amazonaws.com/'],
+            [loadS3EvidenceConfig(env(), 'RUNTIME_'), 'https://kodus-evidence.s3.us-east-1.amazonaws.com/'],
         ] as const) {
             const g = presignEvidenceUpload(cfg, { ...at, type: 'screenshot-0', ttlSeconds: 600, now: NOW });
             const staging = evidenceStagingKey(cfg, evidenceKey({ ...at, type: 'screenshot-0' }));

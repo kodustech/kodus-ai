@@ -73,79 +73,79 @@ export type { RunProjectionStore };
 export interface RuntimeApiConfig {
     /**
      * Ed25519 private key the API signs preview grants with
-     * (RUNTIME_PREVIEW_GRANT_PRIVATE_KEY: PKCS8 PEM, or base64 of PKCS8 DER);
+     * (API_RUNTIME_PREVIEW_GRANT_PRIVATE_KEY: PKCS8 PEM, or base64 of PKCS8 DER);
      * the preview edge verifies them with the public key. Absent: no grant.
      */
     previewGrantPrivateKey?: string;
-    /** Dev only (RUNTIME_PREVIEW_PUBLIC_PORT): the local preview edge's port in the grant URL. */
+    /** Dev only (API_RUNTIME_PREVIEW_PUBLIC_PORT): the local preview edge's port in the grant URL. */
     previewPublicPort?: number;
     /**
-     * RUNTIME_PREVIEW_DOMAIN, as the worker reads it: previews are offered
+     * API_RUNTIME_PREVIEW_DOMAIN, as the worker reads it: previews are offered
      * (the Run page, the PR comment, the settings) only where it is set and
      * a grant key is, the "off until set" rule of decision 1.
      */
     previewDomain?: string;
     /** Trusted deployment origin advertised by the public A2A card; never request Host. */
     a2aBaseUrl?: string;
-    /** HMAC secret of the Run token (RUNTIME_RUN_TOKEN_SECRET). */
+    /** HMAC secret of the Run token (API_RUNTIME_RUN_TOKEN_SECRET). */
     runTokenSecret?: string;
-    /** HMAC secret shared with the evidence server (RUNTIME_EVIDENCE_SIGNING_SECRET). */
+    /** HMAC secret shared with the evidence server (API_RUNTIME_EVIDENCE_SIGNING_SECRET). */
     evidenceSigningSecret?: string;
-    /** Isolated origin of the evidence server (RUNTIME_EVIDENCE_BASE_URL). */
+    /** Isolated origin of the evidence server (API_RUNTIME_EVIDENCE_BASE_URL). */
     evidenceBaseUrl?: string;
     /**
      * Origin the API itself reads the file store's evidence server on
-     * (RUNTIME_EVIDENCE_SERVER_URL), when it differs from the one browsers get:
+     * (API_RUNTIME_EVIDENCE_SERVER_URL), when it differs from the one browsers get:
      * the worker's in-network address. Unset reads evidenceBaseUrl.
      */
     evidenceServerUrl?: string;
     evidenceTtlSeconds: number;
-    /** RUNTIME_EVIDENCE_STORE: file (the worker's evidence server, HMAC URLs) or s3 (presigned GETs of the bucket). */
+    /** API_RUNTIME_EVIDENCE_STORE: file (the worker's evidence server, HMAC URLs) or s3 (presigned GETs of the bucket). */
     evidenceStore?: 'file' | 's3';
     /** RUNTIME_EVIDENCE_S3_*, when the store is s3: a key that may only GetObject is enough. */
     evidenceS3?: S3EvidenceConfig;
     llmBudget: RuntimeLlmBudgetLimits;
     /** The plan's warm pool: default and ceiling per environment (RUNTIME_POOL_*). */
     pool: RuntimePoolPlan;
-    /** The plan's machine size ceiling per environment (RUNTIME_MACHINE_SIZE_MAX). */
+    /** The plan's machine size ceiling per environment (API_RUNTIME_MACHINE_SIZE_MAX). */
     machineSize: RuntimeMachineSizePlan;
-    /** RUNTIME_SUITE_CI: the PR's own events ask for the repository's e2e suite (CI mode, docs/runtime/e2e-suites.md section 11). Off by default. */
+    /** API_RUNTIME_SUITE_CI: the PR's own events ask for the repository's e2e suite (CI mode, docs/runtime/e2e-suites.md section 11). Off by default. */
     suiteCi?: boolean;
-    /** Kodus on-call users: global stop and managed cells (RUNTIME_ONCALL_USER_IDS). */
+    /** Kodus on-call users: global stop and managed cells (API_RUNTIME_ONCALL_USER_IDS). */
     oncallUserIds: string[];
-    /** Extra denylist entries on top of the Kodus default (RUNTIME_EGRESS_DENYLIST). */
+    /** Extra denylist entries on top of the Kodus default (API_RUNTIME_EGRESS_DENYLIST). */
     egressDenylist: string[];
     /** Long-poll wait of the stream route. */
     streamLongPollMs: number;
     streamPollIntervalMs: number;
     /**
      * Key that seals the repo and Run tokens the product hands the Runtime
-     * (RUNTIME_SECRET_SEAL_KEY, 32 bytes as hex or base64; sealed-secret.ts).
+     * (API_RUNTIME_SECRET_SEAL_KEY, 32 bytes as hex or base64; sealed-secret.ts).
      * Without it nothing that carries a token is enqueued.
      */
     secretSealKey?: string;
-    /** RUNTIME_STREAM_STORE: postgres (default, read with runtimeDatabaseReadUrl) or file (RUNTIME_STREAM_DIR). */
+    /** API_RUNTIME_STREAM_STORE: postgres (default, read with runtimeDatabaseReadUrl) or file (API_RUNTIME_STREAM_DIR). */
     streamStore?: 'file' | 'postgres';
-    /** Where the file Run streams live (RUNTIME_STREAM_DIR). */
+    /** Where the file Run streams live (API_RUNTIME_STREAM_DIR). */
     streamDir?: string;
-    /** Read-only URL of the Runtime Postgres (RUNTIME_DATABASE_READ_URL). */
+    /** Read-only URL of the Runtime Postgres (API_RUNTIME_DATABASE_READ_URL). */
     runtimeDatabaseReadUrl?: string;
     /**
-     * The host of each Kodus-managed shared cell, by cellId (RUNTIME_CELL_PRICES):
+     * The host of each Kodus-managed shared cell, by cellId (API_RUNTIME_CELL_PRICES):
      * what prices a Run's held memory on it (run-cost.ts). A cell absent here is not priced.
      */
     cellPrices?: Record<string, CellHostPrice>;
     /**
      * What one GB·min and one vCPU·min of machine time cost
-     * (RUNTIME_MACHINE_USD_PER_GB_MINUTE, RUNTIME_MACHINE_USD_PER_VCPU_MINUTE);
+     * (API_RUNTIME_MACHINE_USD_PER_GB_MINUTE, API_RUNTIME_MACHINE_USD_PER_VCPU_MINUTE);
      * 0, the default, is "no price set" and the usage report prices nothing with it.
      */
     machineUnitPrices?: MachineUnitPrices;
-    /** The org's machine minutes per UTC day the hub admits (RUNTIME_MACHINE_MINUTES_PER_ORG_DAY, shared with apps/runtime); 0 = unlimited. */
+    /** The org's machine minutes per UTC day the hub admits (API_RUNTIME_MACHINE_MINUTES_PER_ORG_DAY, the same value as the hub's RUNTIME_MACHINE_MINUTES_PER_ORG_DAY); 0 = unlimited. */
     machineMinutesPerOrgDay?: number;
     /**
-     * The worker's default exercised-lines threshold (RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT, shared with
-     * apps/runtime), 0..100: only shown here as the default an org that set none gets; the worker applies it.
+     * The worker's default exercised-lines threshold (API_RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT, the same value as
+     * the worker's RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT), 0..100: only shown here as the default an org that set none gets; the worker applies it.
      */
     exercisedLinesThresholdPercent?: number;
 }
@@ -784,7 +784,7 @@ export interface ProductEnvironment {
     poolUsage?: PoolUsage | null;
     /** The org's secrets in this environment's previews; absent: none (decision 4). */
     previewSecrets?: PreviewSecrets;
-    /** Run the e2e suite on every push as a CI check (docs/runtime/e2e-suites.md section 11); null or absent: the deployment's default (`RUNTIME_SUITE_CI`). */
+    /** Run the e2e suite on every push as a CI check (docs/runtime/e2e-suites.md section 11); null or absent: the deployment's default (`API_RUNTIME_SUITE_CI`). */
     suiteCi?: boolean | null;
     /**
      * The recipe a developer's own coding agent sent through a team key (env_recipe_submit, the Kodus CLI):
@@ -1073,7 +1073,7 @@ export class LlmBudgetBusyError extends Error {
     }
 }
 
-/** Kodus on-call users (RUNTIME_ONCALL_USER_IDS): global stop and managed cells. */
+/** Kodus on-call users (API_RUNTIME_ONCALL_USER_IDS): global stop and managed cells. */
 export const isKodusOncall = (config: Pick<RuntimeApiConfig, 'oncallUserIds'>, user: { uuid?: string } | undefined) =>
     !!user?.uuid && config.oncallUserIds.includes(user.uuid);
 

@@ -106,8 +106,8 @@ async function fixture() {
     const key = randomBytes(32),
         tokenSecret = randomBytes(32).toString('hex');
     const config = loadRuntimeApiConfig({
-        RUNTIME_RUN_TOKEN_SECRET: tokenSecret,
-        RUNTIME_SECRET_SEAL_KEY: key.toString('hex'),
+        API_RUNTIME_RUN_TOKEN_SECRET: tokenSecret,
+        API_RUNTIME_SECRET_SEAL_KEY: key.toString('hex'),
     });
     const projection = run({ state: 'testing' });
     const runs = await storeWith(projection);

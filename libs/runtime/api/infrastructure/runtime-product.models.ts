@@ -74,7 +74,7 @@ export class RuntimeEnvironmentModel extends CoreModel {
     @Column({ name: 'preview_secrets', type: 'varchar', length: 8, default: 'none' })
     previewSecrets: PreviewSecrets;
 
-    /** Run the e2e suite on every push as a CI check (docs/runtime/e2e-suites.md section 11); null: the deployment's default (RUNTIME_SUITE_CI). */
+    /** Run the e2e suite on every push as a CI check (docs/runtime/e2e-suites.md section 11); null: the deployment's default (API_RUNTIME_SUITE_CI). */
     @Column({ name: 'suite_ci', type: 'boolean', nullable: true })
     suiteCi: boolean | null;
 

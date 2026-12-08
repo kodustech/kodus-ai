@@ -35,8 +35,8 @@ describe('which sandbox a deployment runs', () => {
             'an E2B key, in auto',
             {
                 API_E2B_KEY: 'k',
-                RUNTIME_SANDBOX_URL: 'http://rt:7000',
-                RUNTIME_SECRET_SEAL_KEY: SEAL,
+                API_RUNTIME_SANDBOX_URL: 'http://rt:7000',
+                API_RUNTIME_SECRET_SEAL_KEY: SEAL,
             },
             E2BSandboxService,
         ],
@@ -44,8 +44,8 @@ describe('which sandbox a deployment runs', () => {
             // The cell serves the Runtime's release track only: auto never moves every org's review onto it.
             'the runtime sandbox URL and the seal key, in auto, stays local',
             {
-                RUNTIME_SANDBOX_URL: 'http://rt:7000',
-                RUNTIME_SECRET_SEAL_KEY: SEAL,
+                API_RUNTIME_SANDBOX_URL: 'http://rt:7000',
+                API_RUNTIME_SECRET_SEAL_KEY: SEAL,
             },
             LocalSandboxService,
         ],
@@ -53,16 +53,16 @@ describe('which sandbox a deployment runs', () => {
             'runtime by name, through the runtime sandbox URL',
             {
                 SANDBOX_PROVIDER: 'runtime',
-                RUNTIME_SANDBOX_URL: 'http://rt:7000',
-                RUNTIME_SECRET_SEAL_KEY: SEAL,
+                API_RUNTIME_SANDBOX_URL: 'http://rt:7000',
+                API_RUNTIME_SECRET_SEAL_KEY: SEAL,
             },
             RuntimeRoutedSandboxProvider,
         ],
         [
             'only the env-session URL, in auto (it says nothing about sandboxes)',
             {
-                RUNTIME_ENV_SESSION_URL: 'http://rt:7000',
-                RUNTIME_SECRET_SEAL_KEY: SEAL,
+                API_RUNTIME_ENV_SESSION_URL: 'http://rt:7000',
+                API_RUNTIME_SECRET_SEAL_KEY: SEAL,
             },
             LocalSandboxService,
         ],
@@ -71,8 +71,8 @@ describe('which sandbox a deployment runs', () => {
             'local by name, with the runtime configured',
             {
                 SANDBOX_PROVIDER: 'local',
-                RUNTIME_SANDBOX_URL: 'http://rt:7000',
-                RUNTIME_SECRET_SEAL_KEY: SEAL,
+                API_RUNTIME_SANDBOX_URL: 'http://rt:7000',
+                API_RUNTIME_SECRET_SEAL_KEY: SEAL,
             },
             LocalSandboxService,
         ],
@@ -80,8 +80,8 @@ describe('which sandbox a deployment runs', () => {
             'runtime by name, reached through the env-session URL',
             {
                 SANDBOX_PROVIDER: 'runtime',
-                RUNTIME_ENV_SESSION_URL: 'http://rt:7000',
-                RUNTIME_SECRET_SEAL_KEY: SEAL,
+                API_RUNTIME_ENV_SESSION_URL: 'http://rt:7000',
+                API_RUNTIME_SECRET_SEAL_KEY: SEAL,
             },
             RuntimeRoutedSandboxProvider,
         ],
@@ -104,7 +104,7 @@ describe('which sandbox a deployment runs', () => {
     ])('runtime by name, with %s: the Runtime for admitted orgs, else what auto picks', (_name, extra, fallback) => {
         const admission = { isEnabledFor: async () => true };
         const p = selectSandboxProvider(
-            conf({ SANDBOX_PROVIDER: 'runtime', RUNTIME_SANDBOX_URL: 'http://rt:7000', RUNTIME_SECRET_SEAL_KEY: SEAL, ...extra }),
+            conf({ SANDBOX_PROVIDER: 'runtime', API_RUNTIME_SANDBOX_URL: 'http://rt:7000', API_RUNTIME_SECRET_SEAL_KEY: SEAL, ...extra }),
             undefined,
             admission,
         ) as any;
@@ -116,7 +116,7 @@ describe('which sandbox a deployment runs', () => {
 
     it('runtime by name without a gate admits nobody', async () => {
         const p = selectSandboxProvider(
-            conf({ SANDBOX_PROVIDER: 'runtime', RUNTIME_SANDBOX_URL: 'http://rt:7000', RUNTIME_SECRET_SEAL_KEY: SEAL }),
+            conf({ SANDBOX_PROVIDER: 'runtime', API_RUNTIME_SANDBOX_URL: 'http://rt:7000', API_RUNTIME_SECRET_SEAL_KEY: SEAL }),
         ) as any;
         await expect(p.admission.isEnabledFor('org-1')).resolves.toBe(false);
     });

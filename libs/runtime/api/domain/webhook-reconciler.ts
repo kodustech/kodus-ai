@@ -17,7 +17,7 @@ export const RUNTIME_RECONCILED_HEAD_STORE = Symbol.for('RuntimeApi.ReconciledHe
 export const RECONCILED_PLATFORMS: readonly PlatformType[] = [PlatformType.GITHUB];
 
 export interface WebhookReconcilerConfig {
-    /** Off unless RUNTIME_WEBHOOK_RECONCILER_ENABLED=true. */
+    /** Off unless API_RUNTIME_WEBHOOK_RECONCILER_ENABLED=true. */
     enabled: boolean;
     /** A PR not updated within this window is left alone: its head is older than the window. */
     windowMs: number;

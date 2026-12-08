@@ -14,9 +14,9 @@ type Fetch = (url: string, init: { method: 'GET'; redirect: 'error'; signal: Abo
 
 /**
  * The bytes of one evidence key, read by the API itself: a presigned GET of
- * the bucket on the endpoint this process calls (RUNTIME_EVIDENCE_S3_ENDPOINT),
- * or a signed URL of the worker's evidence server (RUNTIME_EVIDENCE_SERVER_URL,
- * else RUNTIME_EVIDENCE_BASE_URL). The URL never leaves the
+ * the bucket on the endpoint this process calls (API_RUNTIME_EVIDENCE_S3_ENDPOINT),
+ * or a signed URL of the worker's evidence server (API_RUNTIME_EVIDENCE_SERVER_URL,
+ * else API_RUNTIME_EVIDENCE_BASE_URL). The URL never leaves the
  * API, redirects are refused, and the body is cut off past `maxBytes`.
  */
 export class HttpEvidenceObjectReader implements EvidenceObjectReader {

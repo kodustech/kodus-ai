@@ -30,7 +30,7 @@ const HEADERS = {
 
 export interface EvidenceServerOptions {
     store: Pick<EvidenceStore, 'get'> & Partial<Pick<EvidenceStore, 'put'>>;
-    /** RUNTIME_EVIDENCE_SIGNING_SECRET, shared with the API only. */
+    /** RUNTIME_EVIDENCE_SIGNING_SECRET, shared with the API only (its API_RUNTIME_EVIDENCE_SIGNING_SECRET). */
     secret: string;
     now?: () => Date;
     /** Accept PUT with an upload grant (needs a store that can put). */

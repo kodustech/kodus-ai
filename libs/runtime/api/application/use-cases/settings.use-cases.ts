@@ -140,7 +140,7 @@ export class GetRuntimeMachineMinutesUseCase {
 
 /**
  * PATCH /runtime/settings/machine-minutes { minutesPerDay: positive integer | null } — org admin (spec v18 PR 2).
- * The org's own daily machine minutes lower the deployment's RUNTIME_MACHINE_MINUTES_PER_ORG_DAY, never raise it;
+ * The org's own daily machine minutes lower the deployment's API_RUNTIME_MACHINE_MINUTES_PER_ORG_DAY, never raise it;
  * null goes back to the deployment's. It reaches the hub as runtime.org.machine_minutes_changed (the Runtime
  * Postgres is the hub's; the API only reads it), so the hub applies it from the next claim round.
  */

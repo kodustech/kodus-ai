@@ -63,7 +63,7 @@ export function forkRunMaxTokens(perRun: number): number {
 
 /**
  * What every fork Run of an org may spend together in a UTC day: the deployment's
- * RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY (never above the org's day), else a quarter of
+ * API_RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY (never above the org's day), else a quarter of
  * the org's day (after its own Settings budget), so forks opened by anyone cannot
  * spend the org's whole day.
  */

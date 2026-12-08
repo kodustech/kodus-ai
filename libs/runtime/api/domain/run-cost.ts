@@ -12,7 +12,7 @@ import { type RuntimeLlmAgent, type RuntimeLlmSpendRow, sumLlmSpend } from './ll
 //     / the MB the cell may commit to claims × the host's US$/h. Time spent
 //     waiting for room holds nothing and costs nothing (the hub records a
 //     claim only once it is admitted). The host's US$/h is its list price on
-//     a Kodus cell (RUNTIME_CELL_PRICES, else the price the fleet recorded for the host the cell runs on), and on the org's own cell the price
+//     a Kodus cell (API_RUNTIME_CELL_PRICES, else the price the fleet recorded for the host the cell runs on), and on the org's own cell the price
 //     per host-hour the org set in Runtime settings (none set: not priced);
 //   - an aws-ec2 cell (one VM per claim): the Run's wall time times the list
 //     price of the machines the cell is sized with.
@@ -96,7 +96,7 @@ export interface CellHostPrice {
  * type. Same price in us-east-1 and us-east-2 (Ohio, where the dev cell runs).
  * Source: AWS EC2 On-Demand pricing (aws.amazon.com/ec2/pricing/on-demand),
  * checked 2026-11-07 (instances.vantage.sh/aws/ec2/t4g.xlarge: US$ 0.1344/h,
- * 4 vCPU, 16 GiB). A cell named in RUNTIME_CELL_PRICES with only its
+ * 4 vCPU, 16 GiB). A cell named in API_RUNTIME_CELL_PRICES with only its
  * instance type takes its price from here.
  */
 export const CELL_HOST_LIST_PRICES: Readonly<Record<string, number>> = {
@@ -289,7 +289,7 @@ export function estimateRunCost(args: {
     machinePrices?: RuntimeMachinePrices;
     /** The Run's claim rounds as the hub recorded them; undefined when they could not be read. */
     claims?: RunClaimUsage[];
-    /** The host price of a Kodus-managed cell (RUNTIME_CELL_PRICES); null when the product has none for it. */
+    /** The host price of a Kodus-managed cell (API_RUNTIME_CELL_PRICES); null when the product has none for it. */
     cellPriceOf?: (cellId: string) => CellHostPrice | null;
     /** The org's own hosts at the price it set; absent: a customer cell's machines are not priced. */
     ownHostPrice?: OwnHostPrice;
@@ -346,7 +346,7 @@ function llmCost(spend: readonly RuntimeLlmSpendRow[] | undefined): RuntimeRunCo
 }
 
 /**
- * The price of a Kodus-managed cell: the static map first (RUNTIME_CELL_PRICES), else the price of the fleet host the
+ * The price of a Kodus-managed cell: the static map first (API_RUNTIME_CELL_PRICES), else the price of the fleet host the
  * cell runs on, which the fleet recorded (a fleet host's cell has a fresh id per Run, so no map can name it).
  */
 function kodusCellPriceOf(claims: readonly RunClaimUsage[], fromMap: ((cellId: string) => CellHostPrice | null) | undefined): (cellId: string) => CellHostPrice | null {

@@ -23,7 +23,7 @@ export interface RuntimeSettingsView {
     tokenBudgetPerDay: number | null;
     /** The org's own exercised-lines threshold, 0..100 (0: never held back); null: the default below applies. */
     exercisedLinesThresholdPercent: number | null;
-    /** The deployment's threshold (RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT), what an org that set none gets. */
+    /** The deployment's threshold (the API's API_RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT, the worker's RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT), what an org that set none gets. */
     exercisedLinesThresholdDefaultPercent: number;
     /**
      * US$ one hour of the org's own host costs; with it, the machine time of

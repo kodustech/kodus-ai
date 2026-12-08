@@ -628,7 +628,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
         releaseVersion: workflowReleaseOf(releaseVersion, plannerHost),
         evidence: {
             store: evidenceStore,
-            ...(evidenceStore === 's3' ? { s3: loadS3EvidenceConfig(env) } : {}),
+            ...(evidenceStore === 's3' ? { s3: loadS3EvidenceConfig(env, 'RUNTIME_') } : {}),
             dir: env.RUNTIME_EVIDENCE_DIR || undefined,
             port: evidencePort,
             secret: env.RUNTIME_EVIDENCE_SIGNING_SECRET || undefined,
@@ -799,7 +799,7 @@ export interface PreviewEdgeConfig {
 
 /**
  * The grant's public key as the PEM itself, the base64 of the PEM, or the
- * base64 of its SPKI DER (the API's RUNTIME_PREVIEW_GRANT_PRIVATE_KEY takes
+ * base64 of its SPKI DER (the API's API_RUNTIME_PREVIEW_GRANT_PRIVATE_KEY takes
  * PKCS8 the same ways); returned as PEM.
  */
 function publicKeyPemOf(name: string, raw: string): string {

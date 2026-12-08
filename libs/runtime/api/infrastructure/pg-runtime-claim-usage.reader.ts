@@ -30,7 +30,7 @@ const iso = (d: Date | null) => (d ? new Date(d).toISOString() : null);
  * query for the whole page, org-scoped, on runtime_claims_run_idx. A claim on a
  * fleet host's cell also carries that host's price (runtime_cells.host_id ->
  * runtime_hosts.usd_per_hour, from the pool's price.usdPerHostHour). Without
- * RUNTIME_DATABASE_READ_URL it fails with 503, as every Runtime read does (the
+ * API_RUNTIME_DATABASE_READ_URL it fails with 503, as every Runtime read does (the
  * Run cost then leaves the machine time unpriced).
  */
 export class PgRuntimeClaimUsageReader implements RuntimeClaimUsageReader {

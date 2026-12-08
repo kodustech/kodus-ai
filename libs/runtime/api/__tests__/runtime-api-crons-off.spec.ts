@@ -3,7 +3,7 @@ import { RuntimePullRequestSessionSweepCron } from '../infrastructure/runtime-pr
 import { RuntimeProductRetentionCron } from '../infrastructure/runtime-product-retention.cron';
 
 // The API imports the Runtime module on every deployment. A deployment that
-// does not run the Runtime (RUNTIME_ENABLED off, the worker's own switch) runs
+// does not run the Runtime (API_RUNTIME_ENABLED off, the worker's own switch) runs
 // none of its crons: no lock, no read, no error line every tick.
 describe('the Runtime crons of the API', () => {
     const saved = { ...process.env };
@@ -26,7 +26,7 @@ describe('the Runtime crons of the API', () => {
     };
 
     it('do nothing with the Runtime off', async () => {
-        process.env.RUNTIME_ENABLED = 'false';
+        process.env.API_RUNTIME_ENABLED = 'false';
         const t = crons();
         await t.sweepCron.handleCron();
         await t.poolCron.handleCron();
@@ -37,7 +37,7 @@ describe('the Runtime crons of the API', () => {
     });
 
     it('run with the Runtime on', async () => {
-        process.env.RUNTIME_ENABLED = 'true';
+        process.env.API_RUNTIME_ENABLED = 'true';
         const t = crons();
         await t.sweepCron.handleCron();
         await t.poolCron.handleCron();

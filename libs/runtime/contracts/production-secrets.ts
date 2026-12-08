@@ -5,7 +5,9 @@
 // notes; the worker's seal key has its own check, 61f12013d).
 
 export const DEV_ONLY_SECRETS: Readonly<Record<string, string>> = {
-    RUNTIME_RUN_TOKEN_SECRET: 'dev-only-runtime-run-token-secret-0000',
+    // The API's names (API_RUNTIME_*) and the runtime-worker's (RUNTIME_*): the same dev value on both sides.
+    API_RUNTIME_RUN_TOKEN_SECRET: 'dev-only-runtime-run-token-secret-0000',
+    API_RUNTIME_EVIDENCE_SIGNING_SECRET: 'dev-only-runtime-evidence-signing-secret-000000',
     RUNTIME_EVIDENCE_SIGNING_SECRET: 'dev-only-runtime-evidence-signing-secret-000000',
 };
 

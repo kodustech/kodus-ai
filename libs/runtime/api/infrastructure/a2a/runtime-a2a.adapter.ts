@@ -37,7 +37,7 @@ import {
 } from '../../domain/external-findings';
 import { checkedA2AWire } from './runtime-a2a.validation';
 
-export const RUNTIME_A2A_BASE_URL = Symbol.for('RuntimeApi.A2ABaseUrl');
+export const API_RUNTIME_A2A_BASE_URL = Symbol.for('RuntimeApi.A2ABaseUrl');
 const PRINCIPAL = 'runtime.external.principal';
 
 const taskStates = {
@@ -151,7 +151,7 @@ export class RuntimeA2AAdapter {
     constructor(
         @Inject(RUNTIME_EXTERNAL_FINDINGS)
         private readonly findings: ExternalFindingsPort,
-        @Inject(RUNTIME_A2A_BASE_URL)
+        @Inject(API_RUNTIME_A2A_BASE_URL)
         private readonly baseUrl: string | undefined,
     ) {}
 

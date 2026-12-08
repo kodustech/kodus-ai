@@ -6,7 +6,7 @@ import type { DefaultBranchHead, OrgTeam, RuntimeGitPort, RuntimeRepoTokenIssuer
 // JSON file instead of the Git platform, so a local stack can run setups,
 // /mcp/env sessions and recipe PRs end to end against a tarball stub and a
 // local cell, without a real GitHub installation. Selected by
-// RUNTIME_DEV_GIT_STUB_FILE and refused under NODE_ENV=production.
+// API_RUNTIME_DEV_GIT_STUB_FILE and refused under NODE_ENV=production.
 //
 // File: { "repos": { "<repositoryId>": { "branch": "main", "sha": "<40 hex>", "files": { "<path>": "<text>" } } } }
 // Pull requests it "opens" are appended to <file>.prs.jsonl.
@@ -16,9 +16,9 @@ export const DEV_STUB_DOWNLOAD_TOKEN = 'stub-download-token';
 type StubRepo = { branch: string; sha: string; files?: Record<string, string> };
 
 export function devGitStubFile(env: NodeJS.ProcessEnv = process.env): string | undefined {
-    const file = env.RUNTIME_DEV_GIT_STUB_FILE?.trim();
+    const file = env.API_RUNTIME_DEV_GIT_STUB_FILE?.trim();
     if (!file) return undefined;
-    if (env.NODE_ENV === 'production') throw new Error('RUNTIME_DEV_GIT_STUB_FILE is a dev-only switch and is refused in production');
+    if (env.NODE_ENV === 'production') throw new Error('API_RUNTIME_DEV_GIT_STUB_FILE is a dev-only switch and is refused in production');
     return file;
 }
 

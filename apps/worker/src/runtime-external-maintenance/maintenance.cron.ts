@@ -39,7 +39,7 @@ export interface ExternalMaintenanceOptions {
 /** The worker module passes its process environment (read at boot, worker.module.ts). */
 export function isExternalMaintenanceEnabled(env: NodeJS.ProcessEnv): boolean {
     return ['true', '1'].includes(
-        env.RUNTIME_EXTERNAL_MAINTENANCE_ENABLED?.trim().toLowerCase() ?? '',
+        env.API_RUNTIME_EXTERNAL_MAINTENANCE_ENABLED?.trim().toLowerCase() ?? '',
     );
 }
 

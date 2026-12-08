@@ -236,7 +236,7 @@ import { RuntimeTemplateSetupRequests } from './application/template-setup-reque
 import { PgExternalStopReader } from './infrastructure/pg-external-stop.reader';
 import { PgKeptCheckResultsReader } from './infrastructure/pg-kept-check-results.reader';
 import { TypeOrmKeptCheckStore } from './infrastructure/typeorm-kept-checks.store';
-import { RUNTIME_A2A_BASE_URL, RuntimeA2AAdapter } from './infrastructure/a2a/runtime-a2a.adapter';
+import { API_RUNTIME_A2A_BASE_URL, RuntimeA2AAdapter } from './infrastructure/a2a/runtime-a2a.adapter';
 import { RuntimeA2ABearerGuard } from './infrastructure/a2a/runtime-a2a.guard';
 import {
     CreateRuntimeSecretUseCase,
@@ -392,7 +392,7 @@ const useCases = [
             },
         },
         { provide: RUNTIME_CLOCK, useValue: () => new Date() },
-        // The Run projection, the setups and the lessons: the Runtime Postgres, read-only (RUNTIME_DATABASE_READ_URL).
+        // The Run projection, the setups and the lessons: the Runtime Postgres, read-only (API_RUNTIME_DATABASE_READ_URL).
         {
             provide: PgSuiteFlowsStore, inject:[RuntimeReadDb],useFactory:(db:RuntimeReadDb)=>new PgSuiteFlowsStore(db),
         },
@@ -475,7 +475,7 @@ const useCases = [
         // Deletes the org's Runtime data when the product deletes the organization (libs/organization OrganizationService).
         OrganizationDeletedPurgeListener,
         {
-            // The org secrets' store (docs/runtime/sandbox.md): OpenBao when RUNTIME_OPENBAO_ADDR is set, else none.
+            // The org secrets' store (docs/runtime/sandbox.md): OpenBao when API_RUNTIME_OPENBAO_ADDR is set, else none.
             provide: RUNTIME_SECRET_VAULT,
             useFactory: () => {
                 const config = loadOpenBaoSecretVaultConfig();
@@ -494,8 +494,8 @@ const useCases = [
         {
             provide: RUNTIME_RUN_STREAM_STORE,
             inject: [RUNTIME_API_CONFIG, RuntimeReadDb],
-            // Postgres by default (read-only URL); the file volume only when RUNTIME_STREAM_STORE=file, or as the
-            // cutover read of a Run written before the switch while RUNTIME_STREAM_DIR is still set.
+            // Postgres by default (read-only URL); the file volume only when API_RUNTIME_STREAM_STORE=file, or as the
+            // cutover read of a Run written before the switch while API_RUNTIME_STREAM_DIR is still set.
             useFactory: (config: RuntimeApiConfig, db: RuntimeReadDb) =>
                 config.streamStore === 'file'
                     ? new FileRunStreamStore(config.streamDir || '/tmp/kody-runtime-streams')
@@ -518,7 +518,7 @@ const useCases = [
         },
         CodeManagementRuntimeGitAdapter,
         CodeManagementRepoTokenIssuer,
-        // RUNTIME_DEV_GIT_STUB_FILE (dev and e2e only, refused in production): Git answered from a file.
+        // API_RUNTIME_DEV_GIT_STUB_FILE (dev and e2e only, refused in production): Git answered from a file.
         {
             provide: RUNTIME_GIT_PORT,
             inject: [CodeManagementRuntimeGitAdapter],
@@ -689,7 +689,7 @@ const useCases = [
         ExternalFindingsService,
         { provide: RUNTIME_EXTERNAL_FINDINGS, useExisting: ExternalFindingsService },
         {
-            provide: RUNTIME_A2A_BASE_URL,
+            provide: API_RUNTIME_A2A_BASE_URL,
             inject: [RUNTIME_API_CONFIG],
             useFactory: (config: RuntimeApiConfig) => config.a2aBaseUrl,
         },

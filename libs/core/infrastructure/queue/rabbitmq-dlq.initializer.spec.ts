@@ -78,14 +78,14 @@ describe('RabbitMQDLQInitializer', () => {
         ch.assertQueue.mock.calls.some((c: unknown[]) => String(c[0]).startsWith('workflow.jobs.runtime_retry.')) ||
         ch.binds.some(([q, ex]) => runtimeExchanges.includes(ex) || q.startsWith('workflow.jobs.runtime_retry.'));
     const withRuntime = (value: string | undefined, fn: () => Promise<void>) => async () => {
-        const before = process.env.RUNTIME_ENABLED;
-        if (value === undefined) delete process.env.RUNTIME_ENABLED;
-        else process.env.RUNTIME_ENABLED = value;
+        const before = process.env.API_RUNTIME_ENABLED;
+        if (value === undefined) delete process.env.API_RUNTIME_ENABLED;
+        else process.env.API_RUNTIME_ENABLED = value;
         try {
             await fn();
         } finally {
-            if (before === undefined) delete process.env.RUNTIME_ENABLED;
-            else process.env.RUNTIME_ENABLED = before;
+            if (before === undefined) delete process.env.API_RUNTIME_ENABLED;
+            else process.env.API_RUNTIME_ENABLED = before;
         }
     };
 

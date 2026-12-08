@@ -18,10 +18,10 @@ function world(o: { suiteCi?: boolean; env?: object | null } = {}) {
 }
 
 describe('the suite config of the product', () => {
-    it('is off unless RUNTIME_SUITE_CI is true', () => {
+    it('is off unless API_RUNTIME_SUITE_CI is true', () => {
         expect(loadRuntimeApiConfig({} as NodeJS.ProcessEnv).suiteCi).toBe(false);
-        expect(loadRuntimeApiConfig({ RUNTIME_SUITE_CI: 'true' } as unknown as NodeJS.ProcessEnv).suiteCi).toBe(true);
-        expect(loadRuntimeApiConfig({ RUNTIME_SUITE_CI: '1' } as unknown as NodeJS.ProcessEnv).suiteCi).toBe(false);
+        expect(loadRuntimeApiConfig({ API_RUNTIME_SUITE_CI: 'true' } as unknown as NodeJS.ProcessEnv).suiteCi).toBe(true);
+        expect(loadRuntimeApiConfig({ API_RUNTIME_SUITE_CI: '1' } as unknown as NodeJS.ProcessEnv).suiteCi).toBe(false);
     });
 });
 

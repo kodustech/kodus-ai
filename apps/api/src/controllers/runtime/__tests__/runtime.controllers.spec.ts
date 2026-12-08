@@ -239,7 +239,7 @@ describe('Runtime controllers over HTTP', () => {
     };
 
     beforeAll(async () => {
-        process.env.RUNTIME_ONCALL_USER_IDS = 'oncall-1';
+        process.env.API_RUNTIME_ONCALL_USER_IDS = 'oncall-1';
         passport.use(
             'jwt',
             new JwtStrategy({ jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(), secretOrKey: JWT_SECRET }, (payload: any, cb: any) =>
@@ -509,7 +509,7 @@ describe('Runtime controllers over HTTP', () => {
 
     afterAll(async () => {
         passport.unuse('jwt');
-        delete process.env.RUNTIME_ONCALL_USER_IDS;
+        delete process.env.API_RUNTIME_ONCALL_USER_IDS;
         await app?.close();
     });
 

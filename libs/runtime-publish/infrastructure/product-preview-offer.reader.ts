@@ -8,7 +8,7 @@ import type { PreviewOfferReader } from '../domain/runtime-publish.ports';
  * The preview a Run's comment offers (docs/runtime/preview-urls.md §8.1),
  * from the product Postgres: the org's runtime_settings.preview, with the
  * defaults for a row without it. Nothing where this process has no
- * RUNTIME_PREVIEW_DOMAIN (the same "off until set" rule as the worker), nor
+ * API_RUNTIME_PREVIEW_DOMAIN (the same "off until set" rule as the worker), nor
  * for an org that turned previews off. A fork's PR side is offered only when
  * the org allows fork previews; the comment says so otherwise.
  */

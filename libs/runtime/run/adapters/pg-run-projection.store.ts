@@ -15,7 +15,7 @@ import type { SqlQuery } from './pg-sql';
 // The Run projection in the Runtime Postgres (runtime.runtime_runs, docs §8).
 // The runtime-worker writes it from the DBOS step of each transition; the API
 // and the product worker read it with the read-only role
-// (RUNTIME_DATABASE_READ_URL). The DBOS workflow stays the source of truth.
+// (API_RUNTIME_DATABASE_READ_URL). The DBOS workflow stays the source of truth.
 
 export const RUNTIME_RUNS_TABLE = 'runtime.runtime_runs';
 

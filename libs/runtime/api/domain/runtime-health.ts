@@ -113,7 +113,7 @@ export interface RuntimeHealth {
 const DAY = 86_400_000;
 /** Six decimals, as the usage report's US$. */
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
-const UNREADABLE = 'The Runtime database is not readable from here (RUNTIME_DATABASE_READ_URL).';
+const UNREADABLE = 'The Runtime database is not readable from here (API_RUNTIME_DATABASE_READ_URL).';
 
 function bootWeek(runs: HealthRun[], from: number, to: number) {
     const ms = runs.filter((r) => r.bootMs !== null && Date.parse(r.requestedAt) >= from && Date.parse(r.requestedAt) < to).map((r) => r.bootMs! / 60_000);

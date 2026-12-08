@@ -9,7 +9,7 @@ const isUndefinedSchema = (e: unknown) => ['42P01', '42703'].includes((e as { co
 /**
  * Reads runtime_egress_events (joined to runtime_claims for the Run) and
  * runtime_egress_approvals from the Runtime Postgres, through the shared
- * read-only RuntimeReadDb (ADR-025). Without RUNTIME_DATABASE_READ_URL a read
+ * read-only RuntimeReadDb (ADR-025). Without API_RUNTIME_DATABASE_READ_URL a read
  * fails with 503, as every Runtime read does.
  */
 export class PgRuntimeEgressReader implements RuntimeEgressReader {

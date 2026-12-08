@@ -138,7 +138,7 @@ export class WorkerModule {
                     WorkflowModule.register({ type: 'worker' }),
                     ...jobImports,
                     SelfHostedBeaconModule,
-                    // Kody Runtime, only where it is on (RUNTIME_ENABLED): publishes
+                    // Kody Runtime, only where it is on (API_RUNTIME_ENABLED): publishes
                     // the Runtime's comment and check with the product's Git
                     // credentials (ADR-052), turns pull request events into Runs
                     // (PR 2), and lets the webhook handlers record those events

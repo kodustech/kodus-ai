@@ -4,7 +4,7 @@ describe('A2A discovery origin configuration', () => {
     it('reads the trusted deployment origin rather than a request host', () => {
         expect(
             loadRuntimeApiConfig({
-                RUNTIME_A2A_BASE_URL: 'https://kodus.example.test',
+                API_RUNTIME_A2A_BASE_URL: 'https://kodus.example.test',
             }).a2aBaseUrl,
         ).toBe('https://kodus.example.test');
     });

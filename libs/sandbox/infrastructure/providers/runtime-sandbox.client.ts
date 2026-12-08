@@ -13,8 +13,8 @@ import type { SandboxOp, SandboxResult } from '@libs/runtime/protocol/sandbox';
 import { sealingKeyFrom } from '@libs/runtime/run/sealed-secret';
 
 // The runtime-sandbox provider's door to the Kody Runtime: the
-// runtime-worker's listener (RUNTIME_SANDBOX_URL, or the env-session one),
-// every request signed with the key derived from RUNTIME_SECRET_SEAL_KEY,
+// runtime-worker's listener (API_RUNTIME_SANDBOX_URL, or the env-session one),
+// every request signed with the key derived from API_RUNTIME_SECRET_SEAL_KEY,
 // which the product and the runtime-worker already share.
 
 type Fetch = (

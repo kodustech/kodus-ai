@@ -1,7 +1,8 @@
 import type { AwsCredentials } from './sigv4';
 
 // The credentials of an IAM role, for the evidence bucket when no static key is
-// set (RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID unset): an ECS task's, from the
+// set (no RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID in the worker, no
+// API_RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID in the API): an ECS task's, from the
 // container credential endpoint ECS gives every task with a role, or, opted in,
 // the EC2 instance's (IMDSv2). Kept in memory, read again 15 minutes before
 // they expire. No SDK, like sigv4.ts.
@@ -128,7 +129,7 @@ const IMDS = 'http://169.254.169.254';
 const IMDS_TOKEN_TTL_S = '21600';
 
 /**
- * The credentials of the EC2 instance's role (RUNTIME_EVIDENCE_S3_INSTANCE_ROLE): a process on a VM, the dev stack,
+ * The credentials of the EC2 instance's role (RUNTIME_EVIDENCE_S3_INSTANCE_ROLE, the API's API_RUNTIME_EVIDENCE_S3_INSTANCE_ROLE): a process on a VM, the dev stack,
  * signs the same way an ECS task does in prod, with a role and no static key. Opt-in only: on ECS on EC2 the instance
  * role is the host's, not the task's.
  */

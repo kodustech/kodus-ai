@@ -77,7 +77,7 @@ import { botAuthored } from '../run-request-builder.service';
 // grant the preview edge exchanges for its cookie.
 
 export const FORK_PREVIEW_OFF = PREVIEW_REASONS.forkOff;
-export const PREVIEW_DEPLOYMENT_OFF = 'Previews are off on this deployment. Set RUNTIME_PREVIEW_DOMAIN to a domain other than the one Kodus runs on.';
+export const PREVIEW_DEPLOYMENT_OFF = 'Previews are off on this deployment. Set API_RUNTIME_PREVIEW_DOMAIN to a domain other than the one Kodus runs on.';
 export const PREVIEW_REFUSALS_TEXT = {
     halted: 'This Run was stopped by a security event, so it has no preview.',
     unfinished: 'The preview opens once this Run has finished.',
@@ -384,7 +384,7 @@ export class RuntimePreviewsService {
         if (this.grantKey) return this.grantKey;
         if (!this.config.previewGrantPrivateKey) {
             throw new HttpException(
-                { code: PREVIEW_OFF_CODE, message: 'Previews are off on this deployment: RUNTIME_PREVIEW_GRANT_PRIVATE_KEY is not set.' },
+                { code: PREVIEW_OFF_CODE, message: 'Previews are off on this deployment: API_RUNTIME_PREVIEW_GRANT_PRIVATE_KEY is not set.' },
                 503,
             );
         }
@@ -392,7 +392,7 @@ export class RuntimePreviewsService {
             this.grantKey = previewGrantKeyFrom(this.config.previewGrantPrivateKey);
         } catch {
             throw new HttpException(
-                { code: PREVIEW_OFF_CODE, message: 'Previews are off on this deployment: RUNTIME_PREVIEW_GRANT_PRIVATE_KEY is not an Ed25519 private key.' },
+                { code: PREVIEW_OFF_CODE, message: 'Previews are off on this deployment: API_RUNTIME_PREVIEW_GRANT_PRIVATE_KEY is not an Ed25519 private key.' },
                 503,
             );
         }

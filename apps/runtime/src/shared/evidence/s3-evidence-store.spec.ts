@@ -22,7 +22,7 @@ const cfg = loadS3EvidenceConfig({
     RUNTIME_EVIDENCE_S3_FORCE_PATH_STYLE: 'true',
     RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: 'AKIDTEST',
     RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: 'test-secret-key-0000000000000000',
-});
+}, 'RUNTIME_');
 
 class FakeS3 {
     readonly objects = new Map<string, { body: Buffer; contentType: string; etag: string; meta?: Record<string, string> }>();

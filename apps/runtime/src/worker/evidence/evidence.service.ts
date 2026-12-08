@@ -15,7 +15,7 @@ export interface EvidenceConfig {
     dir?: string;
     /** RUNTIME_EVIDENCE_PORT: the evidence server's own port (its own origin). */
     port?: number;
-    /** RUNTIME_EVIDENCE_SIGNING_SECRET: the HMAC the API signs evidence URLs with, and the worker its upload grants. */
+    /** RUNTIME_EVIDENCE_SIGNING_SECRET: the HMAC the API signs evidence URLs with (its API_RUNTIME_EVIDENCE_SIGNING_SECRET), and the worker its upload grants. */
     secret?: string;
     /**
      * RUNTIME_EVIDENCE_UPLOAD_URL: this evidence server as a cell reaches it

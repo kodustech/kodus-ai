@@ -9,7 +9,7 @@ import { errorStatus, runtimeErrorMessage } from "./errors";
 // the preview host, which exchanges it for its own cookie.
 
 export const PREVIEW_OFF_MESSAGE =
-    "Previews are off on this deployment. Set RUNTIME_PREVIEW_DOMAIN to a domain other than the one Kodus runs on.";
+    "Previews are off on this deployment. Set API_RUNTIME_PREVIEW_DOMAIN to a domain other than the one Kodus runs on.";
 
 /**
  * The grant URL the API answers, before this tab goes there: https, on the

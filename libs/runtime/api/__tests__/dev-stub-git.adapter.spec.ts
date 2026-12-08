@@ -14,9 +14,9 @@ describe('dev Git stub', () => {
     const real = { getDefaultBranchHead: jest.fn().mockResolvedValue({ status: 'not_found' }), readFileAtCommit: jest.fn().mockResolvedValue('real') } as any;
 
     it('is refused in production and off without the variable', () => {
-        expect(() => devGitStubFile({ RUNTIME_DEV_GIT_STUB_FILE: file, NODE_ENV: 'production' })).toThrow(/refused in production/);
+        expect(() => devGitStubFile({ API_RUNTIME_DEV_GIT_STUB_FILE: file, NODE_ENV: 'production' })).toThrow(/refused in production/);
         expect(devGitStubFile({})).toBeUndefined();
-        expect(devGitStubFile({ RUNTIME_DEV_GIT_STUB_FILE: file, NODE_ENV: 'development' })).toBe(file);
+        expect(devGitStubFile({ API_RUNTIME_DEV_GIT_STUB_FILE: file, NODE_ENV: 'development' })).toBe(file);
     });
 
     it('answers the stub repos and sends the others to the real adapter', async () => {

@@ -33,12 +33,12 @@ it('requires an explicit maintenance opt-in', () => {
     expect(isExternalMaintenanceEnabled({})).toBe(false);
     expect(
         isExternalMaintenanceEnabled({
-            RUNTIME_EXTERNAL_MAINTENANCE_ENABLED: 'false',
+            API_RUNTIME_EXTERNAL_MAINTENANCE_ENABLED: 'false',
         }),
     ).toBe(false);
     expect(
         isExternalMaintenanceEnabled({
-            RUNTIME_EXTERNAL_MAINTENANCE_ENABLED: 'true',
+            API_RUNTIME_EXTERNAL_MAINTENANCE_ENABLED: 'true',
         }),
     ).toBe(true);
 });

@@ -7,7 +7,7 @@ import type { RuntimeMachineUsageToday } from '../domain/machine-minutes-today';
  * The org's machine minutes of the current UTC day (runtime.runtime_machine_usage,
  * migration 20) from the Runtime Postgres, read through the shared read-only
  * RuntimeReadDb (ADR-025): one aggregate on runtime_machine_reservations_org_day_idx.
- * Without RUNTIME_DATABASE_READ_URL it fails with 503, as every Runtime read does.
+ * Without API_RUNTIME_DATABASE_READ_URL it fails with 503, as every Runtime read does.
  */
 export class PgRuntimeMachineUsageReader implements RuntimeMachineUsageReader {
     constructor(private readonly db: SqlQuery) {}

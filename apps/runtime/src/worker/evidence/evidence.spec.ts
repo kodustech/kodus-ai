@@ -118,7 +118,7 @@ describe('dev evidence store, server and route', () => {
         const r = run();
         const key = evidenceKey({ organizationId: r.organizationId, runId: r.runId, side: 'pr', stepId: STEP, type: 'output' });
         await store.put(key, '{"probe":"ok"}', 'application/json');
-        const config = loadRuntimeApiConfig({ RUNTIME_EVIDENCE_BASE_URL: base, RUNTIME_EVIDENCE_SIGNING_SECRET: SECRET } as unknown as NodeJS.ProcessEnv);
+        const config = loadRuntimeApiConfig({ API_RUNTIME_EVIDENCE_BASE_URL: base, API_RUNTIME_EVIDENCE_SIGNING_SECRET: SECRET } as unknown as NodeJS.ProcessEnv);
         const access = new RuntimeRunAccessService(await storeWith(r), realAuthorization());
         const useCase = new GetRuntimeRunEvidenceUseCase(access, config, () => new Date());
         const out = await useCase.execute({ user: user(Role.CONTRIBUTOR), runId: r.runId, stepId: STEP });

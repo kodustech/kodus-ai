@@ -367,11 +367,11 @@ describe('Evidence URL', () => {
         const r = run();
         const access = new RuntimeRunAccessService(await storeWith(r), realAuthorization());
         const evidenceS3 = loadS3EvidenceConfig({
-            RUNTIME_EVIDENCE_S3_BUCKET: 'kodus-evidence',
-            RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: 'AKIDREADONLY',
-            RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: 'read-only-secret-0000000000',
-            RUNTIME_EVIDENCE_S3_PREFIX: 'evidence',
-        });
+            API_RUNTIME_EVIDENCE_S3_BUCKET: 'kodus-evidence',
+            API_RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: 'AKIDREADONLY',
+            API_RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: 'read-only-secret-0000000000',
+            API_RUNTIME_EVIDENCE_S3_PREFIX: 'evidence',
+        }, 'API_RUNTIME_');
         const uc = new GetRuntimeRunEvidenceUseCase(access, config({ evidenceStore: 's3', evidenceS3, evidenceBaseUrl: undefined, evidenceSigningSecret: undefined }), clock);
         const res = await uc.execute({ user: contributor, runId: r.runId, stepId: STEP, side: 'pr', type: 'output' });
         const u = new URL(res.url);
@@ -527,7 +527,7 @@ describe('Run again', () => {
         expect(a.runId).toBe(b.runId);
     });
 
-    it('refuses to enqueue without RUNTIME_SECRET_SEAL_KEY: no plain token reaches the outbox', async () => {
+    it('refuses to enqueue without API_RUNTIME_SECRET_SEAL_KEY: no plain token reaches the outbox', async () => {
         const prev = run();
         const s = await setup(prev);
         const builder = new RuntimeRunRequestBuilder(s.git, s.repoTokens, { get: async () => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, imageId: 'img-2' }) }, config({ secretSealKey: undefined }), clock);

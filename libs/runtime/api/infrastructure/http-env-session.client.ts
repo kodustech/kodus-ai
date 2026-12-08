@@ -18,8 +18,8 @@ import { sealingKeyFrom } from '@libs/runtime/run/sealed-secret';
 import { EnvSessionPortError, type RuntimeEnvSessionPort } from '../domain/env-tools';
 import type { RuntimePreviewPort } from '../domain/previews';
 
-// The API → runtime-worker env-session listener (RUNTIME_ENV_SESSION_URL).
-// Each request is signed with a key derived from RUNTIME_SECRET_SEAL_KEY, which
+// The API → runtime-worker env-session listener (API_RUNTIME_ENV_SESSION_URL).
+// Each request is signed with a key derived from API_RUNTIME_SECRET_SEAL_KEY, which
 // the API and the worker already share; nothing else authenticates it. The
 // listener belongs on the private network only. The preview routes
 // (PREVIEW_ROUTES, docs/runtime/preview-urls.md §9.2) live on the same
@@ -38,7 +38,7 @@ export interface EnvSessionClientConfig {
 }
 
 export function loadEnvSessionClientConfig(env: NodeJS.ProcessEnv = process.env): EnvSessionClientConfig {
-    return { baseUrl: env.RUNTIME_ENV_SESSION_URL || undefined, secretSealKey: env.RUNTIME_SECRET_SEAL_KEY || undefined };
+    return { baseUrl: env.API_RUNTIME_ENV_SESSION_URL || undefined, secretSealKey: env.API_RUNTIME_SECRET_SEAL_KEY || undefined };
 }
 
 export class HttpEnvSessionClient implements RuntimeEnvSessionPort, RuntimePreviewPort {
@@ -132,4 +132,4 @@ export class HttpEnvSessionClient implements RuntimeEnvSessionPort, RuntimePrevi
 }
 
 /** No worker listener configured: previews cannot open on this deployment (the same code as no preview domain). */
-const PREVIEW_UNREACHABLE = { code: 'preview_off', message: 'Previews are off on this deployment: the Kody Runtime worker is not configured (RUNTIME_ENV_SESSION_URL).' };
+const PREVIEW_UNREACHABLE = { code: 'preview_off', message: 'Previews are off on this deployment: the Kody Runtime worker is not configured (API_RUNTIME_ENV_SESSION_URL).' };

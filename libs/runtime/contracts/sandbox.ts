@@ -6,8 +6,8 @@ import { MAX_TOOL_LAYERS, sandboxSnapshotError, SNAPSHOT_PURPOSES, SnapshotIdSch
 
 // The product's door to a code sandbox on a cell (docs/runtime/sandbox.md):
 // the runtime-sandbox provider (libs/sandbox) calls the runtime-worker's
-// listener (the env-session listener's port and signature, RUNTIME_ENV_SESSION_URL
-// and RUNTIME_SECRET_SEAL_KEY), which calls the hub. A sandbox is named by its
+// listener (the env-session listener's port and signature, API_RUNTIME_ENV_SESSION_URL
+// and API_RUNTIME_SECRET_SEAL_KEY, the worker's RUNTIME_SECRET_SEAL_KEY), which calls the hub. A sandbox is named by its
 // org and a sandboxId the provider picks; the hub's claim id derives from
 // both, so any worker replica answers for any sandbox and no other org's id
 // ever reaches one.

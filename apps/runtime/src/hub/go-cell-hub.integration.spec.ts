@@ -369,7 +369,7 @@ const until = async <T>(what: string, f: () => Promise<T | undefined | false>, m
         const { envSessionKeyFrom } = await import('@libs/runtime/contracts/env-session');
         const { sealingKeyFrom } = await import('@libs/runtime/run/sealed-secret');
         const listener = await startEnvSessionServer({ port: 0, host: '127.0.0.1', key: envSessionKeyFrom(sealingKeyFrom(sealKey)), service: {} as any, sandboxes: service });
-        const conf = { get: (k: string) => ({ RUNTIME_SANDBOX_URL: `http://127.0.0.1:${(listener.address() as AddressInfo).port}`, RUNTIME_SECRET_SEAL_KEY: sealKey })[k] };
+        const conf = { get: (k: string) => ({ API_RUNTIME_SANDBOX_URL: `http://127.0.0.1:${(listener.address() as AddressInfo).port}`, API_RUNTIME_SECRET_SEAL_KEY: sealKey })[k] };
         const provider = new RuntimeSandboxService(conf as any);
         try {
             expect(provider.isAvailable()).toBe(true);

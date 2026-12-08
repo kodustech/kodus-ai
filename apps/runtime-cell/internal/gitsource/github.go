@@ -30,7 +30,7 @@ type GitHub struct {
 	APIBase string
 	Client  *http.Client
 	// KeepPersonalTokens is for a dev cell (-dev) whose product stack is
-	// connected with a personal access token (RUNTIME_DEV_ALLOW_PAT_DOWNLOAD):
+	// connected with a personal access token (API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD):
 	// Revoke leaves such a token alone instead of refusing it. Never set in
 	// production, where a personal token reaching the cell is refused.
 	KeepPersonalTokens bool

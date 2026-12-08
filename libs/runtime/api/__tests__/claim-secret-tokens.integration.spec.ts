@@ -12,8 +12,8 @@ import { loadOpenBaoSecretVaultConfig, OpenBaoSecretVault } from '../infrastruct
 // Synthetic values only.
 
 const env = {
-    RUNTIME_OPENBAO_ADDR: process.env.RUNTIME_IT_OPENBAO_ADDR,
-    RUNTIME_OPENBAO_CA_FILE: process.env.RUNTIME_IT_OPENBAO_CA_FILE,
+    API_RUNTIME_OPENBAO_ADDR: process.env.RUNTIME_IT_OPENBAO_ADDR,
+    API_RUNTIME_OPENBAO_CA_FILE: process.env.RUNTIME_IT_OPENBAO_CA_FILE,
     API_ROLE_ID_FILE: process.env.RUNTIME_IT_OPENBAO_ROLE_ID_FILE,
     API_SECRET_ID_FILE: process.env.RUNTIME_IT_OPENBAO_SECRET_ID_FILE,
     HUB_ROLE_ID_FILE: process.env.RUNTIME_IT_OPENBAO_HUB_ROLE_ID_FILE,
@@ -26,10 +26,10 @@ function get(path: string, token: string): Promise<{ status: number; body: strin
 }
 
 function call(method: string, path: string, token: string | undefined, body?: unknown): Promise<{ status: number; body: string }> {
-    const url = new URL(path, env.RUNTIME_OPENBAO_ADDR);
+    const url = new URL(path, env.API_RUNTIME_OPENBAO_ADDR);
     const payload = body === undefined ? undefined : JSON.stringify(body);
     return new Promise((resolve, reject) => {
-        const req = request(url, { method, ca: readFileSync(env.RUNTIME_OPENBAO_CA_FILE!, 'utf8'), headers: { ...(token ? { 'X-Vault-Token': token } : {}), ...(payload ? { 'Content-Type': 'application/json' } : {}) } }, (res) => {
+        const req = request(url, { method, ca: readFileSync(env.API_RUNTIME_OPENBAO_CA_FILE!, 'utf8'), headers: { ...(token ? { 'X-Vault-Token': token } : {}), ...(payload ? { 'Content-Type': 'application/json' } : {}) } }, (res) => {
             const chunks: Buffer[] = [];
             res.on('data', (c: Buffer) => chunks.push(c));
             res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
@@ -52,9 +52,9 @@ async function hubLogin(): Promise<string> {
     const VALUE_A = 'synthetic-value-of-org-a';
     const VALUE_B = 'synthetic-value-of-org-b';
     const vault = () =>
-        new OpenBaoSecretVault(loadOpenBaoSecretVaultConfig({ RUNTIME_OPENBAO_ADDR: env.RUNTIME_OPENBAO_ADDR, RUNTIME_OPENBAO_CA_FILE: env.RUNTIME_OPENBAO_CA_FILE, RUNTIME_OPENBAO_ROLE_ID_FILE: env.API_ROLE_ID_FILE, RUNTIME_OPENBAO_SECRET_ID_FILE: env.API_SECRET_ID_FILE })!);
+        new OpenBaoSecretVault(loadOpenBaoSecretVaultConfig({ API_RUNTIME_OPENBAO_ADDR: env.API_RUNTIME_OPENBAO_ADDR, API_RUNTIME_OPENBAO_CA_FILE: env.API_RUNTIME_OPENBAO_CA_FILE, API_RUNTIME_OPENBAO_ROLE_ID_FILE: env.API_ROLE_ID_FILE, API_RUNTIME_OPENBAO_SECRET_ID_FILE: env.API_SECRET_ID_FILE })!);
     const tokens = () =>
-        new OpenBaoClaimSecretTokens(loadOpenBaoClaimTokensConfig({ RUNTIME_OPENBAO_ADDR: env.RUNTIME_OPENBAO_ADDR, RUNTIME_OPENBAO_CA_FILE: env.RUNTIME_OPENBAO_CA_FILE, RUNTIME_OPENBAO_ROLE_ID_FILE: env.HUB_ROLE_ID_FILE, RUNTIME_OPENBAO_SECRET_ID_FILE: env.HUB_SECRET_ID_FILE })!);
+        new OpenBaoClaimSecretTokens(loadOpenBaoClaimTokensConfig({ RUNTIME_OPENBAO_ADDR: env.API_RUNTIME_OPENBAO_ADDR, RUNTIME_OPENBAO_CA_FILE: env.API_RUNTIME_OPENBAO_CA_FILE, RUNTIME_OPENBAO_ROLE_ID_FILE: env.HUB_ROLE_ID_FILE, RUNTIME_OPENBAO_SECRET_ID_FILE: env.HUB_SECRET_ID_FILE })!);
     const dataPath = (org: string) => `/v1/runtime-kv/data/orgs/${org}/secrets/npm_token`;
 
     beforeAll(async () => {

@@ -24,7 +24,7 @@ import {
 } from '../../../domain/external-findings';
 import { EnvironmentRequiredException } from '../../../application/external-findings.service';
 import {
-    RUNTIME_A2A_BASE_URL,
+    API_RUNTIME_A2A_BASE_URL,
     RuntimeA2AAdapter,
 } from '../runtime-a2a.adapter';
 import { RuntimeA2ABearerGuard } from '../runtime-a2a.guard';
@@ -154,7 +154,7 @@ async function fixture(
             RuntimeA2AAdapter,
             RuntimeA2ABearerGuard,
             { provide: RUNTIME_EXTERNAL_FINDINGS, useValue: port },
-            { provide: RUNTIME_A2A_BASE_URL, useValue: baseUrl },
+            { provide: API_RUNTIME_A2A_BASE_URL, useValue: baseUrl },
             {
                 provide: TEAM_CLI_KEY_SERVICE_TOKEN,
                 useValue: {
@@ -216,14 +216,14 @@ async function fixture(
     return { app, port, keys, rpc, client, url, close: () => app.close() };
 }
 
-// The agent card answers only where this process runs the Runtime (RUNTIME_ENABLED).
-const savedRuntimeEnabled = process.env.RUNTIME_ENABLED;
+// The agent card answers only where this process runs the Runtime (API_RUNTIME_ENABLED).
+const savedRuntimeEnabled = process.env.API_RUNTIME_ENABLED;
 beforeAll(() => {
-    process.env.RUNTIME_ENABLED = 'true';
+    process.env.API_RUNTIME_ENABLED = 'true';
 });
 afterAll(() => {
-    if (savedRuntimeEnabled === undefined) delete process.env.RUNTIME_ENABLED;
-    else process.env.RUNTIME_ENABLED = savedRuntimeEnabled;
+    if (savedRuntimeEnabled === undefined) delete process.env.API_RUNTIME_ENABLED;
+    else process.env.API_RUNTIME_ENABLED = savedRuntimeEnabled;
 });
 
 describe('Runtime A2A1.0 real HTTP and official SDK transport', () => {

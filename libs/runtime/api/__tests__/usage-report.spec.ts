@@ -145,11 +145,11 @@ describe('the Runtime usage report of a month', () => {
 
     it('takes the unit prices from the environment, 0 by default, and nothing that is not a price', () => {
         expect(loadRuntimeApiConfig({}).machineUnitPrices).toEqual({ usdPerGbMinute: 0, usdPerVcpuMinute: 0 });
-        expect(loadRuntimeApiConfig({ RUNTIME_MACHINE_USD_PER_GB_MINUTE: '0.0004', RUNTIME_MACHINE_USD_PER_VCPU_MINUTE: '-1' }).machineUnitPrices).toEqual({
+        expect(loadRuntimeApiConfig({ API_RUNTIME_MACHINE_USD_PER_GB_MINUTE: '0.0004', API_RUNTIME_MACHINE_USD_PER_VCPU_MINUTE: '-1' }).machineUnitPrices).toEqual({
             usdPerGbMinute: 0.0004,
             usdPerVcpuMinute: 0,
         });
-        expect(loadRuntimeApiConfig({ RUNTIME_MACHINE_USD_PER_GB_MINUTE: 'cheap' }).machineUnitPrices?.usdPerGbMinute).toBe(0);
+        expect(loadRuntimeApiConfig({ API_RUNTIME_MACHINE_USD_PER_GB_MINUTE: 'cheap' }).machineUnitPrices?.usdPerGbMinute).toBe(0);
     });
 
     it('prices machine time at the unit price only once one is set; the default 0 prices nothing', () => {

@@ -78,7 +78,7 @@ class SecretsUseCase {
 
     protected ensureVault() {
         if (!this.vault.configured) {
-            throw new ServiceUnavailableException('No secret store is configured for this Kodus installation (RUNTIME_OPENBAO_ADDR)');
+            throw new ServiceUnavailableException('No secret store is configured for this Kodus installation (API_RUNTIME_OPENBAO_ADDR)');
         }
     }
 

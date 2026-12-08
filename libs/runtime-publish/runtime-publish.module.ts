@@ -143,9 +143,9 @@ import { TypeOrmRunTargetStore } from './infrastructure/typeorm-run-target.store
             },
         },
         {
-            // The preview line of the comment and the check: only with RUNTIME_PREVIEW_DOMAIN here and the org's previews on.
+            // The preview line of the comment and the check: only with API_RUNTIME_PREVIEW_DOMAIN here and the org's previews on.
             provide: RUNTIME_PUBLISH_PREVIEW_OFFER_TOKEN,
-            useFactory: (source: DataSource) => new ProductPreviewOfferReader(new TypeOrmSql(source), process.env.RUNTIME_PREVIEW_DOMAIN),
+            useFactory: (source: DataSource) => new ProductPreviewOfferReader(new TypeOrmSql(source), process.env.API_RUNTIME_PREVIEW_DOMAIN),
             inject: [DataSource],
         },
         {

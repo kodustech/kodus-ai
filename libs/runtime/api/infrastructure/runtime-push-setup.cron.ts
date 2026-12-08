@@ -12,7 +12,7 @@ const PER_TICK = 50;
 
 /**
  * Asks for the setup a default-branch push held back while another setup of the environment ran (every 2 minutes by
- * default, RUNTIME_CRON_PUSH_SETUP_DRAIN). One product-worker replica at a time; the ledger's atomic claim alone keeps
+ * default, API_RUNTIME_CRON_PUSH_SETUP_DRAIN). One product-worker replica at a time; the ledger's atomic claim alone keeps
  * a commit from being taken twice when two run anyway.
  */
 @Injectable()

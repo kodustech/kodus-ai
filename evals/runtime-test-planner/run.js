@@ -83,7 +83,7 @@ const { RuntimeAgent } = engine('apps/runtime/src/worker/agent/runtime-agent.ts'
 
 // The Run token's secret for this process only; the budget is production's default (runtime-api.config.ts).
 const SEAL_KEY = crypto.randomBytes(32);
-const CONFIG = loadRuntimeApiConfig({ RUNTIME_RUN_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'), RUNTIME_SECRET_SEAL_KEY: SEAL_KEY.toString('hex') });
+const CONFIG = loadRuntimeApiConfig({ API_RUNTIME_RUN_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'), API_RUNTIME_SECRET_SEAL_KEY: SEAL_KEY.toString('hex') });
 const clock = () => new Date();
 
 /** The Run's LLM budget, in memory (the Mongo store's reserve/settle contract). */

@@ -32,7 +32,7 @@ describe('the sandbox asks the Runtime release gate (SANDBOX_PROVIDER=runtime)',
             token === RUNTIME_RELEASE_GATE
                 ? gate
                 : typeof token === 'function'
-                  ? conf({ SANDBOX_PROVIDER: 'runtime', RUNTIME_SANDBOX_URL: 'http://rt:7000', RUNTIME_SECRET_SEAL_KEY: 'ab'.repeat(32) })
+                  ? conf({ SANDBOX_PROVIDER: 'runtime', API_RUNTIME_SANDBOX_URL: 'http://rt:7000', API_RUNTIME_SECRET_SEAL_KEY: 'ab'.repeat(32) })
                   : undefined,
         );
         const provider = sandboxProvider.useFactory(...args) as RuntimeRoutedSandboxProvider;

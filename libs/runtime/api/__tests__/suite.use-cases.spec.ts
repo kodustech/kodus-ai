@@ -204,7 +204,7 @@ describe('GET /runtime/environments/:id/suite', () => {
         expect(v.recipe).toEqual({ runner: 'playwright', specs: 'e2e/**/*.spec.ts', command: 'npx playwright test {specs} --reporter=junit', cwd: 'apps/web', results: 'results/*.xml', shards: 3, gate: 'strict', baseline: true });
         expect(v.lastBaseline).toMatchObject({ sha: MAIN, specs: 24, passed: 22, failed: 2 });
         expect(v.selection).toEqual({ enabled: true });
-        // The deployment's default (RUNTIME_SUITE_CI) until the environment says otherwise.
+        // The deployment's default (API_RUNTIME_SUITE_CI) until the environment says otherwise.
         expect(v.ci).toEqual({ enabled: false, source: 'deployment' });
         expect(v.baselineRequest).toBeUndefined();
     });

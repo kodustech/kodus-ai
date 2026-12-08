@@ -5,7 +5,7 @@ import { InvalidStreamOffsetError, type RunStreamEvent, type RunStreamPage, type
 // default): one ordered log per Run (runtime.runtime_run_events) that every
 // hub replica appends to and any reader reads by offset, without a shared
 // volume. The hub writes it with the Runtime role; the API reads it with the
-// read-only one (RUNTIME_DATABASE_READ_URL). A keyed event is written once
+// read-only one (API_RUNTIME_DATABASE_READ_URL). A keyed event is written once
 // (a retried step or worker post is a no-op); each event is bounded in size;
 // rows go after 30 days (applyRetention).
 

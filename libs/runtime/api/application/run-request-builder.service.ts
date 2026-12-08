@@ -292,7 +292,7 @@ export class RuntimeRunRequestBuilder {
 
     /**
      * The org's exercised-lines threshold, or undefined when it set none (the worker's
-     * RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT applies), and its choice for a partly
+     * API_RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT applies), and its choice for a partly
      * tested check, or undefined (the default, action_required). One read; a failed
      * read fails the request, never judges the Run by another value.
      */
@@ -474,7 +474,7 @@ export class RuntimeRunRequestBuilder {
             throw new ServiceUnavailableException('Runtime run token secret is not configured');
         }
         if (!this.config.secretSealKey) {
-            throw new ServiceUnavailableException('RUNTIME_SECRET_SEAL_KEY is not configured; no Run is enqueued with a plain token');
+            throw new ServiceUnavailableException('API_RUNTIME_SECRET_SEAL_KEY is not configured; no Run is enqueued with a plain token');
         }
     }
 }

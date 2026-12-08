@@ -6,7 +6,7 @@ import type { RuntimeMachineUsageToday } from '../domain/machine-minutes-today';
 import { config, FakeOutbox, ORG, user } from './fixtures';
 
 // Spec v18 PR 2 "teto de minutos de execução por org": the org admin sets the org's own daily machine minutes,
-// below the deployment's RUNTIME_MACHINE_MINUTES_PER_ORG_DAY; the hub refuses the claims past it.
+// below the deployment's (API_RUNTIME_MACHINE_MINUTES_PER_ORG_DAY here, the hub's RUNTIME_MACHINE_MINUTES_PER_ORG_DAY); the hub refuses the claims past it.
 
 const NOW = new Date('2026-11-16T10:00:00.000Z');
 const clock = () => NOW;

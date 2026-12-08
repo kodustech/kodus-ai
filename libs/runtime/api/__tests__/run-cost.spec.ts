@@ -219,7 +219,7 @@ describe('estimateRunCost on a shared cell (docker-gvisor, ADR-070)', () => {
         expect(estimateRunCost({ ...base, run: {}, claims: [] }).machines).toMatchObject({ model: 'unknown', usd: 0 });
     });
 
-    it('RUNTIME_CELL_PRICES: an instance type alone takes its list price; anything unreadable prices nothing', () => {
+    it('API_RUNTIME_CELL_PRICES: an instance type alone takes its list price; anything unreadable prices nothing', () => {
         expect(parseCellPrices('{"cell-dev-1":{"instanceType":"t4g.xlarge"},"big":{"instanceType":"c8g.4xlarge","usdPerHour":0.7,"region":"us-east-1"}}')).toEqual({
             'cell-dev-1': T4G,
             big: { instanceType: 'c8g.4xlarge', usdPerHour: 0.7, region: 'us-east-1' },
@@ -263,7 +263,7 @@ describe('RuntimeRunCostService and the Run list', () => {
         expect(none.llm.source).toBe('not_measured');
     });
 
-    it("reads the page's claims once per org and prices a shared cell by RUNTIME_CELL_PRICES; claims that cannot be read leave machines unpriced", async () => {
+    it("reads the page's claims once per org and prices a shared cell by API_RUNTIME_CELL_PRICES; claims that cannot be read leave machines unpriced", async () => {
         const mine = run({ bootingAt: at(-8), finishedAt: at(0) });
         const theirs = run({ organizationId: 'org-other', bootingAt: at(-8), finishedAt: at(0) });
         const asked: Array<[string, string[]]> = [];

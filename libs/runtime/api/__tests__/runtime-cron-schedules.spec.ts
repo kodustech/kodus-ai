@@ -16,13 +16,13 @@ describe('Runtime product cron schedules', () => {
     });
 
     it('takes an operator schedule from its RUNTIME_CRON_* variable', () => {
-        expect(loadRuntimeCronSchedules({ RUNTIME_CRON_POOL_SCHEDULER: '*/1 * * * *' }).poolScheduler).toBe('*/1 * * * *');
+        expect(loadRuntimeCronSchedules({ API_RUNTIME_CRON_POOL_SCHEDULER: '*/1 * * * *' }).poolScheduler).toBe('*/1 * * * *');
     });
 });
 
 describe('API tokens per Run', () => {
     it('defaults to the same limit as the worker', () => {
         expect(loadRuntimeApiConfig({}).llmBudget.perRun).toBe(DEFAULT_MAX_TOKENS_PER_RUN);
-        expect(loadRuntimeApiConfig({ RUNTIME_MAX_TOKENS_PER_RUN: '  ' }).llmBudget.perRun).toBe(DEFAULT_MAX_TOKENS_PER_RUN);
+        expect(loadRuntimeApiConfig({ API_RUNTIME_MAX_TOKENS_PER_RUN: '  ' }).llmBudget.perRun).toBe(DEFAULT_MAX_TOKENS_PER_RUN);
     });
 });

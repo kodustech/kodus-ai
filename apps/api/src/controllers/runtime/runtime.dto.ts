@@ -419,7 +419,7 @@ export class UpdateRuntimeOrgSettingsDto {
         nullable: true,
         example: 50,
         description:
-            "Percent of a Run's measured changed lines that must run for a green Run to stay green; below it the Run is partly tested. 0 never holds a Run back; null goes back to the deployment's (RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT).",
+            "Percent of a Run's measured changed lines that must run for a green Run to stay green; below it the Run is partly tested. 0 never holds a Run back; null goes back to the deployment's (API_RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT).",
     })
     exercisedLinesThresholdPercent?: number | null;
 

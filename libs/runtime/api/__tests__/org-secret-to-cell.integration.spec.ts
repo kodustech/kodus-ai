@@ -38,13 +38,13 @@ import { clock, config, user } from './fixtures';
 const ROOT = resolve(__dirname, '../../../..');
 const pgUrl = process.env.RUNTIME_IT_DATABASE_URL ?? '';
 const baoEnv = {
-    RUNTIME_OPENBAO_ADDR: process.env.RUNTIME_IT_OPENBAO_ADDR,
-    RUNTIME_OPENBAO_CA_FILE: process.env.RUNTIME_IT_OPENBAO_CA_FILE,
-    RUNTIME_OPENBAO_ROLE_ID_FILE: process.env.RUNTIME_IT_OPENBAO_ROLE_ID_FILE,
-    RUNTIME_OPENBAO_SECRET_ID_FILE: process.env.RUNTIME_IT_OPENBAO_SECRET_ID_FILE,
+    API_RUNTIME_OPENBAO_ADDR: process.env.RUNTIME_IT_OPENBAO_ADDR,
+    API_RUNTIME_OPENBAO_CA_FILE: process.env.RUNTIME_IT_OPENBAO_CA_FILE,
+    API_RUNTIME_OPENBAO_ROLE_ID_FILE: process.env.RUNTIME_IT_OPENBAO_ROLE_ID_FILE,
+    API_RUNTIME_OPENBAO_SECRET_ID_FILE: process.env.RUNTIME_IT_OPENBAO_SECRET_ID_FILE,
 };
 const hasGo = spawnSync('go', ['version'], { stdio: 'ignore' }).status === 0;
-const enabled = process.env.SKIP_INTEGRATION !== 'true' && !!pgUrl && !!baoEnv.RUNTIME_OPENBAO_ADDR && hasGo;
+const enabled = process.env.SKIP_INTEGRATION !== 'true' && !!pgUrl && !!baoEnv.API_RUNTIME_OPENBAO_ADDR && hasGo;
 
 (enabled ? describe : describe.skip)('An org secret from the API to the cell (integration)', () => {
     jest.setTimeout(300_000);
@@ -115,10 +115,10 @@ const enabled = process.env.SKIP_INTEGRATION !== 'true' && !!pgUrl && !!baoEnv.R
                 timeout: 240_000,
                 env: {
                     ...process.env,
-                    KGR_OPENBAO_ADDR: baoEnv.RUNTIME_OPENBAO_ADDR,
-                    KGR_OPENBAO_CA_FILE: baoEnv.RUNTIME_OPENBAO_CA_FILE,
+                    KGR_OPENBAO_ADDR: baoEnv.API_RUNTIME_OPENBAO_ADDR,
+                    KGR_OPENBAO_CA_FILE: baoEnv.API_RUNTIME_OPENBAO_CA_FILE,
                     // dev-openbao.sh writes both AppRoles' files in one directory (the cell half mints as the hub, hub-role-id).
-                    KGR_OPENBAO_DIR: dirname(baoEnv.RUNTIME_OPENBAO_ROLE_ID_FILE!),
+                    KGR_OPENBAO_DIR: dirname(baoEnv.API_RUNTIME_OPENBAO_ROLE_ID_FILE!),
                     KGR_E2E_ORG: org,
                     KGR_E2E_SECRET_REFS: JSON.stringify(refs),
                     KGR_E2E_SECRET_VALUE: VALUE,

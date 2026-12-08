@@ -9,7 +9,7 @@ const READ_TIMEOUT_MS = 5_000;
 /**
  * runtime.runtime_kept_check_results (runtime-schema v37), written by the
  * runtime-worker, read through the shared read-only RuntimeReadDb. Every query
- * filters on the org. Without RUNTIME_DATABASE_READ_URL a read throws (503):
+ * filters on the org. Without API_RUNTIME_DATABASE_READ_URL a read throws (503):
  * it never answers "no outcome" for a database it cannot see.
  */
 export class PgKeptCheckResultsReader implements KeptCheckResultsReader {

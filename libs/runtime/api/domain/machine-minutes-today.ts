@@ -16,7 +16,7 @@ export interface RuntimeMachineUsageToday {
 export interface RuntimeMachineMinutesToday {
     /** The limit the hub holds the org to today: the lower of the deployment's and the org's own; null when unlimited. */
     limitMinutes: number | null;
-    /** RUNTIME_MACHINE_MINUTES_PER_ORG_DAY; null when unlimited (0). */
+    /** API_RUNTIME_MACHINE_MINUTES_PER_ORG_DAY; null when unlimited (0). */
     deploymentLimitMinutes: number | null;
     /** The org's own limit (PATCH /runtime/settings/machine-minutes); null = none. It never raises the deployment's. */
     orgLimitMinutes: number | null;

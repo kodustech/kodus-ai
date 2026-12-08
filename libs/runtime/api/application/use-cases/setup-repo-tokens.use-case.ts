@@ -107,7 +107,7 @@ export class RuntimeSetupRepoTokensUseCase {
             );
         }
         if (!this.config.secretSealKey) {
-            throw new ServiceUnavailableException('RUNTIME_SECRET_SEAL_KEY is not configured; the download token is not handed over plain');
+            throw new ServiceUnavailableException('API_RUNTIME_SECRET_SEAL_KEY is not configured; the download token is not handed over plain');
         }
 
         const meta = { organizationId: claims.organizationId, environmentId: claims.environmentId, attempt: parsed.data.attempt };

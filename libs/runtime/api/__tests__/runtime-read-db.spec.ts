@@ -13,7 +13,7 @@ import { RuntimeReadDb } from '../infrastructure/runtime-read-db';
 // The reads themselves run against a real Postgres in runtime-read-db.integration.spec.ts;
 // here, the one answer every reader gives when the Runtime database is not configured.
 
-describe('Runtime readers without RUNTIME_DATABASE_READ_URL', () => {
+describe('Runtime readers without API_RUNTIME_DATABASE_READ_URL', () => {
     const db = new RuntimeReadDb(undefined);
     const reads: Array<[string, () => Promise<unknown>]> = [
         ['the cell list', () => new PgRuntimeCellReader(db).listByOrganization('org-a')],

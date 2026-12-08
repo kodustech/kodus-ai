@@ -96,12 +96,12 @@ export function downloadTokenProblem(
 
 /**
  * A dev stack connected with a PAT may hand the Runtime that PAT as its
- * download token (RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=true): it is NOT scoped to the
+ * download token (API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=true): it is NOT scoped to the
  * repository, so this is refused whenever the process runs as production
  * (NODE_ENV=production, the production image, or cloud mode).
  */
 export function devPatDownloadAllowed(env: Record<string, string | undefined>): boolean {
-    if (env.RUNTIME_DEV_ALLOW_PAT_DOWNLOAD !== 'true') return false;
-    if (env.NODE_ENV === 'production' || env.RUNTIME_PRODUCTION_IMAGE === '1' || env.API_CLOUD_MODE === 'true') return false;
+    if (env.API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD !== 'true') return false;
+    if (env.NODE_ENV === 'production' || env.API_RUNTIME_PRODUCTION_IMAGE === '1' || env.API_CLOUD_MODE === 'true') return false;
     return true;
 }

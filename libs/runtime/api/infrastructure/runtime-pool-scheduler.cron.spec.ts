@@ -20,13 +20,13 @@ beforeEach(() => jest.clearAllMocks());
 
 describe('RuntimePoolSchedulerCron', () => {
     // A deployment that runs the Runtime (runtime-api-crons-off.spec.ts covers one that does not).
-    const saved = process.env.RUNTIME_ENABLED;
+    const saved = process.env.API_RUNTIME_ENABLED;
     beforeEach(() => {
-        process.env.RUNTIME_ENABLED = 'true';
+        process.env.API_RUNTIME_ENABLED = 'true';
     });
     afterEach(() => {
-        if (saved === undefined) delete process.env.RUNTIME_ENABLED;
-        else process.env.RUNTIME_ENABLED = saved;
+        if (saved === undefined) delete process.env.API_RUNTIME_ENABLED;
+        else process.env.API_RUNTIME_ENABLED = saved;
     });
 
     it('counts a tick that ran', async () => {
@@ -57,13 +57,13 @@ describe('RuntimePoolSchedulerCron', () => {
 });
 
 describe('RuntimePoolSchedulerCron template setups', () => {
-    const saved = process.env.RUNTIME_ENABLED;
+    const saved = process.env.API_RUNTIME_ENABLED;
     beforeEach(() => {
-        process.env.RUNTIME_ENABLED = 'true';
+        process.env.API_RUNTIME_ENABLED = 'true';
     });
     afterEach(() => {
-        if (saved === undefined) delete process.env.RUNTIME_ENABLED;
-        else process.env.RUNTIME_ENABLED = saved;
+        if (saved === undefined) delete process.env.API_RUNTIME_ENABLED;
+        else process.env.API_RUNTIME_ENABLED = saved;
     });
 
     it('asks for the pending template setups under the same lock, before releasing it, even when the tick failed', async () => {
@@ -84,13 +84,13 @@ describe('RuntimePoolSchedulerCron template setups', () => {
 });
 
 describe('RuntimePoolSchedulerCron suite baselines', () => {
-    const saved = process.env.RUNTIME_ENABLED;
+    const saved = process.env.API_RUNTIME_ENABLED;
     beforeEach(() => {
-        process.env.RUNTIME_ENABLED = 'true';
+        process.env.API_RUNTIME_ENABLED = 'true';
     });
     afterEach(() => {
-        if (saved === undefined) delete process.env.RUNTIME_ENABLED;
-        else process.env.RUNTIME_ENABLED = saved;
+        if (saved === undefined) delete process.env.API_RUNTIME_ENABLED;
+        else process.env.API_RUNTIME_ENABLED = saved;
     });
 
     it('issues the pending baseline suite runs under the same lock, after the template setups and before releasing it', async () => {

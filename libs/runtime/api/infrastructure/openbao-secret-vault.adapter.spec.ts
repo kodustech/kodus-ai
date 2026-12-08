@@ -46,20 +46,20 @@ describe('the API presents its client certificate to OpenBao (mTLS, client_cert_
     afterAll(() => new Promise<void>((resolve) => bao.close(() => resolve())));
 
     const env = (extra: Record<string, string> = {}) => ({
-        RUNTIME_OPENBAO_ADDR: origin, RUNTIME_OPENBAO_ROLE_ID_FILE: roleIdFile, RUNTIME_OPENBAO_SECRET_ID_FILE: secretIdFile, RUNTIME_OPENBAO_CA_FILE: server.cert, ...extra,
+        API_RUNTIME_OPENBAO_ADDR: origin, API_RUNTIME_OPENBAO_ROLE_ID_FILE: roleIdFile, API_RUNTIME_OPENBAO_SECRET_ID_FILE: secretIdFile, API_RUNTIME_OPENBAO_CA_FILE: server.cert, ...extra,
     });
 
     it('takes the client certificate and key files, both or neither (read again on each request)', () => {
         expect(loadOpenBaoSecretVaultConfig(env())).not.toHaveProperty('clientCertFile');
-        const cfg = loadOpenBaoSecretVaultConfig(env({ RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert, RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }));
+        const cfg = loadOpenBaoSecretVaultConfig(env({ API_RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert, API_RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }));
         expect(cfg?.clientCertFile).toBe(client.cert);
         expect(cfg?.clientKeyFile).toBe(client.key);
-        expect(() => loadOpenBaoSecretVaultConfig(env({ RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert }))).toThrow('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE');
-        expect(() => loadOpenBaoSecretVaultConfig(env({ RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }))).toThrow('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE');
+        expect(() => loadOpenBaoSecretVaultConfig(env({ API_RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert }))).toThrow('API_RUNTIME_OPENBAO_CLIENT_CERT_FILE and API_RUNTIME_OPENBAO_CLIENT_KEY_FILE');
+        expect(() => loadOpenBaoSecretVaultConfig(env({ API_RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }))).toThrow('API_RUNTIME_OPENBAO_CLIENT_CERT_FILE and API_RUNTIME_OPENBAO_CLIENT_KEY_FILE');
     });
 
     it('presents the certificate on every call, and without one the store refuses the handshake', async () => {
-        const withCert = new OpenBaoSecretVault(loadOpenBaoSecretVaultConfig(env({ RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert, RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }))!);
+        const withCert = new OpenBaoSecretVault(loadOpenBaoSecretVaultConfig(env({ API_RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert, API_RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }))!);
         await withCert.delete('org-1', 'secret-1');
         expect(peers).toEqual(['kodus-api-openbao-client', 'kodus-api-openbao-client']);
 

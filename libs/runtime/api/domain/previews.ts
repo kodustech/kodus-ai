@@ -16,7 +16,7 @@ export interface RuntimePreviewPort {
 }
 
 /**
- * The grant signing key from RUNTIME_PREVIEW_GRANT_PRIVATE_KEY: a PKCS8 PEM
+ * The grant signing key from API_RUNTIME_PREVIEW_GRANT_PRIVATE_KEY: a PKCS8 PEM
  * (literal "\n" escapes allowed, as env files carry it) or the base64 of a
  * PKCS8 DER. Anything that is not an Ed25519 private key throws: the grant
  * is EdDSA only (RFC 8037), never another algorithm.
@@ -26,7 +26,7 @@ export function previewGrantKeyFrom(raw: string): KeyObject {
     const key = text.startsWith('-----BEGIN')
         ? createPrivateKey({ key: text.replace(/\\n/g, '\n'), format: 'pem' })
         : createPrivateKey({ key: Buffer.from(text, 'base64'), format: 'der', type: 'pkcs8' });
-    if (key.asymmetricKeyType !== 'ed25519') throw new Error('RUNTIME_PREVIEW_GRANT_PRIVATE_KEY must be an Ed25519 private key');
+    if (key.asymmetricKeyType !== 'ed25519') throw new Error('API_RUNTIME_PREVIEW_GRANT_PRIVATE_KEY must be an Ed25519 private key');
     return key;
 }
 
@@ -54,7 +54,7 @@ export interface PreviewAuditRecord {
     bytesOut?: number;
 }
 
-/** The Runtime Postgres's preview audit, read-only (RUNTIME_DATABASE_READ_URL; the reader's grant on runtime_preview_audit). */
+/** The Runtime Postgres's preview audit, read-only (API_RUNTIME_DATABASE_READ_URL; the reader's grant on runtime_preview_audit). */
 export const RUNTIME_PREVIEW_AUDIT_READER = Symbol.for('RuntimeApi.PreviewAuditReader');
 export interface RuntimePreviewAuditReader {
     /** The org's rows, newest first, before `before` when set, of one preview when asked; at most `limit`. */

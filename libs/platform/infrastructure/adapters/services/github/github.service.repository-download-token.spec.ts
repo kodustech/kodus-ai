@@ -255,14 +255,14 @@ describe('downloadTokenProblem', () => {
 describe('devPatDownloadAllowed (dev stacks connected with a PAT)', () => {
     it('allows the PAT as download token only with the flag, and never as production', () => {
         expect(devPatDownloadAllowed({})).toBe(false);
-        expect(devPatDownloadAllowed({ RUNTIME_DEV_ALLOW_PAT_DOWNLOAD: 'true' })).toBe(true);
-        for (const prod of [{ NODE_ENV: 'production' }, { RUNTIME_PRODUCTION_IMAGE: '1' }, { API_CLOUD_MODE: 'true' }]) {
-            expect(devPatDownloadAllowed({ RUNTIME_DEV_ALLOW_PAT_DOWNLOAD: 'true', ...prod })).toBe(false);
+        expect(devPatDownloadAllowed({ API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD: 'true' })).toBe(true);
+        for (const prod of [{ NODE_ENV: 'production' }, { API_RUNTIME_PRODUCTION_IMAGE: '1' }, { API_CLOUD_MODE: 'true' }]) {
+            expect(devPatDownloadAllowed({ API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD: 'true', ...prod })).toBe(false);
         }
     });
 
     it('without the flag a PAT stays refused (the default)', async () => {
-        delete process.env.RUNTIME_DEV_ALLOW_PAT_DOWNLOAD;
+        delete process.env.API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD;
         expect(devPatDownloadAllowed(process.env)).toBe(false);
     });
 });

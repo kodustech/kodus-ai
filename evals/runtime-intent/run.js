@@ -65,7 +65,7 @@ const { signRunToken } = engine('libs/runtime/api/domain/run-token.ts');
 const { InMemoryRunProjectionStore } = engine('libs/runtime/run/testing/in-memory-run-projection.store.ts');
 const { IntentClassifier, classifyIntents } = engine('apps/runtime/src/worker/intent/intent-classifier.ts');
 
-const CONFIG = loadRuntimeApiConfig({ RUNTIME_RUN_TOKEN_SECRET: crypto.randomBytes(32).toString('hex') });
+const CONFIG = loadRuntimeApiConfig({ API_RUNTIME_RUN_TOKEN_SECRET: crypto.randomBytes(32).toString('hex') });
 const clock = () => new Date();
 
 /** The Run's LLM budget, in memory (the Mongo store's reserve/settle contract). */

@@ -206,7 +206,7 @@ export const CHECKS_PLATFORMS: ReadonlySet<PlatformType> = new Set([
 
 /**
  * Whether a Run's comment and check offer its preview (docs/runtime/preview-urls.md
- * §8.1): the deployment has RUNTIME_PREVIEW_DOMAIN and the org has previews on.
+ * §8.1): the deployment has API_RUNTIME_PREVIEW_DOMAIN and the org has previews on.
  * null: no preview line. Read from the product's own settings, never the Runtime.
  */
 export const RUNTIME_PUBLISH_PREVIEW_OFFER_TOKEN = Symbol.for('RuntimePublishPreviewOffer');

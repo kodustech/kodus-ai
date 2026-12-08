@@ -49,21 +49,21 @@ export class OpenBaoNotReachedError extends RuntimeSecretVaultUnavailableError {
 
 /** RUNTIME_OPENBAO_*; undefined when the address is not set (the screen says no store is configured). */
 export function loadOpenBaoSecretVaultConfig(env: NodeJS.ProcessEnv = process.env): OpenBaoSecretVaultConfig | undefined {
-    const address = env.RUNTIME_OPENBAO_ADDR?.trim();
+    const address = env.API_RUNTIME_OPENBAO_ADDR?.trim();
     if (!address) return undefined;
     const url = new URL(address);
     if (url.protocol !== 'https:' || url.pathname.replace(/\/$/, '') !== '' || url.search || url.username || url.password) {
-        throw new Error('RUNTIME_OPENBAO_ADDR must be an https origin');
+        throw new Error('API_RUNTIME_OPENBAO_ADDR must be an https origin');
     }
-    const roleIdFile = env.RUNTIME_OPENBAO_ROLE_ID_FILE?.trim();
-    const secretIdFile = env.RUNTIME_OPENBAO_SECRET_ID_FILE?.trim();
-    if (!roleIdFile || !secretIdFile) throw new Error('RUNTIME_OPENBAO_ROLE_ID_FILE and RUNTIME_OPENBAO_SECRET_ID_FILE are required with RUNTIME_OPENBAO_ADDR');
-    const mount = env.RUNTIME_OPENBAO_MOUNT?.trim() || 'runtime-kv';
-    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(mount)) throw new Error('RUNTIME_OPENBAO_MOUNT is not a mount name');
-    const caFile = env.RUNTIME_OPENBAO_CA_FILE?.trim();
-    const clientCertFile = env.RUNTIME_OPENBAO_CLIENT_CERT_FILE?.trim();
-    const clientKeyFile = env.RUNTIME_OPENBAO_CLIENT_KEY_FILE?.trim();
-    if (!clientCertFile !== !clientKeyFile) throw new Error('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE go together');
+    const roleIdFile = env.API_RUNTIME_OPENBAO_ROLE_ID_FILE?.trim();
+    const secretIdFile = env.API_RUNTIME_OPENBAO_SECRET_ID_FILE?.trim();
+    if (!roleIdFile || !secretIdFile) throw new Error('API_RUNTIME_OPENBAO_ROLE_ID_FILE and API_RUNTIME_OPENBAO_SECRET_ID_FILE are required with API_RUNTIME_OPENBAO_ADDR');
+    const mount = env.API_RUNTIME_OPENBAO_MOUNT?.trim() || 'runtime-kv';
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(mount)) throw new Error('API_RUNTIME_OPENBAO_MOUNT is not a mount name');
+    const caFile = env.API_RUNTIME_OPENBAO_CA_FILE?.trim();
+    const clientCertFile = env.API_RUNTIME_OPENBAO_CLIENT_CERT_FILE?.trim();
+    const clientKeyFile = env.API_RUNTIME_OPENBAO_CLIENT_KEY_FILE?.trim();
+    if (!clientCertFile !== !clientKeyFile) throw new Error('API_RUNTIME_OPENBAO_CLIENT_CERT_FILE and API_RUNTIME_OPENBAO_CLIENT_KEY_FILE go together');
     if (clientCertFile && clientKeyFile) readClientPair(clientCertFile, clientKeyFile);
     return {
         address: url.origin,

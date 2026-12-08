@@ -41,7 +41,7 @@ export const SHA = 'a'.repeat(40);
 export const BASE_SHA = 'b'.repeat(40);
 export const NOW = new Date('2026-10-29T12:00:00.000Z');
 export const SECRET = 'x'.repeat(48);
-/** RUNTIME_SECRET_SEAL_KEY of the tests (32 bytes as hex). */
+/** API_RUNTIME_SECRET_SEAL_KEY of the tests (32 bytes as hex). */
 export const SEAL_KEY = '7'.repeat(64);
 /** Opens a token the product sealed for that Run (or setup key), as the runtime-worker does. */
 export const openSealed = (sealed: string, boundTo: string) => openSecret(sealed, sealingKeyFrom(SEAL_KEY), boundTo);

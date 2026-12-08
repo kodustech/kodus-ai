@@ -6,7 +6,7 @@ import { BASE_SHA, ORG, REPO, SHA, TEAM, clock, config } from './fixtures';
 
 // A Run is judged by the exercised-lines threshold its org had when the Run
 // was asked: the product puts it in the Run request. An org that set none
-// sends nothing, and the worker's RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT
+// sends nothing, and the Runtime worker's RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT
 // applies (docs/runtime/exercised-lines.md §7).
 
 describe("the Run request carries the org's exercised-lines threshold", () => {

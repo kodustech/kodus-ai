@@ -36,7 +36,7 @@ const COLUMNS =
 /**
  * A reader of the Runtime Postgres through the shared read-only RuntimeReadDb
  * (ADR-025: the API reads the Runtime database, never writes it). Without
- * RUNTIME_DATABASE_READ_URL a read fails with 503, as every Runtime read does.
+ * API_RUNTIME_DATABASE_READ_URL a read fails with 503, as every Runtime read does.
  */
 abstract class PgRuntimeReadOnly {
     constructor(private readonly db: SqlQuery) {}

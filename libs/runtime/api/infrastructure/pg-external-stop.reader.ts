@@ -9,7 +9,7 @@ const STOP_READ_TIMEOUT_MS = 5_000;
 /**
  * Stop state read from the Runtime database through the shared read-only
  * RuntimeReadDb. It never answers "not stopped" for a state it could not
- * read: without RUNTIME_DATABASE_READ_URL, or when the read fails, it throws
+ * read: without API_RUNTIME_DATABASE_READ_URL, or when the read fails, it throws
  * (503 when unconfigured) and the caller holds the work back.
  */
 export class PgExternalStopReader implements ExternalStopReader {

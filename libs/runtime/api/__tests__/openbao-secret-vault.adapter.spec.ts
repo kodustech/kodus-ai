@@ -197,7 +197,7 @@ async function mtlsServer(client: string, handler: (req: IncomingMessage, res: S
 }
 
 // Cloud's OpenBao is behind a public load balancer and answers only a client certificate of its client CA: the API
-// presents RUNTIME_OPENBAO_CLIENT_CERT_FILE / _KEY_FILE, read again on each request, so a renewed pair is used at once.
+// presents API_RUNTIME_OPENBAO_CLIENT_CERT_FILE / _KEY_FILE, read again on each request, so a renewed pair is used at once.
 (hasOpenssl ? describe : describe.skip)('OpenBaoSecretVault presents its client certificate', () => {
     let bao: Awaited<ReturnType<typeof mtlsServer>>;
     beforeAll(async () => {
@@ -235,12 +235,12 @@ async function mtlsServer(client: string, handler: (req: IncomingMessage, res: S
         await expect(write(v)).resolves.toBeUndefined();
     });
 
-    it('RUNTIME_OPENBAO_CLIENT_CERT_FILE and _KEY_FILE go together and must load', () => {
-        const base = { RUNTIME_OPENBAO_ADDR: bao.address, RUNTIME_OPENBAO_ROLE_ID_FILE: 'r', RUNTIME_OPENBAO_SECRET_ID_FILE: 's' };
+    it('API_RUNTIME_OPENBAO_CLIENT_CERT_FILE and _KEY_FILE go together and must load', () => {
+        const base = { API_RUNTIME_OPENBAO_ADDR: bao.address, API_RUNTIME_OPENBAO_ROLE_ID_FILE: 'r', API_RUNTIME_OPENBAO_SECRET_ID_FILE: 's' };
         const cert = join(bao.dir, 'api.pem');
         const key = join(bao.dir, 'api.key');
-        expect(loadOpenBaoSecretVaultConfig({ ...base, RUNTIME_OPENBAO_CLIENT_CERT_FILE: cert, RUNTIME_OPENBAO_CLIENT_KEY_FILE: key })).toMatchObject({ clientCertFile: cert, clientKeyFile: key });
-        expect(() => loadOpenBaoSecretVaultConfig({ ...base, RUNTIME_OPENBAO_CLIENT_CERT_FILE: cert })).toThrow(/go together/);
-        expect(() => loadOpenBaoSecretVaultConfig({ ...base, RUNTIME_OPENBAO_CLIENT_CERT_FILE: join(bao.dir, 'missing.pem'), RUNTIME_OPENBAO_CLIENT_KEY_FILE: key })).toThrow(/client certificate/);
+        expect(loadOpenBaoSecretVaultConfig({ ...base, API_RUNTIME_OPENBAO_CLIENT_CERT_FILE: cert, API_RUNTIME_OPENBAO_CLIENT_KEY_FILE: key })).toMatchObject({ clientCertFile: cert, clientKeyFile: key });
+        expect(() => loadOpenBaoSecretVaultConfig({ ...base, API_RUNTIME_OPENBAO_CLIENT_CERT_FILE: cert })).toThrow(/go together/);
+        expect(() => loadOpenBaoSecretVaultConfig({ ...base, API_RUNTIME_OPENBAO_CLIENT_CERT_FILE: join(bao.dir, 'missing.pem'), API_RUNTIME_OPENBAO_CLIENT_KEY_FILE: key })).toThrow(/client certificate/);
     });
 });

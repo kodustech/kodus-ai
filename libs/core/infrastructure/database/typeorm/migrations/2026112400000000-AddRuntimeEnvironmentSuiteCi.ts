@@ -2,7 +2,7 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 
 /**
  * Kody Runtime e2e suites (docs/runtime/e2e-suites.md section 13): whether an environment runs its repository's own suite on every push
- * as a CI check. Null follows the deployment's default (RUNTIME_SUITE_CI), so every existing environment keeps behaving as it does.
+ * as a CI check. Null follows the deployment's default (API_RUNTIME_SUITE_CI), so every existing environment keeps behaving as it does.
  */
 export class AddRuntimeEnvironmentSuiteCi2026112400000000 implements MigrationInterface {
     name = 'AddRuntimeEnvironmentSuiteCi2026112400000000';

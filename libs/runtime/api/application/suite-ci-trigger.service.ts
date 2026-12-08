@@ -11,7 +11,7 @@ const CI_EVENTS: ReadonlySet<RuntimePullRequestObserved['event']> = new Set(['op
 
 /**
  * CI mode's trigger (docs/runtime/e2e-suites.md section 11): the PR's own events, read by the Run trigger, ask for the suite of
- * the environment the repository is the primary of. Whether it runs is the environment's own switch (`suiteCi`); where that is not set, `RUNTIME_SUITE_CI=true` is the default (off otherwise). It never throws and never changes what
+ * the environment the repository is the primary of. Whether it runs is the environment's own switch (`suiteCi`); where that is not set, `API_RUNTIME_SUITE_CI=true` is the default (off otherwise). It never throws and never changes what
  * the Run trigger decided: a suite that cannot be asked for is logged.
  */
 @Injectable()

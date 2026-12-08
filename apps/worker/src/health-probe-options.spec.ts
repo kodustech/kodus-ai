@@ -9,7 +9,7 @@ import { SECURITY_SCAN_WORKER_CHANNELS } from './health-probe';
 describe('workerHealthProbeOptions', () => {
     it('does not check the outbox relay on a code-review worker when the Runtime is off', () => {
         expect(
-            workerHealthProbeOptions('code-review', { RUNTIME_ENABLED: 'false' }),
+            workerHealthProbeOptions('code-review', { API_RUNTIME_ENABLED: 'false' }),
         ).toEqual({ requireAmqp: true, requireOutboxRelay: false });
         expect(workerHealthProbeOptions('code-review', {})).toEqual({
             requireAmqp: true,
@@ -19,12 +19,12 @@ describe('workerHealthProbeOptions', () => {
 
     it('checks the outbox relay on a code-review worker when the Runtime is on', () => {
         expect(
-            workerHealthProbeOptions('code-review', { RUNTIME_ENABLED: 'true' }),
+            workerHealthProbeOptions('code-review', { API_RUNTIME_ENABLED: 'true' }),
         ).toEqual({ requireAmqp: true, requireOutboxRelay: true });
     });
 
     it('never checks the relay on the roles that do not run it', () => {
-        const on = { RUNTIME_ENABLED: 'true' };
+        const on = { API_RUNTIME_ENABLED: 'true' };
         expect(workerHealthProbeOptions('analytics', on)).toEqual({
             requireAmqp: false,
             requireOutboxRelay: false,
@@ -40,7 +40,7 @@ describe('workerHealthProbeOptions', () => {
         expect(
             workerHealthProbeOptions('code-review', {
                 API_RABBITMQ_ENABLED: 'false',
-                RUNTIME_ENABLED: 'true',
+                API_RUNTIME_ENABLED: 'true',
             }),
         ).toEqual({ requireAmqp: false, requireOutboxRelay: true });
     });

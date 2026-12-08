@@ -73,7 +73,7 @@ describe("RunPreviewPage", () => {
     it("under StrictMode, shows why the open failed", async () => {
         mockApi.openRunPreview.mockRejectedValue({ statusCode: 409, body: { code: "preview_off", message: "off" } });
         renderPage(jest.fn(), "pr", true);
-        expect(await screen.findByText(/Set RUNTIME_PREVIEW_DOMAIN/)).toBeInTheDocument();
+        expect(await screen.findByText(/Set API_RUNTIME_PREVIEW_DOMAIN/)).toBeInTheDocument();
     });
 
     it("opens the side, asks one grant, and sends the tab to the grant URL", async () => {
@@ -108,7 +108,7 @@ describe("RunPreviewPage", () => {
         mockApi.openRunPreview.mockRejectedValue({ statusCode: 409, body: { code: "preview_off", message: "off" } });
         const navigate = jest.fn();
         renderPage(navigate);
-        expect(await screen.findByText(/Set RUNTIME_PREVIEW_DOMAIN/)).toBeInTheDocument();
+        expect(await screen.findByText(/Set API_RUNTIME_PREVIEW_DOMAIN/)).toBeInTheDocument();
         expect(mockApi.grantRunPreview).not.toHaveBeenCalled();
         expect(navigate).not.toHaveBeenCalled();
     });

@@ -278,7 +278,7 @@ async function authors(c) {
 (async () => {
     const c = new Client({
         connectionString:
-            process.env.RUNTIME_DATABASE_READ_URL ||
+            process.env.API_RUNTIME_DATABASE_READ_URL ||
             process.env.RUNTIME_DATABASE_URL,
     });
     await c.connect();

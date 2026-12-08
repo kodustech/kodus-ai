@@ -227,7 +227,7 @@ export class RuntimeSetupRequester {
             return blocked('token_unavailable', safeMessage(e, 'The repository download token could not be issued.'), { ...base, ref, recipe });
         }
         if (!this.config.secretSealKey) {
-            return blocked('token_unavailable', 'RUNTIME_SECRET_SEAL_KEY is not configured; the download token is not handed over plain.', { ...base, ref, recipe });
+            return blocked('token_unavailable', 'API_RUNTIME_SECRET_SEAL_KEY is not configured; the download token is not handed over plain.', { ...base, ref, recipe });
         }
         const sealedRepoToken = sealForRuntime(this.config, repoToken, sealFor);
         const workspace = await this.workspaceOf(env, { sha: head.sha, branch: head.branch, sealedRepoToken }, sealFor);

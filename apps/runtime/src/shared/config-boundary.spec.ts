@@ -18,8 +18,8 @@ const READERS: Record<string, string> = {
     'apps/runtime/src/hub/claims/claim-secret-tokens.ts': 'loadOpenBaoClaimTokensConfig, called once by the hub module factory',
     'libs/runtime/api/infrastructure/http-env-session.client.ts': 'loadEnvSessionClientConfig, called once by the module factory',
     'libs/runtime/api/infrastructure/dev-stub-git.adapter.ts': 'devGitStubFile, the dev-only Git stub switch read at module build',
-    'libs/runtime-publish/runtime-feature.ts': "kodyRuntimeEnabledInThisProcess, the product process's RUNTIME_ENABLED switch for its crons and controllers",
-    'libs/runtime-publish/runtime-publish.module.ts': 'composition root: API_FRONTEND_URL and RUNTIME_PREVIEW_DOMAIN at module build',
+    'libs/runtime-publish/runtime-feature.ts': "kodyRuntimeEnabledInThisProcess, the product process's API_RUNTIME_ENABLED switch for its crons and controllers",
+    'libs/runtime-publish/runtime-publish.module.ts': 'composition root: API_FRONTEND_URL and API_RUNTIME_PREVIEW_DOMAIN at module build',
     // Not a read by any Runtime process: the file holds the source of a script that runs inside an image build.
     'libs/runtime/api/application/recipe-author/firebase-emulators-fetch-script.ts': "the Firebase emulator fetch script's source text, run in the image build (FIREBASE_EMULATORS_MIRROR, FIREBASE_EMULATORS_PATH)",
 };

@@ -108,7 +108,7 @@ export function runStartOf(claims: readonly Pick<UsageClaimRecord, 'start'>[]): 
     return START_ORDER.find((s) => claims.some((c) => c.start === s)) ?? null;
 }
 
-/** A unit price for machine time (RUNTIME_MACHINE_USD_PER_GB_MINUTE / _PER_VCPU_MINUTE); 0 is "not set". */
+/** A unit price for machine time (API_RUNTIME_MACHINE_USD_PER_GB_MINUTE / _PER_VCPU_MINUTE); 0 is "not set". */
 export interface MachineUnitPrices {
     usdPerGbMinute: number;
     usdPerVcpuMinute: number;
@@ -134,7 +134,7 @@ export interface MachineUsage {
     unmeasured: { memory: number; cpu: number };
     /**
      * The share of the host the claims held: a Kodus-managed cell's at its
-     * list price (RUNTIME_CELL_PRICES), the org's own cell's at the price per
+     * list price (API_RUNTIME_CELL_PRICES), the org's own cell's at the price per
      * host-hour it set; null when none could be priced.
      */
     hostUsd: number | null;

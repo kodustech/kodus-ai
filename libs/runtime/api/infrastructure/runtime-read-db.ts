@@ -15,12 +15,12 @@ export const RUNTIME_REPORT_POOL_MAX = 3;
 // The connection budget of the Runtime Postgres: each API and product-worker
 // process opens up to RUNTIME_READ_POOL_MAX + RUNTIME_REPORT_POOL_MAX (13)
 // read connections. Size the server's max_connections (and any pooler) for
-// every process that holds RUNTIME_DATABASE_READ_URL, plus the
+// every process that holds API_RUNTIME_DATABASE_READ_URL, plus the
 // runtime-worker's and the hub's own pools.
 
 /**
  * The Runtime Postgres as the API (and the product worker) reads it: the
- * read-only URL (RUNTIME_DATABASE_READ_URL, role kodus_runtime_reader), every
+ * read-only URL (API_RUNTIME_DATABASE_READ_URL, role kodus_runtime_reader), every
  * query inside BEGIN READ ONLY (ADR-025). Never the owner's URL: the API has
  * no write access to the Runtime database.
  *
@@ -49,12 +49,12 @@ export class RuntimeReadDb implements SqlQuery {
         this.sql = new PgSql(() => this.open('screens'), { readOnly: true });
         this.reportSql = new PgSql(() => this.open('reports'), { readOnly: true });
         if (!url) {
-            this.logger.warn({ event: 'runtime.read_db.unconfigured', message: 'RUNTIME_DATABASE_READ_URL is not set: every Runtime read answers 503' });
+            this.logger.warn({ event: 'runtime.read_db.unconfigured', message: 'API_RUNTIME_DATABASE_READ_URL is not set: every Runtime read answers 503' });
         }
     }
 
     private open(kind: 'screens' | 'reports'): Pool {
-        if (!this.url) throw new ServiceUnavailableException('Runtime database is not configured (RUNTIME_DATABASE_READ_URL, a read-only user)');
+        if (!this.url) throw new ServiceUnavailableException('Runtime database is not configured (API_RUNTIME_DATABASE_READ_URL, a read-only user)');
         const existing = kind === 'screens' ? this.pool : this.reportPool;
         if (existing) return existing;
         const pool = new Pool({

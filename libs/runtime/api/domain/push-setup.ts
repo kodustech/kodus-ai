@@ -7,7 +7,7 @@ import type { EnvironmentSetupRecord } from '@libs/runtime/run/environment-setup
 export const RUNTIME_PUSH_SETUP_LEDGER = Symbol.for('RuntimeApi.PushSetupLedger');
 export const RUNTIME_PUSH_SETUP_CONFIG = Symbol.for('RuntimeApi.PushSetupConfig');
 
-/** Setups a default-branch push may start per environment per UTC day, when RUNTIME_PUSH_SETUP_DAILY_LIMIT does not say. */
+/** Setups a default-branch push may start per environment per UTC day, when API_RUNTIME_PUSH_SETUP_DAILY_LIMIT does not say. */
 export const DEFAULT_PUSH_SETUP_DAILY_LIMIT = 12;
 
 /** A setup no worker has touched for this long no longer holds a push back (a lost command must not block pushes for good). */

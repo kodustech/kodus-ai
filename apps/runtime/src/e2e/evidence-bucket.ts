@@ -9,7 +9,7 @@ import { S3ObjectClient } from '../shared/evidence/s3-object-client';
 //   node -r ts-node/register/transpile-only -r tsconfig-paths/register apps/runtime/src/e2e/evidence-bucket.ts
 
 async function main() {
-    const cfg = loadS3EvidenceConfig(process.env);
+    const cfg = loadS3EvidenceConfig(process.env, 'RUNTIME_');
     const s3 = new S3ObjectClient(cfg);
     const created = await s3.createBucket();
     await s3.putEvidenceLifecycle(Number(process.env.RUNTIME_EVIDENCE_RETENTION_DAYS || 30));

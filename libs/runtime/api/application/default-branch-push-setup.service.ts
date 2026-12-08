@@ -46,7 +46,7 @@ export type PushSetupOutcome = { action: 'requested'; environmentId: string; sha
  * read from the Git API (ADR-057). A PR, a fork, a tag or another branch never gets here (a fork is another
  * repository, which is in no environment). Pushes are coalesced per environment through the ledger: the newest commit
  * is kept as pending, and one setup is asked for it when none is queued or running; the cron drains what a running
- * setup held back. Setups started this way are counted per environment per UTC day (RUNTIME_PUSH_SETUP_DAILY_LIMIT);
+ * setup held back. Setups started this way are counted per environment per UTC day (API_RUNTIME_PUSH_SETUP_DAILY_LIMIT);
  * a manual "Set up again" is never counted. The setup itself is the one the screen asks for (RuntimeSetupRequester),
  * so it is budgeted and blocked like any other.
  */

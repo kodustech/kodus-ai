@@ -18,7 +18,7 @@ import type { RuntimeRunRequested } from '@libs/runtime/run';
 import { RUNTIME_EXTERNAL_FINDINGS } from '../domain/external-findings';
 import { RuntimeA2ABearerGuard } from '../infrastructure/a2a/runtime-a2a.guard';
 import {
-    RUNTIME_A2A_BASE_URL,
+    API_RUNTIME_A2A_BASE_URL,
     RuntimeA2AAdapter,
 } from '../infrastructure/a2a/runtime-a2a.adapter';
 import { runtimeA2AJsonParser } from '../infrastructure/a2a/a2a-body-parser';
@@ -37,14 +37,14 @@ function task(result: Task | unknown): Task {
     return result as Task;
 }
 
-// The agent card answers only where this process runs the Runtime (RUNTIME_ENABLED).
-const savedRuntimeEnabled = process.env.RUNTIME_ENABLED;
+// The agent card answers only where this process runs the Runtime (API_RUNTIME_ENABLED).
+const savedRuntimeEnabled = process.env.API_RUNTIME_ENABLED;
 beforeAll(() => {
-    process.env.RUNTIME_ENABLED = 'true';
+    process.env.API_RUNTIME_ENABLED = 'true';
 });
 afterAll(() => {
-    if (savedRuntimeEnabled === undefined) delete process.env.RUNTIME_ENABLED;
-    else process.env.RUNTIME_ENABLED = savedRuntimeEnabled;
+    if (savedRuntimeEnabled === undefined) delete process.env.API_RUNTIME_ENABLED;
+    else process.env.API_RUNTIME_ENABLED = savedRuntimeEnabled;
 });
 
 describe('official A2A client → product admission → independent worker replay → task proof', () => {
@@ -79,7 +79,7 @@ describe('official A2A client → product admission → independent worker repla
                         useValue: api.service,
                     },
                     {
-                        provide: RUNTIME_A2A_BASE_URL,
+                        provide: API_RUNTIME_A2A_BASE_URL,
                         useValue: 'https://kodus.example.test',
                     },
                     {

@@ -415,10 +415,10 @@ export class RuntimeSandboxService implements ISandboxProvider {
             client ??
             new RuntimeSandboxClient({
                 baseUrl:
-                    configService.get<string>('RUNTIME_SANDBOX_URL') ||
-                    configService.get<string>('RUNTIME_ENV_SESSION_URL'),
+                    configService.get<string>('API_RUNTIME_SANDBOX_URL') ||
+                    configService.get<string>('API_RUNTIME_ENV_SESSION_URL'),
                 secretSealKey: configService.get<string>(
-                    'RUNTIME_SECRET_SEAL_KEY',
+                    'API_RUNTIME_SECRET_SEAL_KEY',
                 ),
             });
         // The lease manager and its reaper end a runtime sandbox through this provider.

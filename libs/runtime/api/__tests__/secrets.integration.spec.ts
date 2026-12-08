@@ -27,10 +27,10 @@ const ORG = `org-it-${process.pid}`;
 
 const pgUrl = process.env.RUNTIME_IT_DATABASE_URL ?? '';
 const baoEnv = {
-    RUNTIME_OPENBAO_ADDR: process.env.RUNTIME_IT_OPENBAO_ADDR,
-    RUNTIME_OPENBAO_CA_FILE: process.env.RUNTIME_IT_OPENBAO_CA_FILE,
-    RUNTIME_OPENBAO_ROLE_ID_FILE: process.env.RUNTIME_IT_OPENBAO_ROLE_ID_FILE,
-    RUNTIME_OPENBAO_SECRET_ID_FILE: process.env.RUNTIME_IT_OPENBAO_SECRET_ID_FILE,
+    API_RUNTIME_OPENBAO_ADDR: process.env.RUNTIME_IT_OPENBAO_ADDR,
+    API_RUNTIME_OPENBAO_CA_FILE: process.env.RUNTIME_IT_OPENBAO_CA_FILE,
+    API_RUNTIME_OPENBAO_ROLE_ID_FILE: process.env.RUNTIME_IT_OPENBAO_ROLE_ID_FILE,
+    API_RUNTIME_OPENBAO_SECRET_ID_FILE: process.env.RUNTIME_IT_OPENBAO_SECRET_ID_FILE,
 };
 const skipAll = process.env.SKIP_INTEGRATION === 'true';
 
@@ -147,7 +147,7 @@ function getWithToken(address: string, ca: string | undefined, token: string, pa
     });
 }
 
-(skipAll || !baoEnv.RUNTIME_OPENBAO_ADDR ? describe.skip : describe)('OpenBao secret vault adapter (integration, real OpenBao)', () => {
+(skipAll || !baoEnv.API_RUNTIME_OPENBAO_ADDR ? describe.skip : describe)('OpenBao secret vault adapter (integration, real OpenBao)', () => {
     const config = () => loadOpenBaoSecretVaultConfig(baoEnv as NodeJS.ProcessEnv)!;
 
     it("writes, patches and deletes a secret, and the API's own token cannot read it back", async () => {

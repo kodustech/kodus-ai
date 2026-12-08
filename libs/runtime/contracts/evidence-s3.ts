@@ -13,8 +13,9 @@ import {
 import { containerCredentials, containerCredentialsUrl, instanceRoleCredentials } from './container-credentials';
 import { type AwsCredentials, presignPost, presignUrl } from './sigv4';
 
-// Evidence in an S3-compatible bucket (RUNTIME_EVIDENCE_STORE=s3), shared by
-// the runtime-worker (writes, upload grants, its own reads) and the API (read
+// Evidence in an S3-compatible bucket (RUNTIME_EVIDENCE_STORE=s3 in the
+// runtime-worker, API_RUNTIME_EVIDENCE_STORE=s3 in the API), shared by the
+// runtime-worker (writes, upload grants, its own reads) and the API (read
 // URLs). The object key is the evidence key {orgId}/{runId}/{side}/{stepId}/{type}
 // under an optional prefix. A cell never writes that key: its presigned
 // POST goes to a staging key ({prefix}.uploads/{key}), whose signed policy
@@ -28,9 +29,9 @@ export const EVIDENCE_S3_STAGING = '.uploads/';
 export interface S3EvidenceConfig {
     bucket: string;
     region: string;
-    /** Where this process calls the store (RUNTIME_EVIDENCE_S3_ENDPOINT; AWS when unset). */
+    /** Where this process calls the store (<prefix>EVIDENCE_S3_ENDPOINT; AWS when unset). */
     endpoint: string;
-    /** Where cells and browsers reach it (RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT; the endpoint when unset). Presigned URLs name this host. */
+    /** Where cells and browsers reach it (<prefix>EVIDENCE_S3_PUBLIC_ENDPOINT; the endpoint when unset). Presigned URLs name this host. */
     publicEndpoint: string;
     /** bucket in the path (MinIO, most self-hosted stores) instead of the host name. */
     forcePathStyle: boolean;
@@ -68,41 +69,52 @@ function endpointOf(name: string, raw: string): string {
 }
 
 /**
- * RUNTIME_EVIDENCE_S3_*: validated at boot; a missing bucket or credential stops the process. With no key, an ECS
- * task signs with its role's credentials, and a VM with RUNTIME_EVIDENCE_S3_INSTANCE_ROLE with its EC2 instance
+ * Whose variables a process reads: the Runtime's own apps read RUNTIME_EVIDENCE_S3_*, the product backend
+ * (API, product worker) API_RUNTIME_EVIDENCE_S3_*. Each process names its own prefix; the names after it are the same.
+ */
+export type EvidenceS3EnvPrefix = 'RUNTIME_' | 'API_RUNTIME_';
+
+/**
+ * <prefix>EVIDENCE_S3_*: validated at boot; a missing bucket or credential stops the process. With no key, an ECS
+ * task signs with its role's credentials, and a VM with <prefix>EVIDENCE_S3_INSTANCE_ROLE with its EC2 instance
  * role's: the process awaits credentialsReady(config.credentials) before serving.
  */
-export function loadS3EvidenceConfig(env: Env): S3EvidenceConfig {
-    const bucket = env.RUNTIME_EVIDENCE_S3_BUCKET?.trim() ?? '';
-    if (!BUCKET.test(bucket)) throw new Error('RUNTIME_EVIDENCE_S3_BUCKET must be a bucket name (3 to 63 of a-z, 0-9, . and -)');
-    const region = env.RUNTIME_EVIDENCE_S3_REGION?.trim() || 'us-east-1';
-    if (!REGION.test(region)) throw new Error('RUNTIME_EVIDENCE_S3_REGION is not a region name');
-    const accessKeyId = env.RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID?.trim();
-    const secretAccessKey = env.RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY?.trim();
-    const instanceRole = ['1', 'true'].includes((env.RUNTIME_EVIDENCE_S3_INSTANCE_ROLE ?? '').trim().toLowerCase());
+export function loadS3EvidenceConfig(env: Env, prefix: EvidenceS3EnvPrefix): S3EvidenceConfig {
+    const name = (rest: string) => `${prefix}EVIDENCE_S3_${rest}`;
+    const read = (rest: string) => env[name(rest)];
+    const bucket = read('BUCKET')?.trim() ?? '';
+    if (!BUCKET.test(bucket)) throw new Error(`${name('BUCKET')} must be a bucket name (3 to 63 of a-z, 0-9, . and -)`);
+    const region = read('REGION')?.trim() || 'us-east-1';
+    if (!REGION.test(region)) throw new Error(`${name('REGION')} is not a region name`);
+    const accessKeyId = read('ACCESS_KEY_ID')?.trim();
+    const secretAccessKey = read('SECRET_ACCESS_KEY')?.trim();
+    const instanceRole = ['1', 'true'].includes((read('INSTANCE_ROLE') ?? '').trim().toLowerCase());
     if (instanceRole && (accessKeyId || secretAccessKey)) {
-        throw new Error('RUNTIME_EVIDENCE_S3_INSTANCE_ROLE and a static RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID are exclusive: set one');
+        throw new Error(`${name('INSTANCE_ROLE')} and a static ${name('ACCESS_KEY_ID')} are exclusive: set one`);
     }
     // No key: the task role's credentials (ECS), or the EC2 instance role's when opted in; read at boot (credentialsReady) and refreshed before they expire.
     const role =
         accessKeyId || secretAccessKey ? undefined : containerCredentialsUrl(env) ? containerCredentials(env) : instanceRole ? instanceRoleCredentials() : undefined;
     if (!role && (!accessKeyId || !secretAccessKey)) {
-        throw new Error('RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID and RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY are required outside a container with an IAM role (or RUNTIME_EVIDENCE_S3_INSTANCE_ROLE on an EC2 instance with one)');
+        throw new Error(
+            `${name('ACCESS_KEY_ID')} and ${name('SECRET_ACCESS_KEY')} are required outside a container with an IAM role (or ${name('INSTANCE_ROLE')} on an EC2 instance with one)`,
+        );
     }
-    const endpoint = endpointOf('RUNTIME_EVIDENCE_S3_ENDPOINT', env.RUNTIME_EVIDENCE_S3_ENDPOINT?.trim() || `https://s3.${region}.amazonaws.com`);
-    const publicEndpoint = env.RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT?.trim() ? endpointOf('RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT', env.RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT.trim()) : endpoint;
-    let prefix = env.RUNTIME_EVIDENCE_S3_PREFIX?.trim() ?? '';
-    if (prefix && !prefix.endsWith('/')) prefix += '/';
-    if (!PREFIX.test(prefix) || prefix.split('/').some((s) => s === '.' || s === '..')) throw new Error('RUNTIME_EVIDENCE_S3_PREFIX may hold only A-Z a-z 0-9 _ . - and / segments');
-    const flag = (env.RUNTIME_EVIDENCE_S3_FORCE_PATH_STYLE ?? '').trim().toLowerCase();
+    const endpoint = endpointOf(name('ENDPOINT'), read('ENDPOINT')?.trim() || `https://s3.${region}.amazonaws.com`);
+    const rawPublic = read('PUBLIC_ENDPOINT')?.trim();
+    const publicEndpoint = rawPublic ? endpointOf(name('PUBLIC_ENDPOINT'), rawPublic) : endpoint;
+    let keyPrefix = read('PREFIX')?.trim() ?? '';
+    if (keyPrefix && !keyPrefix.endsWith('/')) keyPrefix += '/';
+    if (!PREFIX.test(keyPrefix) || keyPrefix.split('/').some((s) => s === '.' || s === '..')) throw new Error(`${name('PREFIX')} may hold only A-Z a-z 0-9 _ . - and / segments`);
+    const flag = (read('FORCE_PATH_STYLE') ?? '').trim().toLowerCase();
     return {
         bucket,
         region,
         endpoint,
         publicEndpoint,
         forcePathStyle: flag === '1' || flag === 'true',
-        prefix,
-        credentials: role ?? hiddenCredentials({ accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey!, sessionToken: env.RUNTIME_EVIDENCE_S3_SESSION_TOKEN?.trim() || undefined }),
+        prefix: keyPrefix,
+        credentials: role ?? hiddenCredentials({ accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey!, sessionToken: read('SESSION_TOKEN')?.trim() || undefined }),
     };
 }
 
@@ -153,7 +165,7 @@ export function evidenceServedType(type: string): string {
  */
 export function presignEvidenceRead(
     cfg: S3EvidenceConfig,
-    /** `server`: the URL names the endpoint this process calls (RUNTIME_EVIDENCE_S3_ENDPOINT), for a read the server makes itself; default the public one. */
+    /** `server`: the URL names the endpoint this process calls (<prefix>EVIDENCE_S3_ENDPOINT), for a read the server makes itself; default the public one. */
     input: { key: string; ttlSeconds: number; now?: Date; server?: boolean },
 ): SignedEvidenceUrl {
     // A cell writes the staging prefix: a read URL of it would serve bytes no worker checked.

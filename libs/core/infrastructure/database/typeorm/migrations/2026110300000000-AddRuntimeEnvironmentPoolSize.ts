@@ -2,7 +2,7 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 
 /**
  * Kody Runtime: the org admin's warm pool size per environment. Null keeps
- * the plan's default; the plan's ceiling bounds it (RUNTIME_POOL_MAX_SIZE).
+ * the plan's default; the plan's ceiling bounds it (API_RUNTIME_POOL_MAX_SIZE).
  */
 export class AddRuntimeEnvironmentPoolSize2026110300000000 implements MigrationInterface {
     name = 'AddRuntimeEnvironmentPoolSize2026110300000000';
