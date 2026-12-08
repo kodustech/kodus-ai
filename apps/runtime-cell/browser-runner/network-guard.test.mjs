@@ -7,7 +7,7 @@ async function fixture(overrides={},options={}){
  context.routeWebSocket=async(_,fn)=>{ws=fn;calls.push('ws.guard')};context.route=async(_,fn)=>{route=fn;calls.push('http.guard')};
  const guard=await impl.installNetworkGuard(context,{origin,remaining:()=>5000,onDenied:()=>{denials++},...options});guard.bindPage(page);
  const response={status:()=>200,headers:()=>({}),body:async()=>Buffer.from('ok'),dispose:async()=>calls.push('dispose'),...overrides};
- const handle=async({url=origin+'/',owner=page,post=null,navigation=false,type=navigation?'document':'fetch',parent=null,fetch}={})=>{const request={url:()=>url,frame:()=>({page:()=>owner,parentFrame:()=>parent}),postDataBuffer:()=>post,isNavigationRequest:()=>navigation,resourceType:()=>type};requests.push(request);return route({request:()=>request,abort:async()=>calls.push('abort'),fetch:async opts=>{calls.push(['fetch',opts]);return fetch?fetch(opts):response},fulfill:async()=>calls.push('fulfill')});};
+ const handle=async({url=origin+'/',owner=page,post=null,navigation=false,type=navigation?'document':'fetch',parent=null,fetch,method}={})=>{const request={url:()=>url,frame:()=>({page:()=>owner,parentFrame:()=>parent}),postDataBuffer:()=>post,isNavigationRequest:()=>navigation,resourceType:()=>type,...(method?{method:()=>method}:{})};requests.push(request);return route({request:()=>request,abort:async()=>calls.push('abort'),fetch:async opts=>{calls.push(['fetch',opts]);return fetch?fetch(opts):response},fulfill:async()=>calls.push('fulfill'),continue:async opts=>calls.push(['continue',opts])});};
  const requests=[];
  return {guard,calls,handle,ws,context,page,requests,denials:()=>denials};
 }
@@ -233,4 +233,50 @@ test('security categories of a subresource stay terminal: a redirect and an over
 });
 test('with no tolerated failure the summary is empty',async()=>{
  const f=await fixture();await f.handle();await f.guard.finish();assert.deepEqual(f.guard.subresources(),{});
+});
+
+// A Firestore listener (the Listen channel) holds its GET open until data comes: buffered and cut at 3 s, the page never got
+// its data and every round of a Firebase app was inconclusive. A GET of the page's script to the claim's own service streams.
+const continued=f=>f.calls.filter(c=>Array.isArray(c)&&c[0]==='continue');
+for(const [type,url,target]of[
+ ['fetch','http://127.0.0.1:9093/google.firestore.v1.Firestore/Listen/channel?VER=8','http://app.kody.internal:9093/google.firestore.v1.Firestore/Listen/channel?VER=8'],
+ ['xhr','http://localhost:5001/proj/us-central1/api/poll','http://app.kody.internal:5001/proj/us-central1/api/poll'],
+ ['eventsource',origin+'/events',undefined],
+])test(`a ${type} GET to the claim's own service streams to it, unmeasured and without a denial`,async()=>{
+ const f=await fixture();await f.handle({url,type,method:'GET'});f.guard.check();
+ assert.equal(f.denials(),0);assert.deepEqual(continued(f),[['continue',target?{url:target}:{}]]);
+ assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));assert.ok(!f.calls.includes('fulfill'));assert.equal(f.guard.unmeasured(f.requests[0]),true);
+});
+for(const [name,request]of[
+ ['the page\'s own navigation',{navigation:true,method:'GET'}],
+ ['a frame\'s document',{navigation:true,type:'document',parent:{},method:'GET'}],
+ ['a script',{type:'script',method:'GET'}],
+ ['a POST',{type:'fetch',method:'POST'}],
+ ['a GET with a body',{type:'xhr',method:'GET',post:Buffer.from('x')}],
+])test(`${name} to the app is still fetched and checked, never streamed`,async()=>{
+ const f=await fixture();await f.handle({url:origin+'/x',...request});f.guard.check();
+ assert.deepEqual(continued(f),[]);assert.equal(f.calls.filter(c=>Array.isArray(c)&&c[0]==='fetch').length,1);
+});
+test('a GET to a host that is not the claim\'s is never streamed: a public one is aborted, any other denied',async()=>{
+ const pub=await fixture();await pub.handle({url:'https://www.googletagmanager.com/gtm.js',type:'fetch',method:'GET'});pub.guard.check();
+ assert.deepEqual(continued(pub),[]);assert.ok(pub.calls.includes('abort'));
+ const other=await fixture();await other.handle({url:'http://other.kody.internal:3000/x',type:'fetch',method:'GET'});
+ assert.throws(()=>other.guard.check(),/browser network policy refused/);assert.deepEqual(continued(other),[]);
+});
+test('a streamed GET from another page, or past the fence, is terminal and never streamed',async()=>{
+ const f=await fixture();await f.handle({url:origin+'/events',type:'eventsource',method:'GET',owner:{}});assert.throws(()=>f.guard.check());assert.deepEqual(continued(f),[]);
+ const g=await fixture();await g.guard.finish();await g.handle({url:origin+'/events',type:'eventsource',method:'GET'});assert.throws(()=>g.guard.check(),/browser network policy refused/);assert.deepEqual(continued(g),[]);
+});
+const streamedResponse=(f,status,headers={})=>f.context.emit('response',{request:()=>f.requests.at(-1),status:()=>status,headers:()=>headers});
+for(const [name,status,headers,category]of[
+ ['a redirect',302,{location:'http://app.kody.internal:3000/elsewhere'},'redirect'],
+ ['a redirect to a login route (not the page\'s own: a plain redirect)',302,{location:'/login'},'redirect'],
+ ['oversized headers',200,{'x-large':'x'.repeat(32769)},'oversized'],
+])test(`${name} answering a streamed GET still denies the round (${category})`,async()=>{
+ let why;const f=await fixture({},{onDenied:c=>{why=c}});await f.handle({url:origin+'/events',type:'eventsource',method:'GET'});
+ streamedResponse(f,status,headers);assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(why,category);
+});
+test('a streamed GET answered 200 is no denial, and a response of a request the guard fetched is not read again',async()=>{
+ const f=await fixture();await f.handle({url:origin+'/events',type:'eventsource',method:'GET'});streamedResponse(f,200);f.guard.check();
+ await f.handle({url:origin+'/x'});streamedResponse(f,302);f.guard.check();assert.equal(f.denials(),0);
 });

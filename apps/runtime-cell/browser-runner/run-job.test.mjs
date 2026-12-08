@@ -22,8 +22,9 @@ function fakePlaywright({ failAt, requests = [], screenshotFails = false, closeF
         if (spec.routed) {
             // The guard's route for a subresource whose upstream fails: aborted, then the browser reports it failed.
             Object.assign(req, { frame: () => ({ page: () => page, parentFrame: () => null }), isNavigationRequest: () => false, resourceType: () => spec.routed, postDataBuffer: () => null });
-            await context.routeHandler({ request: () => req, fetch: async () => { throw new Error('ECONNRESET'); }, abort: async () => {}, fulfill: async () => {} });
-            context.emit('requestfailed', req); return;
+            let streamed = false;
+            await context.routeHandler({ request: () => req, fetch: async () => { throw new Error('ECONNRESET'); }, abort: async () => {}, fulfill: async () => {}, continue: async () => { streamed = true; calls.push(['continue', req.url()]); } });
+            if (!streamed) context.emit('requestfailed', req); return;
         }
         if (spec.failed) context.emit('requestfailed', req);
         else if (!spec.pending) { context.emit('response', { request: () => req, status: () => spec.status ?? 200 }); context.emit('requestfinished', req); }
@@ -273,7 +274,7 @@ test('a denied round rejects with the denial category and never the URL', async 
 // A Firebase app's listener (a long-poll to its own emulator) whose upstream fails: aborted by the guard and counted, the
 // round goes on. It is left out of the round's network measurement, which stays complete, and only counts leave the runner.
 test('a subresource the guard aborted is counted in the result and the log, and the network stays complete', async () => {
-    const f = fakePlaywright({ requests: [{ url: 'http://app.kody.internal:3000/api' }, { url: 'http://127.0.0.1:8080/Listen/channel?PRIVATE', routed: 'xhr' }] });
+    const f = fakePlaywright({ requests: [{ url: 'http://app.kody.internal:3000/api' }, { url: 'http://127.0.0.1:8080/Listen/channel?PRIVATE', routed: 'xhr', method: 'POST' }] });
     const lines = [];
     const out = await execute(f, input('lean'), { log: (event, extra) => lines.push([event, extra]) });
     assert.equal(out.result.networkComplete, true);
@@ -281,6 +282,15 @@ test('a subresource the guard aborted is counted in the result and the log, and 
     assert.deepEqual(out.result.subresources, { failed: { xhr: 1 } });
     assert.deepEqual(lines.filter(([e]) => e === 'network.subresources'), [['network.subresources', { failed: { xhr: 1 } }]]);
     assert.ok(!JSON.stringify(lines).includes('PRIVATE'));
+});
+// A Firestore listener's GET holds its channel open: it streams to the claim's service (network-guard STREAMED_TYPES),
+// is neither counted as aborted nor measured, and the round keeps its result.
+test('a long-lived GET to the claim\'s own service streams: not counted, not measured, the round goes on', async () => {
+    const f = fakePlaywright({ requests: [{ url: 'http://app.kody.internal:3000/api' }, { url: 'http://127.0.0.1:8080/Listen/channel?PRIVATE', routed: 'fetch' }] });
+    const out = await execute(f);
+    assert.deepEqual(f.calls.filter(([c]) => c === 'continue'), [['continue', 'http://127.0.0.1:8080/Listen/channel?PRIVATE']]);
+    assert.equal(out.result.subresources, undefined);
+    assert.deepEqual(out.result.network.map((n) => n.url), ['http://app.kody.internal:3000/api']);
 });
 test('a round with no aborted subresource carries no summary', async () => {
     const out = await execute(fakePlaywright({ requests: [{ url: 'http://app.kody.internal:3000/api' }] }));
