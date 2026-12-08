@@ -22,6 +22,8 @@ type Metrics struct {
 	// SNI passthrough, the gap the inspected tier leaves.
 	inspectBypassed atomic.Int64
 	// uploadOver is the proxy's upload budget (D8): how many claims passed it.
+	// The proxy sets it when it starts serving, while the control port may
+	// already be scraped, so it is read and written under mu.
 	uploadOver func() int64
 }
 
@@ -64,12 +66,20 @@ func (m *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	for _, r := range reasons {
 		fmt.Fprintf(w, "kodus_egress_denied_total{reason=%q} %d\n", r, m.denied[r].Load())
 	}
+	uploadOver := m.uploadOver
 	m.mu.Unlock()
 	fmt.Fprintf(w, "# TYPE kodus_egress_allowed_total counter\nkodus_egress_allowed_total %d\n", m.allowed.Load())
 	fmt.Fprintf(w, "# TYPE kodus_egress_live_connections gauge\nkodus_egress_live_connections %d\n", m.live.Load())
-	if m.uploadOver != nil {
-		fmt.Fprintf(w, "# TYPE kodus_egress_upload_budget_exceeded_total counter\nkodus_egress_upload_budget_exceeded_total %d\n", m.uploadOver())
+	if uploadOver != nil {
+		fmt.Fprintf(w, "# TYPE kodus_egress_upload_budget_exceeded_total counter\nkodus_egress_upload_budget_exceeded_total %d\n", uploadOver())
 	}
 	fmt.Fprintf(w, "# TYPE kodus_egress_inspect_bypassed_total counter\nkodus_egress_inspect_bypassed_total %d\n", m.inspectBypassed.Load())
 	fmt.Fprintf(w, "# TYPE kodus_egress_bytes_total counter\nkodus_egress_bytes_total{direction=\"up\"} %d\nkodus_egress_bytes_total{direction=\"down\"} %d\n", m.up.Load(), m.down.Load())
+}
+
+// setUploadOver binds the proxy's upload budget counter.
+func (m *Metrics) setUploadOver(f func() int64) {
+	m.mu.Lock()
+	m.uploadOver = f
+	m.mu.Unlock()
 }

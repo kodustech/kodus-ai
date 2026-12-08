@@ -178,7 +178,7 @@ func (p *Proxy) defaults() {
 		p.conns = newRegistry()
 		p.logged = map[string]denialLog{}
 		p.upload = newUploadBudget(p.UploadBudget, p.Log)
-		p.Metrics.uploadOver = p.upload.crossed.Load
+		p.Metrics.setUploadOver(p.upload.crossed.Load)
 	})
 }
 
