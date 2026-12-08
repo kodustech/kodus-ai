@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@components/ui/button";
 import { Card, CardHeader } from "@components/ui/card";
 import {
@@ -14,7 +14,6 @@ import { KodyReviewPreview } from "@components/ui/kody-review-preview";
 import { magicModal } from "@components/ui/magic-modal";
 import { Switch } from "@components/ui/switch";
 import { createCodeManagementIntegration } from "@services/codeManagement/fetch";
-import { AxiosError } from "axios";
 import { SaveIcon } from "lucide-react";
 import { GitTokenDocs } from "src/core/components/system/git-token-docs";
 import {
@@ -26,10 +25,10 @@ import {
     DialogTitle,
 } from "src/core/components/ui/dialog";
 import { AuthMode, PlatformType } from "src/core/types";
+import { setIntegrationError } from "src/core/utils/extract-error-message";
 
 import {
     getGithubTokenConfig,
-    getGithubTokenErrorMessage,
     isValidGithubEnterpriseUrl,
     resolveGithubTokenHost,
 } from "./github-token-config";
@@ -54,12 +53,17 @@ export const GithubTokenModal = (props: {
             props.githubEnterpriseServerPatEnabled,
     });
 
+    // Fields stay editable while a link is pending; a refusal that lands
+    // after an edit or a mode switch answers a submission no longer shown.
+    const editsRef = useRef(0);
+
     useEffect(() => {
+        editsRef.current += 1;
         if (error.message || selfHostedUrlError) {
             setError({ message: "" });
             setSelfHostedUrlError("");
         }
-    }, [token, selfHostedUrl]);
+    }, [token, selfHostedUrl, selfhosted]);
 
     const submit = async () => {
         if (
@@ -72,6 +76,7 @@ export const GithubTokenModal = (props: {
         }
 
         magicModal.lock();
+        const submittedAt = editsRef.current;
 
         try {
             await createCodeManagementIntegration({
@@ -92,14 +97,9 @@ export const GithubTokenModal = (props: {
             magicModal.hide(true);
         } catch (error) {
             magicModal.unlock();
+            if (editsRef.current !== submittedAt) return;
 
-            if (error instanceof AxiosError && error.status === 400) {
-                setError({
-                    message: getGithubTokenErrorMessage({
-                        selfHosted: selfhosted,
-                    }),
-                });
-            }
+            setIntegrationError(error, setError);
         }
     };
 

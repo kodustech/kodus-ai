@@ -17,6 +17,7 @@ import {
     InternalServerErrorException,
 } from '@nestjs/common';
 import {
+    hostErrorBehind,
     isIntegrationLinkRefusal,
     logIntegrationLinkFailure,
     toIntegrationLinkError,
@@ -985,9 +986,11 @@ export class GithubService
             if (isIntegrationLinkRefusal(linkError)) {
                 // An expected refusal (state, access, another org's link,
                 // GitHub refusing the App): the reason is what the user sees.
+                const hostError = hostErrorBehind(linkError);
                 this.logger.warn({
                     message: 'GitHub App installation link refused',
                     context: GithubService.name,
+                    ...(hostError && { error: hostError }),
                     metadata: { ...metadata, reason: linkError.message },
                 });
                 throw linkError;

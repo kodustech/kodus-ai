@@ -13,6 +13,8 @@ import { BitbucketDataCenterService } from '../bitbucket/bitbucket-data-center.s
 import { ForgejoService } from '../forgejo.service';
 import { GitlabService } from '../gitlab.service';
 
+import { writtenError } from './written-log';
+
 const bitbucketUserGet = jest.fn();
 jest.mock('bitbucket', () => ({
     ...jest.requireActual('bitbucket'),
@@ -29,6 +31,12 @@ const hostStatus = (status: number) =>
     Object.assign(new Error(`Request failed with status code ${status}`), {
         response: { status },
     });
+/** The request a host error carries, holding the token it was sent with. */
+const sentWithPat = () => ({
+    method: 'get',
+    url: 'https://git.example.test/api/user',
+    headers: { Authorization: `Bearer ${PAT}` },
+});
 /** axios's shape for a failed DNS lookup: the code, with its config and request. */
 const unreachable = () =>
     Object.assign(new Error('getaddrinfo ENOTFOUND git.example.test'), {
@@ -312,7 +320,10 @@ describe.each(harnesses)('$provider createAuthIntegration', (h) => {
 
     it('refuses in words when the host does not accept the credentials', async () => {
         const svc = h.make();
-        h.hostFails(svc, hostStatus(401));
+        const refused = Object.assign(hostStatus(401), {
+            config: sentWithPat(),
+        });
+        h.hostFails(svc, refused);
 
         const thrown = await h.link(svc).catch((e) => e);
 
@@ -325,12 +336,45 @@ describe.each(harnesses)('$provider createAuthIntegration', (h) => {
         expect(svc.logger.warn.mock.calls[0][0]).toEqual({
             message: `${h.provider} integration refused`,
             context: h.context,
+            error: refused,
             metadata: {
                 ...h.metadata,
                 reason: `${h.provider} did not accept the credentials (401). Check the token and try again.`,
             },
         });
-        expect(JSON.stringify(logs(svc))).not.toContain(PAT);
+        // What the logger writes for the host error: its status and URL, not
+        // the token it was sent with.
+        const line = writtenError(refused);
+        expect(JSON.parse(line).err.response).toEqual({ status: 401 });
+        expect(line).not.toContain(PAT);
+    });
+
+    it('logs the original host error for a temporary network failure, not the 503', async () => {
+        const svc = h.make();
+        const reset = Object.assign(new Error('read ECONNRESET'), {
+            code: 'ECONNRESET',
+            config: sentWithPat(),
+            request: {},
+        });
+        h.hostFails(svc, reset);
+
+        const thrown = await h.link(svc).catch((e) => e);
+
+        expect((thrown as HttpException).getStatus()).toBe(503);
+        expect(svc.logger.warn).not.toHaveBeenCalled();
+        expect(svc.logger.error.mock.calls).toEqual([
+            [
+                {
+                    message: `Failed to create ${h.provider} integration`,
+                    context: h.context,
+                    error: reset,
+                    metadata: h.metadata,
+                },
+            ],
+        ]);
+        const line = writtenError(reset);
+        expect(JSON.parse(line).error.code).toBe('ECONNRESET');
+        expect(line).not.toContain(PAT);
     });
 
     it('refuses in words when the host cannot be reached', async () => {
@@ -429,6 +473,7 @@ describe('GitLab OAuth link', () => {
                 {
                     message: 'GitLab integration refused',
                     context: 'GitlabService',
+                    error: (thrown as HttpException).cause,
                     metadata: {
                         organizationAndTeamData: ORG,
                         authMode: 'oauth',
@@ -438,7 +483,9 @@ describe('GitLab OAuth link', () => {
                 },
             ],
         ]);
+        expect(axios.isAxiosError((thrown as HttpException).cause)).toBe(true);
         expect(serialized(thrown)).not.toContain(CODE);
+        expect(serialized((thrown as HttpException).cause)).not.toContain(CODE);
     });
 
     it('leaves any other 400 from the token exchange to the exception filter', async () => {
