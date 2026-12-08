@@ -17,6 +17,9 @@ const SITES: Site[] = [
     { file: 'apps/runtime/src/worker/run/run-orchestrator.ts', arg: 'result', created: 'startEarlyPlan: deps.step("agent:plan:early")', handledBy: 'planProbes takes the result and sees its failure; dropEarlyPlan degrades it' },
     { file: 'apps/runtime/src/worker/run/run-orchestrator.ts', arg: 'firstBase', created: 'bootBoth: the base side acquire promise handed to baseAhead', handledBy: 'bootBoth rethrows a thrown acquire into the workflow' },
     { file: 'apps/runtime/src/worker/run/run-orchestrator.ts', arg: 'run.early.result', created: 'startEarlyPlan: deps.step("agent:plan:early")', handledBy: 'planProbes takes the result and sees its failure' },
+    { file: 'apps/runtime/src/worker/run/run-orchestrator.ts', arg: 'result', created: 'startSuiteStage: the suite stage step', handledBy: 'the workflow joins the stage (a cancellation reaches it there)' },
+    { file: 'apps/runtime/src/worker/run/run-orchestrator.ts', arg: 'started.result', created: 'startSuiteStage: the suite stage step', handledBy: 'the workflow joins the stage (a cancellation reaches it there)' },
+    { file: 'apps/runtime/src/worker/run/run-orchestrator.ts', arg: 'started.result', created: 'startSuiteStage: the suite stage step', handledBy: 'settleSuiteStage: the workflow waits for a suite that outlives its Run; the stage step catches its own failures (stage_failed)' },
     { file: 'apps/runtime/src/worker/suite/suite-engine.ts', arg: 'turn', created: 'keepArtifacts: ctx.artifactChain.then(...) whose inner awaits are settled() (suite_artifacts)', handledBy: 'the shard that awaits the returned turn; its inner failures are already degrade-wrapped' },
 ];
 

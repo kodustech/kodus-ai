@@ -246,7 +246,7 @@ A job gets a **claim** (consumer `ci`, side `pr` or `base`), not a host. A `perR
 
 ### 4.3 Run mode and CI mode with several jobs
 
-Run mode is unchanged (the suite is a stage of the Run, its own workflow `runtimeRunSuite` on the suite queue, beside the Run's Kody verdict). A repository with `ci.yaml` that names `use: suite`
+Run mode is unchanged (the suite is a stage of the Run, `suite:stage`, with a Kody verdict). A repository with `ci.yaml` that names `use: suite`
 and a Run on the same PR would run the suite twice. Rule: `suiteRunId` is derived from (environment, PR sha, job id), so the second
 request finds the first and starts nothing (the idempotency identity already exists). The suite's own check slot publishes once.
 

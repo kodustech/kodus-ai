@@ -11,7 +11,7 @@ import type { SuiteService, SuiteStep } from './suite-service';
  * The suite as a stage of a Run (docs/runtime/e2e-suites.md sections 10.2 and 11): "one engine, both modes". The Run's request
  * carries a `suite` section (the tokens, the main commit, the PR's files); the stage turns it into the command CI mode would
  * have been given (`mode: run`, `targetId` the Run, which the product stored the publish target under), runs the same service
- * in the stage's own workflow on the suite queue (`runSuiteStage`, the engine's `runtimeRunSuite`), and reads what the engine stored. A Run asked twice (a replay) names the same suite
+ * as one step group of the Run's workflow, and reads what the engine stored. A Run asked twice (a replay) names the same suite
  * run, which the engine answers instead of running again. The suite's own check is published by the service; the Run's verdict
  * reads only the findings and counts (`suiteVerdictParts`).
  */

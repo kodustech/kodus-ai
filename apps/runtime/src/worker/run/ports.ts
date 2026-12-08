@@ -167,25 +167,10 @@ export interface KeptCheckResults {
 /** The repository's e2e suite as a stage of a Run (docs/runtime/e2e-suites.md section 10.2). */
 export interface SuiteStage {
     /**
-     * Runs the suite the Run's request carries (`req.suite`) through the same engine as CI mode, inside the stage's own workflow
-     * (`runSuiteStage`) with its step runner, and says how it ended. `deadlineAt` is when the suite must be over so the Run keeps its own 45 minutes; `canaries` are the Run's, watched in the artifacts the suite keeps; `cancellationSignal` (read inside the step that runs the engine) aborts when the stage's workflow is cancelled (its Run ended), which stops the suite and releases what it holds. Throws only a cancellation; anything else the stage turns into `unavailable`.
+     * Runs the suite the Run's request carries (`req.suite`) through the same engine as CI mode, inside the Run's workflow
+     * with its step runner, and says how it ended. `deadlineAt` is when the suite must be over so the Run keeps its own 45 minutes; `canaries` are the Run's, watched in the artifacts the suite keeps; `cancellationSignal` (read inside the step that runs the engine) aborts when the Run is stopped, which stops the suite and releases what it holds. Throws only a cancellation; anything else the stage turns into `unavailable`.
      */
     run(req: RuntimeRunRequested, step: StepRunner, opts?: { deadlineAt?: string; cancellationSignal?: () => AbortSignal | undefined; canaries?: readonly Canary[] }): Promise<SuiteStageResult>;
-}
-
-/** Where a Run's suite stage was when its Run stopped it: still waiting on the suite queue, running, already over, or never enqueued. */
-export type SuiteStageStopped = 'queued' | 'running' | 'ended' | 'absent';
-
-/**
- * How a Run hands its suite stage to the suite queue (docs/runtime/e2e-suites.md 10.2 and 11): the stage is a workflow of its own
- * on `runtime-suites`, partitioned by org, so it counts against RUNTIME_SUITE_PER_ORG and RUNTIME_SUITE_CONCURRENCY like any suite
- * and never holds the Run's queue slot. Both calls are made from the Run's workflow body at fixed places, never inside a step.
- */
-export interface SuiteStageQueue {
-    /** Enqueues the stage (`runSuiteStage`) under an id derived from the Run's, and returns once it is held; a replay finds the same one. */
-    start(req: RuntimeRunRequested, input: { deadlineAt: string }): Promise<void>;
-    /** Ends the stage with its Run: cancels its workflow when it had not ended, without waiting for its cleanup, and says where it was. */
-    stop(req: RuntimeRunRequested): Promise<SuiteStageStopped>;
 }
 
 export interface RunDeps {
@@ -207,10 +192,8 @@ export interface RunDeps {
     projection: RunProjectionStore;
     events: RunEventSink;
     publisher: PublishRequester;
-    /** The repository's e2e suite: the body of a Run's suite stage workflow (`runSuiteStage`). */
+    /** The repository's e2e suite as a stage of the Run; absent: a request's `suite` section is ignored. */
     suite?: SuiteStage;
-    /** Where the Run enqueues its suite stage and stops it; absent (a worker with no suite queue): a request's `suite` section is ignored. */
-    suiteQueue?: SuiteStageQueue;
     claims: RunClaims;
     metrics: RuntimeMetrics;
     now: () => Date;
