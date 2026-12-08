@@ -30,6 +30,7 @@ To see where one Run stopped, on the dev stack VM: `ssh <vm> 'bash -s' -- <run-i
 | [environment-setup.md](environment-setup.md) | How an environment comes up: recipe, boot, bake, repair | implemented | touching setup, recipe author, blockers |
 | [multi-repo.md](multi-repo.md) | Environments of several repositories | implemented | touching membership, tokens, `ws/<alias>` |
 | [intent-oracle.md](intent-oracle.md) | Assertions from the PR text decide described changes | implemented | touching the gate or the intent author |
+| [calibration.md](calibration.md) | PRs with known outcomes, run through the product, judge the Runtime | in use (dev) | after changing the planner, the gate or the publisher |
 | [planner-eval.md](planner-eval.md) | Eval of the test planner and recipe author | implemented | changing planner or author quality |
 | [webhook-reconciler.md](webhook-reconciler.md) | Hands lost-webhook PRs to the trigger | implemented | a PR never became a Run |
 | [exercised-lines.md](exercised-lines.md) | Proving the change ran, via coverage | partial | touching coverage or the verdict threshold |
@@ -86,7 +87,7 @@ To see where one Run stopped, on the dev stack VM: `ssh <vm> 'bash -s' -- <run-i
 
 ### Product & reports
 
-Covered above: [evidence-images.md](evidence-images.md), [usage-report.md](usage-report.md), [kept-checks.md](kept-checks.md), [intent-oracle.md](intent-oracle.md), [preview-urls.md](preview-urls.md), [exercised-lines.md](exercised-lines.md).
+Covered above: [evidence-images.md](evidence-images.md), [usage-report.md](usage-report.md), [kept-checks.md](kept-checks.md), [intent-oracle.md](intent-oracle.md), [calibration.md](calibration.md), [preview-urls.md](preview-urls.md), [exercised-lines.md](exercised-lines.md).
 
 ### Proposals (nothing or little built)
 
