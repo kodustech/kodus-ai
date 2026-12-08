@@ -156,7 +156,7 @@ export class RuntimeRunRequestBuilder {
 
     async build(input: {
         /** The environment (its primary repository is `repositoryId`). */
-        env: Pick<ProductEnvironment, 'environmentId' | 'organizationId' | 'teamId' | 'repositoryId' | 'repositoryName'>;
+        env: Pick<ProductEnvironment, 'environmentId' | 'organizationId' | 'teamId' | 'repositoryId' | 'repositoryName'> & Partial<Pick<ProductEnvironment, 'suiteCi'>>;
         /** The PR's repository when it is a member of the environment, not its primary. */
         repository?: RunRepository;
         /** The commits a previous Run of this PR pinned (Run again): reused for every repository still in the environment. */
@@ -276,7 +276,7 @@ export class RuntimeRunRequestBuilder {
      */
     private async suiteOf(input: {
         servingRecipe?: import('./suite-recipe').SuiteSetup;
-        env: Pick<ProductEnvironment, 'environmentId' | 'organizationId' | 'teamId' | 'repositoryId'>;
+        env: Pick<ProductEnvironment, 'environmentId' | 'organizationId' | 'teamId' | 'repositoryId'> & Partial<Pick<ProductEnvironment, 'suiteCi'>>;
         own: string;
         repo: { repositoryId: string; repositoryName: string };
         head: PullRequestHead;
@@ -287,6 +287,10 @@ export class RuntimeRunRequestBuilder {
         if (!this.suiteInputs || input.head.fork || input.own !== input.env.repositoryId) return undefined;
         if (input.trigger === 'external_finding' || input.trigger === 'simulate') return undefined;
         const { env } = input;
+        // An environment whose suite switch is off (Settings, e2e suite) runs no suite on the PR's own events nor on a `@kody` comment,
+        // as CI mode does not (suite-ci-trigger.service.ts): the Run boots base and PR only. Null (never set) keeps the Run's suite.
+        // Run again and a Run asked from Kodus keep it too: a person asked for that Run.
+        if ((input.trigger === 'pull_request' || input.trigger === 'comment') && env.suiteCi === false) return undefined;
         return this.suiteInputs.forRun({
             repo: { organizationId: env.organizationId, teamId: env.teamId, ...input.repo },
             environmentId: env.environmentId,

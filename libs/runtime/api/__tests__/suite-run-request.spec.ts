@@ -85,4 +85,16 @@ describe('the Run request carries the suite of its environment', () => {
         expect(req).not.toHaveProperty('suite');
         expect(w.issued.length).toBeLessThanOrEqual(2);
     });
+
+    it.each(['comment', 'pull_request'])("sends no suite on a %s Run when the environment's suite switch is off, as CI mode does not run it", async (trigger) => {
+        const w = world();
+        const req = await build(w, { trigger, env: { ...env, suiteCi: false } });
+        expect(req).not.toHaveProperty('suite');
+        expect(w.issued).toHaveLength(2);
+    });
+
+    it('keeps the suite when the switch is on or never set, and on Run again even when it is off: a person asked for that Run', async () => {
+        for (const suiteCi of [true, null, undefined]) expect((await build(world(), { trigger: 'comment', env: { ...env, suiteCi } })).suite).toBeDefined();
+        expect((await build(world(), { trigger: 'run_again', env: { ...env, suiteCi: false } })).suite).toBeDefined();
+    });
 });
