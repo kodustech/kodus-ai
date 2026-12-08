@@ -44,6 +44,12 @@ import { RuntimeRunEnqueuer } from '../runtime-run-enqueuer.service';
 import { isAgentAuthor } from '../agent-author';
 
 
+/** The environment a `@kody proof` was decided for (a Run enqueued, or one already running on the head), when one was. */
+function proofEnvironmentOf(outcome: TriggerOutcome): string | undefined {
+    if (outcome.action !== 'per_environment') return undefined;
+    return outcome.outcomes.find((o) => o.action === 'enqueued' || (o.action === 'skipped' && o.reason === 'already_running'))?.environmentId;
+}
+
 /** Whether the PR's author is a bot or a coding agent (agent-author.ts); kept here for its importers. */
 export { isAgentAuthor };
 
@@ -218,7 +224,7 @@ export class RuntimePullRequestTriggerUseCase {
             context: RuntimePullRequestTriggerUseCase.name,
             metadata: { ...metadata, ...(reply ? { reply } : {}) },
         });
-        await this.askSuite(ev, facts);
+        await this.askSuite(ev, facts, outcome);
         return outcome;
     }
 
@@ -227,11 +233,13 @@ export class RuntimePullRequestTriggerUseCase {
      * stands, and the Run never starts or stops it. The PR's own events ask for it; a comment only with `@kody proof --all`, from
      * someone the decision found allowed to ask.
      */
-    private async askSuite(ev: RuntimePullRequestObserved, facts: DecisionFacts): Promise<void> {
+    private async askSuite(ev: RuntimePullRequestObserved, facts: DecisionFacts, outcome: TriggerOutcome): Promise<void> {
         if (!this.suiteCi || ev.event === 'closed') return;
         if (ev.event === 'comment' && (ev.flows !== true || facts.commenterAllowed !== true)) return;
         try {
-            await this.suiteCi.onPullRequest(ev);
+            const proofEnv = ev.event === 'comment' ? proofEnvironmentOf(outcome) : undefined;
+            const suite = await (proofEnv ? this.suiteCi.onPullRequest(ev, proofEnv) : this.suiteCi.onPullRequest(ev));
+            this.logger.log({ message: 'Runtime trigger: suite', context: RuntimePullRequestTriggerUseCase.name, metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber, event: ev.event, ...(suite ?? {}) } });
         } catch (error) {
             this.logger.warn({ message: 'Runtime trigger: the suite CI trigger failed', context: RuntimePullRequestTriggerUseCase.name, error: error instanceof Error ? error : undefined, metadata: { organizationId: ev.organizationId, prNumber: ev.prNumber } });
         }

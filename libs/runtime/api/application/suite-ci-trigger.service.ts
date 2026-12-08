@@ -20,16 +20,17 @@ export class RuntimeSuiteCiTrigger {
 
     constructor(
         @Inject(RUNTIME_API_CONFIG) private readonly config: Pick<RuntimeApiConfig, 'suiteCi'>,
-        @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE) private readonly environments: Pick<ProductEnvironmentStore, 'findByRepository'>,
+        @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE) private readonly environments: Pick<ProductEnvironmentStore, 'findByRepository' | 'get'>,
         @Inject(RuntimeSuiteRequester) private readonly requester: Pick<RuntimeSuiteRequester, 'requestCi'>,
     ) {}
 
-    async onPullRequest(ev: RuntimePullRequestObserved): Promise<SuiteCiOutcome | { status: 'skipped'; reason: 'disabled' | 'event' | 'no_environment' | 'failed' }> {
+    /** `environmentId`: the environment the Proof Run was decided for, so `--all` runs Flows where the Proof runs. */
+    async onPullRequest(ev: RuntimePullRequestObserved, environmentId?: string): Promise<SuiteCiOutcome | { status: 'skipped'; reason: 'disabled' | 'event' | 'no_environment' | 'failed' }> {
         // `@kody proof --all` asks for it by hand: the environment's switch is for the PR's own events, not for a person who asked.
         const asked = ev.event === 'comment' && ev.flows === true;
         if (!CI_EVENTS.has(ev.event) && !asked) return { status: 'skipped', reason: 'event' };
         try {
-            const environment = await this.environments.findByRepository(ev.organizationId, ev.repository.id);
+            const environment = asked && environmentId ? await this.environments.get(ev.organizationId, environmentId) : await this.environments.findByRepository(ev.organizationId, ev.repository.id);
             if (!environment) return { status: 'skipped', reason: 'no_environment' };
             // The environment's own switch (Settings, e2e suite) wins; where it is not set the deployment's default decides.
             if (!asked && !(environment.suiteCi ?? this.config.suiteCi)) return { status: 'skipped', reason: 'disabled' };
