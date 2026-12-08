@@ -153,35 +153,58 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
                 NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED
             ]!(m);
 
-        it('says reviews stopped, names the host and the status, and links to the Git settings', () => {
-            const result = build({
-                platform: 'GitLab',
-                httpStatus: 401,
-                repoName: 'acme/api',
+        it('says reviews on the connection stopped on a 401, and links to the Git settings', () => {
+            expect(
+                build({
+                    platform: 'GitLab',
+                    httpStatus: 401,
+                    repoName: 'acme/api',
+                }),
+            ).toEqual({
+                title: 'Reviews stopped: GitLab rejected the credential',
+                body: 'GitLab answered HTTP 401 when Kody read a pull request in acme/api. Automatic reviews on this connection are skipped until you reconnect the integration with a valid credential.',
+                ctaUrl: '/settings/git',
             });
-
-            expect(result.title).toBe(
-                'Reviews stopped: GitLab rejected the credential',
-            );
-            expect(result.body).toContain('HTTP 401');
-            expect(result.body).toContain('acme/api');
-            expect(result.body).toContain('reconnect');
-            expect(result.ctaUrl).toBe('/settings/git');
         });
 
-        it('words a 403 as refused access', () => {
-            const result = build({ platform: 'GitHub', httpStatus: 403 });
+        it('scopes a 403 to the repository it was refused on', () => {
+            expect(
+                build({
+                    platform: 'GitHub',
+                    httpStatus: 403,
+                    repoName: 'acme/api',
+                }),
+            ).toEqual({
+                title: 'Reviews skipped: GitHub refused access to acme/api',
+                body: 'GitHub answered HTTP 403 when Kody read a pull request in acme/api. Reviews of acme/api are skipped until the integration can read it again: check the repository access of its token or app, or reconnect the integration.',
+                ctaUrl: '/settings/git',
+            });
+        });
 
-            expect(result.title).toBe(
-                'Reviews stopped: GitHub refused access to Kodus',
+        it('words a 403 without a repository name', () => {
+            expect(build({ platform: 'GitHub', httpStatus: 403 })).toEqual({
+                title: 'Reviews skipped: GitHub refused access to a repository',
+                body: 'GitHub answered HTTP 403 when Kody read a pull request. Reviews of that repository are skipped until the integration can read it again: check the repository access of its token or app, or reconnect the integration.',
+                ctaUrl: '/settings/git',
+            });
+        });
+
+        it('does not invent a status it was not given', () => {
+            expect(build({ platform: 'GitLab', repoName: 'acme/api' })).toEqual(
+                {
+                    title: 'Reviews stopped: GitLab rejected the credential',
+                    body: 'GitLab refused the credential when Kody read a pull request in acme/api. Automatic reviews on this connection are skipped until you reconnect the integration with a valid credential.',
+                    ctaUrl: '/settings/git',
+                },
             );
-            expect(result.body).toContain('HTTP 403');
         });
 
         it('tells Bitbucket owners that API tokens expire', () => {
-            const result = build({ platform: 'Bitbucket', httpStatus: 401 });
-
-            expect(result.body).toContain('expire');
+            expect(build({ platform: 'Bitbucket', httpStatus: 401 })).toEqual({
+                title: 'Reviews stopped: Bitbucket rejected the credential',
+                body: 'Bitbucket answered HTTP 401 when Kody read a pull request. Automatic reviews on this connection are skipped until you reconnect the integration with a valid credential. Bitbucket API tokens expire after at most a year: create a new one and reconnect.',
+                ctaUrl: '/settings/git',
+            });
         });
     });
 

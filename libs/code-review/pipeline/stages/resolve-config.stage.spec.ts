@@ -157,15 +157,14 @@ describe('ResolveConfigStage — input contract', () => {
             AutomationMessage.FAILED_RESOLVE_CONFIG,
         );
         expect(codeBaseConfig.getConfig).not.toHaveBeenCalled();
-        expect(credentialAlert.report).toHaveBeenCalledWith(
-            expect.objectContaining({
-                organizationAndTeamData: ORG,
-                platformType: PlatformType.GITHUB,
-                status: 401,
-                prNumber: 42,
-                stage: 'ResolveConfigStage',
-            }),
-        );
+        expect(credentialAlert.report).toHaveBeenCalledWith({
+            organizationAndTeamData: ORG,
+            platformType: PlatformType.GITHUB,
+            status: 401,
+            repository: { id: 'repo-1', name: 'tiny-url' },
+            prNumber: 42,
+            stage: 'ResolveConfigStage',
+        });
     });
 
     it('threads org + repo + PR into getChangedFilesMetadata with the last analyzed commit as base, and builds the config from those files', async () => {

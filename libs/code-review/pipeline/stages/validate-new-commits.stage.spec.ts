@@ -148,6 +148,9 @@ describe('ValidateNewCommitsStage', () => {
                     id: 'repo-1',
                     name: 'repo',
                     fullName: 'acme/repo',
+                    // Not the alert's to see.
+                    http_url: 'https://bitbucket.org/acme/repo.git',
+                    description: 'free-form text',
                 },
             } as any;
         });
@@ -230,9 +233,22 @@ describe('ValidateNewCommitsStage', () => {
                     'Bitbucket answered HTTP 401 to the diff',
                 ),
             );
-            expect(mockCredentialAlert.report).toHaveBeenCalledWith(
-                expect.objectContaining({ status: 401 }),
-            );
+            expect(mockCredentialAlert.report).toHaveBeenCalledWith({
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+                platformType: PlatformType.BITBUCKET,
+                status: 401,
+                repository: {
+                    id: 'repo-1',
+                    name: 'repo',
+                    fullName: 'acme/repo',
+                },
+                prNumber: 1,
+                prUrl: 'https://bitbucket.org/acme/repo/pull-requests/1',
+                stage: 'ValidateNewCommitsStage',
+            });
         });
     });
 

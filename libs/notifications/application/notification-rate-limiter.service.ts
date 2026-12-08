@@ -54,4 +54,19 @@ export class NotificationRateLimiter {
             return true;
         }
     }
+
+    /** Lets the next `shouldEmit` through, e.g. when the notice was never written. */
+    async release(key: string): Promise<void> {
+        try {
+            await this.cacheService.removeFromCache(key);
+        } catch (error) {
+            this.logger.error({
+                message: 'Rate limiter could not release a key',
+                error:
+                    error instanceof Error ? error : new Error(String(error)),
+                context: NotificationRateLimiter.name,
+                metadata: { key },
+            });
+        }
+    }
 }

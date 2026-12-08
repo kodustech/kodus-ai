@@ -309,9 +309,7 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
     ) => {
         const { title, body } = describeCodeHostRefusal(metadata);
         return {
-            ...codeHostCredentialRejectedEmailMeta({
-                platform: (metadata.platform as string) || 'Git provider',
-            }),
+            ...codeHostCredentialRejectedEmailMeta({ title }),
             react: CodeHostCredentialRejectedEmail({
                 title,
                 body,

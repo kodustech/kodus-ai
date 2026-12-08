@@ -212,7 +212,9 @@ describe('EMAIL_TEMPLATE_REGISTRY', () => {
             );
             const html = renderToStaticMarkup(result.react);
 
-            expect(result.subject).toContain('Bitbucket');
+            expect(result.subject).toBe(
+                'Reviews stopped: Bitbucket rejected the credential',
+            );
             expect(html).toContain('https://app.example.com/settings/git');
             expect(html).toContain('HTTP 401');
             expect(html).toContain('acme/api');
