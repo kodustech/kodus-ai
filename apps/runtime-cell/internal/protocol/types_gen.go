@@ -888,6 +888,7 @@ const (
 type UploadGrant struct {
 	Type        EvidenceUploadType  `json:"type"`
 	URL         string              `json:"url"`
+	Form        map[string]string   `json:"form,omitempty"`
 	ContentType EvidenceContentType `json:"contentType"`
 	MaxBytes    int64               `json:"maxBytes"`
 	ExpiresAt   string              `json:"expiresAt"`

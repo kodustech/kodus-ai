@@ -178,26 +178,26 @@ A Run's evidence lives at the key `{orgId}/{runId}/{side}/{stepId}/{type}`. The 
 | | `file` (default) | `s3` |
 |---|---|---|
 | Where | `RUNTIME_EVIDENCE_DIR` on the worker (`shared/evidence/file-evidence-store.ts`) | a bucket of any S3-compatible store (`shared/evidence/s3-evidence-store.ts`) |
-| Cell upload | PUT to the worker's evidence server (`worker/evidence`, `RUNTIME_EVIDENCE_PORT`, `RUNTIME_EVIDENCE_UPLOAD_URL`), HMAC grant: exact key, type, byte ceiling, nonce (single use) | presigned PUT to the staging key `{prefix}.uploads/{key}`, `content-type` signed |
+| Cell upload | PUT to the worker's evidence server (`worker/evidence`, `RUNTIME_EVIDENCE_PORT`, `RUNTIME_EVIDENCE_UPLOAD_URL`), HMAC grant: exact key, type, byte ceiling, nonce (single use) | presigned POST (policy) to the staging key `{prefix}.uploads/{key}`: key, `Content-Type` and `content-length-range` (0 to the type's `maxBytes`) signed |
 | Browser read | URL the API signs with `RUNTIME_EVIDENCE_SIGNING_SECRET`, served by the evidence server | presigned GET the API signs, with `response-content-type`, `response-content-disposition: attachment`, `response-cache-control: private, no-store` |
 | Retention | hourly sweep, 30 days | the bucket's lifecycle rule (below) |
 | Replicas | one worker (its disk) | any number |
 
-Both answer for at most 5 minutes (reads) and 15 minutes (grants). The cell is the same for both: it PUTs `g.url` with `Content-Type` and `Content-Length`, follows no redirect and accepts 200, 201 or 204; S3 answers 200.
+Both answer for at most 5 minutes (reads) and 15 minutes (grants). The cell follows no redirect and accepts 200, 201 or 204 either way: a grant without `form` is a PUT of `g.url` with `Content-Type` and `Content-Length` (the evidence server answers 201); a grant with `form` is a multipart POST of those fields and then the file, last (S3 answers 204, 403 for a broken condition, 400 `EntityTooLarge` past the range).
 
-**SigV4** (`libs/runtime/contracts/sigv4.ts`): presigned URLs and the Authorization header, with node `crypto` and `fetch`, no SDK. `sigv4.spec.ts` checks it against the AWS examples (the S3 presigned GET, GET/PUT Object, GET lifecycle, List Objects, and the test suite's get-vanilla).
+**SigV4** (`libs/runtime/contracts/sigv4.ts`): presigned URLs, presigned POST policies (`presignPost`) and the Authorization header, with node `crypto` and `fetch`, no SDK. `sigv4.spec.ts` checks it against the AWS examples (the S3 presigned GET, GET/PUT Object, GET lifecycle, List Objects, and the test suite's get-vanilla).
 
-**Why a staging key** (the size bound): a presigned PUT signs headers, not a range, so it cannot say "at most N bytes" (signing `content-length` would fix the exact size, which the worker does not know when it signs). A presigned POST policy with `content-length-range` can, but needs a multipart POST, which would change the cell. So the cell's PUT lands on a key only the worker reads, and `checkUploadedRefs` takes each upload (`S3EvidenceStore.takeUpload`):
+**The size bound, and why a staging key**: a presigned PUT signs headers, not a range, so it cannot say "at most N bytes" (signing `content-length` would fix the exact size, which the worker does not know when it signs the grants, before the step runs). So a grant is a presigned POST policy: its `content-length-range` is the type's `maxBytes` (`evidenceUploadLimit`), and S3 and MinIO refuse a larger body before storing it. The upload still lands on a key only the worker reads, and `checkUploadedRefs` takes each upload (`S3EvidenceStore.takeUpload`), checking again:
 
 1. HEAD the staging object. Missing, another content type, or over the type's `maxBytes`: dropped; an oversized object is deleted unread.
 2. A text artifact checked for canaries is read with `If-Match` on that ETag; a leak is stored redacted (marked `x-amz-meta-kody-redacted`, so a retried step still halts the Run).
 3. Commit: server-side copy pinned to the same ETag (or a PUT of the checked text) into the evidence key, then delete the staging object.
 
-A PUT after the take changes nothing the API can serve. What an abusive cell can do is store up to the S3 single-PUT limit in its own staging key for the grant's 15 minutes; the take deletes it, and the lifecycle rule does if no take runs.
+A POST after the take changes nothing the API can serve. What an abusive cell can store is at most its grant's `maxBytes` in its own staging key, for the grant's 15 minutes; the take deletes it, and the lifecycle rule does if no take runs. The API signs reads of a canonical evidence key only (`presignEvidenceRead` refuses any other, `.uploads/` included).
 
 **Config** (`loadS3EvidenceConfig`, `libs/runtime/contracts/evidence-s3.ts`): `RUNTIME_EVIDENCE_S3_BUCKET`, `_REGION` (us-east-1), `_ENDPOINT` (unset: AWS, virtual-hosted), `_PUBLIC_ENDPOINT` (the host cells and browsers reach; unset: the endpoint), `_FORCE_PATH_STYLE` (MinIO), `_PREFIX`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_SESSION_TOKEN`. Credentials are read once and are not enumerable on the config object, so it never logs or serializes them. The grant URL must pass the protocol's host rule: https to a DNS name, or http to `localhost` or a one-label name.
 
-**Least privilege**: the worker's key needs `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` on `{bucket}/{prefix}*`; the API's needs only `s3:GetObject` on the same (`RUNTIME_EVIDENCE_S3_READ_*` in the dev compose). Cells get no key, only URLs.
+**Least privilege**: the worker's key needs `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` on `{bucket}/{prefix}*`; the API's needs only `s3:GetObject` on the same (`RUNTIME_EVIDENCE_S3_READ_*` in the dev compose), and never on `{bucket}/{prefix}.uploads/*` (a deny there is defense in depth: the code already refuses to sign it). A POST upload needs no permission besides the worker's `s3:PutObject`. Cells get no key, only URLs.
 
 **Lifecycle rule** (instead of a sweep), set once per bucket. `node -r ts-node/register/transpile-only -r tsconfig-paths/register apps/runtime/src/e2e/evidence-bucket.ts` creates the bucket and puts it with the worker's `RUNTIME_EVIDENCE_S3_*`; on AWS, the same as Terraform or `aws s3api put-bucket-lifecycle-configuration`:
 
@@ -351,7 +351,7 @@ For the isolated stack with the TS fake cell (`src/fake-cell`), use `docker-comp
   `RUNTIME_IT_DATABASE_URL=postgres://… API_NODE_ENV=test npx jest apps/runtime --runInBand`.
   - Covers the guarded claim transitions, replica-scoped disconnect, slot reservation, registration atomicity, revocation, the keyed run stream (and the API's read-only read of it, and its batched retention), the advisory locks, migrations, and the run and setup workflows.
   - Use `--runInBand`: two DBOS launches on a fresh database race.
-- **S3 evidence** (opt-in): `RUNTIME_IT_S3_ENDPOINT=http://localhost:9000 API_NODE_ENV=test npx jest apps/runtime/src/shared/evidence/s3-evidence-store.integration.spec.ts` against the dev MinIO (keys `RUNTIME_IT_S3_ACCESS_KEY_ID`/`_SECRET_ACCESS_KEY`). A cell's PUT with a grant, a refused content type, the take, an oversized upload, an expired grant, the presigned read.
+- **S3 evidence** (opt-in): `RUNTIME_IT_S3_ENDPOINT=http://localhost:9000 API_NODE_ENV=test npx jest apps/runtime/src/shared/evidence/s3-evidence-store.integration.spec.ts` against the dev MinIO (keys `RUNTIME_IT_S3_ACCESS_KEY_ID`/`_SECRET_ACCESS_KEY`), with `-c jest.integration.config.ts`. A cell's POST with a grant, a refused content type, the take, an oversized upload refused by the store, an oversized staging object deleted by the take, an expired grant, the presigned read.
 - **Go cell ↔ hub over mTLS** (opt-in): `RUNTIME_IT_GO_CELL=1`, `src/hub/go-cell-hub.integration.spec.ts` (`src/testing/go-cell.ts`). Finding `go`, `docker` or `openssl` on the machine does not turn it on.
   - Needs `go` and `openssl`; `RUNTIME_IT_CELL_BINARY` reuses a built cell.
   - Builds `apps/runtime-cell` once and uses a database of its own on `RUNTIME_IT_DATABASE_URL`, else a throwaway Postgres container (docker).

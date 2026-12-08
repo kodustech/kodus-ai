@@ -16,7 +16,7 @@ The evidence object store of a Run: where each step's output and the cells' arti
 
 ## Rules and limits
 - A key is always rebuilt from its parts (`evidenceKey`), so a path from elsewhere never reaches the disk or the bucket.
-- Only the worker writes the evidence key; a cell's PUT after the take changes nothing. An object stored redacted carries a marker so a retried take still reports the leak.
+- Only the worker writes the evidence key; a cell's upload after the take changes nothing. An object stored redacted carries a marker so a retried take still reports the leak.
 - An oversized staging object is deleted unread. Errors and logs never carry a URL, a signature or a credential.
 - The file store lives on one worker's disk: one replica only. S3 retention is the bucket's lifecycle rule, not a sweep.
 - A sweep that cannot read its directory fails instead of reporting nothing past retention.

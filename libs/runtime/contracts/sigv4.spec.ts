@@ -1,4 +1,6 @@
-import { EMPTY_SHA256, presignUrl, sha256Hex, signRequest, sigV4Debug, uriEncode } from './sigv4';
+import { createHmac } from 'crypto';
+
+import { EMPTY_SHA256, presignPost, presignUrl, sha256Hex, signingKey, signRequest, sigV4Debug, uriEncode } from './sigv4';
 
 // The inputs and outputs below are the examples AWS publishes, copied as they
 // are documented:
@@ -122,6 +124,57 @@ describe('SigV4 test suite: get-vanilla', () => {
         expect(r.headers.authorization).toBe(
             'AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31',
         );
+    });
+});
+
+describe('SigV4 presigned POST (a policy the store enforces)', () => {
+    const input = {
+        origin: ORIGIN,
+        path: '/',
+        bucket: 'examplebucket',
+        key: 'user/upload.png',
+        fields: { 'Content-Type': 'image/png' },
+        conditions: [['content-length-range', 0, 1024]] as unknown[],
+        region: 'us-east-1',
+        credentials: S3_EXAMPLE,
+        now: NOW,
+        expiresSeconds: 600,
+    };
+    const policyOf = (fields: Record<string, string>) => JSON.parse(Buffer.from(fields.policy, 'base64').toString('utf8'));
+
+    it('signs the base64 policy with the day key, and the policy pins every field it sends', () => {
+        const p = presignPost(input);
+        expect(p.url).toBe('https://examplebucket.s3.amazonaws.com/');
+        expect(p.fields).toMatchObject({
+            'key': 'user/upload.png',
+            'Content-Type': 'image/png',
+            'x-amz-algorithm': 'AWS4-HMAC-SHA256',
+            'x-amz-credential': 'AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request',
+            'x-amz-date': '20130524T000000Z',
+        });
+        expect(p.fields['x-amz-signature']).toBe(createHmac('sha256', signingKey(S3_EXAMPLE.secretAccessKey, '20130524', 'us-east-1', 's3')).update(p.fields.policy).digest('hex'));
+        const policy = policyOf(p.fields);
+        expect(policy.expiration).toBe('2013-05-24T00:10:00.000Z');
+        expect(policy.conditions).toEqual([
+            { bucket: 'examplebucket' },
+            { key: 'user/upload.png' },
+            { 'Content-Type': 'image/png' },
+            { 'x-amz-algorithm': 'AWS4-HMAC-SHA256' },
+            { 'x-amz-credential': 'AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request' },
+            { 'x-amz-date': '20130524T000000Z' },
+            ['content-length-range', 0, 1024],
+        ]);
+    });
+
+    it('sends and pins a session token', () => {
+        const p = presignPost({ ...input, credentials: { ...S3_EXAMPLE, sessionToken: 'tok' } });
+        expect(p.fields['x-amz-security-token']).toBe('tok');
+        expect(policyOf(p.fields).conditions).toContainEqual({ 'x-amz-security-token': 'tok' });
+    });
+
+    it('refuses an expiry past 7 days or under a second', () => {
+        expect(() => presignPost({ ...input, expiresSeconds: 0 })).toThrow();
+        expect(() => presignPost({ ...input, expiresSeconds: 604_801 })).toThrow();
     });
 });
 

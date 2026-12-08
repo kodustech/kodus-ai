@@ -12,7 +12,7 @@ import { S3ObjectClient } from './s3-object-client';
 // (the MinIO of `docker compose -f docker-compose.dev.yml --profile evidence-s3 up -d runtime-minio`:
 // http://localhost:9000, keys RUNTIME_IT_S3_ACCESS_KEY_ID/SECRET_ACCESS_KEY, default minioadmin),
 // and skips when none is named. It does what a cell and a browser do: a
-// plain PUT to the grant URL with Content-Type and Content-Length, no redirect,
+// multipart POST of the grant's form fields and then the file, no redirect,
 // and a plain GET of the read URL.
 
 const endpoint = process.env.RUNTIME_IT_S3_ENDPOINT ?? '';
@@ -34,8 +34,12 @@ const skip = !endpoint || process.env.SKIP_INTEGRATION === 'true';
     const at = { runId: `run-${randomUUID().slice(0, 8)}`, side: 'pr' as const, stepId: randomUUID() };
     const key = (type: string) => evidenceKey({ organizationId: 'org-it', ...at, type });
     const ref = (type: EvidenceRef['type']): EvidenceRef => ({ type, bytes: 1, sha256: '0'.repeat(64), truncated: false, redactions: 0 });
-    const cellPut = (url: string, contentType: string, body: string | Buffer) =>
-        fetch(url, { method: 'PUT', headers: { 'content-type': contentType, 'content-length': String(Buffer.byteLength(body)) }, body: new Uint8Array(Buffer.from(body)), redirect: 'manual' });
+    const cellPost = (grant: { url: string; form?: Record<string, string> }, contentType: string, body: string | Buffer) => {
+        const fd = new FormData();
+        for (const [name, value] of Object.entries({ ...grant.form!, 'Content-Type': contentType })) fd.append(name, value);
+        fd.append('file', new Blob([new Uint8Array(Buffer.from(body))], { type: contentType }), 'artifact');
+        return fetch(grant.url, { method: 'POST', body: fd, redirect: 'manual' });
+    };
 
     beforeAll(async () => {
         await s3.createBucket();
@@ -60,10 +64,10 @@ const skip = !endpoint || process.env.SKIP_INTEGRATION === 'true';
         expect(await res.text()).toBe('{"ok":true}');
     });
 
-    it("a cell's PUT with its grant lands on staging (200), another content type is refused, the take moves it", async () => {
+    it("a cell's POST with its grant lands on staging (204), another content type is refused, the take moves it", async () => {
         const grant = evidenceRequestOf(ev, at, ['browser'], 30_000).uploads!.find((g) => g.type === 'screenshot-0')!;
-        expect((await cellPut(grant.url, 'text/html', '<b>x</b>')).status).toBe(403);
-        expect((await cellPut(grant.url, 'image/png', 'png-bytes')).status).toBe(200);
+        expect((await cellPost(grant, 'text/html', '<b>x</b>')).status).toBe(403);
+        expect((await cellPost(grant, 'image/png', 'png-bytes')).status).toBe(204);
         expect(await store.get(key('screenshot-0'))).toBeNull();
         const out = await checkUploadedRefs(ev, at, [ref('screenshot-0')]);
         expect(out.refs).toHaveLength(1);
@@ -71,9 +75,16 @@ const skip = !endpoint || process.env.SKIP_INTEGRATION === 'true';
         expect(await s3.head(`${cfg.prefix}.uploads/${key('screenshot-0')}`)).toBeNull();
     });
 
-    it('an upload past its ceiling is deleted unread', async () => {
+    it("the store refuses a cell's upload past the type's ceiling: it never lands", async () => {
         const grant = evidenceRequestOf(ev, at, ['db'], 30_000).uploads!.find((g) => g.type === 'db')!;
-        expect((await cellPut(grant.url, 'application/json', Buffer.alloc(grant.maxBytes + 1, 0x20))).status).toBe(200);
+        expect((await cellPost(grant, 'application/json', Buffer.alloc(grant.maxBytes + 1, 0x20))).status).toBe(400);
+        expect(await s3.head(`${cfg.prefix}.uploads/${key('db')}`)).toBeNull();
+        expect((await cellPost(grant, 'application/json', Buffer.alloc(grant.maxBytes, 0x20))).status).toBe(204);
+        await s3.delete(`${cfg.prefix}.uploads/${key('db')}`);
+    });
+
+    it('an object past its ceiling that did land on staging is still deleted unread by the take', async () => {
+        await s3.put(`${cfg.prefix}.uploads/${key('db')}`, Buffer.alloc(64 * 1024 + 1, 0x20), 'application/json');
         const out = await checkUploadedRefs(ev, at, [ref('db')]);
         expect(out.refs).toEqual([]);
         expect(await s3.head(`${cfg.prefix}.uploads/${key('db')}`)).toBeNull();
@@ -82,6 +93,6 @@ const skip = !endpoint || process.env.SKIP_INTEGRATION === 'true';
 
     it('a presigned grant past its expiry is refused', async () => {
         const grant = evidenceRequestOf({ ...ev, uploads: { presigner: store, now: () => new Date(Date.now() - 3_600_000) } }, at, ['logs'], 1_000).uploads![0];
-        expect((await cellPut(grant.url, 'text/plain', 'late')).status).toBe(403);
+        expect((await cellPost(grant, 'text/plain', 'late')).status).toBe(403);
     });
 });

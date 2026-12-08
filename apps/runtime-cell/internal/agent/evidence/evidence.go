@@ -21,8 +21,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"net/textproto"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -336,9 +339,11 @@ func (e *Collector) ExecCast(ctx context.Context, c Claim, b *protocol.ExecBody,
 // errUpload is an upload that did not land; the step goes on without the ref.
 var errUpload = errors.New("evidence: upload")
 
-// Upload PUTs one artifact with its grant: the type's content type only,
+// Upload sends one artifact with its grant: the type's content type only,
 // within the grant's bytes, before it expires, with no redirect followed.
-// The grant's URL carries its signature and is never logged.
+// A grant with a form is an S3 POST policy (a multipart POST; the store
+// enforces the signed size range), one without a PUT. The grant's URL and
+// form carry its signature and are never logged.
 func (e *Collector) Upload(ctx context.Context, c Claim, req *protocol.EvidenceRequest, t protocol.EvidenceUploadType, ct protocol.EvidenceContentType, body []byte, truncated bool, redactions int64) *protocol.EvidenceRef {
 	g := grantOf(req, t)
 	if g == nil {
@@ -385,6 +390,54 @@ func requestFailureClass(err error) string {
 	return "other"
 }
 
+// uploadRequest is the grant's request: a PUT of the body, or with a form a
+// multipart POST of its fields (in a stable order) and then the file, last,
+// since S3 ignores any field after the file.
+func uploadRequest(ctx context.Context, g *protocol.UploadGrant, ct protocol.EvidenceContentType, body []byte) (*http.Request, error) {
+	if g.Form == nil {
+		hreq, err := http.NewRequestWithContext(ctx, http.MethodPut, g.URL, bytes.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("%w: bad grant url", errUpload)
+		}
+		hreq.Header.Set("Content-Type", string(ct))
+		hreq.ContentLength = int64(len(body))
+		return hreq, nil
+	}
+	badForm := fmt.Errorf("%w: bad grant form", errUpload)
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	names := make([]string, 0, len(g.Form))
+	for name := range g.Form {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if name == "file" || mw.WriteField(name, g.Form[name]) != nil {
+			return nil, badForm
+		}
+	}
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Disposition", `form-data; name="file"; filename="artifact"`)
+	h.Set("Content-Type", string(ct))
+	part, err := mw.CreatePart(h)
+	if err != nil {
+		return nil, badForm
+	}
+	if _, err := part.Write(body); err != nil {
+		return nil, badForm
+	}
+	if err := mw.Close(); err != nil {
+		return nil, badForm
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, g.URL, bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		return nil, fmt.Errorf("%w: bad grant url", errUpload)
+	}
+	hreq.Header.Set("Content-Type", mw.FormDataContentType())
+	hreq.ContentLength = int64(buf.Len())
+	return hreq, nil
+}
+
 func (e *Collector) put(ctx context.Context, g *protocol.UploadGrant, ct protocol.EvidenceContentType, body []byte) error {
 	if g.ContentType != ct {
 		return fmt.Errorf("%w: grant is for %s, artifact is %s", errUpload, g.ContentType, ct)
@@ -397,12 +450,10 @@ func (e *Collector) put(ctx context.Context, g *protocol.UploadGrant, ct protoco
 	}
 	uctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
-	hreq, err := http.NewRequestWithContext(uctx, http.MethodPut, g.URL, bytes.NewReader(body))
+	hreq, err := uploadRequest(uctx, g, ct, body)
 	if err != nil {
-		return fmt.Errorf("%w: bad grant url", errUpload)
+		return err
 	}
-	hreq.Header.Set("Content-Type", string(ct))
-	hreq.ContentLength = int64(len(body))
 	client := e.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: uploadTimeout}

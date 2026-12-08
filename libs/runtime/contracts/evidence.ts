@@ -193,7 +193,7 @@ export function verifyEvidenceSignature(input: {
 
 /**
  * Upload grants (EVIDENCE-CAPTURE-DESIGN "Transport and storage"): the worker
- * signs one per artifact with the probe step; the cell PUTs that artifact to
+ * signs one per artifact with the probe step; the cell PUTs (S3: POSTs) that artifact to
  * the evidence store with it. A grant is bound to the exact key (org, Run,
  * side, step, type), one content type, a byte ceiling, a nonce (single use)
  * and a short expiry. Its signature is domain-separated from a read URL's,
@@ -203,8 +203,13 @@ export const EVIDENCE_UPLOAD_MAX_TTL_SECONDS = 900;
 
 export interface UploadGrant {
     type: EvidenceUploadType;
-    /** PUT here with Content-Type `contentType` and at most `maxBytes` bytes. */
+    /**
+     * Without `form`: PUT here with Content-Type `contentType` and at most `maxBytes` bytes (the evidence server, which
+     * counts them). With `form`: a multipart POST here of these fields, then the file (an S3 POST policy, whose signed
+     * conditions bound the size, so the store refuses a larger body before it lands).
+     */
     url: string;
+    form?: Record<string, string>;
     contentType: EvidenceContentType;
     maxBytes: number;
     expiresAt: string;

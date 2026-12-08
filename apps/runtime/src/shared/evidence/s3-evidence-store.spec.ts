@@ -1,8 +1,8 @@
-import { createHash } from 'crypto';
+import { createHash, createHmac } from 'crypto';
 
 import { evidenceKey } from '@libs/runtime/contracts/evidence';
 import { loadS3EvidenceConfig } from '@libs/runtime/contracts/evidence-s3';
-import { presignUrl } from '@libs/runtime/contracts/sigv4';
+import { signingKey } from '@libs/runtime/contracts/sigv4';
 import type { EvidenceRef } from '@libs/runtime/probe';
 
 import { HmacCanaryVault } from '../../worker/canary/canary';
@@ -11,8 +11,8 @@ import { S3EvidenceStore } from './s3-evidence-store';
 import { S3ObjectClient } from './s3-object-client';
 
 // S3EvidenceStore against an in-memory S3 behind fetch: the worker's calls
-// carry a SigV4 Authorization header; a cell's PUT carries a presigned URL
-// whose signature (and signed content type) the fake checks by re-signing.
+// carry a SigV4 Authorization header; a cell's POST carries a signed policy
+// the fake checks as S3 does: signature, expiry, key, content type, size range.
 
 const STEP = '0b9c8d7e-6f50-4a1b-9c2d-3e4f5a6b7c8d';
 const cfg = loadS3EvidenceConfig({
@@ -39,27 +39,30 @@ class FakeS3 {
         this.objects.set(key, { body: b, contentType, etag: `"${createHash('md5').update(b).digest('hex')}"` });
     }
 
-    /** A cell's PUT with a grant: the URL's signature must re-sign to the same, content type included. */
-    cellPut(grantUrl: string, contentType: string, body: Buffer | string): number {
-        const u = new URL(grantUrl);
-        const q = u.searchParams;
-        const d = q.get('X-Amz-Date')!;
-        const now = new Date(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}T${d.slice(9, 11)}:${d.slice(11, 13)}:${d.slice(13, 15)}Z`);
-        const resigned = new URL(
-            presignUrl({
-                method: 'PUT',
-                origin: u.origin,
-                path: decodeURIComponent(u.pathname),
-                headers: { 'content-type': contentType },
-                region: cfg.region,
-                credentials: cfg.credentials,
-                now,
-                expiresSeconds: Number(q.get('X-Amz-Expires')),
-            }),
-        ).searchParams.get('X-Amz-Signature');
-        if (resigned !== q.get('X-Amz-Signature')) return 403;
-        this.set(this.keyOf(u), body, contentType);
-        return 200;
+    /**
+     * A cell's POST with a grant, judged as S3 judges a POST policy: the signature over the policy, its expiry, and
+     * every condition (bucket, each field, the size range) against what the cell sent. 403 for a broken condition,
+     * 400 (EntityTooLarge) for a body outside the range: nothing is stored either way.
+     */
+    cellPost(grant: { url: string; form?: Record<string, string> }, contentType: string, body: Buffer | string, now = new Date()): number {
+        const form = grant.form!;
+        const sent: Record<string, string> = { ...form, 'Content-Type': contentType };
+        const d = form['x-amz-date'];
+        const expected = createHmac('sha256', signingKey(cfg.credentials.secretAccessKey, d.slice(0, 8), cfg.region, 's3')).update(form.policy).digest('hex');
+        if (expected !== form['x-amz-signature']) return 403;
+        const policy = JSON.parse(Buffer.from(form.policy, 'base64').toString('utf8')) as { expiration: string; conditions: unknown[] };
+        if (Date.parse(policy.expiration) <= now.getTime()) return 403;
+        const size = Buffer.byteLength(body);
+        for (const c of policy.conditions) {
+            if (Array.isArray(c) && c[0] === 'content-length-range') {
+                if (size < c[1] || size > c[2]) return 400;
+            } else {
+                const [[name, value]] = Object.entries(c as Record<string, string>);
+                if (name === 'bucket' ? new URL(grant.url).pathname !== `/${value}` : sent[name] !== value) return 403;
+            }
+        }
+        this.set(form.key, body, contentType);
+        return 204;
     }
 
     /** ListObjectsV2: the keys under the prefix, `pageSize` at a time, the continuation token being the last key returned. */
@@ -158,14 +161,18 @@ describe('S3EvidenceStore', () => {
         expect(await store.get(keyOf('logs'))).toBeNull();
     });
 
-    it('a step asks the cell to PUT to the staging key by presigned URL; the take commits it to the evidence key', async () => {
+    it('a step asks the cell to POST to the staging key with a signed policy; the take commits it to the evidence key', async () => {
         const { s3, ev, errors } = setup();
         const req = evidenceRequestOf(ev, at, ['browser'], 30_000);
         const shot = req.uploads!.find((g) => g.type === 'screenshot-0')!;
-        expect(shot.url).toMatch(/^http:\/\/localhost:9000\/evidence\/\.uploads\/org-1\/run-1\/pr\//);
+        expect(shot.url).toBe('http://localhost:9000/evidence');
+        expect(shot.form!.key).toMatch(/^\.uploads\/org-1\/run-1\/pr\//);
         // A cell that sends another content type than the grant's is refused by the store.
-        expect(s3.cellPut(shot.url, 'text/html', '<script>')).toBe(403);
-        expect(s3.cellPut(shot.url, 'image/png', 'png-bytes')).toBe(200);
+        expect(s3.cellPost(shot, 'text/html', '<script>')).toBe(403);
+        // A body past the type's ceiling (2 MiB for a screenshot) is refused before it lands: it costs no storage.
+        expect(s3.cellPost(shot, 'image/png', Buffer.alloc(2 * 1024 * 1024 + 1))).toBe(400);
+        expect(s3.objects.size).toBe(0);
+        expect(s3.cellPost(shot, 'image/png', 'png-bytes')).toBe(204);
         const out = await checkUploadedRefs(ev, at, [ref('screenshot-0')]);
         expect(errors).toEqual([]);
         expect(out.refs.map((r) => r.type)).toEqual(['screenshot-0']);
@@ -208,12 +215,12 @@ describe('S3EvidenceStore', () => {
         expect(again).toMatchObject({ leaked: true, refs: [expect.objectContaining({ type: 'logs' })] });
     });
 
-    it('a cell PUT after the take never reaches the evidence key', async () => {
+    it('a cell POST after the take never reaches the evidence key', async () => {
         const { s3, ev } = setup();
         const grant = evidenceRequestOf(ev, at, ['logs'], 30_000).uploads![0];
-        s3.cellPut(grant.url, 'text/plain', 'clean');
+        expect(s3.cellPost(grant, 'text/plain', 'clean')).toBe(204);
         await checkUploadedRefs(ev, at, [ref('logs')], []);
-        s3.cellPut(grant.url, 'text/plain', 'replaced later');
+        expect(s3.cellPost(grant, 'text/plain', 'replaced later')).toBe(204);
         expect(s3.objects.get(keyOf('logs'))!.body.toString()).toBe('clean');
     });
 

@@ -165,7 +165,7 @@ resources", and the hub's message names the claim's own wait (a Run's), not the 
 |---|---|---|
 | Store | the dev cell's own registry, `-gvisor-build-cache-remote http://localhost:5000/kodus-build-cache` (the one the browser runner image is pushed to). It survives the build state's eviction, not the cell's disk: on the same disk | a registry off the cell: distribution or zot (Apache-2.0) with its S3 storage driver behind TLS, a credential per cell, an access rule per org prefix, and a lifecycle rule (7 to 14 days unused). ECR works as an OCI registry but needs a token refresher, not built |
 | Customer cells | n/a | their own registry only; never Kodus's |
-| The evidence store | not used: its grants are single presigned PUTs per Run step, bounded in bytes, a poor fit for tens of GB per environment | — |
+| The evidence store | not used: its grants are single presigned uploads per Run step, bounded in bytes, a poor fit for tens of GB per environment | — |
 
 Tests: `go test -race` on `buildstate`, `remotecache` (an in-memory registry: round trip, another org finds nothing, a
 tampered blob fails the pull, a manifest the cell did not push is refused, credentials stay off redirects) and the

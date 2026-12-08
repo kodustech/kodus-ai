@@ -2,7 +2,7 @@ import { inspect } from 'util';
 
 import { BaselineScreenshotSchema, UploadGrantSchema } from '@libs/runtime/protocol/messages';
 
-import { evidenceKey } from './evidence';
+import { evidenceKey, InvalidEvidenceKeyError } from './evidence';
 import { evidenceObjectKey, evidenceStagingKey, loadS3EvidenceConfig, presignEvidenceRead, presignEvidenceUpload, s3ObjectLocation } from './evidence-s3';
 
 const STEP = '0b9c8d7e-6f50-4a1b-9c2d-3e4f5a6b7c8d';
@@ -82,22 +82,51 @@ describe('loadS3EvidenceConfig', () => {
 describe('presigned evidence URLs', () => {
     const at = { organizationId: 'org-1', runId: 'run-1', side: 'pr' as const, stepId: STEP };
 
-    it('a grant is a presigned PUT of the staging key, its content type signed, that the cell protocol accepts', () => {
-        for (const cfg of [minio(), loadS3EvidenceConfig(env())]) {
+    const policyOf = (g: { form?: Record<string, string> }) => JSON.parse(Buffer.from(g.form!.policy, 'base64').toString('utf8'));
+
+    it('a grant is a presigned POST of the staging key: its content type and its size ceiling are in the signed policy, and the cell protocol accepts it', () => {
+        for (const [cfg, url] of [
+            [minio(), 'http://localhost:9000/kodus-evidence'],
+            [loadS3EvidenceConfig(env()), 'https://kodus-evidence.s3.us-east-1.amazonaws.com/'],
+        ] as const) {
             const g = presignEvidenceUpload(cfg, { ...at, type: 'screenshot-0', ttlSeconds: 600, now: NOW });
-            expect(g).toMatchObject({ type: 'screenshot-0', contentType: 'image/png', maxBytes: 2 * 1024 * 1024, expiresAt: '2026-11-07T12:10:00.000Z' });
-            const u = new URL(g.url);
-            expect(u.pathname.endsWith(`/${evidenceStagingKey(cfg, evidenceKey({ ...at, type: 'screenshot-0' }))}`)).toBe(true);
-            expect(u.pathname).toContain('/.uploads/org-1/run-1/pr/');
-            expect(u.searchParams.get('X-Amz-SignedHeaders')).toBe('content-type;host');
-            expect(u.searchParams.get('X-Amz-Expires')).toBe('600');
+            const staging = evidenceStagingKey(cfg, evidenceKey({ ...at, type: 'screenshot-0' }));
+            expect(g).toMatchObject({ type: 'screenshot-0', contentType: 'image/png', maxBytes: 2 * 1024 * 1024, expiresAt: '2026-11-07T12:10:00.000Z', url });
+            expect(staging).toContain('.uploads/org-1/run-1/pr/');
+            expect(g.form).toMatchObject({ 'key': staging, 'Content-Type': 'image/png', 'x-amz-algorithm': 'AWS4-HMAC-SHA256', 'x-amz-date': '20261107T120000Z' });
+            const policy = policyOf(g);
+            expect(policy.expiration).toBe('2026-11-07T12:10:00.000Z');
+            expect(policy.conditions).toEqual(
+                expect.arrayContaining([
+                    { bucket: 'kodus-evidence' },
+                    { key: staging },
+                    { 'Content-Type': 'image/png' },
+                    // The store refuses a body past the type's ceiling before it lands: a cell cannot store more with this grant.
+                    ['content-length-range', 0, 2 * 1024 * 1024],
+                ]),
+            );
             expect(UploadGrantSchema.safeParse(g).success).toBe(true);
         }
     });
 
+    it("binds each type's own ceiling, not one for all", () => {
+        expect(policyOf(presignEvidenceUpload(minio(), { ...at, type: 'cast', ttlSeconds: 600, now: NOW })).conditions).toContainEqual(['content-length-range', 0, 512 * 1024]);
+        expect(policyOf(presignEvidenceUpload(minio(), { ...at, type: 'video', ttlSeconds: 600, now: NOW })).conditions).toContainEqual(['content-length-range', 0, 20 * 1024 * 1024]);
+    });
+
     it('a grant lives at most 15 minutes', () => {
         const g = presignEvidenceUpload(minio(), { ...at, type: 'video', ttlSeconds: 99_999, now: NOW });
-        expect(new URL(g.url).searchParams.get('X-Amz-Expires')).toBe('900');
+        expect(policyOf(g).expiration).toBe('2026-11-07T12:15:00.000Z');
+        expect(g.expiresAt).toBe('2026-11-07T12:15:00.000Z');
+    });
+
+    it('a read is never signed for anything but an evidence key: not the staging prefix a cell writes, not a bare object', () => {
+        const cfg = minio();
+        const key = evidenceKey({ ...at, type: 'screenshot-0' });
+        for (const bad of [`.uploads/${key}`, `${key}/x`, 'org-1/run-1', `org-1/../run-1/pr/${STEP}/screenshot-0`, '']) {
+            expect(() => presignEvidenceRead(cfg, { key: bad, ttlSeconds: 60, now: NOW })).toThrow(InvalidEvidenceKeyError);
+            expect(() => presignEvidenceRead(cfg, { key: bad, ttlSeconds: 60, now: NOW, server: true })).toThrow(InvalidEvidenceKeyError);
+        }
     });
 
     it('a read is a presigned GET of the evidence key: attachment, its type, no cache, at most 5 minutes', () => {
@@ -114,6 +143,14 @@ describe('presigned evidence URLs', () => {
         expect(r.expiresAt).toBe('2026-11-07T12:05:00.000Z');
         // The cell reads a baseline screenshot with the same URL shape.
         expect(BaselineScreenshotSchema.safeParse({ step: 0, screenshot: 0, url: r.url }).success).toBe(true);
+    });
+
+    it('the protocol takes a bucket URL with no query only for a form grant; a PUT grant and a read URL still carry their signature in the query', () => {
+        const g = presignEvidenceUpload(minio(), { ...at, type: 'logs', ttlSeconds: 600, now: NOW });
+        const { form, ...put } = g;
+        expect(UploadGrantSchema.safeParse(put).success).toBe(false);
+        expect(UploadGrantSchema.safeParse({ ...g, form: { ...form, 'bad name': 'x' } }).success).toBe(false);
+        expect(BaselineScreenshotSchema.safeParse({ step: 0, screenshot: 0, url: g.url }).success).toBe(false);
     });
 
     it('a type the worker does not know is served as bytes', () => {

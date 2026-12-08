@@ -723,23 +723,41 @@ export const BootPhasesSchema = z
     .max(8);
 export type BootPhases = z.infer<typeof BootPhasesSchema>;
 
+const URL_HOST = `(https://${DNS_HOST}|http://(localhost|127\\.0\\.0\\.1|[A-Za-z0-9-]+))(:[0-9]{1,5})?/[A-Za-z0-9_./-]*`;
+
+/**
+ * A URL the worker signed in its query (a read of one evidence object, or a
+ * PUT grant): https to a DNS name, or plain http to a local name only (never
+ * an IP literal, so it cannot point the cell at a metadata address).
+ */
+const SignedUrlSchema = z
+    .string()
+    .max(4_096)
+    .regex(new RegExp(`^${URL_HOST}\\?[A-Za-z0-9_=&%.-]*$`));
+
 /**
  * One upload grant (EVIDENCE-CAPTURE-DESIGN "Transport and storage"): where
- * the cell PUTs one artifact, with which content type and at most how many
- * bytes, until when. The URL carries the worker's signature over all of it;
- * https to a DNS name, or plain http to a local name only (never an IP
- * literal, so a grant cannot point the cell at a metadata address).
+ * the cell sends one artifact, with which content type and at most how many
+ * bytes, until when. Without `form`, a PUT to a URL carrying the worker's
+ * signature (the evidence server). With `form`, a multipart POST of those
+ * fields and then the file to the bucket's URL (an S3 POST policy: the
+ * signed policy pins the key and type and bounds the size, so the store
+ * refuses a larger body). Same host rule either way.
  */
-export const UploadGrantSchema = z.strictObject({
-    type: z.enum(EVIDENCE_UPLOAD_TYPES),
-    url: z
-        .string()
-        .max(4_096)
-        .regex(new RegExp(`^(https://${DNS_HOST}|http://(localhost|127\\.0\\.0\\.1|[A-Za-z0-9-]+))(:[0-9]{1,5})?/[A-Za-z0-9_./-]*\\?[A-Za-z0-9_=&%.-]*$`)),
-    contentType: z.enum(EVIDENCE_CONTENT_TYPES),
-    maxBytes: z.number().int().min(1).max(20 * 1_024 * 1_024),
-    expiresAt: z.iso.datetime(),
-});
+export const UploadGrantSchema = z
+    .strictObject({
+        type: z.enum(EVIDENCE_UPLOAD_TYPES),
+        url: z
+            .string()
+            .max(4_096)
+            .regex(new RegExp(`^${URL_HOST}(\\?[A-Za-z0-9_=&%.-]*)?$`)),
+        form: z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/), z.string().min(1).max(8_192)).optional(),
+        contentType: z.enum(EVIDENCE_CONTENT_TYPES),
+        maxBytes: z.number().int().min(1).max(20 * 1_024 * 1_024),
+        expiresAt: z.iso.datetime(),
+    })
+    .refine((g) => !!g.form || SignedUrlSchema.safeParse(g.url).success, { message: 'a PUT grant carries its signature in the query', path: ['url'] })
+    .refine((g) => !g.form || Object.keys(g.form).length <= 16, { message: 'a form grant has at most 16 fields', path: ['form'] });
 export type UploadGrantBody = z.infer<typeof UploadGrantSchema>;
 
 /** What a step asks the cell to capture around it; each is one hello feature (EVIDENCE_CAPTURE_FEATURE). */
@@ -775,7 +793,7 @@ export function uploadFeatureOf(type: EvidenceUploadType): CellFeature {
 export const BaselineScreenshotSchema = z.strictObject({
     step: z.number().int().min(0).max(99),
     screenshot: z.number().int().min(0).max(9),
-    url: UploadGrantSchema.shape.url,
+    url: SignedUrlSchema,
 });
 export type BaselineScreenshot = z.infer<typeof BaselineScreenshotSchema>;
 
@@ -1266,7 +1284,7 @@ export const MessageBodySchemas = {
                     // only): the cell GETs it over its own path, never the machine.
                     // The upload grant's host rule: https to a DNS name, or http to
                     // a local name, never an IP literal (a metadata address).
-                    url: UploadGrantSchema.shape.url,
+                    url: SignedUrlSchema,
                     // The object's digest when the caller knows it: the cell refuses other bytes.
                     sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
                     mode: z.number().int().min(0).max(0o777).optional(),

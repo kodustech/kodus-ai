@@ -15,7 +15,8 @@ import { S3ObjectClient } from './s3-object-client';
 // writes the same objects. Retention is the bucket's lifecycle rule (30 days
 // on the prefix, 1 day on its staging prefix), not a sweep (apps/runtime/README.md).
 //
-// A cell PUTs to the staging key with a presigned URL (content type signed);
+// A cell POSTs to the staging key with a presigned policy (key, content type
+// and the type's size range signed: the store refuses a larger body);
 // the worker takes it into the evidence key after checking it:
 //   HEAD staging: absent, wrong type or past the type's bytes → dropped
 //   (an oversized object is deleted unread);

@@ -2,7 +2,9 @@ import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 
 import { evidenceImageTokenHash, type EvidenceImageLink } from '@libs/runtime-publish/domain/evidence-image-link';
 import { InMemoryEvidenceImageLinkStore } from '@libs/runtime-publish/testing';
+import { InvalidEvidenceKeyError } from '@libs/runtime/contracts/evidence';
 
+import { signedEvidenceUrlOf } from '../application/evidence-url';
 import { GetPublicEvidenceImageUseCase } from '../application/use-cases/public-evidence-image.use-case';
 import type { EvidenceObjectReader } from '../domain/evidence-object';
 import { HttpEvidenceObjectReader } from '../infrastructure/http-evidence-object.reader';
@@ -156,6 +158,14 @@ describe('HttpEvidenceObjectReader', () => {
         const [url, init] = fetchFn.mock.calls[0];
         expect(url.startsWith(`http://minio.internal:9000/evidence-bucket/${KEY_A}?`)).toBe(true);
         expect(init.redirect).toBe('error');
+    });
+
+    it("never signs a read of a cell's staging upload (.uploads/): the API reads evidence keys only", async () => {
+        const fetchFn = jest.fn().mockResolvedValue(answer(PNG, { status: 200 }));
+        const reader = new HttpEvidenceObjectReader({ evidenceStore: 's3', evidenceS3: S3 }, fetchFn, () => NOW);
+        await expect(reader.read(`.uploads/${KEY_A}`, 1024)).rejects.toBeInstanceOf(InvalidEvidenceKeyError);
+        expect(() => signedEvidenceUrlOf({ evidenceStore: 's3', evidenceS3: S3, evidenceTtlSeconds: 300 }, `.uploads/${KEY_A}`, NOW)).toThrow(InvalidEvidenceKeyError);
+        expect(fetchFn).not.toHaveBeenCalled();
     });
 
     it('answers null for a missing or a too large object, and throws when the store fails', async () => {

@@ -1,7 +1,8 @@
 import { createHash, createHmac } from 'crypto';
 
 // AWS Signature Version 4 (the S3 dialect), with node crypto only: presigned
-// URLs (query-string signing) for the cell's PUT and the browser's GET, and
+// URLs (query-string signing) for the browser's GET, POST policies for the
+// cell's upload (presignPost), and
 // the Authorization header for the worker's own calls. No SDK: the Runtime
 // talks to any S3-compatible store (AWS, MinIO, R2) with these two functions.
 // Checked against the examples AWS publishes (sigv4.spec.ts).
@@ -120,6 +121,49 @@ export function presignUrl(r: SigV4Request & { expiresSeconds: number }): string
     const { request } = canonicalRequest({ method: r.method, path: r.path, query, headers, payloadHash: UNSIGNED_PAYLOAD });
     const sig = signature(r, request).signature;
     return `${r.origin.replace(/\/+$/, '')}${canonicalPath(r.path)}?${canonicalQuery(query)}&X-Amz-Signature=${sig}`;
+}
+
+/**
+ * A presigned POST (S3 "browser-based upload", SigV4): the form fields a
+ * multipart POST to `url` must carry, the file part last. Unlike a presigned
+ * PUT, the policy can bound the body (`content-length-range`), and the store
+ * refuses a POST outside any of its conditions before it stores a byte. Every
+ * field sent is pinned with an exact-match condition; `conditions` adds the
+ * rest. Credential, date and token are fields as well, pinned the same way.
+ */
+export function presignPost(r: {
+    origin: string;
+    /** The bucket's path on `origin`: `/` virtual-hosted, `/{bucket}` path style. */
+    path: string;
+    bucket: string;
+    key: string;
+    fields?: Record<string, string>;
+    conditions?: unknown[];
+    region: string;
+    service?: string;
+    credentials: AwsCredentials;
+    now: Date;
+    expiresSeconds: number;
+}): { url: string; fields: Record<string, string> } {
+    const expires = Math.floor(r.expiresSeconds);
+    if (!(expires >= 1 && expires <= SIGV4_MAX_EXPIRES_SECONDS)) throw new Error('presigned POST expiry must be 1 s to 7 days');
+    const service = r.service ?? 's3';
+    const stamp = amzDate(r.now);
+    const date8 = stamp.slice(0, 8);
+    const fields: Record<string, string> = {
+        key: r.key,
+        ...(r.fields ?? {}),
+        'x-amz-algorithm': 'AWS4-HMAC-SHA256',
+        'x-amz-credential': `${r.credentials.accessKeyId}/${date8}/${r.region}/${service}/aws4_request`,
+        'x-amz-date': stamp,
+        ...(r.credentials.sessionToken ? { 'x-amz-security-token': r.credentials.sessionToken } : {}),
+    };
+    const expiration = new Date(Math.floor(r.now.getTime() / 1000) * 1000 + expires * 1000).toISOString();
+    const conditions = [{ bucket: r.bucket }, ...Object.entries(fields).map(([k, v]) => ({ [k]: v })), ...(r.conditions ?? [])];
+    const policy = Buffer.from(JSON.stringify({ expiration, conditions }), 'utf8').toString('base64');
+    fields.policy = policy;
+    fields['x-amz-signature'] = createHmac('sha256', signingKey(r.credentials.secretAccessKey, date8, r.region, service)).update(policy, 'utf8').digest('hex');
+    return { url: `${r.origin.replace(/\/+$/, '')}${r.path}`, fields };
 }
 
 /**
