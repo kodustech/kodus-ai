@@ -403,7 +403,7 @@ those with the hub's cell CA: such a certificate would also be a cell identity t
 - the injector: the cell's identity, `-openbao-client-cert`/`-openbao-client-key` (default
   `/etc/kodus/cell/identity/cert.pem` and `key.pem`), re-read after each renewal (proved on the real container);
 - the cell agent (environment credentials): its `-cert`/`-key`, or `RUNTIME_OPENBAO_CLIENT_CERT_FILE`/`_KEY_FILE`;
-- the API and the hub: `RUNTIME_OPENBAO_CLIENT_CERT_FILE`/`_KEY_FILE`, read on each request;
+- the API: `API_RUNTIME_OPENBAO_CLIENT_CERT_FILE`/`_KEY_FILE`; the hub: `RUNTIME_OPENBAO_CLIENT_CERT_FILE`/`_KEY_FILE`; read on each request;
 - the operator scripts: `BAO_CLIENT_CERT`/`BAO_CLIENT_KEY`.
 
 The injector's process must be able to read the cell's key: it then holds the cell identity the agent dials the hub
@@ -474,7 +474,7 @@ database with the image.
 1. `BAO_OPS_ADMIN_DIR=<dir> scripts/runtime/openbao-rotate-secret-id.sh https://<addr>:8200 <ca.pem> hub <ids-dir> start`
    writes a new secret id to `<ids-dir>/hub-secret-id.new` (0600, not printed), registers it and checks it logs in.
    Both ids log in now.
-2. Give the client the new file (replace its `RUNTIME_OPENBAO_SECRET_ID_FILE` with an atomic `mv`). The API and the
+2. Give the client the new file (replace the hub's `RUNTIME_OPENBAO_SECRET_ID_FILE`, or the API's `API_RUNTIME_OPENBAO_SECRET_ID_FILE` for the api role, with an atomic `mv`). The API and the
    hub read the file at each login; restart them to switch at once.
 3. `... openbao-rotate-secret-id.sh ... hub <ids-dir> finish` destroys every other secret id of the role.
 

@@ -163,23 +163,23 @@ The hub writes the Run stream:
 
 `HubRunEventSink` retries a hub outage, then drops the event and logs `stream.event_dropped`. The projection holds the truth; the stream is its view.
 
-**Store**: the Runtime Postgres (`RUNTIME_STREAM_STORE=postgres`, the default for the hub and the API), so any hub replica appends and any API replica reads, with no shared volume.
+**Store**: the Runtime Postgres (`RUNTIME_STREAM_STORE=postgres` on the hub and `API_RUNTIME_STREAM_STORE=postgres` on the API, the default), so any hub replica appends and any API replica reads, with no shared volume.
 
 - **Idempotent**: every event has a key, unique per Run (`runtime_run_events_key_idx`), so a retried append from any replica is a no-op. The worker's keys are `{attempt}:state:…`, `{attempt}:phase:…`; the hub's are `step:{stepId}:started|finished` (a stepId is sent at most once) and `security:{claimId}:{signature}`.
 - **Bounded**: an event over 64 KiB is refused (`RunStreamEventTooLargeError`); a page reads at most 1,000 events on the `(org_id, run_id, seq)` index; rows go after 30 days, oldest seq first in batches, found by a BRIN index on `created_at` (migration 10).
-- **API read**: `PgRuntimeRunStreamReader` (`libs/runtime/api/infrastructure`) with `RUNTIME_DATABASE_READ_URL`, inside `BEGIN READ ONLY`. The role is `kodus_runtime_reader` (`scripts/runtime/runtime-reader-grants.sql`, applied by `dev-runtime-users.sh`): `SELECT` on `runtime_run_events`, `runtime_cells`, `runtime_egress_*`, `runtime_claims` (the Run cost), the `runtime_machine_usage` view, `runtime_runs`, `runtime_environment_setups` and `runtime_lessons`, nothing else. The long-poll reads every `RUNTIME_STREAM_POLL_INTERVAL_MS` (500 ms) per open request.
-- **Cutover**: while the API still has `RUNTIME_STREAM_DIR`, a Run with no row in Postgres is read from its file stream, and a file offset keeps reading the file. Unset it once the Runs from before the switch no longer matter. A Run in flight during the switch shows only its file part.
-- `RUNTIME_STREAM_STORE=file` keeps the shared volume (`RUNTIME_STREAM_DIR`) for both, single host only.
+- **API read**: `PgRuntimeRunStreamReader` (`libs/runtime/api/infrastructure`) with `API_RUNTIME_DATABASE_READ_URL`, inside `BEGIN READ ONLY`. The role is `kodus_runtime_reader` (`scripts/runtime/runtime-reader-grants.sql`, applied by `dev-runtime-users.sh`): `SELECT` on `runtime_run_events`, `runtime_cells`, `runtime_egress_*`, `runtime_claims` (the Run cost), the `runtime_machine_usage` view, `runtime_runs`, `runtime_environment_setups` and `runtime_lessons`, nothing else. The long-poll reads every `API_RUNTIME_STREAM_POLL_INTERVAL_MS` (500 ms) per open request.
+- **Cutover**: while the API still has `API_RUNTIME_STREAM_DIR`, a Run with no row in Postgres is read from its file stream, and a file offset keeps reading the file. Unset it once the Runs from before the switch no longer matter. A Run in flight during the switch shows only its file part.
+- `RUNTIME_STREAM_STORE=file` (the API: `API_RUNTIME_STREAM_STORE=file`) keeps the shared volume (`RUNTIME_STREAM_DIR`, the API: `API_RUNTIME_STREAM_DIR`) for both, single host only.
 
 ## Evidence
 
-A Run's evidence lives at the key `{orgId}/{runId}/{side}/{stepId}/{type}`. The worker writes `output`; cells upload their artifacts (logs, db, cast, screenshots, video, trace, HAR) with grants the worker signs per step. Two stores, `RUNTIME_EVIDENCE_STORE` on the worker and the API:
+A Run's evidence lives at the key `{orgId}/{runId}/{side}/{stepId}/{type}`. The worker writes `output`; cells upload their artifacts (logs, db, cast, screenshots, video, trace, HAR) with grants the worker signs per step. Two stores, `RUNTIME_EVIDENCE_STORE` on the worker and `API_RUNTIME_EVIDENCE_STORE` on the API:
 
 | | `file` (default) | `s3` |
 |---|---|---|
 | Where | `RUNTIME_EVIDENCE_DIR` on the worker (`shared/evidence/file-evidence-store.ts`) | a bucket of any S3-compatible store (`shared/evidence/s3-evidence-store.ts`) |
 | Cell upload | PUT to the worker's evidence server (`worker/evidence`, `RUNTIME_EVIDENCE_PORT`, `RUNTIME_EVIDENCE_UPLOAD_URL`), HMAC grant: exact key, type, byte ceiling, nonce (single use) | presigned POST (policy) to the staging key `{prefix}.uploads/{key}`: key, `Content-Type` and `content-length-range` (0 to the type's `maxBytes`) signed |
-| Browser read | URL the API signs with `RUNTIME_EVIDENCE_SIGNING_SECRET`, served by the evidence server | presigned GET the API signs, with `response-content-type`, `response-content-disposition: attachment`, `response-cache-control: private, no-store` |
+| Browser read | URL the API signs with `API_RUNTIME_EVIDENCE_SIGNING_SECRET` (the value of the worker's `RUNTIME_EVIDENCE_SIGNING_SECRET`), served by the evidence server | presigned GET the API signs, with `response-content-type`, `response-content-disposition: attachment`, `response-cache-control: private, no-store` |
 | Retention | hourly sweep, 30 days | the bucket's lifecycle rule (below) |
 | Replicas | one worker (its disk) | any number |
 
@@ -195,9 +195,9 @@ Both answer for at most 5 minutes (reads) and 15 minutes (grants). The cell foll
 
 A POST after the take changes nothing the API can serve. What an abusive cell can store is at most its grant's `maxBytes` in its own staging key, for the grant's 15 minutes; the take deletes it, and the lifecycle rule does if no take runs. The API signs reads of a canonical evidence key only (`presignEvidenceRead` refuses any other, `.uploads/` included).
 
-**Config** (`loadS3EvidenceConfig`, `libs/runtime/contracts/evidence-s3.ts`): `RUNTIME_EVIDENCE_S3_BUCKET`, `_REGION` (us-east-1), `_ENDPOINT` (unset: AWS, virtual-hosted), `_PUBLIC_ENDPOINT` (the host cells and browsers reach; unset: the endpoint), `_FORCE_PATH_STYLE` (MinIO), `_PREFIX`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_SESSION_TOKEN`. Credentials are read once and are not enumerable on the config object, so it never logs or serializes them. The grant URL must pass the protocol's host rule: https to a DNS name, or http to `localhost` or a one-label name.
+**Config** (`loadS3EvidenceConfig`, `libs/runtime/contracts/evidence-s3.ts`; the caller names its prefix: the worker reads `RUNTIME_EVIDENCE_S3_*`, the API `API_RUNTIME_EVIDENCE_S3_*`): `<prefix>EVIDENCE_S3_BUCKET`, `_REGION` (us-east-1), `_ENDPOINT` (unset: AWS, virtual-hosted), `_PUBLIC_ENDPOINT` (the host cells and browsers reach; unset: the endpoint), `_FORCE_PATH_STYLE` (MinIO), `_PREFIX`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_SESSION_TOKEN`. Credentials are read once and are not enumerable on the config object, so it never logs or serializes them. The grant URL must pass the protocol's host rule: https to a DNS name, or http to `localhost` or a one-label name.
 
-**Least privilege**: the worker's key needs `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` on `{bucket}/{prefix}*`; the API's needs only `s3:GetObject` on the same (`RUNTIME_EVIDENCE_S3_READ_*` in the dev compose), and never on `{bucket}/{prefix}.uploads/*` (a deny there is defense in depth: the code already refuses to sign it). A POST upload needs no permission besides the worker's `s3:PutObject`. Cells get no key, only URLs.
+**Least privilege**: the worker's key needs `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` on `{bucket}/{prefix}*`; the API's needs only `s3:GetObject` on the same (its own `API_RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID` and `API_RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY`), and never on `{bucket}/{prefix}.uploads/*` (a deny there is defense in depth: the code already refuses to sign it). A POST upload needs no permission besides the worker's `s3:PutObject`. Cells get no key, only URLs.
 
 **Lifecycle rule** (instead of a sweep), set once per bucket. `node -r ts-node/register/transpile-only -r tsconfig-paths/register apps/runtime/src/e2e/evidence-bucket.ts` creates the bucket and puts it with the worker's `RUNTIME_EVIDENCE_S3_*`; on AWS, the same as Terraform or `aws s3api put-bucket-lifecycle-configuration`:
 
@@ -208,7 +208,7 @@ A POST after the take changes nothing the API can serve. What an abusive cell ca
 ] }
 ```
 
-Locally: `docker compose -f docker-compose.dev.yml --profile evidence-s3 up -d runtime-minio runtime-minio-init`, then `RUNTIME_EVIDENCE_STORE=s3` for runtime-worker and kodus-api.
+Locally: `docker compose -f docker-compose.dev.yml --profile evidence-s3 up -d runtime-minio runtime-minio-init`, then `RUNTIME_EVIDENCE_STORE=s3` for runtime-worker and `API_RUNTIME_EVIDENCE_STORE=s3` for kodus-api.
 
 ## Sealed tokens
 
@@ -235,6 +235,7 @@ All config is read in one place, `shared/config.ts`:
 - `loadRuntimeConfig` is the hub's loader; `loadWorkerConfig` adds the worker's settings.
 - Both validate at boot. A bad number, bad JSON, or a missing seal key stops the process.
 - Only the standard `OTEL_*` variables are read elsewhere, in `shared/observability/otel.ts` and `resource.ts`.
+- The prefix says which service reads a variable: `RUNTIME_` is the Runtime's own apps (hub, worker, fleet, edge, cell), `API_RUNTIME_` the product backend (kodus-api, the product worker, webhooks). A setting both sides read (seal key, evidence signing secret and store, preview domain, OpenBao) is set twice, once under each name, with the same value (OpenBao: each side its own AppRole). Every name is in `.env.schema` ("Kody Runtime") and [docs/runtime/knobs.md](../../docs/runtime/knobs.md).
 
 | Variable | Default (dev) | Notes |
 |---|---|---|
@@ -258,7 +259,7 @@ All config is read in one place, `shared/config.ts`:
 | `RUNTIME_AGENT37_API_URL` | `https://api.agent37.com` | runtime-fleet: the agent37 Sandbox API base. |
 | `RUNTIME_AGENT37_EXEC_URL` | `https://sandbox.agent37.app` | runtime-fleet: the agent37 exec plane. |
 | `RUNTIME_AGENT37_INSTANCE_DOMAIN` | `agent37.app` | runtime-fleet: instance URLs are `https://{id}.<domain>` (the dead-man touch). |
-| `RUNTIME_SECRET_SEAL_KEY` | none | Worker only; 32 bytes as hex or base64. |
+| `RUNTIME_SECRET_SEAL_KEY` | none | Worker only; 32 bytes as hex or base64. The product seals with the same key as `API_RUNTIME_SECRET_SEAL_KEY`. |
 | `RUNTIME_MANAGED_CELLS` | `{}` | cellId → certificate serial. |
 | `RUNTIME_ORG_CONCURRENCY`, `RUNTIME_GLOBAL_CONCURRENCY` | 2, 20 | Fair-queue limits. |
 | `RUNTIME_RELEASE_VERSION` | `development` outside production | Worker only. Required in production; immutable release identifier passed to DBOS `applicationVersion` (with `+planner-worker` appended when `RUNTIME_PLANNER_HOST=worker`). 1–128 letters, digits, dots, underscores or hyphens; starts with a letter or digit. |
@@ -268,7 +269,7 @@ All config is read in one place, `shared/config.ts`:
 | `RUNTIME_PG_CONNECTION_TIMEOUT_MS` | 5000 | Worker only, 100–60000. Longest wait for a connection from either pool; past it the delivery fails and is retried, instead of hanging. |
 | `RUNTIME_PLANNER_HOST` | `product` | Worker only; `product` or `worker`. Where a Run's test planner runs: `product` calls the product's planner endpoint; `worker` drives the planner in this worker against the product's model-turn gateway and requires `RUNTIME_LLM_GATEWAY_URL`. Any other value refuses to start. The host is part of the DBOS version, so a workflow never resumes on the other host; drain the previous host's Runs before switching. |
 | `RUNTIME_ORG_SHARED_CLAIM_CAP` | 8 | Hub and worker must agree. Live claims/ticket slots one org may hold on shared cells at once. |
-| `RUNTIME_MACHINE_MINUTES_PER_ORG_DAY` | 10000 | Hub and API. Machine minutes per org per UTC day the hub admits claims for, reserved per claim round before it reaches a cell. `0` = unlimited, still counted. An org admin can set the org's own lower limit (`PATCH /runtime/settings/machine-minutes { minutesPerDay }`, `runtime.org.machine_minutes_changed` → `runtime_org_machine_budget`); it never raises this one, and on a deployment with `0` it alone applies. |
+| `RUNTIME_MACHINE_MINUTES_PER_ORG_DAY` | 10000 | Hub (the API shows the same value as `API_RUNTIME_MACHINE_MINUTES_PER_ORG_DAY`). Machine minutes per org per UTC day the hub admits claims for, reserved per claim round before it reaches a cell. `0` = unlimited, still counted. An org admin can set the org's own lower limit (`PATCH /runtime/settings/machine-minutes { minutesPerDay }`, `runtime.org.machine_minutes_changed` → `runtime_org_machine_budget`); it never raises this one, and on a deployment with `0` it alone applies. |
 | `RUNTIME_PRODUCT_SECRETS_READ_URL` | unset | Hub only. The product Postgres, read-only, as the role that may read only the org secrets' id, name and hosts (`scripts/runtime/runtime-secrets-reader-grants.sql`). Unset: no claim gets the org's secrets. |
 | `RUNTIME_IMAGE_STORE_SIGNING_KEY` | unset | Hub only. Path of the EC P-256 private key (PEM) that signs the image store's registry tokens (`docs/runtime/shared-image-store.md`). Unset: a pool whose store is an `oci-registry` gets no grant and its claims build as before. |
 | `RUNTIME_PR_IMAGE_WAIT_SECONDS` | 1800 | Hub only. The longest a suite shard's claim waits for the PR image its builder is pushing. After it, or when the builder ends without one, a shard of a Run is refused with `PR image unavailable: <cause>` (its specs are `not_run`); any other suite shard builds. |
@@ -278,15 +279,15 @@ All config is read in one place, `shared/config.ts`:
 | `RUNTIME_SUITE_CONCURRENCY` | 4 | Worker only; 1 to 64, never above `RUNTIME_GLOBAL_CONCURRENCY`. Suite runs across the app. |
 | `RUNTIME_SUITE_BASELINE_CADENCE_HOURS` | 24 | Worker only; 1 to 720. The longest main goes without a full e2e suite run. Between them a baseline runs only when the suite digest or the coverage map needs refreshing; PRs get main's result for the specs they failed (docs/runtime/e2e-suites.md 7.2). |
 | `RUNTIME_SUITE_MAX_HOSTS` | 8 | Worker only; 1 to 16. The most hosts one suite run asks for, whatever the recipe `suite.shards` says. |
-| `RUNTIME_SUITE_CI` | unset | Product API only. `true`: a pull request's own events (opened, reopened, ready for review, a new head) also ask for the repository's e2e suite in CI mode, for an environment whose recipe declares a `suite:` block. Off by default: a suite holds several hosts for tens of minutes. |
+| `API_RUNTIME_SUITE_CI` | unset | Product API only. `true`: a pull request's own events (opened, reopened, ready for review, a new head) also ask for the repository's e2e suite in CI mode, for an environment whose recipe declares a `suite:` block. Off by default: a suite holds several hosts for tens of minutes. |
 | `RUNTIME_WORKER_CONCURRENCY` | global | Worker only; 1 to `RUNTIME_GLOBAL_CONCURRENCY`. Workflows one replica runs at once on each machine-work queue (DBOS `workerConcurrency`); with N replicas set it to about global / N. The store pool is sized from it. |
 | `RUNTIME_SANDBOX_MEMORY_MB` | 2048 | Hub only. The memory a code sandbox that asks no size is admitted at on a cell whose hello names no `sandboxSize` (a cell that names one is admitted at its own, `-sandbox-memory-mb`). Never the cell's default Run size. |
-| `RUNTIME_PREVIEW_DOMAIN` | unset | Worker and preview edge. The registrable domain previews are served under (docs/runtime/preview-urls.md), never the one Kodus runs on. Unset: previews are off and the product says so; the edge refuses to start. |
+| `RUNTIME_PREVIEW_DOMAIN` | unset | Worker and preview edge. The registrable domain previews are served under (docs/runtime/preview-urls.md), never the one Kodus runs on. Unset: previews are off and the product says so; the edge refuses to start. The API reads the same domain as `API_RUNTIME_PREVIEW_DOMAIN`. |
 | `RUNTIME_PREVIEW_TUNNEL_URL` | unset | Hub only. The edge's `wss://<host>[:port]/v1/cells/tunnel` the hub sends a preview claim's cell to dial. Unset: no preview is routed. |
 | `RUNTIME_PREVIEW_APP_URL` | required (edge) | Preview edge. The web app's origin, for links back and the same-site check (`RUNTIME_PREVIEW_ALLOW_SAME_SITE=true` overrides it, as a warning). |
 | `RUNTIME_PREVIEW_SESSION_REVALIDATE_MINUTES` | 15 | Preview edge. A preview session older than this is not served: a page load goes back to the app's preview page for a fresh grant (the app checks access again), a script request gets 401. 1 to 720. |
 | `RUNTIME_PREVIEW_EDGE_INTERNAL_URL` | unset (one replica) | Preview edge. This replica's browser listener as the other replicas reach it: an http(s) origin with no path. |
-| `RUNTIME_PREVIEW_GRANT_PUBLIC_KEY` | required (edge) | Preview edge. The Ed25519 public key of the API's `RUNTIME_PREVIEW_GRANT_PRIVATE_KEY`: a PEM, the base64 of one, or the base64 of its SPKI DER. |
+| `RUNTIME_PREVIEW_GRANT_PUBLIC_KEY` | required (edge) | Preview edge. The Ed25519 public key of the API's `API_RUNTIME_PREVIEW_GRANT_PRIVATE_KEY`: a PEM, the base64 of one, or the base64 of its SPKI DER. |
 | `RUNTIME_PREVIEW_TLS_CERT` / `_KEY` | required unless `RUNTIME_PREVIEW_TLS_UPSTREAM=1` | Preview edge. Paths of the wildcard certificate for `*.<domain>` (browser listener, `RUNTIME_PREVIEW_EDGE_PORT`, 3430). With `RUNTIME_PREVIEW_TLS_UPSTREAM=1` it serves plain HTTP behind a balancer that terminates TLS. |
 | `RUNTIME_PREVIEW_TUNNEL_TLS_CERT` / `_KEY` | required (edge) | Preview edge. Paths of the tunnel listener's certificate (`RUNTIME_PREVIEW_TUNNEL_PORT`, 3431), which the cells verify against their hub CA; the listener checks the cells' certificates against `RUNTIME_TLS_CA`. Never behind a TLS-terminating balancer. |
 | `RUNTIME_ROUND_SNAPSHOTS` | `1` | Worker only; `0` or `1`. `1` (default): each Run side's acquire step also keeps the claim as its round snapshot once ready, and the Run's replay and test resets restore it (kind `memory`) on cells that keep snapshots. A cell that refuses keeps the compose reset. No new workflow step. |
@@ -295,7 +296,7 @@ All config is read in one place, `shared/config.ts`:
 | `RUNTIME_QUEUE_TIMEOUT_MS` | `1800000` | Worker only; `300000` to `14400000`. How long a Run may wait in the queue behind `RUNTIME_ORG_CONCURRENCY` and `RUNTIME_GLOBAL_CONCURRENCY` before it ends `timed_out`; the sweep, the hang detector and the deadline of a durable admission request (`RUNTIME_DURABLE_ADMISSION`) follow it. Raise it with the concurrency when an organization's bursts are larger than its slots clear in 30 min. No new workflow step. |
 | `RUNTIME_DBOS_RETENTION_DAYS` | `30` | Worker only; `8` to `3650`. The hourly retention deletes DBOS's terminal workflows (status, input, step outputs) created this many days ago, never one of a Run still live. At least 8: a fork's gate waits 7 days for approval. |
 | `RUNTIME_RUN_RETENTION_DAYS` | `365` | Worker only; `30` to `3650`. The hourly retention deletes a Run that ended this many days ago (its `runtime_runs` row, PR generation record, fork approval and preview record), never one that is not terminal or one a live claim, a kept check result or the stability history still names. The Run's stream, steps index and kept check results have their own shorter retention. |
-| `RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT` | 50 | Worker and API; 0 to 100. After the probes the worker asks the PR claim's cell (feature `exercisedLines`) how many of the PR's changed executable lines ran. Below this share of the measured lines a Run that would be green is partly tested, and the comment says `N of M changed lines ran, below the T% this repo asks`. `0` never downgrades. An org admin can set the org's own value in Runtime settings (`PATCH /runtime/settings { exercisedLinesThresholdPercent }`); the API sends it in the Run request, where it wins over this one. The API reads this variable only to show the default. A cell that does not answer leaves the verdict as it is and the Run says "not measured". |
+| `RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT` | 50 | Worker (the API shows the same value as `API_RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT`); 0 to 100. After the probes the worker asks the PR claim's cell (feature `exercisedLines`) how many of the PR's changed executable lines ran. Below this share of the measured lines a Run that would be green is partly tested, and the comment says `N of M changed lines ran, below the T% this repo asks`. `0` never downgrades. An org admin can set the org's own value in Runtime settings (`PATCH /runtime/settings { exercisedLinesThresholdPercent }`); the API sends it in the Run request, where it wins over this one. The API reads this variable only to show the default. A cell that does not answer leaves the verdict as it is and the Run says "not measured". |
 | `RUNTIME_DURABLE_ADMISSION` | `0` | Opt-in on both hub and worker. Short durable attempts and shared Run/setup execution budget. Requires worker maintenance. |
 | `RUNTIME_ADMISSION_GLOBAL_WAITING`, `_ORG_WAITING` | 1000 / 100 | Accepted waiting requests, including pending cleanup. |
 | `RUNTIME_ADMISSION_MAX_PAYLOAD_BYTES`, `_GLOBAL_BACKLOG_BYTES`, `_ORG_BACKLOG_BYTES` | 20 / 256 / 64 MiB | Sealed input byte ceilings. |
@@ -303,8 +304,8 @@ All config is read in one place, `shared/config.ts`:
 | `RUNTIME_ADMISSION_RETRY_MS`, `_LEASE_MS`, `_MAX_ATTEMPTS` | 5000 / 30000 / 360 | Original deadline never resets; lease range 30–120 seconds. |
 | `RUNTIME_LLM_GATEWAY_URL` | unset → recorded turns | `RUNTIME_LLM_FIXTURE` picks the recording. |
 | `RUNTIME_GIT_PROVIDER`, `RUNTIME_GIT_API_BASE` | github, api.github.com | Where the cell downloads tarballs. |
-| `RUNTIME_STREAM_STORE` | `postgres` | `file` keeps the shared volume (`RUNTIME_STREAM_DIR`). Hub and API. |
-| `RUNTIME_EVIDENCE_STORE` | `file` | `s3` needs `RUNTIME_EVIDENCE_S3_*` (see [Evidence](#evidence)). Worker and API. |
+| `RUNTIME_STREAM_STORE` | `postgres` | `file` keeps the shared volume (`RUNTIME_STREAM_DIR`). Hub (the API: `API_RUNTIME_STREAM_STORE`, `API_RUNTIME_STREAM_DIR`). |
+| `RUNTIME_EVIDENCE_STORE` | `file` | `s3` needs `RUNTIME_EVIDENCE_S3_*` (see [Evidence](#evidence)). Worker (the API: `API_RUNTIME_EVIDENCE_STORE`, `API_RUNTIME_EVIDENCE_S3_*`). |
 | `RUNTIME_EVIDENCE_DIR`, `_PORT`, `_SIGNING_SECRET` | unset | File store: evidence off without them. |
 
 The production image (`docker/Dockerfile` target `runtime-control-plane`, `RUNTIME_PRODUCTION_IMAGE=1`, `NODE_ENV=production`) refuses three dev switches:
@@ -368,7 +369,7 @@ Upgrade the product API's optional planner request schema before enabling `-brow
 
 ## A2A executable finding tasks
 
-The product exposes the A2A1.0 Agent Card and JSON-RPC finding transport. Set `RUNTIME_A2A_BASE_URL` on the API to its trusted public origin (HTTPS, or literal-loopback HTTP in development), apply the new product migration and grant the read-only Runtime role only `scope`, `organization_id` and `cleared_at` on `runtime.runtime_stops`. Keys need `findings:submit`, repository scope and `env:exec` for executable probes. Upgrade the worker before enabling the product transport. The worker uses closed external probes through existing replay/gate and emits no publication for these Runs.
+The product exposes the A2A1.0 Agent Card and JSON-RPC finding transport. Set `API_RUNTIME_A2A_BASE_URL` on the API to its trusted public origin (HTTPS, or literal-loopback HTTP in development), apply the new product migration and grant the read-only Runtime role only `scope`, `organization_id` and `cleared_at` on `runtime.runtime_stops`. Keys need `findings:submit`, repository scope and `env:exec` for executable probes. Upgrade the worker before enabling the product transport. The worker uses closed external probes through existing replay/gate and emits no publication for these Runs.
 
 
 ## Recipe validation, Run delivery retry and external-task maintenance
@@ -379,4 +380,4 @@ Apply Runtime migrations 17/18 and the additive product lifecycle migration thro
 
 Run/setup/cancel admission retry uses the product-owned private headers exchange `workflow.exchange.runtime_retry`, with no delayed-message plugin (archived, and refused by RabbitMQ 4.3; kodus-ai#1663). A retry carries `kodus-runtime-retry-delay-ms`, waits in the quorum wait queue of that delay (1, 2, 4, 8, 16, 32 or 60 s: the smallest not shorter than its backoff), and dead-letters at least once to `workflow.exchange.runtime_retry.return`, bound to exactly the Run and control lanes (`libs/core/infrastructure/queue/config/runtime-retry-topology.ts`). Runtime has publish-only access to the retry exchange and none to the return exchange or the wait queues, so a retry cannot skip its wait. `RUNTIME_COMMAND_MAX_RETRIES` and `RUNTIME_COMMAND_RETRY_DELAY_MS` bound retries; a broker storage confirmation does not guarantee future delivery. Durable PR generation records reject stale known deliveries; drain old consumers before relying on that invariant. Control commands (stop, revoke, approvals, pool, settings) retry the same way on their own edge (`workflow.jobs.created.RUNTIME_CONTROL`); their handlers are idempotent, and a schema-invalid one still goes straight to the dead-letter queue. Ordering records are retained until a safe replay/collection horizon exists.
 
-`RUNTIME_EXTERNAL_MAINTENANCE_ENABLED` defaults off in the product worker. It requires Runtime enabled and the code-review role; it reconciles overdue tasks and retains terminal/rejected tasks for at least 30 days while protecting aliases/retry relatives. Closed outcome/count/duration telemetry separates failures from verified application findings. The API persists product-owned receipts/terminal task CAS; it never writes Runtime state. The product maintenance job only reads Runtime projections.
+`API_RUNTIME_EXTERNAL_MAINTENANCE_ENABLED` defaults off in the product worker. It requires Runtime enabled and the code-review role; it reconciles overdue tasks and retains terminal/rejected tasks for at least 30 days while protecting aliases/retry relatives. Closed outcome/count/duration telemetry separates failures from verified application findings. The API persists product-owned receipts/terminal task CAS; it never writes Runtime state. The product maintenance job only reads Runtime projections.

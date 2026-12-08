@@ -13,7 +13,7 @@
 #             runtime_runs, runtime_environment_setups and runtime_lessons, the
 #             Run projection, the setups and the lessons), plus only
 #             scope/org/cleared_at on runtime_stops for fail-closed external
-#             admission: the API's RUNTIME_DATABASE_READ_URL, never the owner's.
+#             admission: the API's API_RUNTIME_DATABASE_READ_URL, never the owner's.
 #   Postgres: role kodus_runtime_secrets_reader on the product database,
 #             SELECT on the org secrets' id, name and hosts only
 #             (runtime-secrets-reader-grants.sql): the hub's
@@ -27,7 +27,7 @@
 #             workflow.exchange.dlx; consume workflow.jobs.runtime_run.queue
 #             and workflow.jobs.runtime_control.queue.
 # Writes <certs-dir>/runtime-users.env (0600): RUNTIME_DATABASE_URL,
-# RUNTIME_DATABASE_READ_URL, RUNTIME_PRODUCT_SECRETS_READ_URL, RUNTIME_RABBITMQ_URL
+# API_RUNTIME_DATABASE_READ_URL (the API's), RUNTIME_PRODUCT_SECRETS_READ_URL, RUNTIME_RABBITMQ_URL
 # for docker-compose.dev.yml.
 # Usage: scripts/runtime/dev-runtime-users.sh [certs-dir]
 set -euo pipefail
@@ -131,7 +131,7 @@ RUNTIME_MQ_PASSWORD=$MQ_PW
 RUNTIME_READER_PG_PASSWORD=$RD_PW
 RUNTIME_SECRETS_READER_PG_PASSWORD=$SR_PW
 RUNTIME_DATABASE_URL=postgres://kodus_runtime:$PG_PW@db_postgres:5432/kodus_runtime
-RUNTIME_DATABASE_READ_URL=postgres://kodus_runtime_reader:$RD_PW@db_postgres:5432/kodus_runtime
+API_RUNTIME_DATABASE_READ_URL=postgres://kodus_runtime_reader:$RD_PW@db_postgres:5432/kodus_runtime
 RUNTIME_PRODUCT_SECRETS_READ_URL=postgres://kodus_runtime_secrets_reader:$SR_PW@db_postgres:5432/$PRODUCT_DB
 RUNTIME_RABBITMQ_URL=amqp://kodus_runtime:$MQ_PW@rabbitmq-local:5672/$VHOST?heartbeat=60
 ENV

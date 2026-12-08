@@ -62,13 +62,13 @@ A platform service that fails logs and returns an empty list: the pass then hand
 
 | Name | Default | Meaning |
 |---|---|---|
-| `RUNTIME_WEBHOOK_RECONCILER_ENABLED` | unset (off) | `true` turns the pass on |
-| `RUNTIME_CRON_WEBHOOK_RECONCILER` | `*/10 * * * *` | Interval |
-| `RUNTIME_WEBHOOK_RECONCILER_WINDOW_MINUTES` | 1440 (max 10080) | PRs updated longer ago are left alone |
-| `RUNTIME_WEBHOOK_RECONCILER_GRACE_MINUTES` | 10 | PRs updated more recently are left to their webhook |
-| `RUNTIME_WEBHOOK_RECONCILER_PER_ORG_PER_TICK` | 2 | PRs handed per org per tick |
-| `RUNTIME_WEBHOOK_RECONCILER_PER_TICK` | 10 | PRs handed per tick, all orgs |
-| `RUNTIME_WEBHOOK_RECONCILER_REPOSITORIES_PER_TICK` | 100 | Repositories listed per tick |
+| `API_RUNTIME_WEBHOOK_RECONCILER_ENABLED` | unset (off) | `true` turns the pass on |
+| `API_RUNTIME_CRON_WEBHOOK_RECONCILER` | `*/10 * * * *` | Interval |
+| `API_RUNTIME_WEBHOOK_RECONCILER_WINDOW_MINUTES` | 1440 (max 10080) | PRs updated longer ago are left alone |
+| `API_RUNTIME_WEBHOOK_RECONCILER_GRACE_MINUTES` | 10 | PRs updated more recently are left to their webhook |
+| `API_RUNTIME_WEBHOOK_RECONCILER_PER_ORG_PER_TICK` | 2 | PRs handed per org per tick |
+| `API_RUNTIME_WEBHOOK_RECONCILER_PER_TICK` | 10 | PRs handed per tick, all orgs |
+| `API_RUNTIME_WEBHOOK_RECONCILER_REPOSITORIES_PER_TICK` | 100 | Repositories listed per tick |
 
 ## Counts
 

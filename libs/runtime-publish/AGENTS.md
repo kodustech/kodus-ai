@@ -3,8 +3,8 @@
 The product side of a Run's publication: it turns a `RuntimePublishRequested` from the runtime-worker into the PR comment, the "Kody Runtime" check and the replies on review suggestions, posted with the product's Git credentials, which the Runtime never holds. It runs in the product worker (code-review role), and the API reads its stores for the Run page. Its root holds the two Nest modules and the gate that keep the Runtime at zero cost where it is off. The flows (target, refusals, keys, comment slot, check, renderer, redrive, Run page) are in [README.md](README.md).
 
 ## Owns
-- Whether the product worker loads the Runtime at all: `runtime-feature.ts` `isKodyRuntimeEnabled` (`RUNTIME_ENABLED`, else `RUNTIME_RUN_TOKEN_SECRET`), read by `apps/worker/src/worker.module.ts`.
-- The publisher's wiring: `runtime-publish.module.ts` `RuntimePublishModule` binds every port token of `domain/runtime-publish.ports.ts` to a product service or an adapter of `infrastructure/`, and reads `API_FRONTEND_URL` and `RUNTIME_PREVIEW_DOMAIN` once.
+- Whether the product worker loads the Runtime at all: `runtime-feature.ts` `isKodyRuntimeEnabled` (`API_RUNTIME_ENABLED`, else `API_RUNTIME_RUN_TOKEN_SECRET`), read by `apps/worker/src/worker.module.ts`.
+- The publisher's wiring: `runtime-publish.module.ts` `RuntimePublishModule` binds every port token of `domain/runtime-publish.ports.ts` to a product service or an adapter of `infrastructure/`, and reads `API_FRONTEND_URL` and `API_RUNTIME_PREVIEW_DOMAIN` once.
 - The PR observation gate the webhook handlers take: `runtime-pull-request-gate.module.ts` `RuntimePullRequestGateModule` (global), `pullRequestGateOf` (membership or the environment's own row, `libs/runtime/api/infrastructure/membership-pull-request.gate.ts`).
 - In-memory doubles of its stores for specs: `testing.ts` `InMemoryRunTargetStore`, `InMemoryPublicationStore`, `InMemoryCommentSlotStore`, `InMemoryEvidenceImageLinkStore`.
 

@@ -25,7 +25,7 @@ O endpoint HTTP MCP da Kodus roda em modo `Streamable HTTP` stateless.
 - Capability exata: `env:exec` para up/exec/step/down, `env:fix` para fix e recipe_submit, qualquer das duas para status e blockers; o repo do objeto precisa estar em `config.repositoryIds` da chave. Fora disso: 404, e nada chega à célula (S-46).
 - `env_status` devolve o `EnvironmentHealth` (docs §5: estado, boots de setup dos últimos 7 dias, taxa, p50 até ready, imagem, célula, blockers por assinatura) calculado na API por `environmentHealthOf` sobre o registro de setup que o Runtime guarda (`runtime_environment_setups`, lido só-leitura por `kodus_runtime_reader` e filtrado pela org da chave). Não chama a célula; registro de outra org lê `not_set_up`.
 - `env_exec` não espera o comando: devolve o `stepId`, lido depois com `env_step`. Cota por chave e por org e auditoria de cada chamada (`GET /runtime/audit?kind=env_exec`).
-- Responde JSON (não SSE). As tools chamam o listener `env-session` do runtime-worker (`RUNTIME_ENV_SESSION_URL`), assinado com chave derivada de `RUNTIME_SECRET_SEAL_KEY`.
+- Responde JSON (não SSE). As tools chamam o listener `env-session` do runtime-worker (`API_RUNTIME_ENV_SESSION_URL`), assinado com chave derivada de `API_RUNTIME_SECRET_SEAL_KEY`.
 
 ## Observabilidade e performance
 

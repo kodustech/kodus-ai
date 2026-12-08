@@ -174,7 +174,7 @@ if [[ $DRY -eq 1 ]]; then
   step "dry run: rendered to $OUT (compose.fleet.yml, compose.web-origin.yml, $POOL_NAME.yaml); nothing else was touched"
   echo "would: 1. write $FLEET_DIR/provider.env (mode 600) with the agent37 key from ${A37_KEY_FILE:-AGENT37_API_KEY}"
   echo "would: 2. run scripts/runtime/dev-ca.sh .runtime-certs (hub SAN $PUBLIC_HOST) if the certs are missing or the host changed"
-  echo "would: 2b. run scripts/runtime/dev-openbao.sh .runtime-certs if .runtime-certs/openbao/api.env or .runtime-openbao/unseal.key is missing, and start runtime-openbao (profile runtime-secrets)"
+  echo "would: 2b. run scripts/runtime/dev-openbao.sh .runtime-certs if .runtime-certs/openbao/api.env (with API_RUNTIME_OPENBAO_ADDR) or .runtime-openbao/unseal.key is missing, and start runtime-openbao (profile runtime-secrets)"
   echo "would: 3. write $FLEET_DIR/compose.fleet.yml and compose.web-origin.yml, and .runtime-certs/pools/$POOL_NAME.yaml"
   if [[ -n "$IMAGE_STORE" ]]; then echo "would: 3b. give the pool the image store --image-store names"
   elif [[ $NO_IMAGE_STORE -eq 1 ]]; then echo "would: 3b. give the pool no image store (--no-image-store)"
@@ -219,8 +219,9 @@ fi
 
 # The Runtime's secret store (docs/runtime/sandbox.md "Secrets: OpenBao"): generated once, kept on reruns (its storage
 # is encrypted under the unseal key it holds).
-# Rerun as well when the server half is missing: an earlier layout kept it (the ops-admin AppRole included) under .runtime-certs.
-if [[ -f "$CERTS/openbao/api.env" && -f "$ROOT/.runtime-openbao/unseal.key" ]]; then step "OpenBao material already present"
+# Rerun as well when the server half is missing: an earlier layout kept it (the ops-admin AppRole included) under .runtime-certs,
+# and when api.env still names the API's variables RUNTIME_OPENBAO_* (they are API_RUNTIME_OPENBAO_* now).
+if [[ -f "$CERTS/openbao/api.env" && -f "$ROOT/.runtime-openbao/unseal.key" ]] && grep -q '^API_RUNTIME_OPENBAO_ADDR=' "$CERTS/openbao/api.env"; then step "OpenBao material already present"
 else step "generating the OpenBao material"; "$ROOT/scripts/runtime/dev-openbao.sh" "$CERTS"; fi
 
 # 5. Compose overrides and pool file ----------------------------------------------------------------

@@ -146,7 +146,7 @@ Only `docker-gvisor` and a microVM cell whose kit runs compose bake (a `Parts.Ba
 - Metrics: `cell_pool_machines_total{outcome=created|failed|adopted|discarded}`, `cell_pool_ready`. Logs: `pool.target`, `pool.fill.done`, `pool.fill.failed`, `pool.discarded`, `claim.pool.adopted`, `claim.pool.adopt_failed`, `pool.created` (driver).
 - `test/gvisoregress` proves it under runsc: the pool machine is ready in under a second with the setup's data, a claim adopts it, its observer joins the adopted network, the project boots on the setup's data, and nothing of it is left after release.
 - `imageId: latest` (what the worker sends after a setup) is the environment's last bake in this cell; asked before that bake is done, the target waits for it and fills once it is.
-- The size comes from the product: the plan's default and ceiling (`RUNTIME_POOL_DEFAULT_SIZE`, `RUNTIME_POOL_MAX_SIZE`), the admin's choice in the environment's settings under that ceiling, and `PoolMax` here on top.
+- The size comes from the product: the plan's default and ceiling (`API_RUNTIME_POOL_DEFAULT_SIZE`, `API_RUNTIME_POOL_MAX_SIZE`), the admin's choice in the environment's settings under that ceiling, and `PoolMax` here on top.
 - The worker reserves a claim's cell preferring the one of the environment's last setup, which holds its pool, when that cell is eligible for the org and has a free slot (`reserveCellFor`'s `prefer`); otherwise the order is the usual one.
 
 **Baking on docker-gvisor.** A bake keeps what the clean setup claim's build sections produced; the agent has already checked that the claim booted the default-branch head and never ran PR code.

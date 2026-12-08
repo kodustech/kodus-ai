@@ -27,7 +27,7 @@ Each module (a directory with source files) has its own `AGENTS.md`: what it own
 ## Facts and state
 
 - **Facts come from the Git API, never the webhook payload.** Read the head, PR state, draft, labels, author, diff, permission and membership through `RuntimeGitPort`. Fields of `RuntimePullRequestObserved` other than the event's identity (org, repo, PR, event, commenter, commentId) feed logs only. An unknown answer from the platform denies.
-- **The API never writes Runtime state.** Inject a `RunProjectionReader`, never a store with `upsert`. Runtime Postgres is read only with `RUNTIME_DATABASE_READ_URL` inside `BEGIN READ ONLY`. A decision that changes Runtime state is a command in `contracts/runtime-commands.ts` on the outbox.
+- **The API never writes Runtime state.** Inject a `RunProjectionReader`, never a store with `upsert`. Runtime Postgres is read only with `API_RUNTIME_DATABASE_READ_URL` inside `BEGIN READ ONLY`. A decision that changes Runtime state is a command in `contracts/runtime-commands.ts` on the outbox.
 - **Every port and query is org-scoped.** New `get`/`list`/write methods take `organizationId` and filter on it in the query, not only in the caller. Another org's object answers 404.
 - Push filters such as repository scope, environment and time window into the query. Never cut "the latest N" and filter afterwards.
 - A query on a new field needs a typed column, an index (a new version in `apps/runtime/src/shared/persistence/runtime-schema.ts`, see v21) and a limit.
@@ -35,7 +35,7 @@ Each module (a directory with source files) has its own `AGENTS.md`: what it own
 ## Tokens and secrets
 
 - `repoToken` and `runToken` travel sealed only (`run/sealed-secret.ts`, through `api/application/secret-sealer.ts`). A Run token is bound to its runId; a setup token is bound to the command `key`.
-- Without `RUNTIME_SECRET_SEAL_KEY` nothing that carries a token is enqueued. The schemas refuse plain tokens; do not relax that.
+- Without `API_RUNTIME_SECRET_SEAL_KEY` (the product side; the runtime-worker opens with `RUNTIME_SECRET_SEAL_KEY`) nothing that carries a token is enqueued. The schemas refuse plain tokens; do not relax that.
 - Never log a token, a prompt, a platform error message or a probe body. Log ids, kinds and counts.
 - Metric attributes are bounded. A value the app under test chooses (a host, a path) goes in logs or spans, not in a metric attribute.
 

@@ -50,7 +50,7 @@ main's side of a re-run comes from.
 1. A commit lands on the default branch. The push re-runs the environment's setup by itself
    (`github webhook -> runtime.default_branch_push.observed -> RuntimeDefaultBranchPushSetup`; fork-from-checkpoint.md
    R6): only the default branch of a repository in an environment, coalesced per environment, at most
-   `RUNTIME_PUSH_SETUP_DAILY_LIMIT` (12) setups per environment per UTC day, GitHub only today; a manual "Set up again"
+   `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (12) setups per environment per UTC day, GitHub only today; a manual "Set up again"
    still works when the day is spent. The setup runs and bakes; the template rebuild pass finds a
    template key no template holds (the recipe and the build inputs: lockfiles, manifests, Dockerfiles; the commit's own
    digest for a multi-repository environment or when the inputs could not be read, `bake-probe.ts`, host-providers.md
@@ -636,7 +636,7 @@ This supersedes the Run-mode stage (decided 2026-12-03) and "the suite ends with
   intent. Its request never carries a `suite` section (`RuntimeRunRequestBuilder` builds none), and a Run never starts or
   stops a suite. A worker that still receives a request with a section ignores it (log `run.suite_section_ignored`).
 - Proof Flows (the e2e suite) runs on its own lifecycle, in CI mode (10.3): on the PR's own events where the environment's
-  `suiteCi` switch (or `RUNTIME_SUITE_CI`) is on, and when a person asks with `@kody proof --all`. It publishes only its own
+  `suiteCi` switch (or `API_RUNTIME_SUITE_CI`) is on, and when a person asks with `@kody proof --all`. It publishes only its own
   check (10.1) and is never cut by a Run ending. It stops on a new head or the PR closed (`SuiteCanceller`).
 - `@kody proof --all` asks for both at once: a Proof Run and a Proof Flows run on the same PR, started together, never
   coupled. The comment asks for the suite even where `suiteCi` is off (a person asked), only from someone `whoCanAsk`
@@ -908,7 +908,7 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
     /runtime/environments/:id/suite/selection/resume`; the usage report gains `suite`. **Where each setting lives.** The recipe owns the
     command, the specs, the results, the shard ceiling (`suite.shards`) and the gate (`suite.gate`, D4): Settings shows them read-only with
     "Edit .kodus/workspace.yaml", never a control. The environment owns two switches: "run on every push as a CI check" is a product column
-    (`runtime_environments.suite_ci`, null follows `RUNTIME_SUITE_CI`), and "run only the specs the change reaches" is the Runtime's state
+    (`runtime_environments.suite_ci`, null follows `API_RUNTIME_SUITE_CI`), and "run only the specs the change reaches" is the Runtime's state
     (`runtime_suite_selection_state`, which the shadow check also writes): the product asks through `runtime.suite.selection_changed` on
     the control lane and never writes it; a brake the shadow check set shows as "paused" with Resume selection, a person's off as the
     switch it is (`off_by`). **Stored data the screens needed.** A selected run stores `reachedBy` (changed file to specs) so "why these

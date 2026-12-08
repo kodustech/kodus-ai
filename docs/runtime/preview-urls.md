@@ -332,7 +332,7 @@ the claim as on a Run (`security_violation`): the preview goes `stopped`, every 
 An environment machine is 4–8 vCPU and 8–16 GB ([isolation-architecture.md](isolation-architecture.md)). With the
 15-minute idle timeout, one opened preview of one side costs its boot plus at least 15 machine-minutes; a typical
 review (open, click for 10 minutes, leave) is about 25–30 machine-minutes, that is 200–480 GB-min and 100–240
-vCPU-min, priced by `RUNTIME_MACHINE_USD_PER_GB_MINUTE` and `..._PER_VCPU_MINUTE` like any claim.
+vCPU-min, priced by `API_RUNTIME_MACHINE_USD_PER_GB_MINUTE` and `..._PER_VCPU_MINUTE` like any claim.
 
 Keeping every Run's two claims 30 minutes after the verdict costs 60 machine-minutes per Run whether anyone looks or not;
 if one Run in ten is previewed, on-demand costs about a fifth of that. That is why on demand is the default.
@@ -476,7 +476,7 @@ when the environment has no active setup.
 Kody Runtime → Settings → Preview:
 
 - Previews: on / off for the org (default on in Cloud once shipped; off in self-hosted until the preview domain is set,
-  with "Set `RUNTIME_PREVIEW_DOMAIN` to a domain other than the one Kodus runs on");
+  with "Set `API_RUNTIME_PREVIEW_DOMAIN` to a domain other than the one Kodus runs on");
 - Who can open: members with access to the repository (fixed text, not a toggle);
 - Pull requests from forks: off / members, after approval;
 - Share links: off / owners / owners and repo admins; longest TTL;
@@ -738,7 +738,7 @@ flowchart LR
   became 1 day on 2026-12-07 (§5.2).
 - **RBAC side effect**: Contributor now has a repo-scoped grant, so `roleUsesRepoAssignment` is true for it and user
   management shows the repository chip for contributors.
-- **Dev only**: `RUNTIME_PREVIEW_PUBLIC_PORT` puts the local edge's port in the grant URL.
+- **Dev only**: `API_RUNTIME_PREVIEW_PUBLIC_PORT` puts the local edge's port in the grant URL.
 
 ### 14.5 Tests
 
@@ -772,7 +772,7 @@ flowchart LR
 
 | Process | Variable | Value |
 |---|---|---|
-| API | `RUNTIME_PREVIEW_GRANT_PRIVATE_KEY` | Ed25519, PKCS8 PEM or base64 of its DER. Unset: grants answer `preview_off` |
+| API | `API_RUNTIME_PREVIEW_GRANT_PRIVATE_KEY` | Ed25519, PKCS8 PEM or base64 of its DER. Unset: grants answer `preview_off` |
 | Worker | `RUNTIME_PREVIEW_DOMAIN` | the preview domain; unset: open answers `preview_off`. Needs `RUNTIME_ENV_SESSION_PORT` |
 | Hub | `RUNTIME_PREVIEW_TUNNEL_URL` | `wss://<edge>:3431/v1/cells/tunnel`; unset: nothing is routed |
 | Cell | `-preview` | names the feature; the edge's tunnel certificate must chain to its `-ca` |
@@ -799,7 +799,7 @@ Phase 2 is built: §15.
 
 ## 15. Phase 2 as built (2026-11-13)
 
-Everything stays off until `RUNTIME_PREVIEW_DOMAIN` is set; phase 2 also reads it on the API and the product worker, so
+Everything stays off until `RUNTIME_PREVIEW_DOMAIN` is set; phase 2 also reads it on the API and the product worker (as `API_RUNTIME_PREVIEW_DOMAIN`, the same domain), so
 no screen, comment or check offers a preview where the worker would refuse one.
 
 ### 15.1 What runs where
@@ -870,7 +870,7 @@ no screen, comment or check offers a preview where the worker would refuse one.
   `runtime_environments.preview_secrets`, `runtime_run_targets.fork`.
 - **Reader grant**: `scripts/runtime/runtime-reader-grants.sql` adds `runtime_preview_audit`; run it after the Runtime's
   boot of this release (without it the activity answers 503 and the usage row says sessions not measured).
-- **Variables**: `RUNTIME_PREVIEW_DOMAIN` also on the **API** (with the grant key it turns the card and settings on) and
+- **Variables**: the same domain as `API_RUNTIME_PREVIEW_DOMAIN` also on the **API** (with the grant key it turns the card and settings on) and
   on the **product worker** (the comment line); `RUNTIME_PREVIEW_EDGE_INTERNAL_URL` per edge replica (each replica's own
   browser listener, for example `http://10.0.1.5:3430`); unset, one replica as in phase 1.
 - **More than one edge replica** now works once each has its internal URL and the replicas reach each other's browser

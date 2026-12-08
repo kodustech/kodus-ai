@@ -15,7 +15,7 @@ The product side of the Runtime, as Nest modules: the composition root that wire
 - Hexagonal: `domain/` holds rules and ports (no Nest, no driver), `application/` the use cases, `infrastructure/` the adapters ([`AGENTS.md`](../AGENTS.md) "Dependency direction"). Only this folder's modules bind a port to an adapter.
 - The API never writes Runtime state: Runtime stores are bound to read-only readers (`ReadOnlyRunProjectionStore`); a decision that changes it goes on the outbox.
 - `RuntimeReadDb` holds the API's pools on the Runtime Postgres: a new reader takes it as its `SqlQuery`, or `db.reports` for a report that runs for seconds (Speed, the usage report), so it never holds the connections the screens read on.
-- The dev Git stub (`RUNTIME_DEV_GIT_STUB_FILE`) is refused in production (`infrastructure/dev-stub-git.adapter.ts`).
+- The dev Git stub (`API_RUNTIME_DEV_GIT_STUB_FILE`) is refused in production (`infrastructure/dev-stub-git.adapter.ts`).
 - `testing.ts` and `__tests__/fixtures.ts` are never imported by production code.
 
 ## Where new code goes

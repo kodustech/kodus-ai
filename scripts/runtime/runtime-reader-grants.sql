@@ -1,4 +1,4 @@
--- What the product API's read-only role (kodus_runtime_reader, RUNTIME_DATABASE_READ_URL)
+-- What the product API's read-only role (kodus_runtime_reader, API_RUNTIME_DATABASE_READ_URL)
 -- may read in the Runtime database (ADR-025): SELECT on these tables and views only, and
 -- only scope/org/cleared_at of runtime_stops (fail-closed external admission). No write
 -- grant of any kind. Idempotent; run against the Runtime database after the Runtime's first

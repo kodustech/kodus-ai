@@ -3,7 +3,7 @@
 The A2A (agent-to-agent, protocol 1.0) transport of external findings: another agent submits findings it observed and asks the Runtime to verify them, and reads the result as a task. An inbound adapter in the product API, served by `apps/api/src/controllers/runtime/runtime-a2a.controller.ts` (`GET .well-known/agent-card.json`, `POST runtime/a2a`) over `../../application/external-findings.service.ts`.
 
 ## Owns
-- The JSON-RPC handler and the agent card: `runtime-a2a.adapter.ts` `RuntimeA2AAdapter` (`SendMessage`, `GetTask`, `CancelTask`), `a2aTask` (a view as an SDK `Task`), the fixed error mapping, and the endpoint from `RUNTIME_A2A_BASE_URL` only.
+- The JSON-RPC handler and the agent card: `runtime-a2a.adapter.ts` `RuntimeA2AAdapter` (`SendMessage`, `GetTask`, `CancelTask`), `a2aTask` (a view as an SDK `Task`), the fixed error mapping, and the endpoint from `API_RUNTIME_A2A_BASE_URL` only.
 - Authentication: `runtime-a2a.guard.ts` `RuntimeA2ABearerGuard` (a team key on every call; a user JWT or the MCP service JWT is refused).
 - Bounds before any codec: `runtime-a2a.validation.ts` `A2A_MAX_BODY_BYTES`, `isBoundedA2ABody`, `checkedA2AWire`; `a2a-body-parser.ts` `runtimeA2AJsonParser`, installed in `apps/api/src/main.ts` before the product parser.
 

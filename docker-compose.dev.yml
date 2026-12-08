@@ -60,7 +60,7 @@ x-runtime-env: &runtime-env
     # `--profile evidence-s3` starts a MinIO for it). The keys default to the dev MinIO's (local only).
     # An AWS bucket like prod, on a VM with an instance role: set the endpoints and both keys to empty
     # in .env (`-`, not `:-`, keeps an empty value), RUNTIME_EVIDENCE_S3_REGION, and
-    # RUNTIME_EVIDENCE_S3_INSTANCE_ROLE=true.
+    # RUNTIME_EVIDENCE_S3_INSTANCE_ROLE=true. kodus-api reads its own API_RUNTIME_EVIDENCE_S3_* (below).
     RUNTIME_EVIDENCE_STORE: ${RUNTIME_EVIDENCE_STORE:-file}
     RUNTIME_EVIDENCE_S3_BUCKET: ${RUNTIME_EVIDENCE_S3_BUCKET:-kody-runtime-evidence}
     RUNTIME_EVIDENCE_S3_REGION: ${RUNTIME_EVIDENCE_S3_REGION:-us-east-1}
@@ -184,40 +184,40 @@ services:
             # The API reads the Runtime database with this URL only (there is no
             # fallback to the read-write one). scripts/runtime/dev-runtime-users.sh
             # makes a read-only role; a dev stack without it reads as the owner.
-            - RUNTIME_DATABASE_READ_URL=${RUNTIME_DATABASE_READ_URL:-postgres://${API_PG_DB_USERNAME}:${API_PG_DB_PASSWORD}@db_postgres:5432/kodus_runtime}
-            # The Run stream from the Runtime Postgres with RUNTIME_DATABASE_READ_URL. The volume is
+            - API_RUNTIME_DATABASE_READ_URL=${API_RUNTIME_DATABASE_READ_URL:-postgres://${API_PG_DB_USERNAME}:${API_PG_DB_PASSWORD}@db_postgres:5432/kodus_runtime}
+            # The Run stream from the Runtime Postgres with API_RUNTIME_DATABASE_READ_URL. The volume is
             # read only for a Run that has no row there (written before the switch to postgres).
-            - RUNTIME_STREAM_STORE=${RUNTIME_STREAM_STORE:-postgres}
-            - RUNTIME_STREAM_DIR=/data/runtime-streams
+            - API_RUNTIME_STREAM_STORE=${API_RUNTIME_STREAM_STORE:-postgres}
+            - API_RUNTIME_STREAM_DIR=/data/runtime-streams
             # The Run cost prices a shared cell's held memory by its host (libs/runtime/api/domain/run-cost.ts):
             # cellId → instanceType (list price from CELL_HOST_LIST_PRICES) or usdPerHour. cell-dev-1 is a t4g.xlarge.
-            - 'RUNTIME_CELL_PRICES=${RUNTIME_CELL_PRICES:-{"cell-dev-1":{"instanceType":"t4g.xlarge","region":"us-east-2"}}}'
-            - RUNTIME_RUN_TOKEN_SECRET=${RUNTIME_RUN_TOKEN_SECRET:-dev-only-runtime-run-token-secret-0000}
+            - 'API_RUNTIME_CELL_PRICES=${API_RUNTIME_CELL_PRICES:-{"cell-dev-1":{"instanceType":"t4g.xlarge","region":"us-east-2"}}}'
+            - API_RUNTIME_RUN_TOKEN_SECRET=${API_RUNTIME_RUN_TOKEN_SECRET:-dev-only-runtime-run-token-secret-0000}
             # The product seals the repo and Run tokens it hands the Runtime; the
             # runtime-worker opens them with the same key (dev-only value).
-            - RUNTIME_SECRET_SEAL_KEY=${RUNTIME_SECRET_SEAL_KEY:-de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de70}
-            - RUNTIME_ENABLED=${RUNTIME_ENABLED:-true}
+            - API_RUNTIME_SECRET_SEAL_KEY=${API_RUNTIME_SECRET_SEAL_KEY:-de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de70}
+            - API_RUNTIME_ENABLED=${API_RUNTIME_ENABLED:-true}
             # /mcp/env (env_* tools): the runtime-worker's env-session listener, on
             # the compose network only (its HMAC signature is its only auth).
-            - RUNTIME_ENV_SESSION_URL=${RUNTIME_ENV_SESSION_URL:-http://kodus_runtime_worker:3430}
+            - API_RUNTIME_ENV_SESSION_URL=${API_RUNTIME_ENV_SESSION_URL:-http://kodus_runtime_worker:3430}
             # Dev and e2e only: the product's Git calls for the Runtime answered from this file (refused in production).
-            - RUNTIME_DEV_GIT_STUB_FILE=${RUNTIME_DEV_GIT_STUB_FILE:-}
+            - API_RUNTIME_DEV_GIT_STUB_FILE=${API_RUNTIME_DEV_GIT_STUB_FILE:-}
             # GET /runtime/runs/:id/evidence/:stepId signs a 5-minute URL for the
             # evidence server of runtime-worker (its own origin, port 3420).
-            - RUNTIME_EVIDENCE_BASE_URL=${RUNTIME_EVIDENCE_BASE_URL:-http://127.0.0.1:3420}
+            - API_RUNTIME_EVIDENCE_BASE_URL=${API_RUNTIME_EVIDENCE_BASE_URL:-http://127.0.0.1:3420}
             # The API reads image bytes itself: on the compose network, never its own loopback.
-            - RUNTIME_EVIDENCE_SERVER_URL=${RUNTIME_EVIDENCE_SERVER_URL:-http://kodus_runtime_worker:3420}
-            - RUNTIME_EVIDENCE_SIGNING_SECRET=${RUNTIME_EVIDENCE_SIGNING_SECRET:-dev-only-runtime-evidence-signing-secret-000000}
-            - RUNTIME_EVIDENCE_URL_TTL_SECONDS=300
-            # RUNTIME_EVIDENCE_STORE=s3: presigned GETs of the bucket instead (a GetObject-only key is enough).
-            - RUNTIME_EVIDENCE_STORE=${RUNTIME_EVIDENCE_STORE:-file}
-            - RUNTIME_EVIDENCE_S3_BUCKET=${RUNTIME_EVIDENCE_S3_BUCKET:-kody-runtime-evidence}
-            - RUNTIME_EVIDENCE_S3_REGION=${RUNTIME_EVIDENCE_S3_REGION:-us-east-1}
-            - RUNTIME_EVIDENCE_S3_ENDPOINT=${RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT-http://localhost:9000}
-            - RUNTIME_EVIDENCE_S3_FORCE_PATH_STYLE=${RUNTIME_EVIDENCE_S3_FORCE_PATH_STYLE:-true}
-            - RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID=${RUNTIME_EVIDENCE_S3_READ_ACCESS_KEY_ID:-${RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID-kody-runtime-dev}}
-            - RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY=${RUNTIME_EVIDENCE_S3_READ_SECRET_ACCESS_KEY:-${RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY-dev-only-runtime-minio-secret-0000}}
-            - RUNTIME_EVIDENCE_S3_INSTANCE_ROLE=${RUNTIME_EVIDENCE_S3_INSTANCE_ROLE:-false}
+            - API_RUNTIME_EVIDENCE_SERVER_URL=${API_RUNTIME_EVIDENCE_SERVER_URL:-http://kodus_runtime_worker:3420}
+            - API_RUNTIME_EVIDENCE_SIGNING_SECRET=${API_RUNTIME_EVIDENCE_SIGNING_SECRET:-dev-only-runtime-evidence-signing-secret-000000}
+            - API_RUNTIME_EVIDENCE_URL_TTL_SECONDS=300
+            # API_RUNTIME_EVIDENCE_STORE=s3: presigned GETs of the bucket instead (a GetObject-only key is enough).
+            - API_RUNTIME_EVIDENCE_STORE=${API_RUNTIME_EVIDENCE_STORE:-file}
+            - API_RUNTIME_EVIDENCE_S3_BUCKET=${API_RUNTIME_EVIDENCE_S3_BUCKET:-kody-runtime-evidence}
+            - API_RUNTIME_EVIDENCE_S3_REGION=${API_RUNTIME_EVIDENCE_S3_REGION:-us-east-1}
+            - API_RUNTIME_EVIDENCE_S3_ENDPOINT=${API_RUNTIME_EVIDENCE_S3_ENDPOINT:-${RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT-http://localhost:9000}}
+            - API_RUNTIME_EVIDENCE_S3_FORCE_PATH_STYLE=${API_RUNTIME_EVIDENCE_S3_FORCE_PATH_STYLE:-true}
+            - API_RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID=${API_RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID:-${RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID-kody-runtime-dev}}
+            - API_RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY=${API_RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY:-${RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY-dev-only-runtime-minio-secret-0000}}
+            - API_RUNTIME_EVIDENCE_S3_INSTANCE_ROLE=${API_RUNTIME_EVIDENCE_S3_INSTANCE_ROLE:-false}
         volumes:
             - .:/usr/src/app:delegated
             - node_modules_cache:/usr/src/app/node_modules
@@ -303,12 +303,12 @@ services:
             - WORKER_ROLE=code-review
             # Kody Runtime: the PR trigger signs the Run token and seals it and the
             # repo token for the runtime-worker (dev-only values, as on kodus-api).
-            - RUNTIME_ENABLED=${RUNTIME_ENABLED:-true}
-            - RUNTIME_RUN_TOKEN_SECRET=${RUNTIME_RUN_TOKEN_SECRET:-dev-only-runtime-run-token-secret-0000}
-            - RUNTIME_SECRET_SEAL_KEY=${RUNTIME_SECRET_SEAL_KEY:-de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de70}
+            - API_RUNTIME_ENABLED=${API_RUNTIME_ENABLED:-true}
+            - API_RUNTIME_RUN_TOKEN_SECRET=${API_RUNTIME_RUN_TOKEN_SECRET:-dev-only-runtime-run-token-secret-0000}
+            - API_RUNTIME_SECRET_SEAL_KEY=${API_RUNTIME_SECRET_SEAL_KEY:-de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de70}
             # The PR trigger and the external-findings maintenance read the Run projection
             # (runtime.runtime_runs) read-only, as kodus-api does.
-            - RUNTIME_DATABASE_READ_URL=${RUNTIME_DATABASE_READ_URL:-postgres://${API_PG_DB_USERNAME}:${API_PG_DB_PASSWORD}@db_postgres:5432/kodus_runtime}
+            - API_RUNTIME_DATABASE_READ_URL=${API_RUNTIME_DATABASE_READ_URL:-postgres://${API_PG_DB_USERNAME}:${API_PG_DB_PASSWORD}@db_postgres:5432/kodus_runtime}
 
     # Deep scan worker (#2451) — only the security-scan queue, so a scan's
     # long model loops never share a process with reviews. Cloud-only
@@ -803,9 +803,9 @@ services:
     # certificates and preview.env (domain kodus-preview.localhost: Chrome
     # resolves *.localhost to the loopback). For a preview to open, the hub
     # needs RUNTIME_PREVIEW_TUNNEL_URL=wss://runtime-preview-edge:3431/v1/cells/tunnel,
-    # the worker RUNTIME_PREVIEW_DOMAIN, the API RUNTIME_PREVIEW_GRANT_PRIVATE_KEY
-    # (`openssl pkey -in preview-grant.key -outform DER | base64`; RUNTIME_PREVIEW_PUBLIC_PORT=3430
-    # for the local port) and the cell -preview.
+    # the worker RUNTIME_PREVIEW_DOMAIN, the API API_RUNTIME_PREVIEW_DOMAIN (the same domain) and
+    # API_RUNTIME_PREVIEW_GRANT_PRIVATE_KEY (`openssl pkey -in preview-grant.key -outform DER | base64`;
+    # API_RUNTIME_PREVIEW_PUBLIC_PORT=3430 for the local port) and the cell -preview.
     runtime-preview-edge:
         <<: *runtime-service-defaults
         container_name: kodus_runtime_preview_edge
@@ -838,7 +838,7 @@ services:
             RUNTIME_PREVIEW_DOMAIN: ${RUNTIME_PREVIEW_DOMAIN:-}
             # Opens the repo and Run tokens the product sends sealed (AES-256-GCM, bound to the Run
             # or the setup key). The dev-only key is for local stacks only; the product must seal with
-            # the same one (RUNTIME_SECRET_SEAL_KEY on kodus-api and worker).
+            # the same one (API_RUNTIME_SECRET_SEAL_KEY on kodus-api and worker).
             RUNTIME_SECRET_SEAL_KEY: ${RUNTIME_SECRET_SEAL_KEY:-de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de70}
             RUNTIME_ORG_CONCURRENCY: '2'
             # Environment setups of one org that run at once (1..8); the rest wait their turn.
@@ -936,7 +936,7 @@ services:
 
     # Optional S3-compatible evidence store (RUNTIME_EVIDENCE_STORE=s3), off by default:
     #   docker compose -f docker-compose.dev.yml --profile evidence-s3 up -d runtime-minio runtime-minio-init
-    # then RUNTIME_EVIDENCE_STORE=s3 for runtime-worker and kodus-api. Dev-only keys, bound to 127.0.0.1.
+    # then RUNTIME_EVIDENCE_STORE=s3 for runtime-worker and API_RUNTIME_EVIDENCE_STORE=s3 for kodus-api. Dev-only keys, bound to 127.0.0.1.
     # The init creates the bucket and its lifecycle rule (30 days; 1 day for the staging prefix).
     # The upstream minio/minio image is no longer on Docker Hub; this is Bitnami's last build.
     runtime-minio:

@@ -6,7 +6,7 @@ What one org's Kody Runtime used in one UTC month, to price it: Runs, setups and
 LLM tokens and their cost. Owner only. Terms are in [glossary.md](glossary.md).
 
 - API: `GET /runtime/settings/usage?month=YYYY-MM&repositoryId=&environmentId=` and `GET /runtime/settings/usage/export`
-  (same query, machine usage CSV, one line per Run). `checkRole(OWNER)`, in the RBAC manifest. 503 without `RUNTIME_DATABASE_READ_URL`.
+  (same query, machine usage CSV, one line per Run). `checkRole(OWNER)`, in the RBAC manifest. 503 without `API_RUNTIME_DATABASE_READ_URL`.
 - Open the monthly report under Usage → Runtime machines (`/token-usage?tab=runtime`). The chart sums Runs by repository and PR. LLM Tokens shows Runtime under “Where tokens go” and includes its model spend in the per-model breakdown.
 - Code: `libs/runtime/api/domain/usage-report.ts` (every formula), `application/use-cases/usage-report.use-case.ts`,
   `infrastructure/pg-runtime-usage-report.reader.ts`, `infrastructure/telemetry-llm-spend.reader.ts`.
@@ -24,8 +24,8 @@ LLM tokens and their cost. Owner only. Terms are in [glossary.md](glossary.md).
 | Sandbox operations | `runtime.runtime_sandbox_audit` of the month | `runtime_sandbox_audit_org_at_idx`, read-only grant |
 | LLM tokens and US$ | the usage spans `LLM.run` writes to `observability_telemetry` (`attributes.tu.route = 'runtime'`) | `TokenUsageRepository.getRuntimeUsage`, the Token Usage read |
 | LLM prices | `PricingResolver` (LiteLLM + models.dev) and the org's manual overrides, as Token Usage | per call's tier |
-| Host price of a shared cell | `RUNTIME_CELL_PRICES` | config |
-| Unit price of machine time | `RUNTIME_MACHINE_USD_PER_GB_MINUTE`, `RUNTIME_MACHINE_USD_PER_VCPU_MINUTE` (default 0 = not set) | config |
+| Host price of a shared cell | `API_RUNTIME_CELL_PRICES` | config |
+| Unit price of machine time | `API_RUNTIME_MACHINE_USD_PER_GB_MINUTE`, `API_RUNTIME_MACHINE_USD_PER_VCPU_MINUTE` (default 0 = not set) | config |
 
 The gateway's budget counters (`runtime_llm_budget`) are for limits only; nothing in the cost or the report reads them.
 

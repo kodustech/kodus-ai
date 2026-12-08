@@ -78,7 +78,7 @@ flowchart LR
 | Kodus-owned cells | `apps/runtime/src/shared/config.ts:279` `RUNTIME_MANAGED_CELLS`, `cell-identity.service.ts:153` | A static map of cell id to pinned serial in the hub's config |
 | Hello | `libs/runtime/protocol/messages.ts:725` | Carries `driver`, `isolation`, `regions` (`:730`, sent by the cell, `cmd/cell/main.go:198`, read by nothing in `apps/runtime/src`), `owner`, `capabilities` |
 | Isolation port | `apps/runtime-cell/internal/driver/driver.go:41` `Capabilities`, `:417` `MachineDriver` | `dockergvisor` (product Runs), `microvm` (`RunsEnvironments = false`, `internal/drivers/microvm/microvm.go:689`), `k8ssandbox` and `awsec2` (frozen out of this tree) |
-| Host prices | `libs/runtime/api/domain/run-cost.ts:62-80` (`MAX_USD_PER_HOST_HOUR`, `OwnHostPrice`), `RUNTIME_CELL_PRICES` (`libs/runtime/api/domain/ports.ts:107`), org `machineUsdPerHostHour` (`libs/runtime/api/application/use-cases/settings.use-cases.ts:170-184`) | One price per org for its own cells; Kodus cells priced from config |
+| Host prices | `libs/runtime/api/domain/run-cost.ts:62-80` (`MAX_USD_PER_HOST_HOUR`, `OwnHostPrice`), `API_RUNTIME_CELL_PRICES` (`libs/runtime/api/domain/ports.ts:107`), org `machineUsdPerHostHour` (`libs/runtime/api/application/use-cases/settings.use-cases.ts:170-184`) | One price per org for its own cells; Kodus cells priced from config |
 | Cloud fleet | an OpenTofu `aws-cell` foundation, frozen out of this tree with `awsec2` | Network, IAM and KMS foundation only, no EC2 instances, image bake or working cell, never applied |
 | Who may call a cloud API | `docs/runtime/architecture.md:51` | The runtime-worker never "dials a cell, a cloud API or SSH" |
 
@@ -1158,7 +1158,7 @@ never needs agent37, AWS or any third party (ADR-048).
   has one (agent37 size rate plus its disk, EC2 list price for the type and region). `runtime_hosts.usd_per_hour` is what a Run is
   priced with.
 - `run-cost.ts` prices a claim on a shared-memory cell as today (share of the host's committed MB × host $/h); the
-  host's $/h now comes from cell → host → pool instead of `RUNTIME_CELL_PRICES` (kept as the fallback for a cell with no
+  host's $/h now comes from cell → host → pool instead of `API_RUNTIME_CELL_PRICES` (kept as the fallback for a cell with no
   host row, then removed). A static pool's price is the org's `machineUsdPerHostHour` (`settings.use-cases.ts:170`):
   the setting moves from "my hosts" to "my pool" and keeps its bounds (`MAX_USD_PER_HOST_HOUR`, `run-cost.ts:66`).
 - Fleet overhead: host-hours no claim held (warm hosts, drains, boots). Shown per pool, never charged to a Run.

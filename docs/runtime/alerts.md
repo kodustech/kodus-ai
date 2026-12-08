@@ -113,7 +113,7 @@ On startup refusal, inspect only bounded scope/count/code diagnostics. Surviving
 
 ## Scheduler, broker and Run clocks
 
-The pool cron runs every 5m by default (`RUNTIME_CRON_POOL_SCHEDULER` can override it). Its counter is recorded in the API, which registers no meter provider today: the query below has no series until the API exports metrics (observability.md, "Missing").
+The pool cron runs every 5m by default (`API_RUNTIME_CRON_POOL_SCHEDULER` can override it). Its counter is recorded in the API, which registers no meter provider today: the query below has no series until the API exports metrics (observability.md, "Missing").
 
 ```promql
 sum(increase(runtime_pool_scheduler_tick_total{outcome=~"failed|lock_failed"}[30m])) >= 3

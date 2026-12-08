@@ -54,7 +54,7 @@ Severity: C critical, H high, M medium, L low. Tests are `it.failing` today and 
 | Observers | aws-ec2: 2 VMs per Run at wrong type (M4); docker-gvisor: inside the claim, unverified whether in `bootMb`/`readyMb` | M4 | M4 test |
 | Memory and vCPU metering | hub meters a base at `min(boot, ready)` only when its image is pinned to a bake (`bootsBake`), else at its requested size (`cell-memory.ts` `needOf`); vCPUs from size or hello default (`claim.service.ts:453-456`) | **M11 M** cold base under-metered 6× during build (`agent/memory.go:23-39`). **M12 L** claim-limits claim above default metered at default (`cell-memory.ts:258`, `dockergvisor/size.go:101-110`). **M13 L** default vCPUs `max(floor,1)` (`size.go:42-48`, `claim_limits.go:59`) | CMT "a Run's base side that booted cold is metered at its build size until it is ready…"; M12 not separately tested (same mechanism, heartbeat lacks the field); M13 not unit-provable (reported type is `int`) |
 | gVisor vs Firecracker | no isolation dimension in the model; Firecracker refused (`dockergvisor/driver.go:137, 298-299`) | none today; microVM overhead will need its own meter | n/a |
-| Cell host | claim share = MB·min ÷ `allocatable_mb` × host US$/h (`run-cost.ts:215-234`); price from `RUNTIME_CELL_PRICES` or `CELL_HOST_LIST_PRICES` (`run-cost.ts:57-62`, `runtime-api.config.ts:83-102`) | **M7 H** OS reserve, idle capacity, pool, blank sandboxes, bakes attributed to nobody; no fleet figure. **M19 L** on-demand only, no SP/RI/spot; region defaults differ (`run-cost.ts:28`, `runtime-api.config.ts:99`) | not unit-provable: no source exists; M19: billing data is outside the repo |
+| Cell host | claim share = MB·min ÷ `allocatable_mb` × host US$/h (`run-cost.ts:215-234`); price from `API_RUNTIME_CELL_PRICES` or `CELL_HOST_LIST_PRICES` (`run-cost.ts:57-62`, `runtime-api.config.ts:83-102`) | **M7 H** OS reserve, idle capacity, pool, blank sandboxes, bakes attributed to nobody; no fleet figure. **M19 L** on-demand only, no SP/RI/spot; region defaults differ (`run-cost.ts:28`, `runtime-api.config.ts:99`) | not unit-provable: no source exists; M19: billing data is outside the repo |
 | Org day budget | reservations + claim end, `CEIL` seconds per round, size ignored (`pg-machine-minutes.store.ts:22-55`) | **M16 M** every round stays on its first round's UTC day (`pg-machine-minutes.store.ts:32-35, 47-51`). Disagrees with Run cost after rebind (M1). Reservation without claim row counts its ceiling (L, untested) | PGM "a claim's new round after midnight is admitted against the new UTC day…"; PGM M1 test above |
 | Month boundary | Run claims → Run's requested month, others → created month; never clipped | **M17 L** a claim across midnight Oct 31 → Nov 1 all in October (`pg-runtime-usage-report.reader.ts:96-121`) | MCA "a month counts only the machine time inside it…" |
 | Prometheus cost metric | `runtime.machine.gb_minutes` on hub `release()` only, end on hub clock (`claim.service.ts:822-851`); prices copied into `runtime-settings.rules.yml:9-14` | **M18 M** terminated, reaped, never-released claims missing; mixed clocks; third price copy | not unit-provable: missing emission on paths with no metric hook |
@@ -246,7 +246,7 @@ admit (open r1), cell's committed-size change (resize; M11/M12), transition to f
 failure`; M2: a later release inserts nothing new), release/terminate (close), rebind (close rn at the old cell's
 `last_seen_at` with `closed_by = rebind`, open rn+1; M1), cell `claim.destroyed` (close). The setup step, pool and bake
 events come from the cell through the hub in the frame handler's transaction. LLM: the product never writes the Runtime
-DB (it holds only `RUNTIME_DATABASE_READ_URL`). A billing span with a stable id (L8/L9 fix: the span id becomes Mongo
+DB (it holds only `API_RUNTIME_DATABASE_READ_URL`). A billing span with a stable id (L8/L9 fix: the span id becomes Mongo
 `_id`) is sent through the existing product → runtime-worker outbox as `runtime.usage.llm_recorded`; the worker's
 consumer inserts the rows in the same transaction as its inbox claim. A span exporter that cannot flush keeps the outbox
 message, so neither store loses a call the other has (L10/L11).
@@ -285,9 +285,9 @@ time in the ledger, and it matters only within seconds of midnight), and `record
 
 ### 4.2 Cost model
 
-**Price book** (`runtime.runtime_price_book`), replacing `RUNTIME_CELL_PRICES`, `CELL_HOST_LIST_PRICES`,
-`RUNTIME_MACHINE_LIST_PRICES` (`run-cost.ts:27-62`), `POOL_USD_PER_MACHINE_HOUR`, `RUNTIME_MACHINE_USD_PER_GB_MINUTE`,
-`RUNTIME_MACHINE_USD_PER_VCPU_MINUTE` and the prices in `runtime-settings.rules.yml:9-14`:
+**Price book** (`runtime.runtime_price_book`), replacing `API_RUNTIME_CELL_PRICES`, `CELL_HOST_LIST_PRICES`,
+`RUNTIME_MACHINE_LIST_PRICES` (`run-cost.ts:27-62`), `POOL_USD_PER_MACHINE_HOUR`, `API_RUNTIME_MACHINE_USD_PER_GB_MINUTE`,
+`API_RUNTIME_MACHINE_USD_PER_VCPU_MINUTE` and the prices in `runtime-settings.rules.yml:9-14`:
 
 | Column | Meaning |
 |---|---|
@@ -478,7 +478,7 @@ MCP session, the Run page, the usage report and Health, with the ledger rows che
 4. **Cutover.** Readers switch to the views one at a time: Run page, usage report and CSV, Health, budget, pool screen,
    Prometheus. Each switch is one PR with its diff evidence.
 5. **Delete** the old paths: machine formulas in `run-cost.ts` and `usage-report.ts`, `CELL_HOST_LIST_PRICES`,
-   `RUNTIME_MACHINE_LIST_PRICES`, `POOL_USD_PER_MACHINE_HOUR`, `RUNTIME_CELL_PRICES`, `RUNTIME_MACHINE_USD_*`, the prices
+   `RUNTIME_MACHINE_LIST_PRICES`, `POOL_USD_PER_MACHINE_HOUR`, `API_RUNTIME_CELL_PRICES`, `RUNTIME_MACHINE_USD_*`, the prices
    in `runtime-settings.rules.yml`, `countPoolUsage` and `poolUsage`, the `runtime_machine_usage` view, the Runtime read
    of `getRuntimeUsage`. `usage-report.md` is rewritten against the ledger.
 

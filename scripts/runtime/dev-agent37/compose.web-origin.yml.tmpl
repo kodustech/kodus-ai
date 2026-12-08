@@ -14,9 +14,9 @@ services:
             API_FRONTEND_URL: http://@@PUBLIC_HOST@@:3000
             API_URL: http://@@PUBLIC_HOST@@:3001
             API_GITHUB_CODE_MANAGEMENT_WEBHOOK: http://@@PUBLIC_HOST@@:3332/github/webhook
-            RUNTIME_DEV_ALLOW_PAT_DOWNLOAD: 'true'
+            API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD: 'true'
     worker:
         environment:
             API_CLOUD_MODE: 'false'
             API_GITHUB_CODE_MANAGEMENT_WEBHOOK: http://@@PUBLIC_HOST@@:3332/github/webhook
-            RUNTIME_DEV_ALLOW_PAT_DOWNLOAD: 'true'
+            API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD: 'true'

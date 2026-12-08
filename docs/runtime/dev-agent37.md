@@ -35,7 +35,7 @@ It does, in order:
 
 1. Writes `~/fleet/provider.env` (mode 600, `RUNTIME_AGENT37_API_KEY`). The key is never printed.
 2. Runs `scripts/runtime/dev-ca.sh` when `.runtime-certs/` is missing or was made for another host (the hub certificate carries the public host), and `scripts/runtime/dev-openbao.sh` when the OpenBao material is missing.
-3. Renders `~/fleet/compose.fleet.yml` and `~/fleet/compose.web-origin.yml` (public URLs, `API_CLOUD_MODE=false`, `RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=true`, the GitHub webhook URL) and `.runtime-certs/pools/agent37-dev.yaml` from `scripts/runtime/dev-agent37/*.tmpl`.
+3. Renders `~/fleet/compose.fleet.yml` and `~/fleet/compose.web-origin.yml` (public URLs, `API_CLOUD_MODE=false`, `API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=true`, the GitHub webhook URL) and `.runtime-certs/pools/agent37-dev.yaml` from `scripts/runtime/dev-agent37/*.tmpl`.
 4. Checks the LLM settings (variable names only, no values are read or printed) and stops with a message when they are missing.
 5. Starts the stack with the `runtime`, `runtime-fleet` and `runtime-secrets` profiles, then restarts `kodus_runtime_hub`, `kodus_runtime_worker` and `kodus_runtime_fleet`. They run ts-node from the mounted code and their compose definition does not change, so `up -d` alone leaves an old process running (an old worker once dead-lettered a setup as `invalid_command`). It waits for `runtime-hub listening` after the restart and sets the orgs' release track to `alpha`.
 6. Runs `runtime-fleet apply` and checks the pool row (database `kodus_runtime`, schema `runtime`) is an agent37 pool with the cell base. Editing the pool file alone applies nothing.
@@ -101,7 +101,7 @@ The Runtime planner calls the product LLM gateway on `kodus-api`, which uses the
 
 ## Connect a repository
 
-1. In the UI, connect GitHub with a personal access token that can read the test repository and write pull request comments (the stack sets `RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=true`, so the cell downloads the code with it). A PAT cannot write check runs: the Run publishes its comment and skips the check.
+1. In the UI, connect GitHub with a personal access token that can read the test repository and write pull request comments (the stack sets `API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=true`, so the cell downloads the code with it). A PAT cannot write check runs: the Run publishes its comment and skips the check.
 2. **Kody Runtime** → create an environment with the repository, turn Runtime on for it, and click **Set up**. The setup reads `.kodus/workspace.yaml` (or `.kodus/workspace.runtime.yaml`) on the default branch, or writes one; it ends `active` (a first setup takes 10 to 40 minutes).
 3. The environment's template builds after the setup (`select state from runtime.runtime_env_templates order by updated_at desc limit 1` in `kodus_runtime` shows `building`, then `ready`). You do not have to wait for it: a Run asked meanwhile waits for the template, within its own deadline, and its page says "waiting for the environment to be prepared". If the build ends `failed`, the Run ends `could_not_boot` with a blocker that says the environment's setup failed; fix the setup and run it again.
 4. Comment `@kody runtime` on a pull request of that repository.

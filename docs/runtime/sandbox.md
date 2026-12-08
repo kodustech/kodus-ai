@@ -302,8 +302,8 @@ sequenceDiagram
   and released on cleanup; the lease manager and its reaper end a `runtime:<org>:<uuid>` sandbox at once, as a local
   one, never through E2B. `CreateSandboxParams.organizationId` is new and set by the four callers.
 - **Selection.** `SANDBOX_PROVIDER` = `null` | `local` | `e2b` | `runtime`, else `auto`: E2B when `API_E2B_KEY` is
-  set, else `local`. `auto` never picks `runtime`. `SANDBOX_PROVIDER=runtime` (with `RUNTIME_SANDBOX_URL` or
-  `RUNTIME_ENV_SESSION_URL`, and `RUNTIME_SECRET_SEAL_KEY`) gives the Runtime's sandbox only to the organizations the
+  set, else `local`. `auto` never picks `runtime`. `SANDBOX_PROVIDER=runtime` (with `API_RUNTIME_SANDBOX_URL` or
+  `API_RUNTIME_ENV_SESSION_URL`, and `API_RUNTIME_SECRET_SEAL_KEY`) gives the Runtime's sandbox only to the organizations the
   Runtime is released AND licensed to ([licensing.md](licensing.md)); every other organization gets what `auto` would
   pick (E2B with `API_E2B_KEY`, else local). `RuntimeRoutedSandboxProvider`
   (`libs/sandbox/infrastructure/providers/runtime-routed-sandbox.provider.ts`) asks `RUNTIME_RELEASE_GATE` once per

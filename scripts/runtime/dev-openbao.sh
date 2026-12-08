@@ -32,7 +32,7 @@
 # The clients' directory (<certs>/openbao, inside the /certs the API, hub and
 # worker mount): copies of ca.pem, api-*, hub-* (AppRole ids and client
 # certificates), and
-#   api.env / hub.env          the RUNTIME_OPENBAO_* of the API and of the hub
+#   api.env / hub.env          the API's API_RUNTIME_OPENBAO_* and the hub's RUNTIME_OPENBAO_*
 #                              (paths as their containers see them)
 # When: once per dev machine, before the runtime-secrets profile's first start;
 #   again to renew the certificates (the rest is kept). scripts/runtime/dev-up.sh
@@ -119,17 +119,17 @@ done
 printf 'db_postgres:5432:kodus_openbao:openbao:%s\n' "$(cat pg-password)" >pgpass
 chmod 600 ./*
 
-# What the API and the hub read, and nothing else.
+# What the API (API_RUNTIME_OPENBAO_*) and the hub (RUNTIME_OPENBAO_*) read, and nothing else.
 for f in ca.pem api-role-id api-secret-id hub-role-id hub-secret-id api-client.pem api-client.key hub-client.pem hub-client.key; do cp "$f" "$CLIENT/$f"; done
 cd "$CLIENT"
 cat >api.env <<ENV
-RUNTIME_OPENBAO_ADDR=https://runtime-openbao:8200
-RUNTIME_OPENBAO_MOUNT=runtime-kv
-RUNTIME_OPENBAO_CA_FILE=/certs/openbao/ca.pem
-RUNTIME_OPENBAO_ROLE_ID_FILE=/certs/openbao/api-role-id
-RUNTIME_OPENBAO_SECRET_ID_FILE=/certs/openbao/api-secret-id
-RUNTIME_OPENBAO_CLIENT_CERT_FILE=/certs/openbao/api-client.pem
-RUNTIME_OPENBAO_CLIENT_KEY_FILE=/certs/openbao/api-client.key
+API_RUNTIME_OPENBAO_ADDR=https://runtime-openbao:8200
+API_RUNTIME_OPENBAO_MOUNT=runtime-kv
+API_RUNTIME_OPENBAO_CA_FILE=/certs/openbao/ca.pem
+API_RUNTIME_OPENBAO_ROLE_ID_FILE=/certs/openbao/api-role-id
+API_RUNTIME_OPENBAO_SECRET_ID_FILE=/certs/openbao/api-secret-id
+API_RUNTIME_OPENBAO_CLIENT_CERT_FILE=/certs/openbao/api-client.pem
+API_RUNTIME_OPENBAO_CLIENT_KEY_FILE=/certs/openbao/api-client.key
 ENV
 # The hub's side (RUNTIME_OPENBAO_* for apps/runtime, paths as its container sees them).
 cat >hub.env <<ENV
