@@ -61,11 +61,21 @@ describe('BitbucketDataCenterService.getCommitsForPullRequestForCodeReview', () 
 
         const commits = await read(service);
 
+        const at = new Date(1_700_000_000_000).toISOString();
         expect(commits).toEqual([
-            expect.objectContaining({
+            {
                 sha: 'sha-1',
+                message: 'first',
+                created_at: at,
+                author: {
+                    id: 'dev@x.test',
+                    username: 'dev',
+                    name: 'dev',
+                    email: 'dev@x.test',
+                    date: at,
+                },
                 parents: [{ sha: 'sha-0' }],
-            }),
+            },
         ]);
     });
 

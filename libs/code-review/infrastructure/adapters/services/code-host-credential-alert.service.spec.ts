@@ -12,6 +12,8 @@ const organizationAndTeamData = { organizationId: 'org-1', teamId: 'team-1' };
 const makeService = (opts: {
     integrationId?: string;
     authMode?: AuthMode;
+    /** The connection's auth record cannot be read. */
+    authDetails?: 'missing' | 'throws';
     resolveFails?: boolean;
     allowed?: boolean;
     emitFails?: boolean;
@@ -26,11 +28,18 @@ const makeService = (opts: {
                   platform: null,
                   ambiguous: false,
               }),
-        getPlatformAuthDetails: jest
-            .fn()
-            .mockResolvedValue(
-                opts.authMode ? { authMode: opts.authMode } : {},
-            ),
+        getPlatformAuthDetails:
+            opts.authDetails === 'throws'
+                ? jest.fn().mockRejectedValue(new Error('db down'))
+                : jest
+                      .fn()
+                      .mockResolvedValue(
+                          opts.authDetails === 'missing'
+                              ? undefined
+                              : opts.authMode
+                                ? { authMode: opts.authMode }
+                                : {},
+                      ),
     };
     const notificationService = {
         emit: opts.emitFails
@@ -39,6 +48,7 @@ const makeService = (opts: {
     };
     const rateLimiter = {
         shouldEmit: jest.fn().mockResolvedValue(opts.allowed ?? true),
+        release: jest.fn().mockResolvedValue(undefined),
     };
     const service = new CodeHostCredentialAlertService(
         integrationService as any,
@@ -130,7 +140,8 @@ describe('CodeHostCredentialAlertService', () => {
             expect.objectContaining({
                 metadata: expect.objectContaining({
                     reason: 'code_host_credential_rejected',
-                    kodusCredential: true,
+                    credentialOwner: 'kodus',
+                    notified: false,
                 }),
             }),
         );
@@ -145,6 +156,29 @@ describe('CodeHostCredentialAlertService', () => {
 
         expect(notificationService.emit).not.toHaveBeenCalled();
     });
+
+    it.each(['missing', 'throws'] as const)(
+        'tells the owners when it cannot tell whose GitHub credential was refused (auth record %s)',
+        async (authDetails) => {
+            const { service, notificationService, logger } = makeService({
+                integrationId: 'int-1',
+                authDetails,
+            });
+
+            await report(service, { platformType: PlatformType.GITHUB });
+
+            expect(notificationService.emit).toHaveBeenCalledTimes(1);
+            expect(logger.warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: 'Code host rejected the credential',
+                    metadata: expect.objectContaining({
+                        credentialOwner: 'unknown',
+                        notified: true,
+                    }),
+                }),
+            );
+        },
+    );
 
     it('tells the customer when GitHub refuses their personal access token', async () => {
         const { service, notificationService } = makeService({
@@ -204,14 +238,22 @@ describe('CodeHostCredentialAlertService', () => {
         expect(notificationService.emit).toHaveBeenCalled();
     });
 
-    it('never throws into the review', async () => {
-        const { service, logger } = makeService({
+    it('never throws into the review, and frees the cooldown when the notice could not be written', async () => {
+        const { service, logger, rateLimiter } = makeService({
             integrationId: 'int-1',
             emitFails: true,
         });
 
         await expect(report(service)).resolves.toBeUndefined();
-        expect(logger.error).toHaveBeenCalled();
+        expect(rateLimiter.release).toHaveBeenCalledWith(
+            'notif-rate:code_host_credential_rejected:org-1:int-1:BITBUCKET',
+        );
+        expect(logger.error).toHaveBeenCalledWith(
+            expect.objectContaining({
+                message:
+                    'Could not tell the owners that the code host rejected the credential',
+            }),
+        );
     });
 
     it('logs every refusal with the tenant, the connection and whether the owners were told', async () => {
@@ -231,6 +273,7 @@ describe('CodeHostCredentialAlertService', () => {
                     prNumber: 7,
                     stage: 'ValidateNewCommitsStage',
                     notified: true,
+                    credentialOwner: 'customer',
                     reason: 'code_host_credential_rejected',
                 }),
             }),

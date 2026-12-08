@@ -281,28 +281,31 @@ describe('BitbucketPullRequestHandler deterministic logic', () => {
         });
 
         it('still reviews the open PR when Bitbucket refuses the credential, logging a warning with the organization', async () => {
-            const h = buildHandler(
-                Object.assign(new Error('Unauthorized'), {
-                    name: 'HTTPError',
-                    status: 401,
-                    request: {},
-                }),
-            );
+            const refusal = Object.assign(new Error('Unauthorized'), {
+                name: 'HTTPError',
+                status: 401,
+                request: {},
+            });
+            const h = buildHandler(refusal);
 
             await expect(h.shouldTriggerCodeReview(params)).resolves.toBe(true);
             expect(h.logger.error).not.toHaveBeenCalled();
-            expect(h.logger.warn).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    metadata: expect.objectContaining({
-                        organizationAndTeamData: {
-                            organizationId: 'org-1',
-                            teamId: 'team-1',
-                        },
-                        reason: 'code_host_credential_rejected',
-                        status: 401,
-                    }),
-                }),
-            );
+            expect(h.logger.warn).toHaveBeenCalledWith({
+                message: 'Error checking PR commits: Unauthorized',
+                context: 'BitbucketPullRequestHandler',
+                serviceName: 'BitbucketPullRequestHandler',
+                metadata: {
+                    organizationAndTeamData: {
+                        organizationId: 'org-1',
+                        teamId: 'team-1',
+                    },
+                    prId: 7,
+                    event: 'pullrequest:updated',
+                    reason: 'code_host_credential_rejected',
+                    status: 401,
+                },
+                error: refusal,
+            });
         });
 
         it('skips the review when the head commit was already analyzed', async () => {

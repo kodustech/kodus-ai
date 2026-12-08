@@ -49,7 +49,14 @@ export function credentialRefusalReport(
         organizationAndTeamData: context.organizationAndTeamData,
         platformType: context.platformType,
         status,
-        repository: context.repository,
+        // Only what the alert routes and names by.
+        repository: context.repository
+            ? {
+                  id: context.repository.id,
+                  name: context.repository.name,
+                  fullName: context.repository.fullName,
+              }
+            : undefined,
         prNumber: context.pullRequest?.number,
         prUrl: context.pullRequest?.url,
         stage,

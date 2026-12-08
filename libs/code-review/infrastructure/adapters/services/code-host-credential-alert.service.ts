@@ -27,6 +27,9 @@ const PLATFORM_LABELS: Partial<Record<PlatformType, string>> = {
 export const codeHostLabel = (platformType: PlatformType): string =>
     PLATFORM_LABELS[platformType] ?? platformType ?? 'The Git provider';
 
+/** Whose credential the host refused; `unknown` when its record can't be read. */
+type CredentialOwner = 'kodus' | 'customer' | 'unknown';
+
 export type CodeHostCredentialRefusalReport = {
     organizationAndTeamData: OrganizationAndTeamData;
     platformType: PlatformType;
@@ -82,8 +85,12 @@ export class CodeHostCredentialAlertService {
 
         try {
             const integrationId = await this.connectionOf(input);
+            const credentialOwner = await this.credentialOwnerOf(
+                input,
+                integrationId,
+            );
 
-            if (await this.isKodusCredential(input, integrationId)) {
+            if (credentialOwner === 'kodus') {
                 // The GitHub App authenticates with Kodus's own key: the
                 // customer has nothing to reconnect.
                 this.logger.error({
@@ -93,36 +100,48 @@ export class CodeHostCredentialAlertService {
                     metadata: {
                         ...metadata,
                         integrationId,
-                        kodusCredential: true,
+                        credentialOwner,
                         notified: false,
                     },
                 });
                 return;
             }
 
+            const cooldownKey = `notif-rate:code_host_credential_rejected:${organizationId}:${integrationId ?? organizationAndTeamData.teamId}:${platformType}`;
             const notified = await this.rateLimiter.shouldEmit(
-                `notif-rate:code_host_credential_rejected:${organizationId}:${integrationId ?? organizationAndTeamData.teamId}:${platformType}`,
+                cooldownKey,
                 CODE_HOST_CREDENTIAL_ALERT_COOLDOWN_SECONDS,
             );
 
             if (notified) {
-                await this.notificationService.emit({
-                    event: NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED,
-                    organizationId,
-                    payload: {
-                        platform: codeHostLabel(platformType),
-                        httpStatus: status,
-                        repoName: repository?.fullName ?? repository?.name,
-                        prUrl,
-                        integrationId,
-                    },
-                });
+                try {
+                    await this.notificationService.emit({
+                        event: NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED,
+                        organizationId,
+                        payload: {
+                            platform: codeHostLabel(platformType),
+                            httpStatus: status,
+                            repoName: repository?.fullName ?? repository?.name,
+                            prUrl,
+                            integrationId,
+                        },
+                    });
+                } catch (error) {
+                    // Nothing was written: the next refusal must try again.
+                    await this.rateLimiter.release(cooldownKey);
+                    throw error;
+                }
             }
 
             this.logger.warn({
                 message: 'Code host rejected the credential',
                 context: CodeHostCredentialAlertService.name,
-                metadata: { ...metadata, integrationId, notified },
+                metadata: {
+                    ...metadata,
+                    integrationId,
+                    credentialOwner,
+                    notified,
+                },
             });
         } catch (error) {
             this.logger.error({
@@ -165,27 +184,47 @@ export class CodeHostCredentialAlertService {
     }
 
     /**
-     * A 401 on a GitHub App connection. A 403 there is the installation being
-     * suspended or narrowed, which the customer fixes. GitHub connections
-     * default to the App when no mode was recorded.
+     * Only a 401 on a GitHub App connection is Kodus's own key; a 403 there is
+     * the installation being suspended or narrowed, which the customer fixes.
+     * GitHub connections default to the App when no mode was recorded, but a
+     * record that can't be read is not known, and the owners are told.
      */
-    private async isKodusCredential(
+    private async credentialOwnerOf(
         input: CodeHostCredentialRefusalReport,
         integrationId: string | undefined,
-    ): Promise<boolean> {
+    ): Promise<CredentialOwner> {
         if (
             input.platformType !== PlatformType.GITHUB ||
             input.status !== 401
         ) {
-            return false;
+            return 'customer';
         }
-        const authDetails =
-            await this.integrationService.getPlatformAuthDetails<{
+        let authDetails: { authMode?: AuthMode } | undefined;
+        try {
+            authDetails = await this.integrationService.getPlatformAuthDetails<{
                 authMode?: AuthMode;
             }>(
                 { ...input.organizationAndTeamData, integrationId },
                 PlatformType.GITHUB,
             );
-        return (authDetails?.authMode ?? AuthMode.OAUTH) === AuthMode.OAUTH;
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not read the auth mode of a rejected GitHub credential',
+                context: CodeHostCredentialAlertService.name,
+                error,
+                metadata: {
+                    organizationAndTeamData: input.organizationAndTeamData,
+                    integrationId,
+                },
+            });
+            return 'unknown';
+        }
+        if (!authDetails) {
+            return 'unknown';
+        }
+        return (authDetails.authMode ?? AuthMode.OAUTH) === AuthMode.OAUTH
+            ? 'kodus'
+            : 'customer';
     }
 }

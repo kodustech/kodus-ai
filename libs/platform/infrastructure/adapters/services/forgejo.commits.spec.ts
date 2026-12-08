@@ -95,7 +95,13 @@ describe('ForgejoService.getCommitsForPullRequestForCodeReview', () => {
         );
         const { service } = makeService();
 
-        await expect(read(service)).rejects.toThrow('ECONNRESET');
+        const error = await read(service).then(
+            () => undefined,
+            (e: Error & { code?: string }) => e,
+        );
+        expect(error).toBeInstanceOf(Error);
+        expect(error?.message).toBe('read ECONNRESET');
+        expect(error?.code).toBe('ECONNRESET');
     });
 
     it('still returns null for a 404', async () => {

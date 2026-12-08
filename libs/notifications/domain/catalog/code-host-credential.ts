@@ -7,20 +7,23 @@ export function describeCodeHostRefusal(m: Record<string, unknown>): {
     body: string;
 } {
     const platform = (m.platform as string) || 'The Git provider';
-    const status = m.httpStatus === 403 ? 403 : 401;
-    const where = m.repoName
-        ? `a pull request in ${m.repoName as string}`
-        : 'a pull request';
+    const status =
+        m.httpStatus === 401 || m.httpStatus === 403 ? m.httpStatus : undefined;
+    const repo =
+        typeof m.repoName === 'string' && m.repoName ? m.repoName : undefined;
+    const where = repo ? `a pull request in ${repo}` : 'a pull request';
+    const answered = status
+        ? `${platform} answered HTTP ${status} when Kody read ${where}.`
+        : `${platform} refused the credential when Kody read ${where}.`;
 
-    const title =
-        status === 403
-            ? `Reviews stopped: ${platform} refused access to Kodus`
-            : `Reviews stopped: ${platform} rejected the credential`;
-
-    const fix =
-        status === 403
-            ? 'reconnect the integration with a credential that can read the repository'
-            : 'reconnect the integration with a valid credential';
+    // A 403 can be one repository the credential no longer reaches, while the
+    // connection's other repositories still review.
+    if (status === 403) {
+        return {
+            title: `Reviews skipped: ${platform} refused access to ${repo ?? 'a repository'}`,
+            body: `${answered} Reviews of ${repo ?? 'that repository'} are skipped until the integration can read it again: check the repository access of its token or app, or reconnect the integration.`,
+        };
+    }
 
     // Atlassian API tokens expire after at most a year.
     const bitbucketHint = /bitbucket/i.test(platform)
@@ -28,7 +31,7 @@ export function describeCodeHostRefusal(m: Record<string, unknown>): {
         : '';
 
     return {
-        title,
-        body: `${platform} answered HTTP ${status} when Kody read ${where}. Automatic reviews on this connection are skipped until you ${fix}.${bitbucketHint}`,
+        title: `Reviews stopped: ${platform} rejected the credential`,
+        body: `${answered} Automatic reviews on this connection are skipped until you reconnect the integration with a valid credential.${bitbucketHint}`,
     };
 }

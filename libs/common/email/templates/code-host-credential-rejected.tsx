@@ -17,11 +17,12 @@ export type CodeHostCredentialRejectedEmailProps = {
     prUrl?: string;
 };
 
+/** The subject is the notice's own title, so a 403 does not read as a 401. */
 export const codeHostCredentialRejectedEmailMeta = (params: {
-    platform: string;
+    title: string;
 }) => ({
     from: EMAIL_FROM.NOTIFICATIONS,
-    subject: `Kody reviews stopped — ${params.platform} rejected the credential`,
+    subject: params.title,
 });
 
 function CodeHostCredentialRejectedEmail({
@@ -46,8 +47,8 @@ function CodeHostCredentialRejectedEmail({
                 </Text>
             ) : null}
             <Text style={mutedText}>
-                You will get this email at most once a day while the credential
-                is rejected.
+                You will get this email at most once a day per connection while
+                this lasts.
             </Text>
         </BrandLayout>
     );
