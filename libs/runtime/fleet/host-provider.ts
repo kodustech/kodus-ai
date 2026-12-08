@@ -31,7 +31,8 @@ export interface CreateHostRequest {
     cls: HostClass;
     /** The image or template the host boots from (an agent37 template name); absent: the class's base. */
     from?: string;
-    bootstrap: BootstrapPayload;
+    /** Absent only for a stopped spare (docs §7.0.2): a host that must not enroll until a Run resumes it with its own bootstrap. */
+    bootstrap?: BootstrapPayload;
     tags: HostTags;
     /**
      * The host will be saved as an environment template (docs/runtime/host-providers.md §8.2), so the provider must keep

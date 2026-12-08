@@ -8,6 +8,7 @@ import type { EgressHostsReader } from './egress-hosts';
 import type { FleetMetrics } from './fleet-metrics';
 import { collectHostLogs, HOST_LOG_PIECE_CHARS, hostLogLines, scrubLogs } from './host-logs';
 import type { FleetStore, HostFailure } from './fleet-store';
+import { SPARE_RESUME_LIMIT_MS, type SpareHostStore } from './spare-hosts';
 
 // The perRun lifecycle (docs/runtime/host-providers.md §7.0): one DBOS
 // workflow per host, `fleet.perRun:<hostId>`. Create from the environment's
@@ -162,6 +163,8 @@ export interface PerRunHostDeps {
      * environment instead of two). Absent (a pool with no template support): a setup host ends as any per-run host does.
      */
     adopter?: SetupHostAdopter;
+    /** Stopped spare hosts (docs §7.0.2): a Run's or a suite shard's host made from its template resumes one first. Absent: off. */
+    spares?: SpareHostStore;
 }
 
 export type PerRunOutcome = { outcome: 'served' | 'expired' } | { outcome: 'failed'; failure: HostFailure };
@@ -219,12 +222,15 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
             if (!from && NEEDS_TEMPLATE.has(pool.provider)) throw new HostFailed('template_missing');
             if (!providerId) {
                 // Known before anything else can fail: a host the provider made is always destroyed (v-core N9).
-                const created = await create(input, pool, provider, from ?? undefined, startedAt, d, t);
+                // A Run's or a suite shard's host made from its environment's template may resume a stopped spare of it (§7.0.2).
+                const spareOf = template && !warm && !adoptable && /^(run|suite):/.test(boundKey) ? template : undefined;
+                const created = await create(input, pool, provider, from ?? undefined, startedAt, d, t, spareOf);
                 providerId = created.host.providerId;
                 // A create that waited for room: the host's own deadlines count from when it was made, not from when the Run asked.
                 startedAt = Math.max(startedAt, created.madeAt);
                 const made = providerId;
                 await d.step('host.created', () => d.store.moveHost(hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
+                if (created.spare) await d.step('spare.row', () => dropSpareRow(made, d), FLEET_STEP_RETRY);
             }
             const runningAt = await waitRunning(cur, providerId, provider, pool, startedAt, d, t);
             if (!(await waitRegistered(cur, providerId, provider, pool, runningAt, d, t))) {
@@ -417,7 +423,7 @@ async function recordFailure(input: PerRunHostInput, failure: HostFailure, d: Pe
     if (first !== undefined) throw first;
 }
 
-async function create(input: PerRunHostInput, pool: HostPool, provider: HostProvider, from: string | undefined, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<{ host: ProviderHost; madeAt: number }> {
+async function create(input: PerRunHostInput, pool: HostPool, provider: HostProvider, from: string | undefined, startedAt: number, d: PerRunHostDeps, t: PerRunTiming, spareOf?: string): Promise<{ host: ProviderHost; madeAt: number; spare?: true }> {
     const { hostId, poolId, boundKey } = input;
     const sealed = await d.step('token', async () => {
         const r = await d.hub.mint({ hostId, poolId, boundKey, ttlSeconds: Math.min(ENROLLMENT_TOKEN_MAX_SECONDS, roomWaitSeconds(pool.perRun) + bootTimeoutSeconds(pool.perRun) + pool.perRun.registrationTimeoutSeconds) });
@@ -429,6 +435,10 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
         hasProviderNetwork(pool.hostClass) && d.egressHosts
             ? await d.step('egress', () => d.egressHosts!.hostsFor(input.organizationId, input.environmentId), FLEET_STEP_RETRY)
             : undefined;
+    if (spareOf && d.spares && pool.perRun.spares && provider.resume) {
+        const resumed = await resumeSpare(input, pool, provider, spareOf, sealed.sealed, d);
+        if (resumed) return { host: resumed, madeAt: startedAt, spare: true };
+    }
     // The last time the loop saw, and the wait it went to: when the create that went through was sent (never a step of its own).
     let madeAt = startedAt;
     let waitedForRoom = false;
@@ -494,6 +504,52 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
         madeAt = now + (r.retryAfterMs ?? t.pollMs);
         await d.sleep(r.retryAfterMs ?? t.pollMs);
     }
+}
+
+/**
+ * Takes one stopped spare of the host's environment and template and resumes it with this host's own bootstrap, within
+ * SPARE_RESUME_LIMIT_MS (§7.0.2). One step: a replay returns what it found. A spare that does not reach `running` in time, or
+ * fails, is destroyed, and the caller creates the host as before. null: no spare, or it did not come back.
+ */
+async function resumeSpare(input: PerRunHostInput, pool: HostPool, provider: HostProvider, template: string, sealed: string, d: PerRunHostDeps): Promise<ProviderHost | null> {
+    const { hostId, poolId } = input;
+    const r = await d.step('spare.resume', async (): Promise<{ host: ProviderHost; tag: string; ms: number } | { failed: string; tag: string } | null> => {
+        const s = await d.spares!.take({ organizationId: input.organizationId, environmentId: input.environmentId ?? '', poolId, template });
+        if (!s?.providerId) return null;
+        const t0 = d.now();
+        const until = t0 + SPARE_RESUME_LIMIT_MS;
+        try {
+            const token = openSecret(sealed, d.sealKey, hostId);
+            let timer: NodeJS.Timeout | undefined;
+            const limit = new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error('resume_timeout')), SPARE_RESUME_LIMIT_MS)));
+            let host = await Promise.race([provider.resume!(s.providerId, { cls: pool.hostClass, bootstrap: { ...d.bootstrap, token } }), limit]).finally(() => clearTimeout(timer));
+            while (host.state !== 'running') {
+                if (d.now() >= until) throw new Error('resume_timeout');
+                await new Promise((res) => setTimeout(res, 1_000));
+                const now = await provider.get(s.providerId);
+                if (!now || now.state === 'gone' || now.state === 'failed') throw new Error('spare_gone');
+                host = now;
+            }
+            return { host, tag: s.hostTag, ms: d.now() - t0 };
+        } catch (e) {
+            await provider.destroy(s.providerId).catch(() => undefined);
+            await d.spares!.drop(s.hostTag).catch(() => undefined);
+            return { failed: (e as Error).message || 'resume_failed', tag: s.hostTag };
+        }
+    });
+    if (!r) return null;
+    if ('failed' in r) {
+        d.log?.('fleet.spare.resume_failed', { hostId, poolId, why: r.failed });
+        return null;
+    }
+    d.log?.('fleet.spare.resumed', { hostId, poolId, providerId: r.host.providerId, ms: r.ms });
+    return r.host;
+}
+
+/** Drops a taken spare's row once the host row names its provider id (the orphan pass then knows the machine by that id). */
+async function dropSpareRow(providerId: string, d: PerRunHostDeps) {
+    if (!d.spares) return;
+    for (const s of await d.spares.all()) if (s.state === 'in_use' && s.providerId === providerId) await d.spares.drop(s.hostTag);
 }
 
 /**

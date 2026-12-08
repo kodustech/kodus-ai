@@ -5,6 +5,7 @@ import { isWarmKey, mayBindWarm, newWarmKey, parseWarmKey, warmHostId } from '@l
 import type { FleetMetrics } from './fleet-metrics';
 import { fleetHostId, type Demand, type FleetStore, type StoredPool } from './fleet-store';
 import type { HubFleetPort, PerRunHostInput, TemplateResolver } from './per-run-host';
+import { refillSpares, sweepSpares, type SpareDeps } from './spare-hosts';
 
 // One pass of the fleet controller (docs/runtime/host-providers.md §7.0): a
 // level-triggered loop over Postgres rows (the Runs that asked for a host)
@@ -31,6 +32,8 @@ export interface ReconcileDeps {
     templateSetupHosts?(): Promise<string[]>;
     /** Absent: no metric. */
     metrics?: Pick<FleetMetrics, 'poolStatuses'>;
+    /** Stopped spare hosts (docs §7.0.2): refilled on a pass that left no Run waiting, swept on the orphan pass. Absent: off. */
+    spares?: SpareDeps;
 }
 
 export interface ReconcileResult {
@@ -133,9 +136,15 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
         // Runs first: warm hosts are made only on a pass that made none for a Run, left none waiting, and has room left.
         // A full account (an environment template build, another installation) would refuse every warm create, every pass.
         if (warmEnabled(p, d)) await topUpWarm(p, warm, made === 0 && waiting === 0 && left > 0, out, d);
+        // Spares the same way: a create they spend is never one a waiting Run needed. Made in the background; their rows count them.
+        const provider = d.providerFor(p.pool.provider);
+        if (d.spares && p.pool.perRun.spares && provider && made === 0 && waiting === 0 && left > 0) {
+            await refillSpares(p.poolId, p.pool, provider, d.spares).catch((e) => d.log('fleet.spare.refill_failed', { poolId: p.poolId, error: (e as Error).name }));
+        }
     }
     // Read only after every pool was judged: a pass cut short says nothing rather than half the fleet.
     d.metrics?.poolStatuses(statuses);
+    if (opts.orphans && d.spares) await sweepSpares(pools, d.providerFor, d.spares).catch((e) => d.log('fleet.spare.sweep_failed', { error: (e as Error).name }));
     if (opts.orphans) out.destroyed = await destroyOrphans(pools, d);
     return out;
 }
@@ -202,9 +211,13 @@ async function destroyOrphans(pools: StoredPool[], d: ReconcileDeps): Promise<st
             continue;
         }
         if (hosts.length === 0) continue;
-        const live = new Set([...(await d.store.liveHosts()).map((h) => h.hostId), ...((await d.templateSetupHosts?.()) ?? [])]);
+        const rows = await d.store.liveHosts();
+        // A spare (§7.0.2) is named by its row; a resumed one keeps its spare tag and is named by the provider id on its host row.
+        const spareTags = d.spares ? (await d.spares.store.all()).map((s) => s.hostTag) : [];
+        const live = new Set([...rows.map((h) => h.hostId), ...((await d.templateSetupHosts?.()) ?? []), ...spareTags]);
+        const liveProviderIds = new Set(rows.flatMap((h) => (h.providerId ? [h.providerId] : [])));
         for (const h of hosts) {
-            if (h.tags.host && live.has(h.tags.host)) continue;
+            if ((h.tags.host && live.has(h.tags.host)) || liveProviderIds.has(h.providerId)) continue;
             await provider.destroy(h.providerId);
             destroyed.push(h.providerId);
             d.log('fleet.orphan.destroyed', { provider: kind, providerId: h.providerId, hostId: h.tags.host ?? null });

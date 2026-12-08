@@ -574,6 +574,37 @@ perRun:
   `warm.expire:<i>`, `warm.extend:<i>`); the steps of a Run host are unchanged, so a deploy needs no `RUNTIME_RELEASE_VERSION`
   bump for them. Change the version only if a release changes an existing step.
 
+### 7.0.2 Stopped spare hosts for a `perRun` pool (built, off by default)
+
+Measured on agent37, 2026-12-08 (4x32 VMs from an environment template, 100 GB disk): six creates at once took 322 to 479 s,
+while a stopped VM came back to `running` in 1.4 s at p50 and 4.1 s at p90 (48 samples, bursts of six included), and its
+Docker answered at 4.4 s p50. A stopped VM bills only its disk ($0.09/GB-month: about $9 a month for 100 GB) against about
+$64 a month running. 3 resumes in about 66 took minutes (agent37 moves a stopped disk to another machine when its own has no
+room), so a resume is bounded and a create follows it.
+
+```yaml
+perRun:
+  spares: { perEnvironment: 6, maxHosts: 12, idleHours: 24 }   # absent: off
+```
+
+- **What a spare is.** A host created from the environment's ready template and stopped once the provider says `running`,
+  before it ever enrolls: it is created with no bootstrap, so its disk is the template's disk, with no identity and no Run's
+  code. One row per spare (`runtime_spare_hosts`, keyed by its provider tag): organization, environment, pool, the template it
+  was made from, `creating` or `stopped`.
+- **Refill.** The reconcile pass, on a pass that left no Run waiting (as warm hosts), makes spares up to `perEnvironment` for
+  each environment whose Runs asked the pool within `idleHours`, from its ready template only, at most `maxHosts` in the pool.
+- **Use.** A Run's or a first-pass suite shard's host (`run:`, `suite:`), about to be created from its environment's template,
+  first takes one `stopped` spare of the same organization, environment, pool and template (a row deleted once: one host takes
+  it). It resumes it with the host's own fresh bootstrap (a token bound to that host id and key, as a create's). A resume that does not reach
+  `running` within 60 s, or fails, destroys the spare and the host is created as before. A resumed spare is then that host: it
+  registers, serves and is destroyed by its teardown. Nothing is kept after a Run.
+- **Ends.** A sweep on the orphan pass destroys a spare whose template is no longer the environment's ready one, whose
+  environment asked nothing within `idleHours`, of a pool that turned spares off, or stuck `creating` for 30 min; and drops
+  the row of one the provider no longer has. The orphan pass spares the tags of spare rows and the provider ids of live host rows (a
+  resumed spare keeps its first tag).
+- **Isolation.** Unchanged: a spare holds only the template's disk, a host is still enrolled once under its own id, and a host
+  that ran a Run is never kept.
+
 ### 7.1 The `pooled` loop (documented, not built)
 
 Every 15 seconds, and at once on a Postgres `NOTIFY runtime_pool_demand`, under the cluster lock, per pool:

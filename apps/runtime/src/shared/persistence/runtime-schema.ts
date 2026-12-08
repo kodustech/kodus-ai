@@ -1546,6 +1546,24 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
             PRIMARY KEY (claim_id, accessor));
         CREATE INDEX IF NOT EXISTS runtime_claim_token_accessors_expires_idx ON runtime.runtime_claim_token_accessors (expires_at);`,
     },
+    {
+        version: 77,
+        name: 'the stopped spare hosts of a perRun pool',
+        // docs/runtime/host-providers.md section 7.0.2. One row per spare, keyed by the host tag it was created with: made from the
+        // environment's ready template and stopped before it ever enrolled. A Run's host deletes the row it takes. runtime-fleet only.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_spare_hosts (
+            host_tag       text PRIMARY KEY,
+            org_id         text NOT NULL,
+            environment_id text NOT NULL,
+            pool_id        text NOT NULL,
+            template       text NOT NULL,
+            provider_id    text,
+            state          text NOT NULL CHECK (state IN ('creating', 'stopped', 'in_use')),
+            created_at     timestamptz NOT NULL DEFAULT now(),
+            updated_at     timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS runtime_spare_hosts_env_idx ON runtime.runtime_spare_hosts (pool_id, org_id, environment_id, state);`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

@@ -138,7 +138,7 @@ export class Agent37HostProvider implements HostProvider {
             resources: { cpu: s.cpu, memory: s.memoryGb, disk: c.diskGb },
             name: `kodus-${req.hostId}`.slice(0, 63),
             metadata: { [META.installation]: req.tags.installation, [META.pool]: req.tags.pool, [META.host]: req.tags.host },
-            env: enrollEnv(req.bootstrap),
+            ...(req.bootstrap ? { env: enrollEnv(req.bootstrap) } : {}),
             network: networkOf(c, req.egressHosts),
             // The dead-man: asleep once nobody extended it for the ttl, deleted by agent37 after deleteAfterSleepSeconds asleep.
             auto_sleep: true,
