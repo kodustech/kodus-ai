@@ -1100,7 +1100,6 @@ function footer(report: RuntimeRunReport, links: RuntimeLinks): string {
     const parts = [
         `Commit \`${report.headSha.slice(0, 7)}\``,
         links.run ? link('Open in Kodus', links.run) : undefined,
-        links.run ? link('Re-run', `${links.run}#run-again`) : undefined,
     ].filter(Boolean);
     return parts.join(' · ');
 }

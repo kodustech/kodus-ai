@@ -300,7 +300,9 @@ describe('renderReportComment (screen 7)', () => {
         expect(body).toContain('- Confirmed 1 review suggestion: `POST /orders`.');
         expect(body).toContain(`- ❌ **Regression** \`POST /orders\`: 400 on main, 500 on this PR. [Command and output](${RUN_URL})`);
         expect(body).toContain('- `POST /payments`: missing `STRIPE_TEST_KEY`. [Add it](https://app.kodus.test/settings/code-review/repo-1/kody-runtime)');
-        expect(body).toContain(`Commit \`a1b2c3d\` · [Open in Kodus](${RUN_URL}) · [Re-run](${RUN_URL}#run-again)`);
+        // The footer links to the Run only: running again is done there, not from a link that reads like a button.
+        expect(body.endsWith(`Commit \`a1b2c3d\` · [Open in Kodus](${RUN_URL})`)).toBe(true);
+        expect(body).not.toContain('[Re-run]');
     });
 
     it('puts the boot error of a PR that does not boot under its regression, in one cut code span', () => {
