@@ -66,6 +66,12 @@ describe('runPublicationViewOf', () => {
         expect(out.comment).toEqual({ status: 'pending', showing: 'applying' });
     });
 
+    it('a queued Run shows its queued comment and its open check as pending', () => {
+        const out = view([row(CHECK, { checkRank: 1 }), row(publishKey(RUN_ID, 1, 'comment', 'queued'))], { state: 'queued' });
+        expect(out.check).toEqual({ status: 'pending', at: AT });
+        expect(out.comment).toEqual({ status: 'pending', showing: 'queued' });
+    });
+
     it('given up is failed; a failure message never reaches the view', () => {
         const out = view([
             row(CHECK, { status: 'failed', reason: 'HTTP 500: secret platform text', redrive: { attempts: 5, gaveUpAt: AT, gaveUpReason: 'attempts' } }),

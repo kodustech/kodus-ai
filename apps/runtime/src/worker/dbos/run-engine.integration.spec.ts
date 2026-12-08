@@ -8,6 +8,7 @@ import { SCENARIOS } from '../../fake-cell/scenarios';
 import { inMemoryRunDeps } from '../run/testing';
 import { finalizeStoppedRun, runRuntimeRun } from '../run/run-orchestrator';
 import { isolatedDatabase } from '../../testing/isolated-database';
+import { releasableRuns } from './queue-line';
 
 // The DBOS PoC of ADR-046 / T6 against a real Postgres (the Runtime one of
 // docker-compose.runtime.yml): fair queue per org, cancel in the middle of a
@@ -62,6 +63,7 @@ const runWorkflow = DBOS.registerWorkflow(async (req: RuntimeRunRequested) => ru
         await DBOS.launch();
         await DBOS.registerQueue('it-fair', { concurrency: 2, partitionConcurrency: 1, onConflict: 'always_update' });
         await DBOS.registerQueue('it-runs', { concurrency: 4, partitionConcurrency: 2, onConflict: 'always_update' });
+        await DBOS.registerQueue('it-line', { concurrency: 1, partitionConcurrency: 1, minPollingIntervalMs: 200, onConflict: 'always_update' });
     }, 60_000);
 
     afterAll(async () => {
@@ -83,6 +85,27 @@ const runWorkflow = DBOS.registerWorkflow(async (req: RuntimeRunRequested) => ru
         expect(order.slice(2)).toEqual(['org-a:a2', 'org-a:a3']);
     }, 30_000);
 
+    // DBOS visits a partitioned queue's orgs in a random order: held Runs released by the line start oldest first.
+    it('held workflows released by the queue line start oldest first across orgs, one org at a time', async () => {
+        const suffix = Date.now();
+        const started = order.length;
+        const handles = [];
+        for (const [org, id] of [['org-c', 'c1'], ['org-a', 'a1'], ['org-b', 'b1'], ['org-c', 'c2']]) {
+            handles.push(await DBOS.startWorkflow(fairTask, { workflowID: `line-${id}-${suffix}`, queueName: 'it-line', enqueueOptions: { queuePartitionKey: org, delaySeconds: 3_600 } })(org, id));
+            await sleep(20);
+        }
+        let done = false;
+        const results = Promise.all(handles.map((h) => h.getResult())).finally(() => (done = true));
+        while (!done) {
+            const listed = await DBOS.listWorkflows({ queueName: 'it-line', status: ['PENDING', 'ENQUEUED', 'DELAYED'], loadInput: false, loadOutput: false });
+            const ids = releasableRuns(listed.map((w) => ({ workflowID: w.workflowID, organizationId: w.queuePartitionKey, createdAt: w.createdAt, status: String(w.status), delayUntilEpochMS: w.delayUntilEpochMS })), { global: 1, perOrg: 1 }, Date.now());
+            for (const id of ids) await DBOS.setWorkflowDelay(id, 0.001);
+            await sleep(150);
+        }
+        await results;
+        expect(order.slice(started)).toEqual(['org-c:c1', 'org-a:a1', 'org-b:b1', 'org-c:c2']);
+    }, 60_000);
+
     it('the same runId starts the workflow once', async () => {
         const req = shopRunRequest();
         await slow.projection.upsert(req.runId, { state: 'queued', organizationId: req.organizationId, requestedAt: req.requestedAt });
@@ -94,7 +117,8 @@ const runWorkflow = DBOS.registerWorkflow(async (req: RuntimeRunRequested) => ru
         const mine = slow.published.filter((p) => p.runId === req.runId);
         // One progress edit per phase (screen 6), then the verdict: one check and one comment.
         expect(mine.filter((p) => p.progress).map((p) => p.progress!.phase)).toEqual(['booting', 'applying', 'testing', 'reporting']);
-        expect(mine.filter((p) => !p.progress).map((p) => p.kind)).toEqual(['check', 'comment']);
+        // The check goes in progress when the Run boots, under the key the verdict closes.
+        expect(mine.filter((p) => !p.progress).map((p) => [p.kind, p.check?.status])).toEqual([['check', 'in_progress'], ['check', 'completed'], ['comment', undefined]]);
     }, 60_000);
 
     it('cancels a Run in the middle, then the stop step supersedes it and releases its claims', async () => {
@@ -114,7 +138,8 @@ const runWorkflow = DBOS.registerWorkflow(async (req: RuntimeRunRequested) => ru
         expect(await slow.claims.forRun(req.organizationId, req.runId)).toEqual([]);
         // No verdict was published for the cancelled Run, only the cancelled check.
         const mine = slow.published.filter((p) => p.runId === req.runId);
-        expect(mine.filter((p) => !p.progress).map((p) => [p.kind, p.check?.conclusion])).toEqual([['check', 'cancelled']]);
+        // The open check it showed while it ran (in progress) is closed by the cancelled one.
+        expect(mine.filter((p) => !p.progress).map((p) => [p.kind, p.check?.status, p.check?.conclusion])).toEqual([['check', 'in_progress', undefined], ['check', 'completed', 'cancelled']]);
     }, 60_000);
 
     it('checkpoints a 200-step workflow (T6 cost)', async () => {

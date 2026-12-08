@@ -16,6 +16,7 @@ export type PublicationLine = {
 
 const PHASE_SHOWN: Record<NonNullable<PublicationKindView["showing"]>, string> =
     {
+        queued: "queued, waiting for a machine slot",
         booting: "starting the machines",
         applying: "building this pull request",
         testing: "testing",

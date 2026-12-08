@@ -24,8 +24,12 @@ const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const label = z.string().min(1).max(512);
 const at = z.iso.datetime();
 
-/** The comment edited at each phase while the Run works (product screen 6). */
-export const COMMENT_PHASES = ['booting', 'applying', 'testing', 'reporting'] as const;
+/**
+ * The comment edited at each phase while the Run works (product screen 6). `queued` is posted when the Run is
+ * enqueued, before its workflow starts (`startedAt` is then the request time); `booting` replaces it.
+ * The index is the phase's place in the comment's order (commentOrderOf): keep `booting` at 1.
+ */
+export const COMMENT_PHASES = ['queued', 'booting', 'applying', 'testing', 'reporting'] as const;
 export type CommentPhase = (typeof COMMENT_PHASES)[number];
 
 

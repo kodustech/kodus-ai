@@ -218,6 +218,8 @@ describe('Runtime comment edited per phase (screen 6)', () => {
 
     it('orders comments by Run and phase', () => {
         const at = Date.parse(REQUESTED) * 10;
+        // Queued comes before every phase of its Run and never moves a Run's order past a later one.
+        expect(commentOrderOf(progress('queued'))).toBe(at);
         expect(commentOrderOf(progress('booting'))).toBe(at + 1);
         expect(commentOrderOf(progress('reporting'))).toBe(at + 4);
         expect(commentOrderOf(final())).toBe(at + 9);

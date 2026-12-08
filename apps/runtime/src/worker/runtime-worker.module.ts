@@ -37,7 +37,7 @@ import { StepPastPlans } from './run/plan-reuse';
 import { HmacCanaryVault } from './canary/canary';
 import { RecordedLlmGateway } from './agent/llm-gateway';
 import { RuntimeCommandConsumer } from './consumer/run-request.consumer';
-import { CELL_DATA_PURGER, CLAIM_RELEASER, CONSUMER_LOCKS, EGRESS_POLICY_PUSHER, POOL_TARGET_SENDER, PR_SESSIONS, runtimeCommandHandlersProvider } from './commands/runtime-command-handlers';
+import { CELL_DATA_PURGER, CLAIM_RELEASER, CONSUMER_LOCKS, EGRESS_POLICY_PUSHER, POOL_TARGET_SENDER, PR_SESSIONS, RUN_PUBLISH_REQUESTER, runtimeCommandHandlersProvider } from './commands/runtime-command-handlers';
 import { RUNTIME_RUN_RETRY_EXCHANGE } from '@libs/runtime/run/run-messages';
 import { RuntimeRunRetry } from './consumer/runtime-run-retry';
 import { canaryKeyFrom, hubEnvironments, loadRecordedTurns, poolCellOf, RUN_DEPS_FACTORY, RunDependenciesFactory } from './dbos/run-deps.factory';
@@ -397,6 +397,7 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                 EnvSessionListener,
                 RunEngineService,
                 runtimeCommandHandlersProvider,
+                { provide: RUN_PUBLISH_REQUESTER, inject: [AmqpConnection], useFactory: (amqp: AmqpConnection) => new AmqpPublishRequester(amqp) },
                 RuntimeCommandConsumer,
             ],
         };

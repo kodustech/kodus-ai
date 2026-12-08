@@ -6,6 +6,7 @@ import { definedOnly } from '../domain/pull-request-comment-slot';
 import {
     CHECK_STATUS_RANK,
     PUBLICATION_LEASE_MS,
+    REOPENABLE_CHECK_SKIPS,
     refusalState,
     type ClaimRequest,
     type ClaimResult,
@@ -77,10 +78,10 @@ export class TypeOrmPublicationStore implements PublicationStore, PublicationRed
              SET status = 'publishing', lease_until = $2, updated_at = $3, request = COALESCE($4::jsonb, request)
              WHERE key = $1
                AND (status = 'failed' OR (status = 'publishing' AND lease_until <= $3) OR ($5::boolean AND status = 'published')
-                    OR ($5::boolean AND status = 'skipped' AND detail->>'reason' = 'checks_unavailable' AND $6::int = $7::int))
+                    OR ($5::boolean AND status = 'skipped' AND detail->>'reason' = ANY($8::text[]) AND $6::int = $7::int))
                AND (NOT $5::boolean OR check_rank IS NULL OR check_rank < $6::int)
              RETURNING ${SELECT_WITH_REQUEST}`,
-            [request.key, leaseUntil, nowIso, request.request ? jsonb(request.request) : null, isCheck, request.checkRank ?? 0, CHECK_STATUS_RANK.completed],
+            [request.key, leaseUntil, nowIso, request.request ? jsonb(request.request) : null, isCheck, request.checkRank ?? 0, CHECK_STATUS_RANK.completed, [...REOPENABLE_CHECK_SKIPS]],
         );
         if (taken.rows[0]) return { state: 'claimed', publication: fromRow(taken.rows[0]) };
 

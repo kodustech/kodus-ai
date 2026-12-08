@@ -421,6 +421,21 @@ describe('PublishRuntimeRequestUseCase', () => {
             expect(t.pr.comments.size).toBe(1);
         });
 
+        // Behavior: the queued comment posted at enqueue is the PR's one comment; booting edits it, and a late queued never moves it back.
+        it('the queued comment is edited by booting, and a late queued delivery leaves it as booting', async () => {
+            const t = await setup();
+            expect(await t.useCase.execute(onTheWire(progress('queued')))).toMatchObject({ outcome: 'published', action: 'created' });
+            expect(t.pr.bodies()[0]).toContain('Kody Proof · queued');
+            expect(await t.useCase.execute(onTheWire(progress('booting')))).toMatchObject({ outcome: 'published', action: 'updated' });
+            expect(t.pr.comments.size).toBe(1);
+            expect(t.pr.bodies()[0]).toContain('Kody Proof · running');
+
+            const t2 = await setup();
+            await t2.useCase.execute(onTheWire(progress('booting')));
+            expect(await t2.useCase.execute(onTheWire(progress('queued')))).toMatchObject({ outcome: 'skipped', reason: 'stale_comment' });
+            expect(t2.pr.bodies()[0]).toContain('Kody Proof · running');
+        });
+
         // Behavior: two phases delivered at once leave one comment on the PR: the second waits for the slot and edits it.
         it('two phases delivered at once never both create: the second waits for the slot and edits', async () => {
             const t = await setup();
@@ -880,6 +895,22 @@ describe('PublishRuntimeRequestUseCase', () => {
                 expect(await t.useCase.execute(onTheWire(failing()))).toMatchObject({ outcome: 'published' });
                 expect(await t.useCase.execute(onTheWire(newerCheck()))).toMatchObject({ outcome: 'published' });
                 expect([...t.checks.runs.values()][0].conclusion).toBe(CheckConclusion.SUCCESS);
+            });
+
+            // A Run again on a head another Run closed: its queued check is stale (the check keeps the older verdict until then),
+            // and its own verdict must still close the check; a stale open phase never swallows the final key.
+            it("a newer Run's open phase skipped as stale never keeps its verdict off the check", async () => {
+                const t = await setup();
+                expect(await t.useCase.execute(onTheWire(failing()))).toMatchObject({ outcome: 'published' });
+                await t.targets.record(record({ runId: NEWER }));
+                const newerOpen = { ...openCheck('queued'), runId: NEWER, key: publishKey(NEWER, 1, 'check') };
+                expect(await t.useCase.execute(onTheWire(newerOpen))).toMatchObject({ outcome: 'skipped', reason: 'stale_check' });
+
+                expect(await t.useCase.execute(onTheWire(newerCheck()))).toMatchObject({ outcome: 'published' });
+                expect([...t.checks.runs.values()]).toHaveLength(1);
+                expect([...t.checks.runs.values()][0].conclusion).toBe(CheckConclusion.SUCCESS);
+                // A redelivery of the verdict after that is a duplicate, as any published final.
+                expect(await t.useCase.execute(onTheWire(newerCheck()))).toMatchObject({ outcome: 'duplicate' });
             });
 
             it('a check slot another delivery holds is retried, never written alongside it', async () => {

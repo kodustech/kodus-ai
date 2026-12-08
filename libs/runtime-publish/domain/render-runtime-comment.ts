@@ -369,10 +369,13 @@ export function recipeChangedLine(report: Pick<RuntimeRunReport, 'recipeChangedI
 // Screen 6: the comment while the Run works
 // ---------------------------------------------------------------------------
 
-const PHASE_ORDER: CommentPhase[] = ['booting', 'applying', 'testing', 'reporting'];
+/** The phases a running Run lists; a queued one lists its wait for a slot above them (renderQueuedComment). */
+const PHASE_ORDER: Exclude<CommentPhase, 'queued'>[] = ['booting', 'applying', 'testing', 'reporting'];
 
 /** Each phase in words: while it runs (and before), and once it is done. */
 const PHASE_WORDING: Record<CommentPhase, { running: string; done: string }> = {
+    // Enqueued, waiting for a slot of the Runtime's queue (the org's own limit, then everyone's, oldest first).
+    queued: { running: 'Waiting for a free machine slot', done: 'Left the queue' },
     // Both sides boot at once; the phase ends when main is up.
     booting: { running: 'Starting main and this pull request in isolated machines', done: 'Started main' },
     // Main is up; this pull request is still building and starting.
@@ -440,6 +443,7 @@ export function renderProgressComment(
     progress: RuntimeRunProgress,
     links: RuntimeLinks,
 ): string {
+    if (progress.phase === 'queued') return renderQueuedComment(progress, links);
     const current = PHASE_ORDER.indexOf(progress.phase);
     const line = (phase: CommentPhase, i: number) => {
         const words = PHASE_WORDING[phase];
@@ -459,6 +463,22 @@ export function renderProgressComment(
         progress.trigger ? `${started} because ${TRIGGER[progress.trigger]}.` : `${started}.`,
         '',
         ...PHASE_ORDER.map(line),
+        '',
+        `Kody edits this comment when a step ends, not in between. ${link('Watch live in Kodus', links.run)}`,
+    ].join('\n');
+}
+
+/** The comment of a Run still in the queue: posted at enqueue, replaced by the booting one when it starts. */
+function renderQueuedComment(progress: RuntimeRunProgress, links: RuntimeLinks): string {
+    const at = formatUtcTime(progress.requestedAt);
+    const queued = at ? `Queued at ${at}` : 'Queued';
+    return [
+        '### ⏳ Kody Proof · queued',
+        '',
+        progress.trigger ? `${queued} because ${TRIGGER[progress.trigger]}.` : `${queued}.`,
+        '',
+        `- ◐ ${PHASE_WORDING.queued.running}`,
+        ...PHASE_ORDER.map((phase) => `- ○ ${PHASE_WORDING[phase].running}`),
         '',
         `Kody edits this comment when a step ends, not in between. ${link('Watch live in Kodus', links.run)}`,
     ].join('\n');
@@ -1451,7 +1471,9 @@ export function renderBareCheckOutput(
     const line =
         check.status === 'completed' && check.conclusion === 'action_required'
             ? FORK_WAITING_LINE
-            : 'Kody is testing this pull request.';
+            : check.status === 'queued'
+              ? 'Kody starts testing this pull request when a machine slot is free.'
+              : 'Kody is testing this pull request.';
     const view = link('View run', links.run);
     return {
         title,

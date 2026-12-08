@@ -21,6 +21,7 @@ import { RUN_DEPS_FACTORY, RunDepsFactory } from './run-deps.factory';
 import { ADMISSION_COORDINATOR, AdmissionCoordinator, admissionRefOf } from './admission-coordinator';
 import type { StuckDetector } from '../maintenance/stuck-detector';
 import { queueRegistrations } from './queue-limits';
+import { releasableRuns } from './queue-line';
 import { setupTurn, type SetupTurn } from './setup-turn';
 import { dbosWorkflowHistory, pruneWorkflowHistory, type WorkflowHistory, type WorkflowRetentionOptions } from '../../shared/persistence/workflow-retention';
 
@@ -31,6 +32,10 @@ import { dbosWorkflowHistory, pruneWorkflowHistory, type WorkflowHistory, type W
 // A fork PR first runs its approval gate, a workflow off the queue: waiting
 // days for a maintainer never holds a queue slot. Once approved, the gate
 // enqueues the Run itself (workflowID `${runId}:run`) and waits for it.
+//
+// DBOS takes the partitions' heads in a random order, so a Run is enqueued held
+// (DELAYED for its queue budget) and the queue line releases the oldest first
+// (queue-line.ts, releaseQueue): waiting longer means starting sooner.
 
 export const RUN_QUEUE = 'runtime-runs';
 export const RUN_WORKFLOW = 'runtimeRun';
@@ -89,6 +94,12 @@ export class AdmissionInputConflictError extends Error {
 export const APPROVAL_TOPIC = 'fork_approved';
 const APPROVAL_WAIT_SECONDS = 7 * 24 * 3_600;
 const MAINTENANCE_LOCK = 'runtime-worker/maintenance';
+/** One replica releases the queue line at a time: two at once could release a Run more than the free slots. */
+export const QUEUE_LINE_LOCK = 'runtime-worker/queue-line';
+/** How often a replica releases the line (and after every enqueue): under the queue's own poll (MACHINE_QUEUE_POLL_MS). */
+export const QUEUE_LINE_EVERY_MS = 2_000;
+/** What a released Run's delay is set to: DBOS moves it to ENQUEUED on its next pass over delayed workflows (1 s). */
+const RELEASE_DELAY_SECONDS = 0.001;
 export const RUN_ENGINE_LOCKS = Symbol('RUN_ENGINE_LOCKS');
 export const RUN_ENGINE_RETENTION = Symbol('RUN_ENGINE_RETENTION');
 export const RUN_ENGINE_STUCK = Symbol('RUN_ENGINE_STUCK');
@@ -131,12 +142,18 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
     private suiteWorkflow?: (cmd: RuntimeSuiteRequested) => Promise<unknown>;
     private runSuiteWorkflow?: (req: RuntimeRunRequested, input: { deadlineAt: string }) => Promise<unknown>;
     private sweeper?: NodeJS.Timeout;
+    private queueLine?: NodeJS.Timeout;
     private lastRetentionAt = 0;
     launched = false;
 
     /** RUNTIME_QUEUE_TIMEOUT_MS; a config built before it existed (a test's) keeps the 30 min. */
     private get queueTimeoutMs(): number {
         return this.config.queueTimeoutMs ?? QUEUE_TIMEOUT_MS;
+    }
+
+    /** How the Runs queue takes a Run: in the org's partition, held in the line for its whole queue budget. */
+    private runEnqueueOptions(organizationId: string) {
+        return { queuePartitionKey: organizationId, delaySeconds: Math.ceil(this.queueTimeoutMs / 1_000) };
     }
 
     constructor(
@@ -190,10 +207,11 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
                     return DBOS.retrieveWorkflow(approvedRunWorkflowId(req.runId)).getResult();
                 }
                 const queuedAt = await dbosStep('fork:queued-at', async () => new Date().toISOString());
+                // Held in the line like any Run; a replica's next release pass lets it in by its age.
                 const handle = await DBOS.startWorkflow(this.runWorkflow, {
                     workflowID: approvedRunWorkflowId(req.runId),
                     queueName: RUN_QUEUE,
-                    enqueueOptions: { queuePartitionKey: req.organizationId },
+                    enqueueOptions: this.runEnqueueOptions(req.organizationId),
                 })(gate.approved, { forkApproved: true, queuedAt });
                 return handle.getResult();
             },
@@ -242,10 +260,16 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             this.sweeper = setInterval(() => void this.maintenanceTick(), 15_000);
             this.sweeper.unref?.();
         }
+        // Every replica, sweeper or not: a held Run starts only when a line pass releases it.
+        if (!this.config.durableAdmission) {
+            this.queueLine = setInterval(() => void this.releaseQueue(), QUEUE_LINE_EVERY_MS);
+            this.queueLine.unref?.();
+        }
     }
 
     async onApplicationShutdown() {
         if (this.sweeper) clearInterval(this.sweeper);
+        if (this.queueLine) clearInterval(this.queueLine);
         if (this.launched) await DBOS.shutdown();
     }
 
@@ -285,9 +309,38 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         const handle = await DBOS.startWorkflow(this.runWorkflow, {
             workflowID: req.runId,
             queueName: RUN_QUEUE,
-            enqueueOptions: { queuePartitionKey: req.organizationId },
+            enqueueOptions: this.runEnqueueOptions(req.organizationId),
         })(req, {});
+        // At once, so a Run with room never waits for the next pass.
+        await this.releaseQueue();
         return handle.workflowID;
+    }
+
+    /**
+     * One pass of the queue line: the held Runs DBOS lists on the Runs queue, released oldest first while
+     * the global and per-org limits have room (queue-line.ts). One replica at a time; a pass that finds
+     * another one running does nothing (the next comes within QUEUE_LINE_EVERY_MS). Never throws: a
+     * failed pass is logged, and a Run left held is released by the next one or swept at its queue limit.
+     */
+    async releaseQueue(now = new Date()): Promise<string[]> {
+        try {
+            const released = await this.locks.tryWithLock(QUEUE_LINE_LOCK, async () => {
+                const listed = await DBOS.listWorkflows({ queueName: RUN_QUEUE, status: ['PENDING', 'ENQUEUED', 'DELAYED'], loadInput: false, loadOutput: false });
+                const global = this.config.globalConcurrency;
+                const ids = releasableRuns(
+                    listed.map((w) => ({ workflowID: w.workflowID, organizationId: w.queuePartitionKey, createdAt: w.createdAt, status: String(w.status), delayUntilEpochMS: w.delayUntilEpochMS })),
+                    { global, perOrg: Math.min(this.config.partitionConcurrency, global) },
+                    now.getTime(),
+                );
+                for (const id of ids) await DBOS.setWorkflowDelay(id, RELEASE_DELAY_SECONDS);
+                if (ids.length) this.logger.log({ msg: 'queue.released', runs: ids.length, waiting: listed.length - ids.length });
+                return ids;
+            });
+            return released ?? [];
+        } catch (e) {
+            this.logger.warn({ msg: 'queue.release_failed', error: (e as Error)?.message });
+            return [];
+        }
     }
 
     /**
@@ -671,8 +724,11 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         const live = (await this.projection.listLive()).filter((r) => !isTerminal(r.state));
         const ids = live.flatMap((r) => [r.runId, approvedRunWorkflowId(r.runId)]);
         const stuck: Awaited<ReturnType<typeof DBOS.listWorkflows>> = [];
+        // A Run held in the queue line is queued like an enqueued one. Durable admission holds its executions
+        // DELAYED until its own deadline, which ends them: the sweep leaves those to it.
+        const sweptStatuses: Array<'CANCELLED' | 'ERROR' | 'ENQUEUED' | 'DELAYED'> = ['CANCELLED', 'ERROR', 'ENQUEUED', ...(this.config.durableAdmission ? [] : ['DELAYED' as const])];
         for (let i = 0; i < ids.length; i += SWEEP_BATCH) {
-            stuck.push(...(await DBOS.listWorkflows({ workflowIDs: ids.slice(i, i + SWEEP_BATCH), status: ['CANCELLED', 'ERROR', 'ENQUEUED'], loadInput: false, loadOutput: false })));
+            stuck.push(...(await DBOS.listWorkflows({ workflowIDs: ids.slice(i, i + SWEEP_BATCH), status: sweptStatuses, loadInput: false, loadOutput: false })));
         }
         // The Run's own workflow before its fork gate, as when they were listed by name.
         stuck.sort((a, b) => Number(b.workflowName === RUN_WORKFLOW) - Number(a.workflowName === RUN_WORKFLOW));
@@ -684,7 +740,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             seen.add(runId);
             const run = await this.projection.get(runId);
             if (!run || isTerminal(run.state)) continue;
-            if (wf.status === 'ENQUEUED' && now.getTime() - wf.createdAt <= this.queueTimeoutMs) continue;
+            if (isQueuedStatus(wf.status) && now.getTime() - wf.createdAt <= this.queueTimeoutMs) continue;
             const { state, reason, timeoutCause } = stopOfStuckWorkflow(wf.status, this.queueTimeoutMs);
             this.logger.warn({ msg: 'sweep.finalize', runId, status: wf.status, state });
             await this.stop(stoppedRun(run), state, reason, timeoutCause);
@@ -713,8 +769,11 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
  * the intent is not recorded here, so the sweep claims only what it knows,
  * never that the Run ran past a limit.
  */
+/** A workflow still waiting in the Runs queue: enqueued, or held in its line (DELAYED). */
+const isQueuedStatus = (status: string) => status === 'ENQUEUED' || status === 'DELAYED';
+
 export function stopOfStuckWorkflow(status: string, queueTimeoutMs: number): { state: StopState; reason: string; timeoutCause?: TimeoutCause } {
-    if (status === 'ENQUEUED') return { state: 'timed_out', reason: `${Math.round(queueTimeoutMs / 60_000)} min in the queue`, timeoutCause: 'capacity' };
+    if (isQueuedStatus(status)) return { state: 'timed_out', reason: `${Math.round(queueTimeoutMs / 60_000)} min in the queue`, timeoutCause: 'capacity' };
     if (status === 'ERROR') return { state: 'errored', reason: 'workflow failed' };
     return { state: 'cancelled', reason: 'workflow cancelled' };
 }

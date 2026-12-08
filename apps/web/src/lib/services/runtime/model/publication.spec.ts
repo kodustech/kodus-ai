@@ -11,6 +11,12 @@ describe("publicationLine", () => {
         ).toMatchObject({ label: "Short notice only", tone: "warning" });
     });
 
+    it("a queued Run's comment says the Run waits for a slot", () => {
+        expect(
+            publicationLine("comment", { status: "pending", showing: "queued" }).detail,
+        ).toBe("The PR comment still shows progress (queued, waiting for a machine slot).");
+    });
+
     it("a pending comment says what the PR still shows, or that Kodus retries", () => {
         expect(
             publicationLine("comment", { status: "pending", showing: "reporting" }),

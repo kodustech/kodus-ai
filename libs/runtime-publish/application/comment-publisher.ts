@@ -282,8 +282,8 @@ function commentBodyOf(
 }
 
 /**
- * Order of a comment: the Run's request time in ms, then the phase (1 to 4)
- * or the result (9), as one number. A comment never overwrites one of a later
+ * Order of a comment: the Run's request time in ms, then the phase (0 queued,
+ * 1 to 4 while it runs) or the result (9), as one number. A comment never overwrites one of a later
  * Run or a later phase; numbers, so ISO strings of other precisions compare right.
  */
 export function commentOrderOf(
@@ -291,7 +291,7 @@ export function commentOrderOf(
 ): number | undefined {
     const at = (iso: string) => Date.parse(iso) * 10;
     if (msg.progress) {
-        return at(msg.progress.requestedAt) + COMMENT_PHASES.indexOf(msg.progress.phase) + 1;
+        return at(msg.progress.requestedAt) + COMMENT_PHASES.indexOf(msg.progress.phase);
     }
     if (msg.report) return at(msg.report.requestedAt) + 9;
     return undefined;

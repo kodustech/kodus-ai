@@ -89,6 +89,7 @@ import { type EarlyPlan, type FirstBaseRounds, type FirstSide, planWhileThePrBoo
 import { DEFAULT_SHARD_TIMEOUT_MS } from '../suite/suite-config';
 import { RERUN_TIMEOUT_MS } from '../suite/suite-engine';
 import { RUNTIME_LIMITS } from '@libs/runtime/health/stuck';
+import { openCheckRequest, postsOpenStates } from './open-publications';
 
 // The body of the Run workflow. Every transition and every
 // side effect is one step, so DBOS resumes a Run from its last checkpoint.
@@ -824,6 +825,19 @@ async function progress(
     });
 }
 
+/**
+ * The check the Run showed as queued (open-publications.ts, at enqueue) moves to in progress once it boots, under
+ * the key its verdict closes. A redelivered queued check after this is a lower status of the same key: never applied.
+ */
+async function checkInProgress(deps: RunDeps, req: RuntimeRunRequested): Promise<void> {
+    if (!postsOpenStates(req)) return;
+    await deps.step('publish:check:in_progress', async () => {
+        await deps.publisher
+            .request(openCheckRequest(req, 'in_progress'))
+            .catch((e) => deps.log?.warn({ msg: 'run.check_open_publish_failed', runId: req.runId, error: safeFailure(e) }));
+    });
+}
+
 /** Recent Run phase estimates are only needed when this Run posts progress. */
 async function estimatesFor(deps: RunDeps, req: RuntimeRunRequested): Promise<PhaseEstimates | undefined> {
     if (req.trigger === 'simulate' || req.trigger === 'external_finding') return undefined;
@@ -1041,6 +1055,7 @@ async function bootSides(run: RunScope, planEarly: boolean): Promise<BootedSides
     await transition(deps, req, 'booting', { bootingAt });
     const estimates = await estimatesFor(deps, req);
     await progress(deps, req, startedAt.at, 'booting', estimates ? { estimates } : {});
+    await checkInProgress(deps, req);
     const room = roomBudget(deps, req, startedAt, run.opts.noCapacityWait);
     let mainUp: Promise<boolean> = Promise.resolve(false);
     const firstBoot = await run.span('runtime.run.boot')(() =>
