@@ -2,14 +2,17 @@ package dockergvisor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/bakecatalog"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose/sandbox"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 )
 
 // dev, 2026-11-29: a provider saved a template's disk with the bake catalog (the
@@ -159,5 +162,111 @@ func TestKeepBakeImagesWritesAgainAnEmptyTarball(t *testing.T) {
 	}
 	if n, err := d.KeepBakeImages(ctx); err != nil || n.Wrote != len(g.Images) {
 		t.Fatalf("wrote %d of %d empty tarballs again: %v", n.Wrote, len(g.Images), err)
+	}
+}
+
+// dev, 2026-12-08: a setup host made from an environment's own template held
+// the bake's images twice, loaded in Docker and as the template's tarballs, and
+// the setup's build ended disk_capacity three times, 0.1-0.9 GB short of the
+// margin. Under the margin the copies Docker already holds go first; a tarball
+// whose image Docker does not hold stays.
+func TestUnderTheMarginAHostMadeFromATemplateDropsTheTarballsOfImagesItLoaded(t *testing.T) {
+	d, docker := bakeDriver(t)
+	ctx := context.Background()
+	setup := machine("claim-setup", bakeEnv)
+	boot(t, d, setup, sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"})
+	if err := d.PinBakeSource(ctx, setup); err != nil {
+		t.Fatal(err)
+	}
+	image, err := d.Bake(ctx, bakeSpec(setup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := generationForTest(t, d, image.ImageID)
+	if err := d.Destroy(ctx, setup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.KeepBakeImages(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	docker.mu.Lock()
+	for _, ref := range g.Images {
+		delete(docker.images, ref)
+	}
+	docker.mu.Unlock()
+	// A tarball of an image this host never loads: not the reclaim's to remove.
+	other := filepath.Join(d.keptImagesDir(), keptImageFile("kodus-bake/other:never-loaded"))
+	if err := os.WriteFile(other, []byte("not loaded"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := d.cfg
+	cfg.CellID, cfg.BakeAdoptOrg, cfg.DiskMinFreeBytes = "cell-2", bakeOrg, 5<<30
+	host, err := New(ctx, docker, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	host.hooksForTest().adoptPollEvery, host.hooksForTest().adoptWait = 5*time.Millisecond, 200*time.Millisecond
+	var free atomic.Int64
+	free.Store(9 << 30)
+	host.hooksForTest().freeBytes = func(string) (int64, error) { return free.Load(), nil }
+	if _, err := host.RecoverBakes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.awaitKeptImages(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	tarballs := func() []string {
+		var out []string
+		for _, ref := range g.Images {
+			if _, err := os.Stat(filepath.Join(host.keptImagesDir(), keptImageFile(ref))); err == nil {
+				out = append(out, ref)
+			}
+		}
+		return out
+	}
+	if got := tarballs(); len(got) != len(g.Images) {
+		t.Fatalf("the template's tarballs before the disk is short: %v", got)
+	}
+	// Still short after the reclaim (the fake disk does not grow): refused, but the loaded copies are gone.
+	if err := host.diskShort(ctx); !errors.Is(err, driver.ErrDiskCapacity) {
+		t.Fatalf("diskShort: %v", err)
+	}
+	if got := tarballs(); len(got) != 0 {
+		t.Fatalf("tarballs of images Docker holds were kept under the margin: %v", got)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("the tarball of an image never loaded was removed: %v", err)
+	}
+	for _, ref := range g.Images {
+		if present, _ := docker.ImagePresent(ctx, ref); !present {
+			t.Fatalf("the loaded image %s is gone from Docker", ref)
+		}
+	}
+}
+
+// With room on the disk nothing is reclaimed: the tarballs stay for a seal.
+func TestWithRoomTheTemplatesTarballsStay(t *testing.T) {
+	d, _ := bakeDriver(t)
+	d.cfg.DiskMinFreeBytes = 5 << 30
+	d.hooksForTest().freeBytes = func(string) (int64, error) { return 100 << 30, nil }
+	ref := "kodus-bake/api:loaded"
+	path := filepath.Join(d.keptImagesDir(), keptImageFile(ref))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.kept.begin("kodus-bake/api", ref)
+	d.kept.finish(ref, false)
+	if err := d.diskShort(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("a tarball was removed with room on the disk: %v", err)
 	}
 }
