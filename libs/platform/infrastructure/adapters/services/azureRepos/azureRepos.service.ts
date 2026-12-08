@@ -126,7 +126,10 @@ import {
     EMPTY_REPO_SEED_CONTENT,
     EMPTY_REPO_SEED_PATH,
 } from '../code-management-defaults.constants';
-import { AzureReposRequestHelper } from './azure-repos-request-helper';
+import {
+    AZURE_DEVOPS_AUTH_HEADERS,
+    AzureReposRequestHelper,
+} from './azure-repos-request-helper';
 import {
     AZURE_FILE_DIFF_TIMEOUT_MS,
     createFilePatchYielding,
@@ -2728,6 +2731,7 @@ export class AzureReposService implements Omit<
                 headers: {
                     'Authorization': `Basic ${Buffer.from(`:${decrypt(token)}`).toString('base64')}`,
                     'Content-Type': 'application/json',
+                    ...AZURE_DEVOPS_AUTH_HEADERS,
                 },
             });
 

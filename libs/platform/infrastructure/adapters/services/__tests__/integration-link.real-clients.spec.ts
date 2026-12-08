@@ -4,6 +4,7 @@ import * as http from 'http';
 import { BadRequestException, HttpException } from '@nestjs/common';
 import axios, { CreateAxiosDefaults } from 'axios';
 
+import { encrypt } from '@libs/common/utils/crypto';
 import { CreateAuthIntegrationStatus } from '@libs/core/domain/enums';
 
 import { AzureReposRequestHelper } from '../azureRepos/azure-repos-request-helper';
@@ -292,7 +293,7 @@ describe('Azure Repos link, through the real request helper', () => {
                 create({
                     ...config,
                     baseURL: config?.baseURL?.replace(
-                        'https://dev.azure.com',
+                        /^https:\/\/(vssps\.)?dev\.azure\.com/,
                         base,
                     ),
                 }),
@@ -320,11 +321,32 @@ describe('Azure Repos link, through the real request helper', () => {
         orgUrl: `https://dev.azure.com/${AZURE_ORG}`,
     };
 
-    it('refuses in words a token Azure DevOps does not accept, without "Failed to list repositories"', async () => {
-        answers[`/${AZURE_ORG}/_apis/projects`] = {
-            status: 401,
-            body: { message: 'TF400813: The user is not authorized.' },
-        };
+    /**
+     * How Azure DevOps answers a token it refuses: a redirect to the
+     * Microsoft sign-in page, unless the request asks for a 401 with
+     * `X-TFS-FedAuthRedirect: Suppress` (checked against dev.azure.com).
+     */
+    const refusesLikeAzure = (req: http.IncomingMessage): Reply =>
+        req.headers['x-tfs-fedauthredirect'] === 'Suppress'
+            ? {
+                  status: 401,
+                  body: { message: 'TF400813: The user is not authorized.' },
+              }
+            : {
+                  status: 302,
+                  body: '',
+                  contentType: 'text/html',
+                  headers: { location: `${base}/_signin` },
+              };
+    const signInPage: Reply = {
+        status: 200,
+        body: '<html>Sign in to your account</html>',
+        contentType: 'text/html',
+    };
+
+    it('refuses in words a token Azure DevOps does not accept, the way Azure DevOps answers it', async () => {
+        answers[`/${AZURE_ORG}/_apis/projects`] = refusesLikeAzure;
+        answers['/_signin'] = signInPage;
         const svc = azure();
 
         const thrown = await link(svc);
@@ -353,6 +375,22 @@ describe('Azure Repos link, through the real request helper', () => {
         const line = writtenError(svc.logger.warn.mock.calls[0][0].error);
         expect(JSON.parse(line).error.status).toBe(401);
         expect(line).not.toContain(TOKEN);
+        expect(
+            JSON.stringify(svc.logger.warn.mock.calls[0][0].metadata),
+        ).not.toContain(TOKEN);
+    });
+
+    it('reports no current user for a token Azure DevOps refuses, not the sign-in page read as one', async () => {
+        answers[`/${AZURE_ORG}/_apis/profile/profiles/me`] = refusesLikeAzure;
+        answers['/_signin'] = signInPage;
+        const svc = azure();
+        svc.getAuthDetails = jest
+            .fn()
+            .mockResolvedValue({ orgName: AZURE_ORG, token: encrypt(TOKEN) });
+
+        const user = await svc.getCurrentUser({ organizationAndTeamData: ORG });
+
+        expect(user).toBeNull();
     });
 
     it('refuses in words an organization Azure DevOps does not know', async () => {
