@@ -58,6 +58,7 @@ import {
 import { GetRuntimeRunEvidenceUseCase } from './application/use-cases/get-run-evidence.use-case';
 import { GetPublicEvidenceImageUseCase } from './application/use-cases/public-evidence-image.use-case';
 import { RUNTIME_EVIDENCE_OBJECT_READER } from './domain/evidence-object';
+import { credentialsReady } from '@libs/runtime/contracts/container-credentials';
 import { HttpEvidenceObjectReader } from './infrastructure/http-evidence-object.reader';
 import { RuntimePoolController } from './application/pool-controller.service';
 import { RuntimePoolSchedulerCron } from './infrastructure/runtime-pool-scheduler.cron';
@@ -381,7 +382,15 @@ const useCases = [
                 new RuntimePullRequestSessionSweep(new PgPullRequestSessionsReader(db), members, trigger),
         },
         RuntimePullRequestSessionSweepCron,
-        { provide: RUNTIME_API_CONFIG, useFactory: () => loadRuntimeApiConfig() },
+        {
+            provide: RUNTIME_API_CONFIG,
+            // An evidence bucket signed with the task role: its first credentials before the API serves a read URL.
+            useFactory: async () => {
+                const config = loadRuntimeApiConfig();
+                if (config.evidenceS3) await credentialsReady(config.evidenceS3.credentials);
+                return config;
+            },
+        },
         { provide: RUNTIME_CLOCK, useValue: () => new Date() },
         // The Run projection, the setups and the lessons: the Runtime Postgres, read-only (RUNTIME_DATABASE_READ_URL).
         {

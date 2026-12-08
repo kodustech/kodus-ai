@@ -53,6 +53,17 @@ describe('loadS3EvidenceConfig', () => {
         expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_PREFIX: 'a b' }))).toThrow('PREFIX');
         expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ENDPOINT: 'https://u:p@s3.example.com' }))).toThrow('ENDPOINT');
     });
+
+    it("with no key, signs with the task role's credentials (ECS), never a static key", () => {
+        const c = loadS3EvidenceConfig(
+            env({ RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: '', RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '', AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: '/v2/credentials/abc' }),
+        );
+        expect(typeof (c.credentials as { ready?: unknown }).ready).toBe('function');
+    });
+
+    it('with no key and no task role, still refuses to start', () => {
+        expect(() => loadS3EvidenceConfig(env({ RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID: '', RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY: '' }))).toThrow('ACCESS_KEY_ID');
+    });
 });
 
 describe('presigned evidence URLs', () => {

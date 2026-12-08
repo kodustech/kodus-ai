@@ -9,6 +9,7 @@ import {
     type SignedEvidenceUrl,
     type UploadGrant,
 } from './evidence';
+import { containerCredentials, containerCredentialsUrl } from './container-credentials';
 import { type AwsCredentials, presignUrl } from './sigv4';
 
 // Evidence in an S3-compatible bucket (RUNTIME_EVIDENCE_STORE=s3), shared by
@@ -64,7 +65,10 @@ function endpointOf(name: string, raw: string): string {
     return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
 }
 
-/** RUNTIME_EVIDENCE_S3_*: validated at boot; a missing bucket or credential stops the process. */
+/**
+ * RUNTIME_EVIDENCE_S3_*: validated at boot; a missing bucket or credential stops the process. With no key, an ECS
+ * task signs with its role's credentials: the process awaits credentialsReady(config.credentials) before serving.
+ */
 export function loadS3EvidenceConfig(env: Env): S3EvidenceConfig {
     const bucket = env.RUNTIME_EVIDENCE_S3_BUCKET?.trim() ?? '';
     if (!BUCKET.test(bucket)) throw new Error('RUNTIME_EVIDENCE_S3_BUCKET must be a bucket name (3 to 63 of a-z, 0-9, . and -)');
@@ -72,7 +76,11 @@ export function loadS3EvidenceConfig(env: Env): S3EvidenceConfig {
     if (!REGION.test(region)) throw new Error('RUNTIME_EVIDENCE_S3_REGION is not a region name');
     const accessKeyId = env.RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID?.trim();
     const secretAccessKey = env.RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY?.trim();
-    if (!accessKeyId || !secretAccessKey) throw new Error('RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID and RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY are required');
+    // No key: the task role's credentials (ECS), read at boot (credentialsReady) and refreshed before they expire.
+    const role = !accessKeyId && !secretAccessKey && containerCredentialsUrl(env) ? containerCredentials(env) : undefined;
+    if (!role && (!accessKeyId || !secretAccessKey)) {
+        throw new Error('RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID and RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY are required outside a container with an IAM role');
+    }
     const endpoint = endpointOf('RUNTIME_EVIDENCE_S3_ENDPOINT', env.RUNTIME_EVIDENCE_S3_ENDPOINT?.trim() || `https://s3.${region}.amazonaws.com`);
     const publicEndpoint = env.RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT?.trim() ? endpointOf('RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT', env.RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT.trim()) : endpoint;
     let prefix = env.RUNTIME_EVIDENCE_S3_PREFIX?.trim() ?? '';
@@ -86,7 +94,7 @@ export function loadS3EvidenceConfig(env: Env): S3EvidenceConfig {
         publicEndpoint,
         forcePathStyle: flag === '1' || flag === 'true',
         prefix,
-        credentials: hiddenCredentials({ accessKeyId, secretAccessKey, sessionToken: env.RUNTIME_EVIDENCE_S3_SESSION_TOKEN?.trim() || undefined }),
+        credentials: role ?? hiddenCredentials({ accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey!, sessionToken: env.RUNTIME_EVIDENCE_S3_SESSION_TOKEN?.trim() || undefined }),
     };
 }
 
