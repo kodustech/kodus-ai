@@ -30,6 +30,9 @@ type OpenBaoReaderConfig struct {
 	Token   func(context.Context) (string, error)
 	Timeout time.Duration
 	Now     func() time.Time
+	// ClientCertificate and Dial as in OpenBaoSecretsConfig.
+	ClientCertificate func(*tls.CertificateRequestInfo) (*tls.Certificate, error)
+	Dial              func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // OpenBaoReader reads one owner-configured environment's KV v2 values. It has
@@ -73,7 +76,7 @@ func NewOpenBaoReader(cfg OpenBaoReaderConfig) (*OpenBaoReader, error) {
 	transport := &http.Transport{
 		// Proxy is deliberately nil: process-wide environment is not authority
 		// to reroute authenticated vault requests.
-		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, GetClientCertificate: cfg.ClientCertificate},
 		DialContext:            (&net.Dialer{Timeout: cfg.Timeout, KeepAlive: 30 * time.Second}).DialContext,
 		TLSHandshakeTimeout:    cfg.Timeout,
 		ResponseHeaderTimeout:  cfg.Timeout,
@@ -83,6 +86,9 @@ func NewOpenBaoReader(cfg OpenBaoReaderConfig) (*OpenBaoReader, error) {
 		MaxIdleConnsPerHost:    8,
 		MaxIdleConns:           8,
 		IdleConnTimeout:        30 * time.Second,
+	}
+	if cfg.Dial != nil {
+		transport.DialContext = cfg.Dial
 	}
 	client := &http.Client{Transport: transport, Timeout: cfg.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return &OpenBaoReader{transport: transport, client: client, address: "https://" + u.Host, mount: cfg.Mount, scope: cfg.Scope, token: cfg.Token, timeout: cfg.Timeout, now: cfg.Now, slots: make(chan struct{}, 8)}, nil

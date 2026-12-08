@@ -422,6 +422,9 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 		if feature == protocol.FeatureEnvironmentBindings && (a.cfg.BindingReader == nil || !caps.ExecService) {
 			continue
 		}
+		if feature == protocol.FeatureVaultRelay && !a.cfg.VaultRelay {
+			continue
+		}
 		if feature == protocol.FeatureExecService && !caps.ExecService {
 			continue
 		}

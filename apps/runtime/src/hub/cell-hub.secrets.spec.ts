@@ -6,7 +6,7 @@ import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
 import { createCa } from './ca/x509';
 import { CellCredential, CellHub } from './cell-hub';
-import type { ClaimSecretTokens } from './claims/claim-secret-tokens';
+import { ClaimSecretTokenError, type ClaimSecretTokens } from './claims/claim-secret-tokens';
 import type { OrgSecretRefs } from './claims/org-secret-refs';
 import type { HubLogLine } from './hub-types';
 import { InMemoryHubStore } from './testing';
@@ -38,7 +38,8 @@ const SECRETS: ClaimSecret[] = [{ id: 'npm_token', name: 'NPM_TOKEN', hosts: ['n
 
 function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens?: ClaimSecretTokens) {
     const logs: HubLogLine[] = [];
-    const hub = new CellHub(new InMemoryHubStore(), new InMemoryRunStreamStore(), new RuntimeMetrics(), {
+    const store = new InMemoryHubStore();
+    const hub = new CellHub(store, new InMemoryRunStreamStore(), new RuntimeMetrics(), {
         replicaId: 'r1',
         replicaUrl: 'http://hub',
         ca: CA,
@@ -127,7 +128,23 @@ function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens
         await rel;
         return req.claimId as string;
     };
-    return { run, preview, sandbox, logs, runAndRelease };
+    /** A Run claim that carries one environment credential (a probe binding): the hub mints its token before sending. */
+    const runWithBinding = async () => {
+        await connect();
+        return hub.acquire('cell-a', {
+            organizationId: 'org-a',
+            environmentId: 'shop',
+            imageId: 'img-1',
+            ref: { side: 'base', sha: SHA },
+            consumer: 'runtime',
+            idempotencyKey: `k-binding-${randomUUID()}`,
+            expose: [],
+            repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
+            repoToken: 'tok',
+            environmentBindings: [{ consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 }],
+        });
+    };
+    return { run, preview, sandbox, logs, runAndRelease, runWithBinding, store };
 }
 
 const refs = (secrets: ClaimSecret[] = SECRETS): OrgSecretRefs & { asked: string[] } => {
@@ -199,6 +216,21 @@ describe("the token a claim's secrets are read with", () => {
         expect(JSON.stringify(ctx.logs)).not.toContain(TOKEN);
     });
 
+    // The vault relay (cell-vault-relay.ts) admits a cell's stream only while it holds such a claim, on any hub replica.
+    it('the store records that the cell holds a live claim with secrets, until the claim ends', async () => {
+        const ctx = setup(refs(), ['secrets', 'secretToken'], tokens());
+        expect(await ctx.store.cellHoldsSecretClaim('cell-a')).toBe(false);
+        await ctx.run('base');
+        expect(await ctx.store.cellHoldsSecretClaim('cell-a')).toBe(true);
+        const none = setup(refs(), ['secrets', 'secretToken'], tokens());
+        await none.run('pr', true);
+        expect(await none.store.cellHoldsSecretClaim('cell-a')).toBe(false);
+        const released = setup(refs(), ['secrets', 'secretToken'], tokens());
+        await released.runAndRelease();
+        await tick();
+        expect(await released.store.cellHoldsSecretClaim('cell-a')).toBe(false);
+    });
+
     it('the token ends with the claim: revoked when it is released', async () => {
         const t = tokens();
         const ctx = setup(refs(), ['secrets', 'secretToken'], t);
@@ -244,6 +276,16 @@ describe("the token a claim's secrets are read with", () => {
         expect(body).not.toHaveProperty('secrets');
         expect(body).not.toHaveProperty('secretsToken');
         expect(ctx.logs).toContainEqual(expect.objectContaining({ level: 'error', msg: 'claim.secrets.token_unminted' }));
+    });
+
+    it('an environment credential whose token cannot be minted fails the claim as the store, not as an unanswered cell, and logs the code', async () => {
+        const t = tokens({ mint: async () => Promise.reject(new ClaimSecretTokenError('unreachable')) });
+        const ctx = setup(refs([]), ['environmentBindings'], t);
+        await expect(ctx.runWithBinding()).rejects.toBeInstanceOf(ClaimSecretTokenError);
+        expect(ctx.logs).toContainEqual(expect.objectContaining({ level: 'error', msg: 'claim.bindings.token_unminted', code: 'unreachable' }));
+        expect(ctx.logs).toContainEqual(expect.objectContaining({ msg: 'claim.transition', to: 'failed', reason: 'secret_token_unminted' }));
+        expect(ctx.logs).not.toContainEqual(expect.objectContaining({ msg: 'claim.acquire.unanswered' }));
+        expect(JSON.stringify(ctx.logs)).not.toContain(TOKEN);
     });
 
     it('with no token minter configured (no hub identity at the store), a cell that names secretToken gets the secrets with no token', async () => {

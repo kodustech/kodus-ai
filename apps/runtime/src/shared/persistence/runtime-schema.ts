@@ -1557,6 +1557,12 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS memory_ready_peak_mb integer;
         ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS memory_oom_kills integer;`,
     },
+    {
+        version: 78,
+        name: 'claims the hub minted an OpenBao token for',
+        // The vault relay admits a cell's stream only while it holds a live claim with secrets, on any hub replica.
+        sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS secrets_at timestamptz;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

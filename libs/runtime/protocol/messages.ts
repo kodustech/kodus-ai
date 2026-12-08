@@ -467,6 +467,11 @@ export const CELL_FEATURES = [
     // Sent only to a hub whose hello ack accepts it: an older hub's strict decoder refuses the message. At the end,
     // like the features before it.
     'claimMemoryPeak',
+    // The cell reaches OpenBao through the hub (/cells/vault, apps/runtime/src/hub/gateway/vault-relay.ts) and not
+    // directly: its TLS to OpenBao runs inside a WebSocket the hub pipes to the configured OpenBao address only. Named by a
+    // cell started with -openbao-via-hub; the hub then knows a refused relay stream is that cell's only way to secrets.
+    // At the end, like the features before it.
+    'vaultRelay',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 

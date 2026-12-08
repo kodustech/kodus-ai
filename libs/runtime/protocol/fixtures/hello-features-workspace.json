@@ -67,7 +67,8 @@
         "secretToken",
         "environmentBindings",
         "browserRefusal",
-        "claimMemoryPeak"
+        "claimMemoryPeak",
+        "vaultRelay"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

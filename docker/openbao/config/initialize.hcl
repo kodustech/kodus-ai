@@ -2,9 +2,9 @@
 # https://openbao.org/docs/configuration/self-init/). No root token survives
 # it and none is ever printed. The role and secret ids come from files the
 # installer (or scripts/runtime/dev-openbao.sh) writes: api-*, hub-* and
-# admin-* (role-id, secret-id). A store that already exists never runs this
+# ops-admin-* (role-id, secret-id). A store that already exists never runs this
 # file again: a change to it or to the policies reaches that store through
-# scripts/runtime/openbao-admin.sh apply (the admin AppRole below).
+# scripts/runtime/openbao-apply-roles.sh (as the ops-admin AppRole below).
 #
 # Who reads org secrets (docs/runtime/sandbox.md "Secrets: OpenBao"): no
 # standing identity. The hub (AppRole kodus-runtime-hub) mints, per claim, a
@@ -16,6 +16,19 @@
 # injector uses the token for that claim only. A dedicated cell (self-hosted,
 # or one org's own cell) may still hold a static AppRole narrowed to its org:
 # docker/openbao/policies/kodus-runtime-injector-dedicated.hcl.example.
+#
+# Break-glass: self-initialization leaves no root token and no recovery key, so
+# the operator's admin path is the AppRole kodus-runtime-ops-admin (policy
+# kodus-runtime-ops-admin: roles, policies and secret id rotation; no secret
+# path; it revokes tokens and secret ids by accessor and removes the legacy
+# per-org policies). Its secret id comes from a 0600 file the installer
+# generates and never prints, in the server's directory only (never where the
+# API, hub or worker mount); after this first start OpenBao never reads it
+# again, and it is kept offline as the unseal key is. Its tokens last 15 minutes, from the
+# addresses in BAO_OPS_ADMIN_CIDRS when set (comma-separated CIDRs).
+#
+# Keep ONE initialize block: blocks from several files run in reverse order
+# (openbao/openbao#3906).
 initialize "runtime" {
   request "mount-kv" {
     operation = "update"
@@ -85,6 +98,65 @@ initialize "runtime" {
     }
   }
 
+  request "policy-ops-admin" {
+    operation = "update"
+    path      = "sys/policies/acl/kodus-runtime-ops-admin"
+    data = {
+      policy = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/policies/kodus-runtime-ops-admin.hcl"
+      }
+    }
+  }
+
+  request "role-ops-admin" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-runtime-ops-admin"
+    data = {
+      token_policies          = ["kodus-runtime-ops-admin"]
+      token_no_default_policy = true
+      token_ttl               = "15m"
+      token_max_ttl           = "15m"
+      token_type              = "service"
+      secret_id_ttl           = "0"
+      secret_id_bound_cidrs = {
+        eval_source = "env"
+        eval_type   = "string"
+        env_var     = "BAO_OPS_ADMIN_CIDRS"
+      }
+      token_bound_cidrs = {
+        eval_source = "env"
+        eval_type   = "string"
+        env_var     = "BAO_OPS_ADMIN_CIDRS"
+      }
+    }
+  }
+
+  request "role-ops-admin-id" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-runtime-ops-admin/role-id"
+    data = {
+      role_id = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/secrets/ops-admin-role-id"
+      }
+    }
+  }
+
+  request "role-ops-admin-secret" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-runtime-ops-admin/custom-secret-id"
+    data = {
+      secret_id = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/secrets/ops-admin-secret-id"
+      }
+    }
+  }
+
   request "policy-hub" {
     operation = "update"
     path      = "sys/policies/acl/kodus-runtime-hub"
@@ -138,59 +210,6 @@ initialize "runtime" {
       token_type              = "service"
       token_num_uses          = 0
       token_explicit_max_ttl  = "6h"
-    }
-  }
-
-  # The break-glass AppRole (docker/openbao/policies/kodus-runtime-admin.hcl):
-  # rotates and revokes the runtime AppRoles' secret ids, revokes tokens by
-  # accessor, re-applies the policies on upgrade; reads no secret. Its secret
-  # id file is read here once: the operator moves it offline after the first
-  # start (scripts/runtime/openbao-admin.sh).
-  request "policy-admin" {
-    operation = "update"
-    path      = "sys/policies/acl/kodus-runtime-admin"
-    data = {
-      policy = {
-        eval_source = "file"
-        eval_type   = "string"
-        path        = "/openbao/policies/kodus-runtime-admin.hcl"
-      }
-    }
-  }
-
-  request "role-admin" {
-    operation = "update"
-    path      = "auth/approle/role/kodus-runtime-admin"
-    data = {
-      token_policies          = ["kodus-runtime-admin"]
-      token_no_default_policy = true
-      token_ttl               = "15m"
-      token_max_ttl           = "1h"
-      secret_id_ttl           = "0"
-    }
-  }
-
-  request "role-admin-id" {
-    operation = "update"
-    path      = "auth/approle/role/kodus-runtime-admin/role-id"
-    data = {
-      role_id = {
-        eval_source = "file"
-        eval_type   = "string"
-        path        = "/openbao/secrets/admin-role-id"
-      }
-    }
-  }
-
-  request "role-admin-secret" {
-    operation = "update"
-    path      = "auth/approle/role/kodus-runtime-admin/custom-secret-id"
-    data = {
-      secret_id = {
-        eval_source = "file"
-        eval_type   = "string"
-        path        = "/openbao/secrets/admin-secret-id"
-      }
     }
   }
 

@@ -729,7 +729,7 @@ sequenceDiagram
 | static | a person pastes it (Settings → Cells → Connect a cell, `connect-cell.tsx`) | Today's `kcr_`, unchanged |
 
 - **No long-lived secret on a host.** The key is made on the host and never leaves it; the certificate lives 24 h and
-  renews over mTLS; the hub CA arrives in the bootstrap payload or the host image. A cell that serves org secrets holds no OpenBao identity: the hub mints, per claim, a short-lived token whose policy reads that claim's org alone, so root on a Kodus host reads, while a claim lives, only the secrets of the orgs whose claims run there (`sandbox.md` "Secrets: OpenBao"). A dedicated cell may still hold a static AppRole narrowed to its own org. Provider credentials (agent37 API key,
+  renews over mTLS; the hub CA arrives in the bootstrap payload or the host image. A cell that serves org secrets holds no OpenBao identity: the hub mints, per claim, a short-lived token whose policy reads that claim's org alone, so root on a Kodus host reads, while a claim lives, only the secrets of the orgs whose claims run there (`sandbox.md` "Secrets: OpenBao"). A dedicated cell may still hold a static AppRole narrowed to its own org. OpenBao has no public address: a Kodus host reaches it through the hub's vault relay over its mTLS identity (`-openbao-via-hub`, `RUNTIME_OPENBAO_VIA_HUB`), admitted only while it holds a live claim with secrets. Provider credentials (agent37 API key,
   AWS role) exist only in runtime-fleet: the host's own AWS role holds ECR pull and its logs, nothing that creates or
   lists hosts.
 - **The host image never holds an identity.** The template pipeline builds it from a host that never registers

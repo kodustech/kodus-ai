@@ -1,6 +1,6 @@
 # Self-hosted cells: registration and trust roots
 
-> Status (checked against code 2026-11-28): implemented. Registration tokens (`kcr_`), cell identity, trust roots, preflight and the signed `cell update` are built; the installer scripts it cites live in another repository.
+> Status (checked against code 2026-11-28; "OpenBao: operate it" 2026-12-07): implemented. Registration tokens (`kcr_`), cell identity, trust roots, preflight and the signed `cell update` are built; the installer scripts it cites live in another repository. OpenBao: its break-glass admin is the ops-admin AppRole (its section).
 
 Design for two security-sensitive parts of a self-hosted Kody Runtime: how a customer cell gets its identity
 (the registration token), and which certificate authority vouches for what on a cell host. The design
@@ -345,6 +345,168 @@ Not covered: the control plane's own images (hub, worker, OpenBao) go through `b
 `bundle-import.sh` into the customer's registry; a release key revoked after the bundle was made is only known to a
 host that has seen a newer index; no workflow produces the bundle yet (the image archives need registry access the
 `sign` job does not have).
+
+## OpenBao: operate it
+
+The org secrets' store (what it holds and who reads it: [sandbox.md](sandbox.md) "Secrets: OpenBao"). The same config
+runs in dev, self-hosted and Cloud; only the seal file and the image differ.
+
+**What ships, and what is dev-only.**
+
+| Artifact | Production | Dev only |
+| --- | --- | --- |
+| `docker/openbao/config/openbao.hcl` (listener, `postgresql` storage with `ha_enabled`, stdout audit, JSON logs) and `initialize.hcl` (self-initialization, one `initialize` block) | yes, as is | |
+| `docker/openbao/listener/tls.hcl` (server TLS) and `mtls.hcl` (client certificates required on 8200); both add the loopback health listener 127.0.0.1:8210 | `tls` self-hosted, `mtls` Cloud | `tls` |
+| `docker/openbao/seal/static.hcl` (static key) | self-hosted | and dev |
+| `docker/openbao/seal/awskms.hcl` (AWS KMS through the kms-aws plugin) with the image of `docker/openbao/Dockerfile` | Cloud | |
+| `docker/openbao/policies/*.hcl` (API, hub, `ops-admin`; the dedicated-injector example) | yes, as is | |
+| `docker/openbao/create-database.sql` (role `openbao`, database `kodus_openbao` it owns; idempotent, `psql -v pw=...`) | yes | |
+| `scripts/runtime/openbao-apply-roles.sh`, `openbao-rotate-secret-id.sh`, `openbao-revoke.sh` (with `openbao-ops-lib.sh`) | yes (operator) | |
+| `scripts/runtime/runtime-secrets-reader-grants.sql` (the hub's read-only view of `runtime_secrets`; idempotent) | yes | |
+| The `runtime-openbao` service of `docker-compose.dev.yml` (image digest, `init: true`, `ulimits core 0`, healthcheck, `BAO_*` env) | the reference to copy | its host-user `user:`, `PGSSLMODE: disable`, the `127.0.0.1` port |
+| `scripts/runtime/dev-openbao.sh` (30-day certificate from the dev CA, generated ids and key) | | yes |
+
+**Images.** Dev and self-hosted: `openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9`
+(the same index digest on docker.io, quay.io and ghcr.io), unmodified. Cloud: `docker/openbao/Dockerfile`, the same image
+plus, baked in: the kms-aws v0.1.1 plugin in `/openbao/plugins` (as `openbao-plugin-kms-aws` and, the same file,
+`openbao-plugin-kms-aws_linux_<amd64|arm64>`), `/openbao/config`, `/openbao/policies`, `/openbao/seal`, and the AWS RDS
+CA bundle at `/openbao/rds/global-bundle.pem` (for `sslmode=verify-full`). The plugin tarball and the binary are each
+checked against their line of the release's `checksums-kms-aws.txt`, the bundle against its SHA-256, all pinned in the
+Dockerfile as constants: a mismatch fails the build (the bundle's pin changes when AWS adds a CA). Nothing is
+downloaded when OpenBao starts. `docker buildx build --platform linux/arm64,linux/amd64 -f docker/openbao/Dockerfile
+docker/openbao`; both were built and checked (plugin checksums inside the image; the seal reached KMS `DescribeKey`).
+`api_addr`/`cluster_addr` may come from `BAO_API_ADDR`/`BAO_CLUSTER_ADDR` or from a Cloud config file (a go-sockaddr
+template such as `{{ GetPrivateIP }}`).
+
+**Starting it.** `bao server -config=/openbao/config -config=/openbao/listener/<tls|mtls>.hcl
+-config=/openbao/seal/<static|awskms>.hcl` (compose: `RUNTIME_OPENBAO_LISTENER`, default `tls`), with:
+
+- read-only at `/openbao/secrets`: `tls.pem`/`tls.key` (SAN `runtime-openbao` and the address cells and the API
+  dial), `ca.pem`, `unseal.key` (32 bytes, static seal only), and the AppRole files `api-role-id`, `api-secret-id`,
+  `hub-role-id`, `hub-secret-id`, `ops-admin-role-id`, `ops-admin-secret-id` (no trailing newline), and with
+  `mtls.hcl` `client-ca.pem`;
+- the storage connection in `PG*` + `PGPASSFILE` or `BAO_PG_CONNECTION_URL`, in production `sslmode=verify-full`;
+- `BAO_API_ADDR` and `BAO_CLUSTER_ADDR`: this node's own addresses (with HA each node names itself, never a load
+  balancer);
+- `BAO_OPS_ADMIN_CIDRS` (optional, read at the first start): where the break-glass AppRole may log in from;
+- Cloud only: `VAULT_AWSKMS_SEAL_KEY_ID`, `AWS_REGION`, and a task or instance role with `kms:Encrypt`,
+  `kms:Decrypt`, `kms:DescribeKey` (no keys in files or env). Checked: the image runs the plugin from
+  `plugin_directory`, and the plugin reads the key id, the region and the credentials from the environment (with
+  invalid credentials it reached KMS `DescribeKey` and was refused).
+
+**Client certificates (`listener/mtls.hcl`).** On 8200 a TLS handshake without a certificate that chains to
+`client-ca.pem` fails before any request is read (`TestOpenBaoWithClientCertificatesRequired`: no certificate and
+another CA's are refused). `client-ca.pem` bundles two CAs: the hub's cell CA (`RUNTIME_TLS_CA`), whose certificates
+are the cells' identities, and a separate CA for the API's and the hub's OpenBao client certificates. Never sign
+those with the hub's cell CA: such a certificate would also be a cell identity to the hub. Who presents what:
+
+- the injector: the cell's identity, `-openbao-client-cert`/`-openbao-client-key` (default
+  `/etc/kodus/cell/identity/cert.pem` and `key.pem`), re-read after each renewal (proved on the real container);
+- the cell agent (environment credentials): its `-cert`/`-key`, or `RUNTIME_OPENBAO_CLIENT_CERT_FILE`/`_KEY_FILE`;
+- the API and the hub: `RUNTIME_OPENBAO_CLIENT_CERT_FILE`/`_KEY_FILE`, read on each request;
+- the operator scripts: `BAO_CLIENT_CERT`/`BAO_CLIENT_KEY`.
+
+The injector's process must be able to read the cell's key: it then holds the cell identity the agent dials the hub
+with, a wider trust than its own control certificate. A load balancer in front of `mtls.hcl` passes TLS through (TCP);
+one that terminates TLS cannot present the client's certificate. Self-hosted keeps `tls.hcl` while OpenBao is reachable
+only on the private network.
+
+Keep `init: true` (the `bao` entrypoint override skips the image's own init, and bao as PID 1 reaps nothing). No
+`IPC_LOCK`: OpenBao 2.x does not mlock.
+
+**First start.** Run `create-database.sql`, then start the service. On empty storage `initialize.hcl` creates the KV
+v2 mount `runtime-kv`, the policies, AppRole auth, the API's, the hub's and the `ops-admin` AppRoles with the ids from
+the files, and the token role `runtime-claim`. It prints no root token and keeps none, and creates no recovery keys.
+OpenBao reads the AppRole files only then: afterwards each belongs to its holder alone (API: `api-*`, hub: `hub-*`,
+the operator: `ops-admin-*`), mode 0600, and the OpenBao mount needs none of them. `initialize.hcl` never runs again:
+a later change to a policy or a role reaches an existing store through `openbao-apply-roles.sh`.
+
+**HA.** `ha_enabled = "true"` on the `postgresql` storage: one node takes the lock in `openbao_ha_locks` and is
+active; another node on the same database is a standby that forwards requests and takes over when the active node
+stops (`TestOpenBaoHAAsShipped`: 2 s after a graceful stop; a killed node holds the lock up to its 15 s TTL). One
+node works as is. The API and the hub resend a request through that window (below); the injector does not.
+
+**Break-glass admin: the `ops-admin` AppRole.** `kodus-runtime-ops-admin`, policy
+`docker/openbao/policies/kodus-runtime-ops-admin.hcl`: the KV mount and AppRole auth, the API's and the hub's
+policies and AppRoles, the two static claim policies, the `runtime-claim` token role, the secret ids of the three
+AppRoles (its own included), the removal of the legacy `runtime-org-*`/`runtime-binding-*` policies, and the revoke of
+a token by its accessor. It is the store's only administrative AppRole.
+It reads no org secret and lists none, cannot change its own policy or role, and cannot mint tokens
+(`TestOpsAdminOnASelfInitializedStore`). Its tokens last 15 minutes and are revoked when a script ends; with
+`BAO_OPS_ADMIN_CIDRS` its secret id and tokens work only from those addresses (`TestOpsAdminBoundToCIDRs`). It is
+still the store's administrator (it can rewrite the hub's policy and the hub's secret id, and so reach every org
+secret): keep `ops-admin-secret-id` offline, as the unseal key, and out of the OpenBao mount after the first start.
+The scripts take it from `BAO_OPS_ADMIN_DIR` (or an admin token in `BAO_TOKEN`) and never print a token, an id or a
+value, nor put one on a command line.
+
+**Unseal key custody.** `unseal.key` encrypts the store's root key. Lost, the vault is lost; leaked together with a
+database backup, every org secret is readable. Keep it in the customer's own secret backup, never in the same backup
+as Postgres. Cloud: the KMS key instead; never schedule its deletion (data under a deleted key is unrecoverable).
+
+**Health signals.**
+
+- Compose healthcheck: `bao status -address=https://127.0.0.1:8210 -ca-cert=/openbao/secrets/ca.pem
+  -tls-server-name=runtime-openbao` on the loopback health listener (no client certificate with either listener
+  file), one process, TLS verified; exit 0 unsealed (a standby too), 2 sealed, 1 unreachable or a certificate that
+  does not verify (`TestComposeHealthcheckOfOpenBaoAsShipped`). A load balancer's own health check:
+  `/v1/sys/health?standbyok=true` on 8210, or a TCP check on 8200 with `mtls.hcl`.
+- OpenBao's own logs: JSON on stdout (`log_format = "json"`), and the audit device `to-stdout` (every request,
+  values HMAC'd). A wrong unseal key logs `failed to unseal core` and the service stays sealed.
+- The API: a write the store refused answers 503 and logs `runtime.secrets.vault_unavailable` with `operation`,
+  `organizationId` and a fixed `cause` (`unreachable`, `login answered <status>`, `write answered <status>`,
+  `credential file refused`, ...). It first resends, for about 16 s, on a connection error, 5xx or 429 (the
+  environment credential write, check-and-set 0, only when OpenBao never got it: no connection, 503, 429).
+- The hub: `claim.secrets.token_unminted` (the claim starts without the org secrets) and
+  `claim.bindings.token_unminted` with the claim failed `secret_token_unminted` (an environment credential could not
+  be granted); `claim.secrets.token_unrevoked` when a revoke fails (the TTL ends the token). It first resends, for
+  about 16 s, a request OpenBao never got (no connection, 503, 429).
+- The cell: `cell_openbao_up` on the injector's metrics.
+
+**Backup and restore.** Back up the `kodus_openbao` database with the product Postgres, and `unseal.key` (or keep the
+KMS key), the TLS CA and key and the AppRole files apart from it. Restore: the database into Postgres, the same image
+version, the same seal; `bao status` must show `Sealed false`, then a secret write from the screen and a Run that
+uses it prove the path. A restore returns the store to the backup's time: secrets changed after it must be entered
+again, and claim tokens minted after it are gone (those claims fail closed). There is no downgrade: roll back the
+database with the image.
+
+**Rotate an AppRole secret id** (`api`, `hub` or `ops-admin`), without a gap:
+
+1. `BAO_OPS_ADMIN_DIR=<dir> scripts/runtime/openbao-rotate-secret-id.sh https://<addr>:8200 <ca.pem> hub <ids-dir> start`
+   writes a new secret id to `<ids-dir>/hub-secret-id.new` (0600, not printed), registers it and checks it logs in.
+   Both ids log in now.
+2. Give the client the new file (replace its `RUNTIME_OPENBAO_SECRET_ID_FILE` with an atomic `mv`). The API and the
+   hub read the file at each login; restart them to switch at once.
+3. `... openbao-rotate-secret-id.sh ... hub <ids-dir> finish` destroys every other secret id of the role.
+
+**Revoke one leaked credential by its accessor**: `BAO_OPS_ADMIN_DIR=<dir> scripts/runtime/openbao-revoke.sh
+https://<addr>:8200 <ca.pem> token <accessor>` (a claim token, a hub or API session; the audit log names accessors), or
+`... secret-id <api|hub|ops-admin> <accessor>` (one secret id; to replace them all, rotate above).
+
+**Apply roles and policies to an existing store** (an upgrade that changed `docker/openbao/policies` or
+`initialize.hcl`, a store from before the per-claim token or still on the per-org claim policies, which the hub refuses
+to start on, or a customer's own Vault/OpenBao):
+`BAO_OPS_ADMIN_DIR=<dir> scripts/runtime/openbao-apply-roles.sh https://<addr>:8200 <ca.pem> [<dir with the API's and the hub's ids>]`.
+It is idempotent, and `TestApplyRolesMatchesInitialize` keeps it equal to `initialize.hcl`; it writes the static claim
+policies, empties the token role's old `allowed_policies_glob` and removes the per-org policies. A store initialized
+before the `ops-admin` AppRole has no admin path, and `ops-admin` cannot widen its own policy: a store whose `ops-admin`
+policy predates the static claim policies needs one run with an admin token from elsewhere (`BAO_TOKEN`), or a new
+store (its secrets entered again).
+
+**Token lifetimes.** API and hub AppRole tokens: 1 h, at most 4 h; the clients log in again at two thirds of the
+lease and on a 401/403. `ops-admin` tokens: 15 minutes. Secret ids: no expiry (`secret_id_ttl 0`; rotation is the
+procedure above). Claim tokens: orphan, not renewable, the claim's ceiling plus 5 minutes, at most 6 h
+(`token_explicit_max_ttl`).
+
+**Still open** (not decided here):
+
+1. Where the Cloud control plane and this service run, and the node count there (HA is on; one node works).
+2. Cloud database (the product RDS or a dedicated one; not Aurora, which lacks `pg_current_wal_lsn`) and the TLS CA
+   (own or ACM Private CA); the KMS key's region (single or multi-Region) and who may schedule its deletion.
+3. The injector has no resend through a failover.
+4. Recovery keys (`sys/rotate/recovery`) for recovery mode: not created; the `ops-admin` policy has no `sys/rotate` path.
+5. Turning the vault relay on in Cloud: `RUNTIME_OPENBAO_RELAY=on` on the hub, `-openbao-via-hub` on the injector and
+   `RUNTIME_OPENBAO_VIA_HUB` on the agent of every Kodus host (built: [sandbox.md](sandbox.md) "Secrets: OpenBao").
+   Not yet exercised against a real Cloud hub and OpenBao; self-hosted keeps dialing OpenBao directly.
 
 ## Tests that would fail on the old behaviour
 

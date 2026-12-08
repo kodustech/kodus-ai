@@ -219,7 +219,7 @@ Read by the egress proxy container. 33 flags (`-deny-hosts`, `-owned-hosts` from
 
 ### Injector (`cmd/injector`)
 
-Read by the injector (org secrets, cell CA). 24 flags. Key files and the vault key file are secret, never log.
+Read by the injector (org secrets, cell CA). 26 flags. Key files and the vault key file are secret, never log.
 
 | Flag | Where | Type / default | Effect | Must set? |
 |---|---|---|---|---|
@@ -239,11 +239,13 @@ Read by the injector (org secrets, cell CA). 24 flags. Key files and the vault k
 | `-dev` | `cmd/injector/main.go:68` | bool `false` | development only: start the control port with no pinned agent (any certificate of -ca is answered); never on a host that runs customer code | no |
 | `-max-inspected-response-gb` | `cmd/injector/main.go:69` | int64 `16` | largest response a read on the inspected tier (a download: an image layer, a toolchain) may have, in GiB, 1 to 1024 | tune (16) |
 | `-metrics-addr` | `cmd/injector/main.go:70` | string `off` | address of /metrics (Prometheus text format: swaps, alerts, cell_openbao_up) | no (off) |
-| `-openbao-addr` | `cmd/injector/secrets.go:17` | string `(empty)` | OpenBao origin (https://host:8200) holding the org secrets | yes if org secrets are used (empty: no store) |
-| `-openbao-mount` | `cmd/injector/secrets.go:18` | string `runtime-kv` | KV v2 mount of the org secrets | no |
-| `-openbao-ca` | `cmd/injector/secrets.go:19` | string `(empty)` | CA that signs OpenBao's certificate | no |
-| `-openbao-role-id-file` | `cmd/injector/secrets.go:20` | string `(empty)` | the injector's AppRole role id (0600) | with -openbao-addr |
-| `-openbao-secret-id-file` | `cmd/injector/secrets.go:21` | string `(empty)` | the injector's AppRole secret id (0600) | with -openbao-addr |
+| `-openbao-addr` | `cmd/injector/secrets.go:22` | string `(empty)` | OpenBao origin (https://host:8200) holding the org secrets | yes if org secrets are used (empty: no store) |
+| `-openbao-mount` | `cmd/injector/secrets.go:23` | string `runtime-kv` | KV v2 mount of the org secrets | no |
+| `-openbao-ca` | `cmd/injector/secrets.go:24` | string `(empty)` | CA that signs OpenBao's certificate | no |
+| `-openbao-role-id-file` | `cmd/injector/secrets.go:25` | string `(empty)` | a dedicated cell's static AppRole role id (0600), narrowed to its org; empty on the shared store (the hub mints a token per claim) | no (dedicated cell only; both files or none) |
+| `-openbao-secret-id-file` | `cmd/injector/secrets.go:26` | string `(empty)` | the dedicated cell's AppRole secret id (0600) | no (with -openbao-role-id-file) |
+| `-openbao-client-cert` / `-openbao-client-key` | `cmd/injector/secrets.go:45` | string `/etc/kodus/cell/identity/cert.pem` / `key.pem` | client certificate presented to an OpenBao that requires one (`docker/openbao/listener/mtls.hcl`): the cell's identity, re-read after each renewal. At the defaults, a host with no identity there presents none; named, a pair that does not load stops the injector | no (defaults are the identity `cell register` writes) |
+| `-openbao-via-hub` / `-openbao-hub-ca` | `cmd/injector/secrets.go:49` | string, empty / `/etc/kodus/cell/identity/ca.pem` | `wss://host:port` of the hub to reach OpenBao through (`/cells/vault`, the hub's vault relay); needs the client certificate (the hub admits the cell on it) and the hub's CA. Empty: dial `-openbao-addr` directly | Cloud: yes (OpenBao has no public address) |
 | `-vault-dir` | `cmd/injector/vault.go:14` | string `(empty)` | private encrypted owner-cell vault directory (0700) | no |
 | `-vault-key-file` | `cmd/injector/vault.go:15` | string `(empty)` | private raw 32-byte owner-cell key file (0600), outside the vault directory | no |
 | `-vault-cell-id` | `cmd/injector/vault.go:16` | string `(empty)` | cell identity authenticated by the vault encryption | no |
@@ -304,13 +306,15 @@ Removes orphaned cell resources; run by a timer or looped. 8 flags. Env: `KODUS_
 | Variable | Where | Reads | Effect | Must set? |
 |---|---|---|---|---|
 | `KODY_RUNTIME_DEV` | `apps/runtime-cell/internal/drivers/localdocker/driver.go:44` | cell, observer | `1` is the second half of the local-docker gate (with `-dev-insecure-local-docker`) and of observer `-insecure-dev` | never in production |
+| `RUNTIME_OPENBAO_CLIENT_CERT_FILE` / `RUNTIME_OPENBAO_CLIENT_KEY_FILE` | `apps/runtime-cell/cmd/cell/environment_bindings.go:39` | cell agent (environment credential reads, with `RUNTIME_OPENBAO_ADDR`, `_MOUNT`, `_CA_FILE`) | the client certificate presented to OpenBao; unset: the agent's own identity (`-cert`, `-key`), re-read after each renewal; both or neither | no |
+| `RUNTIME_OPENBAO_VIA_HUB` | `apps/runtime-cell/cmd/cell/environment_bindings.go:21` | cell agent | `wss://host:port` of the hub: environment credential reads go through its vault relay, the hub verified against `-ca`; the hello then names `vaultRelay`. Unset: direct | Cloud: yes |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `apps/runtime-cell/internal/telemetry/telemetry.go:118` | cell processes | traces over OTLP/HTTP when either is set; none otherwise | yes |
 | `OTEL_SERVICE_NAME` | `telemetry.go:110` | cell processes | overrides service.name | no |
 | `DOCKER_HOST` / `DOCKER_CONTEXT` | `apps/runtime-cell/internal/dockercli/cgroup.go:17,19` | cell | which Docker the cell talks to | if not the default socket |
 
 ## Control plane (`apps/runtime`, `libs/runtime`, `libs/runtime-publish`)
 
-Loaders: hub `loadRuntimeConfig`, worker `loadWorkerConfig` (includes the hub set), fleet `loadFleetConfig`, `runtime-fleet apply` `loadFleetApplyConfig` (only `RUNTIME_DATABASE_URL`, `RUNTIME_FLEET_FAKE_PROVIDER` and `RUNTIME_FLEET_POOLS`), edge `loadPreviewEdgeConfig`, all in `apps/runtime/src/shared/config.ts`. Integer knobs are validated at boot; a bad value stops the process without echoing it. 97 hub and worker variables.
+Loaders: hub `loadRuntimeConfig`, worker `loadWorkerConfig` (includes the hub set), fleet `loadFleetConfig`, `runtime-fleet apply` `loadFleetApplyConfig` (only `RUNTIME_DATABASE_URL`, `RUNTIME_FLEET_FAKE_PROVIDER` and `RUNTIME_FLEET_POOLS`), edge `loadPreviewEdgeConfig`, all in `apps/runtime/src/shared/config.ts`. Integer knobs are validated at boot; a bad value stops the process without echoing it. 101 hub and worker variables.
 
 ### Hub and worker (`apps/runtime/src/hub`, `src/worker`)
 
@@ -341,6 +345,13 @@ Loaders: hub `loadRuntimeConfig`, worker `loadWorkerConfig` (includes the hub se
 | `RUNTIME_MACHINE_MINUTES_PER_ORG_DAY` | `apps/runtime/src/shared/config.ts:345` | hub (API shows it) | int >= 0, 10000 | machine minutes per org per UTC day the hub admits; 0 = unlimited but counted | tune |
 | `RUNTIME_SANDBOX_MEMORY_MB` | `apps/runtime/src/shared/config.ts:346` | hub | int, 2048 (bounded by machine-size limits) | memory a no-size code sandbox is admitted at on a cell whose hello names no sandboxSize | no |
 | `RUNTIME_PRODUCT_SECRETS_READ_URL` | `apps/runtime/src/shared/config.ts:347` | hub | url (secret, never log), unset | product Postgres read-only role for org secret id/name/hosts; unset: no claim gets org secrets | if org secrets |
+| `RUNTIME_OPENBAO_ADDR` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:106` | hub | https origin, unset | OpenBao the hub mints each claim's secrets token in; unset (with the read URL set): a cell without a static identity gets no token and drops the claim's secrets (warned at start) | if org secrets |
+| `RUNTIME_OPENBAO_MOUNT` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:116` | hub | runtime-kv or unset | the static claim policies hard-code `runtime-kv`; any other value stops the hub at start | no |
+| `RUNTIME_OPENBAO_CA_FILE` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:118` | hub | file path | CA of OpenBao's certificate (verified; there is no skip) | if private CA |
+| `RUNTIME_OPENBAO_ROLE_ID_FILE` / `RUNTIME_OPENBAO_SECRET_ID_FILE` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:112` | hub | file paths, 0600 (secret, never log) | the hub's AppRole `kodus-runtime-hub`; read at each login | with ADDR |
+| `RUNTIME_OPENBAO_CLIENT_CERT_FILE` / `RUNTIME_OPENBAO_CLIENT_KEY_FILE` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:119` | hub | file paths (key: secret, never log), unset | client certificate presented to an OpenBao that requires one, read on each request (a renewed pair is used at once); both or neither, checked at start. Its CA is a client CA of OpenBao's `client-ca.pem`, never the hub's cell CA Prod OpenBao has `client_cert_required`: without them no claim gets a secret token (mint, revoke, sweep) | if OpenBao runs `listener/mtls.hcl` (yes in production) |
+| `RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:130` | hub | int 30..3600, 300 | how often the hub revokes the claim tokens of claims that ended without their revoke (also once at start); bounds how long such a token outlives its claim | no |
+| `RUNTIME_OPENBAO_RELAY` | `apps/runtime/src/shared/config.ts:802` | hub | `on` / `off`, default off | `on`: accept `/cells/vault` from cells holding a live claim with secrets and pipe it to `RUNTIME_OPENBAO_ADDR`'s host and port only (1 MiB, 60 s per stream, `hub/gateway/vault-relay.ts`); needs `RUNTIME_OPENBAO_ADDR` (https), else the hub does not start | Cloud: yes |
 | `RUNTIME_IMAGE_STORE_SIGNING_KEY` | `apps/runtime/src/shared/config.ts:348` | hub | file path (EC P-256 PEM, secret), unset | signs image-store registry tokens; unset: pools with an oci-registry store get no grant and build cold | YES (cache path) |
 | `RUNTIME_PR_IMAGE_WAIT_SECONDS` | `apps/runtime/src/shared/config.ts:349` | hub | int 0..7200, 1800 | the PR image wait of a caller that sends no suite deadline (a Run's suite shard sends its suite's deadline, `prImageDeadlineAt`, and waits until it, clamped to 90 min, while the image can still arrive); then the shard is refused with the cause | tune |
 | `RUNTIME_MAX_TOKENS_PER_RUN` | `apps/runtime/src/shared/config.ts:350` | hub, worker, API | int >= 1, 200000 | tokens one Run may spend (API also accepts RUNTIME_LLM_MAX_TOKENS_PER_RUN) | no |
@@ -469,7 +480,7 @@ Fleet also reads the hub and worker variables marked "fleet" above. 12 fleet-onl
 
 ## Product side (API and product worker)
 
-Read by the product API and worker (`libs/runtime/api`, `libs/runtime-publish`, `apps/api`). Names shared with the control plane keep the same name and default there. 45 variables including the six cron schedules.
+Read by the product API and worker (`libs/runtime/api`, `libs/runtime-publish`, `apps/api`). Names shared with the control plane keep the same name and default there. 49 variables including the six cron schedules.
 
 | Variable | Where | Reads | Type / default | Effect | Must set? |
 |---|---|---|---|---|---|
@@ -506,15 +517,14 @@ Read by the product API and worker (`libs/runtime/api`, `libs/runtime-publish`, 
 | `RUNTIME_WEBHOOK_RECONCILER_PER_ORG_PER_TICK` | `libs/runtime/api/infrastructure/runtime-api.config.ts:24` | API cron | int 1..50, 2 | runs requested per org per tick | no |
 | `RUNTIME_WEBHOOK_RECONCILER_PER_TICK` | `libs/runtime/api/infrastructure/runtime-api.config.ts:25` | API cron | int 1..200, 10 | runs requested per tick | no |
 | `RUNTIME_WEBHOOK_RECONCILER_REPOSITORIES_PER_TICK` | `libs/runtime/api/infrastructure/runtime-api.config.ts:26` | API cron | int 1..2000, 100 | repositories scanned per tick | no |
-| `RUNTIME_OPENBAO_ADDR` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:26` | API | https origin, unset | OpenBao holding org secrets; unset: the screen says no store is configured | if org secrets |
-| `RUNTIME_OPENBAO_MOUNT` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:35` | API | string, runtime-kv | KV v2 mount | no |
-| `RUNTIME_OPENBAO_CA_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:37` | API | file path | CA of OpenBao certificate | if private CA |
-| `RUNTIME_OPENBAO_ROLE_ID_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:32` | API | file path (secret file, never log) | AppRole role id | with ADDR |
-| `RUNTIME_OPENBAO_SECRET_ID_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:33` | API | file path (secret file, never log) | AppRole secret id | with ADDR |
-| `RUNTIME_OPENBAO_CLIENT_CERT_FILE`, `RUNTIME_OPENBAO_CLIENT_KEY_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:44` | API | file paths (PEM; key is secret, never log), unset | client certificate presented to OpenBao; both or neither. The prod listener has `client_cert_required`: without them every call fails the handshake (`unreachable`) | yes in production |
-| `RUNTIME_OPENBAO_CLIENT_CERT_FILE`, `RUNTIME_OPENBAO_CLIENT_KEY_FILE` (hub) | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:120` | hub | file paths (PEM; key is secret, never log), unset | client certificate the hub presents to OpenBao (mint, revoke, sweep); both or neither. Prod OpenBao has `client_cert_required`: without them no claim gets a secret token | yes in production (hub) |
-| `RUNTIME_OPENBAO_MOUNT` (hub) | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:103` | hub | runtime-kv or unset | the claim policies hard-code `runtime-kv`; any other value stops the hub at start | no |
-| `RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:107` | hub | int 30..3600, 300 | how often the hub revokes the claim tokens of claims that ended without their revoke (also once at start); bounds how long such a token outlives its claim | no |
+| `RUNTIME_OPENBAO_ADDR` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:52` | API | https origin, unset | OpenBao holding org secrets; unset: the screen says no store is configured | if org secrets |
+| `RUNTIME_OPENBAO_MOUNT` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:61` | API | string, runtime-kv | KV v2 mount | no |
+| `RUNTIME_OPENBAO_CA_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:63` | API | file path | CA of OpenBao certificate | if private CA |
+| `RUNTIME_OPENBAO_ROLE_ID_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:58` | API | file path (secret file, never log) | AppRole role id | with ADDR |
+| `RUNTIME_OPENBAO_SECRET_ID_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:59` | API | file path (secret file, never log) | AppRole secret id | with ADDR |
+| `RUNTIME_OPENBAO_CLIENT_CERT_FILE` / `RUNTIME_OPENBAO_CLIENT_KEY_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:64` | API | file paths (key: secret, never log), unset | as the hub's: the client certificate presented to an OpenBao that requires one, read on each request; both or neither (the prod listener has `client_cert_required`: without them every call fails the handshake, `unreachable`) | if OpenBao runs `listener/mtls.hcl` (yes in production) |
+| `RUNTIME_OPENBAO_OPS_ADMIN_CIDRS` | `docker-compose.dev.yml:1038` | the `runtime-openbao` service, as `BAO_OPS_ADMIN_CIDRS`, at its first start only | CIDR list, unset (any address) | where the break-glass `ops-admin` AppRole may log in from (`secret_id_bound_cidrs`, `token_bound_cidrs`, `docker/openbao/config/initialize.hcl`) | recommended in production |
+| `RUNTIME_OPENBAO_LISTENER` | `docker-compose.dev.yml:1019` | the `runtime-openbao` service's start command | `tls` (default) or `mtls` | which `docker/openbao/listener/*.hcl` runs: `mtls` requires a client certificate of `client-ca.pem` on 8200 (the health listener on 127.0.0.1:8210 never does) | `mtls` wherever OpenBao is reachable beyond its private network |
 | `RUNTIME_ENV_SESSION_URL` | `libs/runtime/api/infrastructure/http-env-session.client.ts:41` | API | url, unset | worker env-session listener the API calls for /mcp/env and previews | if /mcp/env is used |
 | `RUNTIME_DEV_GIT_STUB_FILE` | `libs/runtime/api/infrastructure/dev-stub-git.adapter.ts:19` | API | file path, unset | dev stub for Git; refused in production | never in production |
 | `API_FRONTEND_URL` | `libs/runtime/api/infrastructure/runtime-api.config.ts:37` | API, product worker | url | Kodus address for links in what the API posts on a PR (not Runtime-specific) | yes (links) |
@@ -619,10 +629,12 @@ Rule: raising any ceiling needs a `CLAIM_CEILING_FEATURE_GATES` entry and a new 
 
 ## Constants on the critical path (change in code)
 
-Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 52 entries (grouped rows list several constants).
+Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 54 entries (grouped rows list several constants).
 
 | Constant | Where | Value | Effect |
 |---|---|---|---|
+| `RETRY_DELAYS_MS` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:41` | 0.25, 0.5, 1, 2, 4, 8 s | the API resends a secret store request on a connection error, 5xx or 429 (the environment credential write, check-and-set 0, only when OpenBao never got it: no connection, 503, 429); then 503 and `runtime.secrets.vault_unavailable`. Request timeout 5 s (`timeoutMs`, same file:74; the hub's `claim-secret-tokens.ts:129`) |
+| `CLAIM_TOKEN_RETRY_DELAYS_MS` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:88` | 0.25, 0.5, 1, 2, 4, 8 s | the hub resends a claim token request OpenBao never got (no connection, 503, 429); a token create that may have landed is never resent. Then `claim.secrets.token_unminted` (or the claim fails `secret_token_unminted` for an environment credential) |
 | `QUEUE_TIMEOUT_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:109` | 30 min | fallback for a RunDeps without `queueTimeoutMs` (tests); the worker always passes RUNTIME_QUEUE_TIMEOUT_MS (default `DEFAULT_QUEUE_TIMEOUT_MS`, 2 h, `apps/runtime/src/shared/config.ts`) |
 | `QUEUE_LINE_EVERY_MS` | `apps/runtime/src/worker/dbos/run-engine.service.ts` | 2 s | how often each replica releases the Runs queue line (also after every enqueue); one replica at a time (lock `runtime-worker/queue-line`). Non-durable path only |
 | `RUN_TIMEOUT_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:123` | 45 min | booting/testing budget of a Run |

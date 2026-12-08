@@ -224,7 +224,7 @@ services:
             - pnpm_store:/usr/src/app/.pnpm-store
             - logs_data:/usr/src/app/logs
             - runtime_streams:/data/runtime-streams:ro
-            # The OpenBao AppRole and CA that openbao/api.env names (/certs/openbao/...). Never the admin AppRole: it stays in .runtime-openbao.
+            # The OpenBao AppRole and CA that openbao/api.env names (/certs/openbao/...). Never the ops-admin AppRole: it stays in .runtime-openbao.
             - ${RUNTIME_CERTS_DIR:-./.runtime-certs}:/certs:ro
 
     worker:
@@ -976,8 +976,8 @@ services:
     #   scripts/runtime/dev-openbao.sh   (once: TLS, unseal key, AppRole ids, Postgres password)
     #   RUNTIME_OPENBAO_UID=$(id -u) docker compose -f docker-compose.dev.yml --profile runtime-secrets up -d runtime-openbao
     # the API loads .runtime-certs/openbao/api.env by itself when it exists (kodus-api env_file). The server's material (unseal key,
-    # TLS key, Postgres password, every AppRole id including the root-equivalent admin's) is in .runtime-openbao (RUNTIME_OPENBAO_DIR),
-    # which only the two OpenBao services mount; .runtime-certs/openbao holds only the CA and the API's and hub's AppRole ids, because
+    # TLS key, Postgres password, every AppRole id including the break-glass ops-admin's) is in .runtime-openbao (RUNTIME_OPENBAO_DIR),
+    # which only the two OpenBao services mount; .runtime-certs/openbao holds only the CA and the API's and hub's AppRole ids and client certificates, because
     # the API, hub and worker mount all of .runtime-certs. Storage is the dev Postgres, database
     # kodus_openbao with its own role; static-key auto-unseal; self-initialized on the first start (KV v2
     # at runtime-kv, the API and injector policies and AppRoles). No root token survives the init.
@@ -1006,18 +1006,24 @@ services:
             - kodus-backend-services
 
     runtime-openbao:
-        image: openbao/openbao:2.7.2@sha256:5046911075e137e154ce49ab051502f4ec7cf367d484ae4a4dce665d9b90561f
+        image: openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
         container_name: kodus_runtime_openbao
         profiles:
             - runtime-secrets
         # The host user, so it reads the 0600 files dev-openbao.sh wrote.
         user: '${RUNTIME_OPENBAO_UID:-1000}:${RUNTIME_OPENBAO_GID:-0}'
         entrypoint: ['bao']
-        command: ['server', '-config=/openbao/config']
-        # bao runs as PID 1 and never reaps: each healthcheck's wget leaves an ssl_client zombie until the container cannot fork.
+        # The shared config, one listener file (tls: OpenBao on the private network; mtls: client certificates required,
+        # RUNTIME_OPENBAO_LISTENER=mtls and client-ca.pem in the secrets) and one seal file (static here and in self-hosted,
+        # awskms in Cloud: docker/openbao/Dockerfile).
+        command: ['server', '-config=/openbao/config', '-config=/openbao/listener/${RUNTIME_OPENBAO_LISTENER:-tls}.hcl', '-config=/openbao/seal/static.hcl']
+        # The entrypoint override skips the image's own init (docker-entrypoint.sh): without init, bao is PID 1 and never
+        # reaps an orphan (the old wget healthcheck left one ssl_client zombie per probe until the container could not fork).
         init: true
-        cap_add:
-            - IPC_LOCK
+        # The core limit the skipped entrypoint used to set. No IPC_LOCK: OpenBao 2.x does not mlock, and the non-root
+        # user never had the capability in its effective set anyway.
+        ulimits:
+            core: 0
         environment:
             PGHOST: db_postgres
             PGPORT: '5432'
@@ -1025,8 +1031,15 @@ services:
             PGUSER: openbao
             PGSSLMODE: disable
             PGPASSFILE: /openbao/secrets/pgpass
+            # This node's own addresses (HA: each node names itself, never a load balancer).
+            BAO_API_ADDR: https://runtime-openbao:8200
+            BAO_CLUSTER_ADDR: https://runtime-openbao:8201
+            # Where the break-glass AppRole may log in from (comma-separated CIDRs); empty: anywhere. Read at the first start only.
+            BAO_OPS_ADMIN_CIDRS: ${RUNTIME_OPENBAO_OPS_ADMIN_CIDRS:-}
         volumes:
             - ./docker/openbao/config:/openbao/config:ro
+            - ./docker/openbao/listener:/openbao/listener:ro
+            - ./docker/openbao/seal:/openbao/seal:ro
             - ./docker/openbao/policies:/openbao/policies:ro
             - ${RUNTIME_OPENBAO_DIR:-./.runtime-openbao}:/openbao/secrets:ro
         ports:
@@ -1034,8 +1047,10 @@ services:
             - '127.0.0.1:${RUNTIME_OPENBAO_PORT:-8200}:8200'
         restart: unless-stopped
         healthcheck:
-            # 200 only when active and unsealed.
-            test: ['CMD', 'wget', '-q', '-O', '/dev/null', '--no-check-certificate', 'https://127.0.0.1:8200/v1/sys/health']
+            # One Go process, no helper to reap; TLS verified against ca.pem for the service name, on the loopback listener
+            # (no client certificate with either listener file). Exit 0 unsealed, 2 sealed (unhealthy), 1 unreachable. A
+            # standby (HA) is unsealed, so healthy. Tested: TestComposeHealthcheckOfOpenBaoAsShipped.
+            test: ['CMD', 'bao', 'status', '-address=https://127.0.0.1:8210', '-ca-cert=/openbao/secrets/ca.pem', '-tls-server-name=runtime-openbao']
             interval: 5s
             timeout: 3s
             retries: 24

@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs';
+import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 import { type HclBlock, type HclValue, parseHcl, policyPaths } from '../../testing/hcl';
@@ -77,37 +77,53 @@ describe('OpenBao as shipped: a stolen hub credential reads org secrets through 
     });
 });
 
-describe('OpenBao as shipped: a break-glass admin AppRole, root-equivalent while held (keep it offline, rotate it after use)', () => {
-    const RUNTIME_ROLES = ['kodus-runtime-admin', 'kodus-runtime-api', 'kodus-runtime-hub'];
+describe('OpenBao as shipped: one break-glass AppRole, ops-admin, an administrator of the secrets while held (keep it offline, rotate it after use)', () => {
+    const OPS_ADMIN = 'kodus-runtime-ops-admin';
+    const ROTATED_ROLES = ['kodus-runtime-api', 'kodus-runtime-hub', OPS_ADMIN];
+    const APPLIED_POLICIES = ['kodus-runtime-api', 'kodus-runtime-hub', CLAIM_ORG_POLICY, CLAIM_ENVIRONMENT_POLICY];
 
-    it('the self-initialization creates the admin AppRole from files the installer writes, and loads its policy', () => {
-        expect(data(requestTo('sys/policies/acl/kodus-runtime-admin')).policy).toEqual({ eval_source: 'file', eval_type: 'string', path: '/openbao/policies/kodus-runtime-admin.hcl' });
-        expect(data(requestTo('auth/approle/role/kodus-runtime-admin'))).toMatchObject({ token_policies: ['kodus-runtime-admin'], token_no_default_policy: true, secret_id_ttl: '0' });
-        expect(data(requestTo('auth/approle/role/kodus-runtime-admin/role-id')).role_id).toMatchObject({ eval_source: 'file', path: '/openbao/secrets/admin-role-id' });
-        expect(data(requestTo('auth/approle/role/kodus-runtime-admin/custom-secret-id')).secret_id).toMatchObject({ eval_source: 'file', path: '/openbao/secrets/admin-secret-id' });
+    it('the self-initialization creates the ops-admin AppRole from files the installer writes in the server directory, and loads its policy', () => {
+        expect(data(requestTo(`sys/policies/acl/${OPS_ADMIN}`)).policy).toEqual({ eval_source: 'file', eval_type: 'string', path: `/openbao/policies/${OPS_ADMIN}.hcl` });
+        const role = data(requestTo(`auth/approle/role/${OPS_ADMIN}`));
+        expect(role).toMatchObject({ token_policies: [OPS_ADMIN], token_no_default_policy: true, token_ttl: '15m', token_max_ttl: '15m', secret_id_ttl: '0' });
+        // Bound to the operator's addresses (BAO_OPS_ADMIN_CIDRS), its secret id and its tokens.
+        for (const k of ['secret_id_bound_cidrs', 'token_bound_cidrs']) expect(role[k]).toMatchObject({ eval_source: 'env', env_var: 'BAO_OPS_ADMIN_CIDRS' });
+        expect(data(requestTo(`auth/approle/role/${OPS_ADMIN}/role-id`)).role_id).toMatchObject({ eval_source: 'file', path: '/openbao/secrets/ops-admin-role-id' });
+        expect(data(requestTo(`auth/approle/role/${OPS_ADMIN}/custom-secret-id`)).secret_id).toMatchObject({ eval_source: 'file', path: '/openbao/secrets/ops-admin-secret-id' });
         // The hub's login is still the last request: a hub login that works means the whole init ran (testopenbao.WaitReady).
         expect(requests[requests.length - 1].body.attributes.path).toBe('auth/approle/role/kodus-runtime-hub/custom-secret-id');
     });
 
-    it('touches only the runtime AppRoles, the runtime policies, the claim token role and tokens by accessor; no direct secret path, no sudo (rewriting a runtime policy is how it could reach one)', () => {
-        const admin = policy('kodus-runtime-admin');
-        for (const p of admin) {
-            expect(p.capabilities).not.toEqual(expect.arrayContaining(['sudo']));
-            expect(p.path).not.toMatch(/^(runtime-kv|identity|sys\/(mounts|auth|seal|unseal|audit|raw|rotate|generate-root|init|storage|leases))/);
+    it('is the only administrative AppRole a new store gets', () => {
+        const roles = requests.map((r) => String(r.body.attributes.path)).filter((p) => /^auth\/approle\/role\/[^/]+$/.test(p)).sort();
+        expect(roles).toEqual(['auth/approle/role/kodus-runtime-api', 'auth/approle/role/kodus-runtime-hub', `auth/approle/role/${OPS_ADMIN}`]);
+        expect(readdirSync(POLICIES).filter((f) => f.endsWith('.hcl')).sort()).toEqual([...APPLIED_POLICIES, OPS_ADMIN].map((n) => `${n}.hcl`).sort());
+    });
+
+    it('touches only the runtime AppRoles, the runtime policies, the claim token role and tokens by accessor; no secret path, no identity, sudo only to enable AppRole auth', () => {
+        const ops = policy(OPS_ADMIN);
+        for (const p of ops) {
+            expect(p.path).not.toMatch(/^(runtime-kv|identity|sys\/(seal|unseal|audit|raw|rotate|generate-root|init|storage|leases))/);
+            if (p.capabilities.includes('sudo')) expect(p.path).toBe('sys/auth/approle');
             const allowed =
-                RUNTIME_ROLES.some((r) => p.path === `auth/approle/role/${r}` || p.path === `auth/approle/role/${r}/*`) ||
+                (p.path === 'sys/mounts/runtime-kv' && p.capabilities.sort().join() === 'create,update') ||
+                (p.path === 'sys/auth/approle' && p.capabilities.sort().join() === 'create,sudo,update') ||
+                APPLIED_POLICIES.some((n) => p.path === `sys/policies/acl/${n}`) ||
                 p.path === 'sys/policies/acl' ||
-                p.path === 'sys/policies/acl/kodus-runtime-*' ||
                 p.path === 'sys/policies/acl/runtime-*' ||
                 p.path === 'auth/token/roles/runtime-claim' ||
                 p.path === 'auth/token/revoke-accessor' ||
-                p.path === 'auth/token/lookup-accessor' ||
+                p.path === 'auth/token/revoke-self' ||
+                ['kodus-runtime-api', 'kodus-runtime-hub'].some((r) => p.path === `auth/approle/role/${r}` || p.path === `auth/approle/role/${r}/role-id`) ||
+                ROTATED_ROLES.some((r) => [`auth/approle/role/${r}/custom-secret-id`, `auth/approle/role/${r}/secret-id`, `auth/approle/role/${r}/secret-id-accessor/*`].includes(p.path)) ||
                 (['auth/approle/role/kodus-runtime-injector', 'sys/policies/acl/kodus-runtime-injector'].includes(p.path) && p.capabilities.join() === 'delete');
             expect({ path: p.path, allowed }).toEqual({ path: p.path, allowed: true });
         }
-        // The legacy per-org policies are only removed, never written.
-        expect(admin.find((p) => p.path === 'sys/policies/acl/runtime-*')!.capabilities.sort()).toEqual(['delete', 'read']);
-        expect(admin.find((p) => p.path === 'sys/policies/acl')!.capabilities).toEqual(['list']);
+        // It cannot widen what it holds: neither its own policy nor its own role's settings or role id.
+        expect(ops.filter((p) => p.path === `sys/policies/acl/${OPS_ADMIN}` || p.path === `auth/approle/role/${OPS_ADMIN}` || p.path === `auth/approle/role/${OPS_ADMIN}/role-id`)).toEqual([]);
+        // The legacy per-org policies are only listed and removed, never written.
+        expect(ops.find((p) => p.path === 'sys/policies/acl/runtime-*')!.capabilities.sort()).toEqual(['delete', 'read']);
+        expect(ops.find((p) => p.path === 'sys/policies/acl')!.capabilities).toEqual(['list']);
     });
 });
 

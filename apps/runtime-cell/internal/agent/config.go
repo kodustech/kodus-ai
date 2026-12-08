@@ -121,7 +121,10 @@ type DeniedEgressSource interface {
 
 type Config struct {
 	BindingReader BindingReader
-	CellID        string
+	// VaultRelay: this cell reaches OpenBao through the hub (RUNTIME_OPENBAO_VIA_HUB, the injector's
+	// -openbao-via-hub); its hello names vaultRelay.
+	VaultRelay bool
+	CellID     string
 	// Host is what a microVM cell found of its KVM host (SMT, KSM, swap,
 	// CPU mitigations, microcode, policy), sent in heartbeats to a hub that
 	// accepts hostHardening; nil: no such report.

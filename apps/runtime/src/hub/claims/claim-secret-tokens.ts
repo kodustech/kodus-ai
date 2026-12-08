@@ -79,19 +79,27 @@ export interface OpenBaoClaimTokensConfig {
     mount: string;
     /** PEM of the CA that signs OpenBao's certificate; undefined: the system roots. */
     ca?: string;
-    /** The hub's client certificate and key (PEM) for a listener with client_cert_required; undefined: none presented. */
-    clientCert?: string;
-    clientKey?: string;
     /** The hub's AppRole (kodus-runtime-hub): it mints and revokes, and reads no secret. */
     roleIdFile: string;
     secretIdFile: string;
     timeoutMs: number;
     /** How often the hub revokes the tokens of claims that ended without their revoke (RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS). */
     sweepEveryMs: number;
+    /** Waits before sending again a request OpenBao never got (no connection, 503, 429). Default CLAIM_TOKEN_RETRY_DELAYS_MS. */
+    retryDelaysMs?: readonly number[];
+    /**
+     * The client certificate and key the hub presents to an OpenBao listener that requires one (client_cert_required:
+     * prod, Cloud). Read on each request, so a renewed pair is used at once. Both or neither.
+     */
+    clientCertFile?: string;
+    clientKeyFile?: string;
 }
 
 /** The claim token sweep's default interval: a token outlives its ended claim by at most this (plus a sweep's duration). */
 export const CLAIM_TOKEN_SWEEP_DEFAULT_SECONDS = 5 * 60;
+
+/** 0.25 + 0.5 + 1 + 2 + 4 + 8 s: about 16 s, past the Postgres HA lock's 15 s TTL; then the mint fails `unreachable`. */
+export const CLAIM_TOKEN_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1_000, 2_000, 4_000, 8_000];
 
 /** RUNTIME_OPENBAO_* of the hub; undefined when the address is not set (claims then carry no secret token). */
 export function loadOpenBaoClaimTokensConfig(env: NodeJS.ProcessEnv = process.env): OpenBaoClaimTokensConfig | undefined {
@@ -108,20 +116,29 @@ export function loadOpenBaoClaimTokensConfig(env: NodeJS.ProcessEnv = process.en
     const mount = env.RUNTIME_OPENBAO_MOUNT?.trim() || CLAIM_SECRETS_MOUNT;
     if (mount !== CLAIM_SECRETS_MOUNT) throw new Error(`RUNTIME_OPENBAO_MOUNT must be ${CLAIM_SECRETS_MOUNT} (or unset): the shipped claim policies read that mount only`);
     const caFile = env.RUNTIME_OPENBAO_CA_FILE?.trim();
-    return { address: url.origin, mount, ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}), ...openBaoClientCertificate(env), roleIdFile, secretIdFile, timeoutMs: 5_000,
-        sweepEveryMs: requireEnvInt('RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS', env.RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS, CLAIM_TOKEN_SWEEP_DEFAULT_SECONDS, 30, 3600) * 1000 };
+    const clientCertFile = env.RUNTIME_OPENBAO_CLIENT_CERT_FILE?.trim();
+    const clientKeyFile = env.RUNTIME_OPENBAO_CLIENT_KEY_FILE?.trim();
+    if (!clientCertFile !== !clientKeyFile) throw new Error('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE go together');
+    if (clientCertFile && clientKeyFile) readClientPair(clientCertFile, clientKeyFile);
+    return {
+        address: url.origin,
+        mount,
+        ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}),
+        roleIdFile,
+        secretIdFile,
+        timeoutMs: 5_000,
+        sweepEveryMs: requireEnvInt('RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS', env.RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS, CLAIM_TOKEN_SWEEP_DEFAULT_SECONDS, 30, 3600) * 1000,
+        ...(clientCertFile && clientKeyFile ? { clientCertFile, clientKeyFile } : {}),
+    };
 }
 
-/**
- * RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE: the client certificate the hub presents to an
- * OpenBao listener that requires one (client_cert_required, prod). Both or neither; the key's text never reaches a log.
- */
-function openBaoClientCertificate(env: NodeJS.ProcessEnv): { clientCert?: string; clientKey?: string } {
-    const certFile = env.RUNTIME_OPENBAO_CLIENT_CERT_FILE?.trim();
-    const keyFile = env.RUNTIME_OPENBAO_CLIENT_KEY_FILE?.trim();
-    if (!certFile && !keyFile) return {};
-    if (!certFile || !keyFile) throw new Error('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE go together');
-    return { clientCert: readFileSync(certFile, 'utf8'), clientKey: readFileSync(keyFile, 'utf8') };
+/** The client pair, as the files hold it now; one that does not read is a fixed error, never its path. The key's text never reaches a log. */
+function readClientPair(certFile: string, keyFile: string): { cert: Buffer; key: Buffer } {
+    try {
+        return { cert: readFileSync(certFile), key: readFileSync(keyFile) };
+    } catch {
+        throw new ClaimSecretTokenError('client_certificate_refused');
+    }
 }
 
 /** The org segment of a store path and an entity's metadata: what the API writes and the injector reads. */
@@ -141,7 +158,7 @@ export class ClaimSecretTokenError extends Error {
 /** Where the operator reads why, and the script that brings an old store to the current claim-token model. */
 export const OPENBAO_OLD_MODEL_HELP =
     'OpenBao is still on the old per-org claim policy model (the hub policy writes sys/policies/acl/runtime-org-* and may not touch claim identity entities nor read sys/auth), ' +
-    'so no claim could get its secrets. Run scripts/runtime/openbao-claim-tokens-migrate.sh with the admin AppRole, or re-create a store that has none; see docs/runtime/sandbox.md "Operating OpenBao".';
+    'so no claim could get its secrets. Run scripts/runtime/openbao-apply-roles.sh as the ops-admin AppRole, or re-create a store that has none; see docs/runtime/sandbox.md "Operating OpenBao".';
 
 /** The store answers the current model's calls with 403: the hub refuses to start rather than hand out claims without secrets. */
 export class OpenBaoClaimModelOutdatedError extends ClaimSecretTokenError {
@@ -149,6 +166,13 @@ export class OpenBaoClaimModelOutdatedError extends ClaimSecretTokenError {
         super('openbao_old_claim_model');
         this.name = 'OpenBaoClaimModelOutdatedError';
         this.message = OPENBAO_OLD_MODEL_HELP;
+    }
+}
+
+/** The request never left: no TLS connection opened. Safe to send again. */
+export class ClaimSecretTokenNotReachedError extends ClaimSecretTokenError {
+    constructor() {
+        super('unreachable');
     }
 }
 
@@ -248,7 +272,7 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
 
     /**
      * The store runs the current claim-token model: the hub may read a claim entity (404 for one that does not exist)
-     * and the auth mounts. A store initialized before the admin AppRole answers both with 403
+     * and the auth mounts. A store initialized before the static claim policies answers both with 403
      * (OpenBaoClaimModelOutdatedError); any other failure is a ClaimSecretTokenError and the next mint checks again.
      */
     async checkModel(): Promise<void> {
@@ -352,18 +376,37 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
     }
 
     private async authed(method: string, path: string, body?: unknown): Promise<BaoResponse> {
-        let res = await this.send(method, path, await this.login(), body);
+        let res = await this.call(method, path, await this.login(), body);
         if (res.status === 403 || res.status === 401) {
             // The hub's own token expired or its role was rotated: one fresh login.
             this.session = undefined;
-            res = await this.send(method, path, await this.login(), body);
+            res = await this.call(method, path, await this.login(), body);
         }
         return res;
     }
 
+    /**
+     * One request, sent again within retryDelaysMs only when OpenBao never got it: no connection, 503 (sealed, a
+     * standby with no active node), 429. A token create that may have landed is never sent twice: the second token
+     * would be one no claim knows to revoke.
+     */
+    private async call(method: string, path: string, token: string | undefined, body?: unknown): Promise<BaoResponse> {
+        const delays = this.config.retryDelaysMs ?? CLAIM_TOKEN_RETRY_DELAYS_MS;
+        for (let attempt = 0; ; attempt++) {
+            let res: BaoResponse | undefined;
+            try {
+                res = await this.send(method, path, token, body);
+            } catch (e) {
+                if (!(e instanceof ClaimSecretTokenNotReachedError) || attempt >= delays.length) throw e;
+            }
+            if (res && ((res.status !== 503 && res.status !== 429) || attempt >= delays.length)) return res;
+            await new Promise((r) => setTimeout(r, delays[attempt]));
+        }
+    }
+
     private async login(): Promise<string> {
         if (this.session && this.now() < this.session.renewAt) return this.session.value;
-        const res = await this.send('POST', '/v1/auth/approle/login', undefined, {
+        const res = await this.call('POST', '/v1/auth/approle/login', undefined, {
             role_id: readCredential(this.config.roleIdFile),
             secret_id: readCredential(this.config.secretIdFile),
         });
@@ -378,14 +421,16 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
     private https(method: string, path: string, token: string | undefined, body?: unknown): Promise<BaoResponse> {
         const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
         const url = new URL(path, this.config.address);
+        const { clientCertFile, clientKeyFile } = this.config;
+        // A pair that does not read throws its fixed error here, inside the caller's await.
+        const pair = clientCertFile && clientKeyFile ? readClientPair(clientCertFile, clientKeyFile) : undefined;
         return new Promise((resolve, reject) => {
             const req = httpsRequest(
                 url,
                 {
                     method,
                     ca: this.config.ca,
-                    cert: this.config.clientCert,
-                    key: this.config.clientKey,
+                    ...(pair ?? {}),
                     minVersion: 'TLSv1.2',
                     timeout: this.config.timeoutMs,
                     agent: false,
@@ -407,9 +452,12 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
                     res.on('error', () => reject(new ClaimSecretTokenError('response_failed')));
                 },
             );
+            // Until TLS is up, nothing of the request reached OpenBao: such a failure may be sent again.
+            let connected = false;
+            req.on('socket', (socket) => socket.once('secureConnect', () => (connected = true)));
             req.on('timeout', () => req.destroy(new Error('timeout')));
             // The transport's own error text may carry request bytes: never pass it on.
-            req.on('error', () => reject(new ClaimSecretTokenError('unreachable')));
+            req.on('error', () => reject(connected ? new ClaimSecretTokenError('unreachable') : new ClaimSecretTokenNotReachedError()));
             if (payload) req.write(payload);
             req.end();
         });

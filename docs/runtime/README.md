@@ -57,7 +57,7 @@ To see where one Run stopped, on the dev stack VM: `ssh <vm> 'bash -s' -- <run-i
 | [gvisor-checkpoint-reset.md](gvisor-checkpoint-reset.md) | gVisor checkpoint/restore research | obsolete | only for the Docker 28/29 findings |
 | [fork-from-checkpoint.md](fork-from-checkpoint.md) | Fork a checkpoint; cache-aware placement | partial | boot time of two sides, placement |
 | [egress-allowlist.md](egress-allowlist.md) | Egress tiers, mirror, approvals | partial | any egress or injector change |
-| [self-hosted.md](self-hosted.md) | Cell registration and trust roots | implemented | enrolling or hardening a cell host |
+| [self-hosted.md](self-hosted.md) | Cell registration and trust roots; operating OpenBao (runbook, what is still open) | implemented | enrolling or hardening a cell host; running the secret store |
 | [cell-distribution.md](cell-distribution.md) | How a cell release reaches a cell | partial | cutting a cell release |
 | [host-providers.md](host-providers.md) | Where Runs execute: pools, agent37, fleet | partial | fleet, pools, host lifecycle |
 | [preview-urls.md](preview-urls.md) | Open a Run's system in a browser | partial | preview edge, tunnel, settings |

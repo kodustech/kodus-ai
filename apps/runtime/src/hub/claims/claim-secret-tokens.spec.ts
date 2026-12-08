@@ -1,12 +1,13 @@
 import { execFileSync } from 'child_process';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import type { IncomingMessage, ServerResponse } from 'http';
 import { createServer, type Server } from 'https';
 import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { TLSSocket } from 'tls';
 
-import { CLAIM_ENVIRONMENT_POLICY, CLAIM_ORG_POLICY, CLAIM_TOKEN_MAX_REFS, CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, claimTokenTtlSeconds, loadOpenBaoClaimTokensConfig, OpenBaoClaimModelOutdatedError, OpenBaoClaimSecretTokens, processAccessorStore, startClaimSecretTokens, type ClaimTokenAccessorStore } from './claim-secret-tokens';
+import { CLAIM_ENVIRONMENT_POLICY, CLAIM_ORG_POLICY, CLAIM_TOKEN_MAX_REFS, CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, ClaimSecretTokenNotReachedError, claimTokenTtlSeconds, loadOpenBaoClaimTokensConfig, OpenBaoClaimModelOutdatedError, OpenBaoClaimSecretTokens, processAccessorStore, startClaimSecretTokens, type ClaimTokenAccessorStore } from './claim-secret-tokens';
 
 const dir = mkdtempSync(join(tmpdir(), 'claim-tokens-'));
 const file = (name: string, value: string, mode = 0o600) => {
@@ -334,7 +335,7 @@ describe('a claim token outlives neither its claim nor the replica that minted i
 });
 
 describe('an OpenBao store still on the old per-org policy model', () => {
-    // A store initialized before the admin AppRole: the hub policy writes sys/policies/acl/runtime-org-* and holds no
+    // A store initialized before the static claim policies: the hub policy writes sys/policies/acl/runtime-org-* and holds no
     // identity grant nor sys/auth, so every call of the current model answers 403 and no claim would ever get secrets.
     const oldModel = () => fakeBao((c) => (c.path === '/v1/sys/auth' || c.path.startsWith('/v1/identity/') ? { status: 403, body: { errors: ['1 error occurred: permission denied'] } } : undefined));
     const quiet = () => undefined;
@@ -345,7 +346,7 @@ describe('an OpenBao store still on the old per-org policy model', () => {
         expect(err).toBeInstanceOf(OpenBaoClaimModelOutdatedError);
         // What the operator does next is in the error itself.
         expect(String((err as Error).message)).toContain('docs/runtime/sandbox.md');
-        expect(String((err as Error).message)).toContain('scripts/runtime/openbao-claim-tokens-migrate.sh');
+        expect(String((err as Error).message)).toContain('scripts/runtime/openbao-apply-roles.sh');
         expect(bao.calls.filter((c) => c.path === '/v1/auth/token/create/runtime-claim')).toHaveLength(0);
     });
 
@@ -365,7 +366,8 @@ describe('an OpenBao store still on the old per-org policy model', () => {
         let reachable = false;
         const flaky = fakeBao((c) => (!reachable && c.path === '/v1/sys/auth' ? { status: 503 } : undefined));
         const logs: Array<{ level: string; msg: string }> = [];
-        const tokens = new OpenBaoClaimSecretTokens(config, () => 0, flaky.send);
+        // One immediate resend of the 503 (CLAIM_TOKEN_RETRY_DELAYS_MS waits about 16 s), then the store counts as unreachable.
+        const tokens = new OpenBaoClaimSecretTokens({ ...config, retryDelaysMs: [0] }, () => 0, flaky.send);
         await expect(startClaimSecretTokens(tokens, { log: (level, msg) => void logs.push({ level, msg }) })).resolves.toBeDefined();
         expect(logs).toContainEqual({ level: 'warn', msg: 'claim.secrets.model_unchecked' });
         reachable = true;
@@ -461,11 +463,11 @@ describe('the hub presents its client certificate to OpenBao (mTLS, client_cert_
         RUNTIME_OPENBAO_ADDR: origin, RUNTIME_OPENBAO_ROLE_ID_FILE: roleIdFile, RUNTIME_OPENBAO_SECRET_ID_FILE: secretIdFile, RUNTIME_OPENBAO_CA_FILE: server.cert, ...extra,
     });
 
-    it('reads the client certificate and key files, both or neither', () => {
-        expect(loadOpenBaoClaimTokensConfig(env())).not.toHaveProperty('clientCert');
+    it('takes the client certificate and key files, both or neither (read again on each request)', () => {
+        expect(loadOpenBaoClaimTokensConfig(env())).not.toHaveProperty('clientCertFile');
         const cfg = loadOpenBaoClaimTokensConfig(env({ RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert, RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }));
-        expect(cfg?.clientCert).toBe(client.certPem);
-        expect(cfg?.clientKey).toBe(client.keyPem);
+        expect(cfg?.clientCertFile).toBe(client.cert);
+        expect(cfg?.clientKeyFile).toBe(client.key);
         expect(() => loadOpenBaoClaimTokensConfig(env({ RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert }))).toThrow('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE');
         expect(() => loadOpenBaoClaimTokensConfig(env({ RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }))).toThrow('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE');
     });
@@ -476,7 +478,157 @@ describe('the hub presents its client certificate to OpenBao (mTLS, client_cert_
         expect(peers.length).toBeGreaterThanOrEqual(2);
         expect(new Set(peers)).toEqual(new Set(['runtime-hub-openbao-client']));
 
-        const without = new OpenBaoClaimSecretTokens(loadOpenBaoClaimTokensConfig(env())!);
+        const without = new OpenBaoClaimSecretTokens({ ...loadOpenBaoClaimTokensConfig(env())!, retryDelaysMs: [0] });
         await expect(without.checkModel()).rejects.toMatchObject({ code: 'unreachable' });
+    });
+});
+
+// A restart or an HA failover (the Postgres lock's 15 s TTL): the hub sends again, within a bound, a request OpenBao
+// never got (no connection, 503 sealed or standby, 429). Anything else is not resent: a token create that may have
+// landed would leave a second token no claim knows to revoke.
+describe('claim secret tokens through a failover', () => {
+    /** Answers by path, in order; a path with none left (or none given) gets the fake OpenBao's. */
+    const scripted = (answers: Record<string, Array<'not_reached' | 'lost' | number>>) => {
+        const bao = fakeBao();
+        const paths: string[] = [];
+        const send = async (method: string, path: string, token?: string, body?: unknown) => {
+            paths.push(path);
+            const next = answers[path]?.shift();
+            if (next === 'not_reached') throw new ClaimSecretTokenNotReachedError();
+            if (next === 'lost') throw new ClaimSecretTokenError('unreachable');
+            if (typeof next === 'number') return { status: next, body: '{}' };
+            return bao.send(method, path, token, body);
+        };
+        return { paths, tokens: new OpenBaoClaimSecretTokens({ ...config, retryDelaysMs: [0, 0, 0] }, Date.now, send) };
+    };
+
+    it('no connection, 503 and 429 are sent again, and the token is minted', async () => {
+        const { paths, tokens } = scripted({
+            '/v1/auth/approle/login': ['not_reached', 503],
+            '/v1/identity/entity': [429],
+            '/v1/auth/token/create/runtime-claim': ['not_reached'],
+        });
+        await expect(tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 })).resolves.toMatch(/^s\.claimToken/);
+        expect(paths.filter((p) => p === '/v1/auth/approle/login')).toHaveLength(3);
+        expect(paths.filter((p) => p === '/v1/identity/entity')).toHaveLength(2);
+        expect(paths.filter((p) => p === '/v1/auth/token/create/runtime-claim')).toHaveLength(2);
+    });
+
+    it('gives up after the bound with the code unreachable', async () => {
+        const { paths, tokens } = scripted({ '/v1/auth/approle/login': ['not_reached', 'not_reached', 'not_reached', 'not_reached', 'not_reached'] });
+        await expect(tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 })).rejects.toMatchObject({ code: 'unreachable' });
+        expect(paths).toHaveLength(4);
+    });
+
+    it('a token create that may have landed (lost after sending, 500) is not sent again', async () => {
+        for (const answer of ['lost', 500] as const) {
+            const { paths, tokens } = scripted({ '/v1/auth/token/create/runtime-claim': [answer] });
+            await expect(tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 })).rejects.toBeInstanceOf(ClaimSecretTokenError);
+            expect(paths.filter((p) => p === '/v1/auth/token/create/runtime-claim')).toHaveLength(1);
+        }
+    });
+});
+
+const hasOpenssl = (() => {
+    try {
+        execFileSync('openssl', ['version'], { stdio: 'ignore' });
+        return true;
+    } catch {
+        return false;
+    }
+})();
+
+/** A self-signed CA (no ca given) or a leaf it signs, for 127.0.0.1, made with openssl under dir. */
+function opensslCert(dir: string, name: string, ca: string | undefined, usage: 'serverAuth' | 'clientAuth'): void {
+    const run = (args: string[]) => execFileSync('openssl', args, { cwd: dir, stdio: 'ignore' });
+    if (ca === undefined) {
+        run(['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', `${name}.key`, '-out', `${name}.pem`, '-days', '1', '-subj', `/CN=${name}`, '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign']);
+        return;
+    }
+    writeFileSync(join(dir, `${name}.ext`), `basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=${usage}\nsubjectAltName=IP:127.0.0.1\n`);
+    run(['req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', `${name}.key`, '-out', `${name}.csr`, '-subj', `/CN=${name}`]);
+    run(['x509', '-req', '-in', `${name}.csr`, '-CA', `${ca}.pem`, '-CAkey', `${ca}.key`, '-CAcreateserial', '-days', '1', '-extfile', `${name}.ext`, '-out', `${name}.pem`]);
+}
+
+/**
+ * An OpenBao stand-in that requires a client certificate of clients-ca: the material (server-ca, server, clients-ca,
+ * a client leaf named `client`, and `stranger` from another CA) and the server, which answers handler.
+ */
+async function mtlsServer(client: string, handler: (req: IncomingMessage, res: ServerResponse) => void) {
+    const dir = mkdtempSync(join(tmpdir(), 'bao-mtls-'));
+    opensslCert(dir, 'server-ca', undefined, 'serverAuth');
+    opensslCert(dir, 'server', 'server-ca', 'serverAuth');
+    opensslCert(dir, 'clients-ca', undefined, 'clientAuth');
+    opensslCert(dir, client, 'clients-ca', 'clientAuth');
+    opensslCert(dir, 'other-ca', undefined, 'clientAuth');
+    opensslCert(dir, 'stranger', 'other-ca', 'clientAuth');
+    const server = createServer(
+        { key: readFileSync(join(dir, 'server.key')), cert: readFileSync(join(dir, 'server.pem')), ca: readFileSync(join(dir, 'clients-ca.pem')), requestCert: true, rejectUnauthorized: true },
+        handler,
+    );
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const pair = { cert: join(dir, 'presented.pem'), key: join(dir, 'presented.key') };
+    return {
+        dir,
+        address: `https://127.0.0.1:${(server.address() as { port: number }).port}`,
+        serverCa: readFileSync(join(dir, 'server-ca.pem'), 'utf8'),
+        pair,
+        /** Puts a leaf's pair where the client reads it, as a renewal does. */
+        present: (name: string) => {
+            copyFileSync(join(dir, `${name}.pem`), pair.cert);
+            copyFileSync(join(dir, `${name}.key`), pair.key);
+        },
+        close: async () => {
+            await new Promise((r) => server.close(r));
+            rmSync(dir, { recursive: true, force: true });
+        },
+    };
+}
+
+// Cloud's OpenBao is behind a public load balancer and answers only a client certificate of its client CA: the hub
+// presents RUNTIME_OPENBAO_CLIENT_CERT_FILE / _KEY_FILE, read again on each request, so a renewed pair is used at once.
+(hasOpenssl ? describe : describe.skip)('claim secret tokens present the hub client certificate', () => {
+    let bao: Awaited<ReturnType<typeof mtlsServer>>;
+    beforeAll(async () => {
+        let n = 0;
+        bao = await mtlsServer('hub', (req, res) => {
+            req.resume();
+            if (req.url === '/v1/auth/approle/login') res.writeHead(200).end(JSON.stringify({ auth: { client_token: 'hub-session-token', lease_duration: 3600 } }));
+            // The current claim-token model: the auth mounts, no preflight entity, every claim entity already aliased.
+            else if (req.url === '/v1/sys/auth') res.writeHead(200).end(JSON.stringify({ data: { 'token/': { accessor: ACCESSOR } } }));
+            else if (req.url === '/v1/identity/entity/name/runtime-claim-preflight') res.writeHead(404).end('{}');
+            else if (req.method === 'GET' && req.url?.startsWith('/v1/identity/entity/name/')) {
+                const name = req.url.slice('/v1/identity/entity/name/'.length);
+                res.writeHead(200).end(JSON.stringify({ data: { id: `entity-${name}`, aliases: [{ name, mount_accessor: ACCESSOR }] } }));
+            } else if (req.url === '/v1/auth/token/create/runtime-claim') res.writeHead(200).end(JSON.stringify({ auth: { client_token: `s.claimToken${++n}00000000000`, accessor: `accessor-${n}`, lease_duration: 3600 } }));
+            else res.writeHead(204).end();
+        });
+    });
+    afterAll(() => bao.close());
+
+    const tokens = (withPair: boolean) =>
+        new OpenBaoClaimSecretTokens({ ...config, address: bao.address, ca: bao.serverCa, retryDelaysMs: [0], ...(withPair ? { clientCertFile: bao.pair.cert, clientKeyFile: bao.pair.key } : {}) });
+    const mint = (t: OpenBaoClaimSecretTokens) => t.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 });
+
+    it('no certificate, or one of another CA, is refused at the handshake; its own is accepted, and a renewed pair is used', async () => {
+        await expect(mint(tokens(false))).rejects.toBeInstanceOf(ClaimSecretTokenError);
+        bao.present('stranger');
+        await expect(mint(tokens(true))).rejects.toBeInstanceOf(ClaimSecretTokenError);
+        bao.present('hub');
+        const t = tokens(true);
+        await expect(mint(t)).resolves.toMatch(/^s\.claimToken/);
+        bao.present('stranger');
+        await expect(t.mint({ organizationId: 'org-b', claimId: 'claim-2', ttlSeconds: 600 })).rejects.toBeInstanceOf(ClaimSecretTokenError);
+        bao.present('hub');
+        await expect(t.mint({ organizationId: 'org-b', claimId: 'claim-3', ttlSeconds: 600 })).resolves.toMatch(/^s\.claimToken/);
+    });
+
+    it('RUNTIME_OPENBAO_CLIENT_CERT_FILE and _KEY_FILE go together and must load', () => {
+        const base = { RUNTIME_OPENBAO_ADDR: bao.address, RUNTIME_OPENBAO_ROLE_ID_FILE: 'r', RUNTIME_OPENBAO_SECRET_ID_FILE: 's' };
+        const cert = join(bao.dir, 'hub.pem');
+        const key = join(bao.dir, 'hub.key');
+        expect(loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_CLIENT_CERT_FILE: cert, RUNTIME_OPENBAO_CLIENT_KEY_FILE: key })).toMatchObject({ clientCertFile: cert, clientKeyFile: key });
+        expect(() => loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_CLIENT_KEY_FILE: key })).toThrow(/go together/);
+        expect(() => loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_CLIENT_CERT_FILE: join(bao.dir, 'missing.pem'), RUNTIME_OPENBAO_CLIENT_KEY_FILE: key })).toThrow(/client_certificate_refused/);
     });
 });

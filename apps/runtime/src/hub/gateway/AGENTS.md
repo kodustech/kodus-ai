@@ -32,7 +32,7 @@ The runtime-hub's live connections: one WebSocket per cell on this replica, and 
 
 ## Module map
 
-Files (3, tests apart): `cell-connections.ts`, `org-data-purges.ts`, `peer-cert.ts`
+Files (4, tests apart): `cell-connections.ts`, `org-data-purges.ts`, `peer-cert.ts`, `vault-relay.ts`
 
 Imports these Runtime modules:
 

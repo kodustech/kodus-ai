@@ -849,7 +849,7 @@
         ],
         "openbao": [
             "libs/runtime/api/__tests__/claim-secret-tokens.integration.spec.ts",
-            "libs/runtime/api/__tests__/openbao-admin.integration.spec.ts"
+            "libs/runtime/api/__tests__/openbao-ops-admin.integration.spec.ts"
         ]
     }
 }

@@ -35,7 +35,7 @@ The only piece of the cell that holds a test credential or an org secret's value
 
 ## Module map
 
-Files (16, tests apart): `alert_client.go`, `external_versions.go`, `injector.go`, `inspect.go`, `metrics.go`, `openbao_reader.go`, `openbao_secrets.go`, `placeholders.go`, `policy_claim_authorizer.go`, `request_slots.go`, `request_target.go`, `response_headers.go`, `secret_reader.go`, `vault.go`, `vault_records.go`, `vault_store.go`
+Files (17, tests apart): `alert_client.go`, `external_versions.go`, `hub_relay.go`, `injector.go`, `inspect.go`, `metrics.go`, `openbao_reader.go`, `openbao_secrets.go`, `placeholders.go`, `policy_claim_authorizer.go`, `request_slots.go`, `request_target.go`, `response_headers.go`, `secret_reader.go`, `vault.go`, `vault_records.go`, `vault_store.go`
 
 Imports these Runtime modules:
 

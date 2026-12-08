@@ -49,11 +49,11 @@ describe('the API presents its client certificate to OpenBao (mTLS, client_cert_
         RUNTIME_OPENBAO_ADDR: origin, RUNTIME_OPENBAO_ROLE_ID_FILE: roleIdFile, RUNTIME_OPENBAO_SECRET_ID_FILE: secretIdFile, RUNTIME_OPENBAO_CA_FILE: server.cert, ...extra,
     });
 
-    it('reads the client certificate and key files, both or neither', () => {
-        expect(loadOpenBaoSecretVaultConfig(env())).not.toHaveProperty('clientCert');
+    it('takes the client certificate and key files, both or neither (read again on each request)', () => {
+        expect(loadOpenBaoSecretVaultConfig(env())).not.toHaveProperty('clientCertFile');
         const cfg = loadOpenBaoSecretVaultConfig(env({ RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert, RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }));
-        expect(cfg?.clientCert).toBe(client.certPem);
-        expect(cfg?.clientKey).toBe(client.keyPem);
+        expect(cfg?.clientCertFile).toBe(client.cert);
+        expect(cfg?.clientKeyFile).toBe(client.key);
         expect(() => loadOpenBaoSecretVaultConfig(env({ RUNTIME_OPENBAO_CLIENT_CERT_FILE: client.cert }))).toThrow('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE');
         expect(() => loadOpenBaoSecretVaultConfig(env({ RUNTIME_OPENBAO_CLIENT_KEY_FILE: client.key }))).toThrow('RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE');
     });
@@ -63,7 +63,7 @@ describe('the API presents its client certificate to OpenBao (mTLS, client_cert_
         await withCert.delete('org-1', 'secret-1');
         expect(peers).toEqual(['kodus-api-openbao-client', 'kodus-api-openbao-client']);
 
-        const without = new OpenBaoSecretVault(loadOpenBaoSecretVaultConfig(env())!);
+        const without = new OpenBaoSecretVault({ ...loadOpenBaoSecretVaultConfig(env())!, retryDelaysMs: [0] });
         await expect(without.delete('org-1', 'secret-1')).rejects.toThrow('unreachable');
     });
 });

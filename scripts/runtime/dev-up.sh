@@ -219,7 +219,7 @@ fi
 
 # The Runtime's secret store (docs/runtime/sandbox.md "Secrets: OpenBao"): generated once, kept on reruns (its storage
 # is encrypted under the unseal key it holds).
-# Rerun as well when the server half is missing: an earlier layout kept it (the admin AppRole included) under .runtime-certs.
+# Rerun as well when the server half is missing: an earlier layout kept it (the ops-admin AppRole included) under .runtime-certs.
 if [[ -f "$CERTS/openbao/api.env" && -f "$ROOT/.runtime-openbao/unseal.key" ]]; then step "OpenBao material already present"
 else step "generating the OpenBao material"; "$ROOT/scripts/runtime/dev-openbao.sh" "$CERTS"; fi
 

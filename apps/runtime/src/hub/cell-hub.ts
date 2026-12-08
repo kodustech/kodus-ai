@@ -109,6 +109,11 @@ export class CellHub {
     private readonly hellos = new Map<string, Promise<void>>();
     private lastSilenceCheckAt?: number;
 
+    /** The vault relay's admission: a live claim of this cell the hub minted an OpenBao token for (any replica). */
+    cellHoldsSecretClaim(cellId: string): Promise<boolean> {
+        return this.store.cellHoldsSecretClaim(cellId);
+    }
+
     constructor(
         private readonly store: HubStore,
         private readonly streams: RunStreamStore | KeyedRunStreamStore,

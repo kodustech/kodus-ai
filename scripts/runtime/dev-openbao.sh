@@ -1,29 +1,49 @@
 #!/usr/bin/env bash
-# Dev material for the Runtime's OpenBao (docker-compose.dev.yml, profile
-# runtime-secrets). Writes into two gitignored directories, never prints a value.
+# What: the material the dev Runtime's OpenBao (docker-compose.dev.yml, profile
+#   runtime-secrets) and its clients read, written into two gitignored
+#   directories; no value is printed.
 # The server's directory (RUNTIME_OPENBAO_DIR, default .runtime-openbao next to
 # the certs directory; only runtime-openbao and runtime-openbao-db mount it):
 #   tls.pem / tls.key          OpenBao's server certificate (runtime-openbao,
-#                              localhost, 127.0.0.1), signed by the dev CA of
-#                              scripts/runtime/dev-ca.sh when it exists
-#   ca.pem                     the CA the API and the injector trust for it
+#                              localhost, 127.0.0.1), 30 days, signed by the dev
+#                              CA of scripts/runtime/dev-ca.sh when it exists
+#   ca.pem                     the CA the API, the hub, the injector and the
+#                              compose healthcheck trust for it
 #   unseal.key                 the 32-byte static auto-unseal key
+#   clients-ca.pem/.key        the CA of the API's and the hub's OpenBao client
+#                              certificates (never the hub's cell CA)
+#   api-client.pem/.key,       their client certificates, 30 days
+#   hub-client.pem/.key
+#   client-ca.pem              what listener/mtls.hcl accepts: clients-ca.pem and
+#                              the dev hub CA (<certs>/ca.pem, the cells' identities)
+#                              when scripts/runtime/dev-ca.sh made it
 #   api-role-id/-secret-id     the API's AppRole (writes, never reads)
 #   hub-role-id/-secret-id     the hub's AppRole (mints the per-claim token the
 #                              injector reads one org's secrets with; reads none)
-#   admin-role-id/-secret-id   the break-glass AppRole (scripts/runtime/
-#                              openbao-admin.sh). Root-equivalent while held: it
+#   ops-admin-role-id/-secret-id  the operator's break-glass AppRole
+#                              (scripts/runtime/openbao-apply-roles.sh,
+#                              openbao-rotate-secret-id.sh, openbao-revoke.sh).
+#                              An administrator of the secrets while held: it
 #                              never goes where the API, hub or worker can read
 #                              it; outside dev, keep the secret id offline after
 #                              the first start
 #   pg-password / pgpass       the openbao Postgres role's password, and the
 #                              PGPASSFILE OpenBao reads it from
 # The clients' directory (<certs>/openbao, inside the /certs the API, hub and
-# worker mount): copies of ca.pem, api-*, hub-*, and
-#   api.env / hub.env          what the API and the hub need (paths as their
-#                              containers see them)
-# The files stay 0600 on the host; the container reads them as the host user
-# (RUNTIME_OPENBAO_UID, the compose service's user).
+# worker mount): copies of ca.pem, api-*, hub-* (AppRole ids and client
+# certificates), and
+#   api.env / hub.env          the RUNTIME_OPENBAO_* of the API and of the hub
+#                              (paths as their containers see them)
+# When: once per dev machine, before the runtime-secrets profile's first start;
+#   again to renew the certificates (the rest is kept). scripts/runtime/dev-up.sh
+#   runs it when api.env is missing.
+# Who: a developer. DEV ONLY: production material comes from the installer (or
+#   Cloud's deployment) with the same file names: docs/runtime/self-hosted.md
+#   "OpenBao: operate it".
+# Idempotent: yes. The key, the AppRole ids and the password are generated
+#   once and kept (the store was sealed and initialized with them); only the
+#   certificates are renewed. The files stay 0600 on the host; the container
+#   reads them as the host user (RUNTIME_OPENBAO_UID, the compose service's user).
 # Usage: scripts/runtime/dev-openbao.sh [certs-dir]
 set -euo pipefail
 CERTS="${1:-${RUNTIME_CERTS_DIR:-.runtime-certs}}"
@@ -38,11 +58,11 @@ umask 077
 # Material an earlier version of this script wrote into the clients' directory
 # moves to the server's (the unseal key and the AppRole ids must survive: the
 # storage is encrypted under the key and the roles were set from the ids).
-for f in unseal.key api-role-id api-secret-id hub-role-id hub-secret-id admin-role-id admin-secret-id pg-password pgpass tls.pem tls.key own-ca.pem own-ca.key; do
+for f in unseal.key api-role-id api-secret-id hub-role-id hub-secret-id ops-admin-role-id ops-admin-secret-id pg-password pgpass tls.pem tls.key own-ca.pem own-ca.key clients-ca.pem clients-ca.key client-ca.pem; do
   if [[ -f "$CLIENT/$f" && ! -f "$SERVER/$f" ]]; then mv "$CLIENT/$f" "$SERVER/$f"; fi
 done
 # Never left where the services mount, whatever wrote it there.
-rm -f "$CLIENT"/admin-role-id "$CLIENT"/admin-secret-id "$CLIENT"/unseal.key "$CLIENT"/pg-password "$CLIENT"/pgpass "$CLIENT"/tls.key "$CLIENT"/own-ca.key
+rm -f "$CLIENT"/ops-admin-role-id "$CLIENT"/ops-admin-secret-id "$CLIENT"/admin-role-id "$CLIENT"/admin-secret-id "$CLIENT"/unseal.key "$CLIENT"/pg-password "$CLIENT"/pgpass "$CLIENT"/tls.key "$CLIENT"/own-ca.key "$CLIENT"/clients-ca.key
 cd "$SERVER"
 
 if [[ -f "$CERTS/ca.pem" && -f "$CERTS/ca.key" ]]; then
@@ -67,10 +87,31 @@ subjectAltName=DNS:runtime-openbao,DNS:localhost,IP:127.0.0.1" >tls.ext
 openssl x509 -req -in tls.csr -CA "$CA_CERT" -CAkey "$CA_KEY" -CAcreateserial -sha256 -days 30 -extfile tls.ext -out tls.pem 2>/dev/null
 rm -f tls.csr tls.ext ./*.srl "$CERTS"/*.srl
 
+# The OpenBao client CA (kept) and the API's and the hub's client certificates
+# (renewed), for RUNTIME_OPENBAO_LISTENER=mtls.
+if [[ ! -f clients-ca.pem ]]; then
+  openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out clients-ca.key
+  openssl req -x509 -new -key clients-ca.key -sha256 -days 365 -subj "/O=kodus-runtime/CN=openbao clients dev CA" \
+    -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" -out clients-ca.pem
+fi
+for who in api hub; do
+  openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out "$who-client.key"
+  openssl req -new -key "$who-client.key" -subj "/O=kodus-runtime/OU=openbao-client/CN=kodus-runtime-$who" -out "$who-client.csr"
+  printf '%s\n' "basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=clientAuth" >"$who-client.ext"
+  openssl x509 -req -in "$who-client.csr" -CA clients-ca.pem -CAkey clients-ca.key -CAcreateserial -sha256 -days 30 \
+    -extfile "$who-client.ext" -out "$who-client.pem" 2>/dev/null
+  rm -f "$who-client.csr" "$who-client.ext"
+done
+rm -f ./*.srl
+cp clients-ca.pem client-ca.pem
+if [[ -f "$CERTS/ca.pem" ]]; then cat "$CERTS/ca.pem" >>client-ca.pem; fi
+
 # Generated once: storage encrypted under the key, and AppRole ids set at the
 # first start, must survive a rerun of this script.
 [[ -f unseal.key ]] || openssl rand -out unseal.key 32
-for f in api-role-id api-secret-id hub-role-id hub-secret-id admin-role-id admin-secret-id pg-password; do
+for f in api-role-id api-secret-id hub-role-id hub-secret-id ops-admin-role-id ops-admin-secret-id pg-password; do
   # No trailing newline: OpenBao's self-init reads the file as is.
   [[ -f $f ]] || openssl rand -hex 24 | tr -d '\n' >"$f"
 done
@@ -79,7 +120,7 @@ printf 'db_postgres:5432:kodus_openbao:openbao:%s\n' "$(cat pg-password)" >pgpas
 chmod 600 ./*
 
 # What the API and the hub read, and nothing else.
-for f in ca.pem api-role-id api-secret-id hub-role-id hub-secret-id; do cp "$f" "$CLIENT/$f"; done
+for f in ca.pem api-role-id api-secret-id hub-role-id hub-secret-id api-client.pem api-client.key hub-client.pem hub-client.key; do cp "$f" "$CLIENT/$f"; done
 cd "$CLIENT"
 cat >api.env <<ENV
 RUNTIME_OPENBAO_ADDR=https://runtime-openbao:8200
@@ -87,6 +128,8 @@ RUNTIME_OPENBAO_MOUNT=runtime-kv
 RUNTIME_OPENBAO_CA_FILE=/certs/openbao/ca.pem
 RUNTIME_OPENBAO_ROLE_ID_FILE=/certs/openbao/api-role-id
 RUNTIME_OPENBAO_SECRET_ID_FILE=/certs/openbao/api-secret-id
+RUNTIME_OPENBAO_CLIENT_CERT_FILE=/certs/openbao/api-client.pem
+RUNTIME_OPENBAO_CLIENT_KEY_FILE=/certs/openbao/api-client.key
 ENV
 # The hub's side (RUNTIME_OPENBAO_* for apps/runtime, paths as its container sees them).
 cat >hub.env <<ENV
@@ -95,6 +138,8 @@ RUNTIME_OPENBAO_MOUNT=runtime-kv
 RUNTIME_OPENBAO_CA_FILE=/certs/openbao/ca.pem
 RUNTIME_OPENBAO_ROLE_ID_FILE=/certs/openbao/hub-role-id
 RUNTIME_OPENBAO_SECRET_ID_FILE=/certs/openbao/hub-secret-id
+RUNTIME_OPENBAO_CLIENT_CERT_FILE=/certs/openbao/hub-client.pem
+RUNTIME_OPENBAO_CLIENT_KEY_FILE=/certs/openbao/hub-client.key
 ENV
 chmod 600 ./*
 echo "OpenBao dev material written to $SERVER (server) and $CLIENT (API and hub); values were not printed"
