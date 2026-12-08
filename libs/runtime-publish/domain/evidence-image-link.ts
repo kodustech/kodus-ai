@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 
-import { evidenceKey, EVIDENCE_RETENTION_DAYS, type EvidenceSide } from '@libs/runtime/contracts/evidence';
+import { evidenceKey, EVIDENCE_RETENTION_DAYS, type EvidenceSide, InvalidEvidenceKeyError } from '@libs/runtime/contracts/evidence';
 import type { ProbeVerdict } from '@libs/runtime/run/run-state';
 
 // Public links to the screenshots of a browser probe, for the PR comment
@@ -141,7 +141,7 @@ export function screenshotPairOf(verdict: Pick<ProbeVerdict, 'lanes'>): Screensh
  * Throws for anything evidenceKey refuses (a step id that is no uuid).
  */
 export function screenshotEvidenceKey(scope: { organizationId: string; runId: string }, side: Exclude<EvidenceSide, 'setup'>, ref: ScreenshotRef): string {
-    if (!isEvidenceImageType(ref.type)) throw new Error('not an image evidence type');
+    if (!isEvidenceImageType(ref.type)) throw new InvalidEvidenceKeyError('not an image evidence type');
     return evidenceKey({ organizationId: scope.organizationId, runId: scope.runId, side, stepId: ref.stepId, type: ref.type });
 }
 

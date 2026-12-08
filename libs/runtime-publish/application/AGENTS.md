@@ -40,6 +40,7 @@ Files (9, tests apart): `check-publisher.ts`, `comment-publisher.ts`, `evidence-
 Imports these Runtime modules:
 
 - [`libs/runtime-publish/domain`](../domain/AGENTS.md)
+- [`libs/runtime/contracts`](../../runtime/contracts/AGENTS.md)
 - [`libs/runtime/run`](../../runtime/run/AGENTS.md)
 - [`libs/runtime/suite`](../../runtime/suite/AGENTS.md)
 

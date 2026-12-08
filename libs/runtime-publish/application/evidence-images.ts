@@ -1,5 +1,7 @@
 import { randomBytes } from 'crypto';
 
+import { InvalidEvidenceKeyError } from '@libs/runtime/contracts/evidence';
+
 import {
     contentTypeOfImage,
     EVIDENCE_IMAGE_TOKEN_BYTES,
@@ -62,8 +64,10 @@ export class EvidenceImageMinter implements EvidenceImagesPort {
             let key: string;
             try {
                 key = screenshotEvidenceKey(scope, side, ref);
-            } catch {
-                return undefined;
+            } catch (error) {
+                // A ref with no valid key (not an image type, a step id that is not a uuid) gets no link; anything else is a bug and is not hidden.
+                if (error instanceof InvalidEvidenceKeyError) return undefined;
+                throw error;
             }
             const token = mintEvidenceImageToken(this.random);
             links.push({

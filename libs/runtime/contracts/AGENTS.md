@@ -77,6 +77,7 @@ Imported by:
 - [`apps/runtime/src/worker/sandbox`](../../../apps/runtime/src/worker/sandbox/AGENTS.md)
 - [`apps/runtime/src/worker/setup`](../../../apps/runtime/src/worker/setup/AGENTS.md)
 - [`apps/runtime/src/worker/suite`](../../../apps/runtime/src/worker/suite/AGENTS.md)
+- [`libs/runtime-publish/application`](../../runtime-publish/application/AGENTS.md)
 - [`libs/runtime-publish/domain`](../../runtime-publish/domain/AGENTS.md)
 - [`libs/runtime-publish/infrastructure`](../../runtime-publish/infrastructure/AGENTS.md)
 - [`libs/runtime/api`](../api/AGENTS.md)

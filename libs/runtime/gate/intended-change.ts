@@ -1,3 +1,4 @@
+import { parsedJson } from '@libs/runtime/contracts/json-text';
 import { isDocumentation } from '@libs/runtime/entry-points/no-effect';
 
 import { type LeafChange, leafChanges } from '@libs/runtime/run/leaf-changes';
@@ -412,12 +413,8 @@ function explainAdditions(prOnly: readonly string[], base: Record<string, string
  */
 function explainAddedLeaves(field: string, base: string, pr: string, blocks: readonly ChangeBlock[]): IntendedChange[] | undefined {
     const container = (text: string) => {
-        try {
-            const v = JSON.parse(text);
-            return v !== null && typeof v === 'object';
-        } catch {
-            return false;
-        }
+        const parsed = parsedJson(text);
+        return parsed.ok && parsed.value !== null && typeof parsed.value === 'object';
     };
     if (!container(base) || !container(pr)) return undefined;
     const { leaves, truncated } = leafChanges(base, pr, field === 'json' ? {} : { prefix: field.slice('json.'.length) });

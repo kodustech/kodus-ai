@@ -79,6 +79,20 @@ describe('EvidenceImageMinter', () => {
         expect(store.rows.size).toBe(0);
     });
 
+    it('mints only the side whose step id is a valid key, and does not hide an error that is not an invalid key', async () => {
+        const store = new InMemoryEvidenceImageLinkStore();
+        const half: ScreenshotPair = { base: { stepId: '../../org-b', type: 'screenshot-1' }, pr: { stepId: PR_STEP, type: 'screenshot-1' } };
+        const minter = new EvidenceImageMinter(store, new FakeScreenshots({ 'orders-page': half }), API, () => NOW);
+        const images = await minter.imagesFor({ organizationId: ORG_A, runId: RUN, requestedAt: REQUESTED, probeIds: ['orders-page'] });
+        expect(Object.keys(images['orders-page'])).toEqual(['pr']);
+        expect(store.rows.size).toBe(1);
+
+        const broken = { toString: () => { throw new TypeError('not a string'); } } as unknown as string;
+        const bug: ScreenshotPair = { base: { stepId: broken, type: 'screenshot-1' } };
+        const failing = new EvidenceImageMinter(new InMemoryEvidenceImageLinkStore(), new FakeScreenshots({ 'orders-page': bug }), API, () => NOW);
+        await expect(failing.imagesFor({ organizationId: ORG_A, runId: RUN, requestedAt: REQUESTED, probeIds: ['orders-page'] })).rejects.toThrow(TypeError);
+    });
+
     it('mints nothing without the API public URL, without probes, or past the evidence retention', async () => {
         const store = new InMemoryEvidenceImageLinkStore();
         const screenshots = new FakeScreenshots({ 'orders-page': pair });

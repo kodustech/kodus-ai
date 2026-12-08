@@ -1,3 +1,4 @@
+import { InvalidEvidenceKeyError } from '@libs/runtime/contracts/evidence';
 import type { ProbeVerdict, ReplayLane } from '@libs/runtime/run';
 
 import {
@@ -74,7 +75,7 @@ describe('only screenshots get a public link', () => {
     it('the key is built for the given org and Run, and refuses a non-image type or a step that is no uuid', () => {
         const scope = { organizationId: 'org-a', runId: 'run-1' };
         expect(screenshotEvidenceKey(scope, 'pr', { stepId: PR_STEP, type: 'screenshot-3' })).toBe(`org-a/run-1/pr/${PR_STEP}/screenshot-3`);
-        expect(() => screenshotEvidenceKey(scope, 'pr', { stepId: PR_STEP, type: 'har' as any })).toThrow();
+        expect(() => screenshotEvidenceKey(scope, 'pr', { stepId: PR_STEP, type: 'har' as any })).toThrow(InvalidEvidenceKeyError);
         expect(() => screenshotEvidenceKey(scope, 'pr', { stepId: '../../org-b', type: 'screenshot-0' })).toThrow();
     });
 
