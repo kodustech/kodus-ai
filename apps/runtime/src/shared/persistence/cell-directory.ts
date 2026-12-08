@@ -137,6 +137,19 @@ export interface CellDirectory {
 export const DEFAULT_ORG_SHARED_CLAIM_CAP = 8;
 
 /**
+ * Slots of the org's shared cap a suite shard never takes: a Run needs two claims (base and PR) at once and holds the first
+ * while it waits for the second, so a suite that filled the cap left a Run's base held until the Run timed out in `capacity`
+ * (dev 2026-12-08, PR #3). Shards end on their own and wait for room; a Run's side does not give its other side back.
+ */
+export const RUN_PAIR_HEADROOM = 2;
+
+/** The cap a claim of this consumer is reserved under: a suite's leaves room for a Run's pair (at least 1). */
+export function sharedCapFor(consumer: string | undefined, cap: number | null): number | null {
+    if (cap === null || consumer !== 'suite') return cap;
+    return Math.max(1, cap - RUN_PAIR_HEADROOM);
+}
+
+/**
  * A connected cell that may serve the org ($1), not cordoned, bound to the key (the key placeholder) or, unless the
  * key is a template's, to nothing, in one of the pools (the pools placeholder, text[]; null: any pool). A cell bound
  * to a template key therefore takes only that template's setup: no unbound claim and no Run's key matches it.
@@ -323,7 +336,7 @@ export async function reserveCellFor(
     const size = [opts.size?.memoryMb ?? null, opts.size?.cpus ?? null];
     // 'any' (or none asked) filters nothing; a minimum names the isolations that satisfy it.
     const isolations = opts.isolation && opts.isolation !== 'any' ? [...isolationsSatisfying(opts.isolation)] : null;
-    const cap = opts.sharedClaimCap ?? null;
+    const cap = sharedCapFor(opts.consumer, opts.sharedClaimCap ?? null);
     // The Run's other side, once placed (or reserved), fixes the backend this side may run on.
     const sibling = opts.sameBackendAs?.length ? (await pool.query(SIBLING_BACKEND_SQL, [opts.sameBackendAs, orgId])).rows[0] : undefined;
     const backend = [sibling?.driver ?? null, sibling?.isolation ?? null];
