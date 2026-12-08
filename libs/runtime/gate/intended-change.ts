@@ -19,7 +19,8 @@ import { HTML_TEXT_FIELD } from './html-fields';
 // what the probe read, never a coincidence another line of the diff happens
 // to share. When in doubt the finding stays a regression:
 // - the status is never explained: a route that moves to another status is
-//   a regression whatever a line of the diff says;
+//   a regression whatever a line of the diff says (a query parameter the PR
+//   introduces is a separate rule, decideNewQueryParam, at the end);
 // - a literal must be distinctive: at least 4 characters with a letter, never
 //   a number, a boolean or null (a JSON value that is not a string is never
 //   explained);
@@ -725,4 +726,125 @@ export function leafSpelledByDiff(opts: { diff: readonly IntendedChangeDiffFile[
         if (oneWord && !key) return false;
         return explainPair(bl, pl, blocks, key) !== undefined;
     };
+}
+
+/**
+ * Where a row reads the request's query string: `req.query`, `ctx.query`,
+ * `searchParams`, Flask's `request.args`, Django's `request.GET`,
+ * `query_params`, Go's `Query("x")` and `URL.Query()`, Spring's
+ * `@RequestParam`, JAX-RS's `@QueryParam`, a servlet's `getParameter(`.
+ */
+const QUERY_READ = /\b(?:req|request|ctx|context)\.(?:query|args|GET|query_params)\b|\bsearchParams\b|\bQuery(?:Param)?\s*\(|@(?:RequestParam|QueryParam)\b|\bgetParameter\s*\(/;
+/** The whole query object handed on (`find(req.query)`): what reads it is code the diff may not show. Destructuring one name is not. */
+const WHOLE_QUERY = /\b(?:req|request|ctx|context)\.(?:query|args|GET|query_params)\b(?!\s*[.[])/;
+const DESTRUCTURED = /\}\s*=\s*(?:req|request|ctx|context)\.(?:query|args|GET|query_params)\b/;
+
+/** Whether one row of code reads `name` from the request's query string. */
+const readsQueryParam = (code: string, name: string) => QUERY_READ.test(code) && holds(code, name);
+const handsWholeQuery = (code: string) => WHOLE_QUERY.test(code) && !DESTRUCTURED.test(code);
+
+/** The query parameter names of a request path (`/a?x=1&y` gives x and y). */
+function queryParamsOf(request: string): string[] {
+    const at = request.indexOf('?');
+    if (at < 0) return [];
+    const query = request.slice(at + 1).split('#', 1)[0];
+    const names = query.split('&').map((pair) => {
+        const raw = pair.split('=', 1)[0];
+        try {
+            return decodeURIComponent(raw);
+        } catch {
+            return '';
+        }
+    });
+    return [...new Set(names.filter((n) => /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(n)))];
+}
+
+const isValidationRefusal = (status: string | undefined) => status === '400' || status === '422';
+const is2xx = (status: string | undefined) => status !== undefined && /^2\d\d$/.test(status);
+
+/**
+ * The added row, in a file the probed route is declared in, that starts
+ * reading `name` from the query string main never read there: no removed row
+ * of those files reads it, and in the file after the change every row that
+ * reads it, or that hands the whole query on, is an added row. Needs the
+ * file's content: without it, what main reads outside the hunks is unknown.
+ */
+function introducedQueryRead(name: string, files: readonly IntendedChangeDiffFile[]): { file: string; line: number } | undefined {
+    const blocks = changeBlocksOf(files, { additions: true });
+    if (blocks.some((b) => b.removed.some((r) => readsQueryParam(r, name) || handsWholeQuery(r)))) return undefined;
+    let found: { file: string; line: number } | undefined;
+    for (const f of files) {
+        if (f.content === undefined || explainsNothing(f.path)) continue;
+        const added = new Set(blocks.filter((b) => b.file === f.path).flatMap((b) => b.added.map((a) => a.line)));
+        const code = codeByLine(f.path, f.content);
+        for (let line = 1; line < code.length; line++) {
+            const reads = readsQueryParam(code[line], name);
+            if (!reads && !handsWholeQuery(code[line])) continue;
+            if (!added.has(line)) return undefined;
+            if (reads) found ??= { file: f.path, line };
+        }
+    }
+    return found;
+}
+
+/**
+ * A query parameter the PR introduces is new behavior, not a regression
+ * (calibration, a filter a PR adds and describes): main never read the
+ * parameter, so it answered the request as if the parameter were absent,
+ * and the PR refusing a value it does not take breaks nothing a caller relied
+ * on. A `behavior_change` finding is marked the PR's intended change, with
+ * the status on each side and the row that reads the parameter, only when
+ * all of these hold, and is otherwise returned unchanged:
+ *
+ * - the probe's request names a query parameter that an added row of a file
+ *   the probed route is declared in reads from the query string, that no
+ *   removed row reads, and that no kept row of that file reads (the file's
+ *   content came with the diff; none of its kept rows hands the whole query
+ *   to other code either: `introducedQueryRead`);
+ * - the PR's description or title names it as a query (`?name=` or `&name=`);
+ * - every healthy base round answered 2xx and every healthy PR round 400 or
+ *   422: the PR refused the request before its other code ran, so a break of
+ *   the request without the parameter cannot hide behind this one (another
+ *   answer, a 404 or a 5xx, stays the finding it was).
+ *
+ * Code the route reaches in other files is not read: a middleware that read
+ * the parameter on main would be missed, which the refusal rule keeps narrow.
+ */
+export function decideNewQueryParam<D extends GateDecision>(
+    decision: D,
+    steps: GateStep[],
+    opts: {
+        diff: readonly IntendedChangeDiffFile[];
+        /** The changed files the probed route is declared in, as for decideIntendedChange. */
+        reachableFiles: readonly string[];
+        /** The probe's request path, with its query. */
+        request?: string;
+        /** The PR's description and title: untrusted, only ever a further condition. */
+        description?: string;
+    },
+): D {
+    if (decision.kind !== 'verdict' || decision.verdict !== 'finding' || decision.findingKind !== 'behavior_change' || decision.intendedChange) return decision;
+    if (!decision.differingFields.includes('status')) return decision;
+    const names = queryParamsOf(opts.request ?? '');
+    if (!names.length || !opts.description) return decision;
+    const observer = steps.filter((s) => s.executor === 'observer' && s.transport === 'ok' && s.vmHealth === 'ok' && !s.timedOut);
+    const base = observer.filter((s) => s.side === 'base');
+    const pr = observer.filter((s) => s.side === 'pr');
+    if (!base.length || !pr.length) return decision;
+    if (!base.every((s) => is2xx(s.fields.status)) || !pr.every((s) => isValidationRefusal(s.fields.status))) return decision;
+    const reachable = new Set(opts.reachableFiles);
+    const files = opts.diff.filter((f) => reachable.has(f.path));
+    for (const name of names) {
+        if (!new RegExp(`[?&]${escapeRegExp(name)}=`).test(opts.description)) continue;
+        const at = introducedQueryRead(name, files);
+        if (!at) continue;
+        const mainSays = base[0].fields.status!;
+        const prSays = pr[0].fields.status!;
+        return {
+            ...decision,
+            reason: `main ignores the query parameter "${name}" and the PR, which reads it at ${at.file}:${at.line} and describes it, refuses this value (${prSays}): new behavior, not a regression`,
+            intendedChange: [{ field: 'status', base: mainSays, pr: prSays, ...at }],
+        } as D;
+    }
+    return decision;
 }

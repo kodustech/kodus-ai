@@ -6,6 +6,7 @@ import {
     decideIntendedChange,
     leafSpelledByDiff,
     decideNewEndpoint,
+    decideNewQueryParam,
     browserIntentChecksFor,
     decideBrowserIntent,
     decideStatedIntent,
@@ -146,11 +147,21 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
         const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff });
         // A difference the diff's own lines spell out is the PR's intended change, never a regression (decideIntendedChange):
         // only lines of the file the covered route is declared in, never the agent's mapping (via) nor any other file.
-        const intended = decideIntendedChange(added, steps, {
+        const spelled = decideIntendedChange(added, steps, {
             diff: req.diff,
             reachableFiles: routeFilesOf(t.entryPoints, entryPoint),
             ...(planned.probe.spec.kind === 'browser' ? { browserStepKinds: browserStepKindsOf(planned.probe.spec.steps) } : {}),
         });
+        // A query parameter main never read, which the PR starts reading and describes, and refuses a value of: new behavior (decideNewQueryParam).
+        const intended =
+            planned.probe.spec.kind === 'http'
+                ? decideNewQueryParam(spelled, steps, {
+                      diff: req.diff,
+                      reachableFiles: routeFilesOf(t.entryPoints, entryPoint),
+                      request: planned.probe.spec.path,
+                      description: [req.pullRequest.title, req.pullRequest.description].filter(Boolean).join('\n'),
+                  })
+                : spelled;
         const decision = skewedByIdentity(intended, planned.probe, ready.identityMismatch);
         const intendedChange = decision.intendedChange?.map((c) => ({ ...c, base: redactPatterns(c.base).text, pr: redactPatterns(c.pr).text }));
         // What was sent, from the typed spec: shown on the comment and the page, never coverage.

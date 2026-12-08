@@ -1614,6 +1614,75 @@ describe("a difference the PR's diff spells out (demo-nextjs#2)", () => {
     });
 });
 
+describe('a query parameter the PR introduces, describes and refuses a value of', () => {
+    // Main never reads `status` on GET /orders, so it answers the list; the PR starts filtering by it,
+    // says so in its description, and refuses a status it does not know. New behavior, never a regression.
+    const CONTROLLER = [
+        "@Controller('orders')",
+        'export class OrdersController {',
+        '    @Get()',
+        "    list(@Query('status') status?: string) {",
+        "        if (status !== undefined && !STATUSES.includes(status)) throw new BadRequestException('status must be one of placed, paid');",
+        '        return this.orders.list(status);',
+        '    }',
+        '}',
+    ].join('\n');
+    const PATCH = [
+        '@@ -3,4 +3,5 @@',
+        '     @Get()',
+        '-    list() {',
+        '-        return this.orders.list();',
+        "+    list(@Query('status') status?: string) {",
+        "+        if (status !== undefined && !STATUSES.includes(status)) throw new BadRequestException('status must be one of placed, paid');",
+        '+        return this.orders.list(status);',
+        '     }',
+    ].join('\n');
+    const FILE = 'src/orders/orders.controller.ts';
+    const http = (status: number, body: string) => ({ http: { status, headers: {}, body } });
+    const PROBE = {
+        entryPoint: 'GET /orders',
+        probe: {
+            id: 'orders-unknown-status',
+            purpose: 'an unknown status on GET /orders',
+            expected: '200',
+            compare: ['status', 'json'],
+            spec: { kind: 'http', target: { service: 'web', port: 3000 }, method: 'GET', path: '/orders?status=refunded', timeoutMs: 120000 },
+        },
+    };
+    const run = async (description?: string) => {
+        const fake = new FakeEnvironmentRuntime({
+            shop: {
+                ...SCENARIOS.shop,
+                probes: { 'orders-unknown-status': { base: () => http(200, '[{"id":1,"item":"lamp"}]'), pr: () => http(400, '{"error":"status must be one of placed, paid"}') } },
+            },
+        });
+        const h = inMemoryRunDeps({ env: fake });
+        const base = shopRunRequest();
+        const req = shopRunRequest({ diff: [{ path: FILE, patch: PATCH, content: CONTROLLER }], pullRequest: { ...base.pullRequest, description } });
+        jest.spyOn(h.deps.agent, 'plan').mockResolvedValue({ probes: [PROBE as any], tests: [], claims: [], rejected: [], cannotProve: [], explored: 0 });
+        await seed(h.projection, req);
+        const result = await runRuntimeRun(req, h.deps);
+        const probe = (await h.projection.get(req.runId))!.probes!.find((p) => p.probeId === 'orders-unknown-status')!;
+        return { result, probe };
+    };
+
+    it('is the intended change, with the status on each side and the row that reads the parameter', async () => {
+        const { result, probe } = await run('Order status: `GET /orders?status=` filters the list.');
+        expect(result.state).not.toBe('regression');
+        expect(probe).toMatchObject({
+            verdict: 'finding',
+            intent: 'intended',
+            intendedChange: [{ field: 'status', base: '200', pr: '400', file: FILE, line: 4 }],
+        });
+    });
+
+    it('stays a regression when the description never names the parameter', async () => {
+        const { result, probe } = await run('Orders can now be filtered.');
+        expect(result).toMatchObject({ state: 'regression', conclusion: 'failure' });
+        expect(probe.intendedChange).toBeUndefined();
+    });
+});
+
 describe('a changed page served by a service the recipe does not expose', () => {
     const VUE = '<template>\n  <p>Welcome back</p>\n</template>\n';
     const PATCH = '@@ -1,3 +1,3 @@\n <template>\n-  <p>Welcome</p>\n+  <p>Welcome back</p>\n </template>';

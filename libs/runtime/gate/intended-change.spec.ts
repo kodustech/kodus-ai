@@ -1,7 +1,7 @@
 import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 
 import { decideProbe, type GateDecision, type GateStep } from './gate';
-import { browserStepKindsOf, changeBlocksOf, decideIntendedChange, leafSpelledByDiff } from './intended-change';
+import { browserStepKindsOf, changeBlocksOf, decideIntendedChange, decideNewQueryParam, leafSpelledByDiff } from './intended-change';
 import { normalizeFields } from './probe-fields';
 
 // A difference the PR's diff spells out is the change it means, not a
@@ -436,6 +436,130 @@ describe('decideIntendedChange: fields the diff adds (kr-shop #50 shape)', () =>
         expect(spelled({ path: '[0].stage', kind: 'removed', base: '"placed"' })).toBe(false);
         expect(spelled({ path: '[2]', kind: 'added', pr: '{}' })).toBe(false);
         expect(spelled({ path: '[0].note', kind: 'added', pr: '"x"' })).toBe(false);
+    });
+});
+
+// A query parameter main never reads: main answers the request as if the
+// parameter were absent. A PR that starts reading it, and refuses a value it
+// does not take, adds behavior; it breaks nothing a caller relied on.
+describe('decideNewQueryParam: a query parameter the diff introduces and the description names', () => {
+    const LISTINGS = 'src/routes/listings.js';
+    const contentOf = (rows: string[]) => rows.join('\n');
+    const ROUTE_ROWS = [
+        "const { Router } = require('express');",
+        "const db = require('../db');",
+        '',
+        'const router = Router();',
+        "const KINDS = ['new', 'used'];",
+        '',
+        "router.get('/listings', async (req, res) => {",
+        '    const { kind } = req.query;',
+        "    if (kind !== undefined && !KINDS.includes(kind)) return res.status(400).json({ error: `kind must be one of ${KINDS.join(', ')}` });",
+        "    const { rows } = await db.query('SELECT id, title FROM listings ORDER BY id');",
+        '    res.json(rows);',
+        '});',
+        '',
+        'module.exports = router;',
+    ];
+    const PATCH = [
+        '@@ -4,6 +4,9 @@',
+        ' const router = Router();',
+        "+const KINDS = ['new', 'used'];",
+        ' ',
+        "-router.get('/listings', async (_req, res) => {",
+        "+router.get('/listings', async (req, res) => {",
+        '+    const { kind } = req.query;',
+        "+    if (kind !== undefined && !KINDS.includes(kind)) return res.status(400).json({ error: `kind must be one of ${KINDS.join(', ')}` });",
+        "     const { rows } = await db.query('SELECT id, title FROM listings ORDER BY id');",
+        '     res.json(rows);',
+        ' });',
+    ].join('\n');
+    const DIFF = [{ path: LISTINGS, patch: PATCH, content: contentOf(ROUTE_ROWS) }];
+    const DESCRIPTION = 'Listings by kind: `GET /listings?kind=` filters the list.';
+    const MAIN = { status: '200', json: '[{"id":1,"title":"lamp"},{"id":2,"title":"desk"}]' };
+    const REFUSED = { status: '400', 'json.error': '"kind must be one of new, used"' };
+    const decide = (
+        pr: Record<string, string> = REFUSED,
+        opts: Partial<Parameters<typeof decideNewQueryParam>[2]> = {},
+        base: Record<string, string> = MAIN,
+    ) => {
+        const steps = rounds(base, pr);
+        const decision = gate(steps);
+        expect(decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        return { decision, d: decideNewQueryParam(decision, steps, { diff: DIFF, reachableFiles: [LISTINGS], request: '/listings?kind=refurbished', description: DESCRIPTION, ...opts }) };
+    };
+
+    it('main answers as if the parameter were absent, the PR refuses a value it does not take: the change the PR means, with the row that reads it', () => {
+        const { d } = decide();
+        expect(d.verdict).toBe('finding');
+        expect(d.intendedChange).toEqual([{ field: 'status', base: '200', pr: '400', file: LISTINGS, line: 8 }]);
+        expect(d.reason).toBe('main ignores the query parameter "kind" and the PR, which reads it at src/routes/listings.js:8 and describes it, refuses this value (400): new behavior, not a regression');
+    });
+
+    it('a 422 refusal and a parameter among others the PR also introduces', () => {
+        const { d } = decide({ ...REFUSED, status: '422' }, { request: '/listings?kind=refurbished&utm=x' });
+        expect(d.intendedChange).toEqual([{ field: 'status', base: '200', pr: '422', file: LISTINGS, line: 8 }]);
+    });
+
+    describe('stays a regression', () => {
+        const unchanged = (...args: Parameters<typeof decide>) => {
+            const { decision, d } = decide(...args);
+            expect(d).toBe(decision);
+        };
+
+        it('the description never names the parameter as a query', () => {
+            unchanged(REFUSED, { description: 'Listings can be filtered by kind.' });
+            unchanged(REFUSED, { description: undefined });
+        });
+
+        it('the file content did not come with the diff: what main reads outside the hunk is unknown', () => {
+            unchanged(REFUSED, { diff: [{ path: LISTINGS, patch: PATCH }] });
+        });
+
+        it('main already reads the parameter on a row the diff keeps', () => {
+            const patch = [
+                '@@ -7,4 +7,5 @@',
+                " router.get('/listings', async (req, res) => {",
+                '     const { kind } = req.query;',
+                "+    if (kind !== undefined && !KINDS.includes(kind)) return res.status(400).json({ error: `kind must be one of ${KINDS.join(', ')}` });",
+                "     const { rows } = await db.query('SELECT id, title FROM listings ORDER BY id');",
+            ].join('\n');
+            unchanged(REFUSED, { diff: [{ path: LISTINGS, patch, content: contentOf(ROUTE_ROWS) }] });
+        });
+
+        it('main read the parameter on a row the diff rewrites (a moved read)', () => {
+            const patch = PATCH.replace("-router.get('/listings', async (_req, res) => {", "-router.get('/listings', async (_req, res) => {\n-    const kind = req.query.kind;");
+            unchanged(REFUSED, { diff: [{ path: LISTINGS, patch, content: contentOf(ROUTE_ROWS) }] });
+        });
+
+        it('main hands the whole query to code the diff does not show', () => {
+            const rows = [...ROUTE_ROWS];
+            rows[9] = '    const rows = await listings.find(req.query);';
+            const patch = PATCH.replace("     const { rows } = await db.query('SELECT id, title FROM listings ORDER BY id');", '     const rows = await listings.find(req.query);');
+            unchanged(REFUSED, { diff: [{ path: LISTINGS, patch, content: contentOf(rows) }] });
+        });
+
+        it('the PR answers the request instead of refusing it (another list, or a 5xx)', () => {
+            unchanged({ status: '200', json: '[{"id":2,"title":"desk"}]' });
+            unchanged({ status: '500', 'json.error': '"boom"' });
+            unchanged({ status: '404', 'json.error': '"not found"' });
+        });
+
+        it('main did not answer the request with a 2xx', () => {
+            unchanged(REFUSED, {}, { status: '401', 'json.error': '"login"' });
+        });
+
+        it('the request carries no query, or only a parameter the diff does not introduce', () => {
+            unchanged(REFUSED, { request: '/listings' });
+            unchanged(REFUSED, { request: '/listings?page=2', description: `${DESCRIPTION} \`?page=\` too.` });
+        });
+
+        it('the read is in a file the probed route is not declared in, or only in a comment', () => {
+            unchanged(REFUSED, { reachableFiles: ['src/routes/other.js'] });
+            const rows = ROUTE_ROWS.map((r) => (r === '    const { kind } = req.query;' ? '    // const { kind } = req.query;' : r));
+            const patch = PATCH.replace('+    const { kind } = req.query;', '+    // const { kind } = req.query;');
+            unchanged(REFUSED, { diff: [{ path: LISTINGS, patch, content: contentOf(rows) }] });
+        });
     });
 });
 
