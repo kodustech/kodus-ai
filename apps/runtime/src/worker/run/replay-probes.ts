@@ -267,12 +267,14 @@ const checkOf = (p: IntentProbe): StatedIntentCheck => ({ probeId: p.probe.id, i
  * regression. Every other one is replayed like a planned probe, at the indexes
  * after the plan's and the kept checks', with the default stability policy
  * and never written to the history; a failed assertion makes it an
- * `intent_mismatch`, which never fails the check.
+ * `intent_mismatch`, which never fails the check. A rule-only intent (its
+ * request needs data made first) is never played: it only lends its
+ * assertions to the planned probes of its route, below.
  */
 export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: TestedRun, securityOf: (claimId: string) => Promise<string | undefined>): Promise<void> {
     const { deps, req, canaries } = run;
-    if (!t.intentProbes.length) return;
-    await phase(deps, req, 'intent_probes', { probes: t.intentProbes.length });
+    if (!t.intentProbes.length && !t.intentRules.length) return;
+    if (t.intentProbes.length) await phase(deps, req, 'intent_probes', { probes: t.intentProbes.length });
     const firstIndex = t.plan.probes.length + (req.keptChecks?.length ?? 0);
     const policy = stabilityPolicyFor([]);
     for (const [i, ip] of t.intentProbes.entries()) {
@@ -358,7 +360,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
     for (const [index, planned] of t.plan.probes.entries()) {
         const v = t.verdicts[index];
         if (!v || v.probeId !== planned.probe.id) continue;
-        const { checks, explainOnly } = statedIntentChecksFor({ probe: planned.probe, entryPoint: v.entryPoint }, t.intentProbes, failedIntents);
+        const { checks, explainOnly } = statedIntentChecksFor({ probe: planned.probe, entryPoint: v.entryPoint }, t.intentProbes, failedIntents, t.intentRules);
         if (!checks.length) continue;
         const ids = new Set([...(v.baseStepIds ?? []), ...(v.prStepIds ?? [])]);
         const steps = t.allSteps.filter((s) => ids.has(s.stepId));

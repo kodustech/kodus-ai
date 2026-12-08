@@ -16,7 +16,7 @@ import { redactPatterns } from '@libs/runtime/redaction';
 
 export const INTENT_AUTHOR_AGENT_ID = 'runtime-intent-author';
 /** Its prompt and checks: a Run records it. Change it with any change to what the author is told or allowed. */
-export const INTENT_AUTHOR_VERSION = 'intent-author-2026-11-27.1';
+export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-08.1';
 
 export const INTENT_AUTHOR_LIMITS = {
     maxProbes: 8,
@@ -284,6 +284,16 @@ export interface CheckedIntentProbes {
     probes: IntentProbe[];
     /** What the checks refused, with why (schema messages, never the PR's text). */
     dropped: { reason: string }[];
+    /**
+     * Rule-only intents (docs/runtime/intent-oracle.md "Rule-only intents"): a
+     * probe refused to play only because its request sends a value its source
+     * never gives (the data must be made first, `/carts/{{cart_id}}/items`). It
+     * is also in `dropped`. Never played and never a mismatch: the gate only
+     * lends its assertions to planned probes of its method and route
+     * (`statedIntentChecksFor`). Ids `intent-rule-<n>`. Never from Kody's
+     * summary, which explains nothing. Absent when there is none.
+     */
+    rules?: IntentProbe[];
 }
 
 /**
@@ -298,6 +308,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
     if (!answer.success) return { probes: [], dropped: [{ reason: 'the answer is not the JSON object asked for' }] };
     const sources = new Map(statedIntentSources(input).map((s) => [s.source, normalized(s.text)]));
     const probes: IntentProbe[] = [];
+    const rules: IntentProbe[] = [];
     const dropped: { reason: string }[] = [];
     const items = answer.data.probes;
     if (items.length > INTENT_AUTHOR_LIMITS.maxProbes) dropped.push({ reason: `probes: only the first ${INTENT_AUTHOR_LIMITS.maxProbes} are kept` });
@@ -330,37 +341,54 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
             dropped.push({ reason: `${at}: no assertion left` });
             continue;
         }
+        const intent: StatedIntent = { quote: quoted, source: source as StatedIntent['source'] };
         const invented = assertions.every(isRouteInvariant) ? undefined : inventedValue(request, sourceText, input);
         if (invented) {
             dropped.push({ reason: `${at}: its request sends ${invented.key}=${invented.value.slice(0, 60)}, which its source never gives` });
+            // The sentence is the PR's own: kept as a rule the gate may only lend, never played (it cannot make the data).
+            if (source !== KODY_SUMMARY_SOURCE) {
+                const rule = intentProbeOf(`intent-rule-${rules.length + 1}`, request, intent, assertions, input.target);
+                if (typeof rule !== 'string') rules.push(rule);
+            }
             continue;
         }
-        const body = request.body === undefined ? undefined : typeof request.body === 'string' ? request.body : JSON.stringify(request.body);
-        const hasType = Object.keys(request.headers ?? {}).some((k) => k.toLowerCase() === 'content-type');
-        const headers = body !== undefined && !hasType ? { ...(request.headers ?? {}), 'Content-Type': 'application/json' } : request.headers;
-        const id = `intent-${probes.length + 1}`;
-        const probe = ProbeSchema.safeParse({
-            id,
-            origin: 'agent',
-            purpose: 'what the pull request says it does',
-            expected: quoted.slice(0, 2_048),
-            compare: ['status', 'json'],
-            spec: {
-                kind: 'http',
-                target: input.target,
-                method: request.method,
-                path: request.path,
-                ...(headers && Object.keys(headers).length ? { headers } : {}),
-                ...(body !== undefined ? { body } : {}),
-                timeoutMs: INTENT_AUTHOR_LIMITS.timeoutMs,
-            },
-        });
-        if (!probe.success) {
-            dropped.push({ reason: `${at}: ${probe.error.issues[0]?.message ?? 'invalid request'}` });
+        const built = intentProbeOf(`intent-${probes.length + 1}`, request, intent, assertions, input.target);
+        if (typeof built === 'string') {
+            dropped.push({ reason: `${at}: ${built}` });
             continue;
         }
-        const intent: StatedIntent = { quote: quoted, source: source as StatedIntent['source'] };
-        probes.push({ probe: probe.data, entryPoint: `${request.method} ${request.path.split('?')[0]}`, intent, intentAssertions: assertions });
+        probes.push(built);
     }
-    return { probes, dropped };
+    return { probes, dropped, ...(rules.length ? { rules } : {}) };
+}
+
+/** One intent probe as the observer sends it, its sentence and assertions beside it; else why its request is refused. */
+function intentProbeOf(
+    id: string,
+    request: z.infer<typeof ItemSchema>['request'],
+    intent: StatedIntent,
+    assertions: IntentAssertion[],
+    target: IntentAuthorInput['target'],
+): IntentProbe | string {
+    const body = request.body === undefined ? undefined : typeof request.body === 'string' ? request.body : JSON.stringify(request.body);
+    const hasType = Object.keys(request.headers ?? {}).some((k) => k.toLowerCase() === 'content-type');
+    const headers = body !== undefined && !hasType ? { ...(request.headers ?? {}), 'Content-Type': 'application/json' } : request.headers;
+    const probe = ProbeSchema.safeParse({
+        id,
+        origin: 'agent',
+        purpose: 'what the pull request says it does',
+        expected: intent.quote.slice(0, 2_048),
+        compare: ['status', 'json'],
+        spec: {
+            kind: 'http',
+            target,
+            method: request.method,
+            path: request.path,
+            ...(headers && Object.keys(headers).length ? { headers } : {}),
+            ...(body !== undefined ? { body } : {}),
+            timeoutMs: INTENT_AUTHOR_LIMITS.timeoutMs,
+        },
+    });
+    if (!probe.success) return probe.error.issues[0]?.message ?? 'invalid request';
+    return { probe: probe.data, entryPoint: `${request.method} ${request.path.split('?')[0]}`, intent, intentAssertions: assertions };
 }

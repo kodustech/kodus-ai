@@ -31,6 +31,8 @@ export interface StatedIntentCheck {
     assertions: IntentAssertion[];
     /** Written for another request of the route (`statedIntentChecksFor`): it may explain this one, never flag it. */
     lent?: boolean;
+    /** From a rule-only intent (never played, its request needs data made first): always lent, never counted as played. */
+    ruleOnly?: true;
 }
 
 /** What one intent probe's assertions did on the PR side's rounds. */
@@ -46,6 +48,8 @@ export interface StatedIntentResult {
     rounds: number;
     /** Each assertion that failed, on the first PR round it failed. */
     failures: Array<{ assertion: string; expected: string; received: string }>;
+    /** Lent by a rule-only intent: it explained, it was not played. */
+    ruleOnly?: true;
 }
 
 type VerdictLike = { verdict: Verdict; reason: string; findingKind?: FindingKind; differingFields?: string[]; maskedFields?: string[]; intendedChange?: unknown };
@@ -149,7 +153,17 @@ function evaluate(check: StatedIntentCheck, answers: IntentAnswer[]): StatedInte
         else if (outcomes.some((o) => o.outcome === 'inconclusive')) inconclusive++;
         else held++;
     }
-    return { probeId: check.probeId, quote: check.intent.quote, source: check.intent.source, assertions: check.assertions.length, held, inconclusive, rounds: answers.length, failures };
+    return {
+        probeId: check.probeId,
+        quote: check.intent.quote,
+        source: check.intent.source,
+        assertions: check.assertions.length,
+        held,
+        inconclusive,
+        rounds: answers.length,
+        failures,
+        ...(check.ruleOnly ? { ruleOnly: true as const } : {}),
+    };
 }
 
 const isBodyField = (f: string) => f === 'json' || f.startsWith('json.') || f.startsWith('html.') || f.startsWith('body.');
@@ -408,6 +422,22 @@ type IntentProbeLike = { probe: Probe; intent: StatedIntent; intentAssertions: I
 
 const checkOf = (p: IntentProbeLike, assertions = p.intentAssertions): StatedIntentCheck => ({ probeId: p.probe.id, intent: p.intent, assertions });
 
+/** A whole `{{name}}` segment: a value the request needs made first (a cart's id), written by the intent author. */
+const PLACEHOLDER = /^\{\{[^/{}]+\}\}$/;
+
+/**
+ * The route shape of an intent probe's path, as `routeShapeOf` reads a concrete
+ * one, with each whole `{{name}}` segment read as one path parameter: it then
+ * matches `POST /carts/:id/items` (a parameter takes any one segment) and never
+ * a literal segment (`/carts/mine/items`) or another depth.
+ */
+export function intentRouteOf(path: string): string {
+    return routeShapeOf(path)
+        .split('/')
+        .map((s) => (PLACEHOLDER.test(s) ? ':id' : s))
+        .join('/');
+}
+
 const queryKeys = (path: string) => [...new Set(new URLSearchParams(path.split('?')[1] ?? '').keys())].sort().join('&');
 const bodyKeys = (body: string | undefined) => {
     const r = parsed(body);
@@ -434,15 +464,21 @@ function sameRequestShape(a: Probe, b: Probe): boolean {
  * A probe with an intent probe of its own request still gets the route's rules
  * of the others: one sentence may read `unitPrice` there and another state
  * `total` for every order (kr-shop #12, release v1f). `failed` holds the intent
- * probes whose assertions failed on their own request.
+ * probes whose assertions failed on their own request. `rules` are the
+ * rule-only intents (`checkIntentProbes` `rules`): sentences of the PR whose
+ * request needs data made first (`/carts/{{cart_id}}/items`), never played;
+ * they only ever lend, through the same rules as the others, and their checks
+ * carry `ruleOnly`.
  */
 export function statedIntentChecksFor(
     planned: { probe: Probe; entryPoint: string },
     intents: readonly IntentProbeLike[],
     failed: ReadonlySet<string> = new Set(),
+    rules: readonly IntentProbeLike[] = [],
 ): { checks: StatedIntentCheck[]; explainOnly: boolean } {
+    // A rule-only intent is never a twin, even of the very request it names: it was never played, so it only explains.
     const twins = intents.filter((ip) => sameHttpRequest(planned.probe, ip.probe));
-    const routeRules = routeRulesFor(planned, intents, twins, failed);
+    const routeRules = routeRulesFor(planned, [...intents, ...rules], twins, failed, new Set(rules));
     if (twins.length) return { checks: [...twins.map((ip) => checkOf(ip)), ...routeRules], explainOnly: false };
     return { checks: routeRules, explainOnly: true };
 }
@@ -459,13 +495,19 @@ export function statedIntentChecksFor(
  * Never when a sentence of the route failed on its own request: a PR that
  * refuses `keyboard` would answer the refusal's message too.
  */
-function routeRulesFor(planned: { probe: Probe; entryPoint: string }, intents: readonly IntentProbeLike[], twins: readonly IntentProbeLike[], failed: ReadonlySet<string>): StatedIntentCheck[] {
+function routeRulesFor(
+    planned: { probe: Probe; entryPoint: string },
+    intents: readonly IntentProbeLike[],
+    twins: readonly IntentProbeLike[],
+    failed: ReadonlySet<string>,
+    ruleOnly: ReadonlySet<IntentProbeLike>,
+): StatedIntentCheck[] {
     if (planned.probe.spec.kind !== 'http' || planned.entryPoint === 'unmapped') return [];
     const route = planned.entryPoint;
     const method = planned.probe.spec.method;
     const onRoute = intents
         .filter((ip) => ip.probe.spec.kind === 'http' && ip.probe.spec.method === method)
-        .filter((ip) => requestMatchesEntryPoint(route, { method, route: routeShapeOf((ip.probe.spec as { path: string }).path) }));
+        .filter((ip) => requestMatchesEntryPoint(route, { method, route: intentRouteOf((ip.probe.spec as { path: string }).path) }));
     const sameShape = onRoute.filter((ip) => sameRequestShape(planned.probe, ip.probe));
     const statuses = new Set(sameShape.flatMap((ip) => ip.intentAssertions.flatMap((a) => (a.kind === 'status' ? [a.status] : []))));
     const lendStatus = statuses.size === 1;
@@ -476,6 +518,6 @@ function routeRulesFor(planned: { probe: Probe; entryPoint: string }, intents: r
         isRouteInvariant(a) || (a.kind === 'status' && sameShape.includes(ip) && (lendStatus || refusal(ip))) || (a.kind === 'includes' && refusal(ip));
     return onRoute
         .filter((ip) => !twins.includes(ip))
-        .map((ip) => ({ ...checkOf(ip, ip.intentAssertions.filter((a) => lent(ip, a))), lent: true }))
+        .map((ip) => ({ ...checkOf(ip, ip.intentAssertions.filter((a) => lent(ip, a))), lent: true, ...(ruleOnly.has(ip) ? { ruleOnly: true as const } : {}) }))
         .filter((c) => c.assertions.length > 0);
 }

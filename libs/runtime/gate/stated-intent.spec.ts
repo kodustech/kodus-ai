@@ -1,4 +1,4 @@
-import { IntentAssertionSchema, type IntentAssertion } from '@libs/runtime/contracts/probe-assertions';
+import { IntentAssertionSchema, type IntentAssertion, type StatedIntent } from '@libs/runtime/contracts/probe-assertions';
 import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 
 import { decideNewEndpoint, decideProbe, type GateDecision, type GateStep } from './gate';
@@ -632,5 +632,101 @@ describe("a sentence of Kody's own summary (used when the PR body held nothing e
         const out = decideStatedIntent(decision, steps, [said], { mismatch: true, pinnedImageId: IMAGE });
         expect(out.decision.verdict).toBe('intent_mismatch');
         expect(out.statedIntents[0].source).toBe('kody-summary');
+    });
+});
+
+describe('a rule-only intent: a quoted sentence whose request needs data made first (kr-shop #50)', () => {
+    // The author wrote the stock sentence for `POST /carts/{{cart_id}}/items`: a cart must exist first, which an intent
+    // probe cannot make, so it is never played. Its assertions are lent to the planner's probes of that route.
+    const STOCK = 'Stock: products carry `stock`; adding more than what is left answers 409 with `available`.';
+    const ruleOnly = (path: string, body: unknown, quote: string, ...assertions: unknown[]) => ({
+        probe: probe('intent-rule-1', path.startsWith('/orders') ? 'GET' : 'POST', path, body),
+        intent: { quote, source: 'description' } as StatedIntent,
+        intentAssertions: assertions.map(assertion),
+    });
+    const stock = ruleOnly('/carts/{{cart_id}}/items', { productId: 1, quantity: 5 }, STOCK, { kind: 'status', status: 409 });
+    const cartStockLimit = probe('cart-stock-limit', 'POST', '/carts/7/items', { productId: 1, quantity: 50 });
+    const decideWith = (planned: Probe, entryPoint: string, rules: ReturnType<typeof ruleOnly>[], base: Answer, pr: Answer) => {
+        const { checks, explainOnly } = statedIntentChecksFor({ probe: planned, entryPoint }, [], new Set(), rules);
+        const { decision, steps } = replay(planned, base, pr);
+        return { explainOnly, checks, before: decision, ...decideStatedIntent(decision, steps, checks, { mismatch: false, pinnedImageId: IMAGE }) };
+    };
+
+    it("lends its status to the planner's probe of the same route and request shape: 201 → 409 with `available` is a described change", () => {
+        const out = decideWith(cartStockLimit, 'POST /carts/:id/items', [stock], { status: 201, body: { id: 7, items: [{ productId: 1, quantity: 50 }] } }, { status: 409, body: { error: 'not enough stock', available: 3 } });
+        expect(out.explainOnly).toBe(true);
+        expect(out.checks).toEqual([{ probeId: 'intent-rule-1', intent: { quote: STOCK, source: 'description' }, assertions: [assertion({ kind: 'status', status: 409 })], lent: true, ruleOnly: true }]);
+        expect(out.before).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        expect(out.decision.verdict).toBe('described_change');
+        expect(out.statedIntents).toEqual([expect.objectContaining({ probeId: 'intent-rule-1', quote: STOCK, held: 1, failures: [], ruleOnly: true })]);
+    });
+
+    it('its `{{cart_id}}` segment stands for one path parameter: it matches `POST /carts/:id/items`, never a literal segment or another depth', () => {
+        expect(statedIntentChecksFor({ probe: cartStockLimit, entryPoint: 'POST /carts/:id/items' }, [], new Set(), [stock]).checks).toHaveLength(1);
+        expect(statedIntentChecksFor({ probe: cartStockLimit, entryPoint: 'POST /carts/{cartId}/items' }, [], new Set(), [stock]).checks).toHaveLength(1);
+        const mine = probe('cart-mine', 'POST', '/carts/mine/items', { productId: 1, quantity: 50 });
+        expect(statedIntentChecksFor({ probe: mine, entryPoint: 'POST /carts/mine/items' }, [], new Set(), [stock]).checks).toEqual([]);
+        const deeper = probe('cart-item', 'POST', '/carts/7/items/1', { productId: 1, quantity: 50 });
+        expect(statedIntentChecksFor({ probe: deeper, entryPoint: 'POST /carts/:id/items/:itemId' }, [], new Set(), [stock]).checks).toEqual([]);
+    });
+
+    it('a rule-only intent is never a twin: on the very request it was written for, it only explains and a failure is never recorded', () => {
+        const same = ruleOnly('/carts/7/items', { productId: 1, quantity: 50 }, STOCK, { kind: 'status', status: 409 });
+        const out = decideWith(cartStockLimit, 'POST /carts/:id/items', [same], { status: 201, body: { id: 7 } }, { status: 201, body: { id: 7, quantity: 51 } });
+        expect(out.explainOnly).toBe(true);
+        expect(out.decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        expect(out.statedIntents).toEqual([]);
+    });
+
+    it("a rule-only intent of Kody's own summary explains nothing", () => {
+        const summary = { ...stock, intent: { quote: STOCK, source: 'kody-summary' } as StatedIntent };
+        const out = decideWith(cartStockLimit, 'POST /carts/:id/items', [summary], { status: 201, body: { id: 7 } }, { status: 409, body: { error: 'not enough stock', available: 3 } });
+        expect(out.decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+    });
+
+    it('never over a 5xx', () => {
+        const any = ruleOnly('/carts/{{cart_id}}/items', { productId: 1, quantity: 5 }, STOCK, { kind: 'status', status: 500 });
+        const out = decideWith(cartStockLimit, 'POST /carts/:id/items', [any], { status: 201, body: { id: 7 } }, { status: 500, body: { error: 'boom' } });
+        expect(out.decision.verdict).toBe('finding');
+    });
+
+    it('a bare status lends nothing when the text gives the request shape several statuses', () => {
+        const accepted = ruleOnly('/carts/{{cart_id}}/items', { productId: 1, quantity: 1 }, 'Adding what is in stock still answers 201.', { kind: 'status', status: 201 });
+        const out = decideWith(cartStockLimit, 'POST /carts/:id/items', [stock, accepted], { status: 201, body: { id: 7 } }, { status: 409, body: { error: 'not enough stock', available: 3 } });
+        expect(out.checks).toEqual([]);
+        expect(out.decision.verdict).toBe('finding');
+    });
+
+    describe('a pure refactor keeps its regressions (kr-shop #51: "Every endpoint should answer exactly what it answered before")', () => {
+        const REFACTOR = 'Pure refactor, no behavior change intended. Every endpoint should answer exactly what it answered before.';
+
+        it('`POST /carts/:id/items` with a bad quantity on a missing cart, 404 → 400, stays a regression whatever rule-only intent the route has', () => {
+            const badQuantity = probe('cart-missing-bad-quantity', 'POST', '/carts/999/items', { productId: 1, quantity: 0 });
+            const rules = [
+                stock,
+                ruleOnly('/carts/{{cart_id}}/items', { productId: 1, quantity: 0 }, REFACTOR, { kind: 'status', status: 404 }),
+                ruleOnly('/carts/{{cart_id}}/items', { productId: 1, quantity: 0 }, REFACTOR, { kind: 'includes', path: '$', value: 'cart not found' }),
+            ];
+            const out = decideWith(badQuantity, 'POST /carts/:id/items', rules, { status: 404, body: { error: 'cart not found' } }, { status: 400, body: { error: 'quantity must be positive' } });
+            expect(out.before).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+            expect(out.decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+            expect(out.statedIntents).toEqual([]);
+            // The stock sentence alone is lent its 409, which does not hold on the 400: dropped, the regression stands.
+            const alone = decideWith(badQuantity, 'POST /carts/:id/items', [stock], { status: 404, body: { error: 'cart not found' } }, { status: 400, body: { error: 'quantity must be positive' } });
+            expect(alone.checks).toHaveLength(1);
+            expect(alone.decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+            expect(alone.statedIntents).toEqual([]);
+        });
+
+        it('`GET /orders/:id` of a missing order, 404 → 200, stays a regression: a held rule over the answer never reads the status', () => {
+            const missing = probe('order-missing', 'GET', '/orders/999');
+            const rules = [
+                ruleOnly('/orders/{{order_id}}', undefined, REFACTOR, { kind: 'status', status: 404 }),
+                ruleOnly('/orders/{{order_id}}', undefined, '`total` is `unitPrice × quantity`.', { kind: 'computed', path: '$.total', expr: '$.unitPrice * $.quantity' }),
+            ];
+            const out = decideWith(missing, 'GET /orders/:id', rules, { status: 404, body: { error: 'order not found' } }, { status: 200, body: { id: 999, unitPrice: 0, quantity: 0, total: 0 } });
+            expect(out.before).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+            expect(out.decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        });
     });
 });

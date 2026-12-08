@@ -199,6 +199,84 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         expect(inputs[0]).not.toHaveProperty('diff');
     });
 
+    describe('a sentence whose request needs a cart made first is a rule only (kr-shop #50)', () => {
+        const STOCK = 'Stock: products carry `stock`; adding more than what is left answers 409 with `available`.';
+        const CART_DIFF = [
+            {
+                path: 'src/carts/carts.controller.ts',
+                patch: '@@ -4,1 +4,2 @@\n     add() {\n+        return 1;',
+                content: "@Controller('carts')\nexport class C {\n    @Post(':id/items')\n    add() {\n        return 1;\n    }\n}",
+            },
+        ];
+        const cartProbe = (id: string, cartId: number, quantity: number) => ({
+            entryPoint: 'POST /carts/:id/items',
+            assertions: { kind: 'http', status: 201 },
+            probe: {
+                id,
+                purpose: id,
+                expected: '201',
+                compare: ['status', 'json'],
+                spec: { kind: 'http', target: { service: 'web', port: 3000 }, method: 'POST', path: `/carts/${cartId}/items`, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ productId: 1, quantity }), timeoutMs: 30_000 },
+            },
+        });
+        const cartPlan = (probes: Array<ReturnType<typeof cartProbe>>): RecordedTurn => ({
+            task: 'runtime.plan',
+            text: JSON.stringify({ probes, claims: [], cannotProve: [] }),
+            usage: { inputTokens: 1_000, outputTokens: 200 },
+        });
+        const stockAuthored: RecordedTurn = {
+            task: 'runtime.intent_author',
+            text: JSON.stringify({
+                probes: [{ quote: STOCK, source: 'description', request: { method: 'POST', path: '/carts/{{cart_id}}/items', body: { productId: 1, quantity: 50 } }, assertions: [{ kind: 'status', status: 409 }] }],
+            }),
+            usage: { inputTokens: 700, outputTokens: 90 },
+        };
+        const cartEnv = (probes: FakeEnvironment['probes']) => new FakeEnvironmentRuntime({ ...SCENARIOS, shop: { ...SCENARIOS.shop, probes } }, () => new Date());
+        const cartHarness = (env: FakeEnvironmentRuntime, turns: RecordedTurn[], description: string) => {
+            const h = harness(env, turns, { diff: CART_DIFF, pullRequest: { ...shopRunRequest().pullRequest, description } });
+            const info = h.deps.log?.info?.bind(h.deps.log);
+            const logged: any[] = [];
+            if (h.deps.log) h.deps.log.info = (m: any) => (logged.push(m), info?.(m));
+            return { ...h, logged };
+        };
+
+        it("never played, it lends its 409 to the planner's cart-stock-limit: 201 on main, 409 with `available` on the PR is a described change", async () => {
+            const h = cartHarness(
+                cartEnv({ 'cart-stock-limit': { base: () => json(201, { id: 7, items: [{ productId: 1, quantity: 50 }] }), pr: () => json(409, { error: 'not enough stock', available: 3 }) } }),
+                [cartPlan([cartProbe('cart-stock-limit', 7, 50)]), stockAuthored],
+                `Adds stock to the shop.\n\n- ${STOCK}`,
+            );
+            await seed(h);
+            const result = await runRuntimeRun(h.req, h.deps);
+            expect(result).toMatchObject({ state: 'no_regressions', conclusion: 'success', title: 'No regressions in what was tested · 1 described change' });
+            expect(h.steps.some((s) => s.includes('intent-rule-1') || s.includes(':intent-1:'))).toBe(false);
+            expect(h.steps).not.toContain('phase:intent_probes');
+            const run = (await h.projection.get(h.req.runId))!;
+            expect(run.probes!.map((p) => [p.probeId, p.verdict])).toEqual([['cart-stock-limit', 'described_change']]);
+            expect(run.probes![0].statedIntents).toEqual([expect.objectContaining({ probeId: 'intent-rule-1', quote: STOCK, held: 1, failures: [], ruleOnly: true })]);
+            expect(run.intentChecks).toMatchObject({ state: 'checked', probes: 0, dropped: 1 });
+            expect(h.logged.find((m) => m.msg === 'run.intent.authored')).toMatchObject({ probes: 0, rules: 1, dropped: 1 });
+            const report = reportOf(h.published);
+            expect(report.intent).toMatchObject({ state: 'checked', assertions: 0, held: 0, mismatches: [], described: [{ probeId: 'cart-stock-limit', quote: STOCK, source: 'description', entryPoint: 'POST /carts/:id/items' }] });
+            expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        });
+
+        it('a pure refactor that answers 400 where main answered 404 on a missing cart keeps its regression (kr-shop #51)', async () => {
+            const h = cartHarness(
+                cartEnv({ 'cart-missing-bad-quantity': { base: () => json(404, { error: 'cart not found' }), pr: () => json(400, { error: 'quantity must be positive' }) } }),
+                [cartPlan([cartProbe('cart-missing-bad-quantity', 999, 0)]), stockAuthored, classified],
+                `Pure refactor, no behavior change intended. Every endpoint should answer exactly what it answered before.\n\n- ${STOCK}`,
+            );
+            await seed(h);
+            const result = await runRuntimeRun(h.req, h.deps);
+            expect(result).toMatchObject({ state: 'regression', conclusion: 'failure' });
+            const [p] = (await h.projection.get(h.req.runId))!.probes!;
+            expect(p).toMatchObject({ probeId: 'cart-missing-bad-quantity', verdict: 'finding' });
+            expect(p.statedIntents).toBeUndefined();
+            expect(reportOf(h.published).intent).toMatchObject({ assertions: 0, held: 0, mismatches: [], described: [] });
+        });
+    });
+
     it('an org that turned intent checks off spends no turn on them', async () => {
         const h = harness(shopWith({ order1Pr: order1 }), [plan(), authored('/orders/2')], { intentChecks: false });
         await seed(h);
