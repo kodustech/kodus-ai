@@ -190,7 +190,8 @@ export class CreateRuntimeEnvironmentUseCase {
             ...(submittedRecipe ? { submittedRecipe } : {}),
         });
 
-        await this.members?.ensurePrimary(env);
+        // The primary's row carries what was asked of it: a create with triggers false must never start Runs on its PRs.
+        await this.members?.ensurePrimary(env, { triggers: primary.triggers, pairBranches: primary.pairBranches });
         if (this.repoStore && extras.length > 0) {
             for (const extra of extras) {
                 try {

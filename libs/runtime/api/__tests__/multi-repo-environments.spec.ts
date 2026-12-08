@@ -186,6 +186,18 @@ describe('membership lookups', () => {
         expect(requester.request).toHaveBeenCalledTimes(1);
     });
 
+    it("create() keeps the primary's triggers and pair branches as asked: triggers false starts no Run on its PRs", async () => {
+        const environments = new Environments();
+        const rows = new InMemoryEnvironmentRepositories(environments.rows);
+        const members = new RuntimeEnvironmentMembers(environments, rows);
+        const requester = { request: jest.fn(async (e: ProductEnvironment) => e) };
+        const orgRepos = { list: async () => ({ teamId: TEAM, repositories: [{ repositoryId: REPO, repositoryName: 'acme/shop' }] }) };
+        const create = new CreateRuntimeEnvironmentUseCase(environments, orgRepos, realAuthorization(), requester as any, members);
+        const created = await create.execute({ user: user(Role.OWNER), repositories: [{ repositoryId: REPO, triggers: false, pairBranches: true }] });
+        expect(rows.rows).toEqual([expect.objectContaining({ environmentId: created.environmentId, repositoryId: REPO, role: 'primary', triggers: false, pairBranches: true })]);
+        expect(await members.triggeredBy(ORG, REPO)).toEqual([]);
+    });
+
     it('the webhook gate records a member repository too, and caches the answer', async () => {
         const memberships = { exists: jest.fn(async ({ where }: any) => where.repositoryId === BILLING) };
         const environments = { exists: jest.fn(async ({ where }: any) => where.repositoryId === REPO) };
