@@ -65,6 +65,7 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env): Runt
         runTokenSecret: env.RUNTIME_RUN_TOKEN_SECRET || undefined,
         evidenceSigningSecret: env.RUNTIME_EVIDENCE_SIGNING_SECRET || undefined,
         evidenceBaseUrl: env.RUNTIME_EVIDENCE_BASE_URL || undefined,
+        evidenceServerUrl: env.RUNTIME_EVIDENCE_SERVER_URL || undefined,
         evidenceTtlSeconds: Math.min(int(env.RUNTIME_EVIDENCE_URL_TTL_SECONDS, 300), 300),
         evidenceStore,
         // Only GetObject is needed here (the API signs reads, never writes); a bad value stops the boot.

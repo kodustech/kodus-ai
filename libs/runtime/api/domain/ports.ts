@@ -93,6 +93,12 @@ export interface RuntimeApiConfig {
     evidenceSigningSecret?: string;
     /** Isolated origin of the evidence server (RUNTIME_EVIDENCE_BASE_URL). */
     evidenceBaseUrl?: string;
+    /**
+     * Origin the API itself reads the file store's evidence server on
+     * (RUNTIME_EVIDENCE_SERVER_URL), when it differs from the one browsers get:
+     * the worker's in-network address. Unset reads evidenceBaseUrl.
+     */
+    evidenceServerUrl?: string;
     evidenceTtlSeconds: number;
     /** RUNTIME_EVIDENCE_STORE: file (the worker's evidence server, HMAC URLs) or s3 (presigned GETs of the bucket). */
     evidenceStore?: 'file' | 's3';

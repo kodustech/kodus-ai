@@ -171,4 +171,21 @@ describe('HttpEvidenceObjectReader', () => {
         await reader.read(KEY_A, 1024);
         expect(fetchFn.mock.calls[0][0].startsWith(`http://evidence.internal:3420/${KEY_A}?exp=`)).toBe(true);
     });
+
+    it('reads the file store on its server-side origin when one is set, not the origin browsers get', async () => {
+        const fetchFn = jest.fn().mockResolvedValue(answer(PNG, { status: 200 }));
+        const reader = new HttpEvidenceObjectReader(
+            { evidenceStore: 'file', evidenceBaseUrl: 'https://evidence.kodus.test', evidenceServerUrl: 'http://runtime-worker:3420', evidenceSigningSecret: 's'.repeat(32) },
+            fetchFn,
+            () => NOW,
+        );
+        await reader.read(KEY_A, 1024);
+        expect(fetchFn.mock.calls[0][0].startsWith(`http://runtime-worker:3420/${KEY_A}?exp=`)).toBe(true);
+    });
+
+    it('an evidence store it cannot reach is unavailable, not an unexpected error', async () => {
+        const fetchFn = jest.fn().mockRejectedValue(new TypeError('fetch failed'));
+        const reader = new HttpEvidenceObjectReader({ evidenceStore: 'file', evidenceBaseUrl: 'http://127.0.0.1:3420', evidenceSigningSecret: 's'.repeat(32) }, fetchFn, () => NOW);
+        await expect(reader.read(KEY_A, 1024)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
 });

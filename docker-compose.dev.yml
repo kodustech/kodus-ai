@@ -200,6 +200,8 @@ services:
             # GET /runtime/runs/:id/evidence/:stepId signs a 5-minute URL for the
             # evidence server of runtime-worker (its own origin, port 3420).
             - RUNTIME_EVIDENCE_BASE_URL=${RUNTIME_EVIDENCE_BASE_URL:-http://127.0.0.1:3420}
+            # The API reads image bytes itself: on the compose network, never its own loopback.
+            - RUNTIME_EVIDENCE_SERVER_URL=${RUNTIME_EVIDENCE_SERVER_URL:-http://kodus_runtime_worker:3420}
             - RUNTIME_EVIDENCE_SIGNING_SECRET=${RUNTIME_EVIDENCE_SIGNING_SECRET:-dev-only-runtime-evidence-signing-secret-000000}
             - RUNTIME_EVIDENCE_URL_TTL_SECONDS=300
             # RUNTIME_EVIDENCE_STORE=s3: presigned GETs of the bucket instead (a GetObject-only key is enough).
