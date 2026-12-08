@@ -20,6 +20,15 @@ import {
 import { SSOTestSessionService } from '../services/sso-test-session.service';
 import { buildApiUrl } from '../utils/api-url.util';
 
+/**
+ * SAML sign-in for an organization, for both connection tests and real
+ * sign-ins.
+ *
+ * `disableRequestedAuthnContext` leaves the sign-in method to the IdP. Without
+ * it node-saml asks for PasswordProtectedTransport with exact comparison, and
+ * an IdP that enforces it (Microsoft Entra ID: AADSTS75011) rejects anyone who
+ * signed in with MFA, a passkey or another passwordless method.
+ */
 @Injectable()
 export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
     constructor(
@@ -80,12 +89,14 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
                                     issuer:
                                         samlConfig.issuer ||
                                         'kodus-orchestrator',
-                                    callbackUrl:
-                                        buildApiUrl(`/auth/sso/saml/callback/${organizationId}`),
+                                    callbackUrl: buildApiUrl(
+                                        `/auth/sso/saml/callback/${organizationId}`,
+                                    ),
                                     wantAssertionsSigned: false,
                                     identifierFormat:
                                         samlConfig.identifierFormat || null,
                                     signatureAlgorithm: 'sha256',
+                                    disableRequestedAuthnContext: true,
                                 });
                             }
                         }
@@ -108,12 +119,15 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
                             issuer:
                                 ssoConfig.providerConfig.issuer ||
                                 'kodus-orchestrator',
-                            callbackUrl: buildApiUrl(`/auth/sso/saml/callback/${organizationId}`),
+                            callbackUrl: buildApiUrl(
+                                `/auth/sso/saml/callback/${organizationId}`,
+                            ),
                             wantAssertionsSigned: false,
                             identifierFormat:
                                 ssoConfig.providerConfig.identifierFormat ||
                                 null,
                             signatureAlgorithm: 'sha256',
+                            disableRequestedAuthnContext: true,
                         });
                     } catch (error) {
                         return done(error, null);
