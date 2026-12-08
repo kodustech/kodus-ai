@@ -2,6 +2,7 @@ import { randomBytes } from 'crypto';
 
 import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 import { cellBaseOf, type HostPool } from '@libs/runtime/fleet/pool';
+import { ProviderError } from '@libs/runtime/fleet/provider-error';
 import type { Pool } from 'pg';
 
 import type { EgressHostsReader } from './egress-hosts';
@@ -200,13 +201,19 @@ export async function makeSpare(
     let providerId: string | null = null;
     try {
         const egressHosts = d.egressHosts ? await d.egressHosts.hostsFor(s.organizationId, s.environmentId) : undefined;
-        const host = await s.provider.create({
+        const req = {
             hostId: s.hostTag,
             clientToken: s.hostTag,
             cls: s.pool.hostClass,
             from: s.template,
             tags: { installation: d.installation, pool: s.poolId, host: s.hostTag },
             ...(egressHosts ? { egressHosts } : {}),
+        };
+        // agent37 answers a create only once the VM runs, minutes in a burst: an aborted answer may hide a host it made, adopted here.
+        const host = await s.provider.create(req).catch(async (e: unknown) => {
+            const found = s.provider.findByHost ? await s.provider.findByHost(req.tags).catch(() => null) : null;
+            if (found) return found;
+            throw e;
         });
         providerId = host.providerId;
         await d.store.setProvider(s.hostTag, providerId);
@@ -217,7 +224,8 @@ export async function makeSpare(
         d.log('fleet.spare.stopped', { poolId: s.poolId, environmentId: s.environmentId, providerId });
         return true;
     } catch (e) {
-        d.log('fleet.spare.make_failed', { poolId: s.poolId, environmentId: s.environmentId, error: (e as Error).message ?? 'unknown' });
+        d.log('fleet.spare.make_failed', { poolId: s.poolId, environmentId: s.environmentId, why: e instanceof ProviderError ? `${e.kind}:${e.code}` : (e as Error).message || 'unknown' });
+        if (!providerId && s.provider.findByHost) providerId = (await s.provider.findByHost({ installation: d.installation, host: s.hostTag }).catch(() => null))?.providerId ?? null;
         if (providerId) await s.provider.destroy(providerId).catch(() => undefined);
         await d.store.drop(s.hostTag).catch(() => undefined);
         return false;
