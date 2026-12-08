@@ -32,6 +32,8 @@ const UNGATED: Record<string, string> = {
     'RuntimeA2AController.card': 'A2A discovery card',
     // Answers the web whether to show the Runtime: the gate's own yes or no, never Runtime data. Gated, it would 404.
     'RuntimeEntitlementController.*': 'release decision itself',
+    // The image of an already published PR comment, fetched by GitHub's camo with no login: the token is its only credential, and it lives no longer than the evidence.
+    'RuntimePublicEvidenceController.*': 'public screenshot link of a published comment',
 };
 
 type Ctor = { name: string; prototype: Record<string, unknown> };
