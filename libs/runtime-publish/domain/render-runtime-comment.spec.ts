@@ -123,6 +123,12 @@ describe('renderProgressComment (screen 6)', () => {
         );
     });
 
+    it('a Run started by a comment does not name one command, since `@kody proof` and `@kody runtime` both start it', () => {
+        const body = renderProgressComment({ phase: 'booting', ...at, trigger: 'comment' }, {});
+        expect(body).toContain('Started at 14:00 UTC because someone asked for it in a comment.');
+        expect(body).not.toContain('@kody runtime');
+    });
+
     it('the first phase has nothing done yet and no link without a dashboard URL', () => {
         const body = renderProgressComment({ phase: 'booting', ...at }, {});
         expect(body).toContain('- ◐ Starting main and this pull request in isolated machines');

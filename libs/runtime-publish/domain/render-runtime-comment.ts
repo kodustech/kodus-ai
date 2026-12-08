@@ -248,7 +248,7 @@ export function workspaceLine(refs: readonly WorkspaceRefLine[] | undefined): st
 
 const TRIGGER: Record<NonNullable<RuntimeRunReport['trigger']>, string> = {
     pull_request: 'this pull request was opened or updated',
-    comment: 'someone commented `@kody runtime`',
+    comment: 'someone asked for it in a comment',
     run_again: 'someone asked to run it again',
     simulate: 'a simulation on a past pull request',
     external_finding: 'an external finding requested independent verification',
