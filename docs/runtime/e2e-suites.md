@@ -633,7 +633,12 @@ the suite run starts, updated at each phase (first pass, re-run), closed with th
 The suite is a **stage that runs beside the Run**, not a part of its verdict (decided 2026-12-03). It uses its own hosts (the
 shard hosts of its setup template), never the Run's claims, and needs only the request (the PR head, the merge base, the
 environment and the suite's tokens), so it starts as soon as the Run is admitted and runs beside the Run's boot, probes and
-intent phases. One workflow step (`suite:stage`) holds the whole stage, so its inner steps never reorder the Run's own step ids.
+intent phases. The stage is a DBOS workflow of its own (`runtimeRunSuite`, id `suite:<suiteRunId>` with the suite run derived
+from the Run) on the suite queue (`runtime-suites`, partitioned by org): it counts against `RUNTIME_SUITE_PER_ORG` and
+`RUNTIME_SUITE_CONCURRENCY` like a CI-mode suite, its hosts are capped by `RUNTIME_SUITE_MAX_HOSTS`, and when the org's suites are
+at their cap it waits in the suite queue, never in one of the org's Run slots (decided 2026-12-07; before, the stage was one step
+of the Run's workflow and bypassed both caps). The Run's workflow enqueues it before the boot, at a fixed place, so a replay finds
+the same one; the suite's own steps are its workflow's, never the Run's.
 
 The Run (boot, probes, replay, intent) publishes its own verdict (state, comment, check) as soon as its own testing ends, and
 never waits for the suite. The suite publishes only through its own check (10.1, `Kody Runtime e2e (<environment>)`). They may
@@ -647,11 +652,14 @@ exchange data, but neither waits on nor brings down the other:
   closed) or a halt for safety. A suite left to run past its Run held the hosts the next Run needed (dev 2026-12-07: the account's
   one host bound to a shard for 30 min while a Run waited for room); the PR's own test path is never held by a suite. On an
   account with room the suite runs beside the Run, and what it finished before the Run ended is in its check (closed `cancelled`
-  when it had not finished). On a one-host account the shards get no host while the Run holds it, so the suite does not run.
-- The Run finishes first (state, comment, check, claims, admission slot freed by `onRunEnded`); then the workflow stops the
-  suite's step (`settleSuiteStage`: log `run.suite_stage_stopped` with `cause` `run_ended`, `run_cancelled` or `run_halted`) and
-  waits for it to stop: commands killed on the cell, claims and demand released, row closed `cancelled`. No step is left running
-  past the workflow, and the workflow does not stay open after the Run's end.
+  when it had not finished). On a one-host account the shards get no host while the Run holds it, so the suite does not run. A
+  stage still waiting on the suite queue when its Run ends never runs and opens no check.
+- The Run finishes first (state, comment, check, claims, admission slot freed by `onRunEnded`); then the workflow cancels the
+  stage's workflow (`settleSuiteStage`: log `run.suite_stage_stopped` with `cause` `run_ended`, `run_cancelled` or `run_halted`
+  and `suite`, where the stage was: `queued`, `running`, `ended`) and returns without waiting for its cleanup, which the stage's
+  workflow does on its cancel signal: commands killed on the cell, claims and demand released, row closed `cancelled`. A cancelled
+  Run's workflow can ask DBOS for nothing, so the engine's stop of a Run (`RunEngineService.stop`: a cancel, a newer head, the
+  sweep) cancels its stage too.
 - A Run whose workflow is gone or elsewhere (it published, or another worker runs it) is still reached when its PR is cancelled
   (a new head, the PR closed): `SuiteCanceller.cancelPullRequest` closes its Run-mode suite's row by id (`cancelRun`), which the
   engine running it reads as a cancel at its next demand refresh (`rowEnded`).
@@ -703,8 +711,8 @@ SuiteEngine(request) -> SuiteResult
 
 The engine is a plain TypeScript module under `apps/runtime/src/worker/suite/` with ports (like `RunDeps`): the
 environment runtime (acquire, exec, upload), the fleet demand port, the store, the publisher. A DBOS workflow
-`runtime.suite` wraps it with durable steps exactly as `runRuntimeRun` does. Run mode calls it from the orchestrator
-as one step group; CI mode and baseline start it from their own command (`RuntimeSuiteRequested`, section 13).
+`runtime.suite` wraps it with durable steps exactly as `runRuntimeRun` does. Run mode enqueues it from the orchestrator
+as a workflow of its own on the same suite queue (`runtimeRunSuite`, 10.2); CI mode and baseline start it from their own command (`RuntimeSuiteRequested`, section 13).
 
 ## 12. Limits and cost
 
@@ -714,7 +722,7 @@ as one step group; CI mode and baseline start it from their own command (`Runtim
 |---|---|---|
 | per spec | none unless the recipe sets `timeout.spec` | the runner's own, plus a host-side cap on each queue pull (6.2) |
 | per shard | 25 min, from the shard's own claim ready (a late shard gets the full cap, never past the Run's deadline) | engine kills the shard, `not_run` for the rest; an early finisher's second command (6.6) takes what is left of the cap |
-| suite stage in Run mode | 82 min from the Run's start, less 5 min for the verdict (77): `RUN_TIMEOUT_MS` 45 (the PR image's build and push) + shard cap 25 + re-run 12 (`SUITE_STAGE_BUDGET_MS`, `run-orchestrator.ts`); hard bound 90 (`SUITE_STAGE_HARD_MS`) | a flat 40 min cut a suite whose first shard was ready at +35 min. The shard's PR image wait ends at this deadline (the hub is sent it as `prImageDeadlineAt`), or at once when the image's builder is gone with no hold left; there is no separate 30 min cap. The workflow settles the suite after the Run ended, which the 45 min sweep does not read |
+| suite stage in Run mode | 82 min from the Run's start, less 5 min for the verdict (77): `RUN_TIMEOUT_MS` 45 (the PR image's build and push) + shard cap 25 + re-run 12 (`SUITE_STAGE_BUDGET_MS`, `run-orchestrator.ts`); hard bound 90 (`SUITE_STAGE_HARD_MS`) | a flat 40 min cut a suite whose first shard was ready at +35 min. The shard's PR image wait ends at this deadline (the hub is sent it as `prImageDeadlineAt`), or at once when the image's builder is gone with no hold left; there is no separate 30 min cap. The Run cancels the stage when it ends, which the 45 min sweep does not read |
 | re-run phase | 12 min | 9.4 |
 | suite run total | 60 min | then `timed_out` |
 | exec polling | each poll under 600 s | protocol cap |

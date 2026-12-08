@@ -381,8 +381,8 @@ Loaders: hub `loadRuntimeConfig`, worker `loadWorkerConfig` (includes the hub se
 | `RUNTIME_WORKER_CONCURRENCY` | `apps/runtime/src/shared/config.ts:521` | worker | int 1..global, min(10, global) | Runs and setups one replica runs at once | tune |
 | `RUNTIME_SETUP_PER_ORG` | `apps/runtime/src/shared/config.ts:515` | worker | int 1..8, 2 | environment setups of one org at once | no |
 | `RUNTIME_SETUP_CONCURRENCY` | `apps/runtime/src/shared/config.ts:480` | worker | int 1..64, 4 (capped by global) | setups at once across the app | no |
-| `RUNTIME_SUITE_PER_ORG` | `apps/runtime/src/shared/config.ts:517` | worker | int 1..8, 2 | e2e suite runs of one org at once | no |
-| `RUNTIME_SUITE_CONCURRENCY` | `apps/runtime/src/shared/config.ts:518` | worker | int 1..64, 4 (capped by global) | suite runs across the app | no |
+| `RUNTIME_SUITE_PER_ORG` | `apps/runtime/src/shared/config.ts:517` | worker | int 1..8, 2 | e2e suite runs of one org at once, a Run's suite stage included (its own workflow on the suite queue; one past the cap waits there, never in a Run slot, and is cancelled unrun if its Run ends first) | no |
+| `RUNTIME_SUITE_CONCURRENCY` | `apps/runtime/src/shared/config.ts:518` | worker | int 1..64, 4 (capped by global) | suite runs across the app, Runs' suite stages included | no |
 | `RUNTIME_SUITE_MAX_HOSTS` | `apps/runtime/src/shared/config.ts:519` | worker | int 1..16, 8 | most hosts one suite run asks for, whatever suite.shards says | no |
 | `RUNTIME_SUITE_BASELINE_CADENCE_HOURS` | `apps/runtime/src/shared/config.ts:520` | worker | int 1..720, 24 | main goes no longer than this without a full suite run | no |
 | `RUNTIME_ROUND_SNAPSHOTS` | `apps/runtime/src/shared/config.ts:522` | worker | 0\|1, 1 | each Run side keeps its ready claim as a round snapshot; resets restore it | no (on) |
