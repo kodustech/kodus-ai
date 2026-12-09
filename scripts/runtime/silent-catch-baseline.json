@@ -217,6 +217,11 @@
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
     },
     {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-engine.ts | SuiteEngine.rerunPhase | R2 | freshRun | #0",
+      "status": "justified",
+      "reason": "The promise has its creation site on the line above: freshHostPass, started beside the PR and main re-runs. This catch only keeps its rejection from being unhandled while the re-runs go on; the same promise is awaited after them, where a failure is seen and handled, so nothing is lost."
+    },
+    {
       "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.run | R2 | publisher.finished(cmd, out, suite) | #0",
       "status": "baseline",
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
@@ -228,11 +233,6 @@
     },
     {
       "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.run | R2 | publisher.finished(cmd, { status: 'ran', suiteRunId: cmd.suiteRunId, state: 'errored', replayed: false }, suite) | #0",
-      "status": "baseline",
-      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
-    },
-    {
-      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.start | R2 | this.d.baselineRequests?.markStarted(cmd.organizationId, cmd.environmentId, cmd.mainSha) | #0",
       "status": "baseline",
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
     },
@@ -270,6 +270,11 @@
       "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.diffFromMap | R2 | this.d.diffSince({ organizationId: cmd.organizationId, environmentId: cmd.environmentId, repositoryId: cmd.repositoryId, | #0",
       "status": "baseline",
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime-publish/application/connection-of.ts | withConnectionOf | R2 | codeManagement.connectionIdFor?.(team, { id: repository.id, fullName: repository.fullName, name: repository.name }) | #0",
+      "status": "baseline",
+      "reason": "A failed connection lookup leaves the publish unpinned, which resolves by org and team as before this lookup existed. libs/runtime-publish has no degrade sink of its own (degrade lives in apps/runtime); converting it needs one."
     },
     {
       "fingerprint": "libs/runtime/api/application/default-branch-push-setup.service.ts | RuntimeDefaultBranchPushSetup.settle | R2 | this.ledger.restorePending(key, claim.sha, at) | #0",

@@ -47,7 +47,7 @@ runtime-fleet (docs/runtime/host-providers.md §4.1, §7.0): the process that ma
 
 ## Module map
 
-Files (14, tests apart): `egress-hosts.ts`, `fleet-command.ts`, `fleet-engine.ts`, `fleet-metrics.ts`, `fleet-reconciler.ts`, `fleet-store.ts`, `host-logs.ts`, `hub-fleet-client.ts`, `main.ts`, `per-run-host.ts`, `pool-apply.ts`, `reconcile.ts`, `runtime-fleet.module.ts`, `testing.ts`
+Files (15, tests apart): `egress-hosts.ts`, `fleet-command.ts`, `fleet-engine.ts`, `fleet-metrics.ts`, `fleet-reconciler.ts`, `fleet-store.ts`, `host-logs.ts`, `hub-fleet-client.ts`, `main.ts`, `per-run-host.ts`, `pool-apply.ts`, `reconcile.ts`, `runtime-fleet.module.ts`, `spare-hosts.ts`, `testing.ts`
 
 Imports these Runtime modules:
 

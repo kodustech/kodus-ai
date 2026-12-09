@@ -4,6 +4,7 @@ import { bootTimeoutSeconds, cellBaseOf, ENROLLMENT_TOKEN_MAX_SECONDS, roomWaitS
 import { isWarmKey } from '@libs/runtime/fleet/warm-host';
 import { isProviderError } from '@libs/runtime/fleet/provider-error';
 
+import { settledCleanup } from '../shared/observability/degrade';
 import type { EgressHostsReader } from './egress-hosts';
 import type { FleetMetrics } from './fleet-metrics';
 import { collectHostLogs, HOST_LOG_PIECE_CHARS, hostLogLines, scrubLogs } from './host-logs';
@@ -532,8 +533,8 @@ async function resumeSpare(input: PerRunHostInput, pool: HostPool, provider: Hos
             }
             return { host, tag: s.hostTag, ms: d.now() - t0 };
         } catch (e) {
-            await provider.destroy(s.providerId).catch(() => undefined);
-            await d.spares!.drop(s.hostTag).catch(() => undefined);
+            await settledCleanup(provider.destroy(s.providerId), 'spare_host_cleanup');
+            await settledCleanup(d.spares!.drop(s.hostTag), 'spare_host_cleanup');
             return { failed: (e as Error).message || 'resume_failed', tag: s.hostTag };
         }
     });

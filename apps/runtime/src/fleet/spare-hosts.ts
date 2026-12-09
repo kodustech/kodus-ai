@@ -5,6 +5,7 @@ import { cellBaseOf, type HostPool } from '@libs/runtime/fleet/pool';
 import { ProviderError } from '@libs/runtime/fleet/provider-error';
 import type { Pool } from 'pg';
 
+import { settledCleanup } from '../shared/observability/degrade';
 import type { EgressHostsReader } from './egress-hosts';
 import type { TemplateResolver } from './per-run-host';
 
@@ -223,7 +224,7 @@ export async function makeSpare(
         const host = await s.provider.create(req).catch(async (e: unknown) => {
             if (!s.provider.findByHost || !(e instanceof ProviderError && e.retryable)) throw e;
             for (let i = 0; i < poll.attempts; i++) {
-                const found = await s.provider.findByHost(req.tags).catch(() => null);
+                const found = await settledCleanup(s.provider.findByHost(req.tags), 'spare_host_adopt', undefined, null);
                 if (found) return found;
                 await d.sleep(poll.intervalMs);
             }
@@ -243,16 +244,16 @@ export async function makeSpare(
         return true;
     } catch (e) {
         d.log('fleet.spare.make_failed', { poolId: s.poolId, environmentId: s.environmentId, why: e instanceof ProviderError ? `${e.kind}:${e.code}` : (e as Error).message || 'unknown' });
-        if (!providerId && s.provider.findByHost) providerId = (await s.provider.findByHost({ installation: d.installation, host: s.hostTag }).catch(() => null))?.providerId ?? null;
-        if (providerId) await s.provider.destroy(providerId).catch(() => undefined);
-        await d.store.drop(s.hostTag).catch(() => undefined);
+        if (!providerId && s.provider.findByHost) providerId = (await settledCleanup(s.provider.findByHost({ installation: d.installation, host: s.hostTag }), 'spare_host_adopt', undefined, null))?.providerId ?? null;
+        if (providerId) await settledCleanup(s.provider.destroy(providerId), 'spare_host_cleanup');
+        await settledCleanup(d.store.drop(s.hostTag), 'spare_host_cleanup');
         return false;
     }
 }
 
 async function waitFor(provider: HostProvider, providerId: string, want: 'running' | 'stopped', poll: { attempts: number; intervalMs: number }, d: SpareDeps, again?: (id: string) => Promise<void>) {
     for (let i = 0; i < poll.attempts; i++) {
-        const h = await provider.get(providerId).catch(() => undefined);
+        const h = await settledCleanup(provider.get(providerId), 'spare_host_poll');
         if (h === null || h?.state === 'gone' || h?.state === 'failed') return false;
         if (h?.state === want) return true;
         if (again && h?.state === 'running' && i % 10 === 9) await again(providerId);
@@ -287,7 +288,7 @@ export async function sweepSpares(pools: Array<{ poolId: string; pool: HostPool 
             else if (r.classHash !== classHashOf(p.pool)) why = 'class_changed';
             else if ((await d.templates.resolve(templateReq(r.poolId, p.pool, r.organizationId, r.environmentId))) !== r.template) why = 'template_replaced';
             else if (provider && r.providerId) {
-                const h = await provider.get(r.providerId).catch(() => undefined);
+                const h = await settledCleanup(provider.get(r.providerId), 'spare_host_poll');
                 if (h === null || h?.state === 'gone' || h?.state === 'failed') why = 'gone';
             }
         }

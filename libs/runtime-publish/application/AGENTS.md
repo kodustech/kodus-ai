@@ -35,7 +35,7 @@ The publisher's use cases, in the product worker: one delivery of a `RuntimePubl
 
 ## Module map
 
-Files (9, tests apart): `check-publisher.ts`, `comment-publisher.ts`, `evidence-images.ts`, `publication-outcome.ts`, `publish-runtime-request.use-case.ts`, `publish-suite-check.use-case.ts`, `redrive-runtime-publications.use-case.ts`, `reply-publisher.ts`, `skipped-trigger-reply.ts`
+Files (10, tests apart): `check-publisher.ts`, `comment-publisher.ts`, `connection-of.ts`, `evidence-images.ts`, `publication-outcome.ts`, `publish-runtime-request.use-case.ts`, `publish-suite-check.use-case.ts`, `redrive-runtime-publications.use-case.ts`, `reply-publisher.ts`, `skipped-trigger-reply.ts`
 
 Imports these Runtime modules:
 
