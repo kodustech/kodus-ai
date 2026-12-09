@@ -90,21 +90,40 @@ export interface RerunPlan {
     overBudgetSpecs: string[];
     /** Specs with an infra failure: one retry on a fresh host, outside the rules. */
     infraRetrySpecs: string[];
+    /**
+     * Specs a usable baseline records as failed on main with the error each of their failed tests shows on the PR: red on main
+     * the same way, so `pre_existing` with no re-run on either side. Absent: none.
+     */
+    redOnMainSpecs?: string[];
 }
 
 /**
  * `failingOnMain`: the specs a usable baseline records as failed on main. They are main's failures, not this PR's, so
  * they do not count toward a mass failure (they are still re-run and classified, pre_existing by the baseline).
  */
-export function planReruns(i: { specsRun: number; failures: readonly SuiteFailure[]; budget?: number; failingOnMain?: ReadonlySet<string> }): RerunPlan {
+export function planReruns(i: { specsRun: number; failures: readonly SuiteFailure[]; budget?: number; failingOnMain?: ReadonlySet<string>; mainSignatures?: Readonly<Record<string, string>> }): RerunPlan {
     const failedSpecs = new Set(i.failures.map((f) => f.spec).filter((s) => !i.failingOnMain?.has(s)));
     if (i.specsRun > 0 && failedSpecs.size / i.specsRun > MASS_FAILURE_RATIO) {
         return { massFailure: true, rerunSpecs: [], overBudgetSpecs: [], infraRetrySpecs: [] };
     }
     const infra = new Set(i.failures.filter((f) => f.kind === 'infra').map((f) => f.spec));
-    const wanted = [...new Set(i.failures.filter((f) => f.kind === 'test' && !infra.has(f.spec)).map((f) => f.spec))];
+    const failed = [...new Set(i.failures.filter((f) => f.kind === 'test' && !infra.has(f.spec)).map((f) => f.spec))];
+    const red = new Set(failed.filter((spec) => redOnMain(spec, i.failures, i.failingOnMain, i.mainSignatures)));
+    const wanted = failed.filter((spec) => !red.has(spec));
     const budget = i.budget ?? RERUN_BUDGET;
-    return { massFailure: false, rerunSpecs: wanted.slice(0, budget), overBudgetSpecs: wanted.slice(budget), infraRetrySpecs: [...infra] };
+    return { massFailure: false, rerunSpecs: wanted.slice(0, budget), overBudgetSpecs: wanted.slice(budget), infraRetrySpecs: [...infra], ...(red.size > 0 ? { redOnMainSpecs: [...red] } : {}) };
+}
+
+/**
+ * A failed spec whose every failed test shows the error the usable baseline recorded for it on main. Re-running it would only say
+ * again that both sides fail the same way (dev 2026-12-09: 15 such specs held a full suite 8.6 min on the PR side). A test whose
+ * error differs, or a spec main passed, is re-run as before.
+ */
+function redOnMain(spec: string, failures: readonly SuiteFailure[], failingOnMain: ReadonlySet<string> | undefined, mainSignatures: Readonly<Record<string, string>> | undefined): boolean {
+    const main = mainSignatures?.[spec];
+    if (!main || !failingOnMain?.has(spec)) return false;
+    const tests = failures.filter((f) => f.spec === spec);
+    return tests.length > 0 && tests.every((f) => f.kind === 'test' && !f.timedOut && f.errorSignature === main);
 }
 
 /**
@@ -205,10 +224,12 @@ export function classifyFailures(i: ClassifyInput): Classification {
         return make(f, 'regression_probable', { prSignature: pr });
     };
 
+    const redOnMainSpecs = new Set(i.plan.redOnMainSpecs ?? []);
     let requestTemplateBuild = false;
     const tests: ClassifiedTest[] = i.failures.map((f) => {
         const key = testKey(f.spec, f.title);
         if (i.plan.massFailure) return unclassified(f, 'mass_failure');
+        if (redOnMainSpecs.has(f.spec)) return make(f, 'pre_existing', { prSignature: f.errorSignature, mainSignature: f.errorSignature });
 
         if (f.kind === 'infra') {
             const retry = i.infraRerun[key];

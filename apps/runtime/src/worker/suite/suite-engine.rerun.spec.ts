@@ -66,6 +66,20 @@ describe('re-running what failed in the first pass', () => {
         expect(out.state).toBe('passed');
     });
 
+    // dev 2026-12-09: 15 specs red on main with the PR's error held a full suite 8.6 min in the PR re-run.
+    it('a spec the merge base baseline shows red with the same error is pre-existing with no re-run on either side', async () => {
+        const baselines = new InMemorySuiteBaselines();
+        const specs = { ...oks, 'old.cy.ts': { pr: [{ fail: 'boom' }], main: [{ fail: 'boom' }] }, 'other.cy.ts': { pr: [{ fail: ERR }], main: [{ fail: 'boom' }] } };
+        const w = world({ specs }, { deps: { baselines }, inputs: { mainHistory: ['a'.repeat(40)] } });
+        await seedMainBaseline(baselines, { organizationId: ORG, environmentId: ENV, mainSha: 'a'.repeat(40), config, specs: Object.keys(specs), failing: ['old.cy.ts', 'other.cy.ts'] });
+        const out = await w.run();
+        expect(classOf(out)).toEqual({ 'old.cy.ts': 'pre_existing', 'other.cy.ts': 'pre_existing_changed' });
+        const rows = await w.runs.results(ORG, 'sr-1');
+        expect(rows.filter((r) => r.phase !== 'shard').map((r) => `${r.phase}:${r.spec}`).sort()).toEqual(['rerun_main:other.cy.ts', 'rerun_pr:other.cy.ts']);
+        // The changed one is an unproven red: neutral, as before.
+        expect(out.state).toBe('neutral');
+    });
+
     it('fails on main with another error: pre-existing changed, flagged for a person but not blocking', async () => {
         const w = world({ specs: { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }], main: [{ fail: 'the page is blank' }] } } });
         const out = await w.run();

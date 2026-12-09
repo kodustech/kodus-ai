@@ -65,6 +65,25 @@ describe('planReruns (9.4)', () => {
         // Without the baseline the same failures are a mass failure, as before.
         expect(planReruns({ specsRun: 39, failures }).massFailure).toBe(true);
     });
+    // dev 2026-12-09: 15 specs red on main with the error the PR showed were re-run on the PR side, 8.6 min of a full suite.
+    it('re-runs no spec the baseline shows red on main with the same error; it is pre_existing', () => {
+        const same = fail('old', 't', { errorSignature: 'Timed out: x' });
+        const changed = fail('moved', 't', { errorSignature: 'AssertionError: new' });
+        const greenOnMain = fail('orders-list', 't', { errorSignature: 'Timed out: x' });
+        const failures = [same, changed, greenOnMain];
+        const plan = planReruns({ specsRun: 40, failures, failingOnMain: new Set(['old', 'moved']), mainSignatures: { old: 'Timed out: x', moved: 'AssertionError: was' } });
+        expect(plan.redOnMainSpecs).toEqual(['old']);
+        expect(plan.rerunSpecs).toEqual(['moved', 'orders-list']);
+        const tests = classifyFailures({ failures, plan, prRerun: {}, infraRerun: {}, main: { state: 'ran', results: {} }, baseDrift: 0, diffReachedSpecs: [], notRunSpecs: [] }).tests;
+        expect(tests.find((t) => t.spec === 'old')).toMatchObject({ class: 'pre_existing', blocks: false });
+        expect(tests.find((t) => t.spec === 'moved')!.class).not.toBe('pre_existing');
+    });
+    it('re-runs a red-on-main spec when one of its failed tests shows another error, or timed out', () => {
+        const failures = [fail('old', 'a', { errorSignature: 'Timed out: x' }), fail('old', 'b', { errorSignature: 'AssertionError: y' }), fail('slow', 't', { errorSignature: 'Timed out: x', timedOut: true })];
+        const plan = planReruns({ specsRun: 40, failures, failingOnMain: new Set(['old', 'slow']), mainSignatures: { old: 'Timed out: x', slow: 'Timed out: x' } });
+        expect(plan.redOnMainSpecs).toBeUndefined();
+        expect(plan.rerunSpecs).toEqual(['old', 'slow']);
+    });
     it('is not a mass failure at exactly 25%', () => {
         const failures = Array.from({ length: 25 }, (_, i) => fail(`s${i}`));
         expect(planReruns({ specsRun: 100, failures }).massFailure).toBe(false);

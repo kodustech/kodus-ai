@@ -1839,7 +1839,9 @@ export class SuiteEngine {
         const usableBaseline = !!baseline && baseline.exactMergeBase && baseline.digestMatches && baseline.commitsBehindMain <= BASELINE_MAX_COMMITS_BEHIND;
         // What main already fails (the usable baseline) is not this PR's mass failure.
         const failingOnMain = usableBaseline ? new Set(Object.entries(baseline!.specs).filter(([, r]) => r.status === 'failed').map(([spec]) => spec)) : undefined;
-        const plan = planReruns({ specsRun: ran, failures: testFailures, ...(failingOnMain ? { failingOnMain } : {}) });
+        // A spec red on main with the error the PR shows is pre_existing without a re-run on either side (classifier `redOnMain`).
+        const mainSignatures = usableBaseline ? Object.fromEntries(Object.entries(baseline!.specs).flatMap(([spec, r]) => (r.status === 'failed' && r.errorSignature ? [[spec, r.errorSignature]] : []))) : undefined;
+        const plan = planReruns({ specsRun: ran, failures: testFailures, ...(failingOnMain ? { failingOnMain } : {}), ...(mainSignatures ? { mainSignatures } : {}) });
         const rerunSpecs = new Set(plan.rerunSpecs);
         ctx.judged = { ...(usableBaseline ? { baselineSha: baseline!.sha } : {}), baseDrift };
 
