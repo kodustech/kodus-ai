@@ -36,6 +36,6 @@ export function setupNamedBy(
     claims: Pick<SetupTokenClaims, 'organizationId' | 'environmentId' | 'setupKey'>,
 ): Promise<EnvironmentSetupRecord | null> {
     return templateSetupKey(claims.organizationId, claims.setupKey)
-        ? setups.template(claims.organizationId, claims.environmentId, claims.setupKey)
+        ? (setups.template?.(claims.organizationId, claims.environmentId, claims.setupKey) ?? Promise.resolve(null))
         : setups.get(claims.organizationId, claims.environmentId);
 }

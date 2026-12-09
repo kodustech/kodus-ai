@@ -448,6 +448,7 @@
             "libs/runtime-publish/application/publish-suite-check.use-case.spec.ts",
             "libs/runtime-publish/application/redrive-runtime-publications.use-case.spec.ts",
             "libs/runtime-publish/domain/browser-evidence-table.spec.ts",
+            "libs/runtime-publish/domain/dashboard-base-url.spec.ts",
             "libs/runtime-publish/domain/evidence-image-link.spec.ts",
             "libs/runtime-publish/domain/proved-finding.spec.ts",
             "libs/runtime-publish/domain/publication-redrive.spec.ts",

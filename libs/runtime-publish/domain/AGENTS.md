@@ -38,7 +38,7 @@ The publisher's rules, ports and wording: where a Run publishes, when a delivery
 
 ## Module map
 
-Files (13, tests apart): `evidence-image-link.ts`, `publication-redrive.ts`, `publish-environment.ts`, `pull-request-check-slot.ts`, `pull-request-comment-slot.ts`, `pull-request-observation-gate.ts`, `render-runtime-comment.ts`, `render-skipped-trigger.ts`, `render-suite-check.ts`, `run-publication-view.ts`, `run-target.ts`, `runtime-publication.ts`, `runtime-publish.ports.ts`
+Files (14, tests apart): `dashboard-base-url.ts`, `evidence-image-link.ts`, `publication-redrive.ts`, `publish-environment.ts`, `pull-request-check-slot.ts`, `pull-request-comment-slot.ts`, `pull-request-observation-gate.ts`, `render-runtime-comment.ts`, `render-skipped-trigger.ts`, `render-suite-check.ts`, `run-publication-view.ts`, `run-target.ts`, `runtime-publication.ts`, `runtime-publish.ports.ts`
 
 Imports these Runtime modules:
 

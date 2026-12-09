@@ -944,7 +944,7 @@ export interface RuntimeEnvironmentSetupReader {
      * null. Its record lives in runtime_template_setups, never as the environment's latest: a template build does not
      * change the environment's own setup.
      */
-    template(organizationId: string, environmentId: string, setupKey: string): Promise<EnvironmentSetupRecord | null>;
+    template?(organizationId: string, environmentId: string, setupKey: string): Promise<EnvironmentSetupRecord | null>;
     /** The status of the setup of each of these environments of one org, in one read; none for an environment never set up. */
     statuses?(organizationId: string, environmentIds: readonly string[]): Promise<EnvironmentSetupStatus[]>;
 }

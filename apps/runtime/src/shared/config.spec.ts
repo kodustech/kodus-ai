@@ -122,28 +122,28 @@ describe('runtime config', () => {
     });
     it('sizes the store pool from the workflows one replica runs at once, plus headroom', () => {
         const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
-        // 20 Runs + 10 setups + 4 suites on one replica.
+        // 10 Runs + 10 setups + 10 suites on one replica (each queue at the replica's 10).
         const c = loadWorkerConfig(base);
-        expect(workflowSlotsPerReplica(c)).toBe(34);
-        expect(c.pg.poolMax).toBe(34 + PG_POOL_HEADROOM);
-        // A replica limited to 5: 5 Runs + 5 setups + 4 suites.
+        expect(workflowSlotsPerReplica(c)).toBe(30);
+        expect(c.pg.poolMax).toBe(30 + PG_POOL_HEADROOM);
+        // A replica limited to 5: 5 Runs + 5 setups + 5 suites.
         const capped = loadWorkerConfig({ ...base, RUNTIME_WORKER_CONCURRENCY: '5' });
-        expect(workflowSlotsPerReplica(capped)).toBe(14);
-        expect(capped.pg.poolMax).toBe(14 + PG_POOL_HEADROOM);
+        expect(workflowSlotsPerReplica(capped)).toBe(15);
+        expect(capped.pg.poolMax).toBe(15 + PG_POOL_HEADROOM);
         // Durable admission: Runs and setups share the execution queue; the admission and finalize attempts run beside them.
         const durable = loadWorkerConfig({ ...base, RUNTIME_DURABLE_ADMISSION: '1' });
-        expect(workflowSlotsPerReplica(durable)).toBe(20 + 4 + 2 * 8);
-        expect(durable.pg.poolMax).toBe(40 + PG_POOL_HEADROOM);
+        expect(workflowSlotsPerReplica(durable)).toBe(10 + 10 + 2 * 8);
+        expect(durable.pg.poolMax).toBe(36 + PG_POOL_HEADROOM);
         // An explicit size at or above the need wins.
         expect(loadWorkerConfig({ ...base, RUNTIME_PG_POOL_MAX: '150' }).pg.poolMax).toBe(150);
-        expect(loadWorkerConfig({ ...base, RUNTIME_PG_POOL_MAX: String(34 + PG_POOL_HEADROOM) }).pg.poolMax).toBe(34 + PG_POOL_HEADROOM);
+        expect(loadWorkerConfig({ ...base, RUNTIME_PG_POOL_MAX: String(30 + PG_POOL_HEADROOM) }).pg.poolMax).toBe(30 + PG_POOL_HEADROOM);
     });
     it('refuses to boot with a store pool smaller than the workflows it serves, naming the knobs', () => {
         const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
         expect(() => loadWorkerConfig({ ...base, RUNTIME_PG_POOL_MAX: '10' })).toThrow(
-            new RegExp(`RUNTIME_PG_POOL_MAX \\(10\\) is below the ${34 + PG_POOL_HEADROOM} connections .*RUNTIME_WORKER_CONCURRENCY`),
+            new RegExp(`RUNTIME_PG_POOL_MAX \\(10\\) is below the ${30 + PG_POOL_HEADROOM} connections .*RUNTIME_WORKER_CONCURRENCY`),
         );
-        expect(() => loadWorkerConfig({ ...base, RUNTIME_PG_POOL_MAX: String(34 + PG_POOL_HEADROOM - 1) })).toThrow(/RUNTIME_PG_POOL_MAX/);
+        expect(() => loadWorkerConfig({ ...base, RUNTIME_PG_POOL_MAX: String(30 + PG_POOL_HEADROOM - 1) })).toThrow(/RUNTIME_PG_POOL_MAX/);
         // Lowering the concurrency makes the same pool fit: 2 Runs + 2 setups + 1 suite.
         expect(loadWorkerConfig({ ...base, RUNTIME_PG_POOL_MAX: String(5 + PG_POOL_HEADROOM), RUNTIME_WORKER_CONCURRENCY: '2', RUNTIME_SUITE_CONCURRENCY: '1' }).pg.poolMax).toBe(5 + PG_POOL_HEADROOM);
     });

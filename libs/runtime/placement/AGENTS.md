@@ -45,5 +45,6 @@ Imported by:
 - [`apps/runtime/src/worker/setup`](../../../apps/runtime/src/worker/setup/AGENTS.md)
 - [`apps/runtime/src/worker/suite`](../../../apps/runtime/src/worker/suite/AGENTS.md)
 - [`libs/runtime/api/application`](../api/application/AGENTS.md)
+- [`libs/runtime/api/infrastructure`](../api/infrastructure/AGENTS.md)
 
 <!-- module-map:end -->

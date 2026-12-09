@@ -115,7 +115,7 @@ describe('the dev-agent37 pool templates', () => {
     };
     const org = '00000000-0000-0000-0000-000000000000';
     const hub = 'hub.dev.example';
-    const devVars = { CELL_BASE: 'kodus-cell-dev', ORGS: org, IMAGE_STORE: '', HUB_HOST: hub, IMAGE_STORE_ALLOW: '' };
+    const devVars = { CELL_BASE: 'kodus-cell-dev', ORGS: org, IMAGE_STORE: '', HUB_HOST: hub, IMAGE_STORE_ALLOW: '', HUB_IP_ALLOW: '' };
     const allowOf = (p: { pool: { hostClass?: unknown } }): string[] => {
         const cls = p.pool.hostClass as { provider: string; agent37?: { network?: { allow: string[] } } };
         return cls.agent37?.network?.allow ?? [];
