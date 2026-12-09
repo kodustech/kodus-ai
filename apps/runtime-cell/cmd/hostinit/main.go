@@ -125,6 +125,7 @@ func boot(args []string, log *slog.Logger) error {
 		UnitsDir: *units, EnabledDir: *enabled, RunDir: *runDir, Journal: journal, Log: log,
 		Env:      []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"},
 		DockerUp: hostinit.DockerInfo(*docker), ReloadDocker: hostinit.ReloadDockerd, BootID: hostinit.BootID,
+		RaiseDockerNofile: hostinit.RaiseDockerNofile,
 	}
 	return lifecycle.Run(ctx, lifecycle.Within(*grace), func(g *lifecycle.Group) error {
 		s := hostinit.New(cfg, g)

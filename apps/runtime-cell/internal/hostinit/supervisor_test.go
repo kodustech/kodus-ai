@@ -221,6 +221,23 @@ func TestUMaskAndLimitNOFILEApplyToTheLine(t *testing.T) {
 	}
 }
 
+// Docker on a host whose init is not systemd (an agent37 host: its own
+// entrypoint starts dockerd) runs with that init's open-file limit, and every
+// gVisor sandbox inherits it; a unit that needs Docker starts after Docker's
+// limit was raised.
+func TestAUnitThatRequiresDockerStartsAfterDockersOpenFileLimitWasRaised(t *testing.T) {
+	h := newHost(t)
+	raised := h.path("raised")
+	h.s.cfg.RaiseDockerNofile = func() error { return os.WriteFile(raised, nil, 0o600) }
+	h.unit("svc.service", "[Unit]\nRequires=docker.service\nAfter=docker.service\n[Service]\nType=oneshot\nExecStart=/bin/sh -c 'test -e "+raised+" && echo raised-first'\n")
+	if err := h.s.Start(context.Background(), "svc.service", true); err != nil {
+		t.Fatal(err)
+	}
+	if l := h.log("svc.service"); !strings.Contains(l, "raised-first") {
+		t.Errorf("log:\n%s", l)
+	}
+}
+
 func TestATargetStartsItsWantsAndTheEnabledUnitsWantedByIt(t *testing.T) {
 	h := newHost(t)
 	h.unit("top.target", "[Unit]\nWants=a.service\n")

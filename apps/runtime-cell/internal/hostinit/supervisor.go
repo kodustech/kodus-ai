@@ -65,6 +65,13 @@ type Config struct {
 	DockerUp func(context.Context) bool
 	// ReloadDocker is `systemctl reload docker`: a SIGHUP to dockerd.
 	ReloadDocker func() error
+	// RaiseDockerNofile gives the running dockerd and containerd the
+	// open-file limit docker.service asks for (LimitNOFILE=infinity), before
+	// a unit that needs Docker starts. On a host whose init is not systemd,
+	// Docker is started by that init and keeps its limit, and every gVisor
+	// sandbox (whose sentry opens the container's files on the host)
+	// inherits it: an agent37 host's 4096 fails a large build context.
+	RaiseDockerNofile func() error
 	// BootID names this boot: a process group recorded under another one is
 	// not this boot's to kill.
 	BootID func() string
@@ -649,6 +656,11 @@ func (s *Supervisor) waitDeps(u *Unit, ctx context.Context) string { //nolint:re
 				s.note(u.Name, "%s: Docker did not answer within %s", dockerUnit, s.cfg.DockerWait)
 			}
 			return resultDependency
+		}
+		if s.cfg.RaiseDockerNofile != nil {
+			if err := s.cfg.RaiseDockerNofile(); err != nil {
+				s.note(u.Name, "%s: open-file limit: %v", dockerUnit, err)
+			}
 		}
 	}
 	var units []string
