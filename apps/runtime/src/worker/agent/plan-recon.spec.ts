@@ -80,6 +80,13 @@ describe('reconDoubts', () => {
         expect(doubts).toEqual([expect.stringContaining('different bodies'), expect.stringContaining('bodyIncludes')]);
     });
 
+    it('a 2xx JSON answer that selects nothing on base is a doubt that asks for the data it selects (a filter over an empty store)', () => {
+        const doubts = reconDoubts(planned('/orders/daily/mine'), { ...answer({ status: 200, contentType: 'application/json', bodyStart: '{"items":[],"total":0}' }), emptyOnBase: true }, []);
+        expect(doubts).toEqual([expect.stringContaining('empty result')]);
+        expect(doubts[0]).toContain('given');
+        expect(doubts[0].length).toBeLessThanOrEqual(RUN_PLAN_LIMITS.reconDoubtChars);
+    });
+
     it('a JSON 2xx answer on the path the plan names is no doubt (a 5xx is one unless the plan predicted it)', () => {
         expect(reconDoubts(planned('/api/x'), answer({ status: 200, contentType: 'application/json', bodyStart: '{}' }), [])).toEqual([]);
     });
@@ -113,6 +120,29 @@ describe('reconOnBase', () => {
         const a = await recon([page('12:00:01', 'x'), page('12:00:02', 'x')]);
         expect(a.varies).toBe(true);
         expect(a.doubts).toEqual(expect.arrayContaining([expect.stringContaining('different text or markup')]));
+    });
+});
+
+describe('reconOnBase on an answer that selects nothing', () => {
+    const json = { 'content-type': 'application/json' };
+    const recon = async (status: number, body: string) => {
+        const env = { probe: async (_c: string, _p: unknown, stepId: string) => ({ stepId, executor: 'observer' as const, imageId: 'img', transport: 'ok' as const, http: { status, headers: json, body } }) };
+        const { answers } = await reconOnBase({ env: env as never, baseClaimId: 'c', probes: [planned('/orders')], entryPoints: [], stepIdOf: (i, n) => `s-${i}-${n}`, canaries: [] });
+        return answers[0];
+    };
+
+    it('an empty list, or an envelope of empty lists and zero counts, is a doubt; the answer still fits the contract', async () => {
+        for (const body of ['[]', '{"orders":[],"summary":{"count":0,"total":0}}']) {
+            const a = await recon(200, body);
+            expect(a.doubts).toEqual([expect.stringContaining('empty result')]);
+            expect(ReconAnswerSchema.safeParse(a).success).toBe(true);
+        }
+    });
+
+    it('an answer with an item, a 204 with no body, a count with a name, or an error is not an empty result', async () => {
+        for (const [status, body] of [[200, '[{"id":1}]'], [204, ''], [200, '{"name":"x","count":0}'], [404, '[]']] as const) {
+            expect((await recon(status, body)).doubts.filter((d) => d.includes('empty result'))).toEqual([]);
+        }
     });
 });
 

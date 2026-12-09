@@ -152,6 +152,16 @@ describe('planTests on the harness (the Grafana PR)', () => {
         expect(state.browserExplore?.request.target).toEqual({ service: 'web', port: 8080 });
     });
 
+    // Behavior: a change to which items a list, report or count selects (a filter's predicates combined with some instead
+    // of every, a status set, a date window) shows nothing over the empty store every round starts from: both sides answer
+    // the same empty list. The planner is told to create items on both sides of the changed condition, dated in the window.
+    it('tells the planner to create items on both sides of a changed filter before it queries, inside the window it asks for', () => {
+        const prompt = testPlannerSystemPrompt(['src/routes/orders.js']);
+        expect(prompt).toContain('which items a list, a search, a report or a count selects');
+        expect(prompt).toContain('one item the changed condition keeps and one it drops');
+        expect(prompt).toContain('an item made now is dated now');
+    });
+
     // Behavior: a refactor that moves a route's guards (not found, validation) into another place can change which one
     // answers first; one probe per guard, each failing alone, answers the same on both sides. The planner is told to
     // also send a request that fails two guards at once, where the order shows.

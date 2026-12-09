@@ -149,8 +149,11 @@ const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
 export const EMPTY_ON_BOTH_SIDES = 'both sides answered an empty result on every round, so the probe could not tell the change apart';
 const EMPTY_JSON_LEAVES = new Set(['[]', '{}', 'null', '0', '""']);
 
-/** A 2xx answer whose JSON holds no item: the body is [] or {}, or every leaf is an empty list, object, null, "" or 0 with one empty list or object among them. */
-function emptyJsonAnswer(fields: Record<string, string>): boolean {
+/**
+ * A 2xx answer whose JSON holds no item: the body is [] or {}, or every leaf is an empty list, object, null, "" or 0 with one
+ * empty list or object among them. The reconnaissance asks the planner for data on the same rule (plan-recon.ts).
+ */
+export function emptyJsonAnswer(fields: Record<string, string>): boolean {
     if (!/^2\d\d$/.test(fields.status ?? '')) return false;
     const leaves = Object.entries(fields).filter(([k]) => k === 'json' || k.startsWith('json.') || k.startsWith('json['));
     if (!leaves.length) return false;

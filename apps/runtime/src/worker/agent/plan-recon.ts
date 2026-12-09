@@ -3,7 +3,8 @@ import { createHash } from 'crypto';
 import { type ReconAnswer, RUN_PLAN_LIMITS, type PlannedProbe } from '@libs/runtime/contracts/run-plan';
 import type { EntryPoint } from '@libs/runtime/entry-points';
 import { type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
-import { effectiveCompare, notJsonBodyFields } from '@libs/runtime/gate/probe-fields';
+import { emptyJsonAnswer } from '@libs/runtime/gate/gate';
+import { effectiveCompare, normalizeFields, notJsonBodyFields } from '@libs/runtime/gate/probe-fields';
 import type { Probe } from '@libs/runtime/probe';
 import { redactPatterns } from '@libs/runtime/redaction';
 
@@ -54,8 +55,14 @@ const requestOf = (p: PlannedProbe) => (p.probe.spec.kind === 'http' ? `${p.prob
 /** A doubt as the contract takes it: a longer one (a recipe with many roles, a long failure) is clipped, never sent to be refused. */
 const doubtOf = (text: string): string => (text.length <= RUN_PLAN_LIMITS.reconDoubtChars ? text : `${text.slice(0, RUN_PLAN_LIMITS.reconDoubtChars - 1)}…`);
 
+/**
+ * What the reconnaissance read of an answer beyond what the planner is sent: base's whole body selected nothing (the gate's
+ * empty-answer rule on the fields it compares), so base and the PR would compare two empty answers.
+ */
+type ReadAnswer = Omit<ReconAnswer, 'doubts'> & { emptyOnBase?: boolean };
+
 /** The doubts one answer raises about its probe; empty when the probe reached the app and its fields can show a change. */
-export function reconDoubts(p: PlannedProbe, a: Omit<ReconAnswer, 'doubts'>, entryPoints: Pick<EntryPoint, 'id' | 'added'>[], roleNames: readonly string[] = []): string[] {
+export function reconDoubts(p: PlannedProbe, a: ReadAnswer, entryPoints: Pick<EntryPoint, 'id' | 'added'>[], roleNames: readonly string[] = []): string[] {
     if (a.error) return [`base gave no answer (${a.error}): the request may not reach the app`];
     const doubts: string[] = [];
     // A route the PR adds is absent on base by design; anything else answering 404 or 405 is a path or a method the app does not serve.
@@ -84,6 +91,11 @@ export function reconDoubts(p: PlannedProbe, a: Omit<ReconAnswer, 'doubts'>, ent
     if (html) doubts.push('base answered an HTML page: if this is an API route, the request reached the web app instead (a missing mount prefix); if it is a page, it is compared by its visible text and the shape of its markup');
     if (a.varies && !json) doubts.push('two identical requests got different bodies on base (an HTML page: different text or markup): a compare of that body cannot show a change here');
     if (a.bodyIncludesOnBase === false) doubts.push("assertions.bodyIncludes is not in base's body: write the text base shows");
+    // A filter, a status set or a date window over data that is not there: both sides answer nothing and the change never shows.
+    if (a.emptyOnBase)
+        doubts.push(
+            'base answered an empty result (no item, zero counts): base and the PR would compare two empty answers; create what the request selects with given (an item the changed condition keeps and one it drops, dated inside its window) or match seeded data',
+        );
     const compare = effectiveCompare(p.probe);
     if (!json && !html && a.status !== undefined && a.status < 400 && compare.includes('json') && !p.assertions?.bodyIncludes && (a.bodyStart ?? '') !== '')
         doubts.push('the body is not JSON, so it is compared only by its digest');
@@ -121,7 +133,7 @@ export async function reconOnBase(args: {
         let probe: Probe = { ...p.probe, spec: { ...spec, timeoutMs: Math.min(spec.timeoutMs ?? RECON_LIMITS.timeoutMs, RECON_LIMITS.timeoutMs) } };
         const times = spec.method === 'GET' || spec.method === 'HEAD' ? 2 : 1;
         const bodies: Array<{ headers: Record<string, string>; body: string }> = [];
-        let answer: Omit<ReconAnswer, 'doubts'> = { probeId: p.probe.id, request: clean(requestOf(p)) };
+        let answer: ReadAnswer = { probeId: p.probe.id, request: clean(requestOf(p)) };
         // The data the probe needs, made first (no reset: the replay resets before every round), so it does not see the empty state or an unfilled {{name}}.
         if (p.given?.length) {
             const g = await playGiven({ env: args.env as EnvironmentRuntime, claimId: args.baseClaimId, probe, given: p.given, stepIdOf: (i, t) => args.stepIdOf(index, GIVEN_STEP_BASE + i * 10 + t), sleep: args.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))), ...(args.roles ? { roles: args.roles } : {}) });
@@ -172,11 +184,13 @@ export async function reconOnBase(args: {
                     ...(contentType ? { contentType: clean(contentType).slice(0, 200) } : {}),
                     bodyStart: clean(r.http.body.slice(0, RUN_PLAN_LIMITS.reconBodyChars * 2)).slice(0, RUN_PLAN_LIMITS.reconBodyChars),
                     ...(includes ? { bodyIncludesOnBase: r.http.body.includes(includes) } : {}),
+                    ...(emptyJsonAnswer(normalizeFields(probe, r)) ? { emptyOnBase: true } : {}),
                 };
             }
         }
         if (bodies.length === 2) answer = { ...answer, varies: comparedBody(bodies[0]) !== comparedBody(bodies[1]) };
-        answers.push({ ...answer, doubts: reconDoubts(p, answer, args.entryPoints, Object.keys(args.roles?.roles ?? {})) });
+        const { emptyOnBase: _read, ...sent } = answer;
+        answers.push({ ...sent, doubts: reconDoubts(p, answer, args.entryPoints, Object.keys(args.roles?.roles ?? {})) });
     }
     return { answers };
 }
