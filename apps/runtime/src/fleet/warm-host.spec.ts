@@ -365,7 +365,7 @@ describe('warm keys', () => {
         expect(mayBindWarm(k, 'suite:org-a/sr/0')).toBe(true);
         expect(mayBindWarm(k, 'suite:org-a/sr/15')).toBe(true);
         expect(mayBindWarm(k, 'suite:org-b/sr/0')).toBe(false);
-        for (const shard of ['16', '61', '62', '63', '00', 'cold']) expect(mayBindWarm(k, `suite:org-a/sr/${shard}`)).toBe(false);
+        for (const shard of ['24', '61', '62', '63', '00', 'cold']) expect(mayBindWarm(k, `suite:org-a/sr/${shard}`)).toBe(false);
         expect(mayBindWarm(k, 'template:org-a/env-1')).toBe(false);
         expect(mayBindWarm('run:org-a/r-1', 'run:org-a/r-2')).toBe(false);
     });

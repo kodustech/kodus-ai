@@ -529,7 +529,7 @@
           "description": "A ceiling on the hosts the suite is spread over.",
           "type": "integer",
           "minimum": 1,
-          "maximum": 16
+          "maximum": 24
         },
         "service": {
           "description": "The compose service of the environment the command runs in (its container has the repository, node and the browser).",

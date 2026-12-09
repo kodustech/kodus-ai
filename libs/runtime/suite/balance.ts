@@ -24,8 +24,12 @@ export interface BalancedPlan {
     bins: SpecBin[];
 }
 
-/** Section 6: a shard is worth its boot and build only past this much work. */
-export const TARGET_SHARD_MS = 8 * 60_000;
+/**
+ * Section 6: the work one shard is planned to take. A shard's host comes ready from a spare and takes the PR image the build
+ * shared, so a short shard costs little beside it: 4 minutes keeps a long suite's first pass near 5 minutes (a 76-minute suite
+ * plans 19 shards), capped by RUNTIME_SUITE_MAX_HOSTS and the pool's hosts.
+ */
+export const TARGET_SHARD_MS = 4 * 60_000;
 
 const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 

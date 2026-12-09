@@ -164,7 +164,14 @@ function resolvedSize(d: {
 
 /** The suite block (docs/runtime/e2e-suites.md section 3): the repository's own e2e suite, run by the worker. */
 export const SUITE_RUNNERS = ['cypress', 'playwright', 'custom'] as const;
-export const SUITE_LIMITS = { commandBytes: 1024, env: 16, artifacts: 8, ignore: 32, unskippable: 32, fullRunFiles: 10_000, shards: 16, maxTimeoutSeconds: 7200 } as const;
+export const SUITE_LIMITS = { commandBytes: 1024, env: 16, artifacts: 8, ignore: 32, unskippable: 32, fullRunFiles: 10_000, shards: 24, maxTimeoutSeconds: 7200 } as const;
+/** The hosts main's re-run spreads its specs over, side by side (worker MAIN_HOST_SHARD and the ones after it). */
+export const SUITE_MAIN_RERUN_HOSTS = 6;
+/**
+ * The download tokens a suite run needs beside one per shard: the listing host, the fresh host and each main re-run host.
+ * The product mints them (suite-inputs.service.ts tokensFor) and the worker plans its shards from them (shardsTokensAllow).
+ */
+export const SUITE_TOKENS_BESIDE_SHARDS = 2 + SUITE_MAIN_RERUN_HOSTS;
 /**
  * The most hosts a suite spreads over. `suite.shards` is the customer's cost ceiling only when the customer committed the
  * recipe in the repository; a recipe the environment booted (Kody's or Kodus's) never sets it, so the limit of the suite

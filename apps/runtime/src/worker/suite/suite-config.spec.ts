@@ -15,7 +15,7 @@ describe('the suite block of a recipe as the engine reads it', () => {
 
     it('fills the defaults: the results glob of the runner, a 25 minute shard, the ceiling of the limits', () => {
         const c = suiteConfigOf(recipeWith('suite:\n  runner: cypress\n  command: npx cypress run --spec "{specs}"\n  specs: "cypress/e2e/**/*.cy.ts"\n'))!;
-        expect(c.config).toMatchObject({ runner: 'cypress', command: 'npx cypress run --spec "{specs}"', env: {}, shardTimeoutMs: 25 * 60_000, maxShards: 16, gate: 'default', failFast: true });
+        expect(c.config).toMatchObject({ runner: 'cypress', command: 'npx cypress run --spec "{specs}"', env: {}, shardTimeoutMs: 25 * 60_000, maxShards: 24, gate: 'default', failFast: true });
         expect(c.config.resultsGlob).toBe('results/*.xml');
         expect(c.specsGlob).toBe('cypress/e2e/**/*.cy.ts');
         expect(c.baseline).toBe(true);
@@ -61,8 +61,8 @@ describe('the suite block of a recipe as the engine reads it', () => {
         const recipe = recipeWith('suite:\n  runner: cypress\n  command: npx cypress run --spec "{specs}"\n  specs: "cypress/e2e/**/*.cy.ts"\n  shards: 3\n');
         expect(suiteConfigOf(recipe, { origin: 'repository' })!.config.maxShards).toBe(3);
         expect(suiteConfigOf(recipe, { origin: undefined })!.config.maxShards).toBe(3);
-        expect(suiteConfigOf(recipe, { origin: 'authored' })!.config.maxShards).toBe(16);
-        expect(suiteConfigOf(recipe, { origin: 'inferred' })!.config.maxShards).toBe(16);
+        expect(suiteConfigOf(recipe, { origin: 'authored' })!.config.maxShards).toBe(24);
+        expect(suiteConfigOf(recipe, { origin: 'inferred' })!.config.maxShards).toBe(24);
     });
 });
 

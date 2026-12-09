@@ -11,8 +11,8 @@ const WARM = new RegExp(`^warm:(${SEGMENT})/(${SEGMENT})/([a-f0-9]{12})$`);
 // A Run's side key (base or PR, never `cold`: a cold confirmation must not start from a template's caches).
 const BINDABLE_RUN = new RegExp(`^run:(${SEGMENT})/${SEGMENT}(?:/(?:base|pr))?$`);
 
-// First-pass shard indices are 0..15 (recipe SUITE_LIMITS.shards). The listing, fresh and main hosts have independent reservations.
-export const FIRST_PASS_SUITE_KEY_PATTERN = `^suite:(${SEGMENT})/${SEGMENT}/(?:[0-9]|1[0-5])$`;
+// First-pass shard indices are 0..23 (recipe SUITE_LIMITS.shards). The listing, fresh and main hosts have independent reservations.
+export const FIRST_PASS_SUITE_KEY_PATTERN = `^suite:(${SEGMENT})/${SEGMENT}/(?:[0-9]|1[0-9]|2[0-3])$`;
 const FIRST_PASS_SUITE = new RegExp(FIRST_PASS_SUITE_KEY_PATTERN);
 
 /** The pattern the hub accepts for a warm key (fleet registration tokens, host rebind). */

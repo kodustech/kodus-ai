@@ -545,19 +545,19 @@ describe('the time a spec costs a shard', () => {
     it('plans one more shard when the stored wall times no longer fit the target in the shards it had', async () => {
         const specs = Array.from({ length: 12 }, (_, i) => `s${i}.cy.ts`);
         const w = world({ specs: Object.fromEntries(specs.map((s) => [s, { ms: 30_000 }])) }, { maxShards: 8 });
-        // 12 specs at 80 s is 16 min of work: two 8 minute shards.
-        for (const s of specs) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: s, status: 'passed', durationMs: 80_000 }]);
+        // 12 specs at 40 s is 8 min of work: two 4 minute shards.
+        for (const s of specs) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: s, status: 'passed', durationMs: 40_000 }]);
         await w.engine.run(request(), w.inputs(specs));
         expect(w.demand.requested[0]).toEqual([0, 1]);
     });
 
-    it('plans for the shard cap, not only the target: a shard that may run 5 minutes is planned 4 minutes of work', async () => {
+    it('plans for the shard cap, not only the target: a shard that may run 3 minutes is planned 2.4 minutes of work', async () => {
         const specs = Array.from({ length: 10 }, (_, i) => `s${i}.cy.ts`);
-        const w = world({ specs: Object.fromEntries(specs.map((s) => [s, { ms: 30_000 }])) }, { maxShards: 8, shardTimeoutMs: 5 * MIN });
+        const w = world({ specs: Object.fromEntries(specs.map((s) => [s, { ms: 30_000 }])) }, { maxShards: 8, shardTimeoutMs: 3 * MIN });
         for (const s of specs) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: s, status: 'passed', durationMs: 60_000 }]);
         await w.engine.run(request(), w.inputs(specs));
-        // 10 minutes of work: two shards by the 8 minute target, three by the 4 minutes the cap allows.
-        expect(w.demand.requested[0]).toEqual([0, 1, 2]);
+        // 10 minutes of work: three shards by the 4 minute target, five by the 2.4 minutes the cap allows.
+        expect(w.demand.requested[0]).toEqual([0, 1, 2, 3, 4]);
     });
 });
 
