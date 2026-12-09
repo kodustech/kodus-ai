@@ -183,7 +183,7 @@ A Run's evidence lives at the key `{orgId}/{runId}/{side}/{stepId}/{type}`. The 
 | Retention | hourly sweep, 30 days | the bucket's lifecycle rule (below) |
 | Replicas | one worker (its disk) | any number |
 
-Both answer for at most 5 minutes (reads) and 15 minutes (grants). The cell follows no redirect and accepts 200, 201 or 204 either way: a grant without `form` is a PUT of `g.url` with `Content-Type` and `Content-Length` (the evidence server answers 201); a grant with `form` is a multipart POST of those fields and then the file, last (S3 answers 204, 403 for a broken condition, 400 `EntityTooLarge` past the range).
+Both answer for at most 5 minutes (reads) and 15 minutes (grants). The cell follows no redirect and accepts 200, 201 or 204 either way: a grant without `form` is a PUT of `g.url` with `Content-Type` and `Content-Length` (the evidence server answers 201); a grant with `form` is a multipart POST of those fields and then the file, last (S3 answers 204, 403 for a broken condition, 400 `EntityTooLarge` past the range). A grant with `form` goes only to a cell whose hello names `uploadForm` (`evidenceRequestFor`): a cell released before form grants refuses the whole probe frame on the unknown key, so for it the capture runs and its artifacts are not uploaded. The worker does not fall back to a presigned PUT for such a cell: that would bring back the unbounded body the POST policy closes.
 
 **SigV4** (`libs/runtime/contracts/sigv4.ts`): presigned URLs, presigned POST policies (`presignPost`) and the Authorization header, with node `crypto` and `fetch`, no SDK. `sigv4.spec.ts` checks it against the AWS examples (the S3 presigned GET, GET/PUT Object, GET lifecycle, List Objects, and the test suite's get-vanilla).
 

@@ -58,6 +58,7 @@ const (
 	FeatureBrowserRefusal        = "browserRefusal"
 	FeatureClaimMemoryPeak       = "claimMemoryPeak"
 	FeatureVaultRelay            = "vaultRelay"
+	FeatureUploadForm            = "uploadForm"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -115,6 +116,7 @@ var CellFeatures = []string{
 	FeatureBrowserRefusal,
 	FeatureClaimMemoryPeak,
 	FeatureVaultRelay,
+	FeatureUploadForm,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):

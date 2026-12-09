@@ -30,7 +30,7 @@ func TestHelloAdvertisesFeaturesAndTheDriversMaxClaimSize(t *testing.T) {
 			if !reflect.DeepEqual(hello.Features, []string{
 				protocol.FeatureSeedsCache, protocol.FeatureClaimSize, protocol.FeatureEgressAllow, protocol.FeaturePoolMachineSize, protocol.FeatureAuthoredFiles, protocol.FeatureReadyBuildSteps, protocol.FeatureBootPhases, protocol.FeatureCellMemory,
 				protocol.FeatureTimedRequests, protocol.FeatureServiceLogs, protocol.FeatureDBEffects, protocol.FeatureOutboundCalls, protocol.FeatureExecCast, protocol.FeatureBrowser, protocol.FeatureCanaries, protocol.FeatureSecrets,
-				protocol.FeatureReadyStart, protocol.FeatureTraceContext, protocol.FeatureEgressTiers, protocol.FeatureRunIdentity, protocol.FeatureSuite, protocol.FeatureSkipBake, protocol.FeatureAuthoredFilesFill, protocol.FeatureLongSetup, protocol.FeatureBakeOutcome, protocol.FeatureBuildManifests, protocol.FeatureSecretToken, protocol.FeatureBrowserRefusal,
+				protocol.FeatureReadyStart, protocol.FeatureTraceContext, protocol.FeatureEgressTiers, protocol.FeatureRunIdentity, protocol.FeatureSuite, protocol.FeatureSkipBake, protocol.FeatureAuthoredFilesFill, protocol.FeatureLongSetup, protocol.FeatureBakeOutcome, protocol.FeatureBuildManifests, protocol.FeatureSecretToken, protocol.FeatureBrowserRefusal, protocol.FeatureUploadForm,
 			}) {
 				t.Fatalf("features %v", hello.Features)
 			}
@@ -87,10 +87,10 @@ func TestHelloNamesExercisedLinesOnlyWhenOnAndATrimmedHelloLeavesItOut(t *testin
 		t.Fatalf("not named when on: %v", got)
 	}
 	limit := olderHubFeatureLimit
-	// browserRefusal, secretToken, buildManifests, bakeOutcome, longSetup, authoredFilesFill, skipBake and suite are the newest features, so they go first (a hub that old never sends their fields): eight more than exercisedLines.
-	olderHubFeatureLimit = len(got) - 9
+	// uploadForm, browserRefusal, secretToken, buildManifests, bakeOutcome, longSetup, authoredFilesFill, skipBake and suite are the newest features, so they go first (a hub that old never sends their fields): nine more than exercisedLines.
+	olderHubFeatureLimit = len(got) - 10
 	t.Cleanup(func() { olderHubFeatureLimit = limit })
-	if trimmed := h.a.hello(true).Features; len(trimmed) != len(got)-9 || slices.Contains(trimmed, protocol.FeatureBrowserRefusal) || slices.Contains(trimmed, protocol.FeatureSecretToken) || slices.Contains(trimmed, protocol.FeatureBuildManifests) || slices.Contains(trimmed, protocol.FeatureBakeOutcome) || slices.Contains(trimmed, protocol.FeatureLongSetup) || slices.Contains(trimmed, protocol.FeatureExercisedLines) || slices.Contains(trimmed, protocol.FeatureSuite) || slices.Contains(trimmed, protocol.FeatureSkipBake) || slices.Contains(trimmed, protocol.FeatureAuthoredFilesFill) {
+	if trimmed := h.a.hello(true).Features; len(trimmed) != len(got)-10 || slices.Contains(trimmed, protocol.FeatureUploadForm) || slices.Contains(trimmed, protocol.FeatureBrowserRefusal) || slices.Contains(trimmed, protocol.FeatureSecretToken) || slices.Contains(trimmed, protocol.FeatureBuildManifests) || slices.Contains(trimmed, protocol.FeatureBakeOutcome) || slices.Contains(trimmed, protocol.FeatureLongSetup) || slices.Contains(trimmed, protocol.FeatureExercisedLines) || slices.Contains(trimmed, protocol.FeatureSuite) || slices.Contains(trimmed, protocol.FeatureSkipBake) || slices.Contains(trimmed, protocol.FeatureAuthoredFilesFill) {
 		t.Fatalf("trimmed hello %v", trimmed)
 	}
 	if again := h.a.Hello().Features; !slices.Contains(again, protocol.FeatureExercisedLines) {
@@ -115,9 +115,9 @@ func TestHelloNamesBakeShareOnlyWhenTheDriverSharesAndATrimmedHelloLeavesItOut(t
 		t.Fatalf("not named by a driver that shares: %v", got)
 	}
 	limit := olderHubFeatureLimit
-	olderHubFeatureLimit = len(got) - 10
+	olderHubFeatureLimit = len(got) - 11
 	t.Cleanup(func() { olderHubFeatureLimit = limit })
-	if trimmed := h.a.hello(true).Features; len(trimmed) != len(got)-10 || slices.Contains(trimmed, protocol.FeatureBakeShare) || slices.Contains(trimmed, protocol.FeatureExercisedLines) {
+	if trimmed := h.a.hello(true).Features; len(trimmed) != len(got)-11 || slices.Contains(trimmed, protocol.FeatureBakeShare) || slices.Contains(trimmed, protocol.FeatureExercisedLines) {
 		t.Fatalf("trimmed hello %v", trimmed)
 	}
 }
@@ -193,5 +193,15 @@ func TestATrimmedHelloOfADevCellStillNamesDevCell(t *testing.T) {
 		if got := slices.Contains(trimmed, protocol.FeatureDevCell); got != dev {
 			t.Fatalf("dev=%v: trimmed hello names devCell=%v: %v", dev, got, trimmed)
 		}
+	}
+}
+
+// uploadForm: this cell POSTs a grant that carries a form (an S3 POST policy,
+// evidence.go), so its hello names it and the hub sends such grants to it. A
+// cell that does not name it refuses a probe frame carrying one, so the hub
+// leaves those grants out (evidenceRequestFor).
+func TestHelloNamesUploadForm(t *testing.T) {
+	if got := newHarness(t, func(*Config) {}).a.Hello().Features; !slices.Contains(got, protocol.FeatureUploadForm) {
+		t.Fatalf("uploadForm not named: %v", got)
 	}
 }

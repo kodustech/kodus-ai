@@ -41,3 +41,22 @@ describe('evidenceRequestFor with the browser capture (ADR-071)', () => {
         expect(evidenceRequestFor(['browser'], { capture: ['logs'], uploads: [shot], baseline })).toBeUndefined();
     });
 });
+
+describe('evidenceRequestFor with a form (S3 POST policy) grant', () => {
+    const post = {
+        type: 'logs' as const,
+        url: 'https://bucket.s3.kodus.test/',
+        form: { key: 'staging/o/r/logs', Policy: 'p', 'X-Amz-Signature': 's' },
+        contentType: 'text/plain' as const,
+        maxBytes: 1,
+        expiresAt: '2026-11-06T12:00:00.000Z',
+    };
+    const req: EvidenceRequest = { capture: ['logs', 'db'], uploads: [post, grant('db')] };
+
+    it('sends a form grant only to a cell that names uploadForm; a PUT grant goes either way', () => {
+        expect(evidenceRequestFor(['serviceLogs', 'dbEffects', 'uploadForm'], req)).toEqual(req);
+        // A cell released before form grants refuses the whole frame on the unknown key: the grant is left out, the capture stays.
+        expect(evidenceRequestFor(['serviceLogs', 'dbEffects'], req)).toEqual({ capture: ['logs', 'db'], uploads: [grant('db')] });
+        expect(evidenceRequestFor(['serviceLogs'], { capture: ['logs'], uploads: [post] })).toEqual({ capture: ['logs'] });
+    });
+});

@@ -472,6 +472,11 @@ export const CELL_FEATURES = [
     // cell started with -openbao-via-hub; the hub then knows a refused relay stream is that cell's only way to secrets.
     // At the end, like the features before it.
     'vaultRelay',
+    // evidence.uploads[].form (hub to cell): the cell POSTs a grant that carries a form (an S3 POST policy that bounds
+    // the body) as multipart. A cell released before form grants refuses the whole probe frame on the unknown key, so
+    // the probe never runs: the hub sends a form grant only to a cell that names this (evidenceRequestFor) and leaves
+    // it out otherwise; a PUT grant goes either way. At the end, like the features before it.
+    'uploadForm',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -819,12 +824,14 @@ export type EvidenceRequest = z.infer<typeof EvidenceRequestSchema>;
 /**
  * The part of a step's evidence request a cell with these features decodes
  * and can do; undefined when nothing is left (the field is then not sent).
+ * A form grant goes only to a cell that names uploadForm: without it the
+ * capture still runs, its artifact is not uploaded.
  */
 export function evidenceRequestFor(features: readonly string[] | undefined, req: EvidenceRequest | undefined): EvidenceRequest | undefined {
     if (!req) return undefined;
     const has = (f: CellFeature | undefined) => !!f && !!features?.includes(f);
     const capture = [...new Set(req.capture)].filter((c) => has(EVIDENCE_CAPTURE_FEATURE[c]));
-    const uploads = (req.uploads ?? []).filter((u) => has(uploadFeatureOf(u.type)) && capture.includes(captureOfUpload(u.type)));
+    const uploads = (req.uploads ?? []).filter((u) => has(uploadFeatureOf(u.type)) && capture.includes(captureOfUpload(u.type)) && (!u.form || has('uploadForm')));
     const baseline = capture.includes('browser') ? (req.baseline ?? []) : [];
     if (capture.length === 0) return undefined;
     return { capture, ...(uploads.length ? { uploads } : {}), ...(baseline.length ? { baseline } : {}) };
