@@ -531,7 +531,7 @@ const fileOf = (spec: string) => `results/${spec.replace(/[^A-Za-z0-9.]/g, '_')}
  * `cat` of a result file answers its XML. The runner's JUnit is real text, so the engine's parsing is exercised as is.
  */
 export class FakeSuiteCell {
-    readonly claims = new Map<string, { claimId: string; side: string; sha: string; shard?: number; released: boolean; key: string; acquiredAt: number }>();
+    readonly claims = new Map<string, { claimId: string; side: string; sha: string; shard?: number; released: boolean; key: string; acquiredAt: number; releasedAt?: number }>();
     readonly acquires: AcquireRequest[] = [];
     /** Starts of the command, by claim (a replay of a start does nothing). */
     readonly starts: Array<{ claimId: string; specs: string[]; env: Record<string, string> }> = [];
@@ -584,6 +584,7 @@ export class FakeSuiteCell {
 
     async release(claimId: string) {
         const c = this.claims.get(claimId);
+        if (c && !c.released) c.releasedAt = this.clock.now();
         if (c) c.released = true;
         this.released.push(claimId);
     }

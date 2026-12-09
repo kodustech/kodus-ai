@@ -1964,17 +1964,32 @@ export class SuiteEngine {
             const shard = sick.has(first) && healthy.length > 0 ? healthy[turn++ % healthy.length] : first;
             byShard.set(shard, [...(byShard.get(shard) ?? []), spec]);
         }
+        // The first pass's artifacts are read from these hosts: once that is done, a host with nothing to re-run is given back now,
+        // and each other one once its re-run ends, instead of all of them idling until main's re-run ends (dev 2026-12-09: 20 hosts
+        // held 8 min past their last spec).
+        await ctx.artifactChain;
+        for (const sh of [...ctx.shards.values()]) if (sh.shard !== FRESH_HOST_SHARD && !byShard.has(sh.shard)) this.freeShardHost(ctx, sh.shard);
         await Promise.all(
             [...byShard].map(async ([shard, list]) => {
                 const claimId = ctx.shards.get(shard)?.claimId;
                 if (!claimId) return void list.forEach((s) => missing.set(s, 'infra'));
                 const ran = await this.held(ctx, 'rerun', () => this.runSpecs(ctx, { claimId, shard }, 'rerun_pr', list, `${ctx.req.suiteRunId}-${shard}-rerun`, { timeoutMs: RERUN_TIMEOUT_MS, crashRetries: 0, clear: true }));
+                this.freeShardHost(ctx, shard);
                 for (const [k, v] of ran.done) done.set(k, v);
                 for (const [k, v] of ran.missing) missing.set(k, v);
                 await this.recordMissing(ctx, 'rerun_pr', [{ shard, missing: ran.missing, ...(ran.cause ? { cause: ran.cause } : {}) }]);
             }),
         );
         return { ran: { done, missing } };
+    }
+
+    /** Gives a first-pass shard's host back before the run ends: its claim is released and its host no longer asked for. */
+    private freeShardHost(ctx: RunCtx, shard: number): void {
+        const claimId = ctx.shards.get(shard)?.claimId;
+        ctx.demandShards.delete(shard);
+        if (!claimId || !ctx.claims.includes(claimId)) return;
+        ctx.claims = ctx.claims.filter((c) => c !== claimId);
+        void settledCleanup(this.d.env.release(claimId), 'suite_cleanup', { claimId });
     }
 
     /**
