@@ -189,6 +189,9 @@ func (a *Agent) runProbe(ctx context.Context, frameID string, c *claims.Claim, b
 	m := c.Machines()
 	targets := observerTargets(c)
 	before, known := a.machineHealth(ctx, m.Workload)
+	// The hub waits timeoutMs and its grace for this result: the evidence
+	// (reads and uploads, each bounded on its own at 30 s) ends by then.
+	evidenceDeadline := time.Now().Add(time.Duration(probeTimeoutMs(b.Probe.Spec))*time.Millisecond + a.cfg.EvidenceGrace)
 	t0 := a.clock.Now()
 	res, err := a.observe(ctx, frameID, c, b, targets)
 	t1 := a.clock.Now()
@@ -221,7 +224,9 @@ func (a *Agent) runProbe(ctx context.Context, frameID string, c *claims.Claim, b
 		res.Probe.ImageID = m.Workload.ImageID
 		// What the app did in [t0, t1]; never anything the gate compares.
 		if len(c.Acquire.EnvironmentBindings) == 0 {
-			a.evidence.AttachProbe(ctx, evidenceOf(c), b, res.Probe, t0, t1)
+			ectx, cancel := context.WithDeadline(ctx, evidenceDeadline)
+			a.evidence.AttachProbe(ectx, evidenceOf(c), b, res.Probe, t0, t1)
+			cancel()
 		}
 	}
 	a.attachExitedServices(ctx, c, b, res)
@@ -410,4 +415,19 @@ func (a *Agent) healthAfter(ctx context.Context, c *claims.Claim, stepID string,
 		return protocol.VMHealthOom
 	}
 	return protocol.VMHealthOk
+}
+
+// probeTimeoutMs is the probe's own timeoutMs, the one the hub adds its grace to.
+func probeTimeoutMs(s protocol.ProbeSpec) int64 {
+	switch {
+	case s.HTTP != nil:
+		return s.HTTP.TimeoutMs
+	case s.SQL != nil:
+		return s.SQL.TimeoutMs
+	case s.Shell != nil:
+		return s.Shell.TimeoutMs
+	case s.Browser != nil:
+		return s.Browser.TimeoutMs
+	}
+	return 0
 }

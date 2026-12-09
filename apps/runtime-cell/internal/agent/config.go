@@ -293,6 +293,12 @@ type Config struct {
 	// ExecGrace is how long past the step's timeoutMs the cell waits for
 	// kody-exec before it calls the VM unreachable (default 30 s).
 	ExecGrace time.Duration
+	// EvidenceGrace is how long past a probe's timeoutMs the cell may spend
+	// on the round's evidence (reads and uploads) before it sends the result
+	// without what did not fit (default 8 s): the hub waits timeoutMs and
+	// 10 s for the result (step-dispatcher.ts) and ends the step a timeout
+	// past that, so the evidence never outlives the step it belongs to.
+	EvidenceGrace time.Duration
 	// ReleaseWait bounds how long a release waits for a claim still being
 	// prepared to stop (default 2 min); then it tears down what exists.
 	ReleaseWait time.Duration
@@ -388,6 +394,9 @@ func (cfg *Config) complete() error {
 	}
 	if cfg.ExecGrace == 0 {
 		cfg.ExecGrace = 30 * time.Second
+	}
+	if cfg.EvidenceGrace == 0 {
+		cfg.EvidenceGrace = 8 * time.Second
 	}
 	if cfg.ReleaseWait == 0 {
 		cfg.ReleaseWait = 2 * time.Minute
