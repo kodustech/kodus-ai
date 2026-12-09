@@ -157,7 +157,7 @@ export type RuntimeMigration = { version: number; name: string } & ({ sql: strin
  * adopts it). Never edit an applied migration: add one. A new index on a
  * table that grows with Runs or claims goes in a `concurrentIndexes` migration.
  */
-export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
+const MIGRATIONS_THROUGH_80: ReadonlyArray<RuntimeMigration> = [
     { version: 1, name: 'baseline', sql: RUNTIME_SCHEMA_SQL },
     {
         version: 2,
@@ -1587,6 +1587,21 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         name: 'claims the hub minted an OpenBao token for',
         // The vault relay admits a cell's stream only while it holds a live claim with secrets, on any hub replica.
         sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS secrets_at timestamptz;`,
+    },
+];
+
+/** Versions 76-80 were renumbered by a merge; a database from an earlier numbering recorded some of them under other names. */
+const RENUMBERED = [76, 77, 78, 79, 80];
+
+export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
+    ...MIGRATIONS_THROUGH_80,
+    {
+        version: 81,
+        name: 'the renumbered migrations 76-80 once more',
+        // The runner skips a version by number. Branches recorded 76-80 under other names (77 was the claim memory on one, 76
+        // the claims' secrets_at on another), so such a database misses the token accessors, the spare hosts or the host
+        // class. Every statement is IF NOT EXISTS: a database that ran them is unchanged.
+        sql: RENUMBERED.map((v) => MIGRATIONS_THROUGH_80.find((m) => m.version === v)!.sql).join('\n'),
     },
 ];
 
