@@ -148,6 +148,8 @@ function make(
         openPullRequests?: Array<{ number: number; updatedAt: string; paths: string[] }> | 'fails';
         /** What the lesson store holds, of any organization (the reader is asked for the organization's; the use case checks it again). */
         lessons?: Lesson[] | 'fails';
+        /** runtime_template_setups: template builds' setups, by their command key. */
+        templates?: EnvironmentSetupRecord[];
     } = {},
 ) {
     const usage = opts.usage ?? new InMemoryLlmUsage();
@@ -167,7 +169,10 @@ function make(
           }
         : base;
     const record = opts.setup === undefined ? setup() : opts.setup;
-    const setups = { get: jest.fn(async (org: string, env: string) => (record && record.organizationId === org && record.environmentId === env ? record : null)) };
+    const setups = {
+        get: jest.fn(async (org: string, env: string) => (record && record.organizationId === org && record.environmentId === env ? record : null)),
+        template: jest.fn(async (org: string, env: string, key: string) => (opts.templates ?? []).find((r) => r.organizationId === org && r.environmentId === env && r.key === key) ?? null),
+    };
     const products = { get: jest.fn(async (org: string, env: string) => (org === ORG && env === 'env-1' ? product : null)) };
     const runnerCalls: unknown[] = [];
     const runners: RuntimeAgentRunnerFactory = opts.runners ?? {
@@ -286,6 +291,16 @@ describe('what earlier repairs of the organization taught the author', () => {
 });
 
 describe('POST /internal/runtime/recipe-author', () => {
+    it("writes a repair for a template build's setup: its record is the template's, not the environment's own setup (VM 2026-12-09)", async () => {
+        scripted([{ tool: SUBMIT_RECIPE_TOOL, input: { recipe: GOOD } }]);
+        const TKEY = `template:${ORG}/env-1:tpl-7eda2085cf2c5139fc3a4f50`;
+        const t = make({ setup: setup({ state: 'active' }), templates: [setup({ key: TKEY })] });
+        const out = await t.uc.execute({ authorization: bearer({ setupKey: TKEY }), body: { sha: SHA, attempt: 'repair-1' } });
+        expect(out).toMatchObject({ status: 'submitted', recipe: GOOD });
+        // Another template key with no record still reads as absent.
+        await expect(t.uc.execute({ authorization: bearer({ setupKey: `template:${ORG}/env-1:tpl-other` }), body: { sha: SHA, attempt: 'repair-1' } })).rejects.toBeInstanceOf(NotFoundException);
+    });
+
     it('reads the setup commit through the Git integration, returns the checked recipe and counts the run on the setup budget', async () => {
         const prompts = scripted([
             { tool: 'list_files', input: { path: '' } },

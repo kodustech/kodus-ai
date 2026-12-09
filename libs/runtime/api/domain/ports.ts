@@ -937,6 +937,12 @@ export interface EnvironmentSetupStatus {
 export interface RuntimeEnvironmentSetupReader {
     /** The latest setup of that org's environment, or null. */
     get(organizationId: string, environmentId: string): Promise<EnvironmentSetupRecord | null>;
+    /**
+     * A template build's setup of that org's environment, by its command key (`template:<org>/<env>:<hostId>`), or
+     * null. Its record lives in runtime_template_setups, never as the environment's latest: a template build does not
+     * change the environment's own setup.
+     */
+    template(organizationId: string, environmentId: string, setupKey: string): Promise<EnvironmentSetupRecord | null>;
     /** The status of the setup of each of these environments of one org, in one read; none for an environment never set up. */
     statuses?(organizationId: string, environmentIds: readonly string[]): Promise<EnvironmentSetupStatus[]>;
 }

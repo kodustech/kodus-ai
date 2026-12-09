@@ -58,10 +58,14 @@ class FakeProvider implements RuntimeLlmProvider {
     }
 }
 
-async function gateway(setup: EnvironmentSetupRecord | null = blockedSetup(), withReader = true) {
+async function gateway(setup: EnvironmentSetupRecord | null = blockedSetup(), withReader = true, templates: EnvironmentSetupRecord[] = []) {
     const provider = new FakeProvider();
     const usage = new InMemoryLlmUsage();
-    const reader = { get: jest.fn(async (org: string, env: string) => (setup && setup.organizationId === org && setup.environmentId === env ? setup : null)) };
+    const reader = {
+        get: jest.fn(async (org: string, env: string) => (setup && setup.organizationId === org && setup.environmentId === env ? setup : null)),
+        // runtime_template_setups: template builds' setups, by their command key.
+        template: jest.fn(async (org: string, env: string, key: string) => templates.find((r) => r.organizationId === org && r.environmentId === env && r.key === key) ?? null),
+    };
     const uc = new RuntimeLlmGatewayUseCase(await storeWith(), usage, provider, config(), clock, undefined, withReader ? reader : undefined);
     return { uc, provider, usage };
 }
@@ -99,6 +103,14 @@ describe('LLM gateway with a setup token', () => {
             task: 'runtime.setup_learn',
         });
         expect(g.usage.rows[0]).toMatchObject({ runId: setupLearnScopeId(KEY), repositoryId: REPO, prNumber: 0, inputTokens: 300, outputTokens: 100 });
+    });
+
+    it("serves the learn loop of a template build's blocked setup: its record is the template's, not the environment's own setup", async () => {
+        const TKEY = `template:${ORG}/env-1:tpl-7eda2085cf2c5139fc3a4f50`;
+        const g = await gateway(blockedSetup({ state: 'active' }), true, [blockedSetup({ key: TKEY })]);
+        const out = await g.uc.execute({ authorization: setupToken({ setupKey: TKEY }), body: learnBody({ runId: setupLearnScopeId(TKEY) }) });
+        expect(out.text).toContain('cannot_fix');
+        expect(g.usage.rows[0]).toMatchObject({ runId: setupLearnScopeId(TKEY), prNumber: 0 });
     });
 
     it('refuses another task, another scope id, a superseded or unblocked setup, and a missing setup reader', async () => {

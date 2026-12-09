@@ -29,7 +29,7 @@ import { RUNTIME_SETUP_CALL_COUNTER, type SetupCallCounter } from '../../domain/
 import { RuntimeEnvironmentMembers } from '../environment-members.service';
 import { errorNameOf, withFailureContext } from '../failure-context';
 import { sealForRuntime } from '../secret-sealer';
-import { openSetupToken } from '../setup-token';
+import { openSetupToken, setupNamedBy } from '../setup-token';
 
 /**
  * Whether the setup can still boot what `attempt` names. The first boot and
@@ -85,8 +85,8 @@ export class RuntimeSetupRepoTokensUseCase {
         if (!parsed.success) throw new BadRequestException(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
         const attempt = setupRepoTokensAttemptOf(parsed.data.attempt);
 
-        // The setup the token names must be the environment's current one, of its org and repository; anything else reads as absent.
-        const setup = await this.setups.get(claims.organizationId, claims.environmentId);
+        // The setup the token names (the environment's current one, or a template build's), of its org and repository; anything else reads as absent.
+        const setup = await setupNamedBy(this.setups, claims);
         if (
             !setup ||
             setup.organizationId !== claims.organizationId ||

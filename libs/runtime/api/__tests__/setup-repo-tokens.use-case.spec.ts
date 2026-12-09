@@ -57,9 +57,13 @@ class CountingCounter implements SetupCallCounter {
     }
 }
 
-function make(opts: { setup?: EnvironmentSetupRecord | null; members?: string[] } = {}) {
+function make(opts: { setup?: EnvironmentSetupRecord | null; members?: string[]; templates?: EnvironmentSetupRecord[] } = {}) {
     const record = opts.setup === undefined ? setup() : opts.setup;
-    const setups = { get: async (org: string, env: string) => (record && record.organizationId === org && record.environmentId === env ? record : null) };
+    const setups = {
+        get: async (org: string, env: string) => (record && record.organizationId === org && record.environmentId === env ? record : null),
+        // runtime_template_setups: a template build's setup, by its command key.
+        template: async (org: string, env: string, key: string) => (opts.templates ?? []).find((r) => r.organizationId === org && r.environmentId === env && r.key === key) ?? null,
+    };
     const products = { get: async (org: string, env: string) => (org === ORG && env === 'env-1' ? product : null), findByRepository: async () => null };
     const rows = new InMemoryEnvironmentRepositories([{ environmentId: 'env-1', organizationId: ORG }]);
     const minted: Array<{ repositoryId: string; token: string }> = [];
@@ -130,6 +134,22 @@ describe('POST /internal/runtime/setup-repo-tokens', () => {
             await expect(t.uc.execute({ authorization: bearer(patch), body: { attempt: 'repair-1' } })).rejects.toThrow(NotFoundException);
         }
         expect(t.minted).toEqual([]);
+    });
+
+    it("a template build's setup gets tokens for its repair: its record is the template's, not the environment's own setup (VM 2026-12-09, 404)", async () => {
+        const TKEY = `template:${ORG}/env-1:tpl-7eda2085cf2c5139fc3a4f50`;
+        // The environment's own setup ended long ago under its own key; the template build runs beside it.
+        const t = make({ setup: setup({ state: 'active' }), templates: [setup({ key: TKEY })] });
+        const out = await t.uc.execute({ authorization: bearer({ setupKey: TKEY }), body: { attempt: 'repair-1' } });
+        expect(openSealed(out.repoToken, TKEY)).toBe(t.minted[0].token);
+        // A template key of another environment or org, or one with no record, still reads as absent.
+        for (const patch of [{ setupKey: `template:${ORG}/env-1:tpl-other` }, { setupKey: TKEY, environmentId: 'env-2' }, { setupKey: TKEY, organizationId: OTHER_ORG }]) {
+            await expect(t.uc.execute({ authorization: bearer(patch), body: { attempt: 'repair-1' } })).rejects.toThrow(NotFoundException);
+        }
+        // An ended template setup boots nothing more.
+        const ended = make({ setup: setup({ state: 'active' }), templates: [setup({ key: TKEY, state: 'blocked' })] });
+        const e = await ended.uc.execute({ authorization: bearer({ setupKey: TKEY }), body: { attempt: 'repair-1' } }).catch((x) => x);
+        expect(e.getStatus()).toBe(409);
     });
 
     it('a repair boot of a setup that has ended is refused as setup_finished (409), with nothing minted', async () => {

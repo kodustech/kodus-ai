@@ -62,7 +62,7 @@ import type { SetupTokenClaims } from '../../domain/run-token';
 import { RUNTIME_RECIPE_AUTHOR_RECEIPTS, type RecipeAuthorOutcome, type RecipeAuthorReceipts, type RecipeAuthorReservation } from '../../domain/setup-calls';
 import { providerQuotaExhaustion } from '../../domain/provider-quota';
 import { llmBudgetExceeded, llmQuotaExhausted } from '../llm-run-budget';
-import { openSetupToken } from '../setup-token';
+import { openSetupToken, setupNamedBy } from '../setup-token';
 import { type AuthoredFile, checkAuthoredSubmission } from '../recipe-author/authored-files-policy';
 import { GitRepoReader } from '../recipe-author/git-repo-reader';
 import { repairLessonLines } from '../recipe-author/repair-lessons';
@@ -278,9 +278,9 @@ export class RuntimeRecipeAuthorUseCase {
         const parsed = RecipeAuthorRequestSchema.safeParse(input.body);
         if (!parsed.success) throw new BadRequestException(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
 
-        // The setup the token names: the environment's latest, still running, booting the commit the request names.
+        // The setup the token names (the environment's latest, or a template build's): still running, booting the commit the request names.
         if (!this.setups) throw new ServiceUnavailableException('Runtime recipe author is not configured for setups');
-        const setup = await this.setups.get(claims.organizationId, claims.environmentId);
+        const setup = await setupNamedBy(this.setups, claims);
         if (!setup || setup.organizationId !== claims.organizationId || setup.environmentId !== claims.environmentId) {
             throw new NotFoundException('Setup not found');
         }

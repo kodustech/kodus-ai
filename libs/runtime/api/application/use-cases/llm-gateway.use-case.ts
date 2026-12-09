@@ -20,6 +20,7 @@ import { setupLearnScopeId } from '@libs/runtime/run';
 import { type CallPlan, estimateInputTokens, planLlmCall, setupBudgetLimits } from '../../domain/budget';
 import { InvalidRunTokenError, isSetupToken, verifyRunToken, verifySetupToken } from '../../domain/run-token';
 import { withFailureContext } from '../failure-context';
+import { setupNamedBy } from '../setup-token';
 import { providerQuotaExhaustion } from '../../domain/provider-quota';
 import { liveRunFor, llmBudgetExceeded, llmQuotaExhausted, orgLlmBudget, reservationFor, type ReservationRequest, withReservation } from '../llm-run-budget';
 import {
@@ -263,7 +264,8 @@ export class RuntimeLlmGatewayUseCase {
         if (req.task !== LEARN_TASK) throw new ForbiddenException('A setup token is only for the learn loop');
         if (req.runId !== setupLearnScopeId(claims.setupKey)) throw new ForbiddenException('The setup token is for another setup');
         if (!this.setups) throw new ServiceUnavailableException('Runtime LLM gateway is not configured for setups');
-        const setup = await this.setups.get(claims.organizationId, claims.environmentId);
+        // The environment's latest setup, or the template build's the token names.
+        const setup = await setupNamedBy(this.setups, claims);
         if (!setup || setup.organizationId !== claims.organizationId || setup.environmentId !== claims.environmentId) {
             throw new NotFoundException('Setup not found');
         }

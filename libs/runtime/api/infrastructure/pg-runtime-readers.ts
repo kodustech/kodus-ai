@@ -3,6 +3,8 @@ import type { Lesson } from '@libs/runtime/blockers/lessons';
 import { PgLessonReads } from '@libs/runtime/blockers/pg-lesson.store';
 import { MAX_RUN_LIST_LIMIT, type EnvironmentSetupRecord, type RunKey, type RunListFilter, type RunReadOptions, type RunScope, type RuntimeRunProjection } from '@libs/runtime/run';
 import { PgEnvironmentSetupReads, RUNTIME_ENVIRONMENT_SETUPS_TABLE } from '@libs/runtime/run/adapters/pg-environment-setup.store';
+import { PgTemplateSetupStore } from '@libs/runtime/run/adapters/pg-template-setup.store';
+import { templateSetupKey } from '@libs/runtime/placement/candidate-pools';
 import { checkReadOptions, PgRunProjectionStore, RUN_COLUMNS, RUNTIME_RUNS_TABLE } from '@libs/runtime/run/adapters/pg-run-projection.store';
 import type { SqlQuery } from '@libs/runtime/run/adapters/pg-sql';
 
@@ -113,6 +115,13 @@ export class PgEnvironmentSetupReader implements RuntimeEnvironmentSetupReader {
 
     get(organizationId: string, environmentId: string): Promise<EnvironmentSetupRecord | null> {
         return this.reads.get(environmentId, organizationId);
+    }
+
+    /** Read only (`get`): the worker alone writes runtime_template_setups. */
+    async template(organizationId: string, environmentId: string, setupKey: string): Promise<EnvironmentSetupRecord | null> {
+        if (!templateSetupKey(organizationId, setupKey)) return null;
+        const record = await new PgTemplateSetupStore(this.db).get(setupKey, organizationId);
+        return record?.environmentId === environmentId ? record : null;
     }
 
     /**
