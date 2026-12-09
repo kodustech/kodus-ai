@@ -492,6 +492,8 @@ export interface FakeSuiteWorld {
     log?: string;
     /** What the runner spends before each spec beyond the spec's own duration (the browser start): the report's duration does not count it. */
     overheadMs?: number;
+    /** What the runner spends once per command before its first spec (verify, browser, app warm-up): the report counts none of it. */
+    startMs?: number;
     /** An acquire this answers a number for takes that long to be ready (a slow boot of the PR build on its host). */
     acquireDelayMs?: (req: AcquireRequest) => number | undefined;
     /** The recipe's expose list, as every claim's manifest carries it (the ports the suite container forwards to localhost). */
@@ -652,7 +654,7 @@ export class FakeSuiteCell {
         const side = claim.side === 'pr' ? 'pr' : 'main';
         const now = this.clock.now();
         const proc: FakeProcess = { startedAt: now, exitAt: 0, exitCode: 0, files: [] };
-        let t = 0;
+        let t = this.world.startMs ?? 0;
         for (const spec of specs) {
             const plan = this.world.specs[spec] ?? {};
             const sequence = plan[side] ?? ['pass'];

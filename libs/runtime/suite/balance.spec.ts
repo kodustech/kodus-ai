@@ -1,4 +1,4 @@
-import { balanceSpecs, estimateTotalMs, perSpecOverheadMs, shardCount, shardTargetMs, TARGET_SHARD_MS } from './balance';
+import { balanceSpecs, estimateTotalMs, MIN_SPEC_BUDGET_MS, perSpecOverheadMs, shardCount, shardStartMs, shardTargetMs, TARGET_SHARD_MS } from './balance';
 
 const spec = (path: string, sizeBytes = 1000) => ({ path, sizeBytes });
 const stats = (o: Record<string, number>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { p50Ms: v }]));
@@ -57,11 +57,17 @@ describe('estimateTotalMs', () => {
 
 describe('shardCount', () => {
     const MIN = 60_000;
-    it('follows ceil(total / 4 min) up to the recipe ceiling', () => {
+    it('follows ceil(total / 5 min) up to the recipe ceiling while no shard start is stored', () => {
         expect(shardCount({ totalMs: 30 * MIN, maxShards: 3, headroom: 10, specCount: 50 })).toBe(3);
-        expect(shardCount({ totalMs: 17 * MIN, maxShards: 8, headroom: 10, specCount: 50 })).toBe(5);
-        // The 74-spec suite of a dev environment (76 min of stored work): 19 shards.
-        expect(shardCount({ totalMs: 76 * MIN, maxShards: 24, headroom: 20, specCount: 74 })).toBe(19);
+        expect(shardCount({ totalMs: 17 * MIN, maxShards: 8, headroom: 10, specCount: 50 })).toBe(4);
+        expect(shardCount({ totalMs: 76 * MIN, maxShards: 24, headroom: 20, specCount: 74 })).toBe(16);
+    });
+    it('plans the shard start once per shard: the specs get what the target leaves after it', () => {
+        // The 74-spec suite of a dev environment (2026-12-09): 57 min of specs, the runner starting in 2.5 min. Planned as 4 min of
+        // specs per shard it took 8-10 min a shard; with the start counted, 23 shards of 2.5 min of specs plus the start.
+        expect(shardCount({ totalMs: 57 * MIN, maxShards: 24, headroom: 24, specCount: 74, startMs: 2.5 * MIN })).toBe(23);
+        // A start past the target still leaves a minute of specs to each shard.
+        expect(shardCount({ totalMs: 10 * MIN, maxShards: 24, headroom: 24, specCount: 74, startMs: 9 * MIN })).toBe(10 * MIN / MIN_SPEC_BUDGET_MS);
     });
     it('is one host for 6 short specs', () => {
         expect(shardCount({ totalMs: 6 * 30_000, maxShards: 3, headroom: 10, specCount: 6 })).toBe(1);
@@ -82,6 +88,17 @@ describe('shardCount', () => {
     });
 });
 
+describe('shardStartMs', () => {
+    it('is the claim ready to the first results, less what those results reported', () => {
+        expect(shardStartMs({ startedAt: 0, firstResultAt: 200_000, firstDurationsMs: [50_000] })).toBe(150_000);
+        expect(shardStartMs({ startedAt: 0, firstResultAt: 200_000, firstDurationsMs: [50_000, 30_000] })).toBe(120_000);
+    });
+    it('is undefined for a shard that reported nothing, and never negative', () => {
+        expect(shardStartMs({ startedAt: 0, firstDurationsMs: [] })).toBeUndefined();
+        expect(shardStartMs({ startedAt: 0, firstResultAt: 10_000, firstDurationsMs: [50_000] })).toBe(0);
+    });
+});
+
 describe('perSpecOverheadMs', () => {
     it('is what each spec cost beyond its own duration: the shard wall time less the durations, over the specs that reported', () => {
         // 6 specs of 30 s reported over 8 minutes: the runner spent 50 s of each spec outside its own duration.
@@ -99,13 +116,13 @@ describe('perSpecOverheadMs', () => {
 });
 
 describe('shardTargetMs', () => {
-    it('is the 4 minute target while the shard cap and the time left are roomy', () => {
+    it('is the 5 minute target while the shard cap and the time left are roomy', () => {
         expect(shardTargetMs({ shardTimeoutMs: 25 * 60_000 })).toBe(TARGET_SHARD_MS);
     });
 
     it('is 80% of the shard cap when the cap is shorter than the target allows, and 80% of the time left to the deadline', () => {
         expect(shardTargetMs({ shardTimeoutMs: 4 * 60_000 })).toBe(Math.floor(3.2 * 60_000));
-        expect(shardTargetMs({ shardTimeoutMs: 25 * 60_000, timeLeftMs: 10 * 60_000 })).toBe(4 * 60_000);
+        expect(shardTargetMs({ shardTimeoutMs: 25 * 60_000, timeLeftMs: 10 * 60_000 })).toBe(5 * 60_000);
         expect(shardTargetMs({ shardTimeoutMs: 25 * 60_000, timeLeftMs: 4 * 60_000 })).toBe(Math.floor(3.2 * 60_000));
     });
 });

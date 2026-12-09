@@ -397,6 +397,7 @@ export const DEGRADE_FEATURES = [
     'run_workload_states',
     'suite_cleanup',
     'suite_demand',
+    'suite_fresh_host',
     'suite_run_finish',
     'suite_pr_image',
     'suite_forward_diagnostics',

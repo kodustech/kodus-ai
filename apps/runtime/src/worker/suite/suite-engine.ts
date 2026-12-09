@@ -29,6 +29,7 @@ import {
     parseMochawesome,
     perSpecOverheadMs,
     planReruns,
+    pullSize,
     QUEUE_IDLE_POLL_MS,
     batchCapMs,
     splitAtCap,
@@ -36,6 +37,8 @@ import {
     type Rerun,
     shardCount,
     notRunCauseOf,
+    SHARD_START_KEY,
+    shardStartMs,
     shardTargetMs,
     spreadOnto,
     suiteDigestOf,
@@ -408,11 +411,16 @@ interface ShardRun {
     /** When the shard's claim turned ready, and when its last result was read: the wall time the stats learn each spec's cost from. */
     startedAt?: number;
     lastResultAt?: number;
+    /** When the shard's first results were read, and the durations they reported: the shard's start (`shardStartMs`) is what came before them. */
+    firstResultAt?: number;
+    firstDurationsMs?: number[];
     /** The claim was refused: its specs stay up for the siblings, and are `infra` if none takes them. */
     blocked?: boolean;
 }
 
 interface RunCtx {
+    /** How much one pull takes (`pullSize`): the shard's share of the run, so a shard starts its runner once. Absent: the queue's defaults. */
+    pull?: { targetMs: number; maxSpecs: number };
     quarantined?: Awaited<ReturnType<PgSuiteQuarantine['quarantined']>>;
     /** The last moment the run waits in the fleet's queue, set by its first host wait: one bound for the whole run, not one per wait. */
     queueUntil?: number;
@@ -491,6 +499,21 @@ interface RunCtx {
 /** The test's last failed attempt as a signature: what makes two failures "the same". */
 const signatureOf = (t: TestResult) => errorSignature([...t.attempts].reverse().find((a) => a.status === 'failed')?.error);
 
+/** A Mocha hook's report title (`… "before each" hook for "…"`, `"after all" hook: name for "…"`): the runner names a hook only when it fails. */
+const HOOK_TITLE = /"(?:before|after) (?:each|all)" hook/;
+
+/**
+ * What a re-run says of a failed test its spec reported without it. The runner names a hook only when it fails, and a failed hook
+ * replaces the tests it stops: a failed hook in the re-run is the test failing there (the spec is red before reaching it, dev
+ * 2026-12-09: main's `"before each" hook: … for "<test>"` against the PR's `<test>`); with none, a hook from the first pass
+ * passed this time, and a test is genuinely missing (`not_run`).
+ */
+export function missingTestRerun(title: string, tests: readonly TestResult[]): Rerun {
+    const hook = tests.find((x) => x.status === 'failed' && HOOK_TITLE.test(x.title));
+    if (hook) return { result: 'failed', errorSignature: signatureOf(hook), timedOut: false };
+    return HOOK_TITLE.test(title) ? { result: 'passed' } : { result: 'not_run' };
+}
+
 /** Reasons that are no loss of evidence: a passed spec's files are never kept, and a file of no spec is no spec's. */
 const NOT_A_LOSS = new Set(['passed_spec', 'unattributed']);
 
@@ -553,7 +576,7 @@ export class SuiteEngine {
             side,
             sha: side === 'base' ? req.mainSha : (req.prSha as string),
             ...(this.d.quarantine ? { quarantined: await this.d.quarantine.quarantined(req) } : {}),
-            stats: await this.d.stats.read({ organizationId: req.organizationId, environmentId: req.environmentId }, inputs.specs.map((s) => s.path)),
+            stats: await this.d.stats.read({ organizationId: req.organizationId, environmentId: req.environmentId }, [...inputs.specs.map((s) => s.path), SHARD_START_KEY]),
             shards: new Map(),
             claims: [],
             demandShards: new Set(),
@@ -635,7 +658,7 @@ export class SuiteEngine {
         // Never more shards than the account can hold awake at once: a plan past it holds the hosts that came and waits for ones
         // that cannot come until it ends (one 32 GB agent37 account fits one host). A smaller plan runs, longer.
         const headroom = Math.min((await this.d.headroom?.()) ?? Number.MAX_SAFE_INTEGER, (await this.d.demand.maxHosts?.().catch((e: unknown) => { degrade('suite_demand', e); return undefined; })) ?? Number.MAX_SAFE_INTEGER);
-        // The stored times are the wall time a spec costs a shard, the runner's own start included (stats are learned that way, see `conclude`).
+        // The stored times are the wall time a spec costs a shard after the runner started; the start itself is stored once per shard (SHARD_START_KEY, see `wallObservations`).
         const timeLeftMs = inputs.deadlineAt !== undefined ? inputs.deadlineAt - clockNow(this.d) : undefined;
         const wanted = shardCount({
             totalMs: estimateTotalMs(inputs.specs, ctx.stats),
@@ -643,8 +666,11 @@ export class SuiteEngine {
             headroom,
             specCount: inputs.specs.length,
             targetShardMs: shardTargetMs({ shardTimeoutMs: inputs.config.shardTimeoutMs, ...(timeLeftMs !== undefined ? { timeLeftMs } : {}) }),
+            ...(ctx.stats[SHARD_START_KEY] ? { startMs: ctx.stats[SHARD_START_KEY].p50Ms } : {}),
         });
         const asked = hostsToAsk(wanted, headroom);
+        // Only a measured runner start makes a pull worth its share: without one, small pulls balance better and cost nothing more.
+        if (ctx.stats[SHARD_START_KEY]) ctx.pull = pullSize({ totalMs: estimateTotalMs(inputs.specs, ctx.stats), shards: asked, specCount: inputs.specs.length });
         const shards = Array.from({ length: asked }, (_, i) => i);
         const first = balanceSpecs(inputs.specs, ctx.stats, asked);
         await this.d.runs.savePlan(req.organizationId, req.suiteRunId, first.bins.map((b, i) => ({ shard: i, specs: b.specs })));
@@ -1153,7 +1179,7 @@ export class SuiteEngine {
             const left = Math.min(inputs.config.shardTimeoutMs - (clock.now() - (shard.startedAt ?? clock.now())), (inputs.deadlineAt ?? Infinity) - clock.now());
             if (left <= 0) return;
             await q.requeueExpired(org, req.suiteRunId, new Date(clock.now()));
-            const batch = await q.claimNext({ organizationId: org, suiteRunId: req.suiteRunId, shard: shard.shard, now: new Date(clock.now()), ...(this.collectsCoverage(ctx) ? { maxSpecs: 1 } : {}) });
+            const batch = await q.claimNext({ organizationId: org, suiteRunId: req.suiteRunId, shard: shard.shard, now: new Date(clock.now()), ...(ctx.pull ? ctx.pull : {}), ...(this.collectsCoverage(ctx) ? { maxSpecs: 1 } : {}) });
             if (batch.length === 0) {
                 const c = await q.counts(org, req.suiteRunId);
                 // Nothing is queued any more: a shard whose claim is still booting is not waited for.
@@ -1503,7 +1529,13 @@ export class SuiteEngine {
         }
         if (fresh.length === 0) return;
         const first = col.phase === 'shard' && col.shard !== FRESH_HOST_SHARD ? ctx.shards.get(col.shard) : undefined;
-        if (first) first.lastResultAt = this.d.clock.now();
+        if (first) {
+            first.lastResultAt = this.d.clock.now();
+            if (first.firstResultAt === undefined) {
+                first.firstResultAt = first.lastResultAt;
+                first.firstDurationsMs = fresh.map((r) => r.durationMs);
+            }
+        }
         await this.d.runs.recordResults(ctx.req.organizationId, ctx.req.suiteRunId, { phase: col.phase, shard: col.shard }, fresh.map((r) => ({ spec: r.spec, status: r.status, durationMs: r.durationMs, ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests })));
         await this.checkFailFast(ctx, col, key);
     }
@@ -1729,7 +1761,7 @@ export class SuiteEngine {
         const freshBound = { until: freshUntil, giveUp: giveUp.signal, claimed: false };
         const freshRun = unreported.length > 0 ? this.freshHostPass(ctx, unreported.map((s) => s.spec), freshBound) : undefined;
         // Awaited after the re-runs; a throw meanwhile is not an unhandled rejection.
-        freshRun?.catch(() => undefined);
+        freshRun?.catch((e: unknown) => degrade('suite_fresh_host', e));
 
         // The failures of the first pass: tests that failed. The re-runs are planned from these alone.
         const failures: SuiteFailure[] = [];
@@ -1775,7 +1807,7 @@ export class SuiteEngine {
         let fresh: Awaited<NonNullable<typeof freshRun>> = undefined;
         if (freshRun) {
             let settledRun = false;
-            void freshRun.finally(() => (settledRun = true)).catch(() => undefined);
+            void freshRun.finally(() => (settledRun = true)).catch((e: unknown) => degrade('suite_fresh_host', e));
             // Only a host still on its way is held to the cap: a spec that started runs to the shard timeout, as on any shard.
             // With no re-run there is nothing else to report, so its host is simply waited for.
             while (rerunSpecs.size > 0 && !settledRun && !freshBound.claimed && this.d.clock.now() < freshUntil && !this.cancelled(ctx)) await this.d.clock.sleep(HOST_POLL_MS);
@@ -1988,7 +2020,7 @@ export class SuiteEngine {
                 continue;
             }
             const t = spec.tests.find((x) => x.title === f.title);
-            if (!t) out[testKey(f.spec, f.title)] = { result: 'not_run' };
+            if (!t) out[testKey(f.spec, f.title)] = missingTestRerun(f.title, spec.tests);
             else if (t.status === 'failed') out[testKey(f.spec, f.title)] = { result: 'failed', errorSignature: signatureOf(t), timedOut: false };
             else out[testKey(f.spec, f.title)] = { result: 'passed' };
         }
@@ -2080,20 +2112,31 @@ export class SuiteEngine {
     }
 
     /**
-     * What the stats learn: each spec at the wall time it cost its shard. The runner's report counts the spec's own run, not
-     * its start (Cypress opens a browser per spec, slowly under gVisor), so the shard's wall time, from its claim ready to its
-     * last result, less the durations it reported, is shared by the specs that reported: that is added to each spec's duration. A spec that ran
-     * on the fresh host, or on a shard with nothing to measure, takes the average overhead of the shards that were measured.
+     * What the stats learn: each spec at the wall time it cost its shard, and the shard's start once. The runner's report counts
+     * a spec's own run, not the runner's start (Cypress verifies and opens a browser, slowly under gVisor: 1 to 3 minutes before the
+     * first spec on dev 2026-12-09), so the time from the claim ready to the first results, less what those reported, is the
+     * shard's start (`SHARD_START_KEY`, the median of the shards), planned once per shard. The time from the first results to the
+     * last, less the durations reported after the first read, is shared by those specs. A spec that ran on the fresh host, or on a
+     * shard with nothing to measure, takes the average overhead of the shards that were measured.
      */
     private wallObservations(ctx: RunCtx, firstPass: readonly FirstPassSpec[]): Array<{ spec: string; status: SpecResult['status']; durationMs: number }> {
         const overheadOf = new Map<number, number>();
+        const starts: number[] = [];
         for (const sh of ctx.shards.values()) {
-            if (sh.shard === FRESH_HOST_SHARD || sh.startedAt === undefined || sh.lastResultAt === undefined || sh.done.size === 0) continue;
-            overheadOf.set(sh.shard, perSpecOverheadMs({ wallMs: sh.lastResultAt - sh.startedAt, durationsMs: [...sh.done.values()].map((r) => r.durationMs) }));
+            if (sh.shard === FRESH_HOST_SHARD || sh.startedAt === undefined || sh.lastResultAt === undefined || sh.firstResultAt === undefined || sh.done.size === 0) continue;
+            const start = shardStartMs({ startedAt: sh.startedAt, firstResultAt: sh.firstResultAt, firstDurationsMs: sh.firstDurationsMs ?? [] });
+            if (start !== undefined) starts.push(start);
+            const later = [...sh.done.values()].map((r) => r.durationMs).slice(sh.firstDurationsMs?.length ?? 0);
+            if (later.length > 0) overheadOf.set(sh.shard, perSpecOverheadMs({ wallMs: sh.lastResultAt - sh.firstResultAt, durationsMs: later }));
         }
         const measured = [...overheadOf.values()];
         const average = measured.length > 0 ? Math.round(measured.reduce((a, b) => a + b, 0) / measured.length) : 0;
-        return firstPass.filter((s) => s.result).map((s) => ({ spec: s.spec, status: s.result!.status, durationMs: s.result!.durationMs + (overheadOf.get(s.shard) ?? average) }));
+        const out = firstPass.filter((s) => s.result).map((s) => ({ spec: s.spec, status: s.result!.status, durationMs: s.result!.durationMs + (overheadOf.get(s.shard) ?? average) }));
+        if (starts.length > 0) {
+            const sorted = starts.sort((a, b) => a - b);
+            out.push({ spec: SHARD_START_KEY, status: 'passed', durationMs: sorted[Math.floor(sorted.length / 2)] });
+        }
+        return out;
     }
 
     /** A canary in an artifact ends the suite `failed` (a security event, never green or neutral): no classification, no baseline, no durations. */
