@@ -61,6 +61,13 @@ func keptImageFile(ref string) string {
 // template with no image (the seal reports it, the fleet refuses to promote it).
 func (d *Driver) KeepBakeImages(ctx context.Context) (driver.BakeImagesKept, error) {
 	var out driver.BakeImagesKept
+	// The seal saves the build state's spare views too (buildstate.SealSpares): a host made from the template then
+	// starts its first build without cloning the state, a walk of cold reads on a restored disk. Best effort: without
+	// one the build clones as before.
+	if d.states != nil {
+		n, err := d.states.SealSpares()
+		d.log().Info("build.state.spares_sealed", "spares", n, "err", err)
+	}
 	c, err := d.catalogFor(ctx)
 	if err != nil {
 		return out, err

@@ -215,7 +215,63 @@ func TestASpareLeftByAStoppedCellIsNotTaken(t *testing.T) {
 	if viewHas(t, view, "planted") || !viewHas(t, view, "layer-main") {
 		t.Fatal("the build took a spare from before the restart")
 	}
-	if _, err := os.Stat(filepath.Join(root, "spare")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the old spares are still in the tree: %v", err)
+	if left, err := os.ReadDir(filepath.Join(root, "spare")); err != nil && !errors.Is(err, os.ErrNotExist) || len(left) > 0 {
+		t.Fatalf("the old spares are still in the tree: %v %v", left, err)
+	}
+}
+
+// A spare the cell marked before sealing its disk as a template is the first
+// build's view on a host made from that disk: no clone runs on its path.
+func TestASpareSealedWithTheTemplateIsTakenOnTheNextHost(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "buildkit")
+	m := &copyMounter{}
+	first := newSpareStore(t, root, m)
+	seedWith(t, first, "layer-main")
+	n, err := first.SealSpares()
+	if err != nil || n != 1 {
+		t.Fatalf("sealed %d spares: %v", n, err)
+	}
+
+	again := newSpareStore(t, root, m)
+	made := m.made()
+	view, ok := again.Acquire(context.Background(), pr("m-pr"))
+	if !ok {
+		t.Fatal("reader refused")
+	}
+	if m.made() != made {
+		t.Fatal("the build cloned the state although the template kept a spare")
+	}
+	if !viewHas(t, view, "layer-main") {
+		t.Fatal("the view is not the sealed state")
+	}
+	again.Release(view)
+	again.WaitSpares()
+
+	// The mark is consumed: a cell that stops again without a seal leaves nothing to adopt.
+	third := newSpareStore(t, root, m)
+	made = m.made()
+	view, ok = third.Acquire(context.Background(), pr("m-pr-2"))
+	if !ok {
+		t.Fatal("reader refused")
+	}
+	defer third.Release(view)
+	if m.made() == made {
+		t.Fatal("a spare left without a seal was taken")
+	}
+}
+
+// A spare a seed overlapped is not sealed: it is not a view of the state as it is.
+func TestASpareOlderThanTheStateIsNotSealed(t *testing.T) {
+	m := &copyMounter{}
+	st := newSpareStore(t, filepath.Join(t.TempDir(), "buildkit"), m)
+	seedWith(t, st, "layer-v1")
+	st.WaitSpares()
+	s, ok := st.Acquire(context.Background(), seed("m-setup-2"))
+	if !ok {
+		t.Fatal("seed refused")
+	}
+	defer st.Release(s)
+	if n, err := st.SealSpares(); err != nil || n != 0 {
+		t.Fatalf("sealed %d spares while a seed held the state: %v", n, err)
 	}
 }
