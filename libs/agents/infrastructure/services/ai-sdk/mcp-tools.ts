@@ -73,9 +73,16 @@ export async function connectMcpTools(
         defaultTimeout?: number;
         maxRetries?: number;
         onError?: (error: Error, serverName: string) => void;
+        /** Who the tools run for: carried on the log of a cut answer. */
+        logContext?: { organizationId?: string; teamId?: string };
     } = {},
 ): Promise<ConnectedMcpTools> {
-    const { defaultTimeout = 60_000, maxRetries = 1, onError } = opts;
+    const {
+        defaultTimeout = 60_000,
+        maxRetries = 1,
+        onError,
+        logContext,
+    } = opts;
 
     const adapter = createMCPAdapter({
         servers,
@@ -140,6 +147,7 @@ export async function connectMcpTools(
                     boundToolResult(
                         mcpTool.name,
                         mcpTool.serverName,
+                        logContext,
                         normalizeToolResult(
                             await adapter.executeTool(
                                 mcpTool.name,
@@ -223,6 +231,7 @@ function normalizeToolResult(result: unknown): string {
 function boundToolResult(
     toolName: string,
     serverName: string | undefined,
+    logContext: { organizationId?: string; teamId?: string } | undefined,
     text: string,
 ): string {
     if (text.length <= MAX_MCP_TOOL_RESULT_CHARS) {
@@ -235,6 +244,8 @@ function boundToolResult(
         metadata: {
             tool: toolName,
             serverName,
+            organizationId: logContext?.organizationId,
+            teamId: logContext?.teamId,
             outputChars: text.length,
             shownChars: shown.length,
         },

@@ -257,23 +257,24 @@ describe('estimateTextTokens — large-text memo (2026-11-23 9.2s compressor sta
             ({
                 estimateTextTokens,
                 MAX_ENCODED_TEXT_CHARS,
-                FALLBACK_CHARS_PER_TOKEN,
+                MAX_ENCODED_TAIL_SAMPLE_CHARS,
             }) => {
                 const head = huge(2_353_179, 'head');
-                // The encoder reads the first MAX_ENCODED_TEXT_CHARS (3
-                // tokens here); the rest is estimated by the fallback ratio.
+                // The encoder reads the head and a sample of the rest (3
+                // tokens each here); the rest is scaled from the sample.
                 const counted =
                     3 +
                     Math.ceil(
-                        (head.length - MAX_ENCODED_TEXT_CHARS) /
-                            FALLBACK_CHARS_PER_TOKEN,
+                        (3 * (head.length - MAX_ENCODED_TEXT_CHARS)) /
+                            MAX_ENCODED_TAIL_SAMPLE_CHARS,
                     );
                 expect(estimateTextTokens(head)).toBe(counted);
                 // A fresh string with the same content (JSON.stringify of
                 // the same message on the next step) is a hit too.
                 expect(estimateTextTokens(head.slice(0))).toBe(counted);
                 expect(estimateTextTokens(`${head}`)).toBe(counted);
-                expect(encode).toHaveBeenCalledTimes(1);
+                // The head and the sample of the rest: once, not per call.
+                expect(encode).toHaveBeenCalledTimes(2);
             },
         );
     });
@@ -308,12 +309,12 @@ describe('estimateTextTokens — large-text memo (2026-11-23 9.2s compressor sta
                 estimateTextTokens(b);
                 estimateTextTokens(a); // a is now the most recent
                 estimateTextTokens(c); // 9M > 8M: evicts b, not a
-                expect(encode).toHaveBeenCalledTimes(3);
+                expect(encode).toHaveBeenCalledTimes(6);
 
                 estimateTextTokens(a);
-                expect(encode).toHaveBeenCalledTimes(3);
+                expect(encode).toHaveBeenCalledTimes(6);
                 estimateTextTokens(b);
-                expect(encode).toHaveBeenCalledTimes(4);
+                expect(encode).toHaveBeenCalledTimes(8);
             },
         );
     });
@@ -327,7 +328,7 @@ describe('estimateTextTokens — large-text memo (2026-11-23 9.2s compressor sta
                 const giant = huge(8_000_001, 'giant');
                 estimateTextTokens(giant);
                 estimateTextTokens(giant);
-                expect(encode).toHaveBeenCalledTimes(2);
+                expect(encode).toHaveBeenCalledTimes(4);
             },
         );
     });

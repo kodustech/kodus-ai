@@ -62,11 +62,45 @@ describe('messageSizes — which tools the largest message came from', () => {
             ],
             true,
         );
-        expect(sizes).toMatchObject({
+        expect(sizes).toEqual({
             messages: 2,
             chars: 5,
             largestChars: 3,
+            largestRole: 'user',
+            largestTools: [],
             worstCase: true,
         });
+    });
+
+    it('never carries a secret, whether in the output or in a tool name', () => {
+        const canary = 'sk-live-CANARY-0123456789abcdef';
+        const message = {
+            role: 'tool',
+            content: [
+                {
+                    type: 'tool-result',
+                    toolCallId: 'call-1',
+                    toolName: 'REAL_TOOL',
+                    output: { type: 'text', value: `token=${canary}` },
+                },
+                // A model picks the name of its own call: a pasted secret
+                // or a sentence is no name to log.
+                {
+                    type: 'tool-call',
+                    toolCallId: 'call-2',
+                    toolName: `use ${canary} please`,
+                    input: { key: canary },
+                },
+                {
+                    type: 'tool-call',
+                    toolCallId: 'call-3',
+                    toolName: 'x'.repeat(65),
+                    input: {},
+                },
+            ],
+        } as unknown as ModelMessage;
+        const sizes = messageSizes([message], false);
+        expect(sizes.largestTools).toEqual(['REAL_TOOL']);
+        expect(JSON.stringify(sizes)).not.toContain(canary);
     });
 });

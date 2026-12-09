@@ -2,7 +2,7 @@ import { get_encoding } from 'tiktoken';
 
 import {
     estimateTextTokens,
-    FALLBACK_CHARS_PER_TOKEN,
+    MAX_ENCODED_TAIL_SAMPLE_CHARS,
     MAX_ENCODED_TEXT_CHARS,
 } from './token-estimate';
 
@@ -25,12 +25,12 @@ describe('estimateTextTokens — text longer than the encoder may read', () => {
     const huge = (chars: number) =>
         LINE.repeat(Math.ceil(chars / LINE.length)).slice(0, chars);
 
+    // A wall-clock bound: the only thing a duration can be held to.
     it('answers fast on 40M characters of ordinary text', () => {
         const text = huge(40_000_000);
         const started = Date.now();
-        const tokens = fresh(text);
+        fresh(text);
         expect(Date.now() - started).toBeLessThan(2_000);
-        expect(tokens).toBeGreaterThan(MAX_ENCODED_TEXT_CHARS / 10);
     });
 
     it('answers fast at the worst case too, the mode the compressor uses', () => {
@@ -40,18 +40,34 @@ describe('estimateTextTokens — text longer than the encoder may read', () => {
         expect(Date.now() - started).toBeLessThan(2_000);
     });
 
-    it('encodes the head exactly and estimates the rest by the fallback ratio', () => {
+    it('encodes the head, and scales a sample of the rest', () => {
         const text = huge(MAX_ENCODED_TEXT_CHARS * 3);
-        const head = text.slice(0, MAX_ENCODED_TEXT_CHARS);
-        const rest = text.length - MAX_ENCODED_TEXT_CHARS;
+        const rest = text.slice(MAX_ENCODED_TEXT_CHARS);
+        const sample = rest.slice(0, MAX_ENCODED_TAIL_SAMPLE_CHARS);
         expect(fresh(text)).toBe(
-            exact(head) + Math.ceil(rest / FALLBACK_CHARS_PER_TOKEN),
+            exact(text.slice(0, MAX_ENCODED_TEXT_CHARS)) +
+                Math.ceil((exact(sample) * rest.length) / sample.length),
         );
     });
 
-    it('never counts the worst case below the ordinary count', () => {
+    it('counts the rest at one token a UTF-8 byte at the worst case', () => {
         const text = huge(MAX_ENCODED_TEXT_CHARS * 2);
-        expect(fresh(text, true)).toBeGreaterThanOrEqual(fresh(text));
+        const head = text.slice(0, MAX_ENCODED_TEXT_CHARS);
+        const rest = text.slice(MAX_ENCODED_TEXT_CHARS);
+        expect(fresh(text, true)).toBe(
+            exact(head) + Buffer.byteLength(rest, 'utf8'),
+        );
+    });
+
+    it('does not read a base64 tail at the ratio of prose', () => {
+        const base64 = Buffer.from(
+            Array.from({ length: 1_500_000 }, (_, i) => (i * 7919) % 251),
+        ).toString('base64');
+        const text = `${huge(MAX_ENCODED_TEXT_CHARS)}${base64}`;
+        const counted = fresh(text);
+        const real = exact(text);
+        // A flat 3 characters a token would read this tail at half its size.
+        expect(Math.abs(counted - real) / real).toBeLessThan(0.1);
     });
 
     it('counts a text at the limit exactly, as before', () => {
@@ -59,10 +75,12 @@ describe('estimateTextTokens — text longer than the encoder may read', () => {
         expect(fresh(text)).toBe(exact(text));
     });
 
-    it('does not split a surrogate pair at the cut', () => {
-        const text =
-            'a'.repeat(MAX_ENCODED_TEXT_CHARS - 1) + '😀' + 'b'.repeat(10);
-        expect(() => fresh(text)).not.toThrow();
-        expect(fresh(text)).toBeGreaterThan(0);
+    it('cuts before a surrogate pair rather than through it', () => {
+        const prefix = 'ab '
+            .repeat(MAX_ENCODED_TEXT_CHARS)
+            .slice(0, MAX_ENCODED_TEXT_CHARS - 1);
+        const text = `${prefix}😀 tail`;
+        expect(text.charCodeAt(MAX_ENCODED_TEXT_CHARS - 1)).toBe(0xd83d);
+        expect(fresh(text)).toBe(exact(prefix) + exact('😀 tail'));
     });
 });

@@ -193,10 +193,14 @@ export const MAX_ENCODED_RUN_CHARS = 1_000;
  * text, not quadratic, but the count runs on the worker's main thread:
  * ordinary text goes through at about 2 MB/s, so one 157 MB tool message held
  * the event loop 85s inside the context compressor (2026-12-08, the run guard
- * above cannot see it: no long run). The head is encoded, the rest is
- * estimated; no prompt this long is sent whole anyway.
+ * above cannot see it: no long run). The head is encoded; the rest is
+ * counted at the worst case, or estimated from a sample of it; no prompt this
+ * long is sent whole anyway.
  */
 export const MAX_ENCODED_TEXT_CHARS = 500_000;
+
+/** Characters of the text past MAX_ENCODED_TEXT_CHARS an estimate encodes. */
+export const MAX_ENCODED_TAIL_SAMPLE_CHARS = 100_000;
 
 function isWhitespace(code: number): boolean {
     // Unicode White_Space, the set tiktoken's `\s` splits on: a character
@@ -272,13 +276,19 @@ function countTokens(enc: Tiktoken, text: string, worstCase = false): number {
                 ? MAX_ENCODED_TEXT_CHARS - 1
                 : MAX_ENCODED_TEXT_CHARS;
         const rest = text.slice(cut);
+        const head = countTokens(enc, text.slice(0, cut), worstCase);
         // A byte-level BPE spends at most a token per UTF-8 byte: a limit
-        // counts the rest at that, an estimate at the fallback ratio.
+        // counts the rest at that.
+        if (worstCase) return head + Buffer.byteLength(rest, 'utf8');
+        // An estimate counts a sample of the rest and scales it: the text may
+        // be prose (about 4 characters a token) or base64 (about 1.5), and
+        // one ratio for both would miss either by half.
+        const sample = rest.slice(0, MAX_ENCODED_TAIL_SAMPLE_CHARS);
         return (
-            countTokens(enc, text.slice(0, cut), worstCase) +
-            (worstCase
-                ? Buffer.byteLength(rest, 'utf8')
-                : Math.ceil(rest.length / FALLBACK_CHARS_PER_TOKEN))
+            head +
+            Math.ceil(
+                (countTokens(enc, sample, false) * rest.length) / sample.length,
+            )
         );
     }
     let tokens = 0;
