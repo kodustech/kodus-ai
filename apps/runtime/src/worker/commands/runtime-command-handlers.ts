@@ -118,7 +118,7 @@ export function runtimeCommandHandlers(deps: CommandHandlerDeps): CommandHandler
         new CellRevokeRequestedHandler(commands),
         new TemplateRetryRequestedHandler(commands),
         new LessonUpdateRequestedHandler(deps.lessons),
-        ...(deps.suites ? [new SuiteRequestedHandler(deps.suites)] : []),
+        ...(deps.suites ? [new SuiteRequestedHandler(deps.suites, deps.suiteCancel)] : []),
         ...(deps.suites && deps.suiteRuns ? [new SuiteRetriedHandler(deps.suiteRuns, deps.suites)] : []),
         ...(deps.catalog ? [new SuiteCatalogChangedHandler(deps.catalog)] : []),
         ...(deps.suiteSelection ? [new SuiteSelectionChangedHandler(deps.suiteSelection)] : []),

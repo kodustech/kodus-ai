@@ -39,6 +39,11 @@ export const MIN_SPEC_BUDGET_MS = 60_000;
  * spec), averaged like a spec. No spec path has this shape (a path never starts with `:`).
  */
 export const SHARD_START_KEY = ':shard-start';
+/**
+ * The row that holds an environment's measured claim time: from a shard asking for its claim to the claim ready (the PR build on
+ * the shard's host, or the pull of the shared PR image, and the app's boot). Like the start, a shard pays it once.
+ */
+export const SHARD_CLAIM_KEY = ':shard-claim';
 
 const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
@@ -97,13 +102,21 @@ export interface ShardCountInput {
     targetShardMs?: number;
     /** The stored shard start (`SHARD_START_KEY`), paid once per shard before its specs; absent: not measured yet (0). */
     startMs?: number;
+    /** The stored claim time (`SHARD_CLAIM_KEY`), paid once per shard before its runner starts; absent: not measured yet (0). */
+    claimMs?: number;
 }
 
-/** N = clamp(ceil(total / max(target - start, MIN_SPEC_BUDGET_MS)), 1, suite.shards, headroom), and never more than the specs. */
+/**
+ * N = clamp(ceil(total / budget), 1, suite.shards, headroom), and never more than the specs. A shard's fixed cost is its claim and its
+ * runner's start; its specs get what the target leaves after it, and never less than the fixed cost itself, so the fixed cost is at most
+ * half of a shard's machine time: one more shard costs a whole fixed cost and saves less wall time than that (dev 2026-12-09: a 6.5 min
+ * PR build per shard planned 20 shards for 53 min of specs, 636 machine-minutes for a 30 min run).
+ */
 export function shardCount(i: ShardCountInput): number {
     const ceiling = Math.max(1, Math.min(i.maxShards, i.headroom, Math.max(1, i.specCount)));
     if (i.totalMs === undefined) return ceiling;
-    const budget = Math.max(MIN_SPEC_BUDGET_MS, (i.targetShardMs ?? TARGET_SHARD_MS) - Math.max(0, i.startMs ?? 0));
+    const fixed = Math.max(0, i.startMs ?? 0) + Math.max(0, i.claimMs ?? 0);
+    const budget = Math.max(MIN_SPEC_BUDGET_MS, (i.targetShardMs ?? TARGET_SHARD_MS) - fixed, fixed);
     const wanted = Math.ceil(i.totalMs / budget);
     return Math.max(1, Math.min(wanted, ceiling));
 }

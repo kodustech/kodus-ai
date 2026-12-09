@@ -119,6 +119,37 @@ describe('a Run-mode shard that must wait for the PR image', () => {
         expect(prepared).toMatchObject({ prImages: [{ fingerprint: image.fingerprint, digest: image.digest }] });
     });
 
+    it('with a no-builder grace (CI mode), is refused no_pr_image once no builder started the image for that long', async () => {
+        const ctx = setup({ waitMs: 30 * 60_000 });
+        const out = await ctx.service.prepare(session, { ...run, prImageNoBuilderMs: 3 * 60_000 }, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(out).toEqual({ unavailable: 'no_pr_image' });
+        expect(ctx.polls()).toBe(3);
+    });
+
+    // dev 2026-12-09: a CI suite's builder starts the row in its own prepare, before its claim is written; a sibling 13 ms later
+    // read the claim as missing and failed the row builder_ended, so every shard built the PR itself.
+    it('waits for a builder whose claim is not written yet, and takes its image', async () => {
+        const ctx = setup();
+        ctx.claims.delete('builder');
+        await ctx.pending();
+        ctx.onPoll((n) => {
+            if (n === 1) ctx.claims.set('builder', 'bound');
+            if (n === 3) void ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'ready', images: [image] });
+        });
+        const out = await ctx.service.prepare(session, run, { claimId: 'shard-1', cellId: 'cell-s' });
+        expect(out).toMatchObject({ prImages: [{ digest: image.digest }] });
+    });
+
+    it('with a no-builder grace, still waits for a build in progress past the grace', async () => {
+        const ctx = setup({ waitMs: 30 * 60_000 });
+        await ctx.pending();
+        ctx.onPoll((n) => {
+            if (n === 10) void ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'ready', images: [image] });
+        });
+        const out = await ctx.service.prepare(session, { ...run, prImageNoBuilderMs: 3 * 60_000 }, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(out).toMatchObject({ prImages: [{ digest: image.digest }] });
+    });
+
     it('takes an image published late, inside the cap', async () => {
         const ctx = setup({ waitMs: 20 * 60_000 });
         await ctx.pending();
@@ -288,6 +319,23 @@ describe('a PR side that asks to push a sha whose image failed', () => {
         await ctx.service.prepare(bk, writer, { claimId: 'over', cellId: 'cell-s' });
         expect(await ctx.book.prImage('org', 'env', SHA)).toMatchObject({ state: 'failed', builderClaim: ids.at(-1) });
         expect(ctx.logs.some((l) => l.msg === 'image_store.pr_image_retry_exhausted')).toBe(true);
+    });
+});
+
+// dev 2026-12-09: a CI-mode suite (no Proof Run beside it) had no claim allowed to push: the builder shard got pr:r, no PR image row
+// was ever started, and its 19 siblings waited the suite's whole 30 min deadline for it ("no_pr_image").
+describe("a CI suite's builder shard", () => {
+    it('is granted the push, starts the PR image row, and its siblings take the image it pushes', async () => {
+        const ctx = setup({ start: FAR });
+        const builder = (await ctx.service.prepare(session, { ...ask, buildsPrImage: true }, { claimId: 'builder', cellId: 'cell-s' })) as PreparedImageStore | undefined;
+        expect(builder?.grant.repos.find((r) => r.scope === 'pr')).toMatchObject({ pull: true, push: true });
+        expect(await ctx.book.prImage('org', 'env', SHA)).toMatchObject({ state: 'pending', builderClaim: 'builder' });
+        ctx.onPoll((n) => {
+            if (n === 1) void ctx.service.onPushed({ claimId: 'builder', orgId: 'org', environmentId: 'env' } as never, { status: 'ok', images: [image] });
+        });
+        const sibling = (await ctx.service.prepare({ ...session, boundKey: 'suite:org/s1/1' }, { ...ask, awaitPrImage: true }, { claimId: 'shard-1', cellId: 'cell-s' })) as PreparedImageStore | undefined;
+        expect(sibling?.prImages).toEqual([{ fingerprint: image.fingerprint, digest: image.digest }]);
+        expect(sibling?.grant.repos.find((r) => r.scope === 'pr')).toMatchObject({ push: false });
     });
 });
 

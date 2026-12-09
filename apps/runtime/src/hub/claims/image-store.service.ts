@@ -112,6 +112,14 @@ export type StoreAsk = {
      * this (nor past SUITE_STAGE_HARD_MS from its start); absent, the hub's own cap (RUNTIME_PR_IMAGE_WAIT_SECONDS) bounds it.
      */
     prImageDeadlineAt?: number;
+    /** A CI-mode suite's builder shard (e2e-suites.md 10.3a): it builds the PR side and pushes the image its siblings await. */
+    buildsPrImage?: boolean;
+    /**
+     * With `awaitPrImage`: how long the wait lasts while no builder has started the PR image at all (no row). A CI suite's builder
+     * asks at the same time as its siblings, so a row still absent after this means none is coming: the shard is refused
+     * (`no_pr_image`) and builds the PR itself, instead of waiting out the suite's deadline. A pending build is still waited for.
+     */
+    prImageNoBuilderMs?: number;
 };
 
 /** How long a failed `builder_ended` row is given to be taken up again by a new builder before a waiting shard believes it. */
@@ -194,7 +202,7 @@ export class ImageStoreService {
                 this.deps.metrics.imageStoreGrant('no_provider');
                 return undefined;
             }
-            let repos = planGrant({ organizationId: req.organizationId, environmentId: req.environmentId, boundKey: session.boundKey, side: req.ref.side, sha: req.ref.sha }, provider.endpointFor(config).prefix);
+            let repos = planGrant({ organizationId: req.organizationId, environmentId: req.environmentId, boundKey: session.boundKey, side: req.ref.side, sha: req.ref.sha, ...(req.buildsPrImage === true && req.awaitPrImage !== true ? { buildsPrImage: true } : {}) }, provider.endpointFor(config).prefix);
             if (!repos) return undefined;
             // A Run's shard waits for its PR side's image before anything is minted: a refusal leaves no credential behind.
             let prImages: PrImage[] | undefined;
@@ -265,6 +273,7 @@ export class ImageStoreService {
         let waited = false;
         // True once this shard saw the row pending: a failure it watched happen is this attempt's, believed at once.
         let sawPending = false;
+        let builderMissingSince: number | undefined;
         for (;;) {
             const elapsed = this.deps.now().getTime() - started;
             const row = await this.deps.book.prImage(req.organizationId, req.environmentId, req.ref.sha);
@@ -272,6 +281,10 @@ export class ImageStoreService {
             if (!row) {
                 if (!strict) return undefined;
                 capCause = 'no_pr_image';
+                if (req.prImageNoBuilderMs !== undefined && elapsed >= req.prImageNoBuilderMs) {
+                    this.deps.metrics.imageStorePrImage('waited_timeout');
+                    return refuse(capCause);
+                }
             } else if (row.state === 'ready') {
                 this.deps.metrics.imageStorePrImage(waited ? 'waited_ready' : 'ready');
                 return row.images;
@@ -296,7 +309,12 @@ export class ImageStoreService {
                 sawPending = true;
                 // Pending: the builder may have ended through a path that never told this service (a revocation, a lease sweep).
                 const builder = await this.deps.claimState(row.builderClaim);
-                if (builder === null || !LIVE_CLAIM_STATES.includes(builder)) {
+                // A builder with no claim row yet is still starting: its row is started in its own prepare, before its claim is written
+                // (a CI suite's builder asks at the same moment as its siblings; dev 2026-12-09 a sibling saw it 13 ms in and ended it).
+                // Believed gone only after the grace, from the first time this wait saw it missing.
+                if (builder === null) builderMissingSince ??= elapsed;
+                const starting = builder === null && elapsed - builderMissingSince! < PR_IMAGE_STALE_GRACE_MS;
+                if (!starting && (builder === null || !LIVE_CLAIM_STATES.includes(builder))) {
                     // Released after its boot: the cell's push may still run, and its result arrives after the release, until the hold.
                     if (!(await this.pushMayRun(row.builderClaim))) {
                         await this.endBuilder(row.builderClaim);

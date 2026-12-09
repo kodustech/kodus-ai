@@ -1,5 +1,5 @@
 import type { AcquireRequest, Claim, EnvironmentRuntime } from '@libs/runtime/environment';
-import { isBlocked } from '@libs/runtime/environment';
+import { isBlocked, prImageUnavailable } from '@libs/runtime/environment';
 
 import { ExecArtifactSource } from './suite-artifacts';
 import { execInService, suiteEnvironment } from './suite-environment';
@@ -34,6 +34,24 @@ function world(tokens: string[], renewal?: Parameters<typeof suiteEnvironment>[2
 }
 
 describe('the environment of a suite run', () => {
+    // dev 2026-12-09: 19 shards refused for their PR image could not acquire again to build it themselves (suite_tokens_exhausted).
+    it('takes back the token of a claim the hub refused for its PR image before admitting anything, for the fallback acquire', async () => {
+        const acquired: string[] = [];
+        const make = (token: string): EnvironmentRuntime =>
+            ({
+                acquire: async (r: AcquireRequest) => {
+                    acquired.push(`${token}:${r.idempotencyKey}`);
+                    return r.idempotencyKey.endsWith(':wait') ? prImageUnavailable('no_pr_image') : ({ claimId: `claim-${r.idempotencyKey}` } as Claim);
+                },
+            }) as unknown as EnvironmentRuntime;
+        const env = suiteEnvironment(make, ['t1', 't2']);
+        await env.acquire(req('list'));
+        expect(isBlocked(await env.acquire(req('s1:wait')))).toBe(true);
+        expect(isBlocked(await env.acquire(req('s1:build')))).toBe(false);
+        expect(acquired).toEqual(['t1:list', 't2:s1:wait', 't2:s1:build']);
+        expect(isBlocked(await env.acquire(req('s2')))).toBe(true);
+    });
+
     it('acquires each claim with a token of its own, in the order the claims are asked for', async () => {
         const w = world(['t1', 't2', 't3']);
         await w.env.acquire(req('k0'));

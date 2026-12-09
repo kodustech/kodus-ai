@@ -37,6 +37,7 @@ import {
     type Rerun,
     shardCount,
     notRunCauseOf,
+    SHARD_CLAIM_KEY,
     SHARD_START_KEY,
     shardStartMs,
     sickShards,
@@ -209,6 +210,11 @@ export interface SuiteEngineDeps {
     artifacts?: Pick<SuiteArtifactKeeper, 'keep'>;
     /** Where the one structured line of a confirmed-down service's diagnostics goes (numbers and process names only); absent: not logged. */
     log?: (line: Record<string, unknown>) => void;
+    /**
+     * CI mode: the first shard whose host came builds the PR side and pushes it, the others pull it (10.3a). Absent: every shard
+     * builds the PR side itself; on a large image the push and pull cost more than the parallel builds they save.
+     */
+    sharedPrImage?: boolean;
 }
 
 /** How long the engine waits for the hosts it asked for before it goes on with the ones that came (design section 5). */
@@ -240,6 +246,9 @@ export function noHostCause(hosts: ReadonlyArray<SuiteShardHost | undefined>, st
  * the cell told the hub its room: the reservation then answers "no capacity, host starting". A refusal for room is a
  * pause (ADR-070), so it is asked again with the same idempotency key until `until`, as every other claim does.
  */
+/** CI mode (10.3a): how long a shard waits for its builder sibling to start the PR image before it builds the PR itself. */
+export const CI_PR_IMAGE_NO_BUILDER_MS = 3 * 60_000;
+
 export async function acquireSuiteClaim(
     env: Pick<EnvironmentRuntime, 'acquire'>,
     req: AcquireRequest,
@@ -415,6 +424,9 @@ interface ShardRun {
     missing: Map<string, 'not_run' | 'infra'>;
     /** Why the runner reported nothing (Ran.cause), stored with each `infra` spec. */
     cause?: string;
+    /** When the shard first asked for its claim, and how long the claim took to turn ready (`SHARD_CLAIM_KEY`). */
+    claimAskedAt?: number;
+    claimMs?: number;
     /** When the shard's claim turned ready, and when its last result was read: the wall time the stats learn each spec's cost from. */
     startedAt?: number;
     lastResultAt?: number;
@@ -583,7 +595,7 @@ export class SuiteEngine {
             side,
             sha: side === 'base' ? req.mainSha : (req.prSha as string),
             ...(this.d.quarantine ? { quarantined: await this.d.quarantine.quarantined(req) } : {}),
-            stats: await this.d.stats.read({ organizationId: req.organizationId, environmentId: req.environmentId }, [...inputs.specs.map((s) => s.path), SHARD_START_KEY]),
+            stats: await this.d.stats.read({ organizationId: req.organizationId, environmentId: req.environmentId }, [...inputs.specs.map((s) => s.path), SHARD_START_KEY, SHARD_CLAIM_KEY]),
             shards: new Map(),
             claims: [],
             demandShards: new Set(),
@@ -677,6 +689,7 @@ export class SuiteEngine {
             specCount: inputs.specs.length,
             targetShardMs: shardTargetMs({ shardTimeoutMs: inputs.config.shardTimeoutMs, ...(timeLeftMs !== undefined ? { timeLeftMs } : {}) }),
             ...(ctx.stats[SHARD_START_KEY] ? { startMs: ctx.stats[SHARD_START_KEY].p50Ms } : {}),
+            ...(ctx.stats[SHARD_CLAIM_KEY] ? { claimMs: ctx.stats[SHARD_CLAIM_KEY].p50Ms } : {}),
         });
         const asked = hostsToAsk(wanted, headroom);
         // Only a measured runner start makes a pull worth its share: without one, small pulls balance better and cost nothing more.
@@ -691,7 +704,7 @@ export class SuiteEngine {
 
         const ready = await this.waitForHosts(ctx, shards);
         // CI mode: the first shard whose host came builds the PR side; the others wait for its image (10.3a).
-        if (req.mode === 'ci' && ready.length > 1) ctx.prBuilderShard = Math.min(...ready);
+        if (req.mode === 'ci' && this.d.sharedPrImage === true && ready.length > 1) ctx.prBuilderShard = Math.min(...ready);
         const queue = this.d.queue;
         // With the queue the shards that came pull what they can run; the plan below is only an estimate that the run's record rewrites to who ran what.
         const plan = ready.length === 0 ? [] : queue ? ready.map((shard) => ({ shard, specs: [] as string[] })) : spreadOnto(inputs.specs, ctx.stats, ready);
@@ -917,9 +930,15 @@ export class SuiteEngine {
     }
 
     /** The PR image wait a shard's acquire asks of the hub: the suite's deadline, so the hub waits as long as the suite lives. */
-    private prImageAsk(ctx: RunCtx, side: 'pr' | 'base', shard?: number): { awaitPrImage: true; prImageDeadlineAt?: number } | Record<string, never> {
+    private prImageAsk(ctx: RunCtx, side: 'pr' | 'base', shard?: number): { awaitPrImage: true; prImageDeadlineAt?: number; prImageNoBuilderMs?: number } | Record<string, never> {
         if (!this.awaitsPrImage(ctx, side, shard)) return {};
-        return { awaitPrImage: true, ...(ctx.inputs.deadlineAt !== undefined ? { prImageDeadlineAt: ctx.inputs.deadlineAt } : {}) };
+        return {
+            awaitPrImage: true,
+            ...(ctx.inputs.deadlineAt !== undefined ? { prImageDeadlineAt: ctx.inputs.deadlineAt } : {}),
+            // CI mode: the builder is a sibling asked at the same moment; no image row after this means it never started (Run mode's
+            // PR side may still be waiting for its own host, so it keeps the deadline).
+            ...(ctx.req.mode === 'ci' ? { prImageNoBuilderMs: CI_PR_IMAGE_NO_BUILDER_MS } : {}),
+        };
     }
 
     /**
@@ -930,6 +949,11 @@ export class SuiteEngine {
         if (side !== 'pr') return false;
         if (ctx.req.mode === 'run') return true;
         return ctx.req.mode === 'ci' && shard !== undefined && ctx.prBuilderShard !== undefined && shard !== ctx.prBuilderShard && !ctx.ciBuildEach;
+    }
+
+    /** CI mode's builder shard (10.3a): it pushes the PR image the other shards await; once every shard builds, nobody waits for it. */
+    private buildsPrImage(ctx: RunCtx, side: 'pr' | 'base', shard: number): boolean {
+        return ctx.req.mode === 'ci' && side === 'pr' && ctx.prBuilderShard === shard && !ctx.ciBuildEach;
     }
 
     // ---- one shard
@@ -954,6 +978,7 @@ export class SuiteEngine {
         const baseKey = `suite:${req.suiteRunId}:${shard.shard}`;
         let claim: Claim | Blocked | 'drained' | 'cancelled';
         let lastKey: string | undefined;
+        shard.claimAskedAt ??= this.d.clock.now();
         for (let attempt = 0; ; attempt++) {
             const idempotencyKey = attempt === 0 ? baseKey : `${baseKey}:${attempt}`;
             lastKey = idempotencyKey;
@@ -968,6 +993,7 @@ export class SuiteEngine {
                 suiteRunId: req.suiteRunId,
                 shard: shard.shard,
                 ...this.prImageAsk(ctx, ctx.side, shard.shard),
+                ...(this.buildsPrImage(ctx, ctx.side, shard.shard) ? { buildsPrImage: true } : {}),
                 // A bot's PR side runs as a fork's: no org secret, no approved egress host.
                 ...(ctx.side === 'pr' && req.prAuthorIsBot === true ? { forkPullRequest: true } : {}),
             }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, ctx.side, shard.shard)));
@@ -1024,6 +1050,7 @@ export class SuiteEngine {
         shard.claimId = claim.claimId;
         ctx.claimShards.set(claim.claimId, shard.shard);
         shard.startedAt = this.d.clock.now();
+        shard.claimMs = shard.startedAt - (shard.claimAskedAt ?? shard.startedAt);
         // What a sibling took while the claim booted is theirs; the rest is this shard's from now on.
         for (const s of shard.planned) ctx.pending.delete(s);
         const runnable = shard.planned.filter((s) => SPEC_SAFE.test(s));
@@ -1944,17 +1971,32 @@ export class SuiteEngine {
             const shard = sick.has(first) && healthy.length > 0 ? healthy[turn++ % healthy.length] : first;
             byShard.set(shard, [...(byShard.get(shard) ?? []), spec]);
         }
+        // The first pass's artifacts are read from these hosts: once that is done, a host with nothing to re-run is given back now,
+        // and each other one once its re-run ends, instead of all of them idling until main's re-run ends (dev 2026-12-09: 20 hosts
+        // held 8 min past their last spec).
+        await ctx.artifactChain;
+        for (const sh of [...ctx.shards.values()]) if (sh.shard !== FRESH_HOST_SHARD && !byShard.has(sh.shard)) this.freeShardHost(ctx, sh.shard);
         await Promise.all(
             [...byShard].map(async ([shard, list]) => {
                 const claimId = ctx.shards.get(shard)?.claimId;
                 if (!claimId) return void list.forEach((s) => missing.set(s, 'infra'));
                 const ran = await this.held(ctx, 'rerun', () => this.runSpecs(ctx, { claimId, shard }, 'rerun_pr', list, `${ctx.req.suiteRunId}-${shard}-rerun`, { timeoutMs: RERUN_TIMEOUT_MS, crashRetries: 0, clear: true }));
+                this.freeShardHost(ctx, shard);
                 for (const [k, v] of ran.done) done.set(k, v);
                 for (const [k, v] of ran.missing) missing.set(k, v);
                 await this.recordMissing(ctx, 'rerun_pr', [{ shard, missing: ran.missing, ...(ran.cause ? { cause: ran.cause } : {}) }]);
             }),
         );
         return { ran: { done, missing } };
+    }
+
+    /** Gives a first-pass shard's host back before the run ends: its claim is released and its host no longer asked for. */
+    private freeShardHost(ctx: RunCtx, shard: number): void {
+        const claimId = ctx.shards.get(shard)?.claimId;
+        ctx.demandShards.delete(shard);
+        if (!claimId || !ctx.claims.includes(claimId)) return;
+        ctx.claims = ctx.claims.filter((c) => c !== claimId);
+        void settledCleanup(this.d.env.release(claimId), 'suite_cleanup', { claimId });
     }
 
     /**
@@ -2164,7 +2206,9 @@ export class SuiteEngine {
     private wallObservations(ctx: RunCtx, firstPass: readonly FirstPassSpec[]): Array<{ spec: string; status: SpecResult['status']; durationMs: number }> {
         const overheadOf = new Map<number, number>();
         const starts: number[] = [];
+        const claims: number[] = [];
         for (const sh of ctx.shards.values()) {
+            if (sh.shard !== FRESH_HOST_SHARD && sh.claimMs !== undefined && sh.done.size > 0) claims.push(sh.claimMs);
             if (sh.shard === FRESH_HOST_SHARD || sh.startedAt === undefined || sh.lastResultAt === undefined || sh.firstResultAt === undefined || sh.done.size === 0) continue;
             const start = shardStartMs({ startedAt: sh.startedAt, firstResultAt: sh.firstResultAt, firstDurationsMs: sh.firstDurationsMs ?? [] });
             if (start !== undefined) starts.push(start);
@@ -2177,6 +2221,10 @@ export class SuiteEngine {
         if (starts.length > 0) {
             const sorted = starts.sort((a, b) => a - b);
             out.push({ spec: SHARD_START_KEY, status: 'passed', durationMs: sorted[Math.floor(sorted.length / 2)] });
+        }
+        if (claims.length > 0) {
+            const sorted = claims.sort((a, b) => a - b);
+            out.push({ spec: SHARD_CLAIM_KEY, status: 'passed', durationMs: sorted[Math.floor(sorted.length / 2)] });
         }
         return out;
     }

@@ -99,6 +99,20 @@ describe('re-running what failed in the first pass', () => {
         expect([...w.cell.claims.values()].every((c) => c.released)).toBe(true);
     });
 
+    it('gives back the shard hosts with nothing to re-run before main re-runs end, instead of holding them to the end of the run', async () => {
+        const w = world({ specs: { ...oks, 'reg.cy.ts': { pr: [{ fail: ERR }] } } }, { cfg: { maxShards: 3 } });
+        await w.run();
+        const claims = [...w.cell.claims.values()];
+        const pr = claims.filter((c) => c.side === 'pr' && (c.shard ?? 0) < 60);
+        const main = claims.filter((c) => c.side !== 'pr');
+        expect(pr.length).toBe(3);
+        expect(main.length).toBeGreaterThan(0);
+        const mainEnd = Math.min(...main.map((m) => m.releasedAt!));
+        // Two shards ran only passing specs: they are given back as the re-runs start, while main's re-run is still running.
+        expect(pr.filter((c) => c.releasedAt! < mainEnd).length).toBeGreaterThanOrEqual(2);
+        expect(pr.every((c) => c.released)).toBe(true);
+    });
+
     it('stores the re-runs as their own phases of the run', async () => {
         const w = world({ specs: { ...oks, 'reg.cy.ts': { pr: [{ fail: ERR }] } } });
         await w.run();

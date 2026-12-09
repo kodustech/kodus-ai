@@ -75,6 +75,12 @@ describe('who may read and write what', () => {
         }
     });
 
+    it("a CI suite's builder shard writes its own PR repository; every other suite claim only reads it", () => {
+        expect(summary(planGrant({ ...ask(`suite:${ORG}/s1/0`, 'pr'), buildsPrImage: true }, 'p'))).toEqual(['main:r', 'pr:rw']);
+        expect(summary(planGrant({ ...ask(`suite:${ORG}/s1/0`, 'base'), buildsPrImage: true }, 'p'))).toEqual(['main:r', 'pr:r']);
+        expect(summary(planGrant(ask(`suite:${ORG}/s1/1`, 'pr'), 'p'))).toEqual(['main:r', 'pr:r']);
+    });
+
     it('no grant ever lets a PR side write main or cache', () => {
         for (const key of [`run:${ORG}/r`, `suite:${ORG}/s/0`, `setup:${ORG}/h`, `template:${ORG}/e`]) {
             const writes = planGrant(ask(key, 'pr'), 'p')?.filter((r) => r.push).map((r) => r.scope) ?? [];

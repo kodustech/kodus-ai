@@ -20,7 +20,7 @@ export class RuntimeSuiteCiTrigger {
 
     constructor(
         @Inject(RUNTIME_API_CONFIG) private readonly config: Pick<RuntimeApiConfig, 'suiteCi'>,
-        @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE) private readonly environments: Pick<ProductEnvironmentStore, 'findByRepository' | 'get'>,
+        @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE) private readonly environments: Pick<ProductEnvironmentStore, 'findByRepository' | 'get' | 'listByOrganization'>,
         @Inject(RuntimeSuiteRequester) private readonly requester: Pick<RuntimeSuiteRequester, 'requestCi'>,
     ) {}
 
@@ -30,7 +30,11 @@ export class RuntimeSuiteCiTrigger {
         const asked = ev.event === 'comment' && ev.flows === true;
         if (!CI_EVENTS.has(ev.event) && !asked) return { status: 'skipped', reason: 'event' };
         try {
-            const environment = asked && environmentId ? await this.environments.get(ev.organizationId, environmentId) : await this.environments.findByRepository(ev.organizationId, ev.repository.id);
+            const environment = asked
+                ? environmentId
+                    ? await this.environments.get(ev.organizationId, environmentId)
+                    : await this.environments.findByRepository(ev.organizationId, ev.repository.id)
+                : await this.ciEnvironmentOf(ev);
             if (!environment) return { status: 'skipped', reason: 'no_environment' };
             // The environment's own switch (Settings, e2e suite) wins; where it is not set the deployment's default decides.
             if (!asked && !(environment.suiteCi ?? this.config.suiteCi)) return { status: 'skipped', reason: 'disabled' };
@@ -39,5 +43,17 @@ export class RuntimeSuiteCiTrigger {
             this.logger.warn({ message: 'Runtime suite CI trigger failed', context: RuntimeSuiteCiTrigger.name, error: error instanceof Error ? error : undefined, metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber } });
             return { status: 'skipped', reason: 'failed' };
         }
+    }
+
+    /**
+     * The environment whose suite the PR's own events run: of the environments the repository is the primary of, the oldest
+     * whose switch is on (the deployment's default where it is not set), else the oldest. A repository in several environments
+     * used to get whichever row the lookup returned first, so the one with the switch on never ran.
+     */
+    private async ciEnvironmentOf(ev: RuntimePullRequestObserved) {
+        const own = (await this.environments.listByOrganization(ev.organizationId))
+            .filter((e) => e.repositoryId === ev.repository.id)
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        return own.find((e) => e.suiteCi ?? this.config.suiteCi) ?? own[0] ?? null;
     }
 }

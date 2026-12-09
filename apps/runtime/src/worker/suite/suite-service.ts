@@ -87,6 +87,8 @@ export interface SuiteServiceDeps {
     mainResults?: Pick<PgSuiteMainResults, 'record' | 'at' | 'history'>;
     /** The longest main goes without a full suite run (default 24 h); between them a baseline runs only when the suite digest or the coverage map needs it (docs 7.2). */
     baselineCadenceMs?: number;
+    /** In CI mode one shard builds the PR side and the others pull its image (10.3a). Absent: every shard builds it. */
+    sharedPrImage?: boolean;
     templates?: SuiteTemplates;
     /** Where the artifacts of failed specs are written (the evidence store); absent: none are kept. */
     evidence?: Pick<EvidenceStore, 'put'>;
@@ -277,6 +279,7 @@ export class SuiteService {
             ...(this.d.templates ? { templates: this.d.templates } : {}),
             ...(this.d.headroom ? { headroom: this.d.headroom } : {}),
             ...(this.d.log ? { log: this.d.log } : {}),
+            ...(this.d.sharedPrImage ? { sharedPrImage: true } : {}),
         });
         const out = await engine.run(cmd, {
             config: { ...s.suite.config, env: { ...s.suite.config.env, ...cmd.bindings?.plain }, ...((Object.keys(cmd.bindings?.credentials ?? {}).length || Object.keys(cmd.bindings?.app ?? {}).length) ? { artifacts: [] } : {}), maxShards: shardsTokensAllow(cmd.mode, tokens.length, s.suite.config.maxShards) },

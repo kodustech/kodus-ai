@@ -541,6 +541,8 @@ transport `lost`, `StepResult.transport`). The classifier never reads the error 
 
 PR re-run: the test's spec again, same host, same PR build, 1 attempt. Main re-run: same spec on a template host, 1
 attempt. Both run at the same time.
+A shard host with no spec to re-run is given back as the re-runs start, and a shard host that re-runs is given back once its
+re-run ends; before, all of them idled until main's re-run ended (dev 2026-12-09: 20 hosts, 8 min each).
 
 | First pass | PR re-run | Main re-run | Class | Blocks? |
 |---|---|---|---|---|
@@ -673,18 +675,28 @@ The same engine; a different trigger and publisher: PR side only, report as the 
 probes, no PR comment**. It does not need the PR side's Kody plan, diff analysis or LLM. The classifier still runs
 (re-runs), because "red because of main" is the point. Section 11.
 
-### 10.3a CI mode builds the PR side once (decided 2026-12-08, Gabriel)
+### 10.3a CI mode builds the PR side once (decided 2026-12-08, Gabriel; off by default since 2026-12-09)
 
 Measured on PR #3 of the e2e mirror (suite 3c025dc4): every one of the 6 PR shards built the PR side cold on its own host, 14 to 18
 min each while the 6 builds ran at once, before any spec ran. A Run-mode shard already waits for the one PR image its Run builds.
 
 - The first shard whose host came (`prBuilderShard`, the lowest ready shard) builds the PR side; the image store keeps the image
   it pushes (shared-image-store.md). The other shards ask with `awaitPrImage` and the suite's deadline, and pull it.
+- The builder's acquire carries `buildsPrImage`, the only thing that lets a suite claim write `pr-<sha>` (`planGrant`); without it no
+  pr-image row is started and the others wait out the suite's deadline (dev 2026-12-09, a Flows-only run: 19 shards, 30 min, `no_pr_image`).
+  A waiting shard also sends `prImageNoBuilderMs` (`CI_PR_IMAGE_NO_BUILDER_MS`, 3 min): with no image row by then it is refused and
+  builds itself; the refused acquire hands its unused repository token back, so the fallback acquire is not `suite_tokens_exhausted`.
+- A CI suite for a new head cancels the PR's suites for other heads (`SuiteRequestedHandler`); before, only a Run's cancel did, so a
+  Flows-only PR kept its old suite holding the org's suite queue.
 - A pool with no image store grants no wait: every shard builds, as before. Nothing else changes for such a pool.
 - The builder's image does not come (`PR image unavailable: <cause>`): that shard asks again without the wait and builds the PR
   itself, and so does every shard after it (`ciBuildEach`, log `suite.ci_pr_image_fallback`). In CI mode no spec ends `not_run`
   for a missing image; that rule stays Run mode's.
 - The fresh host and the main host never wait for the image.
+- Off by default since 2026-12-09 (`RUNTIME_SUITE_SHARED_PR_IMAGE`, 0): every shard builds the PR side itself, in parallel. Measured on
+  the dev stack (Flows-only, 20 shards, a 3.2 GB image): the builder was ready in 7m05s from its claim, its push took 5m39s, and the
+  siblings pulled and booted in 1 to 2 min more, so the last shard ran 14m18s after the claims while a self-build is ready with
+  the builder, about 7 min. The shared path pays only when the build is much longer than push plus pull. Set it to 1 to share.
 
 ## 11. Run mode and CI mode: two triggers, one engine
 

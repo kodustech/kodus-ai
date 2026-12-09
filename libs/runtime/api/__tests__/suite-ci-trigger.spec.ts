@@ -8,12 +8,18 @@ jest.mock('@libs/core/log/logger', () => ({ createLogger: () => ({ log: jest.fn(
 // suite holds several hosts for tens of minutes, so no organization gets it by surprise.
 
 const event = (over: Record<string, unknown> = {}) => ({ organizationId: ORG, teamId: TEAM, repository: { id: REPO, name: 'acme/shop' }, prNumber: 42, event: 'synchronize', headSha: SHA, labels: [], observedAt: '2026-11-23T12:00:00.000Z', ...over }) as any;
-const environment = { environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop' };
+const environment = { environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', createdAt: '2026-11-01T00:00:00.000Z' };
 
-function world(o: { suiteCi?: boolean; env?: object | null } = {}) {
+function world(o: { suiteCi?: boolean; env?: object | null; all?: object[] } = {}) {
     const asked: unknown[] = [];
     const requester = { requestCi: jest.fn(async (i: unknown) => (asked.push(i), { status: 'requested' as const, suiteRunId: 's' })) };
-    const trigger = new RuntimeSuiteCiTrigger({ suiteCi: o.suiteCi ?? true } as any, { findByRepository: async () => (o.env === undefined ? environment : o.env), get: async (_o: string, id: string) => (id === 'env-2' ? { ...environment, environmentId: 'env-2' } : null) } as any, requester);
+    const one = o.env === undefined ? environment : o.env;
+    const store = {
+        findByRepository: async () => one,
+        listByOrganization: async () => o.all ?? (one ? [one] : []),
+        get: async (_o: string, id: string) => (id === 'env-2' ? { ...environment, environmentId: 'env-2' } : null),
+    };
+    const trigger = new RuntimeSuiteCiTrigger({ suiteCi: o.suiteCi ?? true } as any, store as any, requester);
     return { trigger, asked, requester };
 }
 
@@ -68,6 +74,17 @@ describe('the CI trigger', () => {
         const w = world();
         await w.trigger.onPullRequest(event({ event: 'comment', flows: true, commentId: 'c-9' }), 'env-2');
         expect(w.asked).toEqual([{ environment: { ...environment, environmentId: 'env-2' }, prNumber: 42, askedBy: 'c-9' }]);
+    });
+
+    it('runs the oldest environment of the repository whose switch is on, not whichever row the lookup returns first', async () => {
+        const env = (id: string, createdAt: string, suiteCi: boolean | null, repositoryId = REPO) => ({ ...environment, environmentId: id, createdAt, suiteCi, repositoryId });
+        const all = [env('off', '2026-12-08T00:00:00.000Z', null), env('newer-on', '2026-12-07T00:00:00.000Z', true), env('on', '2026-12-06T00:00:00.000Z', true), env('other-repo', '2026-12-01T00:00:00.000Z', true, 'other')];
+        const w = world({ suiteCi: false, all });
+        expect(await w.trigger.onPullRequest(event())).toMatchObject({ status: 'requested' });
+        expect(w.asked).toEqual([{ environment: all[2], prNumber: 42 }]);
+        const none = world({ suiteCi: false, all: [env('off', '2026-12-08T00:00:00.000Z', null), env('off-2', '2026-12-09T00:00:00.000Z', false)] });
+        expect(await none.trigger.onPullRequest(event())).toEqual({ status: 'skipped', reason: 'disabled' });
+        expect(await world({ all: [env('other-repo', '2026-12-01T00:00:00.000Z', true, 'other')] }).trigger.onPullRequest(event())).toEqual({ status: 'skipped', reason: 'no_environment' });
     });
 
     it('never throws: a suite that cannot be asked for is logged, and the Run trigger goes on', async () => {

@@ -52,6 +52,10 @@ const AcquireBody = z.strictObject({
     awaitPrImage: z.boolean().optional(),
     // With awaitPrImage: the suite's deadline (epoch ms); the hub's wait for the image ends there at the latest.
     prImageDeadlineAt: z.number().int().positive().optional(),
+    // A CI-mode suite's builder shard: its PR side pushes the image the other shards await (e2e-suites.md 10.3a).
+    buildsPrImage: z.boolean().optional(),
+    // With awaitPrImage: refuse once no builder has started the image for this long (a CI suite's shard then builds itself).
+    prImageNoBuilderMs: z.number().int().positive().max(3_600_000).optional(),
     // A Run's claim: the setup's measured boot, which stretches the ready wait (readyTimeoutMinutes); the hub clamps it.
     setupBootMs: z.number().int().positive().max(86_400_000).optional(),
     recipe: ClaimRecipeSchema.optional(),
