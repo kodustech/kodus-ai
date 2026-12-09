@@ -240,6 +240,9 @@ export function noHostCause(hosts: ReadonlyArray<SuiteShardHost | undefined>, st
  * the cell told the hub its room: the reservation then answers "no capacity, host starting". A refusal for room is a
  * pause (ADR-070), so it is asked again with the same idempotency key until `until`, as every other claim does.
  */
+/** CI mode (10.3a): how long a shard waits for its builder sibling to start the PR image before it builds the PR itself. */
+export const CI_PR_IMAGE_NO_BUILDER_MS = 3 * 60_000;
+
 export async function acquireSuiteClaim(
     env: Pick<EnvironmentRuntime, 'acquire'>,
     req: AcquireRequest,
@@ -917,9 +920,15 @@ export class SuiteEngine {
     }
 
     /** The PR image wait a shard's acquire asks of the hub: the suite's deadline, so the hub waits as long as the suite lives. */
-    private prImageAsk(ctx: RunCtx, side: 'pr' | 'base', shard?: number): { awaitPrImage: true; prImageDeadlineAt?: number } | Record<string, never> {
+    private prImageAsk(ctx: RunCtx, side: 'pr' | 'base', shard?: number): { awaitPrImage: true; prImageDeadlineAt?: number; prImageNoBuilderMs?: number } | Record<string, never> {
         if (!this.awaitsPrImage(ctx, side, shard)) return {};
-        return { awaitPrImage: true, ...(ctx.inputs.deadlineAt !== undefined ? { prImageDeadlineAt: ctx.inputs.deadlineAt } : {}) };
+        return {
+            awaitPrImage: true,
+            ...(ctx.inputs.deadlineAt !== undefined ? { prImageDeadlineAt: ctx.inputs.deadlineAt } : {}),
+            // CI mode: the builder is a sibling asked at the same moment; no image row after this means it never started (Run mode's
+            // PR side may still be waiting for its own host, so it keeps the deadline).
+            ...(ctx.req.mode === 'ci' ? { prImageNoBuilderMs: CI_PR_IMAGE_NO_BUILDER_MS } : {}),
+        };
     }
 
     /**

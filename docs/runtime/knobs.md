@@ -706,6 +706,7 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `adoptWait` | `apps/runtime-cell/internal/drivers/dockergvisor/generation.go:21` | 3 min | one shared wait for the kept images still missing after the tarballs load |
 | `prPushAttempts` | `apps/runtime-cell/internal/drivers/dockergvisor/prstore.go` | 3 | tries to push one PR image, each with a fresh registry grant |
 | `PR_IMAGE_HARD_TTL_MS / PR_IMAGE_STALE_GRACE_MS` | `apps/runtime/src/hub/claims/image-store.service.ts:16` | 48 h / 90 s | PR image life in the store; grace before a stale one is treated as missing |
+| `CI_PR_IMAGE_NO_BUILDER_MS` | `apps/runtime/src/worker/suite/suite-engine.ts` | 3 min | a CI suite's shard that awaits the builder's PR image is refused `no_pr_image` (and builds the PR itself) once no builder started the image for this long; a build in progress is still waited for (`prImageNoBuilderMs` on the acquire) |
 | `SETUP_REPO_TOKEN_LIFE_MS` | `libs/runtime/run/setup-repo-tokens.ts:82` | 60 min | repo token of a setup |
 | `DEFAULT_MAX_ROUNDS_PER_SIDE` | `libs/runtime/gate/stability.ts:29` | 4 | probe rounds per side for the stability check |
 | `BUILD_INPUTS_MAX_FILES / BUILD_INPUT_MAX_BYTES` | `libs/runtime/run/build-inputs.ts:21` | 300 / 8 MiB | build input files sent to the cell |

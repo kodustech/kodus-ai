@@ -74,6 +74,11 @@ export interface AcquireRequest {
      */
     buildsPrImage?: boolean;
     /**
+     * With `awaitPrImage`: the hub refuses (`no_pr_image`) once no builder has started the PR image for this long, so a CI suite's
+     * shard falls back to building the PR in minutes instead of at the suite's deadline. A build in progress is still waited for.
+     */
+    prImageNoBuilderMs?: number;
+    /**
      * An environment's own setup (consumer `setup`, not a template build): the setup's key, which names the perRun host
      * bound to it (`setup:<org>/<hash>`). Placement alone reads it; the worker never sends it to the cell or the hub.
      */

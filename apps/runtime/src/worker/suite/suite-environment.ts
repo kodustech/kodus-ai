@@ -1,6 +1,6 @@
 import { sha256, uuidV5From } from '@libs/runtime/contracts/derive-id';
 import type { MachineSize } from '@libs/runtime/contracts/machine-size';
-import type { AcquireOptions, AcquireRequest, Blocked, Claim, EnvironmentRuntime, EnvError, ExecRequest, RecipeForClaim, StepResult } from '@libs/runtime/environment';
+import { prImageUnavailableMessage, type AcquireOptions, type AcquireRequest, type Blocked, type Claim, type EnvironmentRuntime, type EnvError, type ExecRequest, type RecipeForClaim, type StepResult } from '@libs/runtime/environment';
 
 import { ClaimLeaseKeeper, type LeaseKeeperOptions } from '../run/lease-keeper';
 import type { LeaseHold } from '../run/ports';
@@ -33,18 +33,31 @@ export function suiteEnvironment(make: (sealedRepoToken: string) => EnvironmentR
     const byClaim = new Map<string, EnvironmentRuntime>();
     const holds = new Map<string, LeaseHold>();
     let next = 0;
+    // Tokens no cell ever saw: a claim the hub refused for its PR image before anything was admitted gives its token back, so the
+    // shard's fallback acquire (it builds the PR itself, 10.3a) is not refused for want of one (dev 2026-12-09: suite_tokens_exhausted).
+    const spare: string[] = [];
+    const tokenOf = new Map<string, string>();
     let any: EnvironmentRuntime | undefined;
     const clientFor = (claimId: string): EnvironmentRuntime | undefined => byClaim.get(claimId) ?? any;
     return {
         async acquire(req: AcquireRequest, opts?: AcquireOptions): Promise<Claim | Blocked> {
             let client = byKey.get(req.idempotencyKey);
             if (!client) {
-                if (next >= tokens.length) return exhausted();
-                client = make(tokens[next++]);
+                const token = spare.pop() ?? (next < tokens.length ? tokens[next++] : undefined);
+                if (token === undefined) return exhausted();
+                client = make(token);
                 byKey.set(req.idempotencyKey, client);
+                tokenOf.set(req.idempotencyKey, token);
             }
             any ??= client;
             const out = await client.acquire(req, opts);
+            const token = tokenOf.get(req.idempotencyKey);
+            if (!('claimId' in out) && !out.held && prImageUnavailableMessage(out) && token !== undefined && any !== client) {
+                byKey.delete(req.idempotencyKey);
+                tokenOf.delete(req.idempotencyKey);
+                spare.push(token);
+                return out;
+            }
             if ('claimId' in out) {
                 byClaim.set(out.claimId, client);
                 // A claim's lease is 45 minutes from its acquire and a suite outlasts it: keep it leased while the engine holds it.

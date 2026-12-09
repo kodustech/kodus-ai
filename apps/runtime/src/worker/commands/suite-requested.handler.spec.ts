@@ -29,6 +29,22 @@ describe('SuiteRequestedHandler', () => {
         expect(started).toEqual([expect.objectContaining({ suiteRunId: '0b8e3c2a-6d1f-4a57-9c3e-1f2a3b4c5d6e', mode: 'baseline' })]);
     });
 
+    // dev 2026-12-09: a PR with no Proof Run got a new head; its old CI suite kept the org's suite queue and 20 hosts, and the new one never started.
+    it("a CI suite for a new head cancels the PR's suites for other heads before it starts; a baseline cancels nothing", async () => {
+        const order: string[] = [];
+        const asked: unknown[] = [];
+        const cancel = { cancelPullRequest: async (i: unknown) => (asked.push(i), order.push('cancel'), 1) };
+        const h = new SuiteRequestedHandler({ start: async () => (order.push('start'), 'wf-1') }, cancel);
+        await h.handle(body({ mode: 'ci', prNumber: 9, prSha: 'b'.repeat(40), mergeBase: 'a'.repeat(40) }));
+        expect(asked).toEqual([{ organizationId: 'org-a', repositoryId: 'repo-1', prNumber: 9, keepHead: 'b'.repeat(40) }]);
+        expect(order).toEqual(['cancel', 'start']);
+        await h.handle(body());
+        expect(asked).toHaveLength(1);
+        const failing = new SuiteRequestedHandler({ start: async () => (order.push('start'), 'wf-1') }, { cancelPullRequest: async () => Promise.reject(new Error('db down')) });
+        await failing.handle(body({ mode: 'ci', prNumber: 9, prSha: 'b'.repeat(40), mergeBase: 'a'.repeat(40) }));
+        expect(order.at(-1)).toBe('start');
+    });
+
     it('answers invalid for a request that breaks the contract, and starts nothing', async () => {
         const started: unknown[] = [];
         const h = new SuiteRequestedHandler({ start: async (c) => (started.push(c), 'wf-1') });

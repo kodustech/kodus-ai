@@ -119,6 +119,23 @@ describe('a Run-mode shard that must wait for the PR image', () => {
         expect(prepared).toMatchObject({ prImages: [{ fingerprint: image.fingerprint, digest: image.digest }] });
     });
 
+    it('with a no-builder grace (CI mode), is refused no_pr_image once no builder started the image for that long', async () => {
+        const ctx = setup({ waitMs: 30 * 60_000 });
+        const out = await ctx.service.prepare(session, { ...run, prImageNoBuilderMs: 3 * 60_000 }, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(out).toEqual({ unavailable: 'no_pr_image' });
+        expect(ctx.polls()).toBe(3);
+    });
+
+    it('with a no-builder grace, still waits for a build in progress past the grace', async () => {
+        const ctx = setup({ waitMs: 30 * 60_000 });
+        await ctx.pending();
+        ctx.onPoll((n) => {
+            if (n === 10) void ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'ready', images: [image] });
+        });
+        const out = await ctx.service.prepare(session, { ...run, prImageNoBuilderMs: 3 * 60_000 }, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(out).toMatchObject({ prImages: [{ digest: image.digest }] });
+    });
+
     it('takes an image published late, inside the cap', async () => {
         const ctx = setup({ waitMs: 20 * 60_000 });
         await ctx.pending();

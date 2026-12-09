@@ -682,6 +682,10 @@ min each while the 6 builds ran at once, before any spec ran. A Run-mode shard a
   it pushes (shared-image-store.md). The other shards ask with `awaitPrImage` and the suite's deadline, and pull it.
 - The builder's acquire carries `buildsPrImage`, the only thing that lets a suite claim write `pr-<sha>` (`planGrant`); without it no
   pr-image row is started and the others wait out the suite's deadline (dev 2026-12-09, a Flows-only run: 19 shards, 30 min, `no_pr_image`).
+  A waiting shard also sends `prImageNoBuilderMs` (`CI_PR_IMAGE_NO_BUILDER_MS`, 3 min): with no image row by then it is refused and
+  builds itself; the refused acquire hands its unused repository token back, so the fallback acquire is not `suite_tokens_exhausted`.
+- A CI suite for a new head cancels the PR's suites for other heads (`SuiteRequestedHandler`); before, only a Run's cancel did, so a
+  Flows-only PR kept its old suite holding the org's suite queue.
 - A pool with no image store grants no wait: every shard builds, as before. Nothing else changes for such a pool.
 - The builder's image does not come (`PR image unavailable: <cause>`): that shard asks again without the wait and builds the PR
   itself, and so does every shard after it (`ciBuildEach`, log `suite.ci_pr_image_fallback`). In CI mode no spec ends `not_run`

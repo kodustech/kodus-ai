@@ -114,6 +114,12 @@ export type StoreAsk = {
     prImageDeadlineAt?: number;
     /** A CI-mode suite's builder shard (e2e-suites.md 10.3a): it builds the PR side and pushes the image its siblings await. */
     buildsPrImage?: boolean;
+    /**
+     * With `awaitPrImage`: how long the wait lasts while no builder has started the PR image at all (no row). A CI suite's builder
+     * asks at the same time as its siblings, so a row still absent after this means none is coming: the shard is refused
+     * (`no_pr_image`) and builds the PR itself, instead of waiting out the suite's deadline. A pending build is still waited for.
+     */
+    prImageNoBuilderMs?: number;
 };
 
 /** How long a failed `builder_ended` row is given to be taken up again by a new builder before a waiting shard believes it. */
@@ -274,6 +280,10 @@ export class ImageStoreService {
             if (!row) {
                 if (!strict) return undefined;
                 capCause = 'no_pr_image';
+                if (req.prImageNoBuilderMs !== undefined && elapsed >= req.prImageNoBuilderMs) {
+                    this.deps.metrics.imageStorePrImage('waited_timeout');
+                    return refuse(capCause);
+                }
             } else if (row.state === 'ready') {
                 this.deps.metrics.imageStorePrImage(waited ? 'waited_ready' : 'ready');
                 return row.images;
