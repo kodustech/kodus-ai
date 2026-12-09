@@ -6,12 +6,10 @@
 export function dashboardBaseUrl(raw: string | undefined): { url: string; problem?: string } {
     const value = raw?.trim() ?? '';
     if (!value) return { url: '', problem: 'API_FRONTEND_URL is empty: Runtime comments go out without links to the Run' };
-    let host: string;
-    try {
-        host = new URL(value).hostname.toLowerCase();
-    } catch {
+    if (!URL.canParse(value)) {
         return { url: '', problem: `API_FRONTEND_URL is not a URL (${value}): Runtime comments go out without links to the Run` };
     }
+    const host = new URL(value).hostname.toLowerCase();
     if (host === 'localhost' || host.endsWith('.localhost') || host === '0.0.0.0' || host === '[::1]' || /^127\./.test(host)) {
         return {
             url: '',

@@ -532,8 +532,8 @@ async function resumeSpare(input: PerRunHostInput, pool: HostPool, provider: Hos
             }
             return { host, tag: s.hostTag, ms: d.now() - t0 };
         } catch (e) {
-            await provider.destroy(s.providerId).catch(() => undefined);
-            await d.spares!.drop(s.hostTag).catch(() => undefined);
+            await provider.destroy(s.providerId).catch((err: unknown) => d.log?.('fleet.spare.destroy_failed', { hostId, poolId, error: (err as Error)?.name || 'unknown' }));
+            await d.spares!.drop(s.hostTag).catch((err: unknown) => d.log?.('fleet.spare.drop_failed', { hostId, poolId, error: (err as Error)?.name || 'unknown' }));
             return { failed: (e as Error).message || 'resume_failed', tag: s.hostTag };
         }
     });

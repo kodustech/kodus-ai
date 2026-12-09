@@ -163,6 +163,12 @@ export interface SpareDeps {
     poll?: { attempts: number; intervalMs: number };
 }
 
+/** A provider or store call whose failure a spare outlives (a poll, a cleanup): logged with what failed, then the fallback. */
+const loggedFallback = <T>(d: Pick<SpareDeps, 'log'>, call: string, fallback: T) => (e: unknown): T => {
+    d.log('fleet.spare.call_failed', { call, error: e instanceof ProviderError ? `${e.kind}:${e.code}` : (e as Error)?.name || 'unknown' });
+    return fallback;
+};
+
 const templateReq = (poolId: string, pool: HostPool, organizationId: string, environmentId: string) => ({
     organizationId,
     environmentId,
@@ -223,7 +229,7 @@ export async function makeSpare(
         const host = await s.provider.create(req).catch(async (e: unknown) => {
             if (!s.provider.findByHost || !(e instanceof ProviderError && e.retryable)) throw e;
             for (let i = 0; i < poll.attempts; i++) {
-                const found = await s.provider.findByHost(req.tags).catch(() => null);
+                const found = await s.provider.findByHost(req.tags).catch(loggedFallback(d, 'findByHost', null));
                 if (found) return found;
                 await d.sleep(poll.intervalMs);
             }
@@ -243,16 +249,16 @@ export async function makeSpare(
         return true;
     } catch (e) {
         d.log('fleet.spare.make_failed', { poolId: s.poolId, environmentId: s.environmentId, why: e instanceof ProviderError ? `${e.kind}:${e.code}` : (e as Error).message || 'unknown' });
-        if (!providerId && s.provider.findByHost) providerId = (await s.provider.findByHost({ installation: d.installation, host: s.hostTag }).catch(() => null))?.providerId ?? null;
-        if (providerId) await s.provider.destroy(providerId).catch(() => undefined);
-        await d.store.drop(s.hostTag).catch(() => undefined);
+        if (!providerId && s.provider.findByHost) providerId = (await s.provider.findByHost({ installation: d.installation, host: s.hostTag }).catch(loggedFallback(d, 'findByHost', null)))?.providerId ?? null;
+        if (providerId) await s.provider.destroy(providerId).catch(loggedFallback(d, 'destroy', undefined));
+        await d.store.drop(s.hostTag).catch(loggedFallback(d, 'drop', undefined));
         return false;
     }
 }
 
 async function waitFor(provider: HostProvider, providerId: string, want: 'running' | 'stopped', poll: { attempts: number; intervalMs: number }, d: SpareDeps, again?: (id: string) => Promise<void>) {
     for (let i = 0; i < poll.attempts; i++) {
-        const h = await provider.get(providerId).catch(() => undefined);
+        const h = await provider.get(providerId).catch(loggedFallback(d, 'get', undefined));
         if (h === null || h?.state === 'gone' || h?.state === 'failed') return false;
         if (h?.state === want) return true;
         if (again && h?.state === 'running' && i % 10 === 9) await again(providerId);
@@ -287,7 +293,7 @@ export async function sweepSpares(pools: Array<{ poolId: string; pool: HostPool 
             else if (r.classHash !== classHashOf(p.pool)) why = 'class_changed';
             else if ((await d.templates.resolve(templateReq(r.poolId, p.pool, r.organizationId, r.environmentId))) !== r.template) why = 'template_replaced';
             else if (provider && r.providerId) {
-                const h = await provider.get(r.providerId).catch(() => undefined);
+                const h = await provider.get(r.providerId).catch(loggedFallback(d, 'get', undefined));
                 if (h === null || h?.state === 'gone' || h?.state === 'failed') why = 'gone';
             }
         }

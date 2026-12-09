@@ -1,3 +1,4 @@
+import { createLogger } from '@libs/core/log/logger';
 import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
 import type { CodeManagementPort, PublishRepository } from '../domain/runtime-publish.ports';
@@ -12,6 +13,10 @@ export async function withConnectionOf(
     team: { organizationId: string; teamId: string },
     repository: Pick<PublishRepository, 'id' | 'name' | 'fullName'>,
 ): Promise<OrganizationAndTeamData> {
-    const integrationId = await codeManagement.connectionIdFor?.(team, { id: repository.id, fullName: repository.fullName, name: repository.name }).catch(() => undefined);
+    const integrationId = await codeManagement.connectionIdFor?.(team, { id: repository.id, fullName: repository.fullName, name: repository.name }).catch((e: unknown) => {
+        // Unpinned on a failed lookup: the calls resolve by org and team, as when the port cannot tell.
+        createLogger('RuntimePublish').warn({ message: 'connectionIdFor failed: publishing unpinned to a Git connection', context: 'withConnectionOf', error: e as Error });
+        return undefined;
+    });
     return integrationId ? { ...team, integrationId } : team;
 }
