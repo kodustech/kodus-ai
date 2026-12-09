@@ -18,5 +18,7 @@ services:
     worker:
         environment:
             API_CLOUD_MODE: 'false'
+            # The worker publishes the Runtime's PR comment and check: their Run links use this address.
+            API_FRONTEND_URL: http://@@PUBLIC_HOST@@:3000
             API_GITHUB_CODE_MANAGEMENT_WEBHOOK: http://@@PUBLIC_HOST@@:3332/github/webhook
             RUNTIME_DEV_ALLOW_PAT_DOWNLOAD: 'true'
