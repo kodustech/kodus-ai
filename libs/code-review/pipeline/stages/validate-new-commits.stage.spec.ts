@@ -767,8 +767,12 @@ describe('ValidateNewCommitsStage', () => {
 
                 const result = await stage.execute(context);
 
-                expect(result.statusInfo?.message).not.toMatch(
-                    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+                // Both emoji straddle a cut, so each cut steps around one.
+                expect(result.statusInfo?.message).toBe(
+                    StageMessageHelper.skippedWithReason(
+                        PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                        `The rebase took the reviewed changes to \`${'a'.repeat(99)}…[truncated]…${'c'.repeat(99)}\` out of the PR`,
+                    ),
                 );
             });
 
