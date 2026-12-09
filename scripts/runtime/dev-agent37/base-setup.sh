@@ -82,7 +82,10 @@ docker build -q -t "$BROWSER" "$PKG/browser-runner" >/dev/null || die "the brows
 log "5/8 the cell, by the installer: a fleet host, nothing enrolled, nothing started"
 args=(install --fleet-bootstrap "$BOOTSTRAP" --cell-bin-dir "$PKG/bin" --builder-trust --reinstall-runsc --workdir "$WORKDIR")
 [ "$DEV" = 0 ] || args+=(--dev-cell)
-(cd "$PKG/installer" && KODUS_RUNTIME_BUILDER_IMAGE="$BUILDER" KODUS_RUNTIME_BROWSER_IMAGE="$BROWSER" bash scripts/runtime/cell-host.sh "${args[@]}")
+# The builder and browser images are built here, not published: the installer
+# takes KODUS_RUNTIME_*_IMAGE only in test mode (docs/runtime.md, "images that
+# do not exist yet"), for this one call; no other hook is set.
+(cd "$PKG/installer" && KODUS_RUNTIME_TEST_MODE=1 KODUS_RUNTIME_BUILDER_IMAGE="$BUILDER" KODUS_RUNTIME_BROWSER_IMAGE="$BROWSER" bash scripts/runtime/cell-host.sh "${args[@]}")
 
 log "6/8 the cell's arguments for this host"
 # The build state on the data disk (the root is an overlayfs: an overlay's upper layer cannot sit on it), the claims'
