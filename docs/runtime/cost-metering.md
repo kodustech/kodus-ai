@@ -88,7 +88,7 @@ tests themselves are the record.
 | L1, L8–L11, L12/L13 | Not started |
 
 **Memory used, not only reserved (2026-12-08).** `runtime_claims.memory_mb_boot` / `memory_mb_ready` are what admission
-counted. Next to them, migration 77 keeps what the round really used, from the cell's `claim.memory` frame (feature
+counted. Next to them, migration 79 keeps what the round really used, from the cell's `claim.memory` frame (feature
 `claimMemoryPeak`, sent at teardown by a cell whose driver reads the claim's cgroup budget, today docker-gvisor):
 `memory_peak_mb` (the budget's `memory.peak`, build included; needs Linux 5.19+), `memory_ready_peak_mb` (the largest
 working set read while ready: each probe's health read and the workload watch, every 20 s) and `memory_oom_kills`. The

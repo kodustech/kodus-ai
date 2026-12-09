@@ -60,7 +60,7 @@ them to OpenBao; a value never returns to a screen or a log.
   cell's identity (injector, agent), and a separate client CA for the API and the hub. Cells reach the Cloud store
   through the hub's vault relay (`apps/runtime/src/hub/gateway/vault-relay.ts`): with `RUNTIME_OPENBAO_RELAY=on` the hub
   accepts `/cells/vault` on its mTLS gateway from an authenticated cell, only while that cell holds a live claim the hub
-  minted an OpenBao token for (`runtime_claims.secrets_at`, migration 78, readable by any replica), and pipes binary
+  minted an OpenBao token for (`runtime_claims.secrets_at`, migration 80, readable by any replica), and pipes binary
   frames to `RUNTIME_OPENBAO_ADDR`'s host and port and nowhere else (a destination in the request is ignored). The cell
   (injector `-openbao-via-hub`, agent `RUNTIME_OPENBAO_VIA_HUB`) opens one WebSocket per TCP connection and runs its own
   TLS to OpenBao inside, client certificate included, so the hub handles ciphertext only. Per stream: 1 MiB both ways,

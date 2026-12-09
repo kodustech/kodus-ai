@@ -1548,6 +1548,31 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
     },
     {
         version: 77,
+        name: 'the stopped spare hosts of a perRun pool',
+        // docs/runtime/host-providers.md section 7.0.2. One row per spare, keyed by the host tag it was created with: made from the
+        // environment's ready template and stopped before it ever enrolled. A Run's host deletes the row it takes. runtime-fleet only.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_spare_hosts (
+            host_tag       text PRIMARY KEY,
+            org_id         text NOT NULL,
+            environment_id text NOT NULL,
+            pool_id        text NOT NULL,
+            template       text NOT NULL,
+            provider_id    text,
+            state          text NOT NULL CHECK (state IN ('creating', 'stopped', 'in_use')),
+            created_at     timestamptz NOT NULL DEFAULT now(),
+            updated_at     timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS runtime_spare_hosts_env_idx ON runtime.runtime_spare_hosts (pool_id, org_id, environment_id, state);`,
+    },
+    {
+        version: 78,
+        name: 'the host class a spare host was made with',
+        // docs/runtime/host-providers.md section 7.0.2: a spare's size and network allow list are fixed when it is created, so a spare
+        // made before the pool's class changed (a hub address added to the allow list) is never taken and is ended by the sweep.
+        sql: `ALTER TABLE runtime.runtime_spare_hosts ADD COLUMN IF NOT EXISTS class_hash text NOT NULL DEFAULT '';`,
+    },
+    {
+        version: 79,
         name: 'the memory a claim round actually used',
         // claim.memory (feature claimMemoryPeak): the cell reads the claim's cgroup budget at teardown. memory_peak_mb is the
         // kernel's peak of the whole round (build included), memory_ready_peak_mb the largest working set seen while ready,
@@ -1558,7 +1583,7 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS memory_oom_kills integer;`,
     },
     {
-        version: 78,
+        version: 80,
         name: 'claims the hub minted an OpenBao token for',
         // The vault relay admits a cell's stream only while it holds a live claim with secrets, on any hub replica.
         sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS secrets_at timestamptz;`,

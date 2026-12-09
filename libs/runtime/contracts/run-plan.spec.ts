@@ -204,6 +204,14 @@ describe('probe roles in a plan (docs/runtime/probe-roles.md)', () => {
         expect((out.probes[0].probe.spec as { role?: string }).role).toBe('admin');
     });
 
+    it('takes a role written on the probe instead of its HTTP spec as the spec role, and still checks it', () => {
+        const out = plan({ probe: { ...declared, role: 'admin' } }, ['admin']);
+        expect(out.rejected).toEqual([]);
+        expect((out.probes[0].probe.spec as { role?: string }).role).toBe('admin');
+        expect(out.probes[0].probe).not.toHaveProperty('role');
+        expect(plan({ probe: { ...declared, role: 'root' } }, ['admin']).rejected).toEqual([{ reason: expect.stringContaining('role "root" is not declared') }]);
+    });
+
     it('refuses a probe whose role is not declared, naming the declared ones', () => {
         const out = plan({ probe: withRole('root') }, ['admin']);
         expect(out.probes).toEqual([]);

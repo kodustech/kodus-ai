@@ -37,7 +37,7 @@ const request = (over: Partial<RuntimeSuiteRequested> = {}): RuntimeSuiteRequest
 
 const cancelError = () => Object.assign(new Error('workflow cancelled'), { name: 'DBOSWorkflowCancelledError' });
 
-function world(over: { cadenceMs?: number; lazySkipped?: string[]; recipe?: string | null; files?: Array<{ path: string; content: string }>; machineSize?: { memoryMb: number; cpus: number }; ready?: boolean; specs?: FakeSuiteWorld['specs']; main?: string[]; setupMissing?: boolean; publisher?: boolean; map?: any; maps?: InMemorySuiteCoverageMaps; baselines?: InMemorySuiteBaselines; diffSince?: SuiteServiceDeps['diffSince']; evidence?: InMemoryEvidenceStore; shots?: Record<string, Buffer>; shadow?: { shadows: InMemorySuiteShadows; selection: InMemorySuiteSelectionState; alerts?: unknown[] } } = {}) {
+function world(over: { superseded?: boolean; cadenceMs?: number; lazySkipped?: string[]; recipe?: string | null; files?: Array<{ path: string; content: string }>; machineSize?: { memoryMb: number; cpus: number }; ready?: boolean; specs?: FakeSuiteWorld['specs']; main?: string[]; setupMissing?: boolean; publisher?: boolean; map?: any; maps?: InMemorySuiteCoverageMaps; baselines?: InMemorySuiteBaselines; diffSince?: SuiteServiceDeps['diffSince']; evidence?: InMemoryEvidenceStore; shots?: Record<string, Buffer>; shadow?: { shadows: InMemorySuiteShadows; selection: InMemorySuiteSelectionState; alerts?: unknown[] } } = {}) {
     const published: string[] = [];
     const finishedStates: string[] = [];
     const clock = new SuiteClock();
@@ -79,7 +79,7 @@ function world(over: { cadenceMs?: number; lazySkipped?: string[]; recipe?: stri
         ...(over.evidence ? { evidence: over.evidence } : {}),
         ...(over.shadow ? { shadows: over.shadow.shadows, selection: over.shadow.selection, alerts: (e: unknown) => void over.shadow!.alerts?.push(e) } : {}),
         templates: { hasReady: async () => over.ready ?? true },
-        baselineRequests: { markStarted: async (_o, _e, sha) => void baselineStarted.push(sha), markLazy: async (_o, _e, sha) => void over.lazySkipped?.push(sha) },
+        baselineRequests: { markStarted: async (_o, _e, sha) => (baselineStarted.push(sha), !over.superseded), markLazy: async (_o, _e, sha) => void over.lazySkipped?.push(sha) },
         ...(over.cadenceMs !== undefined ? { baselineCadenceMs: over.cadenceMs } : {}),
         clock,
         ...(over.diffSince ? { diffSince: over.diffSince } : {}),
@@ -214,6 +214,13 @@ describe('running a suite as a workflow', () => {
         expect(out).toMatchObject({ status: 'ran', state: 'passed' });
         expect(w.baselineStarted).toEqual([MAIN]);
         expect([...w.baselines.rows.values()]).toEqual([expect.objectContaining({ mainSha: MAIN, status: 'complete' })]);
+    });
+
+    it('a baseline a newer main commit superseded while it waited in the queue runs nothing (dev 2026-12-08: superseded baselines still held the queue)', async () => {
+        const w = world({ superseded: true });
+        const out = await w.service.run(request({ mode: 'baseline', prNumber: undefined, prSha: undefined, mergeBase: undefined }), passthrough);
+        expect(out).toEqual({ status: 'off', reason: 'baseline_superseded' });
+        expect(w.cell.acquires).toEqual([]);
     });
 
     it('a baseline of an environment whose suite sets baseline false runs nothing', async () => {

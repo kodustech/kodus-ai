@@ -25,6 +25,7 @@ import { EnvironmentRecordBakeProbe, SetupRecordBakeProbe } from './template/bak
 import { SetupHost, type HostSealer } from './template/setup-host';
 import { HubHostSealer } from './template/hub-host-sealer';
 import { buildEnvironmentTemplate } from './template/build-template';
+import { PgSpareHostStore } from './spare-hosts';
 import { PgKeptBuildHostStore } from './template/kept-build-hosts';
 import { KeptBuildHostSweep } from './template/kept-build-hosts-sweep';
 import { fleetTemplateTrigger } from './template/fleet-template-trigger';
@@ -93,6 +94,8 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         const log = (msg: string, fields: Record<string, unknown>) => this.logger.write('info', msg, fields);
         const templateStore = new PgTemplateStore(this.pool);
         const keptHosts = new PgKeptBuildHostStore(this.pool);
+        // Stopped spare hosts (docs §7.0.2): only where a pool sets perRun.spares; the store is read by the orphan pass either way.
+        const spareStore = new PgSpareHostStore(this.pool);
         // What a class with a provider network policy adds to its own list: the recommended list and the environment's approvals.
         const egressHosts = new PgEgressHostsReader(this.pool);
         let templates: TemplateResolver = this.templates ?? new StoreTemplateResolver(templateStore);
@@ -173,6 +176,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             bootstrap: { hubUrl: c.hubPublicUrl, hubCa: c.hubCa },
             sealKey: c.secretSealKey,
             egressHosts,
+            spares: spareStore,
             metrics: this.metrics,
             log: (msg, fields) => this.logger.write('warn', msg, fields),
             // An environment setup's host is adopted by its template build, where templates are built (§8.2.4); elsewhere it ends as any per-run host.
@@ -183,7 +187,8 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         this.reconciler = new FleetReconciler(
             new PgDistributedLocks(this.pool),
             { store, start: (input) => engine.start(input), providerFor: (k) => this.providers.get(k), installation: c.installation, now: () => Date.now(), log, hub, templates: warmTemplates, // A kept build host is named by its row, in use or stopped: never an orphan.
-            templateSetupHosts: async () => [...(await templateStore.buildingSetupHosts()), ...(await keptHosts.all()).map((k) => k.hostTag)], metrics: this.metrics, orgMinHosts: c.orgMinHosts },
+            templateSetupHosts: async () => [...(await templateStore.buildingSetupHosts()), ...(await keptHosts.all()).map((k) => k.hostTag)], metrics: this.metrics, orgMinHosts: c.orgMinHosts,
+            spares: { store: spareStore, installation: c.installation, recentEnvironments: (poolId, withinMs) => store.recentEnvironments(poolId, withinMs), templates: warmTemplates, egressHosts, sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)), log } },
             c.reconcileIntervalMs,
             { prune: (now) => pruneFleetHistory(store, now) },
         );

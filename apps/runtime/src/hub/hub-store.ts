@@ -112,7 +112,7 @@ export interface ClaimRow {
     forkPullRequest?: boolean;
     /** How the round's workload came to be, as its claim.ready said (migration 24); null until then, or from a cell that does not say. */
     start?: ClaimStart | null;
-    /** What the round's memory came to, as its cell read it at teardown (claim.memory, migration 77); null until then, or from a cell without claim budgets. */
+    /** What the round's memory came to, as its cell read it at teardown (claim.memory, migration 79); null until then, or from a cell without claim budgets. */
     memoryUsed?: ClaimMemoryUsed | null;
 }
 

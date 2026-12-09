@@ -69,6 +69,14 @@ const ask = (over: Partial<Parameters<PgSuiteBaselineRequests['request']>[0]> = 
         expect((await pool.query(`SELECT main_sha, state FROM runtime.runtime_suite_baseline_requests ORDER BY main_sha`)).rows.map((r) => `${r.main_sha[0]}:${r.state}`)).toEqual(['a:skipped', 'b:started']);
     });
 
+    it('a request superseded before its workflow started says so when the workflow starts, and moves nothing', async () => {
+        await requests.request(ask({ mainSha: sha('a') }));
+        await requests.request(ask({ mainSha: sha('b') }));
+        expect(await requests.markStarted('org-a', 'env-1', sha('a'))).toBe(false);
+        expect(await requests.markStarted('org-a', 'env-1', sha('b'))).toBe(true);
+        expect(await requests.markStarted('org-a', 'env-1', sha('b'))).toBe(true);
+    });
+
     it('a started baseline finishes: the next commit queues beside it, and the started one is no longer pending', async () => {
         await requests.request(ask({ mainSha: sha('a') }));
         await requests.markStarted('org-a', 'env-1', sha('a'));

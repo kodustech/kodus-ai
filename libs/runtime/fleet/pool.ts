@@ -147,6 +147,19 @@ export const HostPoolSchema = z
                     })
                     .optional(),
                 /**
+                 * Stopped spare hosts (section 7.0.2): per organization and environment whose Runs asked within `idleHours`, this
+                 * many hosts made from the ready template and stopped before they ever enrolled. A Run's or a suite shard's host
+                 * resumes one (seconds) instead of creating a host (minutes in a burst); a spare that does not come back in 60 s is
+                 * destroyed and the host is created. A stopped spare bills only its disk. Absent: off.
+                 */
+                spares: z
+                    .strictObject({
+                        perEnvironment: z.number().int().min(1).max(16),
+                        maxHosts: z.number().int().min(1).max(100).default(12),
+                        idleHours: z.number().int().min(1).max(168).default(24),
+                    })
+                    .optional(),
+                /**
                  * Kept build hosts (section 8.2.3): after a template build that ended well, the environment's setup host is
                  * stopped, not destroyed, and resumed for that environment's next template build, so its Docker images and build
                  * cache survive. At most one per organization and environment; `maxHosts` bounds the pool's kept hosts;

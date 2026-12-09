@@ -462,6 +462,14 @@ interface RunCtx {
     direct: Set<string>;
     /** Set when a Run's shard was refused because its PR image is not there ("PR image unavailable: <cause>"): those specs are `not_run`, never retried on a cold host. */
     prImageCause?: string;
+    /**
+     * CI mode (docs/runtime/e2e-suites.md 10.3a): the shard that builds the PR side, once; the other shards wait for the image it
+     * pushes to the image store. Unset outside CI mode, or once that image could not come (`ciBuildEach`): then every shard builds.
+     */
+    prBuilderShard?: number;
+    ciBuildEach?: boolean;
+    /** Some host of this run came up: the fleet's queue moves, so a host asked later waits its own queue bound. */
+    hadHost?: boolean;
     /** The time the run's hosts were held, summed over hosts (a baseline and a first pass count as `firstPass`). */
     hostMs: { firstPass: number; rerun: number };
 }
@@ -635,6 +643,8 @@ export class SuiteEngine {
         ctx.demandShards = new Set(shards);
 
         const ready = await this.waitForHosts(ctx, shards);
+        // CI mode: the first shard whose host came builds the PR side; the others wait for its image (10.3a).
+        if (req.mode === 'ci' && ready.length > 1) ctx.prBuilderShard = Math.min(...ready);
         const queue = this.d.queue;
         // With the queue the shards that came pull what they can run; the plan below is only an estimate that the run's record rewrites to who ran what.
         const plan = ready.length === 0 ? [] : queue ? ready.map((shard) => ({ shard, specs: [] as string[] })) : spreadOnto(inputs.specs, ctx.stats, ready);
@@ -774,16 +784,22 @@ export class SuiteEngine {
     }
 
     /** The shards whose host is up; waits until each asked shard is up or failed, or the wait runs out. */
-    private async waitForHosts(ctx: RunCtx, asked: readonly number[]): Promise<number[]> {
+    private async waitForHosts(ctx: RunCtx, asked: readonly number[], own = false): Promise<number[]> {
         const started = this.d.clock.now();
-        const ready = await this.waitForHostsInner(ctx, asked);
+        const ready = await this.waitForHostsInner(ctx, asked, own);
         ctx.hostWaitMs += Math.max(0, this.d.clock.now() - started);
         return ready;
     }
 
-    private async waitForHostsInner(ctx: RunCtx, asked: readonly number[]): Promise<number[]> {
+    /**
+     * `own`: a host asked after the first pass (the fresh host, main's) waits in the fleet's queue from when it is asked, not
+     * against the first pass's bound: that bound had passed by the re-runs of a long suite, so main's host was given up on before
+     * its first status read and every failure stayed unconfirmed (dev 2026-12-08, suite 3c025dc4).
+     */
+    private async waitForHostsInner(ctx: RunCtx, asked: readonly number[], own = false): Promise<number[]> {
         const { clock } = this.d;
-        const hard = ctx.inputs.deadlineAt ?? (ctx.queueUntil ??= clock.now() + QUEUE_WAIT_MS);
+        // A queue that never gave the run any host is not waited out a second time by a later host.
+        const hard = ctx.inputs.deadlineAt ?? (own && ctx.hadHost ? clock.now() + QUEUE_WAIT_MS : (ctx.queueUntil ??= clock.now() + QUEUE_WAIT_MS));
         let deadline = Math.min(clock.now() + HOST_WAIT_MS, hard);
         for (;;) {
             const status = await this.d.demand.status();
@@ -797,6 +813,7 @@ export class SuiteEngine {
             if (waiting.length > 0 && waiting.every((s) => state(s) === 'queued')) deadline = Math.min(Math.max(deadline, clock.now() + HOST_WAIT_MS), hard);
             if (waiting.length === 0 || clock.now() >= deadline) {
                 const ready = asked.filter((s) => state(s) === 'ready');
+                if (ready.length > 0) ctx.hadHost = true;
                 if (ready.length === 0) ctx.lastHostWait = noHostCause(asked.map((s) => status.find((h) => h.shard === s)), waiting.length > 0);
                 return ready;
             }
@@ -810,7 +827,7 @@ export class SuiteEngine {
         const { req } = ctx;
         ctx.demandShards.add(shard);
         await this.requestDemand(ctx, [shard]);
-        if (!(await this.waitForHosts(ctx, [shard])).includes(shard) || this.cancelled(ctx)) return undefined;
+        if (!(await this.waitForHosts(ctx, [shard], true)).includes(shard) || this.cancelled(ctx)) return undefined;
         const stopKeeping = this.watchClaimWait(ctx, shard, `suite:${req.suiteRunId}:${shard}:${attempt}`);
         const acquiring = acquireSuiteClaim(this.d.env, {
             organizationId: req.organizationId,
@@ -852,14 +869,19 @@ export class SuiteEngine {
     }
 
     /** The PR image wait a shard's acquire asks of the hub: the suite's deadline, so the hub waits as long as the suite lives. */
-    private prImageAsk(ctx: RunCtx, side: 'pr' | 'base'): { awaitPrImage: true; prImageDeadlineAt?: number } | Record<string, never> {
-        if (!this.awaitsPrImage(ctx, side)) return {};
+    private prImageAsk(ctx: RunCtx, side: 'pr' | 'base', shard?: number): { awaitPrImage: true; prImageDeadlineAt?: number } | Record<string, never> {
+        if (!this.awaitsPrImage(ctx, side, shard)) return {};
         return { awaitPrImage: true, ...(ctx.inputs.deadlineAt !== undefined ? { prImageDeadlineAt: ctx.inputs.deadlineAt } : {}) };
     }
 
-    /** A Run's PR-side shard takes the PR image its Run's PR side publishes, and never builds the PR itself. */
-    private awaitsPrImage(ctx: RunCtx, side: 'pr' | 'base'): boolean {
-        return ctx.req.mode === 'run' && side === 'pr';
+    /**
+     * A Run's PR-side shard takes the PR image its Run's PR side publishes, and never builds the PR itself. In CI mode one shard
+     * builds the PR side and the others take its image; a host with no image store builds anyway (the hub grants no wait).
+     */
+    private awaitsPrImage(ctx: RunCtx, side: 'pr' | 'base', shard?: number): boolean {
+        if (side !== 'pr') return false;
+        if (ctx.req.mode === 'run') return true;
+        return ctx.req.mode === 'ci' && shard !== undefined && ctx.prBuilderShard !== undefined && shard !== ctx.prBuilderShard && !ctx.ciBuildEach;
     }
 
     // ---- one shard
@@ -887,6 +909,7 @@ export class SuiteEngine {
         for (let attempt = 0; ; attempt++) {
             const idempotencyKey = attempt === 0 ? baseKey : `${baseKey}:${attempt}`;
             lastKey = idempotencyKey;
+            const awaitedBuilder = req.mode === 'ci' && this.awaitsPrImage(ctx, ctx.side, shard.shard);
             const acquiring = acquireSuiteClaim(this.d.env, {
                 organizationId: req.organizationId,
                 environmentId: req.environmentId,
@@ -896,10 +919,10 @@ export class SuiteEngine {
                 idempotencyKey,
                 suiteRunId: req.suiteRunId,
                 shard: shard.shard,
-                ...this.prImageAsk(ctx, ctx.side),
+                ...this.prImageAsk(ctx, ctx.side, shard.shard),
                 // A bot's PR side runs as a fork's: no org secret, no approved egress host.
                 ...(ctx.side === 'pr' && req.prAuthorIsBot === true ? { forkPullRequest: true } : {}),
-            }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, ctx.side)));
+            }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, ctx.side, shard.shard)));
             // A claim that boots for long (the PR build on its host) is not waited for once siblings have taken all of its specs.
             const drained = new Promise<'drained'>((resolve) => ctx.drained.set(shard.shard, () => resolve('drained')));
             // A cancel (the Run ended, a newer push, the row closed by hand) is not waited out either: the hub may hold the acquire
@@ -927,6 +950,13 @@ export class SuiteEngine {
             }
             // A boot that failed on the platform's side is asked again once, on the shard's own host: the failed claim is released first
             // so its host serves the retry. The new key is a new claim: the hub may answer the old key with the failed claim it recorded.
+            // CI mode: the builder's image did not come. This shard builds the PR itself, and so does every shard after it.
+            if (isBlocked(claim) && awaitedBuilder && prImageUnavailableMessage(claim) && !ctx.stop.signal.aborted && !this.cancelled(ctx)) {
+                ctx.ciBuildEach = true;
+                this.d.log?.({ msg: 'suite.ci_pr_image_fallback', suiteRunId: req.suiteRunId, shard: shard.shard, cause: prImageUnavailableMessage(claim) });
+                await settledCleanup(this.d.env.release(claim.held?.claimId ?? claimIdFor(req.organizationId, idempotencyKey)), 'suite_cleanup');
+                continue;
+            }
             if (!isBlocked(claim) || attempt >= SHARD_BOOT_RETRIES || !isRetriableBoot(claim) || ctx.stop.signal.aborted || this.cancelled(ctx) || ctx.prImageCause) break;
             const failedId = claim.held?.claimId ?? claimIdFor(req.organizationId, idempotencyKey);
             this.d.log?.({ msg: 'suite.shard_boot_retry', suiteRunId: req.suiteRunId, shard: shard.shard, attempt: attempt + 1, signature: claim.blockers[0]?.signature });
@@ -1678,28 +1708,19 @@ export class SuiteEngine {
         // 9.2: a spec that never reported (a lost shard, a crashed runner, a timeout) runs once more on a fresh host.
         const unreported = firstPass.filter((s) => (s.status === 'infra' || s.status === 'not_run') && !ctx.skipped.has(s.spec));
         const infraWas = new Map(unreported.filter((s) => s.status === 'infra').map((s) => [s.spec, s]));
-        const fresh = unreported.length > 0 ? await this.freshHostPass(ctx, unreported.map((s) => s.spec)) : undefined;
-        if (fresh) {
-            for (const entry of firstPass) {
-                const r = fresh.ran.done.get(entry.spec);
-                if (r && (entry.status === 'infra' || entry.status === 'not_run')) Object.assign(entry, { shard: FRESH_HOST_SHARD, status: r.status, result: r });
-            }
-        }
+        // It runs beside the PR and main re-runs, never before them: a cold host boots for tens of minutes (dev 2026-12-08: one infra
+        // spec held the re-runs 23 min). A spec it finds failing is a failure without a re-run of its own.
+        const freshRun = unreported.length > 0 ? this.freshHostPass(ctx, unreported.map((s) => s.spec)) : undefined;
+        // Awaited after the re-runs; a throw meanwhile is not an unhandled rejection.
+        freshRun?.catch(() => undefined);
 
-        // The failures: tests that failed, and the specs that stayed infra (a recovered one is informational).
+        // The failures of the first pass: tests that failed. The re-runs are planned from these alone.
         const failures: SuiteFailure[] = [];
         for (const entry of firstPass) {
             if (entry.status === 'failed') {
                 for (const t of entry.result!.tests.filter((x) => x.status === 'failed')) failures.push({ spec: entry.spec, title: t.title, kind: 'test', timedOut: false, errorSignature: signatureOf(t) });
             }
         }
-        const infraRerun: Record<string, Rerun> = {};
-        for (const spec of infraWas.keys()) {
-            failures.push({ spec, title: '', kind: 'infra', timedOut: false, errorSignature: '' });
-            infraRerun[testKey(spec, '')] = fresh?.ran.done.has(spec) ? { result: 'passed' } : { result: 'infra' };
-        }
-        const notRunSpecs = firstPass.filter((s) => s.status === 'not_run').map((s) => s.spec);
-
         const ran = firstPass.filter((s) => s.status === 'passed' || s.status === 'failed' || s.status === 'skipped').length;
         const testFailures = failures.filter((f) => f.kind === 'test');
         const { baseline, baseDrift } = ctx.baselineLookup ?? (await this.baselineOf(ctx));
@@ -1734,7 +1755,25 @@ export class SuiteEngine {
             main = mainSide.state === 'ran' ? { state: 'ran', results: this.rerunsOf(mainWanted, mainSide.ran, mainSide.ran.done.size === 0 && mainSide.ran.missing.size > 0) } : { state: mainSide.state };
         }
 
-        const mainHistory = await this.mainHistoryOf(ctx, [...new Set(testFailures.map((f) => f.spec))]);
+        const fresh = freshRun ? await freshRun : undefined;
+        if (fresh) {
+            for (const entry of firstPass) {
+                const r = fresh.ran.done.get(entry.spec);
+                if (r && (entry.status === 'infra' || entry.status === 'not_run')) {
+                    Object.assign(entry, { shard: FRESH_HOST_SHARD, status: r.status, result: r });
+                    if (r.status === 'failed') for (const t of r.tests.filter((x) => x.status === 'failed')) failures.push({ spec: entry.spec, title: t.title, kind: 'test', timedOut: false, errorSignature: signatureOf(t) });
+                }
+            }
+        }
+        // The specs that stayed infra (a recovered one is informational).
+        const infraRerun: Record<string, Rerun> = {};
+        for (const spec of infraWas.keys()) {
+            failures.push({ spec, title: '', kind: 'infra', timedOut: false, errorSignature: '' });
+            infraRerun[testKey(spec, '')] = fresh?.ran.done.has(spec) ? { result: 'passed' } : { result: 'infra' };
+        }
+        const notRunSpecs = firstPass.filter((s) => s.status === 'not_run').map((s) => s.spec);
+
+        const mainHistory = await this.mainHistoryOf(ctx, [...new Set(failures.filter((f) => f.kind === 'test').map((f) => f.spec))]);
         const classification = classifyFailures({
             failures,
             plan,

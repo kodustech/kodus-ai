@@ -673,6 +673,19 @@ The same engine; a different trigger and publisher: PR side only, report as the 
 probes, no PR comment**. It does not need the PR side's Kody plan, diff analysis or LLM. The classifier still runs
 (re-runs), because "red because of main" is the point. Section 11.
 
+### 10.3a CI mode builds the PR side once (decided 2026-12-08, Gabriel)
+
+Measured on PR #3 of the e2e mirror (suite 3c025dc4): every one of the 6 PR shards built the PR side cold on its own host, 14 to 18
+min each while the 6 builds ran at once, before any spec ran. A Run-mode shard already waits for the one PR image its Run builds.
+
+- The first shard whose host came (`prBuilderShard`, the lowest ready shard) builds the PR side; the image store keeps the image
+  it pushes (shared-image-store.md). The other shards ask with `awaitPrImage` and the suite's deadline, and pull it.
+- A pool with no image store grants no wait: every shard builds, as before. Nothing else changes for such a pool.
+- The builder's image does not come (`PR image unavailable: <cause>`): that shard asks again without the wait and builds the PR
+  itself, and so does every shard after it (`ciBuildEach`, log `suite.ci_pr_image_fallback`). In CI mode no spec ends `not_run`
+  for a missing image; that rule stays Run mode's.
+- The fresh host and the main host never wait for the image.
+
 ## 11. Run mode and CI mode: two triggers, one engine
 
 ```

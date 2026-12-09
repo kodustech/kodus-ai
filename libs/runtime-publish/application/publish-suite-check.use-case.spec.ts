@@ -39,7 +39,9 @@ class FakeChecks implements IChecksAdapter {
     private next = 900;
     async isChecksApiAvailable() { return this.checksApi; }
     async createCommitStatus(p: any) { this.statuses.push(p); return 'posted' as const; }
+    readonly createdWith: any[] = [];
     async createCheckRun(p: any) {
+        this.createdWith.push(p.organizationAndTeamData);
         const id = this.next++;
         this.runs.set(id, { name: p.name, headSha: p.headSha, status: p.status, output: p.output });
         return id;
@@ -55,7 +57,7 @@ class FakeChecks implements IChecksAdapter {
     async findCheckRun(p: any) { return [...this.runs].find(([, r]) => r.headSha === p.headSha && r.name === p.name && r.status !== CheckStatus.COMPLETED)?.[0] ?? null; }
 }
 
-async function setup(opts: { target?: Partial<RunTarget> | null; platform?: PlatformType } = {}) {
+async function setup(opts: { target?: Partial<RunTarget> | null; platform?: PlatformType; connectionIdFor?: (o: any, r: any) => Promise<string | undefined> } = {}) {
     const targets = new InMemoryRunTargetStore();
     if (opts.target !== null) await targets.record(target({ ...(opts.platform ? { platform: opts.platform } : {}), ...opts.target }));
     const publications = new InMemoryPublicationStore();
@@ -65,7 +67,7 @@ async function setup(opts: { target?: Partial<RunTarget> | null; platform?: Plat
         targets,
         publications,
         { resolve: async (o: any, id: string) => repos[`${o.organizationId}/${o.teamId}/${id}`] ?? null },
-        { getTypeIntegration: async () => opts.platform ?? PlatformType.GITHUB } as any,
+        { getTypeIntegration: async () => opts.platform ?? PlatformType.GITHUB, ...(opts.connectionIdFor ? { connectionIdFor: opts.connectionIdFor } : {}) } as any,
         { getAdapter: () => checks },
         'https://app.kodus.test',
         new InMemoryCheckSlotStore(),
@@ -76,6 +78,18 @@ async function setup(opts: { target?: Partial<RunTarget> | null; platform?: Plat
 beforeEach(() => jest.clearAllMocks());
 
 describe('PublishSuiteCheckUseCase', () => {
+    it('a team with two Git connections publishes through the one that serves the repository (no connection_ambiguous)', async () => {
+        const asked: any[] = [];
+        const t = await setup({ connectionIdFor: async (_o, r) => (asked.push(r), r.fullName === 'acme/widgets' ? 'conn-2' : undefined) });
+        await t.useCase.execute(onTheWire(runningMsg()));
+        expect(asked[0]).toMatchObject({ id: 'repo-1', fullName: 'acme/widgets' });
+        expect(t.checks.createdWith[0]).toMatchObject({ integrationId: 'conn-2' });
+        // No answer leaves the call unpinned, as before.
+        const none = await setup({ connectionIdFor: async () => undefined });
+        await none.useCase.execute(onTheWire(runningMsg()));
+        expect(none.checks.createdWith[0]).not.toHaveProperty('integrationId');
+    });
+
     it('opens the suite check on the PR head when the suite starts, and closes the same check with the verdict', async () => {
         const t = await setup();
         expect(await t.useCase.execute(onTheWire(runningMsg()))).toEqual({ outcome: 'published', key: suitePublishKey(SUITE_ID, 'running'), action: 'created' });
@@ -144,6 +158,14 @@ describe('PublishSuiteCheckUseCase', () => {
         expect(await t.useCase.execute(onTheWire(finalMsg()))).toMatchObject({ outcome: 'published' });
         expect(t.checks.statuses).toEqual([expect.objectContaining({ context: 'Kody Proof e2e', sha: HEAD, conclusion: CheckConclusion.FAILURE, description: '1 regression · 9 specs passed' })]);
         expect(t.checks.runs.size).toBe(0);
+    });
+
+    it('a neutral suite (failures nobody classified) never reads green as a commit status: it is a failure, the title says why', async () => {
+        const t = await setup();
+        t.checks.checksApi = false;
+        await t.useCase.execute(onTheWire(finalMsg({ report: report({ state: 'neutral', classes: { regression: 0, preExisting: 0, flaky: 0, unclassified: 2, infra: 0 }, annotations: [] }), check: { status: 'completed', conclusion: 'neutral' } })));
+        expect(t.checks.statuses).toEqual([expect.objectContaining({ conclusion: CheckConclusion.FAILURE })]);
+        expect(t.checks.statuses[0].description).toMatch(/not classified/i);
     });
 
     it('logs one line per delivery with its outcome, and the API a write went through', async () => {

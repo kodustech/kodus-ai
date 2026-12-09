@@ -194,7 +194,7 @@ describe('planTests on the harness (the Grafana PR)', () => {
         expect(prompt).toContain('"role":"user","header":"Authorization","scheme":"Bearer","variable":"API_TOKEN"');
         expect(testPlannerPrompt({ repositoryName: 'repo', baseSha: 'a'.repeat(40), request: request() })).not.toContain('Probe roles the recipe declares');
         const system = testPlannerSystemPrompt(['src/a.ts']);
-        expect(system).toContain('set the probe\'s "role" to that role\'s name');
+        expect(system).toContain('set "role" in the probe\'s http spec to that role\'s name');
         expect(system).toContain('"X-Admin-Token: $ADMIN_TOKEN"');
         expect(system).toContain('never print');
     });

@@ -47,9 +47,23 @@ describe('a Run-mode suite and the PR image its PR side publishes', () => {
         expect(run.cell.acquires.length).toBeGreaterThan(0);
         expect(run.cell.acquires.every((a) => a.awaitPrImage === true)).toBe(true);
 
+    });
+
+    it('a CI-mode suite builds the PR side once: the first shard whose host came builds, the others wait for its image (10.3a)', async () => {
         const ci = world(ok);
-        await ci.engine.run(request({ mode: 'ci' }), ci.inputs());
-        expect(ci.cell.acquires.some((a) => a.awaitPrImage)).toBe(false);
+        const out = await ci.engine.run(request({ mode: 'ci' }), ci.inputs());
+        const pr = ci.cell.acquires.filter((a) => a.ref.side === 'pr' && (a.shard ?? 0) < 60);
+        expect(pr.filter((a) => !a.awaitPrImage).map((a) => a.shard)).toEqual([0]);
+        expect(pr.filter((a) => a.awaitPrImage).map((a) => a.shard)).toEqual([1]);
+        expect(out.firstPass.map((s) => s.status)).toEqual(Array(4).fill('passed'));
+    });
+
+    it("a CI-mode shard whose builder's image never came builds the PR itself, and its specs run (no not_run for a missing image)", async () => {
+        const ci = world({ ...ok, prImageUnavailable: (req) => (req.awaitPrImage ? 'push_failed' : undefined) });
+        const out = await ci.engine.run(request({ mode: 'ci' }), ci.inputs());
+        const shard1 = ci.cell.acquires.filter((a) => a.shard === 1);
+        expect(shard1.map((a) => !!a.awaitPrImage)).toEqual([true, false]);
+        expect(out.firstPass.map((s) => s.status)).toEqual(Array(4).fill('passed'));
     });
 
     it('a shard held past the host wait while the PR image is built still takes its claim, inside the suite deadline', async () => {
@@ -70,10 +84,12 @@ describe('a Run-mode suite and the PR image its PR side publishes', () => {
         expect(w.cell.acquires.every((a) => a.prImageDeadlineAt === deadlineAt)).toBe(true);
     });
 
-    it('a CI-mode suite sends no PR image deadline', async () => {
+    it("a CI-mode suite's builder sends no PR image deadline; a shard that waits for its image waits no longer than the suite", async () => {
         const ci = world(ok);
-        await ci.engine.run(request({ mode: 'ci' }), ci.inputs({ deadlineAt: ci.clock.now() + 80 * MIN }));
-        expect(ci.cell.acquires.some((a) => a.prImageDeadlineAt !== undefined)).toBe(false);
+        const deadline = ci.clock.now() + 80 * MIN;
+        await ci.engine.run(request({ mode: 'ci' }), ci.inputs({ deadlineAt: deadline }));
+        expect(ci.cell.acquires.filter((a) => !a.awaitPrImage).every((a) => a.prImageDeadlineAt === undefined)).toBe(true);
+        expect(ci.cell.acquires.filter((a) => a.awaitPrImage).every((a) => a.prImageDeadlineAt === deadline)).toBe(true);
     });
 
     it('does not turn the specs into infra when the PR image is not there: they are not_run with the cause, and no fresh host is asked', async () => {
