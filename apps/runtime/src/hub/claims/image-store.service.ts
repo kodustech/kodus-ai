@@ -273,6 +273,7 @@ export class ImageStoreService {
         let waited = false;
         // True once this shard saw the row pending: a failure it watched happen is this attempt's, believed at once.
         let sawPending = false;
+        let builderMissingSince: number | undefined;
         for (;;) {
             const elapsed = this.deps.now().getTime() - started;
             const row = await this.deps.book.prImage(req.organizationId, req.environmentId, req.ref.sha);
@@ -308,7 +309,12 @@ export class ImageStoreService {
                 sawPending = true;
                 // Pending: the builder may have ended through a path that never told this service (a revocation, a lease sweep).
                 const builder = await this.deps.claimState(row.builderClaim);
-                if (builder === null || !LIVE_CLAIM_STATES.includes(builder)) {
+                // A builder with no claim row yet is still starting: its row is started in its own prepare, before its claim is written
+                // (a CI suite's builder asks at the same moment as its siblings; dev 2026-12-09 a sibling saw it 13 ms in and ended it).
+                // Believed gone only after the grace, from the first time this wait saw it missing.
+                if (builder === null) builderMissingSince ??= elapsed;
+                const starting = builder === null && elapsed - builderMissingSince! < PR_IMAGE_STALE_GRACE_MS;
+                if (!starting && (builder === null || !LIVE_CLAIM_STATES.includes(builder))) {
                     // Released after its boot: the cell's push may still run, and its result arrives after the release, until the hold.
                     if (!(await this.pushMayRun(row.builderClaim))) {
                         await this.endBuilder(row.builderClaim);

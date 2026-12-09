@@ -126,6 +126,20 @@ describe('a Run-mode shard that must wait for the PR image', () => {
         expect(ctx.polls()).toBe(3);
     });
 
+    // dev 2026-12-09: a CI suite's builder starts the row in its own prepare, before its claim is written; a sibling 13 ms later
+    // read the claim as missing and failed the row builder_ended, so every shard built the PR itself.
+    it('waits for a builder whose claim is not written yet, and takes its image', async () => {
+        const ctx = setup();
+        ctx.claims.delete('builder');
+        await ctx.pending();
+        ctx.onPoll((n) => {
+            if (n === 1) ctx.claims.set('builder', 'bound');
+            if (n === 3) void ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'ready', images: [image] });
+        });
+        const out = await ctx.service.prepare(session, run, { claimId: 'shard-1', cellId: 'cell-s' });
+        expect(out).toMatchObject({ prImages: [{ digest: image.digest }] });
+    });
+
     it('with a no-builder grace, still waits for a build in progress past the grace', async () => {
         const ctx = setup({ waitMs: 30 * 60_000 });
         await ctx.pending();
