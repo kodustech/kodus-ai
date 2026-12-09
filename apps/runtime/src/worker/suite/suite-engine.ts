@@ -779,9 +779,9 @@ export class SuiteEngine {
     }
 
     /** The shards whose host is up; waits until each asked shard is up or failed, or the wait runs out. */
-    private async waitForHosts(ctx: RunCtx, asked: readonly number[], own = false): Promise<number[]> {
+    private async waitForHosts(ctx: RunCtx, asked: readonly number[], own = false, giveUp?: AbortSignal): Promise<number[]> {
         const started = this.d.clock.now();
-        const ready = await this.waitForHostsInner(ctx, asked, own);
+        const ready = await this.waitForHostsInner(ctx, asked, own, giveUp);
         ctx.hostWaitMs += Math.max(0, this.d.clock.now() - started);
         return ready;
     }
@@ -791,7 +791,7 @@ export class SuiteEngine {
      * against the first pass's bound: that bound had passed by the re-runs of a long suite, so main's host was given up on before
      * its first status read and every failure stayed unconfirmed (dev 2026-12-08, suite 3c025dc4).
      */
-    private async waitForHostsInner(ctx: RunCtx, asked: readonly number[], own = false): Promise<number[]> {
+    private async waitForHostsInner(ctx: RunCtx, asked: readonly number[], own = false, giveUp?: AbortSignal): Promise<number[]> {
         const { clock } = this.d;
         // A queue that never gave the run any host is not waited out a second time by a later host.
         const hard = ctx.inputs.deadlineAt ?? (own && ctx.hadHost ? clock.now() + QUEUE_WAIT_MS : (ctx.queueUntil ??= clock.now() + QUEUE_WAIT_MS));
@@ -803,6 +803,7 @@ export class SuiteEngine {
                 ctx.lastHostWait = { code: 'cancelled', detail: 'the run was cancelled while it waited for a host' };
                 return [];
             }
+            if (giveUp?.aborted) return [];
             const waiting = asked.filter((s) => waitingHost(state(s)));
             // Every shard still waiting is in the fleet's queue: the host wait has not begun, so it restarts from now.
             if (waiting.length > 0 && waiting.every((s) => state(s) === 'queued')) deadline = Math.min(Math.max(deadline, clock.now() + HOST_WAIT_MS), hard);
@@ -818,11 +819,11 @@ export class SuiteEngine {
     }
 
     /** One more host beside the plan's (the fresh host, main's): its demand row, its wait, its claim. Undefined when it did not come or was blocked. */
-    private async extraHost(ctx: RunCtx, shard: number, side: 'pr' | 'base', sha: string, attempt: number): Promise<string | undefined> {
+    private async extraHost(ctx: RunCtx, shard: number, side: 'pr' | 'base', sha: string, attempt: number, bound?: { until: number; giveUp: AbortSignal }): Promise<string | undefined> {
         const { req } = ctx;
         ctx.demandShards.add(shard);
         await this.requestDemand(ctx, [shard]);
-        if (!(await this.waitForHosts(ctx, [shard], true)).includes(shard) || this.cancelled(ctx)) return undefined;
+        if (!(await this.waitForHosts(ctx, [shard], true, bound?.giveUp)).includes(shard) || this.cancelled(ctx) || bound?.giveUp.aborted) return undefined;
         const stopKeeping = this.watchClaimWait(ctx, shard, `suite:${req.suiteRunId}:${shard}:${attempt}`);
         const acquiring = acquireSuiteClaim(this.d.env, {
             organizationId: req.organizationId,
@@ -834,9 +835,9 @@ export class SuiteEngine {
             suiteRunId: req.suiteRunId,
             shard,
             ...this.prImageAsk(ctx, side),
-        }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, side)));
-        // A cancel does not wait for the hub's answer (the PR build may hold it for the whole deadline): released when it comes.
-        const cancel = this.cancelWait(ctx);
+        }, this.d.clock, Math.min(this.claimDeadline(ctx, this.awaitsPrImage(ctx, side)), bound?.until ?? Infinity));
+        // A cancel (or the caller giving up) does not wait for the hub's answer (the PR build may hold it for the whole deadline): released when it comes.
+        const cancel = this.cancelWait(ctx, bound?.giveUp);
         const claim = await Promise.race([acquiring, cancel.cancelled]).finally(() => {
             cancel.stop();
             stopKeeping();
@@ -1621,8 +1622,8 @@ export class SuiteEngine {
     }
 
     /** Settles 'cancelled' once the run is cancelled (its input signal, or halted by a row ended by hand); `stop` drops the listeners. */
-    private cancelWait(ctx: RunCtx): { cancelled: Promise<'cancelled'>; stop: () => void } {
-        const signals = [ctx.inputs.signal, ctx.halted.signal].filter((x): x is AbortSignal => !!x);
+    private cancelWait(ctx: RunCtx, also?: AbortSignal): { cancelled: Promise<'cancelled'>; stop: () => void } {
+        const signals = [ctx.inputs.signal, ctx.halted.signal, also].filter((x): x is AbortSignal => !!x);
         let stop = () => undefined as void;
         const cancelled = new Promise<'cancelled'>((resolve) => {
             if (signals.some((s) => s.aborted)) return resolve('cancelled');
@@ -1705,7 +1706,12 @@ export class SuiteEngine {
         const infraWas = new Map(unreported.filter((s) => s.status === 'infra').map((s) => [s.spec, s]));
         // It runs beside the PR and main re-runs, never before them: a cold host boots for tens of minutes (dev 2026-12-08: one infra
         // spec held the re-runs 23 min). A spec it finds failing is a failure without a re-run of its own.
-        const freshRun = unreported.length > 0 ? this.freshHostPass(ctx, unreported.map((s) => s.spec)) : undefined;
+        // Its host gets no more than the re-runs' own cap, from now, to come: a fresh host that must build the PR side itself (no PR image) took
+        // 21 minutes for one spec and held the result 12 minutes past both re-runs (dev 2026-12-09). Given up, its specs stay not_run.
+        const freshUntil = this.d.clock.now() + RERUN_TIMEOUT_MS;
+        const giveUp = new AbortController();
+        const freshBound = { until: freshUntil, giveUp: giveUp.signal, claimed: false };
+        const freshRun = unreported.length > 0 ? this.freshHostPass(ctx, unreported.map((s) => s.spec), freshBound) : undefined;
         // Awaited after the re-runs; a throw meanwhile is not an unhandled rejection.
         freshRun?.catch(() => undefined);
 
@@ -1750,7 +1756,17 @@ export class SuiteEngine {
             main = mainSide.state === 'ran' ? { state: 'ran', results: this.rerunsOf(mainWanted, mainSide.ran, mainSide.ran.done.size === 0 && mainSide.ran.missing.size > 0) } : { state: mainSide.state };
         }
 
-        const fresh = freshRun ? await freshRun : undefined;
+        let fresh: Awaited<NonNullable<typeof freshRun>> = undefined;
+        if (freshRun) {
+            let settledRun = false;
+            void freshRun.finally(() => (settledRun = true)).catch(() => undefined);
+            // Only a host still on its way is held to the cap: a spec that started runs to the shard timeout, as on any shard.
+            // With no re-run there is nothing else to report, so its host is simply waited for.
+            while (rerunSpecs.size > 0 && !settledRun && !freshBound.claimed && this.d.clock.now() < freshUntil && !this.cancelled(ctx)) await this.d.clock.sleep(HOST_POLL_MS);
+            // Past its cap a claim still on its way is released when it comes.
+            if (rerunSpecs.size > 0) giveUp.abort();
+            fresh = await freshRun;
+        }
         if (fresh) {
             for (const entry of firstPass) {
                 const r = fresh.ran.done.get(entry.spec);
@@ -1816,9 +1832,10 @@ export class SuiteEngine {
     }
 
     /** The specs that never reported, once more, on a host of their own that holds the PR build. */
-    private async freshHostPass(ctx: RunCtx, specs: readonly string[]): Promise<{ ran: Ran } | undefined> {
+    private async freshHostPass(ctx: RunCtx, specs: readonly string[], bound?: { until: number; giveUp: AbortSignal; claimed: boolean }): Promise<{ ran: Ran } | undefined> {
         const at = this.d.clock.now();
-        const claimId = await this.extraHost(ctx, FRESH_HOST_SHARD, ctx.side, ctx.sha, 0);
+        const claimId = await this.extraHost(ctx, FRESH_HOST_SHARD, ctx.side, ctx.sha, 0, bound);
+        if (bound && claimId) bound.claimed = true;
         const runnable = specs.filter((s) => SPEC_SAFE.test(s));
         if (!claimId || runnable.length === 0) return undefined;
         const ran = await this.runSpecs(ctx, { claimId, shard: FRESH_HOST_SHARD }, 'shard', runnable, `${ctx.req.suiteRunId}-${FRESH_HOST_SHARD}`, { timeoutMs: ctx.inputs.config.shardTimeoutMs, crashRetries: 0, clear: false });
