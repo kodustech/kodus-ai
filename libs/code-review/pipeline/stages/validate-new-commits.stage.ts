@@ -302,21 +302,24 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                 });
 
                 if (rebaseInterdiffFiles && !rebaseInterdiffFiles.length) {
-                    // Files whose every reviewed change left the PR have
+                    // Files whose every reviewed change left the PR, or that
+                    // left it with nothing the interdiff could read, have
                     // nothing left in it to review, but the push did change
                     // something.
-                    const gone = interdiff?.revertedFiles ?? [];
+                    const gone = [
+                        ...(interdiff?.revertedFiles ?? []),
+                        ...(interdiff?.droppedFiles ?? []),
+                    ];
                     // The PR still holds exactly what the last review read, so
-                    // a clean review stays ready at the rebased head (#2896):
-                    // read against the base it was decided on, with no file
-                    // gone that the interdiff could not read.
+                    // a clean review stays ready at the rebased head (#2896),
+                    // when it was decided on the base the interdiff read.
                     const reviewed = lastExecution?.dataExecution?.humanReview;
                     const headSha = context.pullRequest.head?.sha;
                     const baseSha = context.pullRequest.base?.sha;
                     const rebasedHumanReview =
                         !gone.length &&
-                        interdiff?.droppedFiles.length === 0 &&
                         reviewed?.headSha === lastCommitSha &&
+                        !!reviewedBaseSha &&
                         reviewed.baseSha === reviewedBaseSha &&
                         headSha &&
                         baseSha

@@ -695,6 +695,22 @@ describe('ValidateNewCommitsStage', () => {
                 });
             });
 
+            it('names a file that left the PR with nothing the interdiff could read (#2896)', async () => {
+                orphan();
+                mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                    interdiff([], [], ['logo.png']),
+                );
+
+                const result = await stage.execute(context);
+
+                expect(result.statusInfo?.message).toBe(
+                    StageMessageHelper.skippedWithReason(
+                        PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                        'The rebase took the reviewed changes to logo.png out of the PR',
+                    ),
+                );
+            });
+
             it('names the first files and counts the rest when many left the PR', async () => {
                 orphan();
                 const gone = Array.from(
@@ -743,6 +759,7 @@ describe('ValidateNewCommitsStage', () => {
                 const cleanReview = (
                     headSha = 'OLD_ORPHAN_SHA',
                     reviewedBaseSha: string | null = 'OLD_BASE',
+                    readyBaseSha: string | null = 'OLD_BASE',
                 ) => {
                     orphan();
                     mockAutomationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
@@ -753,7 +770,9 @@ describe('ValidateNewCommitsStage', () => {
                                 reviewedBaseSha,
                                 humanReview: {
                                     headSha,
-                                    baseSha: 'OLD_BASE',
+                                    ...(readyBaseSha
+                                        ? { baseSha: readyBaseSha }
+                                        : {}),
                                     reason,
                                 },
                             },
@@ -802,12 +821,28 @@ describe('ValidateNewCommitsStage', () => {
                 );
 
                 it.each([
-                    ['was ready at another head', 'OTHER_SHA', 'OLD_BASE'],
-                    ['stored no base commit', 'OLD_ORPHAN_SHA', null],
+                    [
+                        'was ready at another head',
+                        'OTHER_SHA',
+                        'OLD_BASE',
+                        'OLD_BASE',
+                    ],
+                    [
+                        'stored no base commit',
+                        'OLD_ORPHAN_SHA',
+                        null,
+                        'OLD_BASE',
+                    ],
+                    [
+                        'nor its readiness stored a base',
+                        'OLD_ORPHAN_SHA',
+                        null,
+                        null,
+                    ],
                 ])(
                     'does not when the last review %s',
-                    async (_case, head, base) => {
-                        cleanReview(head, base);
+                    async (_case, head, base, readyBase) => {
+                        cleanReview(head, base, readyBase);
                         mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
                             interdiff([]),
                         );
