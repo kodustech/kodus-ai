@@ -285,6 +285,9 @@ const isRetriableBoot = (b: Blocked): boolean => b.blockers.length > 0 && b.bloc
 /** The pause before a shard asks again for a cell the hub does not hold. */
 const SHARD_CELL_RETRY_MS = 10_000;
 const HOST_POLL_MS = 5_000;
+
+/** The longest spec's estimate, for `shardCount`; nothing when no duration is known. */
+const longestOf = (d: ReadonlyMap<string, number> | undefined): { longestMs?: number } => (d && d.size > 0 ? { longestMs: Math.max(...d.values()) } : {});
 /** The demand row lives 120 s unless asked again; the engine asks again at this pace while the run lives. */
 const DEMAND_REFRESH_MS = 45_000;
 /** A shard waiting for its claim says so at this pace (a fresh host waited 20 minutes in silence). */
@@ -690,6 +693,7 @@ export class SuiteEngine {
             targetShardMs: shardTargetMs({ shardTimeoutMs: inputs.config.shardTimeoutMs, ...(timeLeftMs !== undefined ? { timeLeftMs } : {}) }),
             ...(ctx.stats[SHARD_START_KEY] ? { startMs: ctx.stats[SHARD_START_KEY].p50Ms } : {}),
             ...(ctx.stats[SHARD_CLAIM_KEY] ? { claimMs: ctx.stats[SHARD_CLAIM_KEY].p50Ms } : {}),
+            ...longestOf(estimateDurations(inputs.specs, ctx.stats)),
         });
         const asked = hostsToAsk(wanted, headroom);
         // Only a measured runner start makes a pull worth its share: without one, small pulls balance better and cost nothing more.
