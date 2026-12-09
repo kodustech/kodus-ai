@@ -736,6 +736,79 @@ describe('ValidateNewCommitsStage', () => {
                 );
             });
 
+            describe('readiness for human review after a rebase (#2896)', () => {
+                const reason = 'Automatic approval is disabled.';
+                const cleanReview = (headSha = 'OLD_ORPHAN_SHA') => {
+                    orphan();
+                    mockAutomationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                        {
+                            uuid: 'exec-prev',
+                            dataExecution: {
+                                lastAnalyzedCommit: { sha: 'OLD_ORPHAN_SHA' },
+                                humanReview: {
+                                    headSha,
+                                    baseSha: 'OLD_BASE',
+                                    reason,
+                                },
+                            },
+                        },
+                    );
+                    context.pullRequest = {
+                        ...context.pullRequest,
+                        base: { sha: 'NEW_BASE' },
+                    } as any;
+                };
+
+                it('moves a clean review to the rebased head when the rebase changed nothing', async () => {
+                    cleanReview();
+                    mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                        interdiff([]),
+                    );
+
+                    const result = await stage.execute(context);
+
+                    expect(result.statusInfo?.status).toBe(
+                        AutomationStatus.SKIPPED,
+                    );
+                    expect(result.rebasedHumanReview).toEqual({
+                        headSha: 'head-sha',
+                        baseSha: 'NEW_BASE',
+                        reason,
+                    });
+                });
+
+                it.each([
+                    ['changed a file', [{ filename: 'src/edited.ts' }], []],
+                    ['took reviewed changes out', [], ['src/pay.ts']],
+                ])(
+                    'does not when the rebase %s',
+                    async (_case, files, reverted) => {
+                        cleanReview();
+                        mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                            interdiff(files, reverted),
+                        );
+
+                        const result = await stage.execute(context);
+
+                        expect(result.rebasedHumanReview).toBeUndefined();
+                    },
+                );
+
+                it('does not when the last review was ready at another head', async () => {
+                    cleanReview('OTHER_SHA');
+                    mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                        interdiff([]),
+                    );
+
+                    const result = await stage.execute(context);
+
+                    expect(result.statusInfo?.status).toBe(
+                        AutomationStatus.SKIPPED,
+                    );
+                    expect(result.rebasedHumanReview).toBeUndefined();
+                });
+            });
+
             it('skips as rate-limited, not a full review, when the host throttles the earlier diff', async () => {
                 orphan();
                 mockPullRequestManagerService.getRebaseInterdiff.mockRejectedValue(

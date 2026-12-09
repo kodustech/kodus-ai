@@ -326,6 +326,8 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     mainReviewCompleted?: boolean;
     noPendingReviewFindings?: boolean;
     unchangedReviewedHead?: boolean;
+    /** A rebase that changed nothing since a clean review: that review's readiness, at the rebased head (#2896). */
+    rebasedHumanReview?: { headSha: string; baseSha: string; reason: string };
     unresolvedHumanReview?: { commentIds: string[]; metadataKey: string };
     approvalDecision?: ApprovalDecision;
     approvalPolicyEligibility?: import('../services/approval-policies.service').ApprovalEligibilityCache;

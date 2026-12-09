@@ -372,7 +372,11 @@ export class CodeReviewHandlerService {
             }
 
             const finalStatus = classifiedStatus;
-            const humanReview = readyForHumanReview(classifiedResult);
+            const humanReview =
+                readyForHumanReview(classifiedResult) ??
+                (classifiedStatus.status === AutomationStatus.SKIPPED
+                    ? result.rebasedHumanReview
+                    : undefined);
             const candidate =
                 classifiedStatus.status === AutomationStatus.SUCCESS &&
                 result.unresolvedHumanReview &&

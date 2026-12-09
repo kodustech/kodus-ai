@@ -306,6 +306,18 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                     // nothing left in it to review, but the push did change
                     // something.
                     const gone = interdiff?.revertedFiles ?? [];
+                    // The PR still holds exactly what the last review read, so
+                    // a clean review stays ready at the rebased head (#2896).
+                    const reviewed = lastExecution?.dataExecution?.humanReview;
+                    const headSha = context.pullRequest.head?.sha;
+                    const baseSha = context.pullRequest.base?.sha;
+                    const rebasedHumanReview =
+                        !gone.length &&
+                        reviewed?.headSha === lastCommitSha &&
+                        headSha &&
+                        baseSha
+                            ? { headSha, baseSha, reason: reviewed.reason }
+                            : undefined;
                     const message = gone.length
                         ? StageMessageHelper.skippedWithReason(
                               PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
@@ -325,6 +337,7 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                             draft.lastExecution = lastExecutionResult;
                         }
                         draft.orphanedBaseCommit = orphanedBaseCommit;
+                        draft.rebasedHumanReview = rebasedHumanReview;
                         draft.pipelineMetadata = {
                             ...draft.pipelineMetadata,
                             forceFullRerun: false,
