@@ -424,7 +424,9 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
         );
 
         it.each(['unchanged', 'changed'])(
-            'puts the label back after a rebase only when it changed nothing since the clean review (#2896, %s)',
+            // Whether a rebase changed anything is decided by the rebase stage
+            // and the handler (their specs); this follows their result to the label.
+            'puts the label back when the run after a rebase carries the clean review to the new head (#2896, %s)',
             async (mode) => {
                 const executions = new EntitySchema({
                     name: 'automation_execution',

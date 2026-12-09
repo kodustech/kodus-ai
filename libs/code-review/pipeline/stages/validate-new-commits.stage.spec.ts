@@ -545,12 +545,14 @@ describe('ValidateNewCommitsStage', () => {
             const interdiff = (
                 files: unknown[],
                 revertedFiles: string[] = [],
+                droppedFiles: string[] = [],
             ) => ({
                 files,
                 unchangedFiles: ['src/same.ts'],
                 partialFiles: files.length ? ['src/edited.ts'] : [],
                 uncomparedFiles: files.length ? ['package-lock.json'] : [],
                 revertedFiles,
+                droppedFiles,
                 hunksKept: files.length,
                 hunksDropped: 3,
                 previousDiffBase: 'base_branch',
@@ -738,13 +740,17 @@ describe('ValidateNewCommitsStage', () => {
 
             describe('readiness for human review after a rebase (#2896)', () => {
                 const reason = 'Automatic approval is disabled.';
-                const cleanReview = (headSha = 'OLD_ORPHAN_SHA') => {
+                const cleanReview = (
+                    headSha = 'OLD_ORPHAN_SHA',
+                    reviewedBaseSha: string | null = 'OLD_BASE',
+                ) => {
                     orphan();
                     mockAutomationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
                         {
                             uuid: 'exec-prev',
                             dataExecution: {
                                 lastAnalyzedCommit: { sha: 'OLD_ORPHAN_SHA' },
+                                reviewedBaseSha,
                                 humanReview: {
                                     headSha,
                                     baseSha: 'OLD_BASE',
@@ -780,12 +786,13 @@ describe('ValidateNewCommitsStage', () => {
                 it.each([
                     ['changed a file', [{ filename: 'src/edited.ts' }], []],
                     ['took reviewed changes out', [], ['src/pay.ts']],
+                    ['dropped a file it could not read', [], [], ['logo.png']],
                 ])(
                     'does not when the rebase %s',
-                    async (_case, files, reverted) => {
+                    async (_case, files, reverted, dropped = []) => {
                         cleanReview();
                         mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
-                            interdiff(files, reverted),
+                            interdiff(files, reverted, dropped),
                         );
 
                         const result = await stage.execute(context);
@@ -794,19 +801,25 @@ describe('ValidateNewCommitsStage', () => {
                     },
                 );
 
-                it('does not when the last review was ready at another head', async () => {
-                    cleanReview('OTHER_SHA');
-                    mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
-                        interdiff([]),
-                    );
+                it.each([
+                    ['was ready at another head', 'OTHER_SHA', 'OLD_BASE'],
+                    ['stored no base commit', 'OLD_ORPHAN_SHA', null],
+                ])(
+                    'does not when the last review %s',
+                    async (_case, head, base) => {
+                        cleanReview(head, base);
+                        mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                            interdiff([]),
+                        );
 
-                    const result = await stage.execute(context);
+                        const result = await stage.execute(context);
 
-                    expect(result.statusInfo?.status).toBe(
-                        AutomationStatus.SKIPPED,
-                    );
-                    expect(result.rebasedHumanReview).toBeUndefined();
-                });
+                        expect(result.statusInfo?.status).toBe(
+                            AutomationStatus.SKIPPED,
+                        );
+                        expect(result.rebasedHumanReview).toBeUndefined();
+                    },
+                );
             });
 
             it('skips as rate-limited, not a full review, when the host throttles the earlier diff', async () => {

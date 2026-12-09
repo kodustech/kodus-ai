@@ -37,6 +37,10 @@ export interface RebaseInterdiffResult {
      *  removals cannot be read from an interdiff, so each one still in the PR
      *  is reviewed whole. */
     revertedFiles: string[];
+    /** Files the earlier diff listed with no change lines to read (a binary,
+     *  a pure rename) that the current diff no longer lists: what left the PR
+     *  with them is unknown. */
+    droppedFiles: string[];
     hunksKept: number;
     hunksDropped: number;
 }
@@ -253,6 +257,7 @@ export function rebaseInterdiff(
         partialFiles: [],
         uncomparedFiles: [],
         revertedFiles: [],
+        droppedFiles: [],
         hunksKept: 0,
         hunksDropped: 0,
     };
@@ -321,9 +326,10 @@ export function rebaseInterdiff(
     // gone from the PR (#2319). Named, but there is nothing of it in the PR to
     // review, as on a normal push.
     for (const before of previous) {
-        if (compared.has(before.filename) || !before.patch) continue;
-        if (!changesOf(splitHunks(before.patch)).length) continue;
-        result.revertedFiles.push(before.filename);
+        if (compared.has(before.filename)) continue;
+        if (!before.patch || !changesOf(splitHunks(before.patch)).length)
+            result.droppedFiles.push(before.filename);
+        else result.revertedFiles.push(before.filename);
     }
 
     return result;
