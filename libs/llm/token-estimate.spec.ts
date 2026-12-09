@@ -254,13 +254,25 @@ describe('estimateTextTokens — large-text memo (2026-11-23 9.2s compressor sta
         withFreshModule(
             (getEncoding) =>
                 getEncoding.mockReturnValue({ encode_ordinary: encode }),
-            ({ estimateTextTokens }) => {
+            ({
+                estimateTextTokens,
+                MAX_ENCODED_TEXT_CHARS,
+                FALLBACK_CHARS_PER_TOKEN,
+            }) => {
                 const head = huge(2_353_179, 'head');
-                expect(estimateTextTokens(head)).toBe(3);
+                // The encoder reads the first MAX_ENCODED_TEXT_CHARS (3
+                // tokens here); the rest is estimated by the fallback ratio.
+                const counted =
+                    3 +
+                    Math.ceil(
+                        (head.length - MAX_ENCODED_TEXT_CHARS) /
+                            FALLBACK_CHARS_PER_TOKEN,
+                    );
+                expect(estimateTextTokens(head)).toBe(counted);
                 // A fresh string with the same content (JSON.stringify of
                 // the same message on the next step) is a hit too.
-                expect(estimateTextTokens(head.slice(0))).toBe(3);
-                expect(estimateTextTokens(`${head}`)).toBe(3);
+                expect(estimateTextTokens(head.slice(0))).toBe(counted);
+                expect(estimateTextTokens(`${head}`)).toBe(counted);
                 expect(encode).toHaveBeenCalledTimes(1);
             },
         );
@@ -330,9 +342,8 @@ describe('estimateTextTokens — memo bounds', () => {
             ({ estimateTextTokens }) => {
                 // 9 × 200,001 chars is far under the 8M-char budget, so only
                 // the entry cap can evict the first one.
-                const texts = Array.from(
-                    { length: 9 },
-                    (_, i) => `${i} ${'ab '.repeat(66_667)}`.slice(0, 200_001),
+                const texts = Array.from({ length: 9 }, (_, i) =>
+                    `${i} ${'ab '.repeat(66_667)}`.slice(0, 200_001),
                 );
                 texts.forEach((t) => estimateTextTokens(t));
                 expect(encode).toHaveBeenCalledTimes(9);

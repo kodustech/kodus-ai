@@ -71,14 +71,37 @@ export interface ContextWindowCompressorOptions {
     countAtWorstCase?: boolean;
 }
 
-/** Sizes of a window for the slow-count log: serialized characters. */
-function messageSizes(
+/** Most tool names the slow-count log names for the largest message. */
+const MAX_LOGGED_TOOL_NAMES = 5;
+
+/** The tools a message carries a call or an answer of: names only. */
+function toolNamesOf(content: unknown): string[] {
+    if (!Array.isArray(content)) return [];
+    const names = new Set<string>();
+    for (const part of content) {
+        const p = part as { type?: unknown; toolName?: unknown };
+        if (
+            (p?.type === 'tool-result' || p?.type === 'tool-call') &&
+            typeof p.toolName === 'string'
+        ) {
+            names.add(p.toolName);
+        }
+    }
+    return [...names].slice(0, MAX_LOGGED_TOOL_NAMES);
+}
+
+/**
+ * Sizes of a window for the slow-count log: serialized characters, and which
+ * tools the largest message came from (a 157 MB one was only "a tool").
+ */
+export function messageSizes(
     messages: readonly ModelMessage[],
     worstCase: boolean,
 ): Record<string, unknown> {
     let chars = 0;
     let largestChars = 0;
     let largestRole = '';
+    let largestTools: string[] = [];
     for (const m of messages) {
         let size: number;
         try {
@@ -93,6 +116,7 @@ function messageSizes(
         if (size > largestChars) {
             largestChars = size;
             largestRole = m.role;
+            largestTools = toolNamesOf(m.content);
         }
     }
     return {
@@ -100,6 +124,7 @@ function messageSizes(
         chars,
         largestChars,
         largestRole,
+        largestTools,
         worstCase,
     };
 }
