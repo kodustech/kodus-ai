@@ -545,12 +545,14 @@ describe('ValidateNewCommitsStage', () => {
             const interdiff = (
                 files: unknown[],
                 revertedFiles: string[] = [],
+                droppedFiles: string[] = [],
             ) => ({
                 files,
                 unchangedFiles: ['src/same.ts'],
                 partialFiles: files.length ? ['src/edited.ts'] : [],
                 uncomparedFiles: files.length ? ['package-lock.json'] : [],
                 revertedFiles,
+                droppedFiles,
                 hunksKept: files.length,
                 hunksDropped: 3,
                 previousDiffBase: 'base_branch',
@@ -677,7 +679,7 @@ describe('ValidateNewCommitsStage', () => {
                 expect(result.statusInfo?.message).toBe(
                     StageMessageHelper.skippedWithReason(
                         PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
-                        'The rebase took the reviewed changes to src/pay.ts out of the PR',
+                        'The rebase took the reviewed changes to `src/pay.ts` out of the PR',
                     ),
                 );
                 expect(result.pipelineMetadata?.forceFullRerun).toBe(false);
@@ -691,6 +693,87 @@ describe('ValidateNewCommitsStage', () => {
                     hunksDropped: 3,
                     previousDiffBase: 'base_branch',
                 });
+            });
+
+            it.each([
+                [[], 'The rebase took `logo.png` out of the PR'],
+                [
+                    ['src/pay.ts'],
+                    'The rebase took the reviewed changes to `src/pay.ts` out of the PR, and `logo.png` as well',
+                ],
+            ])(
+                'names a file that left the PR with nothing the interdiff could read, claiming no reviewed change of it (#2896, %j)',
+                async (reverted, detail) => {
+                    orphan();
+                    mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                        interdiff([], reverted, ['logo.png']),
+                    );
+
+                    const result = await stage.execute(context);
+
+                    expect(result.statusInfo?.message).toBe(
+                        StageMessageHelper.skippedWithReason(
+                            PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                            detail,
+                        ),
+                    );
+                },
+            );
+
+            it('quotes a file name so it cannot break out of its inline code', async () => {
+                orphan();
+                mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                    interdiff([], ['a`[x](https://e.x)\n# b.ts']),
+                );
+
+                const result = await stage.execute(context);
+
+                expect(result.statusInfo?.message).toBe(
+                    StageMessageHelper.skippedWithReason(
+                        PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                        'The rebase took the reviewed changes to `a [x](https://e.x) # b.ts` out of the PR',
+                    ),
+                );
+            });
+
+            it('marks where it cuts a very long file name, keeping its start and its file name', async () => {
+                orphan();
+                const name = `src/${'deep/'.repeat(60)}pay.ts`;
+                mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                    interdiff([], [name]),
+                );
+
+                const result = await stage.execute(context);
+
+                expect(result.statusInfo?.message).toBe(
+                    StageMessageHelper.skippedWithReason(
+                        PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                        `The rebase took the reviewed changes to \`${name.slice(0, 100)}…[truncated]…${name.slice(-100)}\` out of the PR`,
+                    ),
+                );
+            });
+
+            it('never cuts a file name inside a surrogate pair', async () => {
+                orphan();
+                mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                    // An emoji on each side of the cut.
+                    interdiff(
+                        [],
+                        [
+                            `${'a'.repeat(99)}😀${'b'.repeat(60)}😀${'c'.repeat(99)}`,
+                        ],
+                    ),
+                );
+
+                const result = await stage.execute(context);
+
+                // Both emoji straddle a cut, so each cut steps around one.
+                expect(result.statusInfo?.message).toBe(
+                    StageMessageHelper.skippedWithReason(
+                        PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                        `The rebase took the reviewed changes to \`${'a'.repeat(99)}…[truncated]…${'c'.repeat(99)}\` out of the PR`,
+                    ),
+                );
             });
 
             it('names the first files and counts the rest when many left the PR', async () => {
@@ -708,7 +791,7 @@ describe('ValidateNewCommitsStage', () => {
                 expect(result.statusInfo?.message).toBe(
                     StageMessageHelper.skippedWithReason(
                         PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
-                        'The rebase took the reviewed changes to src/gone-1.ts, src/gone-2.ts, src/gone-3.ts, src/gone-4.ts, src/gone-5.ts and 2 more files out of the PR',
+                        'The rebase took the reviewed changes to `src/gone-1.ts`, `src/gone-2.ts`, `src/gone-3.ts`, `src/gone-4.ts`, `src/gone-5.ts` and 2 more files out of the PR',
                     ),
                 );
             });
@@ -733,6 +816,169 @@ describe('ValidateNewCommitsStage', () => {
                 expect(result.pipelineMetadata?.forceFullRerun).toBe(false);
                 expect(result.orphanedBaseCommit?.interdiff).toEqual(
                     expect.objectContaining({ filesToReview: 0 }),
+                );
+            });
+
+            describe('readiness for human review after a rebase (#2896)', () => {
+                const reason = 'Automatic approval is disabled.';
+                const cleanReview = (
+                    headSha = 'OLD_ORPHAN_SHA',
+                    reviewedBaseSha: string | null = 'OLD_BASE',
+                    readyBaseSha: string | null = 'OLD_BASE',
+                ) => {
+                    orphan();
+                    mockAutomationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                        {
+                            uuid: 'exec-prev',
+                            dataExecution: {
+                                lastAnalyzedCommit: { sha: 'OLD_ORPHAN_SHA' },
+                                reviewedBaseSha,
+                                humanReview: {
+                                    headSha,
+                                    ...(readyBaseSha
+                                        ? { baseSha: readyBaseSha }
+                                        : {}),
+                                    reason,
+                                },
+                            },
+                        },
+                    );
+                    context.pullRequest = {
+                        ...context.pullRequest,
+                        base: { sha: 'NEW_BASE' },
+                    } as any;
+                };
+
+                it('moves a clean review to the rebased head when the rebase changed nothing', async () => {
+                    cleanReview();
+                    mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                        interdiff([]),
+                    );
+
+                    const result = await stage.execute(context);
+
+                    expect(result.statusInfo?.status).toBe(
+                        AutomationStatus.SKIPPED,
+                    );
+                    expect(result.rebasedHumanReview).toEqual({
+                        headSha: 'head-sha',
+                        baseSha: 'NEW_BASE',
+                        reason,
+                    });
+                });
+
+                it('compares a second rebase in a row with the clean review, not the first rebase', async () => {
+                    cleanReview();
+                    // Newest first, as stored: the first rebase's skip carries
+                    // readiness but no reviewed commit or base of its own.
+                    const executions = [
+                        {
+                            uuid: 'exec-first-rebase',
+                            status: AutomationStatus.SKIPPED,
+                            dataExecution: {
+                                humanReview: {
+                                    headSha: 'FIRST_REBASE_SHA',
+                                    baseSha: 'FIRST_BASE',
+                                    reason,
+                                },
+                            },
+                        },
+                        {
+                            uuid: 'exec-prev',
+                            status: AutomationStatus.SUCCESS,
+                            dataExecution: {
+                                lastAnalyzedCommit: { sha: 'OLD_ORPHAN_SHA' },
+                                reviewedBaseSha: 'OLD_BASE',
+                                humanReview: {
+                                    headSha: 'OLD_ORPHAN_SHA',
+                                    baseSha: 'OLD_BASE',
+                                    reason,
+                                },
+                            },
+                        },
+                    ];
+                    mockAutomationExecutionService.findLatestExecutionByFilters.mockImplementation(
+                        async (filters: { status?: AutomationStatus }) =>
+                            executions.find(
+                                (run) =>
+                                    !filters.status ||
+                                    run.status === filters.status,
+                            ) ?? null,
+                    );
+                    mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                        interdiff([]),
+                    );
+
+                    const result = await stage.execute(context);
+
+                    expect(
+                        mockPullRequestManagerService.getRebaseInterdiff,
+                    ).toHaveBeenCalledWith(
+                        context.organizationAndTeamData,
+                        context.repository,
+                        context.pullRequest,
+                        'OLD_ORPHAN_SHA',
+                        'OLD_BASE',
+                    );
+                    expect(result.rebasedHumanReview).toEqual({
+                        headSha: 'head-sha',
+                        baseSha: 'NEW_BASE',
+                        reason,
+                    });
+                });
+
+                it.each([
+                    ['changed a file', [{ filename: 'src/edited.ts' }], []],
+                    ['took reviewed changes out', [], ['src/pay.ts']],
+                    ['dropped a file it could not read', [], [], ['logo.png']],
+                ])(
+                    'does not when the rebase %s',
+                    async (_case, files, reverted, dropped = []) => {
+                        cleanReview();
+                        mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                            interdiff(files, reverted, dropped),
+                        );
+
+                        const result = await stage.execute(context);
+
+                        expect(result.rebasedHumanReview).toBeUndefined();
+                    },
+                );
+
+                it.each([
+                    [
+                        'was ready at another head',
+                        'OTHER_SHA',
+                        'OLD_BASE',
+                        'OLD_BASE',
+                    ],
+                    [
+                        'stored no base commit',
+                        'OLD_ORPHAN_SHA',
+                        null,
+                        'OLD_BASE',
+                    ],
+                    [
+                        'nor its readiness stored a base',
+                        'OLD_ORPHAN_SHA',
+                        null,
+                        null,
+                    ],
+                ])(
+                    'does not when the last review %s',
+                    async (_case, head, base, readyBase) => {
+                        cleanReview(head, base, readyBase);
+                        mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                            interdiff([]),
+                        );
+
+                        const result = await stage.execute(context);
+
+                        expect(result.statusInfo?.status).toBe(
+                            AutomationStatus.SKIPPED,
+                        );
+                        expect(result.rebasedHumanReview).toBeUndefined();
+                    },
                 );
             });
 
