@@ -1,6 +1,7 @@
 package buildstate
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -158,16 +159,87 @@ func (s *Store) trashSpareLocked(dir string) {
 	}
 }
 
+// sealedSpareMark is the file SealSpares writes in a spare's directory: the
+// state directory the spare is a view of, at the state's last generation.
+const sealedSpareMark = "sealed-for"
+
+// SealSpares marks each state's spare that is a view of the state as it is now
+// (made at its current generation, no seed holding it), for a cell about to
+// seal its disk as an environment template: a host made from the template
+// takes that spare instead of cloning the state on its first build's path.
+// The clone walks every entry of the state, and on a disk the provider
+// restored from a snapshot each entry is a cold read (100 to 150 s for a
+// 22 GB state, where the same clone took 2 s on the warm template host).
+// It waits for a spare being made. Returns how many it marked.
+func (s *Store) SealSpares() (int, error) {
+	s.spareWork.Wait()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	var errs []error
+	for env, sp := range s.spares {
+		if sp.gen != s.gen[env] || s.holds[env] != nil {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(sp.dir, sealedSpareMark), []byte(env), 0o600); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
+}
+
 // dropLeftoverSpares takes what a stopped cell left under the spares'
 // directory out of the tree: it was made at a generation this store never saw.
+// A spare SealSpares marked is kept as its state's spare instead: the cell
+// that marked it stopped with the seal, and no build wrote the state since
+// (only this store writes it, and it has not started any). The mark is
+// removed, so a cell that stops without a seal leaves nothing to adopt.
 func (s *Store) dropLeftoverSpares() error {
-	if _, err := os.Stat(s.sparesRoot()); err != nil {
+	entries, err := os.ReadDir(s.sparesRoot())
+	if err != nil {
 		return nil // no spares' directory: nothing to drop
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.trashLocked(s.sparesRoot(), "spare-leftover")
-	return err
+	var errs []error
+	for _, e := range entries {
+		dir := filepath.Join(s.sparesRoot(), e.Name())
+		if env, ok := s.sealedSpare(dir); ok {
+			s.spares[env] = spareView{dir: dir, gen: s.gen[env]}
+			s.log.Info("build.state.spare.adopted", "spare", e.Name())
+			continue
+		}
+		if _, err := s.trashLocked(dir, "spare-leftover"); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// sealedSpare reads and removes dir's seal mark: the state it is a view of,
+// when that state is still on the disk and has no spare yet. The caller holds s.mu.
+func (s *Store) sealedSpare(dir string) (string, bool) {
+	mark := filepath.Join(dir, sealedSpareMark)
+	b, err := os.ReadFile(mark)
+	if err != nil {
+		return "", false
+	}
+	if err = os.Remove(mark); err != nil {
+		return "", false
+	}
+	env := string(b)
+	if filepath.Dir(env) != filepath.Join(s.root, "env") {
+		return "", false
+	}
+	if _, err = os.Stat(env); err != nil {
+		return "", false
+	}
+	if _, taken := s.spares[env]; taken {
+		return "", false
+	}
+	return env, true
 }
 
 // dropSpares makes every spare stale, for eviction under disk pressure: a

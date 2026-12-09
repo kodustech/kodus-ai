@@ -2,7 +2,7 @@ import { type ClaimState, isClaimStateIn, isFinalClaimState, LIVE_CLAIM_STATES, 
 import { type AcquireRequest, type Blocked, buildCacheLogFields, type Claim, claimCeilingSeconds, isolationUnavailable, machineMinutesExhausted, prImageUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { isolationSatisfies } from '@libs/runtime/contracts/isolation';
 import { LATEST_IMAGE } from '@libs/runtime/gate/gate';
-import { type BootPhases, type ClaimRepo, type ClaimRunIdentity, type ClaimSecret, type Envelope, type LayerBuild, MAX_SHARED_IMAGES, type MessageBody, type RepoRef, SANDBOX_ENVIRONMENT_ID, type SharedImage, type ToolLayerPlan } from '@libs/runtime/protocol';
+import { type BootPhases, type ClaimRepo, type ClaimRunIdentity, type ClaimSecret, type Envelope, type LayerBuild, MAX_SHARED_IMAGES, type MessageBody, recipeContentForCell, type RepoRef, SANDBOX_ENVIRONMENT_ID, type SharedImage, type ToolLayerPlan } from '@libs/runtime/protocol';
 import { redactPatterns } from '@libs/runtime/redaction';
 import { bootOutputOf } from '@libs/runtime/run/boot-failure';
 import { memberAliasOfReason } from '@libs/runtime/run/run-workspace';
@@ -94,7 +94,8 @@ function claimRecipe(r: NonNullable<AcquireInput['recipe']>, fillSupported: bool
     const files = r.files?.length && (!fill || fillSupported) ? r.files : undefined;
     return {
         path: r.path,
-        content: r.content ?? null,
+        // Keys only the worker reads stay out: a cell base older than them refuses them.
+        content: r.content == null ? null : recipeContentForCell(r.content),
         ...(r.digest ? { digest: r.digest } : {}),
         ...(files ? { files: files.map((f) => ({ path: f.path, content: f.content })) } : {}),
         ...(files && fill ? { filesMode: 'fill_missing' as const } : {}),

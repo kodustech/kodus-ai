@@ -37,3 +37,5 @@ export { isInfraRed, neutralReasonOf, SUITE_BLOCK_CAUSES, SUITE_NEUTRAL_REASONS,
 export type { SuiteBlockCause, SuiteNeutralReason, SuiteVerdict, SuiteVerdictInput } from './verdict';
 export { transitionQuarantine, suppressibleAssertion } from './quarantine';
 export type { QuarantineHealth, QuarantineObservation, QuarantineDecision } from './quarantine';
+export { areaGlobPattern, parseAreaMap, PR_SELECTION_LIMITS, selectPrSpecs, specTagsOf, touchedAreasOf } from './pr-selection';
+export type { PrSelectionInput, PrSelectionResult, PrSelectionRule } from './pr-selection';

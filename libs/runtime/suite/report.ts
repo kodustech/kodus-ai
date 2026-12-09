@@ -80,6 +80,12 @@ export interface SuiteSelectionReport {
     reachUnknown?: FullReason;
     /** For a `selected` run: per changed file, the specs it reaches (bounded, `REACHED_BY_LIMITS`); absent on a re-push, which selects over the new commits and what was red before. */
     reachedBy?: Record<string, string[]>;
+    /** `pr_selection`: the recipe's `suite.pr_selection` chose the specs (the product's `prSelection`), not the coverage map. Absent on older rows. */
+    by?: 'pr_selection';
+    /** With `by`: the always rule as `@<tag> <value>`, when the recipe has one. */
+    always?: string;
+    /** With `by`: the areas the change touched. */
+    areas?: string[];
 }
 
 export interface SuiteReport {
@@ -185,7 +191,8 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
         ...(i.run.prSha ? { prSha: i.run.prSha } : {}),
         ...(i.baseline ? { baseline: i.baseline } : {}),
         ...(i.baseDrift !== undefined ? { baseDrift: i.baseDrift } : {}),
-        selection: i.selection,
+        // `reachedBy` is for the run's page (read from the stored row), never the check: the publish schema does not carry it.
+        selection: (({ reachedBy: _reachedBy, ...published }) => published)(i.selection),
         totals,
         classes,
         ...(finished !== undefined && Number.isFinite(finished) && finished >= 0 ? { durationMs: finished } : {}),

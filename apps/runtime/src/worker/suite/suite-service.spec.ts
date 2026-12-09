@@ -433,6 +433,35 @@ describe('running a suite as a workflow', () => {
             }
         });
 
+        // Behavior: the recipe's PR selection, picked by the product, runs exactly its specs the suite lists, whatever the map says.
+        describe('the PR selection the product sends', () => {
+            const sel = { specs: ['cypress/e2e/b.cy.ts', 'cypress/e2e/gone.cy.ts'], total: 3, always: '@tier critical', areas: ['billing'] };
+            it('runs its specs (those the suite lists), skips the coverage selection and says what chose them', async () => {
+                const w = world({ map: mapOf({ 'cypress/e2e/a.cy.ts': ['src/x.ts'], 'cypress/e2e/b.cy.ts': ['src/y.ts'] }) });
+                await w.service.run(request({ changedFiles: ['src/x.ts'], prSelection: sel }), passthrough);
+                expect(w.cell.starts.flatMap((x) => x.specs)).toEqual(['cypress/e2e/b.cy.ts']);
+                expect((await w.runs.get(ORG, 'sr-1'))?.selection).toEqual({ mode: 'selected', selected: 1, total: 2, by: 'pr_selection', always: '@tier critical', areas: ['billing'] });
+            });
+
+            it('is not applied to a retry that names its specs, nor when the suite lists none of them', async () => {
+                const retry = world();
+                await retry.service.run(request({ changedFiles: ['src/x.ts'], prSelection: sel, specs: ['cypress/e2e/a.cy.ts'] }), passthrough);
+                expect(retry.cell.starts.flatMap((x) => x.specs)).toEqual(['cypress/e2e/a.cy.ts']);
+                const none = world();
+                await none.service.run(request({ changedFiles: ['src/x.ts'], prSelection: { ...sel, specs: ['cypress/e2e/gone.cy.ts'] } }), passthrough);
+                expect((await none.runs.get(ORG, 'sr-1'))?.selection).toEqual({ mode: 'full', reason: 'map_missing', total: 2 });
+            });
+
+            // Fail safe: a run the PR selection chose is no earlier run for the re-push rule, so a next push without it is not narrowed by it.
+            it('is no previous run for the re-push rule', async () => {
+                const w = world({ map: mapOf({ 'cypress/e2e/a.cy.ts': ['src/x.ts'], 'cypress/e2e/b.cy.ts': ['src/y.ts'] }) });
+                await w.runs.create({ suiteRunId: 'sr-0', organizationId: ORG, environmentId: ENV, repositoryId: 'repo-1', mode: 'ci', prNumber: 7, prSha: 'c'.repeat(40), mergeBase: MAIN, mainSha: MAIN, requestedAt: new Date('2026-11-23T11:00:00.000Z'), selection: { mode: 'selected', selected: 1, total: 2, by: 'pr_selection', areas: [] } });
+                await w.runs.finish(ORG, 'sr-0', 'passed', new Date('2026-11-23T11:20:00.000Z'));
+                await w.service.run(request({ changedFiles: ['src/x.ts', 'src/y.ts'], deltaFiles: [] }), passthrough);
+                expect(w.cell.starts.flatMap((x) => x.specs).sort()).toEqual(['cypress/e2e/a.cy.ts', 'cypress/e2e/b.cy.ts']);
+            });
+        });
+
         it('a change that reaches no spec ends the run green without a shard host, and says none ran', async () => {
             const w = world({ recipe: `${RECIPE}  ignore: ["docs/**"]\n`, map: mapOf({ 'cypress/e2e/a.cy.ts': ['src/x.ts'], 'cypress/e2e/b.cy.ts': ['src/y.ts'] }) });
             const out = await w.service.run(request({ changedFiles: ['docs/a.md'] }), passthrough);
@@ -566,6 +595,13 @@ describe('the shadow check of selection', () => {
         // Five whole-suite runs (the safety net: a lockfile changed) and five retries.
         for (let n = 1; n <= 5; n++) await w(shadow).service.run(pr(n, { changedFiles: ['pnpm-lock.yaml'] }), passthrough);
         for (let n = 6; n <= 10; n++) await w(shadow).service.run(pr(n, { specs: ['cypress/e2e/a.cy.ts'] }), passthrough);
+        expect(shadow.shadows.rows.size).toBe(0);
+        expect(shadow.selection.rows.get(ENV)?.selected ?? 0).toBe(0);
+    });
+
+    it('never counts a run the PR selection of the recipe chose', async () => {
+        const shadow = kit();
+        for (let n = 1; n <= 5; n++) await w(shadow).service.run(pr(n, { prSelection: { specs: ['cypress/e2e/a.cy.ts'], total: 5, areas: [] } }), passthrough);
         expect(shadow.shadows.rows.size).toBe(0);
         expect(shadow.selection.rows.get(ENV)?.selected ?? 0).toBe(0);
     });

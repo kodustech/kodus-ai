@@ -110,6 +110,31 @@ describe('suite.unskippable and suite.full_run_files', () => {
     });
 });
 
+describe('suite.pr_selection', () => {
+    // Behavior: the block resolves to camelCase with header_lines defaulted to 12; absent, the suite has no PR selection.
+    it('resolves the rule and defaults header_lines', () => {
+        const r = parseRecipe(suite(`${CYPRESS}\npr_selection:\n  always: { tag: tier, value: critical }\n  areas: { file: e2e/areas.json, tag: domain, when: { tag: tier, value: daily } }`));
+        expect(r.ok && r.recipe.suite?.prSelection).toEqual({ headerLines: 12, always: { tag: 'tier', value: 'critical' }, areas: { file: 'e2e/areas.json', tag: 'domain', when: { tag: 'tier', value: 'daily' } } });
+        const alwaysOnly = parseRecipe(suite(`${CYPRESS}\npr_selection: { header_lines: 5, always: { tag: tier, value: critical } }`));
+        expect(alwaysOnly.ok && alwaysOnly.recipe.suite?.prSelection).toEqual({ headerLines: 5, always: { tag: 'tier', value: 'critical' } });
+        const without = parseRecipe(suite(CYPRESS));
+        expect(without.ok && without.recipe.suite).not.toHaveProperty('prSelection');
+    });
+
+    it.each([
+        ['neither always nor areas', `${CYPRESS}\npr_selection: { header_lines: 12 }`, 'suite.pr_selection'],
+        ['a tag that is not a word', `${CYPRESS}\npr_selection: { always: { tag: "a b", value: x } }`, 'suite.pr_selection'],
+        ['a value of two words', `${CYPRESS}\npr_selection: { always: { tag: tier, value: "a b" } }`, 'suite.pr_selection'],
+        ['a map outside the repo', `${CYPRESS}\npr_selection: { areas: { file: ../m.json, tag: domain } }`, 'suite.pr_selection.areas.file'],
+        ['zero header lines', `${CYPRESS}\npr_selection: { header_lines: 0, always: { tag: tier, value: x } }`, 'header_lines'],
+        ['an unknown key', `${CYPRESS}\npr_selection: { always: { tag: tier, value: x }, extra: 1 }`, 'extra'],
+    ])('refuses %s', (_name, body, why) => {
+        const r = parseRecipe(suite(body));
+        expect(r.ok).toBe(false);
+        expect('error' in r ? r.error : '').toContain(why);
+    });
+});
+
 describe('suite.fail_fast', () => {
     // Behavior: the ratio stop of the first pass is on unless the recipe says false; a non-boolean is refused.
     it('is true when absent, false when the recipe says false', () => {

@@ -49,7 +49,7 @@ export class RuntimeSuiteRequester {
 
     constructor(
         @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE) private readonly environments: Pick<ProductEnvironmentStore, 'get'>,
-        @Inject(RUNTIME_GIT_PORT) private readonly git: Pick<RuntimeGitPort, 'getPullRequestHead' | 'getPullRequestDiff' | 'readFileAtCommit' | 'compareWithMain'>,
+        @Inject(RUNTIME_GIT_PORT) private readonly git: Pick<RuntimeGitPort, 'getPullRequestHead' | 'getPullRequestDiff' | 'readFileAtCommit' | 'compareWithMain' | 'listFileSizesAtCommit' | 'readFilesAtCommit'>,
         @Inject(RUNTIME_REPO_TOKEN_ISSUER) private readonly repoTokens: RuntimeRepoTokenIssuer,
         @Inject(OUTBOX_MESSAGE_REPOSITORY_TOKEN) private readonly outbox: Pick<IOutboxMessageRepository, 'create'>,
         @Inject(RUNTIME_CLOCK) private readonly now: Clock,
@@ -99,6 +99,8 @@ export class RuntimeSuiteRequester {
         // One token per claim: the spec listing, each shard, the fresh host and the main host.
         const tokens = await this.inputs.tokensFor({ ...orgTeam, ...repo }, suite.shards, suiteRunId);
         const { mainSpecs } = await this.inputs.mainSpecsOf({ ...orgTeam, ...repo }, mainSha, suite);
+        // The recipe's PR selection, read at the PR head; absent, the worker selects as usual.
+        const { prSelection } = await this.inputs.prSelectionOf({ ...orgTeam, ...repo }, head.headSha, suite, changedFiles);
 
         const target: RunTarget = {
             runId: suiteRunId,
@@ -142,6 +144,7 @@ export class RuntimeSuiteRequester {
                     ...(changedFiles ? { changedFiles } : {}),
                     ...(removedFiles ? { removedFiles } : {}),
                     ...(mainSpecs ? { mainSpecs } : {}),
+                    ...(prSelection ? { prSelection } : {}),
                 },
                 suiteRunId,
             ),

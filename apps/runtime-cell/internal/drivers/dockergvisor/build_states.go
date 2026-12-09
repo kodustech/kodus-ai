@@ -33,6 +33,10 @@ type stateStore interface {
 	// Settle returns once the store's own background work has ended (a
 	// spare's clone, a released view's removal): Shutdown waits for it.
 	Settle()
+	// SealSpares marks the spares that are views of their state as it is now,
+	// before the disk is saved as a template: a host made from it takes one
+	// instead of cloning the state on its first build's path.
+	SealSpares() (int, error)
 }
 
 // noStates is the store of a cell that keeps no state (PersistBuildState
@@ -44,6 +48,7 @@ func (noStates) Acquire(context.Context, buildstate.Request) (buildstate.State, 
 }
 func (noStates) Release(buildstate.State)                    {}
 func (noStates) Settle()                                     {}
+func (noStates) SealSpares() (int, error)                    { return 0, nil }
 func (noStates) Evict() error                                { return nil }
 func (noStates) EvictOlderThan(time.Duration) (int64, error) { return 0, nil }
 func (noStates) Evicted() []buildstate.Evicted               { return nil }

@@ -49,8 +49,39 @@ export const SUITE_INFRA_RERUN_INSTRUCTION = "Re-run this check with GitHub's Re
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
 
+/** GitHub's limit on a commit status description, which is the title when the connection has no Checks API. */
+export const SUITE_TITLE_MAX = 140;
+
+// An area name and the always rule come from the repository (its area map, its recipe): one plain token each, nothing that renders.
+const plainToken = (v: string) => v.replace(/[^\w.:/@-]/g, '').slice(0, 64) || '?';
+
+/** `always @tier critical + areas a, b` for the first `shown` areas, `+N more` for the rest; `code` wraps each value as a code span. */
+function prSelectionWords(s: SuiteReport['selection'], shown: number, code: boolean): string {
+    const wrap = (v: string) => (code ? `\`${v}\`` : v);
+    const areas = (s.areas ?? []).map(plainToken);
+    const listed = areas.slice(0, shown).map(wrap).join(', ');
+    const more = areas.length > shown ? `${listed ? ' ' : ''}+${areas.length - shown} more` : '';
+    const always = s.always ? `always ${wrap(s.always.split(/\s+/).map(plainToken).join(' '))}` : undefined;
+    const parts = [...(always ? [always] : []), ...(areas.length ? [`areas ${listed}${more}`] : [])];
+    return `PR selection: ${parts.join(' + ')}`;
+}
+
+/** The title with how many specs the PR selection ran and why, within the status description's 140 characters (areas cut first). */
+function withPrSelection(title: string, r: SuiteReport): string {
+    const s = r.selection;
+    if (s.by !== 'pr_selection') return title;
+    const count = `${title} · ${s.selected ?? 0} of ${s.total} specs`;
+    for (let shown = s.areas?.length ?? 0; shown >= 0; shown--) {
+        const full = `${count} (${prSelectionWords(s, shown, false)})`;
+        if (full.length <= SUITE_TITLE_MAX) return full;
+    }
+    const short = `${count} (PR selection)`;
+    return short.length <= SUITE_TITLE_MAX ? short : title;
+}
+
 function selectionLine(r: SuiteReport): string {
     const s = r.selection;
+    if (s.by === 'pr_selection') return `Ran ${s.selected ?? 0} of ${s.total} specs by the recipe's ${prSelectionWords(s, s.areas?.length ?? 0, true)}.`;
     if (s.mode === 'selected') return `Ran ${s.selected ?? 0} of ${s.total} specs the change can reach.`;
     if (s.mode === 'none') return 'No spec is reached by this change: none ran.';
     return s.reason ? `Ran the whole suite: ${FULL_REASON_TEXT[s.reason]}.` : 'Ran the whole suite.';
@@ -150,5 +181,5 @@ export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): Sui
     if (r.durationMs !== undefined && !open) lines.push(`Time to result: ${minutes(r.durationMs)}.`);
     if (r.annotationsOmitted > 0) lines.push(`${r.annotationsOmitted} more failures are not annotated.`);
     if (links.run) lines.push('', `[Open the Run](${links.run})`);
-    return { title: titleOf(r), summary: lines.join('\n'), ...(open ? {} : { conclusion: suiteConclusionOf(r.state, r.neutralReason) }) };
+    return { title: withPrSelection(titleOf(r), r), summary: lines.join('\n'), ...(open ? {} : { conclusion: suiteConclusionOf(r.state, r.neutralReason) }) };
 }

@@ -38,7 +38,7 @@ The shared vocabulary and the product↔Runtime contracts, defined once and impo
 
 ## Module map
 
-Files (38, tests apart): `authored-files.ts`, `boundary-values.ts`, `browser-exploration.ts`, `browser-intent.ts`, `cell-token.ts`, `container-credentials.ts`, `derive-id.ts`, `egress.ts`, `enums.ts`, `env-int.ts`, `env-session.ts`, `environment-bindings.ts`, `evidence-s3.ts`, `evidence.ts`, `external-findings.ts`, `fleet-token.ts`, `index.ts`, `isolation.ts`, `json-text.ts`, `kept-check.ts`, `limits.ts`, `machine-size.ts`, `model-turn.ts`, `planner-source.ts`, `preview.ts`, `probe-assertions.ts`, `probe-given.ts`, `production-secrets.ts`, `recipe-author.ts`, `recipe-validation.ts`, `run-plan.ts`, `runtime-commands.ts`, `sandbox.ts`, `setup-repo-tokens.ts`, `sigv4.ts`, `testing.ts`, `trace-context.ts`, `workspace.ts`
+Files (39, tests apart): `authored-files.ts`, `boundary-values.ts`, `browser-exploration.ts`, `browser-intent.ts`, `cell-token.ts`, `container-credentials.ts`, `derive-id.ts`, `egress.ts`, `enums.ts`, `env-int.ts`, `env-session.ts`, `environment-bindings.ts`, `evidence-s3.ts`, `evidence.ts`, `external-findings.ts`, `fleet-token.ts`, `index.ts`, `isolation.ts`, `json-text.ts`, `kept-check.ts`, `limits.ts`, `machine-size.ts`, `model-turn.ts`, `planner-source.ts`, `preview.ts`, `probe-assertions.ts`, `probe-given.ts`, `production-secrets.ts`, `recipe-author.ts`, `recipe-validation.ts`, `run-plan.ts`, `runtime-commands.ts`, `sandbox.ts`, `setup-repo-tokens.ts`, `sigv4.ts`, `suite-pr-selection.ts`, `testing.ts`, `trace-context.ts`, `workspace.ts`
 
 Imports these Runtime modules:
 

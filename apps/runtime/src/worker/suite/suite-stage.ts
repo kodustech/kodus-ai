@@ -50,6 +50,7 @@ export class SuiteRunStage implements SuiteStage {
             ...(s.removedFiles ? { removedFiles: s.removedFiles } : {}),
             ...(s.deltaFiles ? { deltaFiles: s.deltaFiles } : {}),
             ...(s.mainSpecs ? { mainSpecs: s.mainSpecs } : {}),
+            ...(s.prSelection ? { prSelection: s.prSelection } : {}),
             ...(req.traceparent ? { traceparent: req.traceparent } : {}),
         };
         const result = await this.service.run(cmd, step, opts);

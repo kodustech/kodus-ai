@@ -96,7 +96,7 @@ Read by the cell agent. Every flag can also be set in the `-config` file (JSON, 
 | `-gvisor-prune-host-build-cache` | `cmd/cell/config.go` | bool `false` | the disk watchdog's build-cache rung also runs `docker builder prune` on the host daemon; the cell never builds with it, so on a shared host that cache is the customer's (`dockergvisor/diskfloor.go` `PruneBuildCache`) | only on a host the cell has to itself |
 | `-disk-outer-path` | `cmd/cell/config.go:419` | string `(empty)` | a path on the OUTER filesystem, the one that holds the sparse file of the build-state volume | if the build-state volume is a sparse file |
 | `-disk-ready-grace` | `cmd/cell/config.go:420` | duration `2m` | a claim that turned ready this recently is never the watchdog's victim, unless nothing else is left (logged as an alarm with the reason) | no |
-| `-gvisor-build-state-keep` | `cmd/cell/config.go:421` | string `20GB` | what BuildKit's GC keeps in one environment's state | no |
+| `-gvisor-build-state-keep` | `cmd/cell/config.go:436` | string `20GB` | what BuildKit's GC keeps in one environment's state. A Node monorepo's state reached 22 GB, above it, so the GC may drop layers a PR build then runs again; the agent37 base sets `40GB` (`base-setup.sh` `BUILD_STATE_KEEP`) | tune (above the largest state) |
 | `-gvisor-build-state-views-dir` | `cmd/cell/config.go:422` | string `(empty)` | where each build's throwaway view of an environment's state goes (its overlay's upper, work and merged directories), on a disk that takes an overlay's upper layer | if work dir is on a FUSE disk or an overlay root |
 | `-gvisor-build-state-min-free-gb` | `cmd/cell/config.go:423` | int `20` | below this much free disk, the environment states cheapest to keep (rebuild time, last use) are removed, then exported build caches | tune (20: below it states are evicted) |
 | `-gvisor-build-cache-remote` | `cmd/cell/config.go:424` | string `(empty)` | local override, not needed when the pool has an image store: there the default branch's seeding setup exports its build cache to the grant's cache repository, and for any other build (a pull request's included) the cell pulls it with the claim's grant, checks each blob's digest and hands the builder a local, read-only import, so the builder never holds the store credential. With this flag set: an OCI registry off the cell where the default branch's setup pushes its build cache, tried before the grant; empty: no store besides the image store's grant, else the cache lives on the cell only | if no pool image store and no build state |
@@ -656,7 +656,7 @@ Rule: raising any ceiling needs a `CLAIM_CEILING_FEATURE_GATES` entry and a new 
 
 ## Constants on the critical path (change in code)
 
-Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 54 entries (grouped rows list several constants).
+Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 55 entries (grouped rows list several constants).
 
 | Constant | Where | Value | Effect |
 |---|---|---|---|
@@ -693,6 +693,7 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `RERUN_TIMEOUT_MS / MAIN_HOST_ATTEMPTS` | `apps/runtime/src/worker/suite/suite-engine.ts:208` | 12 min / 2 | re-run phase cap; attempts to get each main host |
 | `SUITE_MAIN_RERUN_HOSTS` | `libs/runtime/protocol/recipe.ts` | 6 | main's re-run spreads its failed specs over up to this many template hosts side by side (shards 63..68); the product mints one download token for each |
 | `DEFAULT_SHARD_TIMEOUT_MS` | `apps/runtime/src/worker/suite/suite-config.ts:8` | 25 min | one suite shard |
+| `PR_SELECTION_LIMITS`, `DEFAULT_PR_SELECTION_HEADER_LINES` | `libs/runtime/suite/pr-selection.ts`, `libs/runtime/protocol/recipe.ts` | 2000 specs, 512 KiB a spec, 256 KiB map, 500 areas, 5000 globs, 4 `**` a glob / 12 lines | `suite.pr_selection` (e2e-suites.md 6.3): past any of them the product sends no selection and the worker selects as without one |
 | `SUITE_CHECK_TIMEOUT_MS` | `apps/runtime/src/worker/setup/suite-check.ts:14` | 6 min | suite check during setup |
 | `ACQUIRE_TIMEOUT_MS / SNAPSHOT_TIMEOUT_MS` | `apps/runtime/src/worker/sandbox/sandbox.service.ts:50` | 4 min / 10 min | code sandbox acquire; snapshot |
 | `MAX_STAGE_LAYERS` | `libs/runtime/api/application/recipe-author/authored-files-policy.ts:275` | 30 | RUN/COPY/ADD steps per stage of an authored Dockerfile (host overlay mount option limit) |
