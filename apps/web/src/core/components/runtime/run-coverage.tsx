@@ -12,6 +12,7 @@ import type {
     CoverageMark,
     CoverageRow,
 } from "@services/runtime/model/coverage";
+import { hasBrowserEvidence } from "@services/runtime/model/browser-evidence";
 import { hasLaneEvents } from "@services/runtime/model/replay-lanes";
 import {
     checkLabel,
@@ -26,6 +27,8 @@ import {
 } from "lucide-react";
 import { cn } from "src/core/utils/components";
 
+import { BrowserEvidence } from "./browser-evidence";
+import { InlineDisclosure } from "./disclosure";
 import { EvidenceLink } from "./evidence-link";
 import { ReplayLanesView } from "./replay-lanes";
 import { RichTextView } from "./rich-text";
@@ -79,6 +82,9 @@ const PathEvidence = ({
     const baseLabel = row.path?.baseLabel ?? baseVersionLabel();
     const steps = row.path?.steps ?? [];
     const lanes = row.path?.lanes;
+    // A path the browser walked opens on its video and screenshots; the
+    // replay of the same requests stays one click away.
+    const browser = !!lanes && hasBrowserEvidence(lanes);
     const rounds = { base: 0, pr: 0 };
     return (
         <div id={id} className="flex flex-col gap-2">
@@ -129,13 +135,25 @@ const PathEvidence = ({
                     </li>
                 )}
             </ol>
+            {browser && lanes && (
+                <InlineDisclosure
+                    label="Video and screenshots"
+                    summary={`${baseLabel} and this PR side by side`}
+                    defaultOpen>
+                    <BrowserEvidence
+                        runId={runId}
+                        lanes={lanes}
+                        baseLabel={baseLabel}
+                    />
+                </InlineDisclosure>
+            )}
             {lanes && hasLaneEvents(lanes) && (
                 <ReplayLanesView
                     runId={runId}
                     lanes={lanes}
                     route={row.route}
                     baseLabel={baseLabel}
-                    defaultOpen
+                    defaultOpen={!browser}
                 />
             )}
         </div>
@@ -173,7 +191,8 @@ export const RunCoverageList = ({
             {rows.map((row) => {
                 const hasEvidence =
                     (row.path?.steps.length ?? 0) > 0 ||
-                    hasLaneEvents(row.path?.lanes);
+                    hasLaneEvents(row.path?.lanes) ||
+                    hasBrowserEvidence(row.path?.lanes);
                 const isOpen = open.has(row.key);
                 const panelId = `coverage-${row.key.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
                 return (

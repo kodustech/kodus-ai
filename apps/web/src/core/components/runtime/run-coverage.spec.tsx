@@ -7,11 +7,18 @@ import {
     regressionView,
 } from "@services/runtime/model/__fixtures__/run-detail";
 import { coverageRows } from "@services/runtime/model/coverage";
+import { browserLanes } from "@services/runtime/model/__fixtures__/browser-lanes";
 import { buildRunPaths } from "@services/runtime/model/run-paths";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 
 import { ExercisedFilesList, RunCoverageList } from "./run-coverage";
 
+jest.mock("@services/runtime/api", () => ({
+    getRunEvidenceUrl: jest.fn(async () => ({
+        url: "https://evidence.kodus.test/x?sig=x",
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    })),
+}));
 jest.mock("./evidence-link", () => ({
     EvidenceLink: ({ children }: { children: ReactNode }) => (
         <button type="button">{children}</button>
@@ -36,6 +43,32 @@ describe("RunCoverageList", () => {
         fireEvent.click(toggle);
         expect(toggle).toHaveAttribute("aria-expanded", "true");
         expect(screen.getAllByText("Raw response")).toHaveLength(2);
+    });
+
+    it("a path the browser walked shows its video and screenshots in place, not only links", async () => {
+        const withBrowser = rows().map((r) =>
+            r.entryPoint === "GET /cart" && r.path
+                ? { ...r, path: { ...r.path, lanes: browserLanes() } }
+                : r,
+        );
+        render(<RunCoverageList runId="run-2" rows={withBrowser} />);
+        fireEvent.click(
+            screen.getByRole("button", { name: "Show evidence for GET /cart" }),
+        );
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(
+            screen.getByRole("region", { name: "Screenshots" }),
+        ).toBeInTheDocument();
+        expect(screen.getByRole("region", { name: "Steps" })).toBeInTheDocument();
+        // Accordions: the video and screenshots open, the replay one click away.
+        const media = screen
+            .getByText("Video and screenshots")
+            .closest("details");
+        expect(media).toHaveAttribute("open");
+        const replay = screen.getByText("Step-by-step replay").closest("details");
+        expect(replay).not.toHaveAttribute("open");
     });
 
     it("an untested path says what it needs, with a link to add it", () => {
