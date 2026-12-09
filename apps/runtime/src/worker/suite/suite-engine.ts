@@ -285,6 +285,10 @@ const causeLine = (x: { signature: string; message: string }): string => `${x.si
 /** The service a workload_state signature names (`app:oom_killed:137:0` is `app`); the claim's own cgroup count and the cell's cap notices are the claim's. */
 const workloadServiceOf = (signature: string): string => /^([A-Za-z0-9._-]+):(?:oom_killed|exited|restarting|restarted):/.exec(signature)?.[1] ?? 'claim';
 const READ_TIMEOUT_MS = 60_000;
+/** One chunk of a result file larger than an exec's 16 KiB stdout: its base64 (16 000 characters) fits the cap. */
+export const RESULT_CHUNK_BYTES = 12_000;
+/** The largest result file read in chunks (about 90 reads). */
+export const RESULT_FILE_MAX_BYTES = 1024 * 1024;
 /** The read of a down service's memory facts is short: the service may be hung. */
 const DIAGNOSTICS_TIMEOUT_MS = 10_000;
 /** How long a shard's command waits for the services the suite container forwards to localhost to answer, and the pause between two probes. */
@@ -1491,6 +1495,32 @@ export class SuiteEngine {
         return out;
     }
 
+    /**
+     * One result file's text. An exec keeps 16 KiB of stdout (the cell's kodyexec cap), and a report with long errors is larger
+     * (a failed `cy.click()` prints the element's HTML for every attempt): such a file was dropped at every poll and its spec
+     * ended `not_run` though it ran (dev 2026-12-09, a 4-test spec never reported in 14 runs). A truncated read is read again in
+     * base64 chunks that fit the cap, up to RESULT_FILE_MAX_BYTES. Undefined: not readable yet (tried again at the next poll).
+     */
+    private async readResultFile(ctx: RunCtx, col: Collector, f: string, key: string): Promise<string | undefined> {
+        const exec = (command: string) => this.execIn(ctx.inputs.config).exec(col.claimId, { stepId: `${key}:read:${++col.reads}`, command, ...(ctx.inputs.config.cwd ? { cwd: ctx.inputs.config.cwd } : {}), timeoutMs: READ_TIMEOUT_MS });
+        const r = await exec(`cat -- ${quote(f)}`);
+        if (!answered(r) || r.exitCode !== 0) return undefined;
+        if (!r.truncated) return r.stdout;
+        const size = await exec(`wc -c < ${quote(f)}`);
+        const bytes = answered(size) && size.exitCode === 0 ? Number.parseInt(size.stdout.trim(), 10) : NaN;
+        if (!Number.isFinite(bytes) || bytes > RESULT_FILE_MAX_BYTES) {
+            degrade('suite_artifacts', new Error(`result file unreadable or over ${RESULT_FILE_MAX_BYTES} bytes: ${Number.isFinite(bytes) ? bytes : 'size unknown'}`), { claimId: col.claimId });
+            return undefined;
+        }
+        const parts: Buffer[] = [];
+        for (let at = 0; at < bytes; at += RESULT_CHUNK_BYTES) {
+            const c = await exec(`tail -c +${at + 1} -- ${quote(f)} | head -c ${RESULT_CHUNK_BYTES} | base64 | tr -d '\\n'`);
+            if (!answered(c) || c.exitCode !== 0 || c.truncated) return undefined;
+            parts.push(Buffer.from(c.stdout.trim(), 'base64'));
+        }
+        return Buffer.concat(parts).toString('utf8');
+    }
+
     /** Reads the result files not read yet, parses them and stores each spec's result. A file that cannot be read or parsed yet is tried again at the next poll. */
     private async ingest(ctx: RunCtx, col: Collector, files: readonly string[], key: string): Promise<void> {
         const fresh: SpecResult[] = [];
@@ -1498,11 +1528,11 @@ export class SuiteEngine {
         const deaths: { read?: Promise<string | undefined> } = {};
         for (const f of files) {
             if (col.seen.has(f)) continue;
-            const r = await this.execIn(ctx.inputs.config).exec(col.claimId, { stepId: `${key}:read:${++col.reads}`, command: `cat -- ${quote(f)}`, ...(ctx.inputs.config.cwd ? { cwd: ctx.inputs.config.cwd } : {}), timeoutMs: READ_TIMEOUT_MS });
-            if (!answered(r) || r.exitCode !== 0 || r.truncated) continue;
+            const text = await this.readResultFile(ctx, col, f, key);
+            if (text === undefined) continue;
             let parsed: SpecResult[];
             try {
-                parsed = f.endsWith('.json') ? parseMochawesome(r.stdout) : parseJUnit(r.stdout);
+                parsed = f.endsWith('.json') ? parseMochawesome(text) : parseJUnit(text);
             } catch (e) {
                 // Tried again at the next poll; counted so a result file that never parses is seen.
                 degrade('suite_artifacts', e, { claimId: col.claimId });

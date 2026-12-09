@@ -582,6 +582,14 @@ describe('the runner start of a shard', () => {
     });
 });
 
+describe('a result file larger than an exec returns', () => {
+    it('is read in chunks: the spec has its result, not not_run', async () => {
+        const w = world({ reportPadBytes: 40_000, specs: { 'a.cy.ts': { ms: 30_000 }, 'b.cy.ts': { ms: 30_000, pr: [{ fail: 'boom' }] } } }, { maxShards: 1 });
+        const out = await w.engine.run(request(), w.inputs(['a.cy.ts', 'b.cy.ts']));
+        expect(statusOf(out)).toEqual({ 'a.cy.ts': 'passed', 'b.cy.ts': 'failed' });
+    });
+});
+
 describe('a failed test its re-run reports without it', () => {
     const t = (title: string, status: 'passed' | 'failed', error?: string) => ({ title, status, attempts: [{ status, ms: 1, ...(error ? { error } : {}) }] });
     it('fails with a hook that failed in the re-run (the hook stopped the test before it ran)', () => {
