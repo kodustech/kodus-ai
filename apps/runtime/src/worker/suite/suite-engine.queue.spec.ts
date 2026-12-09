@@ -191,6 +191,24 @@ describe('the dynamic spec queue in the first pass', () => {
             expect(w.cell.acquires.some((a) => a.shard === 62)).toBe(false);
         });
 
+        // The shards whose host came do not wait for the last one: two suites asked 20 hosts each of an account that holds 25, and
+        // the first held 19 hosts idle for 8 minutes waiting for its 20th (dev 2026-12-09, suite 45daffa0).
+        it('lets the shards whose host is up start before the late one comes', async () => {
+            const w = await lateWorld();
+            const t0 = w.clock.now();
+            w.demand.readyAtOf.set(2, t0 + 5 * MIN);
+            const firstAcquireAt: number[] = [];
+            const acquire = w.cell.acquire.bind(w.cell);
+            w.cell.acquire = async (req) => {
+                firstAcquireAt.push(w.clock.now());
+                return acquire(req);
+            };
+            const out = await w.engine.run(request(), w.inputs(twelve));
+            expect(Object.values(statusOf(out))).toEqual(Array(12).fill('passed'));
+            expect(Math.min(...firstAcquireAt) - t0).toBeLessThan(MIN);
+            expect(out.firstPass.some((x) => x.shard === 2)).toBe(true);
+        });
+
         it('is not waited for once nothing is left to hand out', async () => {
             const w = await lateWorld();
             w.demand.readyAtOf.set(2, w.clock.now() + 60 * MIN);
