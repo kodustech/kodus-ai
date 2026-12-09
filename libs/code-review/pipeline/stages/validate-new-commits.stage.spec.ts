@@ -748,8 +748,27 @@ describe('ValidateNewCommitsStage', () => {
                 expect(result.statusInfo?.message).toBe(
                     StageMessageHelper.skippedWithReason(
                         PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
-                        `The rebase took the reviewed changes to \`${name.slice(0, 99)}…${name.slice(-100)}\` out of the PR`,
+                        `The rebase took the reviewed changes to \`${name.slice(0, 100)}…[truncated]…${name.slice(-100)}\` out of the PR`,
                     ),
+                );
+            });
+
+            it('never cuts a file name inside a surrogate pair', async () => {
+                orphan();
+                mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                    // An emoji on each side of the cut.
+                    interdiff(
+                        [],
+                        [
+                            `${'a'.repeat(99)}😀${'b'.repeat(60)}😀${'c'.repeat(99)}`,
+                        ],
+                    ),
+                );
+
+                const result = await stage.execute(context);
+
+                expect(result.statusInfo?.message).not.toMatch(
+                    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
                 );
             });
 

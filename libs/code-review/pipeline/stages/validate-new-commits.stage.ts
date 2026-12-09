@@ -26,20 +26,13 @@ import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pi
 import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
 import { PlatformType } from '@libs/core/domain/enums';
+import { truncateMiddle } from '@libs/agent-harness/infrastructure/compression/context-compressor';
 
 // File names come from the PR and reach the check summary, which renders
 // Markdown: each is quoted as inline code it cannot break out of. A very long
 // one keeps its start and its file name around a marked cut.
-const quote = (name: string) => {
-    const flat = name.replace(/[`\r\n]/g, ' ');
-    return (
-        '`' +
-        (flat.length > 200
-            ? `${flat.slice(0, 99)}…${flat.slice(-100)}`
-            : flat) +
-        '`'
-    );
-};
+const quote = (name: string) =>
+    '`' + truncateMiddle(name.replace(/[`\r\n]/g, ' '), 200) + '`';
 const listFiles = (names: string[], shown = 5) => {
     const quoted = names.slice(0, shown).map(quote).join(', ');
     return names.length > shown
