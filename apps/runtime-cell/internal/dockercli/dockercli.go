@@ -1072,6 +1072,10 @@ func registryCacheSpec(ref string, insecure bool, rest string) string {
 	return s
 }
 
+// BuilderNofile is the builder's open-file limit, soft and hard: the kernel's
+// default fs.nr_open, and kodus-cell.service's LimitNOFILE.
+const BuilderNofile = "1048576"
+
 func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 	if err := ValidateCgroupParent(b.CgroupParent); err != nil {
 		return err
@@ -1141,6 +1145,11 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		// had before runsc applied profiles. gVisor and the capability drops
 		// below still hold it.
 		"--security-opt", "seccomp=unconfined",
+		// Its own open-file limit: a container inherits dockerd's, and a host
+		// may keep that low (an agent37 host's init and dockerd run with 4096,
+		// measured 2026-12-09), which a large build context's load exceeds
+		// ("lstat ...: too many open files").
+		"--ulimit", "nofile=" + BuilderNofile + ":" + BuilderNofile,
 	}
 	if b.Runtime == "runc" {
 		// A builder outside gVisor (a template host's, -gvisor-template-build-runtime):

@@ -280,3 +280,24 @@ func TestRunBuildPassesTheRegistryCacheAndTheDockerConfig(t *testing.T) {
 		t.Fatalf("a ref with an attribute started a build: %v %v", err, got)
 	}
 }
+
+// A container inherits dockerd's open-file limit, which a host may keep low:
+// an agent37 host's init, dockerd and containerd run with 4096 (measured
+// 2026-12-09), and buildkitd loading a large build context then fails with
+// "lstat ...: too many open files". The builder asks for its own.
+func TestRunBuildRaisesTheBuildersOpenFileLimit(t *testing.T) {
+	for _, rt := range []string{"runsc", "runc"} {
+		var got []string
+		c := CLI{Run: func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
+			got = args
+			return nil, nil
+		}}
+		b := BuildRun{Image: "buildkit", Runtime: rt, Network: "n", Address: "10.0.0.9", Resolv: "/r", Context: "/c", Dockerfile: "Dockerfile", Tag: "t", Out: t.TempDir()}
+		if err := c.RunBuild(context.Background(), b); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(got, " "), "--ulimit nofile="+BuilderNofile+":"+BuilderNofile) {
+			t.Fatalf("%s: the builder keeps dockerd's open-file limit: %s", rt, strings.Join(got, " "))
+		}
+	}
+}
