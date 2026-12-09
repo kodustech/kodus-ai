@@ -36,6 +36,7 @@ describe('ContextWindowCompressor — slow count log', () => {
             chars: 'You review code.'.length + head.length,
             largestChars: head.length,
             largestRole: 'user',
+            largestTools: [],
             worstCase: true,
         });
     });
@@ -55,6 +56,7 @@ describe('ContextWindowCompressor — slow count log', () => {
             chars: JSON.stringify(parts).length + 'short answer'.length,
             largestChars: JSON.stringify(parts).length,
             largestRole: 'user',
+            largestTools: [],
             worstCase: false,
         });
     });
@@ -70,6 +72,7 @@ describe('ContextWindowCompressor — slow count log', () => {
             chars: 0,
             largestChars: 0,
             largestRole: '',
+            largestTools: [],
             worstCase: false,
         });
     });
