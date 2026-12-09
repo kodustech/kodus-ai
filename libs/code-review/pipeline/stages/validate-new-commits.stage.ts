@@ -32,6 +32,14 @@ const listFiles = (names: string[], shown = 5) =>
         ? `${names.slice(0, shown).join(', ')} and ${names.length - shown} more files`
         : names.join(', ');
 
+// A file that left the PR with nothing the interdiff could read (a binary, a
+// pure rename) is named without claiming reviewed changes left with it.
+const tookOut = (reverted: string[], dropped: string[]) =>
+    !reverted.length
+        ? `The rebase took ${listFiles(dropped)} out of the PR`
+        : `The rebase took the reviewed changes to ${listFiles(reverted)} out of the PR` +
+          (dropped.length ? `, and ${listFiles(dropped)} as well` : '');
+
 @Injectable()
 export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelineContext> {
     readonly stageName = 'ValidateNewCommitsStage';
@@ -306,10 +314,9 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                     // left it with nothing the interdiff could read, have
                     // nothing left in it to review, but the push did change
                     // something.
-                    const gone = [
-                        ...(interdiff?.revertedFiles ?? []),
-                        ...(interdiff?.droppedFiles ?? []),
-                    ];
+                    const reverted = interdiff?.revertedFiles ?? [];
+                    const dropped = interdiff?.droppedFiles ?? [];
+                    const gone = [...reverted, ...dropped];
                     // The PR still holds exactly what the last review read, so
                     // a clean review stays ready at the rebased head (#2896),
                     // when it was decided on the base the interdiff read.
@@ -328,7 +335,7 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                     const message = gone.length
                         ? StageMessageHelper.skippedWithReason(
                               PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
-                              `The rebase took the reviewed changes to ${listFiles(gone)} out of the PR`,
+                              tookOut(reverted, dropped),
                           )
                         : StageMessageHelper.skippedWithReason(
                               PipelineReasons.COMMITS.REBASE_NO_CHANGES,
