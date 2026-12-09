@@ -26,6 +26,13 @@ on:
             - "package.json"
             - "pnpm-lock.yaml"
 
+concurrency:
+    # A new push to the PR cancels this workflow's run on the older commit. Runs from
+    # other events (push to main, schedule, dispatch) get a group of their own and are
+    # never cancelled.
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: true
+
 jobs:
     # The suite runs one test file at a time per shard (`--maxWorkers=1`, which
     # the integration specs on the shared databases need), in a jest worker

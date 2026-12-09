@@ -644,13 +644,17 @@ export class AutomationCodeReviewService implements Omit<
                 stageName,
             );
             if (reviewTarget) {
+                // A skip carries humanReview only after a rebase that changed
+                // nothing since a clean review (#2896).
                 const track =
-                    status === AutomationStatus.SUCCESS &&
-                    !!(
-                        data.pendingHumanReview ||
-                        (reviewTarget.platform === PlatformType.GITHUB &&
-                            data.humanReview)
-                    );
+                    (status === AutomationStatus.SUCCESS &&
+                        !!data.pendingHumanReview) ||
+                    ([
+                        AutomationStatus.SUCCESS,
+                        AutomationStatus.SKIPPED,
+                    ].includes(status) &&
+                        reviewTarget.platform === PlatformType.GITHUB &&
+                        !!data.humanReview);
                 await this.humanReviewReconciliation?.refresh(
                     reviewTarget,
                     track,

@@ -703,6 +703,21 @@ describe('rebaseInterdiff', () => {
         expect(result.files).toHaveLength(1);
     });
 
+    it('names a file it could not read that left the PR apart from the reverted ones (#2896)', () => {
+        const before = hunk('@@ -1,3 +1,4 @@', ' a', '+guard();', ' c');
+
+        const result = rebaseInterdiff(
+            [file('src/a.ts', before)],
+            [file('src/a.ts', before), file('logo.png', undefined)],
+        );
+
+        // Nothing to review is left, yet the PR lost a file whose change
+        // could not be read.
+        expect(result.files).toEqual([]);
+        expect(result.revertedFiles).toEqual([]);
+        expect(result.droppedFiles).toEqual(['logo.png']);
+    });
+
     it('reviews whole a file that lost a line without running the bounded comparison', () => {
         const big = (prefix: string) =>
             Array.from({ length: 5000 }, (_, i) => `+${prefix}${i}`);
