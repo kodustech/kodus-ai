@@ -154,6 +154,22 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect((await candidates.activeSince(since, ['org-c'], 50)).map((r) => r.environmentId)).toEqual(['c-new']);
         expect((await candidates.activeSince(since, null, 50)).map((r) => r.environmentId).sort()).toEqual(['c-new', 'c-other']);
     });
+
+    it('an environment whose setup is days old but that ran a PR recently is still a candidate (a new cell base reaches it)', async () => {
+        const setup = (env: string) =>
+            pool.query(
+                `INSERT INTO runtime.runtime_environment_setups (environment_id, organization_id, repository_id, setup_key, state, requested_at, updated_at, record) VALUES ($1, 'org-u', 'r', $2, 'active', now() - interval '3 days', now() - interval '3 days', '{"steps":[],"blockers":[],"refSource":"default_branch"}')`,
+                [env, `k-${env}`],
+            );
+        const run = (id: string, env: string, age: string) =>
+            pool.query(`INSERT INTO runtime.runtime_runs (run_id, organization_id, environment_id, state, requested_at, updated_at) VALUES ($1, 'org-u', $2, 'finished', now() - $3::interval, now() - $3::interval)`, [id, env, age]);
+        await setup('u-used');
+        await setup('u-idle');
+        await run('run-u-1', 'u-used', '1 hour');
+        await run('run-u-2', 'u-idle', '3 days');
+        const candidates = new PgSetupCandidates(pool);
+        expect((await candidates.activeSince(new Date(Date.now() - 86_400_000), ['org-u'], 50)).map((r) => r.environmentId)).toEqual(['u-used']);
+    });
     it('a build left building for hours (its fleet died) is dead: a new build takes it over and it holds nothing', async () => {
         const store = new PgTemplateStore(pool);
         const fp = 'f'.repeat(64);
