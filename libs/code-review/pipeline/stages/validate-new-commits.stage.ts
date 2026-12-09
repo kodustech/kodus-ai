@@ -27,10 +27,16 @@ import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/sta
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
 import { PlatformType } from '@libs/core/domain/enums';
 
-const listFiles = (names: string[], shown = 5) =>
-    names.length > shown
-        ? `${names.slice(0, shown).join(', ')} and ${names.length - shown} more files`
-        : names.join(', ');
+// File names come from the PR and reach the check summary, which renders
+// Markdown: each is quoted as inline code it cannot break out of.
+const quote = (name: string) =>
+    '`' + name.replace(/[`\r\n]/g, ' ').slice(0, 200) + '`';
+const listFiles = (names: string[], shown = 5) => {
+    const quoted = names.slice(0, shown).map(quote).join(', ');
+    return names.length > shown
+        ? `${quoted} and ${names.length - shown} more files`
+        : quoted;
+};
 
 // A file that left the PR with nothing the interdiff could read (a binary, a
 // pure rename) is named without claiming reviewed changes left with it.

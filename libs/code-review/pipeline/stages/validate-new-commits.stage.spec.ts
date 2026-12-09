@@ -679,7 +679,7 @@ describe('ValidateNewCommitsStage', () => {
                 expect(result.statusInfo?.message).toBe(
                     StageMessageHelper.skippedWithReason(
                         PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
-                        'The rebase took the reviewed changes to src/pay.ts out of the PR',
+                        'The rebase took the reviewed changes to `src/pay.ts` out of the PR',
                     ),
                 );
                 expect(result.pipelineMetadata?.forceFullRerun).toBe(false);
@@ -696,10 +696,10 @@ describe('ValidateNewCommitsStage', () => {
             });
 
             it.each([
-                [[], 'The rebase took logo.png out of the PR'],
+                [[], 'The rebase took `logo.png` out of the PR'],
                 [
                     ['src/pay.ts'],
-                    'The rebase took the reviewed changes to src/pay.ts out of the PR, and logo.png as well',
+                    'The rebase took the reviewed changes to `src/pay.ts` out of the PR, and `logo.png` as well',
                 ],
             ])(
                 'names a file that left the PR with nothing the interdiff could read, claiming no reviewed change of it (#2896, %j)',
@@ -720,6 +720,22 @@ describe('ValidateNewCommitsStage', () => {
                 },
             );
 
+            it('quotes a file name so it cannot break out of its inline code', async () => {
+                orphan();
+                mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                    interdiff([], ['a`[x](https://e.x)\n# b.ts']),
+                );
+
+                const result = await stage.execute(context);
+
+                expect(result.statusInfo?.message).toBe(
+                    StageMessageHelper.skippedWithReason(
+                        PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                        'The rebase took the reviewed changes to `a [x](https://e.x) # b.ts` out of the PR',
+                    ),
+                );
+            });
+
             it('names the first files and counts the rest when many left the PR', async () => {
                 orphan();
                 const gone = Array.from(
@@ -735,7 +751,7 @@ describe('ValidateNewCommitsStage', () => {
                 expect(result.statusInfo?.message).toBe(
                     StageMessageHelper.skippedWithReason(
                         PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
-                        'The rebase took the reviewed changes to src/gone-1.ts, src/gone-2.ts, src/gone-3.ts, src/gone-4.ts, src/gone-5.ts and 2 more files out of the PR',
+                        'The rebase took the reviewed changes to `src/gone-1.ts`, `src/gone-2.ts`, `src/gone-3.ts`, `src/gone-4.ts`, `src/gone-5.ts` and 2 more files out of the PR',
                     ),
                 );
             });
