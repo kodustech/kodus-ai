@@ -232,11 +232,6 @@
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
     },
     {
-      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.start | R2 | this.d.baselineRequests?.markStarted(cmd.organizationId, cmd.environmentId, cmd.mainSha) | #0",
-      "status": "baseline",
-      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
-    },
-    {
       "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.start | R2 | this.d.shadows?.markStarted(cmd.organizationId, cmd.suiteRunId) | #0",
       "status": "baseline",
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
