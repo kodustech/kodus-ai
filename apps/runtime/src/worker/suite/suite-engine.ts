@@ -285,6 +285,9 @@ const isRetriableBoot = (b: Blocked): boolean => b.blockers.length > 0 && b.bloc
 /** The pause before a shard asks again for a cell the hub does not hold. */
 const SHARD_CELL_RETRY_MS = 10_000;
 const HOST_POLL_MS = 5_000;
+
+/** The longest spec's estimate, for `shardCount`; nothing when no duration is known. */
+const longestOf = (d: ReadonlyMap<string, number> | undefined): { longestMs?: number } => (d && d.size > 0 ? { longestMs: Math.max(...d.values()) } : {});
 /** The demand row lives 120 s unless asked again; the engine asks again at this pace while the run lives. */
 const DEMAND_REFRESH_MS = 45_000;
 /** A shard waiting for its claim says so at this pace (a fresh host waited 20 minutes in silence). */
@@ -690,6 +693,7 @@ export class SuiteEngine {
             targetShardMs: shardTargetMs({ shardTimeoutMs: inputs.config.shardTimeoutMs, ...(timeLeftMs !== undefined ? { timeLeftMs } : {}) }),
             ...(ctx.stats[SHARD_START_KEY] ? { startMs: ctx.stats[SHARD_START_KEY].p50Ms } : {}),
             ...(ctx.stats[SHARD_CLAIM_KEY] ? { claimMs: ctx.stats[SHARD_CLAIM_KEY].p50Ms } : {}),
+            ...longestOf(estimateDurations(inputs.specs, ctx.stats)),
         });
         const asked = hostsToAsk(wanted, headroom);
         // Only a measured runner start makes a pull worth its share: without one, small pulls balance better and cost nothing more.
@@ -702,7 +706,10 @@ export class SuiteEngine {
         // as served the moment it is ready. Narrowed to the hosts that came once the wait ends.
         ctx.demandShards = new Set(shards);
 
-        const ready = await this.waitForHosts(ctx, shards);
+        // With the queue a shard starts as soon as its own host is up, and the others join as theirs come (joinLate): waiting for
+        // every asked host held the ones that came idle. Two suites of one environment asked 20 hosts each of an account that holds
+        // 25 awake, and the first held 19 hosts idle for 8 minutes waiting for its 20th (dev 2026-12-09, suite 45daffa0).
+        const ready = await this.waitForHosts(ctx, shards, false, undefined, this.d.queue ? 'any' : 'all');
         // CI mode: the first shard whose host came builds the PR side; the others wait for its image (10.3a).
         if (req.mode === 'ci' && this.d.sharedPrImage === true && ready.length > 1) ctx.prBuilderShard = Math.min(...ready);
         const queue = this.d.queue;
@@ -844,9 +851,9 @@ export class SuiteEngine {
     }
 
     /** The shards whose host is up; waits until each asked shard is up or failed, or the wait runs out. */
-    private async waitForHosts(ctx: RunCtx, asked: readonly number[], own = false, giveUp?: AbortSignal): Promise<number[]> {
+    private async waitForHosts(ctx: RunCtx, asked: readonly number[], own = false, giveUp?: AbortSignal, until: 'all' | 'any' = 'all'): Promise<number[]> {
         const started = this.d.clock.now();
-        const ready = await this.waitForHostsInner(ctx, asked, own, giveUp);
+        const ready = await this.waitForHostsInner(ctx, asked, own, giveUp, until);
         ctx.hostWaitMs += Math.max(0, this.d.clock.now() - started);
         return ready;
     }
@@ -856,7 +863,7 @@ export class SuiteEngine {
      * against the first pass's bound: that bound had passed by the re-runs of a long suite, so main's host was given up on before
      * its first status read and every failure stayed unconfirmed (dev 2026-12-08, suite 3c025dc4).
      */
-    private async waitForHostsInner(ctx: RunCtx, asked: readonly number[], own = false, giveUp?: AbortSignal): Promise<number[]> {
+    private async waitForHostsInner(ctx: RunCtx, asked: readonly number[], own = false, giveUp?: AbortSignal, until: 'all' | 'any' = 'all'): Promise<number[]> {
         const { clock } = this.d;
         // A queue that never gave the run any host is not waited out a second time by a later host.
         const hard = ctx.inputs.deadlineAt ?? (own && ctx.hadHost ? clock.now() + QUEUE_WAIT_MS : (ctx.queueUntil ??= clock.now() + QUEUE_WAIT_MS));
@@ -872,7 +879,7 @@ export class SuiteEngine {
             const waiting = asked.filter((s) => waitingHost(state(s)));
             // Every shard still waiting is in the fleet's queue: the host wait has not begun, so it restarts from now.
             if (waiting.length > 0 && waiting.every((s) => state(s) === 'queued')) deadline = Math.min(Math.max(deadline, clock.now() + HOST_WAIT_MS), hard);
-            if (waiting.length === 0 || clock.now() >= deadline) {
+            if (waiting.length === 0 || clock.now() >= deadline || (until === 'any' && asked.some((s) => state(s) === 'ready'))) {
                 const ready = asked.filter((s) => state(s) === 'ready');
                 if (ready.length > 0) ctx.hadHost = true;
                 if (ready.length === 0) ctx.lastHostWait = noHostCause(asked.map((s) => status.find((h) => h.shard === s)), waiting.length > 0);

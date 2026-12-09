@@ -72,6 +72,14 @@ describe('shardCount', () => {
         expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 20, specCount: 74, startMs: 2 * MIN, claimMs: 8 * MIN })).toBe(20);
         expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 20, specCount: 74, startMs: 2 * MIN, claimMs: 7.5 * MIN })).toBe(20);
     });
+    it('never plans more shards than the work over the longest spec: no shard ends before it', () => {
+        // dev 2026-12-09: a PR's 26 specs, 19.7 min of work, the longest 2.8 min, a 10.6 min fixed cost: 20 shards were planned, 8 end as soon.
+        expect(shardCount({ totalMs: 19.7 * MIN, maxShards: 24, headroom: 20, specCount: 26, startMs: 2 * MIN, claimMs: 8.6 * MIN, longestMs: 2.8 * MIN })).toBe(8);
+        // The full suite still spreads wide: 53 min of work over a 2.9 min longest spec.
+        expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 20, specCount: 74, startMs: 2 * MIN, claimMs: 8 * MIN, longestMs: 2.9 * MIN })).toBe(19);
+        // Room for 1.5 min a shard but a 3 min spec: the longest spec sets the count.
+        expect(shardCount({ totalMs: 30 * MIN, maxShards: 24, headroom: 24, specCount: 40, targetShardMs: 5 * MIN, startMs: 2 * MIN, claimMs: 1.5 * MIN, longestMs: 3 * MIN })).toBe(10);
+    });
     it('is one host for 6 short specs', () => {
         expect(shardCount({ totalMs: 6 * 30_000, maxShards: 3, headroom: 10, specCount: 6 })).toBe(1);
     });

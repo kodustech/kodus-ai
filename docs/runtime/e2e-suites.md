@@ -268,6 +268,8 @@ fixed split but re-balances from the last timings. The engine takes the first tw
   push, 1 covers the diff, 2 the rest: the risk-first order of 6.1 now orders the queue), `weight` (the stored
   `p50Ms` from `runtime_suite_spec_stats`, longest first; the file size when nothing is stored), `est_ms`, `state`
   (`queued | claimed | done | abandoned`), `claimed_by`, `attempts`, `lease_expires_at`. Pure rules in `libs/runtime/suite/queue.ts`.
+- **Start.** The first pass starts once the first shard's host is up; each other shard joins with its own host as it comes, while
+  specs are still queued. Waiting for every asked host held the ones that came idle (dev 2026-12-09: 19 hosts for 8 min).
 - **A pull.** The first pass seeds the queue with every spec and starts one command per pull in each shard's claim. A pull
   is one statement: the head of the queue is locked `FOR UPDATE SKIP LOCKED` and updated to `claimed` only while it is still
   `queued`, so **concurrent pulls never hand one spec to two shards** (integration spec, 10 shards pulling 60 specs at once).

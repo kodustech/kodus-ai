@@ -105,21 +105,27 @@ export interface ShardCountInput {
     startMs?: number;
     /** The stored claim time (`SHARD_CLAIM_KEY`), paid once per shard before its runner starts; absent: not measured yet (0). */
     claimMs?: number;
+    /** The longest spec's estimate: no shard ends before it, so a shard given less work than it only adds a host. Absent: not used. */
+    longestMs?: number;
 }
 
 /**
  * The fewest shards whose wall time meets the target: N = clamp(ceil(total / (target - fixed)), 1, suite.shards, headroom), never
  * more than the specs, where fixed is a shard's claim and runner start. A fixed cost that leaves less than `MIN_SPEC_BUDGET_MS` of
  * the target takes every host it may: no count meets the target, and fewer shards only make the run slower (dev 2026-12-09: a
- * plan that weighed the 8 min PR build as cost first ran 7 shards, a 13.4 min first pass where 20 shards took 8 min).
+ * plan that weighed the 8 min PR build as cost first ran 7 shards, a 13.4 min first pass where 20 shards took 8 min), but never
+ * more than total / longest spec: no shard ends before its longest spec, so more shards than that cost more and end no sooner.
  */
 export function shardCount(i: ShardCountInput): number {
     const ceiling = Math.max(1, Math.min(i.maxShards, i.headroom, Math.max(1, i.specCount)));
     if (i.totalMs === undefined) return ceiling;
     const fixed = Math.max(0, i.startMs ?? 0) + Math.max(0, i.claimMs ?? 0);
     const room = (i.targetShardMs ?? TARGET_SHARD_MS) - fixed;
-    if (room < MIN_SPEC_BUDGET_MS) return ceiling;
-    return Math.max(1, Math.min(Math.ceil(i.totalMs / room), ceiling));
+    const longest = Math.max(0, i.longestMs ?? 0);
+    // The run's wall is at least the fixed cost and its longest spec: past total / longest shards, another host only pays the
+    // fixed cost again (dev 2026-12-09: 26 specs of 19.7 min, the longest 2.8, a 10.7 min fixed cost; 20 shards planned where 8 end as soon).
+    if (room < MIN_SPEC_BUDGET_MS) return longest > 0 ? Math.max(1, Math.min(Math.ceil(i.totalMs / longest), ceiling)) : ceiling;
+    return Math.max(1, Math.min(Math.ceil(i.totalMs / Math.max(room, longest)), ceiling));
 }
 
 /**
