@@ -60,7 +60,8 @@ x-runtime-env: &runtime-env
     # `--profile evidence-s3` starts a MinIO for it). The keys default to the dev MinIO's (local only).
     # An AWS bucket like prod, on a VM with an instance role: set the endpoints and both keys to empty
     # in .env (`-`, not `:-`, keeps an empty value), RUNTIME_EVIDENCE_S3_REGION, and
-    # RUNTIME_EVIDENCE_S3_INSTANCE_ROLE=true. kodus-api reads its own API_RUNTIME_EVIDENCE_S3_* (below).
+    # RUNTIME_EVIDENCE_S3_INSTANCE_ROLE=true. kodus-api reads its own API_RUNTIME_EVIDENCE_* (below); each one
+    # left unset takes the RUNTIME_ value, so the API follows the worker's store.
     RUNTIME_EVIDENCE_STORE: ${RUNTIME_EVIDENCE_STORE:-file}
     RUNTIME_EVIDENCE_S3_BUCKET: ${RUNTIME_EVIDENCE_S3_BUCKET:-kody-runtime-evidence}
     RUNTIME_EVIDENCE_S3_REGION: ${RUNTIME_EVIDENCE_S3_REGION:-us-east-1}
@@ -207,14 +208,14 @@ services:
             - API_RUNTIME_EVIDENCE_SIGNING_SECRET=${API_RUNTIME_EVIDENCE_SIGNING_SECRET:-dev-only-runtime-evidence-signing-secret-000000}
             - API_RUNTIME_EVIDENCE_URL_TTL_SECONDS=300
             # API_RUNTIME_EVIDENCE_STORE=s3: presigned GETs of the bucket instead (a GetObject-only key is enough).
-            - API_RUNTIME_EVIDENCE_STORE=${API_RUNTIME_EVIDENCE_STORE:-file}
-            - API_RUNTIME_EVIDENCE_S3_BUCKET=${API_RUNTIME_EVIDENCE_S3_BUCKET:-kody-runtime-evidence}
-            - API_RUNTIME_EVIDENCE_S3_REGION=${API_RUNTIME_EVIDENCE_S3_REGION:-us-east-1}
+            - API_RUNTIME_EVIDENCE_STORE=${API_RUNTIME_EVIDENCE_STORE:-${RUNTIME_EVIDENCE_STORE:-file}}
+            - API_RUNTIME_EVIDENCE_S3_BUCKET=${API_RUNTIME_EVIDENCE_S3_BUCKET:-${RUNTIME_EVIDENCE_S3_BUCKET:-kody-runtime-evidence}}
+            - API_RUNTIME_EVIDENCE_S3_REGION=${API_RUNTIME_EVIDENCE_S3_REGION:-${RUNTIME_EVIDENCE_S3_REGION:-us-east-1}}
             - API_RUNTIME_EVIDENCE_S3_ENDPOINT=${API_RUNTIME_EVIDENCE_S3_ENDPOINT:-${RUNTIME_EVIDENCE_S3_PUBLIC_ENDPOINT-http://localhost:9000}}
-            - API_RUNTIME_EVIDENCE_S3_FORCE_PATH_STYLE=${API_RUNTIME_EVIDENCE_S3_FORCE_PATH_STYLE:-true}
+            - API_RUNTIME_EVIDENCE_S3_FORCE_PATH_STYLE=${API_RUNTIME_EVIDENCE_S3_FORCE_PATH_STYLE:-${RUNTIME_EVIDENCE_S3_FORCE_PATH_STYLE:-true}}
             - API_RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID=${API_RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID:-${RUNTIME_EVIDENCE_S3_ACCESS_KEY_ID-kody-runtime-dev}}
             - API_RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY=${API_RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY:-${RUNTIME_EVIDENCE_S3_SECRET_ACCESS_KEY-dev-only-runtime-minio-secret-0000}}
-            - API_RUNTIME_EVIDENCE_S3_INSTANCE_ROLE=${API_RUNTIME_EVIDENCE_S3_INSTANCE_ROLE:-false}
+            - API_RUNTIME_EVIDENCE_S3_INSTANCE_ROLE=${API_RUNTIME_EVIDENCE_S3_INSTANCE_ROLE:-${RUNTIME_EVIDENCE_S3_INSTANCE_ROLE:-false}}
         volumes:
             - .:/usr/src/app:delegated
             - node_modules_cache:/usr/src/app/node_modules
