@@ -110,14 +110,14 @@ describe('runtime config', () => {
                 .admission.perOrgExecuting,
         ).toBe(1);
     });
-    it('runs 4 setups across the app and 10 workflows per replica unless set, never above the global limit', () => {
+    it('runs 16 setups across the app and 10 workflows per replica unless set, never above the global limit', () => {
         const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
         const c = loadWorkerConfig(base);
-        expect([c.setupConcurrency, c.workerConcurrency, c.admission.globalSetups]).toEqual([4, 10, 4]);
+        expect([c.setupConcurrency, c.workerConcurrency, c.admission.globalSetups]).toEqual([16, 10, 16]);
         const small = loadWorkerConfig({ ...base, RUNTIME_GLOBAL_CONCURRENCY: '3' });
         expect([small.setupConcurrency, small.workerConcurrency]).toEqual([3, 3]);
         expect(loadWorkerConfig({ ...base, RUNTIME_SETUP_CONCURRENCY: '1', RUNTIME_WORKER_CONCURRENCY: '20' }).workerConcurrency).toBe(20);
-        for (const [name, bad] of [['RUNTIME_SETUP_CONCURRENCY', '0'], ['RUNTIME_WORKER_CONCURRENCY', '21'], ['RUNTIME_WORKER_CONCURRENCY', '0']])
+        for (const [name, bad] of [['RUNTIME_SETUP_CONCURRENCY', '0'], ['RUNTIME_WORKER_CONCURRENCY', '129'], ['RUNTIME_WORKER_CONCURRENCY', '0']])
             expect(() => loadWorkerConfig({ ...base, [name]: bad })).toThrow(new RegExp(name));
     });
     it('keeps a Run green only when half its measured changed lines ran, unless RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT says another share from 0 to 100', () => {
@@ -172,19 +172,19 @@ describe('runtime config', () => {
         expect(loadWorkerConfig({ ...base, RUNTIME_RUN_RETENTION_DAYS: '3650' }).runRetentionDays).toBe(3650);
         for (const bad of ['29', '0', '3651', '1.5', 'year']) expect(() => loadWorkerConfig({ ...base, RUNTIME_RUN_RETENTION_DAYS: bad })).toThrow(/RUNTIME_RUN_RETENTION_DAYS/);
     });
-    it("runs 2 setups of one organization at once unless set, between 1 and 8", () => {
+    it("runs 4 setups of one organization at once unless set, between 1 and 32", () => {
         const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
-        expect(loadWorkerConfig(base).setupPerOrg).toBe(2);
-        expect(loadWorkerConfig({ ...base, RUNTIME_SETUP_PER_ORG: '8' }).setupPerOrg).toBe(8);
-        for (const bad of ['0', '9', '1.5'])
+        expect(loadWorkerConfig(base).setupPerOrg).toBe(4);
+        expect(loadWorkerConfig({ ...base, RUNTIME_SETUP_PER_ORG: '32' }).setupPerOrg).toBe(32);
+        for (const bad of ['0', '33', '1.5'])
             expect(() => loadWorkerConfig({ ...base, RUNTIME_SETUP_PER_ORG: bad })).toThrow(/RUNTIME_SETUP_PER_ORG/);
     });
 
-    it('runs 2 suites of one organization at once, 4 across the app and spreads one over 8 hosts unless set', () => {
+    it('runs 8 suites of one organization at once, 16 across the app and spreads one over 20 hosts unless set', () => {
         const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
-        expect(loadWorkerConfig(base)).toMatchObject({ suitePerOrg: 2, suiteConcurrency: 4, suiteMaxHosts: 8 });
-        expect(loadWorkerConfig({ ...base, RUNTIME_SUITE_PER_ORG: '8', RUNTIME_SUITE_CONCURRENCY: '16', RUNTIME_SUITE_MAX_HOSTS: '16' })).toMatchObject({ suitePerOrg: 8, suiteConcurrency: 16, suiteMaxHosts: 16 });
-        for (const [name, bad] of [['RUNTIME_SUITE_PER_ORG', '9'], ['RUNTIME_SUITE_CONCURRENCY', '0'], ['RUNTIME_SUITE_MAX_HOSTS', '17']]) expect(() => loadWorkerConfig({ ...base, [name]: bad })).toThrow(new RegExp(name));
+        expect(loadWorkerConfig(base)).toMatchObject({ suitePerOrg: 8, suiteConcurrency: 16, suiteMaxHosts: 20, partitionConcurrency: 32, globalConcurrency: 128 });
+        expect(loadWorkerConfig({ ...base, RUNTIME_SUITE_PER_ORG: '2', RUNTIME_SUITE_CONCURRENCY: '4', RUNTIME_SUITE_MAX_HOSTS: '64' })).toMatchObject({ suitePerOrg: 2, suiteConcurrency: 4, suiteMaxHosts: 64 });
+        for (const [name, bad] of [['RUNTIME_SUITE_PER_ORG', '33'], ['RUNTIME_SUITE_CONCURRENCY', '0'], ['RUNTIME_SUITE_MAX_HOSTS', '65']]) expect(() => loadWorkerConfig({ ...base, [name]: bad })).toThrow(new RegExp(name));
     });
 
     it('requires an explicit worker release in production and uses development only outside production', () => {
@@ -405,12 +405,12 @@ describe('runtime config', () => {
         ).toThrow();
     });
 
-    it("caps an org's live claims on shared cells, 8 unless set, never 0", () => {
+    it("caps an org's live claims on shared cells, 64 unless set, never 0", () => {
         expect(
             loadWorkerConfig({
                 RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX,
             }).orgSharedClaimCap,
-        ).toBe(8);
+        ).toBe(64);
         expect(
             loadWorkerConfig({
                 RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX,

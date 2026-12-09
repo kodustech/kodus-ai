@@ -149,22 +149,22 @@ export interface WorkerConfig extends RuntimeConfig {
     executorId?: string;
     admission: AdmissionLimits & { retryMs: number; leaseMs: number; attemptConcurrency: number; attemptPerOrg: number };
     /**
-     * RUNTIME_SETUP_PER_ORG (1..8, default 2): environment setups of one org
+     * RUNTIME_SETUP_PER_ORG (1..32, default 4): environment setups of one org
      * that run at once on the setup queue; the next waits its turn. Cell
      * capacity is still guarded by admission and the capacity wait.
      */
     setupPerOrg: number;
     /**
-     * RUNTIME_SETUP_CONCURRENCY (1..64, default 4, never above RUNTIME_GLOBAL_CONCURRENCY): setups
+     * RUNTIME_SETUP_CONCURRENCY (1..64, default 16, never above RUNTIME_GLOBAL_CONCURRENCY): setups
      * that run at once across the app. A setup builds and bakes on a cell at full size and may ask
      * the LLM for a recipe; it waits its turn on the setup queue, or as setup_limit under durable admission.
      */
     setupConcurrency: number;
-    /** RUNTIME_SUITE_PER_ORG (1..8, default 2): e2e suite runs of one org that run at once on the suite queue. */
+    /** RUNTIME_SUITE_PER_ORG (1..32, default 8): e2e suite runs of one org that run at once on the suite queue. */
     suitePerOrg: number;
-    /** RUNTIME_SUITE_CONCURRENCY (1..64, default 4, never above RUNTIME_GLOBAL_CONCURRENCY): suite runs across the app. */
+    /** RUNTIME_SUITE_CONCURRENCY (1..64, default 16, never above RUNTIME_GLOBAL_CONCURRENCY): suite runs across the app. */
     suiteConcurrency: number;
-    /** RUNTIME_SUITE_MAX_HOSTS (1..16, default 8): the hosts one suite run asks for at most, whatever its recipe's `suite.shards` says. */
+    /** RUNTIME_SUITE_MAX_HOSTS (1..64, default 20): the hosts one suite run asks for at most, whatever its recipe's `suite.shards` says. */
     suiteMaxHosts: number;
     /** RUNTIME_SUITE_BASELINE_CADENCE_HOURS (1..720, default 24): main goes no longer than this without a full suite run; between them a baseline runs only when the suite digest or the coverage map needs it (docs/runtime/e2e-suites.md 7.2). */
     suiteBaselineCadenceHours: number;
@@ -365,8 +365,8 @@ export function loadRuntimeConfig(env: Env = process.env): RuntimeConfig {
         proxyProtocolFrom: proxyProtocolFrom(env),
         metricsPort: env.RUNTIME_METRICS_PORT ? int(env, 'RUNTIME_METRICS_PORT', 0, 1) : undefined,
         envDriver: z.enum(['fake', 'hub']).parse(env.RUNTIME_ENV_DRIVER || 'hub'),
-        partitionConcurrency: int(env, 'RUNTIME_ORG_CONCURRENCY', 2, 1),
-        globalConcurrency: int(env, 'RUNTIME_GLOBAL_CONCURRENCY', 20, 1),
+        partitionConcurrency: int(env, 'RUNTIME_ORG_CONCURRENCY', 32, 1),
+        globalConcurrency: int(env, 'RUNTIME_GLOBAL_CONCURRENCY', 128, 1),
         orgSharedClaimCap: int(env, 'RUNTIME_ORG_SHARED_CLAIM_CAP', DEFAULT_ORG_SHARED_CLAIM_CAP, 1),
         machineMinutesPerOrgDay: int(env, 'RUNTIME_MACHINE_MINUTES_PER_ORG_DAY', DEFAULT_MACHINE_MINUTES_PER_ORG_DAY, 0),
         sandboxMemoryMb: boundedInt(env, 'RUNTIME_SANDBOX_MEMORY_MB', DEFAULT_SANDBOX_MEMORY_MB, MACHINE_SIZE_LIMITS.memoryMb.min, MACHINE_SIZE_LIMITS.memoryMb.max),
@@ -503,7 +503,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
     const evidenceStore = z.enum(['file', 's3']).parse(env.RUNTIME_EVIDENCE_STORE || 'file');
     const brokerRetryDelayMs = retrySetting(env, 'RUNTIME_COMMAND_RETRY_DELAY_MS', 'WORKFLOW_QUEUE_WORKER_RETRY_DELAY_MS', 1000, 1, 60_000);
     const brokerPrefetch = boundedInt(env, 'RUNTIME_BROKER_PREFETCH', 10, 1, 100);
-    const setupConcurrency = Math.min(boundedInt(env, 'RUNTIME_SETUP_CONCURRENCY', 4, 1, 64), base.globalConcurrency);
+    const setupConcurrency = Math.min(boundedInt(env, 'RUNTIME_SETUP_CONCURRENCY', 16, 1, 64), base.globalConcurrency);
     const queueTimeoutMs = boundedInt(env, 'RUNTIME_QUEUE_TIMEOUT_MS', 30 * 60_000, 5 * 60_000, 4 * 60 * 60_000);
     const isolationMinimum = IsolationMinimumSchema.parse(env.RUNTIME_ISOLATION_MINIMUM || (base.productionImage ? 'kernel' : 'any'));
     const microvmRepos = microvmReposOf(env.RUNTIME_MICROVM_REPOS);
@@ -539,11 +539,11 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
             // A durable request waits for its execution as long as a Run waits in the queue.
             waitMs: queueTimeoutMs,
         },
-        setupPerOrg: boundedInt(env, 'RUNTIME_SETUP_PER_ORG', 2, 1, 8),
+        setupPerOrg: boundedInt(env, 'RUNTIME_SETUP_PER_ORG', 4, 1, 32),
         setupConcurrency,
-        suitePerOrg: boundedInt(env, 'RUNTIME_SUITE_PER_ORG', 2, 1, 8),
-        suiteConcurrency: Math.min(boundedInt(env, 'RUNTIME_SUITE_CONCURRENCY', 4, 1, 64), base.globalConcurrency),
-        suiteMaxHosts: boundedInt(env, 'RUNTIME_SUITE_MAX_HOSTS', 8, 1, 16),
+        suitePerOrg: boundedInt(env, 'RUNTIME_SUITE_PER_ORG', 8, 1, 32),
+        suiteConcurrency: Math.min(boundedInt(env, 'RUNTIME_SUITE_CONCURRENCY', 16, 1, 64), base.globalConcurrency),
+        suiteMaxHosts: boundedInt(env, 'RUNTIME_SUITE_MAX_HOSTS', 20, 1, 64),
         suiteBaselineCadenceHours: boundedInt(env, 'RUNTIME_SUITE_BASELINE_CADENCE_HOURS', 24, 1, 720),
         workerConcurrency: boundedInt(env, 'RUNTIME_WORKER_CONCURRENCY', Math.min(10, base.globalConcurrency), 1, base.globalConcurrency),
         roundSnapshots: flag01(env, 'RUNTIME_ROUND_SNAPSHOTS', '1'),
