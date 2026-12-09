@@ -736,6 +736,23 @@ describe('ValidateNewCommitsStage', () => {
                 );
             });
 
+            it('marks where it cuts a very long file name, keeping its start and its file name', async () => {
+                orphan();
+                const name = `src/${'deep/'.repeat(60)}pay.ts`;
+                mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                    interdiff([], [name]),
+                );
+
+                const result = await stage.execute(context);
+
+                expect(result.statusInfo?.message).toBe(
+                    StageMessageHelper.skippedWithReason(
+                        PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                        `The rebase took the reviewed changes to \`${name.slice(0, 99)}…${name.slice(-100)}\` out of the PR`,
+                    ),
+                );
+            });
+
             it('names the first files and counts the rest when many left the PR', async () => {
                 orphan();
                 const gone = Array.from(
