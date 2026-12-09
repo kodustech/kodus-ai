@@ -31,6 +31,8 @@ type ImageMeta struct {
 	Labels map[string]string `json:"labels"`
 }
 
+const imagesLabelsFormat = `{"id":{{json .ID}},"labels":{{json .Config.Labels}}}`
+
 var imageIDRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // ImagesLabels reads the id and labels of every image in refs, in one `docker
@@ -42,7 +44,9 @@ func (c CLI) ImagesLabels(ctx context.Context, refs ...string) ([]ImageMeta, err
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	out, err := c.run(ctx, nil, append([]string{"image", "inspect", "--format", `{"id":{{json .Id}},"labels":{{json .Config.Labels}}}`}, refs...)...)
+	// `.ID`, the typed result's field: `.Id` exists only in the raw JSON, and a template that misses the typed result is
+	// run on the raw one, which refuses a missing key, and Docker 29 leaves Labels out of an image that has none.
+	out, err := c.run(ctx, nil, append([]string{"image", "inspect", "--format", imagesLabelsFormat}, refs...)...)
 	if err != nil {
 		return nil, err
 	}

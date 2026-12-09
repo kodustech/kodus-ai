@@ -14,7 +14,7 @@ func TestImagesLabelsReadsEveryImageInOneCall(t *testing.T) {
 	answer := `{"id":"` + idA + `","labels":{"kodus.machine":"x"}}` + "\n" + `{"id":"` + idB + `","labels":null}` + "\n"
 	c := CLI{Run: func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
 		calls++
-		if strings.Join(args[:4], " ") != `image inspect --format {"id":{{json .Id}},"labels":{{json .Config.Labels}}}` {
+		if strings.Join(args[:4], " ") != "image inspect --format "+imagesLabelsFormat {
 			t.Fatalf("args %v", args)
 		}
 		return []byte(answer), nil
