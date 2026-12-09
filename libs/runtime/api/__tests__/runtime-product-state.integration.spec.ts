@@ -7,6 +7,7 @@ import { MoveRuntimeProductStoresToPostgres2026111200000000 } from '@libs/core/i
 import { CreateRuntimeReconciledHeads2026111500000000 } from '@libs/core/infrastructure/database/typeorm/migrations/2026111500000000-CreateRuntimeReconciledHeads';
 import { CreateRuntimePullRequestChecks2026111800000020 } from '@libs/core/infrastructure/database/typeorm/migrations/2026111800000020-CreateRuntimePullRequestChecks';
 import { IndexRuntimePullRequestChecksUpdatedAt2026111800000030 } from '@libs/core/infrastructure/database/typeorm/migrations/2026111800000030-IndexRuntimePullRequestChecksUpdatedAt';
+import { AddRuntimeEvidenceImageLinks2026120800000000 } from '@libs/core/infrastructure/database/typeorm/migrations/2026120800000000-AddRuntimeEvidenceImageLinks';
 import type { ModelTurnResponse } from '@libs/runtime/contracts/model-turn';
 
 import { isolatedDatabase } from '../../../../apps/runtime/src/testing/isolated-database';
@@ -54,6 +55,7 @@ const schema = `runtime_state_it_${process.pid}`;
             await new CreateRuntimeReconciledHeads2026111500000000().up(runner);
             await new CreateRuntimePullRequestChecks2026111800000020().up(runner);
             await new IndexRuntimePullRequestChecksUpdatedAt2026111800000030().up(runner);
+            await new AddRuntimeEvidenceImageLinks2026120800000000().up(runner);
         } finally {
             await runner.release();
         }
