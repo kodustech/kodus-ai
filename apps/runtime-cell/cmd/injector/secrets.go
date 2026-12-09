@@ -101,10 +101,10 @@ func (o *secretStoreOptions) clientCertificate() (func(*tls.CertificateRequestIn
 		})
 	}
 	if o.clientCert == "" && o.clientKey == "" {
-		return nil, nil
+		return nil, nil //nolint:nilnil // no pair is no client certificate, not a failure
 	}
 	if !named && absent(o.clientCert) && absent(o.clientKey) {
-		return nil, nil
+		return nil, nil //nolint:nilnil // the default paths, absent: no client certificate, not a failure
 	}
 	if o.clientCert == "" || o.clientKey == "" {
 		return nil, injector.ErrVaultConfig

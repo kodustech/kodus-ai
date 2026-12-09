@@ -215,7 +215,7 @@ func (a *Agent) reportMemory(ctx context.Context, c *claims.Claim) {
 	if !h.Running || h.PeakBytes <= 0 {
 		return
 	}
-	body := &protocol.ClaimMemoryBody{PeakMb: mbOf(h.PeakBytes), OomKills: int64(min(h.OOMKills, 1_000_000))} //nolint:gosec // G115: bounded above
+	body := &protocol.ClaimMemoryBody{PeakMb: mbOf(h.PeakBytes), OomKills: int64(min(h.OOMKills, 1_000_000))}
 	attrs := []any{"peakMb", body.PeakMb, "oomKills", body.OomKills, "countedMb", a.countedMB(c.ID)}
 	if ws := c.ReadyWorkingSetPeak(); ws > 0 {
 		r := mbOf(ws)

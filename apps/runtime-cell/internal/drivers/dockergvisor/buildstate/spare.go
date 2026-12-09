@@ -222,7 +222,7 @@ func (s *Store) dropLeftoverSpares() error {
 // when that state is still on the disk and has no spare yet. The caller holds s.mu.
 func (s *Store) sealedSpare(dir string) (string, bool) {
 	mark := filepath.Join(dir, sealedSpareMark)
-	b, err := os.ReadFile(mark)
+	b, err := os.ReadFile(mark) //nolint:gosec // G304: mark is a fixed name inside a state directory under s.root
 	if err != nil {
 		return "", false
 	}
@@ -233,7 +233,7 @@ func (s *Store) sealedSpare(dir string) (string, bool) {
 	if filepath.Dir(env) != filepath.Join(s.root, "env") {
 		return "", false
 	}
-	if _, err = os.Stat(env); err != nil {
+	if _, err = os.Stat(env); err != nil { //nolint:gosec // G703: env was just checked to be a direct child of s.root/env
 		return "", false
 	}
 	if _, taken := s.spares[env]; taken {

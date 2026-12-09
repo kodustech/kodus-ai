@@ -28,8 +28,8 @@ func TestAStalledEvidenceUploadNeverHoldsTheProbeResultPastTheHubsWait(t *testin
 	t.Cleanup(func() { close(release); stalled.Close() })
 	h.ready("claim-1")
 	exp := h.clk.Now().Add(10 * time.Minute)
-	grant := func(typ protocol.EvidenceUploadType, ct protocol.EvidenceContentType, max int64) protocol.UploadGrant {
-		return protocol.UploadGrant{Type: typ, URL: stalled.URL + "/" + string(typ) + "?sig=x", ContentType: ct, MaxBytes: max, ExpiresAt: protocol.FormatTime(exp)}
+	grant := func(typ protocol.EvidenceUploadType, ct protocol.EvidenceContentType, limit int64) protocol.UploadGrant {
+		return protocol.UploadGrant{Type: typ, URL: stalled.URL + "/" + string(typ) + "?sig=x", ContentType: ct, MaxBytes: limit, ExpiresAt: protocol.FormatTime(exp)}
 	}
 	ev := &protocol.EvidenceRequest{
 		Capture: []protocol.EvidenceCapture{protocol.EvidenceCaptureLogs, protocol.EvidenceCaptureDb, protocol.EvidenceCaptureOutbound},
@@ -78,8 +78,8 @@ func TestAStalledBrowserArtifactUploadNeverHoldsTheProbeResultPastTheHubsWait(t 
 	t.Cleanup(func() { close(release); stalled.Close() })
 	h.ready("claim-1", withApp)
 	exp := h.clk.Now().Add(10 * time.Minute)
-	grant := func(typ protocol.EvidenceUploadType, ct protocol.EvidenceContentType, max int64) protocol.UploadGrant {
-		return protocol.UploadGrant{Type: typ, URL: stalled.URL + "/" + string(typ) + "?sig=x", ContentType: ct, MaxBytes: max, ExpiresAt: protocol.FormatTime(exp)}
+	grant := func(typ protocol.EvidenceUploadType, ct protocol.EvidenceContentType, limit int64) protocol.UploadGrant {
+		return protocol.UploadGrant{Type: typ, URL: stalled.URL + "/" + string(typ) + "?sig=x", ContentType: ct, MaxBytes: limit, ExpiresAt: protocol.FormatTime(exp)}
 	}
 	ev := &protocol.EvidenceRequest{Capture: []protocol.EvidenceCapture{protocol.EvidenceCaptureBrowser}, Uploads: []protocol.UploadGrant{
 		grant(protocol.EvidenceUploadTypeScreenshot0, protocol.EvidenceContentTypeImagePng, 2<<20),

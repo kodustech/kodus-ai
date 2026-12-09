@@ -98,8 +98,10 @@ func TestStorePresentsTheCellCertificateOpenBaoRequires(t *testing.T) {
 	})
 
 	t.Run("the environment reader and the AppRole login present it too", func(t *testing.T) {
-		reader, err := NewOpenBaoReader(OpenBaoReaderConfig{Address: s.URL, Mount: "runtime-kv", Roots: cells.Pool(), ClientCertificate: cert,
-			Scope: SecretScope{OrganizationID: "org-a", EnvironmentID: "env-1"}, Token: func(context.Context) (string, error) { return "t", nil }})
+		reader, err := NewOpenBaoReader(OpenBaoReaderConfig{
+			Address: s.URL, Mount: "runtime-kv", Roots: cells.Pool(), ClientCertificate: cert,
+			Scope: SecretScope{OrganizationID: "org-a", EnvironmentID: "env-1"}, Token: func(context.Context) (string, error) { return "t", nil },
+		})
 		if err != nil {
 			t.Fatal(err)
 		}

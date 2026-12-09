@@ -18,7 +18,11 @@ func initializeData(t *testing.T, hcl, request string) map[string]string {
 	}
 	block := hcl[start:]
 	block = block[strings.Index(block, "data = {")+len("data = {"):]
-	block = block[:strings.Index(block, "}")]
+	end := strings.Index(block, "}")
+	if end < 0 {
+		t.Fatalf("no closing brace after data = { in the role HCL")
+	}
+	block = block[:end]
 	out := map[string]string{}
 	line := regexp.MustCompile(`^\s*([a-z_]+)\s*=\s*(.+?)\s*$`)
 	for _, l := range strings.Split(block, "\n") {

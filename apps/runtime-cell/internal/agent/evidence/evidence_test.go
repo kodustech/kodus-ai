@@ -97,7 +97,7 @@ func TestAnUploadKeepsToItsGrant(t *testing.T) {
 // policy (key, type, size range) before it stores a byte.
 func TestAFormGrantPostsItsFieldsThenTheFile(t *testing.T) {
 	var fields []string
-	var values = map[string]string{}
+	values := map[string]string{}
 	var file []byte
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))

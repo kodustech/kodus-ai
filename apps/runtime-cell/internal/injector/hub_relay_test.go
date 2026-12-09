@@ -64,7 +64,7 @@ func TestStoreReadsThroughTheHubRelay(t *testing.T) {
 		if err != nil {
 			return
 		}
-		cell := websocket.NetConn(context.Background(), ws, websocket.MessageBinary)
+		cell := websocket.NetConn(r.Context(), ws, websocket.MessageBinary)
 		up, err := net.Dial("tcp", baoAddr)
 		if err != nil {
 			_ = cell.Close()

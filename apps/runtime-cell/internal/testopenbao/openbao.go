@@ -186,7 +186,8 @@ func StartWithOptions(t testing.TB, o Options) *Bao {
 	node := func(t testing.TB, name, alias string) {
 		t.Helper()
 		t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rm", "-f", name).Run() })
-		args := []string{"run", "-d", "--name", name, "--network", network, "--network-alias", alias, "--ulimit", "core=0",
+		args := []string{
+			"run", "-d", "--name", name, "--network", network, "--network-alias", alias, "--ulimit", "core=0",
 			// The host user, so the 0600 key files stay unreadable to anyone else.
 			"--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
 			"-p", "127.0.0.1::8200",
