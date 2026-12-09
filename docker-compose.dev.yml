@@ -178,9 +178,6 @@ services:
             - RUN_SEEDS=${RUN_SEEDS:-true}
             - PYROSCOPE_SERVER_ADDRESS=${PYROSCOPE_SERVER_ADDRESS:-http://pyroscope:4040}
             - PYROSCOPE_HEAP_PROFILING=${PYROSCOPE_HEAP_PROFILING:-false}
-            # Kody Runtime reads (runs stream, cells, egress) and the LLM
-            # gateway's Run token. The dev secret is for local stacks only.
-            - RUNTIME_DATABASE_URL=postgres://${API_PG_DB_USERNAME}:${API_PG_DB_PASSWORD}@db_postgres:5432/kodus_runtime
             # The API reads the Runtime database with this URL only (there is no
             # fallback to the read-write one). scripts/runtime/dev-runtime-users.sh
             # makes a read-only role; a dev stack without it reads as the owner.

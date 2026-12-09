@@ -47,7 +47,7 @@ export class OpenBaoNotReachedError extends RuntimeSecretVaultUnavailableError {
     }
 }
 
-/** RUNTIME_OPENBAO_*; undefined when the address is not set (the screen says no store is configured). */
+/** API_RUNTIME_OPENBAO_*; undefined when the address is not set (the screen says no store is configured). */
 export function loadOpenBaoSecretVaultConfig(env: NodeJS.ProcessEnv = process.env): OpenBaoSecretVaultConfig | undefined {
     const address = env.API_RUNTIME_OPENBAO_ADDR?.trim();
     if (!address) return undefined;
