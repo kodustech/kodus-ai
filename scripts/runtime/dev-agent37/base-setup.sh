@@ -80,9 +80,9 @@ log "   the browser runner image (apps/runtime-cell/browser-runner: Playwright a
 docker build -q -t "$BROWSER" "$PKG/browser-runner" >/dev/null || die "the browser runner image did not build"
 
 log "5/8 the cell, by the installer: a fleet host, nothing enrolled, nothing started"
-args=(install --profile docker-gvisor --fleet-bootstrap "$BOOTSTRAP" --cell-bin-dir "$PKG/bin" --builder-trust --reinstall-runsc --workdir "$WORKDIR")
+args=(install --fleet-bootstrap "$BOOTSTRAP" --cell-bin-dir "$PKG/bin" --builder-trust --reinstall-runsc --workdir "$WORKDIR")
 [ "$DEV" = 0 ] || args+=(--dev-cell)
-(cd "$PKG/installer" && KODUS_CELL_SYSTEMD_RUN=/run/kodus-hostinit KODUS_RUNTIME_BUILDER_IMAGE="$BUILDER" KODUS_RUNTIME_BROWSER_IMAGE="$BROWSER" bash scripts/runtime/cell-host.sh "${args[@]}")
+(cd "$PKG/installer" && KODUS_RUNTIME_BUILDER_IMAGE="$BUILDER" KODUS_RUNTIME_BROWSER_IMAGE="$BROWSER" bash scripts/runtime/cell-host.sh "${args[@]}")
 
 log "6/8 the cell's arguments for this host"
 # The build state on the data disk (the root is an overlayfs: an overlay's upper layer cannot sit on it), the claims'
