@@ -932,6 +932,11 @@ export class SuiteEngine {
         return ctx.req.mode === 'ci' && shard !== undefined && ctx.prBuilderShard !== undefined && shard !== ctx.prBuilderShard && !ctx.ciBuildEach;
     }
 
+    /** CI mode's builder shard (10.3a): it pushes the PR image the other shards await; once every shard builds, nobody waits for it. */
+    private buildsPrImage(ctx: RunCtx, side: 'pr' | 'base', shard: number): boolean {
+        return ctx.req.mode === 'ci' && side === 'pr' && ctx.prBuilderShard === shard && !ctx.ciBuildEach;
+    }
+
     // ---- one shard
 
     private async driveShard(ctx: RunCtx, shard: ShardRun): Promise<void> {
@@ -968,6 +973,7 @@ export class SuiteEngine {
                 suiteRunId: req.suiteRunId,
                 shard: shard.shard,
                 ...this.prImageAsk(ctx, ctx.side, shard.shard),
+                ...(this.buildsPrImage(ctx, ctx.side, shard.shard) ? { buildsPrImage: true } : {}),
                 // A bot's PR side runs as a fork's: no org secret, no approved egress host.
                 ...(ctx.side === 'pr' && req.prAuthorIsBot === true ? { forkPullRequest: true } : {}),
             }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, ctx.side, shard.shard)));

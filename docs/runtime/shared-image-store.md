@@ -87,7 +87,7 @@ kind comes from the bound key, `candidate-pools.ts:50-66`):
 | setup (default branch only, S-52) | main, cache | main, cache |
 | template setup host (`template:<org>/<env>`) | main | cache (the cell exports only a claim the hub asked to seed, the default branch's) |
 | Run PR side / suite build claim | main, cache | `pr-<sha>` only |
-| suite shard (`suite:<org>/<run>/<n>`) | `pr-<sha>`, main | none |
+| suite shard (`suite:<org>/<run>/<n>`) | `pr-<sha>`, main | none; a CI suite's builder shard (`buildsPrImage`, PR side) writes `pr-<sha>` only |
 | main re-run host | main | none |
 
 **Credential rules:**

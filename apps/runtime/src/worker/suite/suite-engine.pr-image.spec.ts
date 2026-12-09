@@ -55,6 +55,8 @@ describe('a Run-mode suite and the PR image its PR side publishes', () => {
         const pr = ci.cell.acquires.filter((a) => a.ref.side === 'pr' && (a.shard ?? 0) < 60);
         expect(pr.filter((a) => !a.awaitPrImage).map((a) => a.shard)).toEqual([0]);
         expect(pr.filter((a) => a.awaitPrImage).map((a) => a.shard)).toEqual([1]);
+        // The builder asks to push the image its siblings await: without it no suite claim may write the PR repository (dev 2026-12-09).
+        expect(pr.filter((a) => a.buildsPrImage).map((a) => a.shard)).toEqual([0]);
         expect(out.firstPass.map((s) => s.status)).toEqual(Array(4).fill('passed'));
     });
 
@@ -63,6 +65,8 @@ describe('a Run-mode suite and the PR image its PR side publishes', () => {
         const out = await ci.engine.run(request({ mode: 'ci' }), ci.inputs());
         const shard1 = ci.cell.acquires.filter((a) => a.shard === 1);
         expect(shard1.map((a) => !!a.awaitPrImage)).toEqual([true, false]);
+        // Once every shard builds, nobody waits for an image: the fallback's own build is not pushed.
+        expect(shard1.some((a) => a.buildsPrImage)).toBe(false);
         expect(out.firstPass.map((s) => s.status)).toEqual(Array(4).fill('passed'));
     });
 

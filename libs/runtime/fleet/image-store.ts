@@ -114,6 +114,8 @@ export interface GrantScopeAsk {
     boundKey: string | null | undefined;
     side: 'base' | 'pr' | 'setup';
     sha: string;
+    /** A CI-mode suite's builder shard (e2e-suites.md 10.3a): its PR side writes the PR repository its sibling shards pull. */
+    buildsPrImage?: boolean;
 }
 
 /**
@@ -137,6 +139,7 @@ export function planGrant(ask: GrantScopeAsk, prefix: string): GrantRepo[] | nul
             // Both sides build the project and both read main's build cache; only the PR side writes (its own repository).
             return ask.side === 'pr' ? [repo('main', true, false), repo('cache', true, false), repo('pr', true, true)] : [repo('main', true, false), repo('cache', true, false)];
         case 'suite':
-            return [repo('pr', true, false), repo('main', true, false)];
+            // A shard reads the PR image another claim pushed; a CI suite's builder shard writes it (its own sha's PR repository only).
+            return [repo('pr', true, ask.side === 'pr' && ask.buildsPrImage === true), repo('main', true, false)];
     }
 }

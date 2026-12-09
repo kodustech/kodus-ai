@@ -680,6 +680,8 @@ min each while the 6 builds ran at once, before any spec ran. A Run-mode shard a
 
 - The first shard whose host came (`prBuilderShard`, the lowest ready shard) builds the PR side; the image store keeps the image
   it pushes (shared-image-store.md). The other shards ask with `awaitPrImage` and the suite's deadline, and pull it.
+- The builder's acquire carries `buildsPrImage`, the only thing that lets a suite claim write `pr-<sha>` (`planGrant`); without it no
+  pr-image row is started and the others wait out the suite's deadline (dev 2026-12-09, a Flows-only run: 19 shards, 30 min, `no_pr_image`).
 - A pool with no image store grants no wait: every shard builds, as before. Nothing else changes for such a pool.
 - The builder's image does not come (`PR image unavailable: <cause>`): that shard asks again without the wait and builds the PR
   itself, and so does every shard after it (`ciBuildEach`, log `suite.ci_pr_image_fallback`). In CI mode no spec ends `not_run`

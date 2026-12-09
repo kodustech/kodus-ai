@@ -112,6 +112,8 @@ export type StoreAsk = {
      * this (nor past SUITE_STAGE_HARD_MS from its start); absent, the hub's own cap (RUNTIME_PR_IMAGE_WAIT_SECONDS) bounds it.
      */
     prImageDeadlineAt?: number;
+    /** A CI-mode suite's builder shard (e2e-suites.md 10.3a): it builds the PR side and pushes the image its siblings await. */
+    buildsPrImage?: boolean;
 };
 
 /** How long a failed `builder_ended` row is given to be taken up again by a new builder before a waiting shard believes it. */
@@ -194,7 +196,7 @@ export class ImageStoreService {
                 this.deps.metrics.imageStoreGrant('no_provider');
                 return undefined;
             }
-            let repos = planGrant({ organizationId: req.organizationId, environmentId: req.environmentId, boundKey: session.boundKey, side: req.ref.side, sha: req.ref.sha }, provider.endpointFor(config).prefix);
+            let repos = planGrant({ organizationId: req.organizationId, environmentId: req.environmentId, boundKey: session.boundKey, side: req.ref.side, sha: req.ref.sha, ...(req.buildsPrImage === true && req.awaitPrImage !== true ? { buildsPrImage: true } : {}) }, provider.endpointFor(config).prefix);
             if (!repos) return undefined;
             // A Run's shard waits for its PR side's image before anything is minted: a refusal leaves no credential behind.
             let prImages: PrImage[] | undefined;

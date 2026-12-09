@@ -291,6 +291,23 @@ describe('a PR side that asks to push a sha whose image failed', () => {
     });
 });
 
+// dev 2026-12-09: a CI-mode suite (no Proof Run beside it) had no claim allowed to push: the builder shard got pr:r, no PR image row
+// was ever started, and its 19 siblings waited the suite's whole 30 min deadline for it ("no_pr_image").
+describe("a CI suite's builder shard", () => {
+    it('is granted the push, starts the PR image row, and its siblings take the image it pushes', async () => {
+        const ctx = setup({ start: FAR });
+        const builder = (await ctx.service.prepare(session, { ...ask, buildsPrImage: true }, { claimId: 'builder', cellId: 'cell-s' })) as PreparedImageStore | undefined;
+        expect(builder?.grant.repos.find((r) => r.scope === 'pr')).toMatchObject({ pull: true, push: true });
+        expect(await ctx.book.prImage('org', 'env', SHA)).toMatchObject({ state: 'pending', builderClaim: 'builder' });
+        ctx.onPoll((n) => {
+            if (n === 1) void ctx.service.onPushed({ claimId: 'builder', orgId: 'org', environmentId: 'env' } as never, { status: 'ok', images: [image] });
+        });
+        const sibling = (await ctx.service.prepare({ ...session, boundKey: 'suite:org/s1/1' }, { ...ask, awaitPrImage: true }, { claimId: 'shard-1', cellId: 'cell-s' })) as PreparedImageStore | undefined;
+        expect(sibling?.prImages).toEqual([{ fingerprint: image.fingerprint, digest: image.digest }]);
+        expect(sibling?.grant.repos.find((r) => r.scope === 'pr')).toMatchObject({ push: false });
+    });
+});
+
 describe('the push result the cell reports', () => {
     it('logs the reason the cell sent when the push failed', async () => {
         const ctx = setup({ start: FAR });
