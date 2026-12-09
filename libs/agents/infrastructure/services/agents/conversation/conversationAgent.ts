@@ -716,6 +716,10 @@ export class ConversationAgentProvider {
         }
 
         return connectMcpTools(servers, {
+            logContext: {
+                organizationId: organizationAndTeamData?.organizationId,
+                teamId: organizationAndTeamData?.teamId,
+            },
             onError: (error, serverName) => {
                 this.logger.warn({
                     message: `ConversationAgent: MCP server '${serverName}' failed to connect, continuing.`,
