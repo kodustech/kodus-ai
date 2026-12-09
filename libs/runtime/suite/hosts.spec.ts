@@ -1,4 +1,5 @@
 import { balanceSpecs } from './balance';
+import { sickShards } from './hosts';
 import { hostsToAsk, spreadOnto } from './hosts';
 
 const spec = (path: string, sizeBytes = 100) => ({ path, sizeBytes });
@@ -41,5 +42,17 @@ describe('spreading the specs over the hosts a suite run got', () => {
 
     it('with no host there is nothing to spread onto', () => {
         expect(spreadOnto(specs, stats, [])).toEqual([]);
+    });
+});
+
+describe('sickShards', () => {
+    const sig = 'emulator function "api" is not serving';
+    it('is a shard whose every reported spec failed with one signature', () => {
+        expect([...sickShards([{ shard: 1, status: 'failed', errorSignature: sig }, { shard: 1, status: 'failed', errorSignature: sig }, { shard: 2, status: 'failed', errorSignature: sig }, { shard: 2, status: 'passed' }])]).toEqual([1]);
+    });
+    it('is not a shard with one spec, mixed signatures, or a failure without a signature', () => {
+        expect(sickShards([{ shard: 1, status: 'failed', errorSignature: sig }]).size).toBe(0);
+        expect(sickShards([{ shard: 1, status: 'failed', errorSignature: sig }, { shard: 1, status: 'failed', errorSignature: 'other' }]).size).toBe(0);
+        expect(sickShards([{ shard: 1, status: 'failed' }, { shard: 1, status: 'failed' }]).size).toBe(0);
     });
 });

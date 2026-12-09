@@ -24,3 +24,22 @@ export function spreadOnto(specs: readonly SuiteSpecFile[], stats: SpecStats, ho
     const plan = balanceSpecs(specs, stats, shards.length);
     return plan.bins.map((bin, i) => ({ shard: shards[i], specs: bin.specs }));
 }
+
+/**
+ * The shards whose host looks broken rather than its specs: every spec it reported failed, at least `SICK_HOST_MIN_SPECS` of them,
+ * all with one error signature (dev 2026-12-09: a host whose emulator never served failed its 4 specs with `emulator function
+ * "store-api" is not serving`, while the same specs passed elsewhere). A re-run on that host only repeats the host, so the PR
+ * re-run of its specs goes to another shard's host, which holds the same PR build. Nothing is classified from this: a spec red
+ * on a healthy host is red as before.
+ */
+export const SICK_HOST_MIN_SPECS = 2;
+export function sickShards(results: ReadonlyArray<{ shard: number; status: string; errorSignature?: string }>): Set<number> {
+    const byShard = new Map<number, Array<{ status: string; errorSignature?: string }>>();
+    for (const r of results) byShard.set(r.shard, [...(byShard.get(r.shard) ?? []), r]);
+    const sick = new Set<number>();
+    for (const [shard, rs] of byShard) {
+        if (rs.length < SICK_HOST_MIN_SPECS || rs.some((r) => r.status !== 'failed' || !r.errorSignature)) continue;
+        if (new Set(rs.map((r) => r.errorSignature)).size === 1) sick.add(shard);
+    }
+    return sick;
+}

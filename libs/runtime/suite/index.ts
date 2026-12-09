@@ -16,7 +16,7 @@ export { planRepush } from './repush';
 export type { PreviousSuiteRun, RepushInput, RepushPlan } from './repush';
 export { FAIL_FAST_BATCH_SHARE, FAIL_FAST_MIN_BATCH, FAIL_FAST_RATIO, failFast, isEnvironmentFailure, orderBin, orderBins } from './order';
 export type { FailFastDecision, FailFastInput, OrderContext } from './order';
-export { hostsToAsk, spreadOnto } from './hosts';
+export { hostsToAsk, SICK_HOST_MIN_SPECS, sickShards, spreadOnto } from './hosts';
 export type { ShardSpecs } from './hosts';
 export { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_IDLE_POLL_MS, QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, pullSize, queueEntries, splitAtCap } from './queue';
 export type { QueueEntry } from './queue';

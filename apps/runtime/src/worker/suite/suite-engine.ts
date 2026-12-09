@@ -39,6 +39,7 @@ import {
     notRunCauseOf,
     SHARD_START_KEY,
     shardStartMs,
+    sickShards,
     shardTargetMs,
     spreadOnto,
     suiteDigestOf,
@@ -1928,14 +1929,20 @@ export class SuiteEngine {
         return { ran };
     }
 
-    /** The failed specs again on the PR, each on the shard host that ran it first (it holds the PR build): no new host, no build. */
+    /** The failed specs again on the PR, each on the shard host that ran it first (it holds the PR build), or another shard's host when that one looks broken (`sickShards`): no new host, no build. */
     private async prRerun(ctx: RunCtx, firstPass: readonly FirstPassSpec[], specs: readonly string[]): Promise<{ ran: Ran }> {
         const done = new Map<string, SpecResult>();
         const missing = new Map<string, 'not_run' | 'infra'>();
         const byShard = new Map<number, string[]>();
+        // A host that failed everything it ran the same way is not asked again: its specs go to the healthy shard hosts in turn.
+        const sick = sickShards(firstPass.filter((s) => s.result && s.shard !== FRESH_HOST_SHARD).map((s) => ({ shard: s.shard, status: s.status, ...(s.result!.errorSignature ? { errorSignature: s.result!.errorSignature } : {}) })));
+        const healthy = [...ctx.shards.values()].filter((sh) => sh.claimId && sh.shard !== FRESH_HOST_SHARD && !sick.has(sh.shard)).map((sh) => sh.shard);
+        let turn = 0;
         for (const spec of specs) {
-            const shard = firstPass.find((s) => s.spec === spec)?.shard;
-            if (shard !== undefined) byShard.set(shard, [...(byShard.get(shard) ?? []), spec]);
+            const first = firstPass.find((s) => s.spec === spec)?.shard;
+            if (first === undefined) continue;
+            const shard = sick.has(first) && healthy.length > 0 ? healthy[turn++ % healthy.length] : first;
+            byShard.set(shard, [...(byShard.get(shard) ?? []), spec]);
         }
         await Promise.all(
             [...byShard].map(async ([shard, list]) => {

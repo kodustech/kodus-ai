@@ -249,3 +249,20 @@ describe('the machine time a suite run records', () => {
         expect(stored?.rerunMs).toBe(0);
     });
 });
+
+describe('a shard host that failed everything it ran the same way', () => {
+    // 25 specs on 5 shards, dealt by size in path order: shard 0 holds 00, 05, 10, 15 and 20, and its environment failed them all alike.
+    const names = Array.from({ length: 25 }, (_, i) => `${String(i).padStart(2, '0')}.cy.ts`);
+    const sickOnes = names.filter((_, i) => i % 5 === 0);
+    const scenario = { specs: Object.fromEntries(names.map((n) => [n, sickOnes.includes(n) ? { pr: [{ fail: 'emulator function "api" is not serving (GET /healthz)' }, 'pass' as const] } : {}])) } satisfies FakeSuiteWorld;
+
+    it('has its specs re-run on the other shards hosts, so the host is not taken for the PR', async () => {
+        const w = world(scenario, { cfg: { maxShards: 5 } });
+        const out = await w.run();
+        const firstHost = w.cell.starts.find((s) => s.specs.includes(sickOnes[0]))!.claimId;
+        const reruns = w.cell.starts.filter((s) => s.specs.some((x) => sickOnes.includes(x))).slice(1);
+        expect(reruns.length).toBeGreaterThan(0);
+        expect(reruns.every((s) => s.claimId !== firstHost)).toBe(true);
+        for (const s of sickOnes) expect(classOf(out)[s]).toBe('flaky');
+    });
+});
