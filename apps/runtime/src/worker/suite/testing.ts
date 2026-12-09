@@ -494,6 +494,10 @@ export interface FakeSuiteWorld {
     log?: string;
     /** What the runner spends before each spec beyond the spec's own duration (the browser start): the report's duration does not count it. */
     overheadMs?: number;
+    /** Pads every report file by this many bytes, past the exec's 16 KiB stdout cap. */
+    reportPadBytes?: number;
+    /** What the runner spends once per command before its first spec (verify, browser, app warm-up): the report counts none of it. */
+    startMs?: number;
     /** An acquire this answers a number for takes that long to be ready (a slow boot of the PR build on its host). */
     acquireDelayMs?: (req: AcquireRequest) => number | undefined;
     /** The recipe's expose list, as every claim's manifest carries it (the ports the suite container forwards to localhost). */
@@ -627,9 +631,17 @@ export class FakeSuiteCell {
             return ok('');
         }
         if (req.stepId.includes(':read:')) {
-            const path = /cat -- '([^']+)'/.exec(req.command)?.[1] ?? '';
-            const body = this.xml.get(`${claimId}|${path}`);
-            return body === undefined ? { stepId: req.stepId, exitCode: 1, stdout: '', stderr: 'no such file', truncated: false, durationMs: 1, transport: 'ok' } : ok(body);
+            const path = /'([^']+)'/.exec(req.command)?.[1] ?? '';
+            const stored = this.xml.get(`${claimId}|${path}`);
+            if (stored === undefined) return { stepId: req.stepId, exitCode: 1, stdout: '', stderr: 'no such file', truncated: false, durationMs: 1, transport: 'ok' };
+            // A report padded past the exec's stdout cap, as a spec with long errors writes.
+            const body = Buffer.from(this.world.reportPadBytes ? `<!--${'é'.repeat(this.world.reportPadBytes / 2)}-->${stored}` : stored, 'utf8');
+            const cap = 16_384;
+            const out = (text: string): StepResult => (text.length > cap ? { ...ok(text.slice(0, cap)), truncated: true } : ok(text));
+            if (req.command.startsWith('wc -c')) return ok(String(body.length));
+            const chunk = /^tail -c \+(\d+) .* head -c (\d+) \| base64/.exec(req.command);
+            if (chunk) return out(body.subarray(Number(chunk[1]) - 1, Number(chunk[1]) - 1 + Number(chunk[2])).toString('base64'));
+            return out(body.toString('utf8'));
         }
         if (this.lost.has(claimId)) return { stepId: req.stepId, exitCode: -1, stdout: '', stderr: '', truncated: false, durationMs: 0, transport: 'lost' };
         if (!proc) return ok(['state=dead', 'log:'].join('\n'));
@@ -654,7 +666,7 @@ export class FakeSuiteCell {
         const side = claim.side === 'pr' ? 'pr' : 'main';
         const now = this.clock.now();
         const proc: FakeProcess = { startedAt: now, exitAt: 0, exitCode: 0, files: [] };
-        let t = 0;
+        let t = this.world.startMs ?? 0;
         for (const spec of specs) {
             const plan = this.world.specs[spec] ?? {};
             const sequence = plan[side] ?? ['pass'];

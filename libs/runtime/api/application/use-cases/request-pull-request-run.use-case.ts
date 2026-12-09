@@ -73,7 +73,7 @@ export class RequestPullRequestRunUseCase {
         private readonly requests: RuntimeRunRequestBuilder,
         private readonly enqueuer: RuntimeRunEnqueuer,
         @Inject(RUNTIME_API_CONFIG)
-        private readonly config: Pick<RuntimeApiConfig, 'runTokenSecret'>,
+        private readonly config: Pick<RuntimeApiConfig, 'runTokenSecret' | 'askedRunsPerPrDay'>,
         // Required by Nest; made without it (the older tests), a repository's environment is the one it is the primary of.
         @Inject(RuntimeEnvironmentMembers)
         private readonly members?: RuntimeEnvironmentMembers,
@@ -158,8 +158,8 @@ export class RequestPullRequestRunUseCase {
                 continue;
             }
             // One daily count with `@kody runtime` and Run again, per pull request and environment.
-            if (await askedRunsReached(this.runs, key, m.env.environmentId)) {
-                if (ready.length === 1) throw askedRunsReachedError();
+            if (await askedRunsReached(this.runs, key, m.env.environmentId, this.config.askedRunsPerPrDay)) {
+                if (ready.length === 1) throw askedRunsReachedError(this.config.askedRunsPerPrDay);
                 continue;
             }
             const sameSha = ofThis(await this.runs.list({ ...key, limit: 200 }));

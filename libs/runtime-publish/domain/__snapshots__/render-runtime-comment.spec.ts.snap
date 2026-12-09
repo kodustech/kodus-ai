@@ -48,7 +48,7 @@ exports[`renderReportComment (screen 7) renders findings, what could not be test
 **Findings**
 
 - Confirmed 1 review suggestion: \`POST /orders\`.
-- ❌ **Regression** \`POST /orders\`: 400 on main, 500 on this PR. [Command and output](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
+- ❌ **Regression** \`POST /orders\`: main answered 400 Bad Request, this PR 500 Internal Server Error. In plain words, a request that main handles now fails on the server with this PR: the changed code throws or leaves an error unhandled. Likely cause: this PR's change to the code behind this route. [Command and output](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
 
 <details><summary>Prompt to fix with AI</summary>
 

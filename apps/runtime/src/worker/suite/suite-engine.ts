@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { cleanMainExecution } from './pg-suite-main-results';
 import type { PgSuiteQuarantine } from './pg-suite-quarantine';
 import { SUITE_ARTIFACT_BUDGET_BYTES } from '@libs/runtime/contracts/evidence';
+import { SUITE_MAIN_RERUN_HOSTS } from '@libs/runtime/protocol/recipe';
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 import { type AcquireRequest, type Blocked, type Claim, type EnvironmentRuntime, isBlocked, prImageUnavailableMessage } from '@libs/runtime/environment';
 import type { EnvError, StepResult } from '@libs/runtime/environment';
@@ -28,6 +29,7 @@ import {
     parseMochawesome,
     perSpecOverheadMs,
     planReruns,
+    pullSize,
     QUEUE_IDLE_POLL_MS,
     batchCapMs,
     splitAtCap,
@@ -35,6 +37,8 @@ import {
     type Rerun,
     shardCount,
     notRunCauseOf,
+    SHARD_START_KEY,
+    shardStartMs,
     shardTargetMs,
     spreadOnto,
     suiteDigestOf,
@@ -283,6 +287,10 @@ const causeLine = (x: { signature: string; message: string }): string => `${x.si
 /** The service a workload_state signature names (`app:oom_killed:137:0` is `app`); the claim's own cgroup count and the cell's cap notices are the claim's. */
 const workloadServiceOf = (signature: string): string => /^([A-Za-z0-9._-]+):(?:oom_killed|exited|restarting|restarted):/.exec(signature)?.[1] ?? 'claim';
 const READ_TIMEOUT_MS = 60_000;
+/** One chunk of a result file larger than an exec's 16 KiB stdout: its base64 (16 000 characters) fits the cap. */
+export const RESULT_CHUNK_BYTES = 12_000;
+/** The largest result file read in chunks (about 90 reads). */
+export const RESULT_FILE_MAX_BYTES = 1024 * 1024;
 /** The read of a down service's memory facts is short: the service may be hung. */
 const DIAGNOSTICS_TIMEOUT_MS = 10_000;
 /** How long a shard's command waits for the services the suite container forwards to localhost to answer, and the pause between two probes. */
@@ -292,7 +300,22 @@ const FORWARD_POLL_MS = 5_000;
 export const RERUN_TIMEOUT_MS = 12 * 60_000;
 /** The extra hosts of a run, beside the plan's shards 0..N-1: the fresh host an infra or unrun spec is retried on, and the template host of main. */
 export const FRESH_HOST_SHARD = 62;
+/** The first of main's re-run hosts; the others follow it (63..63 + SUITE_MAIN_RERUN_HOSTS - 1). */
 export const MAIN_HOST_SHARD = 63;
+
+/**
+ * Main's failed specs split over at most SUITE_MAIN_RERUN_HOSTS hosts, balanced by their stored durations (by size before any is
+ * stored), never a host with nothing to run. Specs the run did not list keep their own group at the end, one per host.
+ */
+export function mainRerunGroups(specs: readonly string[], listed: readonly SuiteSpecFile[], stats: SpecStats): string[][] {
+    const hosts = Math.max(1, Math.min(SUITE_MAIN_RERUN_HOSTS, specs.length));
+    const wanted = new Set(specs);
+    const files = listed.filter((f) => wanted.has(f.path));
+    const known = new Set(files.map((f) => f.path));
+    const groups: string[][] = balanceSpecs(files, stats, hosts).bins.map((b) => [...b.specs]);
+    specs.filter((s) => !known.has(s)).forEach((s, i) => groups[i % hosts].push(s));
+    return groups.filter((g) => g.length > 0);
+}
 /** Attempts to get a main host before main is given up on (9.5). */
 const MAIN_HOST_ATTEMPTS = 2;
 /** A spec path the engine puts in a command: no character the shell would read. */
@@ -394,11 +417,16 @@ interface ShardRun {
     /** When the shard's claim turned ready, and when its last result was read: the wall time the stats learn each spec's cost from. */
     startedAt?: number;
     lastResultAt?: number;
+    /** When the shard's first results were read, and the durations they reported: the shard's start (`shardStartMs`) is what came before them. */
+    firstResultAt?: number;
+    firstDurationsMs?: number[];
     /** The claim was refused: its specs stay up for the siblings, and are `infra` if none takes them. */
     blocked?: boolean;
 }
 
 interface RunCtx {
+    /** How much one pull takes (`pullSize`): the shard's share of the run, so a shard starts its runner once. Absent: the queue's defaults. */
+    pull?: { targetMs: number; maxSpecs: number };
     quarantined?: Awaited<ReturnType<PgSuiteQuarantine['quarantined']>>;
     /** The last moment the run waits in the fleet's queue, set by its first host wait: one bound for the whole run, not one per wait. */
     queueUntil?: number;
@@ -477,6 +505,21 @@ interface RunCtx {
 /** The test's last failed attempt as a signature: what makes two failures "the same". */
 const signatureOf = (t: TestResult) => errorSignature([...t.attempts].reverse().find((a) => a.status === 'failed')?.error);
 
+/** A Mocha hook's report title (`… "before each" hook for "…"`, `"after all" hook: name for "…"`): the runner names a hook only when it fails. */
+const HOOK_TITLE = /"(?:before|after) (?:each|all)" hook/;
+
+/**
+ * What a re-run says of a failed test its spec reported without it. The runner names a hook only when it fails, and a failed hook
+ * replaces the tests it stops: a failed hook in the re-run is the test failing there (the spec is red before reaching it, dev
+ * 2026-12-09: main's `"before each" hook: … for "<test>"` against the PR's `<test>`); with none, a hook from the first pass
+ * passed this time, and a test is genuinely missing (`not_run`).
+ */
+export function missingTestRerun(title: string, tests: readonly TestResult[]): Rerun {
+    const hook = tests.find((x) => x.status === 'failed' && HOOK_TITLE.test(x.title));
+    if (hook) return { result: 'failed', errorSignature: signatureOf(hook), timedOut: false };
+    return HOOK_TITLE.test(title) ? { result: 'passed' } : { result: 'not_run' };
+}
+
 /** Reasons that are no loss of evidence: a passed spec's files are never kept, and a file of no spec is no spec's. */
 const NOT_A_LOSS = new Set(['passed_spec', 'unattributed']);
 
@@ -539,7 +582,7 @@ export class SuiteEngine {
             side,
             sha: side === 'base' ? req.mainSha : (req.prSha as string),
             ...(this.d.quarantine ? { quarantined: await this.d.quarantine.quarantined(req) } : {}),
-            stats: await this.d.stats.read({ organizationId: req.organizationId, environmentId: req.environmentId }, inputs.specs.map((s) => s.path)),
+            stats: await this.d.stats.read({ organizationId: req.organizationId, environmentId: req.environmentId }, [...inputs.specs.map((s) => s.path), SHARD_START_KEY]),
             shards: new Map(),
             claims: [],
             demandShards: new Set(),
@@ -624,7 +667,7 @@ export class SuiteEngine {
         // for an hour, and other orgs' Runs ended in `capacity`. Alone on the pool, the share is the whole pool.
         const ceiling = async (read: (() => Promise<number | undefined>) | undefined) => (await read?.().catch((e: unknown) => { degrade('suite_demand', e); return undefined; })) ?? Number.MAX_SAFE_INTEGER;
         const headroom = Math.min((await this.d.headroom?.()) ?? Number.MAX_SAFE_INTEGER, await ceiling(this.d.demand.maxHosts?.bind(this.d.demand)), await ceiling(this.d.demand.fairShare?.bind(this.d.demand)));
-        // The stored times are the wall time a spec costs a shard, the runner's own start included (stats are learned that way, see `conclude`).
+        // The stored times are the wall time a spec costs a shard after the runner started; the start itself is stored once per shard (SHARD_START_KEY, see `wallObservations`).
         const timeLeftMs = inputs.deadlineAt !== undefined ? inputs.deadlineAt - clockNow(this.d) : undefined;
         const wanted = shardCount({
             totalMs: estimateTotalMs(inputs.specs, ctx.stats),
@@ -632,8 +675,11 @@ export class SuiteEngine {
             headroom,
             specCount: inputs.specs.length,
             targetShardMs: shardTargetMs({ shardTimeoutMs: inputs.config.shardTimeoutMs, ...(timeLeftMs !== undefined ? { timeLeftMs } : {}) }),
+            ...(ctx.stats[SHARD_START_KEY] ? { startMs: ctx.stats[SHARD_START_KEY].p50Ms } : {}),
         });
         const asked = hostsToAsk(wanted, headroom);
+        // Only a measured runner start makes a pull worth its share: without one, small pulls balance better and cost nothing more.
+        if (ctx.stats[SHARD_START_KEY]) ctx.pull = pullSize({ totalMs: estimateTotalMs(inputs.specs, ctx.stats), shards: asked, specCount: inputs.specs.length });
         const shards = Array.from({ length: asked }, (_, i) => i);
         const first = balanceSpecs(inputs.specs, ctx.stats, asked);
         await this.d.runs.savePlan(req.organizationId, req.suiteRunId, first.bins.map((b, i) => ({ shard: i, specs: b.specs })));
@@ -784,9 +830,9 @@ export class SuiteEngine {
     }
 
     /** The shards whose host is up; waits until each asked shard is up or failed, or the wait runs out. */
-    private async waitForHosts(ctx: RunCtx, asked: readonly number[], own = false): Promise<number[]> {
+    private async waitForHosts(ctx: RunCtx, asked: readonly number[], own = false, giveUp?: AbortSignal): Promise<number[]> {
         const started = this.d.clock.now();
-        const ready = await this.waitForHostsInner(ctx, asked, own);
+        const ready = await this.waitForHostsInner(ctx, asked, own, giveUp);
         ctx.hostWaitMs += Math.max(0, this.d.clock.now() - started);
         return ready;
     }
@@ -796,7 +842,7 @@ export class SuiteEngine {
      * against the first pass's bound: that bound had passed by the re-runs of a long suite, so main's host was given up on before
      * its first status read and every failure stayed unconfirmed (dev 2026-12-08, suite 3c025dc4).
      */
-    private async waitForHostsInner(ctx: RunCtx, asked: readonly number[], own = false): Promise<number[]> {
+    private async waitForHostsInner(ctx: RunCtx, asked: readonly number[], own = false, giveUp?: AbortSignal): Promise<number[]> {
         const { clock } = this.d;
         // A queue that never gave the run any host is not waited out a second time by a later host.
         const hard = ctx.inputs.deadlineAt ?? (own && ctx.hadHost ? clock.now() + QUEUE_WAIT_MS : (ctx.queueUntil ??= clock.now() + QUEUE_WAIT_MS));
@@ -808,6 +854,7 @@ export class SuiteEngine {
                 ctx.lastHostWait = { code: 'cancelled', detail: 'the run was cancelled while it waited for a host' };
                 return [];
             }
+            if (giveUp?.aborted) return [];
             const waiting = asked.filter((s) => waitingHost(state(s)));
             // Every shard still waiting is in the fleet's queue: the host wait has not begun, so it restarts from now.
             if (waiting.length > 0 && waiting.every((s) => state(s) === 'queued')) deadline = Math.min(Math.max(deadline, clock.now() + HOST_WAIT_MS), hard);
@@ -823,11 +870,11 @@ export class SuiteEngine {
     }
 
     /** One more host beside the plan's (the fresh host, main's): its demand row, its wait, its claim. Undefined when it did not come or was blocked. */
-    private async extraHost(ctx: RunCtx, shard: number, side: 'pr' | 'base', sha: string, attempt: number): Promise<string | undefined> {
+    private async extraHost(ctx: RunCtx, shard: number, side: 'pr' | 'base', sha: string, attempt: number, bound?: { until: number; giveUp: AbortSignal }): Promise<string | undefined> {
         const { req } = ctx;
         ctx.demandShards.add(shard);
         await this.requestDemand(ctx, [shard]);
-        if (!(await this.waitForHosts(ctx, [shard], true)).includes(shard) || this.cancelled(ctx)) return undefined;
+        if (!(await this.waitForHosts(ctx, [shard], true, bound?.giveUp)).includes(shard) || this.cancelled(ctx) || bound?.giveUp.aborted) return undefined;
         const stopKeeping = this.watchClaimWait(ctx, shard, `suite:${req.suiteRunId}:${shard}:${attempt}`);
         const acquiring = acquireSuiteClaim(this.d.env, {
             organizationId: req.organizationId,
@@ -839,9 +886,9 @@ export class SuiteEngine {
             suiteRunId: req.suiteRunId,
             shard,
             ...this.prImageAsk(ctx, side),
-        }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, side)));
-        // A cancel does not wait for the hub's answer (the PR build may hold it for the whole deadline): released when it comes.
-        const cancel = this.cancelWait(ctx);
+        }, this.d.clock, Math.min(this.claimDeadline(ctx, this.awaitsPrImage(ctx, side)), bound?.until ?? Infinity));
+        // A cancel (or the caller giving up) does not wait for the hub's answer (the PR build may hold it for the whole deadline): released when it comes.
+        const cancel = this.cancelWait(ctx, bound?.giveUp);
         const claim = await Promise.race([acquiring, cancel.cancelled]).finally(() => {
             cancel.stop();
             stopKeeping();
@@ -1141,7 +1188,7 @@ export class SuiteEngine {
             const left = Math.min(inputs.config.shardTimeoutMs - (clock.now() - (shard.startedAt ?? clock.now())), (inputs.deadlineAt ?? Infinity) - clock.now());
             if (left <= 0) return;
             await q.requeueExpired(org, req.suiteRunId, new Date(clock.now()));
-            const batch = await q.claimNext({ organizationId: org, suiteRunId: req.suiteRunId, shard: shard.shard, now: new Date(clock.now()), ...(this.collectsCoverage(ctx) ? { maxSpecs: 1 } : {}) });
+            const batch = await q.claimNext({ organizationId: org, suiteRunId: req.suiteRunId, shard: shard.shard, now: new Date(clock.now()), ...(ctx.pull ? ctx.pull : {}), ...(this.collectsCoverage(ctx) ? { maxSpecs: 1 } : {}) });
             if (batch.length === 0) {
                 const c = await q.counts(org, req.suiteRunId);
                 // Nothing is queued any more: a shard whose claim is still booting is not waited for.
@@ -1453,6 +1500,32 @@ export class SuiteEngine {
         return out;
     }
 
+    /**
+     * One result file's text. An exec keeps 16 KiB of stdout (the cell's kodyexec cap), and a report with long errors is larger
+     * (a failed `cy.click()` prints the element's HTML for every attempt): such a file was dropped at every poll and its spec
+     * ended `not_run` though it ran (dev 2026-12-09, a 4-test spec never reported in 14 runs). A truncated read is read again in
+     * base64 chunks that fit the cap, up to RESULT_FILE_MAX_BYTES. Undefined: not readable yet (tried again at the next poll).
+     */
+    private async readResultFile(ctx: RunCtx, col: Collector, f: string, key: string): Promise<string | undefined> {
+        const exec = (command: string) => this.execIn(ctx.inputs.config).exec(col.claimId, { stepId: `${key}:read:${++col.reads}`, command, ...(ctx.inputs.config.cwd ? { cwd: ctx.inputs.config.cwd } : {}), timeoutMs: READ_TIMEOUT_MS });
+        const r = await exec(`cat -- ${quote(f)}`);
+        if (!answered(r) || r.exitCode !== 0) return undefined;
+        if (!r.truncated) return r.stdout;
+        const size = await exec(`wc -c < ${quote(f)}`);
+        const bytes = answered(size) && size.exitCode === 0 ? Number.parseInt(size.stdout.trim(), 10) : NaN;
+        if (!Number.isFinite(bytes) || bytes > RESULT_FILE_MAX_BYTES) {
+            degrade('suite_artifacts', new Error(`result file unreadable or over ${RESULT_FILE_MAX_BYTES} bytes: ${Number.isFinite(bytes) ? bytes : 'size unknown'}`), { claimId: col.claimId });
+            return undefined;
+        }
+        const parts: Buffer[] = [];
+        for (let at = 0; at < bytes; at += RESULT_CHUNK_BYTES) {
+            const c = await exec(`tail -c +${at + 1} -- ${quote(f)} | head -c ${RESULT_CHUNK_BYTES} | base64 | tr -d '\\n'`);
+            if (!answered(c) || c.exitCode !== 0 || c.truncated) return undefined;
+            parts.push(Buffer.from(c.stdout.trim(), 'base64'));
+        }
+        return Buffer.concat(parts).toString('utf8');
+    }
+
     /** Reads the result files not read yet, parses them and stores each spec's result. A file that cannot be read or parsed yet is tried again at the next poll. */
     private async ingest(ctx: RunCtx, col: Collector, files: readonly string[], key: string): Promise<void> {
         const fresh: SpecResult[] = [];
@@ -1460,11 +1533,11 @@ export class SuiteEngine {
         const deaths: { read?: Promise<string | undefined> } = {};
         for (const f of files) {
             if (col.seen.has(f)) continue;
-            const r = await this.execIn(ctx.inputs.config).exec(col.claimId, { stepId: `${key}:read:${++col.reads}`, command: `cat -- ${quote(f)}`, ...(ctx.inputs.config.cwd ? { cwd: ctx.inputs.config.cwd } : {}), timeoutMs: READ_TIMEOUT_MS });
-            if (!answered(r) || r.exitCode !== 0 || r.truncated) continue;
+            const text = await this.readResultFile(ctx, col, f, key);
+            if (text === undefined) continue;
             let parsed: SpecResult[];
             try {
-                parsed = f.endsWith('.json') ? parseMochawesome(r.stdout) : parseJUnit(r.stdout);
+                parsed = f.endsWith('.json') ? parseMochawesome(text) : parseJUnit(text);
             } catch (e) {
                 // Tried again at the next poll; counted so a result file that never parses is seen.
                 degrade('suite_artifacts', e, { claimId: col.claimId });
@@ -1491,7 +1564,13 @@ export class SuiteEngine {
         }
         if (fresh.length === 0) return;
         const first = col.phase === 'shard' && col.shard !== FRESH_HOST_SHARD ? ctx.shards.get(col.shard) : undefined;
-        if (first) first.lastResultAt = this.d.clock.now();
+        if (first) {
+            first.lastResultAt = this.d.clock.now();
+            if (first.firstResultAt === undefined) {
+                first.firstResultAt = first.lastResultAt;
+                first.firstDurationsMs = fresh.map((r) => r.durationMs);
+            }
+        }
         await this.d.runs.recordResults(ctx.req.organizationId, ctx.req.suiteRunId, { phase: col.phase, shard: col.shard }, fresh.map((r) => ({ spec: r.spec, status: r.status, durationMs: r.durationMs, ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests })));
         await this.checkFailFast(ctx, col, key);
     }
@@ -1626,8 +1705,8 @@ export class SuiteEngine {
     }
 
     /** Settles 'cancelled' once the run is cancelled (its input signal, or halted by a row ended by hand); `stop` drops the listeners. */
-    private cancelWait(ctx: RunCtx): { cancelled: Promise<'cancelled'>; stop: () => void } {
-        const signals = [ctx.inputs.signal, ctx.halted.signal].filter((x): x is AbortSignal => !!x);
+    private cancelWait(ctx: RunCtx, also?: AbortSignal): { cancelled: Promise<'cancelled'>; stop: () => void } {
+        const signals = [ctx.inputs.signal, ctx.halted.signal, also].filter((x): x is AbortSignal => !!x);
         let stop = () => undefined as void;
         const cancelled = new Promise<'cancelled'>((resolve) => {
             if (signals.some((s) => s.aborted)) return resolve('cancelled');
@@ -1710,9 +1789,14 @@ export class SuiteEngine {
         const infraWas = new Map(unreported.filter((s) => s.status === 'infra').map((s) => [s.spec, s]));
         // It runs beside the PR and main re-runs, never before them: a cold host boots for tens of minutes (dev 2026-12-08: one infra
         // spec held the re-runs 23 min). A spec it finds failing is a failure without a re-run of its own.
-        const freshRun = unreported.length > 0 ? this.freshHostPass(ctx, unreported.map((s) => s.spec)) : undefined;
+        // Its host gets no more than the re-runs' own cap, from now, to come: a fresh host that must build the PR side itself (no PR image) took
+        // 21 minutes for one spec and held the result 12 minutes past both re-runs (dev 2026-12-09). Given up, its specs stay not_run.
+        const freshUntil = this.d.clock.now() + RERUN_TIMEOUT_MS;
+        const giveUp = new AbortController();
+        const freshBound = { until: freshUntil, giveUp: giveUp.signal, claimed: false };
+        const freshRun = unreported.length > 0 ? this.freshHostPass(ctx, unreported.map((s) => s.spec), freshBound) : undefined;
         // Awaited after the re-runs; a throw meanwhile is not an unhandled rejection.
-        freshRun?.catch(() => undefined);
+        freshRun?.catch((e: unknown) => degrade('suite_fresh_host', e));
 
         // The failures of the first pass: tests that failed. The re-runs are planned from these alone.
         const failures: SuiteFailure[] = [];
@@ -1755,7 +1839,17 @@ export class SuiteEngine {
             main = mainSide.state === 'ran' ? { state: 'ran', results: this.rerunsOf(mainWanted, mainSide.ran, mainSide.ran.done.size === 0 && mainSide.ran.missing.size > 0) } : { state: mainSide.state };
         }
 
-        const fresh = freshRun ? await freshRun : undefined;
+        let fresh: Awaited<NonNullable<typeof freshRun>> = undefined;
+        if (freshRun) {
+            let settledRun = false;
+            void freshRun.finally(() => (settledRun = true)).catch((e: unknown) => degrade('suite_fresh_host', e));
+            // Only a host still on its way is held to the cap: a spec that started runs to the shard timeout, as on any shard.
+            // With no re-run there is nothing else to report, so its host is simply waited for.
+            while (rerunSpecs.size > 0 && !settledRun && !freshBound.claimed && this.d.clock.now() < freshUntil && !this.cancelled(ctx)) await this.d.clock.sleep(HOST_POLL_MS);
+            // Past its cap a claim still on its way is released when it comes.
+            if (rerunSpecs.size > 0) giveUp.abort();
+            fresh = await freshRun;
+        }
         if (fresh) {
             for (const entry of firstPass) {
                 const r = fresh.ran.done.get(entry.spec);
@@ -1821,9 +1915,10 @@ export class SuiteEngine {
     }
 
     /** The specs that never reported, once more, on a host of their own that holds the PR build. */
-    private async freshHostPass(ctx: RunCtx, specs: readonly string[]): Promise<{ ran: Ran } | undefined> {
+    private async freshHostPass(ctx: RunCtx, specs: readonly string[], bound?: { until: number; giveUp: AbortSignal; claimed: boolean }): Promise<{ ran: Ran } | undefined> {
         const at = this.d.clock.now();
-        const claimId = await this.extraHost(ctx, FRESH_HOST_SHARD, ctx.side, ctx.sha, 0);
+        const claimId = await this.extraHost(ctx, FRESH_HOST_SHARD, ctx.side, ctx.sha, 0, bound);
+        if (bound && claimId) bound.claimed = true;
         const runnable = specs.filter((s) => SPEC_SAFE.test(s));
         if (!claimId || runnable.length === 0) return undefined;
         const ran = await this.runSpecs(ctx, { claimId, shard: FRESH_HOST_SHARD }, 'shard', runnable, `${ctx.req.suiteRunId}-${FRESH_HOST_SHARD}`, { timeoutMs: ctx.inputs.config.shardTimeoutMs, crashRetries: 0, clear: false });
@@ -1855,7 +1950,12 @@ export class SuiteEngine {
         return { ran: { done, missing } };
     }
 
-    /** The failed specs on main: a template host, no build. No template, or no host in two attempts, and main is not waited for (9.5). */
+    /**
+     * The failed specs on main: template hosts, no build. They are spread over up to SUITE_MAIN_RERUN_HOSTS hosts side by side
+     * (extra shards MAIN_HOST_SHARD and after it), balanced by the stored durations, so a long list never runs one spec after the
+     * other into the re-run cap. No template, or no host in two attempts for any of them, and main is not waited for (9.5); a
+     * group whose host did not come leaves its specs `infra`.
+     */
     private async mainRerun(ctx: RunCtx, specs: readonly string[]): Promise<{ state: 'ran'; ran: Ran } | { state: 'template_missing' } | { state: 'no_host' }> {
         const { req } = ctx;
         // A spec main already answered for this suite (the merge base first, then the template's commit) needs no host.
@@ -1863,18 +1963,35 @@ export class SuiteEngine {
         const toRun = specs.filter((s) => !stored.has(s));
         if (toRun.length === 0) return { state: 'ran', ran: { done: stored, missing: new Map() } };
         if (this.d.templates && !(await this.d.templates.hasReady(req.organizationId, req.environmentId))) return { state: 'template_missing' };
+        const groups = mainRerunGroups(toRun, ctx.inputs.specs, ctx.stats);
+        const ran = await Promise.all(groups.map((group, i) => this.mainRerunOn(ctx, MAIN_HOST_SHARD + i, group)));
+        if (ran.every((r) => r === undefined)) return { state: 'no_host' };
+        const done = new Map<string, SpecResult>();
+        const missing = new Map<string, 'not_run' | 'infra'>();
+        groups.forEach((group, i) => {
+            const r = ran[i];
+            if (!r) return void group.forEach((spec) => missing.set(spec, 'infra'));
+            for (const [k, v] of r.done) done.set(k, v);
+            for (const [k, v] of r.missing) missing.set(k, v);
+        });
+        await this.recordMain(ctx, 'rerun', req.mainSha, [...done.values()], groups.filter((_, i) => ran[i]).flat());
+        for (const [spec, r] of stored) done.set(spec, r);
+        return { state: 'ran', ran: { done, missing } };
+    }
+
+    /** One group of main's re-run on its own template host: two attempts to get the host, then the specs in its claim. */
+    private async mainRerunOn(ctx: RunCtx, shard: number, specs: readonly string[]): Promise<Ran | undefined> {
+        const { req } = ctx;
         for (let attempt = 0; attempt < MAIN_HOST_ATTEMPTS; attempt++) {
             const at = this.d.clock.now();
-            const claimId = await this.extraHost(ctx, MAIN_HOST_SHARD, 'base', req.mainSha, attempt);
+            const claimId = await this.extraHost(ctx, shard, 'base', req.mainSha, attempt);
             if (!claimId) continue;
-            const ran = await this.runSpecs(ctx, { claimId, shard: MAIN_HOST_SHARD }, 'rerun_main', toRun, `${req.suiteRunId}-${MAIN_HOST_SHARD}`, { timeoutMs: RERUN_TIMEOUT_MS, crashRetries: 0, clear: false });
+            const ran = await this.runSpecs(ctx, { claimId, shard }, 'rerun_main', specs, `${req.suiteRunId}-${shard}`, { timeoutMs: RERUN_TIMEOUT_MS, crashRetries: 0, clear: false });
             ctx.hostMs.rerun += Math.max(0, this.d.clock.now() - at);
-            await this.recordMissing(ctx, 'rerun_main', [{ shard: MAIN_HOST_SHARD, missing: ran.missing, ...(ran.cause ? { cause: ran.cause } : {}) }]);
-            await this.recordMain(ctx, 'rerun', req.mainSha, [...ran.done.values()], toRun);
-            for (const [spec, r] of stored) ran.done.set(spec, r);
-            return { state: 'ran', ran };
+            await this.recordMissing(ctx, 'rerun_main', [{ shard, missing: ran.missing, ...(ran.cause ? { cause: ran.cause } : {}) }]);
+            return ran;
         }
-        return { state: 'no_host' };
+        return undefined;
     }
 
     /** The results main already holds for `specs` at the merge base or, failing that, the template's commit, as the spec results a re-run would have given. Only runs that agree are reused. */
@@ -1938,7 +2055,7 @@ export class SuiteEngine {
                 continue;
             }
             const t = spec.tests.find((x) => x.title === f.title);
-            if (!t) out[testKey(f.spec, f.title)] = { result: 'not_run' };
+            if (!t) out[testKey(f.spec, f.title)] = missingTestRerun(f.title, spec.tests);
             else if (t.status === 'failed') out[testKey(f.spec, f.title)] = { result: 'failed', errorSignature: signatureOf(t), timedOut: false };
             else out[testKey(f.spec, f.title)] = { result: 'passed' };
         }
@@ -2030,20 +2147,31 @@ export class SuiteEngine {
     }
 
     /**
-     * What the stats learn: each spec at the wall time it cost its shard. The runner's report counts the spec's own run, not
-     * its start (Cypress opens a browser per spec, slowly under gVisor), so the shard's wall time, from its claim ready to its
-     * last result, less the durations it reported, is shared by the specs that reported: that is added to each spec's duration. A spec that ran
-     * on the fresh host, or on a shard with nothing to measure, takes the average overhead of the shards that were measured.
+     * What the stats learn: each spec at the wall time it cost its shard, and the shard's start once. The runner's report counts
+     * a spec's own run, not the runner's start (Cypress verifies and opens a browser, slowly under gVisor: 1 to 3 minutes before the
+     * first spec on dev 2026-12-09), so the time from the claim ready to the first results, less what those reported, is the
+     * shard's start (`SHARD_START_KEY`, the median of the shards), planned once per shard. The time from the first results to the
+     * last, less the durations reported after the first read, is shared by those specs. A spec that ran on the fresh host, or on a
+     * shard with nothing to measure, takes the average overhead of the shards that were measured.
      */
     private wallObservations(ctx: RunCtx, firstPass: readonly FirstPassSpec[]): Array<{ spec: string; status: SpecResult['status']; durationMs: number }> {
         const overheadOf = new Map<number, number>();
+        const starts: number[] = [];
         for (const sh of ctx.shards.values()) {
-            if (sh.shard === FRESH_HOST_SHARD || sh.startedAt === undefined || sh.lastResultAt === undefined || sh.done.size === 0) continue;
-            overheadOf.set(sh.shard, perSpecOverheadMs({ wallMs: sh.lastResultAt - sh.startedAt, durationsMs: [...sh.done.values()].map((r) => r.durationMs) }));
+            if (sh.shard === FRESH_HOST_SHARD || sh.startedAt === undefined || sh.lastResultAt === undefined || sh.firstResultAt === undefined || sh.done.size === 0) continue;
+            const start = shardStartMs({ startedAt: sh.startedAt, firstResultAt: sh.firstResultAt, firstDurationsMs: sh.firstDurationsMs ?? [] });
+            if (start !== undefined) starts.push(start);
+            const later = [...sh.done.values()].map((r) => r.durationMs).slice(sh.firstDurationsMs?.length ?? 0);
+            if (later.length > 0) overheadOf.set(sh.shard, perSpecOverheadMs({ wallMs: sh.lastResultAt - sh.firstResultAt, durationsMs: later }));
         }
         const measured = [...overheadOf.values()];
         const average = measured.length > 0 ? Math.round(measured.reduce((a, b) => a + b, 0) / measured.length) : 0;
-        return firstPass.filter((s) => s.result).map((s) => ({ spec: s.spec, status: s.result!.status, durationMs: s.result!.durationMs + (overheadOf.get(s.shard) ?? average) }));
+        const out = firstPass.filter((s) => s.result).map((s) => ({ spec: s.spec, status: s.result!.status, durationMs: s.result!.durationMs + (overheadOf.get(s.shard) ?? average) }));
+        if (starts.length > 0) {
+            const sorted = starts.sort((a, b) => a - b);
+            out.push({ spec: SHARD_START_KEY, status: 'passed', durationMs: sorted[Math.floor(sorted.length / 2)] });
+        }
+        return out;
     }
 
     /** A canary in an artifact ends the suite `failed` (a security event, never green or neutral): no classification, no baseline, no durations. */

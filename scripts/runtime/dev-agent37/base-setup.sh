@@ -38,11 +38,12 @@ die() {
 [ "$(id -u)" = 0 ] || die "run as root"
 command -v dockerd >/dev/null || die "no dockerd here: the base starts from agent37-ubuntu, type vm"
 
-log "1/8 what the installer needs (bzip2), and the work dir's XFS (xfsprogs)"
+log "1/8 what the installer needs (bzip2), the work dir's XFS (xfsprogs), and zstd (the PR image push gzips zstd layers with it)"
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v bzip2 >/dev/null || ! command -v mkfs.xfs >/dev/null; then
-  apt-get update -qq && apt-get install -y -qq bzip2 xfsprogs >/dev/null
+if ! command -v bzip2 >/dev/null || ! command -v mkfs.xfs >/dev/null || ! command -v zstd >/dev/null; then
+  apt-get update -qq && apt-get install -y -qq bzip2 xfsprogs zstd >/dev/null
 fi
+command -v zstd >/dev/null || die "no zstd binary: a PR image with a zstd layer would be refused as unscanned_layer"
 if ! mountpoint -q "$WORKDIR"; then
   [ ! -e "$WORKDIR" ] || [ -z "$(ls -A "$WORKDIR")" ] || die "$WORKDIR is not empty: the work dir goes on its own XFS"
   disk_kb=$(df -k --output=size /root | tail -1)

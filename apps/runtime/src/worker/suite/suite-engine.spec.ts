@@ -2,7 +2,8 @@ import { cleanMainExecution } from './pg-suite-main-results';
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeSuiteWorld } from './testing';
-import { acquireSuiteClaim, type SuiteConfig, SuiteEngine } from './suite-engine';
+import { acquireSuiteClaim, missingTestRerun, type SuiteConfig, SuiteEngine } from './suite-engine';
+import { SHARD_START_KEY } from '@libs/runtime/suite';
 import { CellUnavailableError } from '../../shared/errors';
 
 // docs/runtime/e2e-suites.md sections 2.2, 6, 9.2 and 14: the first pass of a suite run. The shards, the results as
@@ -565,19 +566,61 @@ describe('the time a spec costs a shard', () => {
     it('plans one more shard when the stored wall times no longer fit the target in the shards it had', async () => {
         const specs = Array.from({ length: 12 }, (_, i) => `s${i}.cy.ts`);
         const w = world({ specs: Object.fromEntries(specs.map((s) => [s, { ms: 30_000 }])) }, { maxShards: 8 });
-        // 12 specs at 80 s is 16 min of work: two 8 minute shards.
-        for (const s of specs) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: s, status: 'passed', durationMs: 80_000 }]);
+        // 12 specs at 40 s is 8 min of work: two 4 minute shards.
+        for (const s of specs) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: s, status: 'passed', durationMs: 40_000 }]);
         await w.engine.run(request(), w.inputs(specs));
         expect(w.demand.requested[0]).toEqual([0, 1]);
     });
 
-    it('plans for the shard cap, not only the target: a shard that may run 5 minutes is planned 4 minutes of work', async () => {
+    it('plans for the shard cap, not only the target: a shard that may run 3 minutes is planned 2.4 minutes of work', async () => {
         const specs = Array.from({ length: 10 }, (_, i) => `s${i}.cy.ts`);
-        const w = world({ specs: Object.fromEntries(specs.map((s) => [s, { ms: 30_000 }])) }, { maxShards: 8, shardTimeoutMs: 5 * MIN });
+        const w = world({ specs: Object.fromEntries(specs.map((s) => [s, { ms: 30_000 }])) }, { maxShards: 8, shardTimeoutMs: 3 * MIN });
         for (const s of specs) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: s, status: 'passed', durationMs: 60_000 }]);
         await w.engine.run(request(), w.inputs(specs));
-        // 10 minutes of work: two shards by the 8 minute target, three by the 4 minutes the cap allows.
-        expect(w.demand.requested[0]).toEqual([0, 1, 2]);
+        // 10 minutes of work: three shards by the 4 minute target, five by the 2.4 minutes the cap allows.
+        expect(w.demand.requested[0]).toEqual([0, 1, 2, 3, 4]);
+    });
+});
+
+describe('the runner start of a shard', () => {
+    it('is stored once for the environment, not spread over the specs', async () => {
+        // Each command starts the runner in 150 s before its first spec; the specs report 30 s each.
+        const w = world({ startMs: 150_000, specs: Object.fromEntries(['a', 'b', 'c', 'd'].map((n) => [`${n}.cy.ts`, { ms: 30_000 }])) }, { maxShards: 1 });
+        await w.engine.run(request(), w.inputs(['a', 'b', 'c', 'd'].map((n) => `${n}.cy.ts`)));
+        expect(Math.abs(w.stats.rows.get(`${ORG}|${ENV}|${SHARD_START_KEY}`)!.p50Ms - 150_000)).toBeLessThanOrEqual(10_000);
+        for (const n of ['a', 'b', 'c', 'd']) expect(Math.abs(w.stats.rows.get(`${ORG}|${ENV}|${n}.cy.ts`)!.p50Ms - 30_000)).toBeLessThanOrEqual(10_000);
+    });
+
+    it('is planned once per shard: the specs get what the 5 minute target leaves after it', async () => {
+        const specs = Array.from({ length: 12 }, (_, i) => `s${i}.cy.ts`);
+        const w = world({ specs: Object.fromEntries(specs.map((s) => [s, { ms: 30_000 }])) }, { maxShards: 8 });
+        // 12 min of specs: three shards at 5 min of specs each, six when each shard first spends 3 min starting.
+        for (const s of specs) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: s, status: 'passed', durationMs: MIN }]);
+        await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 3 * MIN }]);
+        await w.engine.run(request(), w.inputs(specs));
+        expect(w.demand.requested[0]).toEqual([0, 1, 2, 3, 4, 5]);
+    });
+});
+
+describe('a result file larger than an exec returns', () => {
+    it('is read in chunks: the spec has its result, not not_run', async () => {
+        const w = world({ reportPadBytes: 40_000, specs: { 'a.cy.ts': { ms: 30_000 }, 'b.cy.ts': { ms: 30_000, pr: [{ fail: 'boom' }] } } }, { maxShards: 1 });
+        const out = await w.engine.run(request(), w.inputs(['a.cy.ts', 'b.cy.ts']));
+        expect(statusOf(out)).toEqual({ 'a.cy.ts': 'passed', 'b.cy.ts': 'failed' });
+    });
+});
+
+describe('a failed test its re-run reports without it', () => {
+    const t = (title: string, status: 'passed' | 'failed', error?: string) => ({ title, status, attempts: [{ status, ms: 1, ...(error ? { error } : {}) }] });
+    it('fails with a hook that failed in the re-run (the hook stopped the test before it ran)', () => {
+        const r = missingTestRerun('suite draws the map', [t('suite "before each" hook: stub for "draws the map"', 'failed', 'unhandled promise rejection')]);
+        expect(r).toMatchObject({ result: 'failed', timedOut: false });
+    });
+    it('passes for a first-pass hook failure the re-run does not name (a hook is reported only when it fails)', () => {
+        expect(missingTestRerun('suite "after all" hook for "x"', [t('suite x', 'failed', 'boom')])).toEqual({ result: 'passed' });
+    });
+    it('is not_run for a test genuinely missing', () => {
+        expect(missingTestRerun('suite x', [t('suite y', 'passed')])).toEqual({ result: 'not_run' });
     });
 });
 

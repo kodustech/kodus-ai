@@ -111,6 +111,8 @@ export interface RuntimeApiConfig {
     machineSize: RuntimeMachineSizePlan;
     /** API_RUNTIME_SUITE_CI: the PR's own events ask for the repository's e2e suite (CI mode, docs/runtime/e2e-suites.md section 11). Off by default. */
     suiteCi?: boolean;
+    /** API_RUNTIME_ASKED_RUNS_PER_PR_DAY: Runs asked by hand on one PR and environment in 24 hours (domain/trigger-rules.ts); unset, the default. */
+    askedRunsPerPrDay?: number;
     /** Kodus on-call users: global stop and managed cells (API_RUNTIME_ONCALL_USER_IDS). */
     oncallUserIds: string[];
     /** Extra denylist entries on top of the Kodus default (API_RUNTIME_EGRESS_DENYLIST). */

@@ -136,9 +136,9 @@ describe('POST /runtime/runs/:id/suite/retry', () => {
         const { workflowType: _lane, ...body } = rows[0].payload.payload;
         const cmd = RuntimeSuiteRetriedSchema.parse(body);
         expect(cmd).toMatchObject({ suiteRunId: SUITE_ID, organizationId: ORG, scope: 'failed', requestedBy: { userId: owner.uuid }, repositoryFullName: 'acme/shop' });
-        // The recipe says three shards: the listing, three shards, the fresh host and the main host.
-        expect(cmd.moreRepoTokens).toHaveLength(5);
-        expect(w.issued).toHaveLength(6);
+        // The recipe says three shards: the listing, three shards, the fresh host and six main re-run hosts.
+        expect(cmd.moreRepoTokens).toHaveLength(10);
+        expect(w.issued).toHaveLength(11);
         expect(openSealed(cmd.repoToken!, cmd.key)).toBe('ghs_1');
         // The retry is a suite run of its own: its check is written under its id, to the PR of the Run.
         const target = await w.targets.get(out.suiteRunId);

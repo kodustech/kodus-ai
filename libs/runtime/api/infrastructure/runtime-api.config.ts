@@ -7,6 +7,7 @@ import { assertProductionSecret } from '@libs/runtime/contracts/production-secre
 import { DEFAULT_MACHINE_MINUTES_PER_ORG_DAY } from '@libs/runtime/environment/machine-minutes';
 
 import { parseDenylist } from '../domain/egress';
+import { askedRunsPerDayOf } from '../domain/trigger-rules';
 import { CELL_HOST_LIST_PRICES, type CellHostPrice } from '../domain/run-cost';
 import type { RuntimeApiConfig } from '../domain/ports';
 import { DEFAULT_PUSH_SETUP_DAILY_LIMIT, type PushSetupConfig } from '../domain/push-setup';
@@ -92,6 +93,7 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env): Runt
         // Every preset unless the deployment's plan lowers it, as the pool's ceiling (4) is open by default.
         machineSize: { maxPreset: isMachineSizePreset(env.API_RUNTIME_MACHINE_SIZE_MAX) ? env.API_RUNTIME_MACHINE_SIZE_MAX : 'xlarge' },
         suiteCi: env.API_RUNTIME_SUITE_CI === 'true',
+        askedRunsPerPrDay: askedRunsPerDayOf(env.API_RUNTIME_ASKED_RUNS_PER_PR_DAY),
         oncallUserIds: (env.API_RUNTIME_ONCALL_USER_IDS ?? '')
             .split(',')
             .map((s) => s.trim())

@@ -4,7 +4,7 @@ import type { PgSuiteQuarantine } from './pg-suite-quarantine';
 import type { MachineSize } from '@libs/runtime/contracts/machine-size';
 import { type Claim, type RecipeForClaim } from '@libs/runtime/environment';
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
-import { parseRecipe } from '@libs/runtime/protocol/recipe';
+import { parseRecipe, SUITE_TOKENS_BESIDE_SHARDS } from '@libs/runtime/protocol/recipe';
 import { sha256, uuidV5From } from '@libs/runtime/contracts/derive-id';
 import { BASELINE_CADENCE_DEFAULT_MS, baselineDue, BRAKE_WINDOW_SHADOWS, brakeAfterMiss, type CoverageMapInput, diffReach, type DiffReach, diffBaseFor, MAP_MAX_COMMITS_BEHIND, missesOf, type PreviousSuiteRun, planSuiteRun, shadowDue, type SuiteSelectionReport, specListOf, suiteDigestOf } from '@libs/runtime/suite';
 
@@ -137,11 +137,11 @@ interface Started {
 
 /**
  * The shard ceiling the command's download tokens can pay for. The product mints one per claim: the listing host and each shard
- * for a baseline, plus the fresh host and main's host for every other mode (`suite-baseline-requests.service.ts`,
+ * for a baseline, plus the fresh host and main's re-run hosts (SUITE_MAIN_RERUN_HOSTS) for every other mode (`suite-baseline-requests.service.ts`,
  * `suite-inputs.service.ts` `tokensFor`). A shard planned past them gets its host and then no token, so the plan never asks for it.
  */
 export function shardsTokensAllow(mode: RuntimeSuiteRequested['mode'], tokens: number, maxShards: number): number {
-    const besideShards = mode === 'baseline' ? 1 : 3;
+    const besideShards = mode === 'baseline' ? 1 : SUITE_TOKENS_BESIDE_SHARDS;
     return Math.max(1, Math.min(maxShards, tokens - besideShards));
 }
 

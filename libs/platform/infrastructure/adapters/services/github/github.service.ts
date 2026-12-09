@@ -7375,7 +7375,10 @@ This is an experimental feature that generates committable changes. Review the d
         prNumber: number;
         commentId: string;
         body: string;
-    }) {
+    }): Promise<
+        | RestEndpointMethodTypes['pulls']['updateReviewComment']['response']
+        | null
+    > {
         const {
             organizationAndTeamData,
             repository,

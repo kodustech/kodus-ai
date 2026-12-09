@@ -1,4 +1,5 @@
 import { Module, forwardRef } from '@nestjs/common';
+import { dashboardBaseUrl } from './domain/dashboard-base-url';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 
@@ -132,12 +133,9 @@ import { TypeOrmRunTargetStore } from './infrastructure/typeorm-run-target.store
             // Links in the comment go to the dashboard only (Run page, settings).
             provide: RUNTIME_PUBLISH_DASHBOARD_URL_TOKEN,
             useFactory: () => {
-                const url = process.env.API_FRONTEND_URL ?? '';
-                if (!url) {
-                    createLogger('RuntimePublishModule').warn({
-                        message: 'API_FRONTEND_URL is empty: Runtime comments go out without links to the Run',
-                        context: 'RuntimePublishModule',
-                    });
+                const { url, problem } = dashboardBaseUrl(process.env.API_FRONTEND_URL);
+                if (problem) {
+                    createLogger('RuntimePublishModule').error({ message: problem, context: 'RuntimePublishModule' });
                 }
                 return url;
             },

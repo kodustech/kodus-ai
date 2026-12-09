@@ -1,4 +1,4 @@
-import { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, queueEntries, splitAtCap } from './queue';
+import { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, pullSize, queueEntries, splitAtCap } from './queue';
 
 const file = (path: string, sizeBytes = 100) => ({ path, sizeBytes });
 
@@ -102,5 +102,16 @@ describe('the spec cap of a pull', () => {
     // A runner that runs specs in parallel names no culprit: every unreported spec goes back to the queue.
     it('gives every unreported spec back and names none stuck when the runner does not take them in order', () => {
         expect(splitAtCap(['a', 'b', 'c'], new Set(['a']), { ordered: false })).toEqual({ stuck: [], giveBack: ['b', 'c'] });
+    });
+});
+
+describe('pullSize', () => {
+    it("is the shard's share of the run, so a shard starts its runner once", () => {
+        // 57 min of specs over 19 shards: the 3 min default already is the share; 90 min over 10 shards takes 9 min a pull.
+        expect(pullSize({ totalMs: 57 * 60_000, shards: 19, specCount: 74 })).toEqual({ targetMs: 180_000, maxSpecs: 8 });
+        expect(pullSize({ totalMs: 90 * 60_000, shards: 10, specCount: 120 })).toEqual({ targetMs: 9 * 60_000, maxSpecs: 12 });
+    });
+    it('keeps the defaults with nothing stored', () => {
+        expect(pullSize({ totalMs: undefined, shards: 4, specCount: 10 })).toEqual({ targetMs: QUEUE_BATCH_TARGET_MS, maxSpecs: QUEUE_BATCH_MAX_SPECS });
     });
 });

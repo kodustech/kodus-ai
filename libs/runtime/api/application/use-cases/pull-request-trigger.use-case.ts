@@ -12,7 +12,7 @@ import { RuntimePullRequestObservedSchema, type RuntimePullRequestObserved } fro
 import { deterministicUuid } from '../../domain/deterministic-id';
 import { decideForkRun } from '../../domain/fork-policy';
 import { decideRun, effectiveRuntimeMode, type RepositoryTriggerSettings } from '../../domain/trigger-rules';
-import { ASKED_RUNS_REACHED_DETAIL, askedRunsReached } from '../asked-runs';
+import { askedRunsReached, askedRunsReachedDetail } from '../asked-runs';
 import { membersOr, RuntimeEnvironmentMembers, type EnvironmentMembership } from '../environment-members.service';
 import { RuntimePoolController } from '../pool-controller.service';
 import {
@@ -23,6 +23,8 @@ import {
     RUNTIME_RUN_PROJECTION_STORE,
     RUNTIME_SETTINGS_STORE,
     RUNTIME_REVIEW_SETTINGS,
+    RUNTIME_API_CONFIG,
+    type RuntimeApiConfig,
     type RuntimeReviewPreference,
     type RuntimeReviewSettingsReader,
     repositoryAccessProblemOf,
@@ -148,6 +150,9 @@ export class RuntimePullRequestTriggerUseCase {
         private readonly descriptions?: Pick<RuntimePullRequestDescriptions, 'remember'>,
         @Inject(RUNTIME_REVIEW_SETTINGS)
         private readonly reviewSettings?: RuntimeReviewSettingsReader,
+        @Optional()
+        @Inject(RUNTIME_API_CONFIG)
+        private readonly config?: Pick<RuntimeApiConfig, 'askedRunsPerPrDay'>,
     ) {}
 
     /**
@@ -488,9 +493,9 @@ export class RuntimePullRequestTriggerUseCase {
             const allowed = (await this.askPermission(envSettings, ev, orgTeam, repo)) === true;
             facts.commenterAllowed ??= allowed;
             if (!allowed) return { action: 'skipped', reason: 'commenter_not_allowed' };
-            // One count with the Runs asked from Kodus (Run again, Run on this PR).
-            if (await askedRunsReached(this.runs, key, env.environmentId)) {
-                return { action: 'skipped', reason: 'comment_runs_per_day_reached', detail: ASKED_RUNS_REACHED_DETAIL };
+            // One count with the Runs asked from Kodus (Run again, Run on this PR); `@kody proof --all` (the suite) is never refused by it.
+            if (ev.flows !== true && (await askedRunsReached(this.runs, key, env.environmentId, this.config?.askedRunsPerPrDay))) {
+                return { action: 'skipped', reason: 'comment_runs_per_day_reached', detail: askedRunsReachedDetail(this.config?.askedRunsPerPrDay) };
             }
         } else if (ev.event === 'risk_found') {
             if (policyMode !== 'risk') {

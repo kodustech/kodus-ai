@@ -2,7 +2,8 @@ import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-comm
 import { errorSignature } from '@libs/runtime/suite';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteMainResults, InMemorySuiteRuns, InMemorySuiteSpecStats, SuiteClock, type FakeSuiteWorld } from './testing';
-import { MAIN_HOST_SHARD, type SuiteConfig, SuiteEngine } from './suite-engine';
+import { MAIN_HOST_SHARD, mainRerunGroups, type SuiteConfig, SuiteEngine } from './suite-engine';
+import { SUITE_MAIN_RERUN_HOSTS } from '@libs/runtime/protocol/recipe';
 
 // docs/runtime/e2e-suites.md 7.2, lazy baseline: main is run only for the specs a PR failed, a stored per-spec result of the
 // same (environment, main sha, spec, suite digest) is reused, and main's history of a spec feeds the classifier.
@@ -38,6 +39,27 @@ function run(scenario: FakeSuiteWorld, store: InMemorySuiteMainResults, over: Pa
 }
 const classOf = (o: { classification?: { tests: Array<{ spec: string; class: string }> } }) => Object.fromEntries((o.classification?.tests ?? []).map((t) => [t.spec, t.class]));
 const usedMainHost = (cell: FakeSuiteCell) => cell.acquires.some((a) => a.shard === MAIN_HOST_SHARD);
+
+describe('main re-run spread over hosts', () => {
+    it('splits the failed specs over up to SUITE_MAIN_RERUN_HOSTS groups, none empty, every spec once', () => {
+        const specs = Array.from({ length: 14 }, (_, i) => `s${i}.cy.ts`);
+        const groups = mainRerunGroups(specs, specs.slice(0, 12).map((path) => ({ path, sizeBytes: 100 })), {});
+        expect(groups).toHaveLength(SUITE_MAIN_RERUN_HOSTS);
+        expect(groups.flat().sort()).toEqual([...specs].sort());
+        expect(groups.every((g) => g.length > 0)).toBe(true);
+        expect(mainRerunGroups(['a.cy.ts', 'b.cy.ts'], [], {})).toHaveLength(2);
+    });
+
+    // Dev 2026-12-09: twelve failed specs on one main host ran one after the other into the 12-minute re-run cap.
+    it('runs main for several failed specs on hosts side by side, one shard each, and still classifies them', async () => {
+        const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`ok${i}.cy.ts`, {}]));
+        const failing = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`reg${i}.cy.ts`, { pr: [{ fail: ERR }] }]));
+        const { out, cell } = await run({ specs: { ...many, ...failing } }, new InMemorySuiteMainResults());
+        const mainShards = new Set(cell.acquires.filter((a) => a.shard >= MAIN_HOST_SHARD).map((a) => a.shard));
+        expect(mainShards.size).toBe(SUITE_MAIN_RERUN_HOSTS);
+        expect(Object.values(classOf(out))).toEqual(Array(6).fill('regression'));
+    });
+});
 
 describe('main results kept per spec', () => {
     // The first PR to fail a spec pays a main host; what main said is kept for the next PR on the same commit.

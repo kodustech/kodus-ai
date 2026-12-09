@@ -774,6 +774,58 @@ const leafSentence = (set: NonNullable<ReportPath['leafChanges']>): string => {
     return `${head}${mentions}${rest}`;
 };
 
+const STATUS_NAME: Record<number, string> = {
+    200: 'OK', 201: 'Created', 204: 'No Content', 301: 'Moved', 302: 'Found', 304: 'Not Modified',
+    400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed',
+    409: 'Conflict', 422: 'Unprocessable', 429: 'Too Many Requests', 500: 'Internal Server Error',
+    502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout',
+};
+
+/** "500 Internal Server Error": a status with its name, so the reader does not have to know the code. */
+const statusText = (status: number) => (STATUS_NAME[status] ? `${status} ${STATUS_NAME[status]}` : String(status));
+
+const observedText = (o: Observed | undefined) =>
+    o?.status !== undefined && o.transport !== 'lost' ? statusText(o.status) : formatObserved(o);
+
+/**
+ * What a regression did, in plain words, from the two sides' typed outcomes only (never page text): what the request
+ * got on main against on this PR, and what that means for whoever sends it. Undefined when the outcomes say nothing more.
+ */
+export function behaviorChange(base: Observed | undefined, pr: Observed | undefined): string | undefined {
+    if (pr?.transport === 'lost' && base && base.transport !== 'lost') {
+        return 'the app stops answering on this PR (the connection dropped or the process crashed), where main answers';
+    }
+    if (base?.status !== undefined && pr?.status !== undefined) {
+        const b = Math.floor(base.status / 100);
+        const r = Math.floor(pr.status / 100);
+        if (r === 5 && b !== 5) return 'a request that main handles now fails on the server with this PR: the changed code throws or leaves an error unhandled';
+        if (b === 2 && pr.status === 404) return 'this PR no longer finds what main returns: the route or the record it reads is gone';
+        if (b === 2 && (pr.status === 401 || pr.status === 403)) return 'this PR refuses a request main allows: an auth or permission check now rejects it';
+        if (b === 2 && r === 4) return 'this PR rejects a request main accepts: its validation or input handling changed';
+        if (b !== 2 && r === 2) return 'this PR accepts a request main rejects: a check main applies is gone';
+        if (b === 2 && r === 2) return 'the request still succeeds, but with a different status than on main';
+        return undefined;
+    }
+    if (base?.exitCode === 0 && pr?.exitCode !== undefined && pr.exitCode !== 0) return 'the command passes on main and fails on this PR';
+    return undefined;
+}
+
+/** Where the regression most likely comes from, from the mapping the Run kept: the changed file the route reaches, else the route's own code. */
+const likelyCause = (p: ReportPath) => {
+    if (p.via) return `Likely cause: this PR's change to ${code(p.via)}, which this route reaches.`;
+    if (p.entryPoint !== OUTSIDE_DIFF) return "Likely cause: this PR's change to the code behind this route.";
+    return undefined;
+};
+
+/** A regression's line: what was sent, what each side answered, what changed in plain words, and where in the diff it likely comes from. */
+const regressionText = (p: ReportPath, where: string): string | undefined => {
+    const what = behaviorChange(p.base, p.pr);
+    if (!what) return undefined;
+    const sent = p.exercised && p.exercised !== p.entryPoint && p.entryPoint !== OUTSIDE_DIFF ? ` (sent ${code(p.exercised)})` : '';
+    const sides = `main answered ${observedText(p.base)}, this PR ${observedText(p.pr)}`;
+    return [`${where}${sent}: ${sides}. In plain words, ${what}.`, likelyCause(p)].filter(Boolean).join(' ');
+};
+
 const pathLine = (p: ReportPath, links: RuntimeLinks, all: readonly ReportPath[] = []) => {
     // Two probes of one route read apart by their case, as in the outcomes table.
     const where = `${shownPath(p)}${sharesRoute(p, all) ? ` · ${code(p.probeId)}` : ''}`;
@@ -787,6 +839,8 @@ const pathLine = (p: ReportPath, links: RuntimeLinks, all: readonly ReportPath[]
     }
     if (isBrowserPath(p)) return browserPathLine(p, links);
     if (p.leafChanges && base === pr) return withEvidence(`${where}: ${leafSentence(p.leafChanges)}`, p, links);
+    const regression = isRegression(p) && base !== pr ? regressionText(p, where) : undefined;
+    if (regression) return withEvidence(regression, p, links);
     const differs =
         p.differingFields?.length && base === pr
             ? `, differs in ${p.differingFields.map(code).join(', ')}`

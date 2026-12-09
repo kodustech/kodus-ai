@@ -24,8 +24,21 @@ export interface BalancedPlan {
     bins: SpecBin[];
 }
 
-/** Section 6: a shard is worth its boot and build only past this much work. */
-export const TARGET_SHARD_MS = 8 * 60_000;
+/**
+ * Section 6: the wall time one shard is planned to take, from its claim ready to its last result. A shard's host comes ready
+ * from a spare and takes the PR image the build shared, but before its first spec reports the runner starts (Cypress verifies,
+ * opens the browser, the app warms up: 1 to 3 minutes under gVisor, measured on dev 2026-12-09). That start is paid once per
+ * shard, so it is planned once per shard (`SHARD_START_KEY`), never spread over the specs: the specs of a shard get what is
+ * left of this target after it, at least `MIN_SPEC_BUDGET_MS`. Capped by RUNTIME_SUITE_MAX_HOSTS and the pool's hosts.
+ */
+export const TARGET_SHARD_MS = 5 * 60_000;
+/** The least spec work a shard is planned for, whatever its start costs: a start longer than the target still runs some specs. */
+export const MIN_SPEC_BUDGET_MS = 60_000;
+/**
+ * The row of `runtime_suite_spec_stats` that holds an environment's measured shard start (claim ready to the runner's first
+ * spec), averaged like a spec. No spec path has this shape (a path never starts with `:`).
+ */
+export const SHARD_START_KEY = ':shard-start';
 
 const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
@@ -82,20 +95,33 @@ export interface ShardCountInput {
     headroom: number;
     specCount: number;
     targetShardMs?: number;
+    /** The stored shard start (`SHARD_START_KEY`), paid once per shard before its specs; absent: not measured yet (0). */
+    startMs?: number;
 }
 
-/** N = clamp(ceil(total / target), 1, suite.shards, headroom), and never more than the specs. */
+/** N = clamp(ceil(total / max(target - start, MIN_SPEC_BUDGET_MS)), 1, suite.shards, headroom), and never more than the specs. */
 export function shardCount(i: ShardCountInput): number {
     const ceiling = Math.max(1, Math.min(i.maxShards, i.headroom, Math.max(1, i.specCount)));
     if (i.totalMs === undefined) return ceiling;
-    const wanted = Math.ceil(i.totalMs / (i.targetShardMs ?? TARGET_SHARD_MS));
+    const budget = Math.max(MIN_SPEC_BUDGET_MS, (i.targetShardMs ?? TARGET_SHARD_MS) - Math.max(0, i.startMs ?? 0));
+    const wanted = Math.ceil(i.totalMs / budget);
     return Math.max(1, Math.min(wanted, ceiling));
 }
 
 /**
- * What a spec costs in a shard beyond its own `durationMs`: the runner's per-spec start (Cypress opens the browser for every
- * spec, slowly under gVisor). `wallMs` runs from the shard's claim ready to its last result, `durationsMs` are the specs that
- * reported in it. Stored with each spec's duration, so the stored time is the wall time a spec costs a shard.
+ * What a shard spent before its first spec: from its claim ready (`startedAt`) to its first read results (`firstResultAt`), less
+ * the durations those results reported. Undefined when the shard reported nothing.
+ */
+export function shardStartMs(i: { startedAt: number; firstResultAt?: number; firstDurationsMs: readonly number[] }): number | undefined {
+    if (i.firstResultAt === undefined) return undefined;
+    const ran = i.firstDurationsMs.reduce((a, b) => a + b, 0);
+    return Math.max(0, Math.round(i.firstResultAt - i.startedAt - ran));
+}
+
+/**
+ * What a spec costs in a shard beyond its own `durationMs`, after the shard's start: the runner's per-spec start and the
+ * gaps between results. `wallMs` runs from the shard's first results to its last, `durationsMs` are the specs that reported
+ * after the first read (the start is `shardStartMs`, never shared among the specs).
  */
 export function perSpecOverheadMs(i: { wallMs: number; durationsMs: readonly number[] }): number {
     if (i.durationsMs.length === 0) return 0;
@@ -103,7 +129,7 @@ export function perSpecOverheadMs(i: { wallMs: number; durationsMs: readonly num
     return Math.max(0, Math.round((i.wallMs - sum) / i.durationsMs.length));
 }
 
-/** The work one shard is planned to take: the target, cut to 80% of the shard's cap and of the time left to the suite's deadline, so a plan never promises a shard more than it may use. */
+/** The wall time one shard is planned to take: the target, cut to 80% of the shard's cap and of the time left to the suite's deadline, so a plan never promises a shard more than it may use. */
 export function shardTargetMs(i: { shardTimeoutMs: number; timeLeftMs?: number }): number {
     const room = Math.min(i.shardTimeoutMs, i.timeLeftMs ?? Infinity);
     return Math.max(1, Math.min(TARGET_SHARD_MS, Math.floor(room * 0.8)));

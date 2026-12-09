@@ -90,7 +90,7 @@ describe('a PR run with a baseline', () => {
     });
 
     it('with no main host, a spec that passed in the merge base is a probable regression and one that failed there is pre-existing', async () => {
-        const w = world({ specs: { ...oks, 'good.cy.ts': { pr: [{ fail: ERR }] }, 'old.cy.ts': { pr: [{ fail: ERR }] } }, blocked: (r) => r.shard === 63 });
+        const w = world({ specs: { ...oks, 'good.cy.ts': { pr: [{ fail: ERR }] }, 'old.cy.ts': { pr: [{ fail: ERR }] } }, blocked: (r) => r.shard >= 63 });
         await seed(w, { specs: { 'good.cy.ts': { status: 'passed', durationMs: 1 }, 'old.cy.ts': { status: 'failed', durationMs: 1, errorSignature: 'another error' } } });
         const out = await w.engine.run(prRequest(), w.inputs({ mainHistory: [MAIN] }));
         expect(classOf(out)).toEqual({ 'good.cy.ts': 'regression_probable', 'old.cy.ts': 'pre_existing' });
@@ -100,7 +100,7 @@ describe('a PR run with a baseline', () => {
 
     it('a baseline more than 20 main commits behind is not evidence', async () => {
         const hist = history(30);
-        const w = world({ specs: { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }] } }, blocked: (r) => r.shard === 63 });
+        const w = world({ specs: { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }] } }, blocked: (r) => r.shard >= 63 });
         await seed(w, { sha: hist[25], specs: { 'old.cy.ts': { status: 'failed', durationMs: 1, errorSignature: SIG } } });
         const out = await w.engine.run(prRequest({ mergeBase: hist[25] }), w.inputs({ mainHistory: hist }));
         expect(classOf(out)).toEqual({ 'old.cy.ts': 'failed_unconfirmed' });

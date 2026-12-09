@@ -83,9 +83,9 @@ describe('asking for the suite of a pull request (CI mode)', () => {
         expect(cmd.suiteRunId).toBe(cmd.key);
         // A rename is both paths: the old one selects too.
         expect(cmd.changedFiles).toEqual(['src/a.ts', 'src/new.ts', 'src/old.ts']);
-        // The listing, two shards, the fresh host and the main host: five claims, the first token in repoToken.
-        expect(cmd.moreRepoTokens).toHaveLength(4);
-        expect(w.issued).toHaveLength(5);
+        // The listing, two shards, the fresh host and six main re-run hosts: ten claims, the first token in repoToken.
+        expect(cmd.moreRepoTokens).toHaveLength(9);
+        expect(w.issued).toHaveLength(10);
         expect(openSealed(cmd.repoToken, cmd.key)).toBe('ghs_1');
     });
 

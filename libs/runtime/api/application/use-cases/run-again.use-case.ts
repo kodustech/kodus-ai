@@ -98,7 +98,7 @@ export class RunRuntimeAgainUseCase {
         if (live.length > 0) {
             throw new ConflictException(`Run ${live[0].runId} is still running for this commit`);
         }
-        if (await askedRunsReached(this.runs, key, previous.environmentId)) throw askedRunsReachedError();
+        if (await askedRunsReached(this.runs, key, previous.environmentId, this.config.askedRunsPerPrDay)) throw askedRunsReachedError(this.config.askedRunsPerPrDay);
         const sameSha = ofThis(await this.runs.list({ ...key, limit: 200 }));
         const attempt = Math.max(previous.attempt, ...sameSha.map((r) => r.attempt)) + 1;
 

@@ -109,7 +109,7 @@ render() { # template out  (placeholders @@NAME@@ from the variables below)
   c="${c//@@PUBLIC_HOST@@/$PUBLIC_HOST}"; c="${c//@@FLEET_DIR@@/$FLEET_DIR}"
   c="${c//@@CELL_BASE@@/$CELL_BASE}"; c="${c//@@ORGS@@/$ORGS_LIST}"
   c="${c//@@IMAGE_STORE@@/$IMAGE_STORE_BLOCK}"
-  c="${c//@@HUB_HOST@@/$HUB_HOST}"; c="${c//@@IMAGE_STORE_ALLOW@@/$IMAGE_STORE_ALLOW}"
+  c="${c//@@HUB_HOST@@/$HUB_HOST}"; c="${c//@@HUB_IP_ALLOW@@/$HUB_IP_ALLOW}"; c="${c//@@IMAGE_STORE_ALLOW@@/$IMAGE_STORE_ALLOW}"
   printf '%s\n' "$c" >"$2"
 }
 
@@ -156,6 +156,15 @@ fi
 # The pool's agent37 network allow list (agent37-dev.yaml.tmpl) names the hub and the image store by host: lowercase,
 # no scheme, port or path (libs/runtime/fleet/pool.ts AGENT37_NETWORK_ENTRY).
 HUB_HOST="$(printf '%s' "$PUBLIC_HOST" | tr '[:upper:]' '[:lower:]')"
+# agent37's fence also matches the address a host connects to: when --public-host is a name, its IPv4 goes on the list too,
+# or a new host's cell gets connection refused on the hub's :3410 and never registers.
+HUB_IP_ALLOW=""
+if [[ ! "$HUB_HOST" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+  HUB_IP="$(getent ahostsv4 "$HUB_HOST" 2>/dev/null | awk 'NR==1{print $1}')"
+  [[ -n "$HUB_IP" ]] || HUB_IP="$(python3 -c 'import socket,sys; print(socket.gethostbyname(sys.argv[1]))' "$HUB_HOST" 2>/dev/null || true)"
+  [[ "$HUB_IP" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || die "--public-host $HUB_HOST does not resolve to an IPv4 address; the pool's allow list needs the hub's IP"
+  HUB_IP_ALLOW="      - $HUB_IP"
+fi
 IMAGE_STORE_ALLOW=""
 if [[ -n "$IMAGE_STORE" ]]; then
   STORE_HOST="${IMAGE_STORE#https://}"; STORE_HOST="${STORE_HOST%%/*}"; STORE_HOST="${STORE_HOST%%:*}"

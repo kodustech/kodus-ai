@@ -126,6 +126,18 @@ describe('re-running what failed in the first pass', () => {
         expect(out.firstPass.find((s) => s.spec === 'lost.cy.ts')?.status).toBe('passed');
     });
 
+    it('a fresh host that is not there by the re-runs\' cap is given up: its spec stays not_run and the run does not wait for it (dev 2026-12-09: a PR build on the fresh host held the result 12 min past both re-runs)', async () => {
+        const w = world({ specs: { ...oks, 'reg.cy.ts': { pr: [{ fail: ERR }] }, 'lost.cy.ts': { pr: ['omit', 'pass'] } }, acquireDelayMs: (r) => (r.shard === 62 ? 30 * MIN : undefined) });
+        const clock = w.demand['clock'] as { now(): number };
+        const out = await w.run();
+        const rerunAt = w.runs.recordedAt('sr-1', 'rerun_pr', 'reg.cy.ts') ?? NaN;
+        expect(clock.now() - rerunAt).toBeLessThanOrEqual(13 * MIN);
+        expect(classOf(out)).toMatchObject({ 'reg.cy.ts': 'regression', 'lost.cy.ts': 'unclassified' });
+        expect(out.firstPass.find((s) => s.spec === 'lost.cy.ts')?.status).toBe('not_run');
+        // The claim that came after the cap is released, not left running.
+        expect([...w.cell.claims.values()].every((c) => c.released)).toBe(true);
+    });
+
     it("main's host asked after a first pass that waited long in the fleet's queue still gets its own wait (dev 2026-12-08: given up before its first read, every failure stayed unconfirmed)", async () => {
         const w = world({ specs: { ...oks, 'reg.cy.ts': { pr: [{ fail: ERR }] } } });
         const t0 = w.demand['clock'].now();
@@ -176,7 +188,7 @@ describe('re-running what failed in the first pass', () => {
     });
 
     it('with no main host in two attempts the PR is classified without main: unconfirmed, not a finding', async () => {
-        const w = world({ specs: { ...oks, 'reg.cy.ts': { pr: [{ fail: ERR }] }, }, blocked: (r) => r.shard === 63 });
+        const w = world({ specs: { ...oks, 'reg.cy.ts': { pr: [{ fail: ERR }] }, }, blocked: (r) => r.shard >= 63 });
         const out = await w.run();
         expect(classOf(out)).toEqual({ 'reg.cy.ts': 'failed_unconfirmed' });
         // Two attempts at a main host, each asked again while it waits for room (one idempotency key per attempt).

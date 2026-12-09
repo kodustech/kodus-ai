@@ -28,6 +28,8 @@ agent37:
       # The hub (wss :3410) and, when RUNTIME_EVIDENCE_UPLOAD_URL names it, the evidence server (:3420) on the dev VM
       # (compose.fleet.yml.tmpl RUNTIME_FLEET_HUB_PUBLIC_URL). dev-up.sh renders it lowercased.
       - @@HUB_HOST@@
+      # The hub's IPv4 when --public-host is a name (dev-up.sh resolves it); empty when it is already an IP.
+@@HUB_IP_ALLOW@@
 @@IMAGE_STORE_ALLOW@@
       # The egress resolver's upstream: the installer runs kodus-cell-egress with -upstream-dns 1.1.1.1:53 by default
       # (cell-host.sh UPSTREAM_DNS), and the proxy resolves every claim name through it (cmd/egress/plane.go:71-77).

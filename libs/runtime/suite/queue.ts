@@ -59,6 +59,20 @@ export function batchSize(next: ReadonlyArray<{ estMs?: number }>, o: { targetMs
     return n;
 }
 
+/**
+ * How much a shard's pull takes in a run of `shards` shards: its share of the estimated work (`totalMs / shards`) and of the specs,
+ * never less than the defaults. Every pull starts the runner again, and that start costs as much as minutes of specs (Cypress
+ * under gVisor, 1 to 3 minutes, dev 2026-12-09): pulls of a fixed 3 minutes made a shard pay it two or three times and ran
+ * the first pass at twice its plan. A shard takes its share in one pull; what a late or slow sibling leaves is taken in later pulls.
+ */
+export function pullSize(i: { totalMs: number | undefined; shards: number; specCount: number }): { targetMs: number; maxSpecs: number } {
+    const n = Math.max(1, Math.floor(i.shards));
+    return {
+        targetMs: i.totalMs === undefined ? QUEUE_BATCH_TARGET_MS : Math.max(QUEUE_BATCH_TARGET_MS, Math.ceil(i.totalMs / n)),
+        maxSpecs: Math.max(QUEUE_BATCH_MAX_SPECS, Math.ceil(i.specCount / n)),
+    };
+}
+
 /** What a claim that was not finished becomes: back in the queue while it has attempts left, else abandoned (the engine reports it `infra`). */
 export function afterLostClaim(attempts: number, maxAttempts: number = QUEUE_MAX_ATTEMPTS): 'queued' | 'abandoned' {
     return attempts < maxAttempts ? 'queued' : 'abandoned';

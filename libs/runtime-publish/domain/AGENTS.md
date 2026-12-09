@@ -19,7 +19,7 @@ The publisher's rules, ports and wording: where a Run publishes, when a delivery
 - The verdict and the report's fields: `libs/runtime/run`; the verdict labels of the web: `apps/web`.
 
 ## Rules and limits
-- No I/O, no Nest, no driver: types from `@libs/core` and `@libs/runtime/*` only (plus `ASKED_RUNS_REACHED_DETAIL` from `libs/runtime/api/application/asked-runs.ts`).
+- No I/O, no Nest, no driver: types from `@libs/core` and `@libs/runtime/*` only (plus `ASKED_RUNS_REACHED_REPLY` from `libs/runtime/api/application/asked-runs.ts`).
 - Every string from the Runtime goes through `code()` (one line, no backticks, 120 characters, in a code span); links only to the dashboard (`runtimeLinks`).
 - No raw id reaches the PR: an environment key and a skipped-trigger marker are digests.
 - A check key moves only forward (`canClaim` with `CHECK_STATUS_RANK`); a `skipped` row is never claimed again.
