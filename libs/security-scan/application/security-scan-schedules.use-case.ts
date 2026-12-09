@@ -1,3 +1,4 @@
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
 /**
  * A repository's deep scan on a clock: daily or weekly, within a spend limit,
  * incremental by default, so each run pays only for what changed since the
@@ -13,6 +14,7 @@ import {
     Inject,
     Injectable,
     NotFoundException,
+    Optional,
 } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
@@ -82,6 +84,11 @@ const repositoryIdentity = (repository: {
 
 @Injectable()
 export class SecurityScanSchedulesUseCase {
+    /** Skips organizations being deleted. */
+    @Optional()
+    @Inject(OrganizationDeletionGuard)
+    private readonly deletionGuard?: OrganizationDeletionGuard;
+
     constructor(
         @Inject(SECURITY_SCAN_SCHEDULE_REPOSITORY_TOKEN)
         private readonly schedules: ISecurityScanScheduleRepository,
@@ -266,6 +273,9 @@ export class SecurityScanSchedulesUseCase {
         );
         let started = 0;
         for (const schedule of due) {
+            if (await this.deletionGuard?.isDeleting(schedule.organizationId)) {
+                continue;
+            }
             // Counted from the run starting now: a weekly one comes back a
             // week later, also after its first run.
             const next = nextRunAt(schedule.cadence, now, now);

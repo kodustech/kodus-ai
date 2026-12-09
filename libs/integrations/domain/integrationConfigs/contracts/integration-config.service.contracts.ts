@@ -22,6 +22,12 @@ export interface IIntegrationConfigService extends IIntegrationConfigRepository 
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<T>;
     savePrivateChannel(params: any): Promise<void>;
+    repositoryIdsHookedByOtherConnections(params: {
+        integrationId: string;
+        platform: string;
+        host?: string | null;
+        repositoryIds: Array<string | number>;
+    }): Promise<Set<string>>;
     repositoryIdsListedByOtherConnections(
         organizationId: string,
         integrationId: string,

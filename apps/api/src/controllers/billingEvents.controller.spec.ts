@@ -6,6 +6,7 @@ import { Test } from '@nestjs/testing';
 import * as bodyParser from 'body-parser';
 import request from 'supertest';
 
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
 import { SyncRulesOnPlanChangeUseCase } from '@libs/kodyRules/application/use-cases/sync-rules-on-plan-change.use-case';
 import { KODY_RULES_SERVICE_TOKEN } from '@libs/kodyRules/domain/contracts/kodyRules.service.contract';
 import { NotificationService } from '@libs/notifications/application/notification.service';
@@ -31,17 +32,16 @@ jest.mock('@libs/core/log/logger', () => ({
 const SECRET = 'test-shared-secret';
 
 /** The shared scheme: METHOD\n/path\n<query>\n<timestamp>\n<raw body>. */
-const sign = (
-    event: string,
-    raw: string,
-    timestamp: string,
-    secret = SECRET,
-) =>
+const sign = (event: string, raw: string, timestamp: string, secret = SECRET) =>
     createHmac('sha256', secret)
         .update(
-            ['POST', `${BILLING_EVENTS_PATH}/${event}`, '', timestamp, raw].join(
-                '\n',
-            ),
+            [
+                'POST',
+                `${BILLING_EVENTS_PATH}/${event}`,
+                '',
+                timestamp,
+                raw,
+            ].join('\n'),
         )
         .digest('hex');
 
@@ -104,6 +104,14 @@ describe('BillingEventsController (HTTP)', () => {
                 { provide: NotificationService, useValue: notify },
                 { provide: KODY_RULES_SERVICE_TOKEN, useValue: kodyRules },
                 { provide: TelemetryService, useValue: telemetry },
+                {
+                    provide: OrganizationDeletionGuard,
+                    useValue: {
+                        isDeleting: jest.fn(
+                            async (id?: string) => id === 'org-gone',
+                        ),
+                    },
+                },
                 {
                     provide: ConfigService,
                     useValue: {
@@ -217,9 +225,9 @@ describe('BillingEventsController (HTTP)', () => {
 
         it('500 when the secret is not configured', async () => {
             secret = undefined;
-            await signedPost('plan-changed', { organizationId: 'org-1' }).expect(
-                500,
-            );
+            await signedPost('plan-changed', {
+                organizationId: 'org-1',
+            }).expect(500);
         });
 
         // Cross-service contract: kodus-service-billing sends these exact
@@ -259,15 +267,39 @@ describe('BillingEventsController (HTTP)', () => {
             kodyRules.syncRulesWithPlanLimit.mockRejectedValue(
                 new Error('mongo down'),
             );
-            await signedPost('plan-changed', { organizationId: 'org-1' }).expect(
-                200,
-            );
+            await signedPost('plan-changed', {
+                organizationId: 'org-1',
+            }).expect(200);
         });
 
         it('400 without organizationId', async () => {
             await signedPost('plan-changed', { planType: 'free' }).expect(400);
             expect(kodyRules.syncRulesWithPlanLimit).not.toHaveBeenCalled();
         });
+    });
+
+    describe('an organization being deleted', () => {
+        it.each([
+            'plan-changed',
+            'payment-failed',
+            'trial-expiring',
+            'credits-purchased',
+            'credits-low',
+        ])(
+            '%s is acked and dropped: no rules sync, notification or telemetry recreates its data',
+            async (event) => {
+                await signedPost(event, {
+                    organizationId: 'org-gone',
+                    teamId: 'team-1',
+                }).expect(200, 'ok');
+
+                expect(kodyRules.syncRulesWithPlanLimit).not.toHaveBeenCalled();
+                expect(notify.emit).not.toHaveBeenCalled();
+                for (const emit of Object.values(telemetry)) {
+                    expect(emit).not.toHaveBeenCalled();
+                }
+            },
+        );
     });
 
     describe('notifications', () => {
@@ -381,7 +413,9 @@ describe('BillingEventsController (HTTP)', () => {
         });
 
         it('400 without organizationId, and emits nothing', async () => {
-            await signedPost('credits-purchased', { balanceUsd: 0 }).expect(400);
+            await signedPost('credits-purchased', { balanceUsd: 0 }).expect(
+                400,
+            );
             expect(notify.emit).not.toHaveBeenCalled();
         });
     });

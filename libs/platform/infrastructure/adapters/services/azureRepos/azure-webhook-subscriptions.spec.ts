@@ -1283,15 +1283,22 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
             expect(helper.deleteWebhookById).not.toHaveBeenCalled();
         });
 
-        it('resolves without deleting anything when the listing fails', async () => {
+        it('reports revoked access, and deletes nothing, when the listing is refused', async () => {
             withSelection([REPO_A]);
             helper.listSubscriptions.mockRejectedValue(
-                new Error('401 Unauthorized - PAT expired'),
+                Object.assign(new Error('401 Unauthorized - PAT expired'), {
+                    response: { status: 401 },
+                }),
             );
 
             await expect(
                 service.deleteWebhook({ organizationAndTeamData: orgTeam }),
-            ).resolves.toBeUndefined();
+            ).resolves.toEqual([
+                expect.objectContaining({
+                    kind: 'connection',
+                    outcome: 'auth_revoked',
+                }),
+            ]);
             expect(helper.deleteWebhookById).not.toHaveBeenCalled();
         });
 

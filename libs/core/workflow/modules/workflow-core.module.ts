@@ -10,6 +10,7 @@ import { DistributedLockService } from '../infrastructure/distributed-lock.servi
 
 // Infrastructure - Repositories & Models
 import { WorkflowJobModel } from '../infrastructure/repositories/schemas/workflow-job.model';
+import { WorkflowJobAttemptModel } from '../infrastructure/repositories/schemas/workflow-job-attempt.model';
 import { WorkflowJobRepository } from '../infrastructure/repositories/workflow-job.repository';
 import { OutboxMessageModel } from '../infrastructure/repositories/schemas/outbox-message.model';
 import { OutboxMessageRepository } from '../infrastructure/repositories/outbox-message.repository';
@@ -66,6 +67,7 @@ const coreProviders = [
     imports: [
         TypeOrmModule.forFeature([
             WorkflowJobModel,
+            WorkflowJobAttemptModel,
             OutboxMessageModel,
             InboxMessageModel,
         ]),

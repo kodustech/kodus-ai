@@ -21,6 +21,11 @@ export interface UserRepoAccessLogParams extends BaseLogParams {
     removedRepositories: Array<{ id: string; name: string }>;
 }
 
+/** A user deleted their own account; the entry names them by id only. */
+export interface UserDeleteLogParams extends BaseLogParams {
+    deletedUserId: string;
+}
+
 @Injectable()
 export class UserManagementLogHandler {
     constructor(private readonly unifiedLogHandler: UnifiedLogHandler) {}
@@ -100,6 +105,25 @@ export class UserManagementLogHandler {
         await this.unifiedLogHandler.saveLogEntry({
             ...params,
             actionType: ActionType.EDIT,
+            configLevel: ConfigLevel.GLOBAL,
+            repository: undefined,
+            changedData,
+        });
+    }
+
+    public async logUserDeletion(params: UserDeleteLogParams): Promise<void> {
+        const changedData: ChangedDataToExport[] = [
+            {
+                actionDescription: 'User Account Deleted',
+                previousValue: { userId: params.deletedUserId },
+                currentValue: null,
+                description: 'A user deleted their own account',
+            },
+        ];
+
+        await this.unifiedLogHandler.saveLogEntry({
+            ...params,
+            actionType: ActionType.DELETE,
             configLevel: ConfigLevel.GLOBAL,
             repository: undefined,
             changedData,

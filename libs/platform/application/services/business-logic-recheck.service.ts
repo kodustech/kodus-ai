@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
+import { Injectable, Inject, Optional } from '@nestjs/common';
 
 import { BusinessValidationService } from '@libs/agents/business-validation/business-validation.service';
 import type { BusinessValidationRequest } from '@libs/agents/business-validation/business-validation.types';
@@ -27,6 +28,11 @@ const MAX_PER_TICK = 20;
 export class BusinessLogicRecheckService {
     private readonly logger = createLogger(BusinessLogicRecheckService.name);
 
+    /** Skips organizations being deleted. */
+    @Optional()
+    @Inject(OrganizationDeletionGuard)
+    private readonly deletionGuard?: OrganizationDeletionGuard;
+
     constructor(
         private readonly runs: ValidationRunRepository,
         private readonly businessValidationService: BusinessValidationService,
@@ -44,6 +50,9 @@ export class BusinessLogicRecheckService {
             });
             if (!run) {
                 break;
+            }
+            if (await this.deletionGuard?.isDeleting(run.organizationId)) {
+                continue;
             }
             try {
                 if (await this.recheck(run)) {

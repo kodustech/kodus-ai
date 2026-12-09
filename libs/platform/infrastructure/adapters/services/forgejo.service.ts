@@ -100,6 +100,12 @@ import {
     PullRequestWithFiles,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
+import {
+    WebhookCleanupResult,
+    classifyCleanupError,
+    cleanupRepositoryHooks,
+    cleanupResult,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/webhook-cleanup.type';
 import { RepositoryFile } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositoryFile.type';
 import {
     isDeniedStatus,
@@ -4452,99 +4458,125 @@ export class ForgejoService implements Omit<
         }
     }
 
+    /**
+     * Removes the Kodus hook from each listed repository and reports what
+     * happened per repository. A repository another active connection (of
+     * any organization) lists on the same server keeps it.
+     */
     async deleteWebhook(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-    }): Promise<void> {
+    }): Promise<WebhookCleanupResult[]> {
+        let authDetail: Awaited<ReturnType<ForgejoService['getAuthDetails']>>;
+        let repositories: Repositories[];
         try {
-            const authDetail = await this.getAuthDetails(
+            authDetail = await this.getAuthDetails(
                 params.organizationAndTeamData,
             );
-            if (!authDetail) return;
-
-            const repositories =
+            if (!authDetail) return [];
+            repositories =
                 await this.findOneByOrganizationAndTeamDataAndConfigKey(
                     params.organizationAndTeamData,
                     IntegrationConfigKey.REPOSITORIES,
                 );
-
-            if (!repositories) return;
-
-            const client = this.createForgejoClient(authDetail);
-            const webhookUrl = this.configService.get<string>(
-                'API_FORGEJO_CODE_MANAGEMENT_WEBHOOK',
-            );
-            // Without a URL there is nothing of ours to match; comparing
-            // against undefined would delete hooks that have no URL.
-            if (!webhookUrl) {
-                this.logger.warn({
-                    message:
-                        'Forgejo webhook URL not configured (API_FORGEJO_CODE_MANAGEMENT_WEBHOOK): nothing to delete, existing hooks are left in place',
-                    context: ForgejoService.name,
-                    metadata: {
-                        organizationId:
-                            params.organizationAndTeamData?.organizationId,
-                    },
-                });
-                return;
-            }
-
-            // The hook URL is shared: a repository another connection still
-            // lists keeps it.
-            const integrationId = (authDetail as { integrationId?: string })
-                .integrationId;
-            const listedElsewhere = integrationId
-                ? await this.integrationConfigService.repositoryIdsListedByOtherConnections(
-                      params.organizationAndTeamData.organizationId,
-                      integrationId,
-                  )
-                : new Set<string>();
-
-            for (const repo of repositories.filter(
-                (r) => !listedElsewhere.has(String(r?.id)),
-            )) {
-                const repoInfo = this.extractRepoInfo(
-                    repo.name,
-                    'deleteWebhook',
-                );
-                if (!repoInfo) continue;
-
-                try {
-                    const result = await repoListHooks({
-                        client,
-                        path: { owner: repoInfo.owner, repo: repoInfo.repo },
-                    });
-                    const hooks = result.data ?? [];
-                    for (const hook of hooks) {
-                        if (hook.config?.url === webhookUrl && hook.id) {
-                            await repoDeleteHook({
-                                client,
-                                path: {
-                                    owner: repoInfo.owner,
-                                    repo: repoInfo.repo,
-                                    id: hook.id,
-                                },
-                            });
-                            this.logger.log({
-                                message: `Deleted webhook for ${repo.name}`,
-                                context: ForgejoService.name,
-                            });
-                        }
-                    }
-                } catch (error) {
-                    this.logger.warn({
-                        message: `Error deleting webhook for ${repo.name}`,
-                        context: ForgejoService.name,
-                        error,
-                    });
-                }
-            }
         } catch (error) {
+            const outcome = classifyCleanupError(error);
             this.logger.error({
                 message: 'Error deleting webhooks',
                 context: ForgejoService.name,
                 error,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData?.organizationId,
+                    outcome,
+                },
             });
+            return [
+                cleanupResult(
+                    'connection',
+                    params.organizationAndTeamData.integrationId ?? 'unknown',
+                    outcome,
+                    { detail: error?.message },
+                ),
+            ];
         }
+        if (!repositories?.length) return [];
+
+        const webhookUrl = this.configService.get<string>(
+            'API_FORGEJO_CODE_MANAGEMENT_WEBHOOK',
+        );
+        // Without a URL there is nothing of ours to match; comparing
+        // against undefined would delete hooks that have no URL.
+        if (!webhookUrl) {
+            this.logger.warn({
+                message:
+                    'Forgejo webhook URL not configured (API_FORGEJO_CODE_MANAGEMENT_WEBHOOK): nothing to delete, existing hooks are left in place',
+                context: ForgejoService.name,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData?.organizationId,
+                },
+            });
+            return [];
+        }
+
+        const client = this.createForgejoClient(authDetail);
+        const integrationId = (authDetail as { integrationId?: string })
+            .integrationId;
+        // The hook URL is the same for every organization: a repository
+        // another active connection lists on this server keeps it.
+        const hookedElsewhere = integrationId
+            ? await this.integrationConfigService.repositoryIdsHookedByOtherConnections(
+                  {
+                      integrationId,
+                      platform: PlatformType.FORGEJO,
+                      host: (authDetail as { host?: string })?.host,
+                      repositoryIds: repositories.map((repo) => repo?.id),
+                  },
+              )
+            : new Set<string>();
+
+        return cleanupRepositoryHooks({
+            repositories,
+            hookedElsewhere,
+            labelOf: (repo) => repo.full_name ?? repo.name,
+            removeOne: async (repo) => {
+                const repoInfo = this.extractRepoInfo(
+                    repo.name,
+                    'deleteWebhook',
+                );
+                if (!repoInfo) return 'already_absent';
+                const result = await repoListHooks({
+                    client,
+                    path: { owner: repoInfo.owner, repo: repoInfo.repo },
+                });
+                const ours = (result.data ?? []).filter(
+                    (hook) => hook.config?.url === webhookUrl && hook.id,
+                );
+                if (!ours.length) return 'already_absent';
+                for (const hook of ours) {
+                    await repoDeleteHook({
+                        client,
+                        path: {
+                            owner: repoInfo.owner,
+                            repo: repoInfo.repo,
+                            id: hook.id,
+                        },
+                    });
+                    this.logger.log({
+                        message: `Deleted webhook for ${repo.name}`,
+                        context: ForgejoService.name,
+                    });
+                }
+                return 'removed';
+            },
+            onError: (repo, error, outcome) =>
+                this.logger.warn({
+                    message: `Error deleting webhook for ${repo.name}`,
+                    context: ForgejoService.name,
+                    error: error as Error,
+                    metadata: { outcome },
+                }),
+        });
     }
 
     /**

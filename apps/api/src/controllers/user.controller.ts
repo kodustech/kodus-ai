@@ -1,7 +1,10 @@
 import {
     Body,
     Controller,
+    Delete,
     Get,
+    HttpCode,
+    HttpStatus,
     Inject,
     Param,
     Patch,
@@ -35,6 +38,8 @@ import { JoinOrganizationDto } from '@libs/identity/dtos/join-organization.dto';
 import { UpdateAnotherUserDto } from '@libs/identity/dtos/update-another-user.dto';
 import { JoinOrganizationUseCase } from '@libs/organization/application/use-cases/onboarding/join-organization.use-case';
 import { MarketingSurveyDto } from '../dtos/marketingSurvey.dto';
+import { DeleteOwnAccountUseCase } from '@libs/data-deletion/application/use-cases/delete-own-account.use-case';
+import { DeleteOwnAccountDto } from '@libs/data-deletion/dtos/delete-own-account.dto';
 import {
     ApiBearerAuth,
     ApiCreatedResponse,
@@ -67,6 +72,7 @@ export class UsersController {
         private readonly getUserUseCase: GetUserUseCase,
         private readonly getInvitationTokenUseCase: GetInvitationTokenUseCase,
         private readonly saveMarketingSurveyUseCase: SaveMarketingSurveyUseCase,
+        private readonly deleteOwnAccountUseCase: DeleteOwnAccountUseCase,
 
         @Inject(REQUEST)
         private readonly request: UserRequest,
@@ -153,6 +159,20 @@ export class UsersController {
         }
 
         await this.saveMarketingSurveyUseCase.execute(userId, body);
+    }
+
+    @Delete('/me')
+    @HttpCode(HttpStatus.NO_CONTENT)
+    @ApiBearerAuth('jwt')
+    @ApiOperation({
+        summary: 'Delete my account',
+        description:
+            'Deletes the authenticated user. The workspace and its data stay. Answers 409 with code SOLE_OWNER when the caller is the only active owner and other members remain, LAST_MEMBER when nobody else is active (delete the workspace instead), and CONFIRMATION_MISMATCH when the typed email does not match.',
+    })
+    public async deleteOwnAccount(
+        @Body() body: DeleteOwnAccountDto,
+    ): Promise<void> {
+        await this.deleteOwnAccountUseCase.execute(this.request.user, body);
     }
 
     @Patch('/:targetUserId')

@@ -157,6 +157,18 @@ export class McpController {
         return this.mcpService.updateConnection(body, request.organizationId);
     }
 
+    @Delete('organization')
+    @ApiOperation({
+        summary: 'Delete the organization',
+        description:
+            "Closes and deletes every connection, OAuth state and integration of the token's organization. Called when Kodus deletes the organization.",
+    })
+    @ApiUnauthorizedResponse({ type: ErrorResponseDto })
+    @ApiInternalServerErrorResponse({ type: ErrorResponseDto })
+    deleteOrganization(@Req() request: FastifyRequest) {
+        return this.mcpService.deleteOrganization(request.organizationId);
+    }
+
     @Delete('connections/:connectionId')
     @ApiOperation({
         summary: 'Delete connection',

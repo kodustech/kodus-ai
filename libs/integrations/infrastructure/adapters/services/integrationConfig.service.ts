@@ -9,6 +9,7 @@ import {
     IIntegrationConfigRepository,
     INTEGRATION_CONFIG_REPOSITORY_TOKEN,
     OrganizationRepositoryList,
+    ListedRepository,
     RepositoryListing,
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.repository.contracts';
 import { IIntegrationConfigService } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
@@ -117,12 +118,61 @@ export class IntegrationConfigService implements IIntegrationConfigService {
         );
     }
 
+    /**
+     * Of the given repositories, those another active Git connection, of
+     * any organization, lists on the same server. A repository's Kodus hook
+     * is found by its URL, which is the same for every organization, so a
+     * hook such a repository has is that connection's hook too and stays.
+     */
+    async repositoryIdsHookedByOtherConnections(params: {
+        integrationId: string;
+        platform: string;
+        host?: string | null;
+        repositoryIds: Array<string | number>;
+    }): Promise<Set<string>> {
+        const ids = (params.repositoryIds ?? [])
+            .filter((id) => id !== undefined && id !== null && id !== '')
+            .map(String);
+        if (!ids.length) return new Set();
+        const server = connectionServerKey(params.platform as PlatformType, {
+            host: params.host,
+        });
+        const listings =
+            (await this.integrationConfigRepository.findActiveListingsOfRepositories(
+                {
+                    platform: params.platform,
+                    repositoryIds: ids,
+                    excludeIntegrationId: params.integrationId,
+                },
+            )) ?? [];
+        return new Set(
+            listings
+                .filter(
+                    (listing) =>
+                        connectionServerKey(listing.platform as PlatformType, {
+                            host: listing.host,
+                        }) === server,
+                )
+                .map((listing) => listing.repositoryId),
+        );
+    }
+
     findRepositoryListings(params: {
         teamId: string;
         integrationIds: string[];
         repository: { id?: string | number; name?: string; fullName?: string };
     }): Promise<RepositoryListing[]> {
         return this.integrationConfigRepository.findRepositoryListings(params);
+    }
+
+    findActiveListingsOfRepositories(params: {
+        platform: string;
+        repositoryIds: string[];
+        excludeIntegrationId: string;
+    }): Promise<ListedRepository[]> {
+        return this.integrationConfigRepository.findActiveListingsOfRepositories(
+            params,
+        );
     }
 
     findRepositoryListsOfOrganization(
