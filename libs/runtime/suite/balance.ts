@@ -25,14 +25,15 @@ export interface BalancedPlan {
 }
 
 /**
- * Section 6: the wall time one shard is planned to take, from its claim ready to its last result. A shard's host comes ready
- * from a spare and takes the PR image the build shared, but before its first spec reports the runner starts (Cypress verifies,
- * opens the browser, the app warms up: 1 to 3 minutes under gVisor, measured on dev 2026-12-09). That start is paid once per
- * shard, so it is planned once per shard (`SHARD_START_KEY`), never spread over the specs: the specs of a shard get what is
- * left of this target after it, at least `MIN_SPEC_BUDGET_MS`. Capped by RUNTIME_SUITE_MAX_HOSTS and the pool's hosts.
+ * Section 6: the wall time one shard is planned to take, from asking for its host to its last result: its claim (the PR build
+ * on the shard's host and the app's boot, `SHARD_CLAIM_KEY`), the runner's start (Cypress verifies, opens the browser, the app
+ * warms up: 1 to 3 minutes under gVisor, `SHARD_START_KEY`), then its specs. The claim and the start are paid once per shard,
+ * so they are planned once per shard, never spread over the specs. Time comes first: the target is what a customer's own CI
+ * takes for a whole suite (11 to 17.5 min on 3 runners for a 74-spec Cypress suite, dev 2026-12-09), less the re-runs after the
+ * first pass; the fewest shards that meet it are the cheapest. Capped by RUNTIME_SUITE_MAX_HOSTS and the pool's hosts.
  */
-export const TARGET_SHARD_MS = 5 * 60_000;
-/** The least spec work a shard is planned for, whatever its start costs: a start longer than the target still runs some specs. */
+export const TARGET_SHARD_MS = 10 * 60_000;
+/** The least spec work the target must leave a shard after its fixed cost; less, and no shard count meets the target. */
 export const MIN_SPEC_BUDGET_MS = 60_000;
 /**
  * The row of `runtime_suite_spec_stats` that holds an environment's measured shard start (claim ready to the runner's first
@@ -107,18 +108,18 @@ export interface ShardCountInput {
 }
 
 /**
- * N = clamp(ceil(total / budget), 1, suite.shards, headroom), and never more than the specs. A shard's fixed cost is its claim and its
- * runner's start; its specs get what the target leaves after it, and never less than the fixed cost itself, so the fixed cost is at most
- * half of a shard's machine time: one more shard costs a whole fixed cost and saves less wall time than that (dev 2026-12-09: a 6.5 min
- * PR build per shard planned 20 shards for 53 min of specs, 636 machine-minutes for a 30 min run).
+ * The fewest shards whose wall time meets the target: N = clamp(ceil(total / (target - fixed)), 1, suite.shards, headroom), never
+ * more than the specs, where fixed is a shard's claim and runner start. A fixed cost that leaves less than `MIN_SPEC_BUDGET_MS` of
+ * the target takes every host it may: no count meets the target, and fewer shards only make the run slower (dev 2026-12-09: a
+ * plan that weighed the 8 min PR build as cost first ran 7 shards, a 13.4 min first pass where 20 shards took 8 min).
  */
 export function shardCount(i: ShardCountInput): number {
     const ceiling = Math.max(1, Math.min(i.maxShards, i.headroom, Math.max(1, i.specCount)));
     if (i.totalMs === undefined) return ceiling;
     const fixed = Math.max(0, i.startMs ?? 0) + Math.max(0, i.claimMs ?? 0);
-    const budget = Math.max(MIN_SPEC_BUDGET_MS, (i.targetShardMs ?? TARGET_SHARD_MS) - fixed, fixed);
-    const wanted = Math.ceil(i.totalMs / budget);
-    return Math.max(1, Math.min(wanted, ceiling));
+    const room = (i.targetShardMs ?? TARGET_SHARD_MS) - fixed;
+    if (room < MIN_SPEC_BUDGET_MS) return ceiling;
+    return Math.max(1, Math.min(Math.ceil(i.totalMs / room), ceiling));
 }
 
 /**

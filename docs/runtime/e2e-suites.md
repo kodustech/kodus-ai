@@ -575,6 +575,7 @@ re-run ends; before, all of them idled until main's re-run ended (dev 2026-12-09
 
 | First pass | PR re-run | Main re-run | Class | Blocks? |
 |---|---|---|---|---|
+| failed, each failed test with the error the exact merge base's baseline recorded for the spec | not run | not run | `pre_existing` (`planReruns` `redOnMainSpecs`) | no |
 | failed | passed | any | `flaky` (passed on retry) | no |
 | failed | failed | passed | **`regression`** (fails on PR, passes on main) | yes |
 | failed | failed | failed, same `errorSignature` | `pre_existing` | no |
@@ -584,6 +585,10 @@ re-run ends; before, all of them idled until main's re-run ended (dev 2026-12-09
 
 Notes:
 
+- A spec the usable baseline (9.5: exact merge base, same suite digest, fresh) records as failed is not re-run when every one of
+  its failed tests shows that spec's recorded error and none timed out: both sides fail the same way, and a re-run would only say
+  so again (dev 2026-12-09: 15 such specs held a full suite 8.6 min on the PR side). One whose error differs, or that main passed,
+  is re-run as before. Such a spec is never `flaky`: a failure that would pass on a retry is reported `pre_existing`.
 - A test that passes on the PR re-run is `flaky` even if main also failed; the first-pass failure is not reproducible.
   Its flake counter goes up (section 9.6).
 - One PR re-run and one main re-run is the decided minimum. `suite.retries.main` (default 1) may be raised to 2 when the

@@ -86,7 +86,7 @@ The P5 phase of [isolation-architecture.md](isolation-architecture.md) planned "
 pool, templates in the object store". The nested-virtualization spike settled the host type for Runs: nested
 `m8i`/`c8i` hold Run-shaped load with no VM-entry failure, and a small warm pool beats a fresh instance per Run, which
 pays 1.5 to 2 minutes before its base side is ready (the Firecracker spike,
-round 3). The first image provider (boat, 17/11; removed 2026-12-04, replaced by agent37) was used as a **host** for our cell, never as the
+round 3). The first image provider (boat, 17/11; removed 2026-12-04, replaced by agent37 because its host start was too slow) was used as a **host** for our cell, never as the
 sandbox, and agent37 is used the same way: its VM gives root, and its network policy is a second fence behind the cell's, never the only one.
 
 ## 3. Patterns, and what we take
