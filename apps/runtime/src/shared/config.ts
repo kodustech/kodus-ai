@@ -177,6 +177,12 @@ export interface WorkerConfig extends RuntimeConfig {
     /** RUNTIME_SUITE_BASELINE_CADENCE_HOURS (1..720, default 24): main goes no longer than this without a full suite run; between them a baseline runs only when the suite digest or the coverage map needs it (docs/runtime/e2e-suites.md 7.2). */
     suiteBaselineCadenceHours: number;
     /**
+     * RUNTIME_SUITE_SHARED_PR_IMAGE (0/1, default 0): in CI mode one shard builds the PR side and pushes it to the image store,
+     * the others pull it (docs/runtime/e2e-suites.md 10.3a). Off: every shard builds the PR side itself, in parallel. Measured on a
+     * 3 GB image the push and pull took longer than the build they saved.
+     */
+    suiteSharedPrImage: boolean;
+    /**
      * RUNTIME_WORKER_CONCURRENCY (1..global, default min(10, RUNTIME_GLOBAL_CONCURRENCY)): workflows one
      * replica runs at once on each machine-work queue (Runs, setups, suites; DBOS applies it per queue).
      * With the global default of 128, a single replica at the whole global limit would hold ~170 store
@@ -606,6 +612,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
         suiteConcurrency,
         suiteMaxHosts: boundedInt(env, 'RUNTIME_SUITE_MAX_HOSTS', 20, 1, 64),
         suiteBaselineCadenceHours: boundedInt(env, 'RUNTIME_SUITE_BASELINE_CADENCE_HOURS', 24, 1, 720),
+        suiteSharedPrImage: flag01(env, 'RUNTIME_SUITE_SHARED_PR_IMAGE'),
         workerConcurrency,
         roundSnapshots: flag01(env, 'RUNTIME_ROUND_SNAPSHOTS', '1'),
         capacityWaitMaxMs: boundedInt(env, 'RUNTIME_CAPACITY_WAIT_MAX_MS', 30 * 60_000, 0, 30 * 60_000),

@@ -209,6 +209,11 @@ export interface SuiteEngineDeps {
     artifacts?: Pick<SuiteArtifactKeeper, 'keep'>;
     /** Where the one structured line of a confirmed-down service's diagnostics goes (numbers and process names only); absent: not logged. */
     log?: (line: Record<string, unknown>) => void;
+    /**
+     * CI mode: the first shard whose host came builds the PR side and pushes it, the others pull it (10.3a). Absent: every shard
+     * builds the PR side itself; on a large image the push and pull cost more than the parallel builds they save.
+     */
+    sharedPrImage?: boolean;
 }
 
 /** How long the engine waits for the hosts it asked for before it goes on with the ones that came (design section 5). */
@@ -694,7 +699,7 @@ export class SuiteEngine {
 
         const ready = await this.waitForHosts(ctx, shards);
         // CI mode: the first shard whose host came builds the PR side; the others wait for its image (10.3a).
-        if (req.mode === 'ci' && ready.length > 1) ctx.prBuilderShard = Math.min(...ready);
+        if (req.mode === 'ci' && this.d.sharedPrImage === true && ready.length > 1) ctx.prBuilderShard = Math.min(...ready);
         const queue = this.d.queue;
         // With the queue the shards that came pull what they can run; the plan below is only an estimate that the run's record rewrites to who ran what.
         const plan = ready.length === 0 ? [] : queue ? ready.map((shard) => ({ shard, specs: [] as string[] })) : spreadOnto(inputs.specs, ctx.stats, ready);

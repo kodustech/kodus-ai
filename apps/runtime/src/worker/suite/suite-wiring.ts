@@ -40,6 +40,8 @@ export function buildSuiteService(d: {
     maxHosts: number;
     /** RUNTIME_SUITE_BASELINE_CADENCE_HOURS: the longest main goes without a full suite run. */
     baselineCadenceHours: number;
+    /** RUNTIME_SUITE_SHARED_PR_IMAGE: one CI shard builds the PR side for the others. */
+    sharedPrImage?: boolean;
     /** The evidence store the artifacts of failed specs are written to; absent: none are kept. */
     evidence?: Pick<EvidenceStore, 'put'>;
     /** Where a selection miss is raised (an alert a person sees); absent: it is only logged. */
@@ -59,6 +61,7 @@ export function buildSuiteService(d: {
         quarantine: new PgSuiteQuarantine(d.pool),
         mainResults: new PgSuiteMainResults(d.pool),
         baselineCadenceMs: d.baselineCadenceHours * 3_600_000,
+        ...(d.sharedPrImage ? { sharedPrImage: true } : {}),
         baselines: new PgSuiteBaselines(d.pool),
         maps: new PgSuiteCoverageMaps(d.pool),
         ...(d.evidence ? { evidence: d.evidence } : {}),

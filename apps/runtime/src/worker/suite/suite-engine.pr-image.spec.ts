@@ -29,12 +29,13 @@ const request = (over: Partial<RuntimeSuiteRequested> = {}): RuntimeSuiteRequest
 const files = (...paths: string[]) => paths.map((path) => ({ path, sizeBytes: 100 }));
 const specs = ['a', 'b', 'c', 'd'].map((n) => `${n}.cy.ts`);
 
-function world(spec: FakeSuiteWorld) {
+// These cases are the shared PR image (RUNTIME_SUITE_SHARED_PR_IMAGE=1); the last one of the CI block is the default, off.
+function world(spec: FakeSuiteWorld, sharedPrImage = true) {
     const clock = new SuiteClock();
     const cell = new FakeSuiteCell(clock, spec);
     const runs = new InMemorySuiteRuns(clock);
     const demand = new FakeSuiteDemand(clock);
-    const engine = new SuiteEngine({ env: cell, runs, stats: new InMemorySuiteSpecStats(), demand, clock, maps: new InMemorySuiteCoverageMaps(), queue: new InMemorySuiteQueue() });
+    const engine = new SuiteEngine({ env: cell, runs, stats: new InMemorySuiteSpecStats(), demand, clock, maps: new InMemorySuiteCoverageMaps(), queue: new InMemorySuiteQueue(), ...(sharedPrImage ? { sharedPrImage: true } : {}) });
     const inputs = (extra: Record<string, unknown> = {}) => ({ config, specs: files(...specs), ...extra });
     return { clock, cell, runs, demand, engine, inputs };
 }
@@ -57,6 +58,15 @@ describe('a Run-mode suite and the PR image its PR side publishes', () => {
         expect(pr.filter((a) => a.awaitPrImage).map((a) => a.shard)).toEqual([1]);
         // The builder asks to push the image its siblings await: without it no suite claim may write the PR repository (dev 2026-12-09).
         expect(pr.filter((a) => a.buildsPrImage).map((a) => a.shard)).toEqual([0]);
+        expect(out.firstPass.map((s) => s.status)).toEqual(Array(4).fill('passed'));
+    });
+
+    it('a CI-mode suite without the shared PR image builds the PR side on every shard: none waits for an image, none pushes one', async () => {
+        const ci = world(ok, false);
+        const out = await ci.engine.run(request({ mode: 'ci' }), ci.inputs());
+        const pr = ci.cell.acquires.filter((a) => a.ref.side === 'pr' && (a.shard ?? 0) < 60);
+        expect(pr.map((a) => a.shard)).toEqual([0, 1]);
+        expect(pr.some((a) => a.awaitPrImage || a.buildsPrImage)).toBe(false);
         expect(out.firstPass.map((s) => s.status)).toEqual(Array(4).fill('passed'));
     });
 
