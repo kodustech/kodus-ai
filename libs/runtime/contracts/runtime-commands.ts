@@ -2,6 +2,7 @@ import { BakeBindingsSchema, SuiteBindingsSchema } from './environment-bindings'
 import { z } from 'zod';
 
 import { TraceparentSchema } from './trace-context';
+import { SuitePrSelectionSchema } from './suite-pr-selection';
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
 import { ENVIRONMENT_REPOSITORY_ROLES, RECIPE_FILE_PATHS } from '@libs/runtime/contracts/enums';
 import { EGRESS_APPROVAL_MODES, EGRESS_WHO_MAY_ADD } from '@libs/runtime/contracts/egress';
@@ -532,6 +533,12 @@ export const RuntimeSuiteRequestedSchema = z
         mainSpecs: z.array(z.strictObject({ path: z.string().min(1).max(512), sizeBytes: z.number().int().min(0) })).max(SUITE_CHANGED_FILES_MAX).optional(),
         /** Run only these spec files (a retry of a shard or of the failed specs); the suite's digest stays the whole suite's. */
         specs: z.array(z.string().min(1).max(512)).max(SUITE_CHANGED_FILES_MAX).optional(),
+        /**
+         * The specs the recipe's `suite.pr_selection` picks for this pull request, read by the product at the PR head (relative to
+         * the suite's cwd): the worker runs these instead of its own selection. Absent: no rule, or the product could not apply it,
+         * and the worker selects as it does without one. Deploy the runtime-worker before the product sends it.
+         */
+        prSelection: SuitePrSelectionSchema.optional(),
         /**
          * Where the suite block came from: the recipe committed in the repository, or the one the environment booted (Kody's or
          * Kodus's) when none is committed; the check says which. Absent: the repository's. Deploy the runtime-worker before the

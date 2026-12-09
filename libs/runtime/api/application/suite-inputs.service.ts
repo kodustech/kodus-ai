@@ -3,7 +3,10 @@ import { Inject, Injectable } from '@nestjs/common';
 
 import { SUITE_MAIN_BEHIND_MAX } from '@libs/runtime/contracts/runtime-commands';
 import type { RuntimeRunRequested } from '@libs/runtime/run';
-import { mainSpecsOfTree } from '@libs/runtime/suite';
+import { createLogger } from '@libs/core/log/logger';
+import type { SuitePrSelection } from '@libs/runtime/contracts/suite-pr-selection';
+import type { RecipePrSelection } from '@libs/runtime/protocol/recipe';
+import { mainSpecsOfTree, PR_SELECTION_LIMITS, selectPrSpecs } from '@libs/runtime/suite';
 
 import {
     RUNTIME_API_CONFIG,
@@ -38,8 +41,10 @@ export type SuiteRunInputs = NonNullable<RuntimeRunRequested['suite']>;
  */
 @Injectable()
 export class RuntimeSuiteInputs {
+    private readonly logger = createLogger(RuntimeSuiteInputs.name);
+
     constructor(
-        @Inject(RUNTIME_GIT_PORT) private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'compareWithMain' | 'listFileSizesAtCommit'>,
+        @Inject(RUNTIME_GIT_PORT) private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'compareWithMain' | 'listFileSizesAtCommit' | 'readFilesAtCommit'>,
         @Inject(RUNTIME_REPO_TOKEN_ISSUER) private readonly repoTokens: RuntimeRepoTokenIssuer,
         @Inject(RUNTIME_API_CONFIG) private readonly config: RuntimeApiConfig,
         @Inject(RUNTIME_ENVIRONMENT_SETUP_READER) private readonly setups: Pick<RuntimeEnvironmentSetupReader, 'get'>,
@@ -93,6 +98,55 @@ export class RuntimeSuiteInputs {
         }
     }
 
+    /**
+     * The specs the recipe's `suite.pr_selection` picks for a pull request (docs/runtime/e2e-suites.md section 6.3): the suite's spec
+     * files at the PR head (the tree), their headers and the area map read there in one batched read, and the pure selection over the
+     * PR's changed files. Nothing (logged with why) when the recipe has no rule, the changed files are unknown, the platform cannot
+     * list or batch-read, a read fails, the map is missing or invalid, the suite is past the size caps, or nothing is selected: the
+     * worker then selects as it does without one, which never runs fewer specs.
+     */
+    async prSelectionOf(
+        repo: SuiteRepo,
+        headSha: string,
+        suite: { specs: string; cwd?: string; prSelection?: RecipePrSelection },
+        changedFiles: readonly string[] | undefined,
+    ): Promise<{ prSelection?: SuitePrSelection }> {
+        const rule = suite.prSelection;
+        if (!rule) return {};
+        const skip = (reason: string, extra: Record<string, unknown> = {}) => {
+            this.logger.log({ message: 'Runtime suite PR selection not applied; the worker selects', context: RuntimeSuiteInputs.name, metadata: { organizationId: repo.organizationId, repositoryId: repo.repositoryId, reason, ...extra } });
+            return {};
+        };
+        if (!changedFiles) return skip('changes_unknown');
+        if (!this.git.listFileSizesAtCommit || !this.git.readFilesAtCommit) return skip('unsupported_platform');
+        try {
+            const tree = await this.git.listFileSizesAtCommit({ ...repo, sha: headSha });
+            if (tree === 'unsupported_platform') return skip('unsupported_platform');
+            const specs = mainSpecsOfTree(tree, { glob: suite.specs, ...(suite.cwd !== undefined ? { cwd: suite.cwd } : {}) });
+            if (!specs || specs.length === 0) return skip('no_specs');
+            if (specs.length > PR_SELECTION_LIMITS.specs) return skip('too_many_specs', { specs: specs.length });
+            if (specs.some((x) => x.sizeBytes > PR_SELECTION_LIMITS.specBytes)) return skip('spec_too_large');
+            const prefix = suite.cwd ? `${suite.cwd.replace(/\/+$/, '')}/` : '';
+            const pathOf = (spec: string) => `${prefix}${spec}`;
+            const paths = [...specs.map((x) => pathOf(x.path)), ...(rule.areas ? [rule.areas.file] : [])];
+            const files = await this.git.readFilesAtCommit({ ...repo, paths, sha: headSha, maxBytes: Math.max(PR_SELECTION_LIMITS.specBytes, PR_SELECTION_LIMITS.mapBytes) });
+            if (files === 'unsupported_platform') return skip('unsupported_platform');
+            const sources: Array<{ path: string; source: string }> = [];
+            for (const x of specs) {
+                const text = files.get(pathOf(x.path));
+                if (typeof text !== 'string') return skip('spec_unread');
+                sources.push({ path: x.path, source: text });
+            }
+            const map = rule.areas ? files.get(rule.areas.file) : undefined;
+            const picked = selectPrSpecs({ rule, specs: sources, changed: changedFiles, ...(typeof map === 'string' ? { areaMap: map } : {}) });
+            if ('error' in picked) return skip(picked.error);
+            this.logger.log({ message: 'Runtime suite PR selection applied', context: RuntimeSuiteInputs.name, metadata: { organizationId: repo.organizationId, repositoryId: repo.repositoryId, selected: picked.specs.length, total: picked.total, areas: picked.areas.length } });
+            return { prSelection: { specs: picked.specs, total: picked.total, ...(picked.always ? { always: picked.always } : {}), areas: picked.areas.slice(0, 500) } };
+        } catch (error) {
+            return skip('read_failed', { error: error instanceof Error ? error.message : String(error) });
+        }
+    }
+
     /** One sealed download token per claim of a suite with `shards` as its ceiling, bound to `sealTo`. */
     async tokensFor(repo: SuiteRepo, shards: number, sealTo: string): Promise<string[]> {
         const tokens: string[] = [];
@@ -111,13 +165,15 @@ export class RuntimeSuiteInputs {
         const suite = await suiteOfRecipeAt(this.git, input.repo, mainSha, setup);
         if (!suite) return undefined;
         const [repoToken, ...moreRepoTokens] = await this.tokensFor(input.repo, suite.shards, input.runId);
+        const changes = this.changesOf(input.diff);
         return {
             mainSha,
             ...(await this.standingOf(input.repo, mainSha, input.headSha)),
             repoToken,
             moreRepoTokens,
-            ...this.changesOf(input.diff),
+            ...changes,
             ...(await this.mainSpecsOf(input.repo, mainSha, suite)),
+            ...(await this.prSelectionOf(input.repo, input.headSha, suite, changes.changedFiles)),
         };
     }
 }

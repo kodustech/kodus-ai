@@ -23,6 +23,13 @@ const (
 	maxSuiteFullRunFiles = 10000
 	maxSuiteShards       = 16
 	maxSuiteTimeout      = 2 * time.Hour
+	// suite.pr_selection (libs/runtime/protocol/recipe.ts SUITE_LIMITS, SUITE_TAG_PATTERN).
+	maxSuiteHeaderLines = 200
+)
+
+var (
+	suiteTag      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,31}$`)
+	suiteTagValue = regexp.MustCompile(`^\S{1,128}$`)
 )
 
 // suiteBlock is the decoded block. Unknown keys are refused before the decode
@@ -72,7 +79,7 @@ func checkSuite(r *Recipe) error {
 		return nil
 	}
 	n := &r.Suite
-	f, err := fields(n, "runner", "command", "cwd", "specs", "shards", "service", "image", "timeout", "env", "results", "baseline", "ignore", "retries", "gate", "unskippable", "full_run_files")
+	f, err := fields(n, "runner", "command", "cwd", "specs", "shards", "service", "image", "timeout", "env", "results", "baseline", "ignore", "retries", "gate", "unskippable", "full_run_files", "pr_selection")
 	if err != nil {
 		return fmt.Errorf("suite: %w", err)
 	}
@@ -146,6 +153,11 @@ func checkSuite(r *Recipe) error {
 			return fmt.Errorf("suite.full_run_files: use 1 to %d", maxSuiteFullRunFiles)
 		}
 	}
+	if f["pr_selection"] != nil {
+		if err := checkPrSelection(f["pr_selection"]); err != nil {
+			return err
+		}
+	}
 	if f["retries"] != nil {
 		rf, err := fields(f["retries"], "main")
 		if err != nil {
@@ -195,6 +207,68 @@ func checkSuite(r *Recipe) error {
 		}
 	}
 	return s.validate()
+}
+
+// checkPrSelection holds suite.pr_selection to the worker's rules. The cell
+// never acts on it: the product selects a pull request's specs from it.
+func checkPrSelection(n *yaml.Node) error {
+	f, err := fields(n, "header_lines", "always", "areas")
+	if err != nil {
+		return fmt.Errorf("suite.pr_selection: %w", err)
+	}
+	if v := f["header_lines"]; v != nil {
+		var lines int
+		if v.Decode(&lines) != nil || lines < 1 || lines > maxSuiteHeaderLines {
+			return fmt.Errorf("suite.pr_selection.header_lines: use 1 to %d", maxSuiteHeaderLines)
+		}
+	}
+	tagEquals := func(field string, n *yaml.Node) error {
+		tf, err := fields(n, "tag", "value")
+		if err != nil {
+			return fmt.Errorf("%s: %w", field, err)
+		}
+		if err := scalarMatching(field+".tag", tf["tag"], suiteTag); err != nil {
+			return err
+		}
+		return scalarMatching(field+".value", tf["value"], suiteTagValue)
+	}
+	if v := f["always"]; v != nil {
+		if err := tagEquals("suite.pr_selection.always", v); err != nil {
+			return err
+		}
+	}
+	if v := f["areas"]; v != nil {
+		af, err := fields(v, "file", "tag", "when")
+		if err != nil {
+			return fmt.Errorf("suite.pr_selection.areas: %w", err)
+		}
+		file := af["file"]
+		if file == nil || file.Kind != yaml.ScalarNode || file.Tag != "!!str" || len(file.Value) > 512 {
+			return errors.New("suite.pr_selection.areas.file: a path of at most 512 characters")
+		}
+		if err := insideRepo("suite.pr_selection.areas.file", file.Value); err != nil {
+			return err
+		}
+		if err := scalarMatching("suite.pr_selection.areas.tag", af["tag"], suiteTag); err != nil {
+			return err
+		}
+		if w := af["when"]; w != nil {
+			if err := tagEquals("suite.pr_selection.areas.when", w); err != nil {
+				return err
+			}
+		}
+	}
+	if f["always"] == nil && f["areas"] == nil {
+		return errors.New("suite.pr_selection: name always, areas or both")
+	}
+	return nil
+}
+
+func scalarMatching(field string, n *yaml.Node, re *regexp.Regexp) error {
+	if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!str" || !re.MatchString(n.Value) {
+		return fmt.Errorf("%s: one word of letters, digits, \"_\" and \"-\"", field)
+	}
+	return nil
 }
 
 func (s *suiteBlock) validate() error {

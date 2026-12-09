@@ -250,7 +250,8 @@ export class SuiteService {
         }
         const plan = await this.plan(cmd, s, whole.map((x) => x.path), digest, !held);
         // A selected run is counted (and every 5th, then 10th, is shadowed) once: a step that runs again finds its run row and counts nothing.
-        if (!held && !cmd.specs && cmd.mode !== 'baseline' && cmd.mode !== 'shadow' && (plan.selection.mode === 'selected' || plan.selection.mode === 'none')) await this.shadowIfDue(cmd, plan.specs);
+        // A PR selection the recipe declares is the customer's own rule: no shadow checks it against the whole suite.
+        if (!held && !cmd.specs && cmd.mode !== 'baseline' && cmd.mode !== 'shadow' && plan.selection.by !== 'pr_selection' && (plan.selection.mode === 'selected' || plan.selection.mode === 'none')) await this.shadowIfDue(cmd, plan.specs);
         const wanted = new Set(plan.specs);
         // A retry runs exactly the specs it names; a selection runs the ones the plan chose (in the list's order).
         const specs = cmd.specs ? specListOf({ ...common, only: cmd.specs }) : whole.filter((x) => wanted.has(x.path));
@@ -329,6 +330,14 @@ export class SuiteService {
             const reach = diffReach({ allSpecs: all, suiteDigest: digest, mergeBase: cmd.mergeBase!, prSha: cmd.prSha!, ...(cmd.changedFiles ? { changed: cmd.changedFiles } : {}), ...(map ? { map } : {}), ignore: s.suite.ignore, ...(s.suite.config.cwd ? { cwd: s.suite.config.cwd } : {}) });
             return { specs: [...all], failedBefore: [] as string[], diffCoverage: {} as Record<string, number>, selection: { mode: 'full', reason: 'baseline', total: all.length } as SuiteSelectionReport, reach: reach as DiffReach | undefined };
         }
+        // The recipe's `suite.pr_selection`, applied by the product at the PR head: exactly those specs, in the list's order, with no
+        // coverage selection, no re-push rule and no brake. Judged on the same diff reach as any run. None of them listed: the usual plan.
+        const picked = cmd.prSelection && (cmd.mode === 'ci' || cmd.mode === 'run') ? this.prSelected(cmd.prSelection, all) : undefined;
+        if (cmd.prSelection && picked) {
+            const reach = diffReach({ allSpecs: all, suiteDigest: digest, mergeBase: cmd.mergeBase!, prSha: cmd.prSha!, ...(cmd.changedFiles ? { changed: cmd.changedFiles } : {}), ...(map ? { map } : {}), ignore: s.suite.ignore, ...(s.suite.config.cwd ? { cwd: s.suite.config.cwd } : {}) });
+            const selection: SuiteSelectionReport = { mode: 'selected', selected: picked.length, total: all.length, by: 'pr_selection', ...(cmd.prSelection.always ? { always: cmd.prSelection.always } : {}), areas: [...cmd.prSelection.areas] };
+            return { specs: picked, failedBefore: [] as string[], diffCoverage: {} as Record<string, number>, selection, reach: reach as DiffReach | undefined };
+        }
         const prev = await this.previousRunOf(cmd);
         const previous = this.previousOf(cmd, prev);
         // The brake of the shadow check: off, or the whole suite after a miss; the whole suite is then the plan whatever the map says.
@@ -351,6 +360,13 @@ export class SuiteService {
             ignore: s.suite.ignore,
             ...(s.suite.config.cwd ? { cwd: s.suite.config.cwd } : {}),
         });
+    }
+
+    /** The PR selection's specs the suite lists, in its order; undefined when it lists none of them. */
+    private prSelected(sel: NonNullable<RuntimeSuiteRequested['prSelection']>, all: readonly string[]): string[] | undefined {
+        const named = new Set(sel.specs);
+        const picked = all.filter((x) => named.has(x));
+        return picked.length ? picked : undefined;
     }
 
     /** While main is ahead of the merge base, the check says why a failing spec cannot be confirmed when the diff's reach is unknown. */
@@ -461,6 +477,8 @@ export class SuiteService {
     private previousOf(cmd: RuntimeSuiteRequested, prev: StoredSuiteRun | null): PreviousSuiteRun | undefined {
         if (cmd.prNumber === undefined) return undefined;
         if (!prev?.finishedAt || prev.suiteRunId === cmd.suiteRunId || !prev.prSha || !prev.mergeBase) return undefined;
+        // A run the recipe's PR selection chose says nothing of the specs it left out: the next push selects from the whole diff.
+        if (prev.selection?.by === 'pr_selection') return undefined;
         return {
             prSha: prev.prSha,
             mergeBase: prev.mergeBase,

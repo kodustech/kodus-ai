@@ -627,6 +627,78 @@
           "minimum": 1,
           "maximum": 10000
         },
+        "pr_selection": {
+          "description": "Pull request selection by spec header tags: a pull request runs the specs that always run plus the specs of the areas its changed files touch. Main baselines and shadow runs run the whole suite. Anything that cannot be read runs as if this were absent.",
+          "type": "object",
+          "properties": {
+            "header_lines": {
+              "description": "How many lines at the top of a spec file hold its tags (default 12).",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "always": {
+              "description": "A spec whose first `// @<tag> <value>` line has this value always runs on a pull request.",
+              "type": "object",
+              "properties": {
+                "tag": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$"
+                },
+                "value": {
+                  "type": "string",
+                  "pattern": "^\\S{1,128}$"
+                }
+              },
+              "required": [
+                "tag",
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            "areas": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "description": "A JSON file at the pull request head, relative to the repository root: { \"<area>\": [\"<glob>\", ...] }. A changed file that matches a glob touches its area."
+                },
+                "tag": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$",
+                  "description": "The spec header tag that names its areas: `// @<tag> a b`, split on whitespace."
+                },
+                "when": {
+                  "description": "Only a spec whose first `// @<tag>` value is this one runs for its areas.",
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$"
+                    },
+                    "value": {
+                      "type": "string",
+                      "pattern": "^\\S{1,128}$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "file",
+                "tag"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
         "retries": {
           "type": "object",
           "properties": {

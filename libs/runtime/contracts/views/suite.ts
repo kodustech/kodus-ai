@@ -16,6 +16,10 @@ export interface RuntimeSuiteSelectionView {
     reachUnknown?: string;
     /** For a `selected` run: per changed file, the specs it reaches (bounded); absent on a re-push. */
     reachedBy?: Record<string, string[]>;
+    /** `pr_selection`: the recipe's `suite.pr_selection` chose the specs; with it the always rule (`@<tag> <value>`) and the touched areas. */
+    by?: 'pr_selection';
+    always?: string;
+    areas?: string[];
 }
 
 /** `runtime_suite_runs.state`. */

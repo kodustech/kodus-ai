@@ -164,7 +164,12 @@ function resolvedSize(d: {
 
 /** The suite block (docs/runtime/e2e-suites.md section 3): the repository's own e2e suite, run by the worker. */
 export const SUITE_RUNNERS = ['cypress', 'playwright', 'custom'] as const;
-export const SUITE_LIMITS = { commandBytes: 1024, env: 16, artifacts: 8, ignore: 32, unskippable: 32, fullRunFiles: 10_000, shards: 24, maxTimeoutSeconds: 7200 } as const;
+export const SUITE_LIMITS = { commandBytes: 1024, env: 16, artifacts: 8, ignore: 32, unskippable: 32, fullRunFiles: 10_000, shards: 24, maxTimeoutSeconds: 7200, prSelectionHeaderLines: 200 } as const;
+/** `suite.pr_selection`: a tag name is letters, digits, `_` and `-`, starting with a letter; a value is one token. */
+export const SUITE_TAG_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
+export const SUITE_TAG_VALUE_PATTERN = /^\S{1,128}$/;
+/** How many lines of a spec file `suite.pr_selection` reads its tags from when the recipe does not say. */
+export const DEFAULT_PR_SELECTION_HEADER_LINES = 12;
 /** The hosts main's re-run spreads its specs over, side by side (worker MAIN_HOST_SHARD and the ones after it). */
 export const SUITE_MAIN_RERUN_HOSTS = 6;
 /**
@@ -275,6 +280,8 @@ export interface RecipeLogin {
     signedInSelector: string;
 }
 
+const suiteTag = z.string().regex(SUITE_TAG_PATTERN, { error: 'suite.pr_selection: a tag is letters, digits, "_" and "-", starting with a letter, at most 32' });
+const suiteTagEquals = z.strictObject({ tag: suiteTag, value: z.string().regex(SUITE_TAG_VALUE_PATTERN, { error: 'suite.pr_selection: a tag value is one word, at most 128 characters' }) });
 const RecipeSuiteSchema = z.strictObject({
     runner: z.enum(SUITE_RUNNERS).describe('The runner the repository uses for its e2e tests.'),
     command: z.string().describe('The shard command. {specs} expands to comma-separated paths for Cypress and space-separated paths for Playwright and custom runners.'),
@@ -303,6 +310,20 @@ const RecipeSuiteSchema = z.strictObject({
         .max(SUITE_LIMITS.fullRunFiles)
         .optional()
         .describe('A pull request that changes more files than this runs the whole suite (default 300; ignored files do not count).'),
+    pr_selection: z
+        .strictObject({
+            header_lines: z.number().int().min(1).max(SUITE_LIMITS.prSelectionHeaderLines).optional().describe('How many lines at the top of a spec file hold its tags (default 12).'),
+            always: suiteTagEquals.optional().describe('A spec whose first `// @<tag> <value>` line has this value always runs on a pull request.'),
+            areas: z
+                .strictObject({
+                    file: z.string().min(1).max(512).describe('A JSON file at the pull request head, relative to the repository root: { "<area>": ["<glob>", ...] }. A changed file that matches a glob touches its area.'),
+                    tag: suiteTag.describe('The spec header tag that names its areas: `// @<tag> a b`, split on whitespace.'),
+                    when: suiteTagEquals.optional().describe("Only a spec whose first `// @<tag>` value is this one runs for its areas."),
+                })
+                .optional(),
+        })
+        .optional()
+        .describe('Pull request selection by spec header tags: a pull request runs the specs that always run plus the specs of the areas its changed files touch. Main baselines and shadow runs run the whole suite. Anything that cannot be read runs as if this were absent.'),
     retries: z.strictObject({ main: z.number().int().min(1).max(2).optional() }).optional(),
     gate: z.enum(['default', 'strict']).optional().describe('strict: any unclassified failure fails the check.'),
     fail_fast: z.boolean().optional().describe('false: the first pass never stops on a share of red specs in its first batch (default true; it also needs a main baseline). A dead local service still stops it.'),
@@ -458,10 +479,19 @@ export interface RecipeSuite {
     unskippable: string[];
     /** suite.full_run_files; absent: the engine's default. */
     fullRunFiles?: number;
+    /** suite.pr_selection, header_lines defaulted; absent: a pull request runs what the coverage selection picks. */
+    prSelection?: RecipePrSelection;
     retriesMain?: number;
     gate: 'default' | 'strict';
     /** suite.fail_fast: false turns the ratio stop of the first pass off (the environment stop stays). */
     failFast: boolean;
+}
+
+/** suite.pr_selection resolved (the shape libs/runtime/suite PrSelectionRule reads). */
+export interface RecipePrSelection {
+    headerLines: number;
+    always?: { tag: string; value: string };
+    areas?: { file: string; tag: string; when?: { tag: string; value: string } };
 }
 
 /** One other repository a recipe boots beside its own, its alias resolved. */
@@ -657,6 +687,8 @@ function suiteRules(s: RecipeSuite): string | undefined {
         if (!(v > 0 && v <= SUITE_LIMITS.maxTimeoutSeconds)) return `suite.timeout.${k}: use a duration from 1s to 2h`;
     }
     for (const u of s.unskippable) if (u === '@') return `suite.unskippable: bad entry ${JSON.stringify(u)}`;
+    if (s.prSelection && !s.prSelection.always && !s.prSelection.areas) return 'suite.pr_selection: name always, areas or both';
+    if (s.prSelection?.areas && !insideRepo(s.prSelection.areas.file)) return `suite.pr_selection.areas.file: ${JSON.stringify(s.prSelection.areas.file)} must be a path inside the repo`;
     if (s.results?.junit !== undefined && !insideRepo(s.results.junit)) return `suite.results.junit: ${JSON.stringify(s.results.junit)} must be a path inside the repo`;
     if ((s.results?.artifacts.length ?? 0) > SUITE_LIMITS.artifacts) return `suite.results.artifacts: at most ${SUITE_LIMITS.artifacts} paths`;
     for (const a of s.results?.artifacts ?? []) if (!insideRepo(a)) return `suite.results.artifacts: ${JSON.stringify(a)} must be a path inside the repo`;
@@ -852,6 +884,17 @@ export function parseRecipe(text: string): RecipeParseResult {
             ignore: x.ignore ?? [],
             unskippable: x.unskippable ?? [],
             ...(x.full_run_files !== undefined ? { fullRunFiles: x.full_run_files } : {}),
+            ...(x.pr_selection
+                ? {
+                      prSelection: {
+                          headerLines: x.pr_selection.header_lines ?? DEFAULT_PR_SELECTION_HEADER_LINES,
+                          ...(x.pr_selection.always ? { always: { ...x.pr_selection.always } } : {}),
+                          ...(x.pr_selection.areas
+                              ? { areas: { file: x.pr_selection.areas.file, tag: x.pr_selection.areas.tag, ...(x.pr_selection.areas.when ? { when: { ...x.pr_selection.areas.when } } : {}) } }
+                              : {}),
+                      },
+                  }
+                : {}),
             ...(x.retries?.main !== undefined ? { retriesMain: x.retries.main } : {}),
             gate: x.gate ?? 'default',
             failFast: x.fail_fast ?? true,

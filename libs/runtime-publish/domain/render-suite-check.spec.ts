@@ -83,6 +83,36 @@ describe('the suite check output', () => {
         expect(renderSuiteCheckOutput(report({ selection: { mode: 'none', total: 40 } }), {}).summary).toContain('No spec is reached by this change: none ran.');
     });
 
+    // Behavior: a run the recipe's PR selection chose says so in the title (the commit status) and the summary; a full run still says why.
+    describe('a run the PR selection chose', () => {
+        const quarantined = [{ spec: 'q.cy.ts', version: 1, reason: null, executed: true, suppressedTitles: ['t'], newTitles: [] }];
+        const pr = (over: Partial<SuiteReport['selection']> = {}) => report({ quarantineDecisions: quarantined, selection: { mode: 'selected', selected: 26, total: 74, by: 'pr_selection', always: '@tier critical', areas: ['delivery'], ...over } });
+
+        it('titles the count and the rule, and the summary says the same', () => {
+            const out = renderSuiteCheckOutput(pr(), {});
+            expect(out.title).toBe('Passed with quarantined failures · 26 of 74 specs (PR selection: always @tier critical + areas delivery)');
+            expect(out.summary).toContain("Ran 26 of 74 specs by the recipe's PR selection: always `@tier critical` + areas `delivery`.");
+            expect(renderSuiteCheckOutput(pr({ areas: [] }), {}).title).toBe('Passed with quarantined failures · 26 of 74 specs (PR selection: always @tier critical)');
+        });
+
+        it('stays within the 140 characters of a commit status, cutting areas first', () => {
+            const areas = Array.from({ length: 30 }, (_, i) => `area-number-${i}`);
+            const title = renderSuiteCheckOutput(pr({ areas }), {}).title;
+            expect(title.length).toBeLessThanOrEqual(140);
+            expect(title).toMatch(/^Passed with quarantined failures · 26 of 74 specs \(PR selection: always @tier critical \+ areas area-number-0, .* \+\d+ more\)$/);
+        });
+
+        it('renders an area name as one inert token', () => {
+            expect(renderSuiteCheckOutput(pr({ areas: ['a`b <x> [l](u)'] }), {}).summary).toContain('areas `abxlu`');
+        });
+
+        it('a full run keeps saying why it was full, with nothing of a PR selection', () => {
+            const out = renderSuiteCheckOutput(report({ selection: { mode: 'full', reason: 'lockfile', total: 40 } }), {});
+            expect(out.title).toBe('No regressions · 12 specs passed');
+            expect(out.summary).not.toContain('PR selection');
+        });
+    });
+
     it('an infrastructure failure titles the count, lists the first five specs and the signature, and says how to re-run', () => {
         const specs = ['a', 'b', 'c', 'd', 'e'].map((n) => `${n}.cy.ts`);
         const out = renderSuiteCheckOutput(

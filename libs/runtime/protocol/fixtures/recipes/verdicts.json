@@ -532,6 +532,26 @@
             "cell": "refuse: suite.unskippable",
             "runo": "unvalidated",
             "why": "Pins TS/Go cell parsing of the suite block only (docs/runtime/e2e-suites.md section 3); Runo execution was not rerun."
+        },
+        "libs/runtime/protocol/fixtures/recipes/kody-suite-pr-selection.yaml": {
+            "cell": "accept",
+            "runo": "unvalidated",
+            "why": "Pins TS/Go cell parsing of the suite block only (docs/runtime/e2e-suites.md section 3); Runo execution was not rerun."
+        },
+        "libs/runtime/protocol/fixtures/recipes/refuse-suite-pr-selection-tag.yaml": {
+            "cell": "refuse: suite.pr_selection",
+            "runo": "unvalidated",
+            "why": "Pins TS/Go cell parsing of the suite block only (docs/runtime/e2e-suites.md section 3); Runo execution was not rerun."
+        },
+        "libs/runtime/protocol/fixtures/recipes/refuse-suite-pr-selection-empty.yaml": {
+            "cell": "refuse: suite.pr_selection",
+            "runo": "unvalidated",
+            "why": "Pins TS/Go cell parsing of the suite block only (docs/runtime/e2e-suites.md section 3); Runo execution was not rerun."
+        },
+        "libs/runtime/protocol/fixtures/recipes/refuse-suite-pr-selection-file-outside.yaml": {
+            "cell": "refuse: suite.pr_selection.areas.file",
+            "runo": "unvalidated",
+            "why": "Pins TS/Go cell parsing of the suite block only (docs/runtime/e2e-suites.md section 3); Runo execution was not rerun."
         }
     }
 }

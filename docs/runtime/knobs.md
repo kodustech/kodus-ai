@@ -656,7 +656,7 @@ Rule: raising any ceiling needs a `CLAIM_CEILING_FEATURE_GATES` entry and a new 
 
 ## Constants on the critical path (change in code)
 
-Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 54 entries (grouped rows list several constants).
+Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 55 entries (grouped rows list several constants).
 
 | Constant | Where | Value | Effect |
 |---|---|---|---|
@@ -693,6 +693,7 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `RERUN_TIMEOUT_MS / MAIN_HOST_ATTEMPTS` | `apps/runtime/src/worker/suite/suite-engine.ts:208` | 12 min / 2 | re-run phase cap; attempts to get each main host |
 | `SUITE_MAIN_RERUN_HOSTS` | `libs/runtime/protocol/recipe.ts` | 6 | main's re-run spreads its failed specs over up to this many template hosts side by side (shards 63..68); the product mints one download token for each |
 | `DEFAULT_SHARD_TIMEOUT_MS` | `apps/runtime/src/worker/suite/suite-config.ts:8` | 25 min | one suite shard |
+| `PR_SELECTION_LIMITS`, `DEFAULT_PR_SELECTION_HEADER_LINES` | `libs/runtime/suite/pr-selection.ts`, `libs/runtime/protocol/recipe.ts` | 2000 specs, 512 KiB a spec, 256 KiB map, 500 areas, 5000 globs, 4 `**` a glob / 12 lines | `suite.pr_selection` (e2e-suites.md 6.3): past any of them the product sends no selection and the worker selects as without one |
 | `SUITE_CHECK_TIMEOUT_MS` | `apps/runtime/src/worker/setup/suite-check.ts:14` | 6 min | suite check during setup |
 | `ACQUIRE_TIMEOUT_MS / SNAPSHOT_TIMEOUT_MS` | `apps/runtime/src/worker/sandbox/sandbox.service.ts:50` | 4 min / 10 min | code sandbox acquire; snapshot |
 | `MAX_STAGE_LAYERS` | `libs/runtime/api/application/recipe-author/authored-files-policy.ts:275` | 30 | RUN/COPY/ADD steps per stage of an authored Dockerfile (host overlay mount option limit) |

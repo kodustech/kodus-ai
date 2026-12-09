@@ -17,7 +17,7 @@ const SUITE = 'suite:\n  runner: cypress\n  command: npx cypress run --spec "{sp
 const recipe = `version: 1\nservices:\n  compose:\n    public: app\n${SUITE}`;
 const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...patch });
 
-function world(o: { head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullRequestHead']>> & object> | null; recipe?: string | null; setupSha?: string | null; setupRecipe?: { content: string; origin: string; sha?: string }; released?: boolean; noGate?: boolean; truncated?: boolean; diff?: Array<{ path: string; previousPath?: string }>; removed?: string[]; compare?: unknown } = {}) {
+function world(o: { head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullRequestHead']>> & object> | null; recipe?: string | null; setupSha?: string | null; setupRecipe?: { content: string; origin: string; sha?: string }; released?: boolean; noGate?: boolean; truncated?: boolean; diff?: Array<{ path: string; previousPath?: string }>; removed?: string[]; compare?: unknown; git?: Record<string, unknown> } = {}) {
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
     const issued: string[] = [];
@@ -26,6 +26,7 @@ function world(o: { head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullReq
         getPullRequestHead: async () => (o.head === null ? null : { headSha: HEAD, baseSha: BASE, fork: false, state: 'open', ...o.head }),
         getPullRequestDiff: async () => ({ files: (o.diff ?? [{ path: 'src/a.ts' }, { path: 'src/new.ts', previousPath: 'src/old.ts' }]).map((f) => ({ patch: '', ...f })), truncated: !!o.truncated, ...(o.removed ? { removedFiles: o.removed } : {}) }),
         readFileAtCommit: async () => (o.recipe === undefined ? recipe : o.recipe),
+        ...(o.git ?? {}),
         ...(o.compare === 'absent' ? {} : { compareWithMain: async (i: unknown) => (compared.push(i), o.compare === 'throws' ? Promise.reject(new Error('git api down')) : ('compare' in o ? o.compare : { mergeBase: BASE, behindBy: 1 })) }),
     } as unknown as RuntimeGitPort;
     const tokens = { issue: async () => (issued.push('t'), `ghs_${issued.length}`) };
@@ -174,5 +175,54 @@ describe('asking for the suite of a pull request (CI mode)', () => {
         expect(await w.step.requestCi({ environment: env(), prNumber: 42 })).toEqual({ status: 'skipped', reason });
         expect(commands(w.outbox)).toEqual([]);
         expect(w.issued).toEqual([]);
+    });
+
+    // docs/runtime/e2e-suites.md section 6.3: the recipe's PR selection, applied by the product at the PR head.
+    describe('the PR selection the recipe declares', () => {
+        const RULE = '  pr_selection:\n    always: { tag: tier, value: critical }\n    areas: { file: e2e/areas.json, tag: domain, when: { tag: tier, value: daily } }\n';
+        const withRule = `${recipe}${RULE}`;
+        const AREAS = JSON.stringify({ billing: ['src/billing/**'], search: ['src/search/**'] });
+        const files: Record<string, string> = {
+            'cypress/e2e/a.cy.ts': '// @tier critical\nit()',
+            'cypress/e2e/b.cy.ts': '// @tier daily\n// @domain billing\nit()',
+            'cypress/e2e/c.cy.ts': '// @tier daily\n// @domain search\nit()',
+            'e2e/areas.json': AREAS,
+        };
+        const reads: Array<{ paths: string[]; sha: string }> = [];
+        const gitAt = (over: { files?: Record<string, string | null>; tree?: unknown; readThrows?: boolean } = {}) => ({
+            listFileSizesAtCommit: async () => over.tree ?? [...Object.keys(files), 'src/billing/pay.ts'].map((path) => ({ path, size: 10 })),
+            readFilesAtCommit: async (i: { paths: string[]; sha: string }) => {
+                reads.push({ paths: i.paths, sha: i.sha });
+                if (over.readThrows) throw new Error('git api down');
+                const all = { ...files, ...over.files };
+                return new Map(i.paths.map((p) => [p, all[p] ?? null]));
+            },
+        });
+        const ask = async (over: Parameters<typeof world>[0] = {}) => {
+            const w = world({ recipe: withRule, diff: [{ path: 'src/billing/pay.ts' }], git: gitAt(), ...over });
+            await w.step.requestCi({ environment: env(), prNumber: 42 });
+            return commands(w.outbox)[0];
+        };
+
+        it('sends the always specs and the specs of the touched areas, read at the PR head', async () => {
+            reads.length = 0;
+            expect((await ask()).prSelection).toEqual({ specs: ['cypress/e2e/a.cy.ts', 'cypress/e2e/b.cy.ts'], total: 3, always: '@tier critical', areas: ['billing'] });
+            expect(reads).toEqual([{ paths: ['cypress/e2e/a.cy.ts', 'cypress/e2e/b.cy.ts', 'cypress/e2e/c.cy.ts', 'e2e/areas.json'], sha: HEAD }]);
+        });
+
+        // Fail safe: anything the product cannot read or trust sends no selection, and the worker selects as it does without one.
+        it.each([
+            ['the recipe has no rule', { recipe }],
+            ['the diff was cut', { truncated: true }],
+            ['the platform cannot batch-read', { git: { listFileSizesAtCommit: gitAt().listFileSizesAtCommit } }],
+            ['the read fails', { git: gitAt({ readThrows: true }) }],
+            ['the area map is missing', { git: gitAt({ files: { 'e2e/areas.json': null } }) }],
+            ['the area map is not JSON', { git: gitAt({ files: { 'e2e/areas.json': '{' } }) }],
+            ['a spec header cannot be read', { git: gitAt({ files: { 'cypress/e2e/c.cy.ts': null } }) }],
+            ['a spec is larger than the read cap', { git: gitAt({ tree: [...Object.keys(files).map((path) => ({ path, size: 10 })), { path: 'cypress/e2e/big.cy.ts', size: 10_000_000 }] }) }],
+            ['nothing is selected', { git: gitAt({ files: { 'cypress/e2e/a.cy.ts': 'it()' } }), diff: [{ path: 'README.md' }] }],
+        ])('sends none when %s', async (_name, over) => {
+            expect(await ask(over as Parameters<typeof world>[0])).not.toHaveProperty('prSelection');
+        });
     });
 });

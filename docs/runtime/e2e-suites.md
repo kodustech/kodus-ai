@@ -106,6 +106,10 @@ suite:
   env: { BASE_URL: "http://web:3000" }   # plain values only; secrets stay in the environment's sealed secrets
   results: { junit: "results/*.xml", artifacts: ["cypress/screenshots", "cypress/videos"] }
   baseline: true                  # false: no main baseline run (CI mode only repositories)
+  pr_selection:                   # optional: a PR runs only these specs (section 6.3)
+    header_lines: 12              # default 12
+    always: { tag: tier, value: critical }
+    areas: { file: e2e/areas.json, tag: domain, when: { tag: tier, value: daily } }
 ```
 
 `suite.shards` is the customer's cost ceiling only when the customer committed the recipe in the repository. A recipe the environment
@@ -410,6 +414,31 @@ the full suite in the background and compares; a spec the full run fails and the
 miss, stored with the changed files. One miss switches that environment to full for the next `M` PRs and raises an
 alert; two misses in ten shadows turn selection off until a person re-enables it (the brake of
 `incremental-pr-side.md`, its shadow check and brake at lines 239 and 253 and its step 7 at line 396).
+
+### 6.3 PR selection by spec header tags (`suite.pr_selection`)
+
+A repository that already tags its specs can declare the selection itself instead of waiting for a coverage map. Built and
+unit-tested; not proven live.
+
+- **Tags.** Read from the first `header_lines` lines (default 12) of each spec file. `always` and `areas.when` read the first
+  line matching `^//\s*@<tag>\s+(\S+)\s*$` (one token; `// @tier critical extra` is no value). `areas.tag` reads every line
+  matching `^//\s*@<tag>\s+(.+?)\s*$`, split on whitespace.
+- **Areas.** `areas.file` is JSON at the PR head, relative to the repository root: `{ "<area>": ["<glob>", ...] }`. An area is
+  touched when a changed file of the PR matches one of its globs. Glob dialect: `**` as a whole segment is one or more
+  characters across `/`, `*` is any run without `/`, `?` stays a regex `?`, everything else is literal.
+- **Selected.** A spec whose first `always.tag` value is `always.value`, or (when its first `areas.when.tag` value is
+  `areas.when.value`, if `when` is set) one of whose area tags is a touched area.
+- **Where.** The product (`RuntimeSuiteInputs.prSelectionOf`) lists the suite's specs at the PR head (the tree), reads their
+  headers and the map in one batched read, runs `selectPrSpecs` (`libs/runtime/suite/pr-selection.ts`) and sends the result as
+  `prSelection` on `runtime.suite.requested`. The worker runs those specs (the ones it lists, in its order) with no coverage
+  selection, no re-push rule, no brake and no shadow, and stores `selection: { mode: 'selected', by: 'pr_selection', always,
+  areas }`. A run it chose is no previous run for the re-push rule. Main baselines, shadows and retries naming their specs run as
+  before.
+- **Fail safe.** No rule, changed files unknown (a cut diff), a platform without a tree or batched read, a failed read, a
+  missing or invalid map, a spec past `PR_SELECTION_LIMITS` (knobs.md), or nothing selected: no `prSelection`, logged with
+  the reason, and the worker selects as without one. Never fewer specs.
+- **Check.** The title says it, within the 140 characters of a commit status (areas cut first): `Passed · 26 of 74 specs (PR
+  selection: always @tier critical + areas billing)`; the summary's selection line says the same.
 
 ## 7. Result model and storage
 

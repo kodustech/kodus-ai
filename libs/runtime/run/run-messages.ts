@@ -17,6 +17,7 @@ import {
     WORKSPACE_REF_SOURCES,
 } from '@libs/runtime/contracts/enums';
 import { MachineSizeSchema } from '@libs/runtime/contracts/machine-size';
+import { SuitePrSelectionSchema } from '@libs/runtime/contracts/suite-pr-selection';
 import { TraceparentSchema } from '@libs/runtime/contracts/trace-context';
 import { MAX_WORKSPACE_REPOSITORIES, RepositoryAliasSchema, RepositoryFullNameSchema, workspaceShapeError } from '@libs/runtime/contracts/workspace';
 import { DIFF_TRUNCATED_MARKER_PATH } from '@libs/runtime/entry-points/extract';
@@ -371,6 +372,8 @@ export const RuntimeRunRequestedSchema = z.strictObject({
             deltaFiles: z.array(z.string().min(1).max(512)).max(5_000).optional(),
             /** Main's spec files and sizes from the repository's tree (RuntimeSuiteRequested.mainSpecs); absent: a listing host lists them. */
             mainSpecs: z.array(z.strictObject({ path: z.string().min(1).max(512), sizeBytes: z.number().int().min(0) })).max(5_000).optional(),
+            /** The specs `suite.pr_selection` picked at the PR head (RuntimeSuiteRequested.prSelection); absent: the worker selects. */
+            prSelection: SuitePrSelectionSchema.optional(),
         })
         .optional(),
 })

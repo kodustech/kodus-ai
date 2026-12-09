@@ -1,5 +1,5 @@
 import { recipeOutsideRepository, RUNTIME_RECIPE_MAX_BYTES, RUNTIME_RECIPE_PATHS } from '@libs/runtime/contracts/runtime-commands';
-import { parseRecipe, suiteShardCeiling, type RecipeSuite } from '@libs/runtime/protocol/recipe';
+import { parseRecipe, suiteShardCeiling, type RecipePrSelection, type RecipeSuite } from '@libs/runtime/protocol/recipe';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import type { RuntimeGitPort } from '../domain/ports';
@@ -31,11 +31,18 @@ export async function suiteOfRecipeAt(
     repo: { organizationId: string; teamId: string; repositoryId: string; repositoryName: string },
     sha: string,
     setup?: SuiteSetup,
-): Promise<{ shards: number; baseline: boolean; specs: string; cwd?: string; source: SuiteSource } | undefined> {
+): Promise<{ shards: number; baseline: boolean; specs: string; cwd?: string; prSelection?: RecipePrSelection; source: SuiteSource } | undefined> {
     const found = await suiteSourceAt(git, repo, sha, setup);
     const suite = found?.suite;
     return suite && found
-        ? { shards: suiteShardCeiling(suite.shards, found.source === 'repository'), baseline: suite.baseline, specs: suite.specs, ...(suite.cwd !== undefined ? { cwd: suite.cwd } : {}), source: found.source }
+        ? {
+              shards: suiteShardCeiling(suite.shards, found.source === 'repository'),
+              baseline: suite.baseline,
+              specs: suite.specs,
+              ...(suite.cwd !== undefined ? { cwd: suite.cwd } : {}),
+              ...(suite.prSelection ? { prSelection: suite.prSelection } : {}),
+              source: found.source,
+          }
         : undefined;
 }
 

@@ -1,4 +1,4 @@
-import { DEFAULT_SUITE_RESULTS_GLOB, FALLBACK_SUITE_ARTIFACT_DIRS, suiteShardCeiling, type Recipe } from '@libs/runtime/protocol/recipe';
+import { DEFAULT_SUITE_RESULTS_GLOB, FALLBACK_SUITE_ARTIFACT_DIRS, suiteShardCeiling, type Recipe, type RecipePrSelection } from '@libs/runtime/protocol/recipe';
 
 import type { SetupRecipeOrigin } from '@libs/runtime/contracts/runtime-commands';
 
@@ -20,6 +20,8 @@ export interface ResolvedSuite {
     unskippable: readonly string[];
     /** `suite.full_run_files`: more changed files than this is the whole suite; absent: the selection's default. */
     fullRunFiles?: number;
+    /** `suite.pr_selection`: the product applies it at the PR head and sends the specs (RuntimeSuiteRequested.prSelection); absent: none declared. */
+    prSelection?: RecipePrSelection;
     /** False: no run on main (a repository whose suite only runs in CI mode). */
     baseline: boolean;
 }
@@ -51,6 +53,7 @@ export function suiteConfigOf(recipe: Pick<Recipe, 'suite'>, opts: { origin?: Se
         ignore: s.ignore,
         unskippable: s.unskippable,
         ...(s.fullRunFiles !== undefined ? { fullRunFiles: s.fullRunFiles } : {}),
+        ...(s.prSelection ? { prSelection: s.prSelection } : {}),
         baseline: s.baseline,
     };
 }

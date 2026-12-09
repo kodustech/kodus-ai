@@ -48,6 +48,18 @@ describe('the suite publication the Runtime asks of the product', () => {
         expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ report: { ...report, notRun: { count: 3, cause: 'free text' } } })).success).toBe(false);
     });
 
+    // Behavior: a PR-selected run's report says what chose the specs; a coverage-selected one's per-file reach stays on the page, off the check.
+    it('accepts the report of a run the PR selection or the coverage map selected', () => {
+        const built = (selection: SuiteReport['selection']) =>
+            buildSuiteReport({ run: { state: 'passed', mode: 'ci', mainSha: 'a'.repeat(40), prSha: 'b'.repeat(40), requestedAt: '2026-11-30T21:53:38.000Z' }, results: [], selection });
+        const pr = built({ mode: 'selected', selected: 2, total: 9, by: 'pr_selection', always: '@tier critical', areas: ['billing'] });
+        expect(pr.selection).toEqual({ mode: 'selected', selected: 2, total: 9, by: 'pr_selection', always: '@tier critical', areas: ['billing'] });
+        expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ check: { status: 'completed', conclusion: 'success' }, report: pr })).success).toBe(true);
+        const map = built({ mode: 'selected', selected: 1, total: 9, reachedBy: { 'src/a.ts': ['a.cy.ts'] } });
+        expect(map.selection).not.toHaveProperty('reachedBy');
+        expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ check: { status: 'completed', conclusion: 'success' }, report: map })).success).toBe(true);
+    });
+
     it('accepts the report the builder makes of a run whose specs never ran', () => {
         const built = buildSuiteReport({
             run: { state: 'neutral', mode: 'run', mainSha: 'a'.repeat(40), prSha: 'b'.repeat(40), requestedAt: '2026-11-30T21:53:38.000Z', finishedAt: '2026-11-30T22:33:48.000Z' },
