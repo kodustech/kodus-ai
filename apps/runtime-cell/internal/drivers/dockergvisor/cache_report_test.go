@@ -34,7 +34,7 @@ func TestRegistryCacheDecisionMatrix(t *testing.T) {
 		word                 string
 	}{
 		{"cold", true, true, cacheInputCold},
-		{"state_seed", true, true, cacheInputStateSeed},
+		{"state_seed", false, true, cacheInputStateSeed},
 		{"state_seed_exported", false, false, cacheInputStateSeed},
 		{"state_seed_remote", false, false, cacheInputStateSeed},
 		{stateOverlay, false, true, cacheInputStateOverlay},
@@ -75,7 +75,8 @@ func TestRegistryCacheDecisionMatrix(t *testing.T) {
 }
 
 // The goal: the same decision through a real boot, on a state the cell keeps: the default branch's setup seeds the
-// state (imports, exports), and a Run's build on its overlay imports the cache the setup exported and never exports.
+// state (exports; it imports nothing, so the state holds every layer), and a Run's build on its overlay reads the
+// state and never exports.
 func TestRegistryCacheOnTheStateOfASeedingSetupAndAnOverlayRun(t *testing.T) {
 	d, docker, _ := statefulDriver(t)
 	build := sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}
@@ -84,7 +85,7 @@ func TestRegistryCacheOnTheStateOfASeedingSetupAndAnOverlayRun(t *testing.T) {
 	d.bindPRStore(setup, driver.UpRequest{Ref: setup, ImageStore: cacheCreds(cacheToken, true)})
 	boot(t, d, setup, build)
 	got := docker.builds[len(docker.builds)-1]
-	if got.RemoteCacheFrom == "" || got.RemoteCacheTo != got.RemoteCacheFrom {
+	if got.RemoteCacheFrom != "" || got.RemoteCacheTo == "" {
 		t.Fatalf("seeding setup on the state: import %q export %q", got.RemoteCacheFrom, got.RemoteCacheTo)
 	}
 	seedRef := got.RemoteCacheTo

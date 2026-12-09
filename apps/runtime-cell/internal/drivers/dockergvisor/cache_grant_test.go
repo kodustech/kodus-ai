@@ -279,7 +279,7 @@ func TestImportsRemoteCache(t *testing.T) {
 		want  bool
 	}{
 		{"cold", false, true},
-		{"state_seed", true, true},
+		{"state_seed", true, false},
 		{stateOverlay, false, true},
 		{stateOverlay, true, false},
 		{"exported", false, false},

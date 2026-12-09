@@ -1654,8 +1654,12 @@ const slowestSteps = 8
 // importsRemoteCache is whether a build imports the registry cache. A build with no state of its own does, and so
 // does a Run's build on a state overlay: the state was made for another commit and may lack the layer, and the
 // import fetches only a manifest unless a layer hits. A setup on its own state does not: the state is its cache.
+// Nor does a seed: BuildKit keeps a layer an import hit lazy, out of the state, so a template seeded from main's
+// registry cache kept 4 GB of a 22 GB state, without its base image, and each pull request on it pulled and
+// extracted the base again (274 s) and ran the steps the state lacked. A seed builds what it does not have, and the
+// state it leaves holds every layer; it still exports the cache for the builds that have no state.
 func importsRemoteCache(cacheInput string, setup bool) bool {
-	return cacheInput == "cold" || cacheInput == "state_seed" || (cacheInput == stateOverlay && !setup)
+	return cacheInput == "cold" || (cacheInput == stateOverlay && !setup)
 }
 
 // stateOverlay names the cache input of a build that reads the environment's
