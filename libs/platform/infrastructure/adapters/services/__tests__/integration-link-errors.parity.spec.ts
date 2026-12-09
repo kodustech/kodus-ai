@@ -339,6 +339,8 @@ describe.each(harnesses)('$provider createAuthIntegration', (h) => {
             error: refused,
             metadata: {
                 ...h.metadata,
+                hostStatus: 401,
+                hostRequest: 'GET https://git.example.test/api/user',
                 reason: `${h.provider} did not accept the credentials (401). Check the token and try again.`,
             },
         });
@@ -347,6 +349,9 @@ describe.each(harnesses)('$provider createAuthIntegration', (h) => {
         const line = writtenError(refused);
         expect(JSON.parse(line).err.response).toEqual({ status: 401 });
         expect(line).not.toContain(PAT);
+        expect(
+            JSON.stringify(svc.logger.warn.mock.calls[0][0].metadata),
+        ).not.toContain(PAT);
     });
 
     it('logs the original host error for a temporary network failure, not the 503', async () => {
@@ -368,7 +373,11 @@ describe.each(harnesses)('$provider createAuthIntegration', (h) => {
                     message: `Failed to create ${h.provider} integration`,
                     context: h.context,
                     error: reset,
-                    metadata: h.metadata,
+                    metadata: {
+                        ...h.metadata,
+                        networkCode: 'ECONNRESET',
+                        hostRequest: 'GET https://git.example.test/api/user',
+                    },
                 },
             ],
         ]);
@@ -478,6 +487,8 @@ describe('GitLab OAuth link', () => {
                         organizationAndTeamData: ORG,
                         authMode: 'oauth',
                         host: undefined,
+                        hostStatus: 400,
+                        hostRequest: `POST ${process.env.API_GITLAB_TOKEN_URL}`,
                         reason: words,
                     },
                 },
@@ -525,10 +536,17 @@ describe('GitLab OAuth link', () => {
                         organizationAndTeamData: ORG,
                         authMode: 'oauth',
                         host: undefined,
+                        hostStatus: 401,
+                        hostRequest: `POST ${process.env.API_GITLAB_TOKEN_URL}`,
                     },
                 },
             ],
         ]);
+        const metadata = JSON.stringify(
+            svc.logger.error.mock.calls[0][0].metadata,
+        );
+        expect(metadata).not.toContain(CODE);
+        expect(metadata).not.toContain(SECRET);
         // The exception filter logs the same error.
         const written = serialized(thrown);
         // The request is written, without its body.
