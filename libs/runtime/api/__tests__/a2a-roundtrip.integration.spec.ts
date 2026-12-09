@@ -190,7 +190,7 @@ describe('official A2A client → product admission → independent worker repla
                                     http: {
                                         status: 200,
                                         headers: {},
-                                        body: '{"items":[]}',
+                                        body: '{"items":[{"id":1}]}',
                                     },
                                 }),
                                 pr: () => ({
@@ -199,7 +199,7 @@ describe('official A2A client → product admission → independent worker repla
                                         headers: {},
                                         body: regression
                                             ? '{"error":"broken"}'
-                                            : '{"items":[]}',
+                                            : '{"items":[{"id":1}]}',
                                     },
                                 }),
                             },
