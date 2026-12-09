@@ -224,10 +224,22 @@ describe('sweep: a Run whose workflow belongs to another release', () => {
         expect(t.rewind).not.toHaveBeenCalled();
     });
 
-    it('a gate that cannot be moved is left as it was, to be tried again on the next sweep', async () => {
+    it('a gate DBOS refuses to cancel is left waiting as it was, to be tried again on the next sweep', async () => {
+        const t = moverWith([run('awaiting_approval')], [{ workflowID: 'run-a', workflowName: FORK_GATE_WORKFLOW, status: 'PENDING', applicationVersion: 'v1', createdAt: now.getTime() }]);
+        t.cancel.mockRejectedValue(new Error('boom'));
+        await expect(t.engine.sweep(now)).resolves.toBeUndefined();
+        expect(t.rewind).not.toHaveBeenCalled();
+        expect(t.stop).not.toHaveBeenCalled();
+    });
+
+    // Cancelled but not rewound, the gate is CANCELLED on the old release: the next pass would end the Run as one a user
+    // cancelled. It is ended now as the deploy's, with the reason that says to run it again.
+    it('a gate cancelled but not rewound is ended now as the deploy\'s, never later as a cancellation', async () => {
         const t = moverWith([run('awaiting_approval')], [{ workflowID: 'run-a', workflowName: FORK_GATE_WORKFLOW, status: 'PENDING', applicationVersion: 'v1', createdAt: now.getTime() }]);
         t.rewind.mockRejectedValue(new Error('boom'));
-        await expect(t.engine.sweep(now)).resolves.toBeUndefined();
-        expect(t.stop).not.toHaveBeenCalled();
+        await t.engine.sweep(now);
+        expect(t.stop).toHaveBeenCalledTimes(1);
+        expect(t.stop.mock.calls[0][1]).toBe('errored');
+        expect(t.stop.mock.calls[0][2]).toMatch(/run it again/i);
     });
 });

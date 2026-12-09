@@ -730,13 +730,18 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             if (!run || isTerminal(run.state)) continue;
             if (otherReleaseGate(wf, this.config.releaseVersion)) {
                 // The gate waits on a maintainer, not on a worker: it goes on under this release, same id (see moveToRelease).
-                await this.moveToRelease(wf, runId);
+                // Refused before the cancel, it is left waiting for the next pass. Cancelled but not rewound, it would read as a
+                // user's cancellation next pass: the Run is ended now as the deploy's.
+                if ((await this.moveToRelease(wf, runId)) === 'not_rewound') {
+                    this.logger.warn({ msg: 'sweep.other_release', runId, status: wf.status, release: wf.applicationVersion });
+                    await this.stop(stoppedRun(run), 'errored', OTHER_RELEASE_REASON);
+                }
                 continue;
             }
             if (otherReleaseRun(wf, this.config.releaseVersion)) {
                 // Still in the queue and never booted: nothing of it is held, so it goes on under this release. Durable
                 // admission schedules its own executions, so there the Run is ended as one that was running.
-                if (isQueuedStatus(wf.status) && run.state === 'queued' && !this.config.durableAdmission && (await this.moveToRelease(wf, runId, run.organizationId))) continue;
+                if (isQueuedStatus(wf.status) && run.state === 'queued' && !this.config.durableAdmission && (await this.moveToRelease(wf, runId, run.organizationId)) === 'moved') continue;
                 this.logger.warn({ msg: 'sweep.other_release', runId, status: wf.status, release: wf.applicationVersion });
                 await this.stop(stoppedRun(run), 'errored', OTHER_RELEASE_REASON);
                 continue;
@@ -765,21 +770,24 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
      * Moves a workflow of a release no worker runs to this one, in place: cancelled (DBOS rewinds only a workflow
      * that ended), then rewound from its first step under this release's version, same id. A fork's gate keeps
      * receiving its approval on that id, and its first step (`fork:approved?`) finds one already given; a queued
-     * Run goes back on the Runs queue under its org. False when DBOS refused: the caller decides what then.
+     * Run goes back on the Runs queue under its org. When DBOS refused, says which step (the workflow is untouched before
+     * the cancel, ended after it): the caller decides what then.
      */
-    private async moveToRelease(wf: { workflowID: string; status: string; applicationVersion?: string }, runId: string, organizationId?: string): Promise<boolean> {
+    private async moveToRelease(wf: { workflowID: string; status: string; applicationVersion?: string }, runId: string, organizationId?: string): Promise<'moved' | 'not_cancelled' | 'not_rewound'> {
+        let step: 'not_cancelled' | 'not_rewound' = 'not_cancelled';
         try {
             await DBOS.cancelWorkflow(wf.workflowID);
+            step = 'not_rewound';
             await DBOS.rewindWorkflow(wf.workflowID, {
                 startStep: 0,
                 applicationVersion: this.config.releaseVersion,
                 ...(organizationId ? { queueName: RUN_QUEUE, queuePartitionKey: organizationId } : {}),
             });
             this.logger.log({ msg: 'sweep.moved_to_release', runId, workflowId: wf.workflowID, status: wf.status, from: wf.applicationVersion, to: this.config.releaseVersion });
-            return true;
+            return 'moved';
         } catch (e) {
-            this.logger.warn({ msg: 'sweep.move_failed', runId, workflowId: wf.workflowID, error: (e as Error)?.message });
-            return false;
+            this.logger.warn({ msg: 'sweep.move_failed', runId, workflowId: wf.workflowID, step, error: (e as Error)?.message });
+            return step;
         }
     }
 }
