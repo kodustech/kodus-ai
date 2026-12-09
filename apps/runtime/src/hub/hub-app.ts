@@ -38,14 +38,16 @@ function requestPath(url: string | undefined): string {
 type Step = (req: IncomingMessage, res: ServerResponse, next: (e?: unknown) => void) => void;
 
 /**
- * What runs on every request before Nest's routes, in order. The body parsers are here, not Nest's defaults: a sandbox
- * write (half a MiB of base64, docs/runtime/sandbox.md) is the one route that takes more than 100 kB.
+ * What runs on every request before Nest's routes, in order. The body parsers are here, not Nest's defaults: two kinds
+ * of internal route take more than 100 kB. A sandbox write carries half a MiB of base64 (docs/runtime/sandbox.md). A
+ * probe or exec step carries its evidence request: up to 32 upload grants and 10 baseline screenshots, each a signed
+ * URL, and an S3 URL signed with an instance role holds its session token (about 2.5 kB each).
  */
 export function hubRequestPipeline(internalPort: number): Step[] {
     const small = [json({ limit: '100kb' }), urlencoded({ extended: true, limit: '100kb' })];
-    const sandboxOp = json({ limit: '1mb' });
+    const large = json({ limit: '1mb' });
     const parse: Step = (req, res, next) => {
-        if (/^\/internal\/claims\/[^/?]+\/sandbox-op(\?|$)/.test(req.url ?? '')) return sandboxOp(req as never, res as never, next);
+        if (/^\/internal\/claims\/[^/?]+\/(sandbox-op|probe|exec)(\?|$)/.test(req.url ?? '')) return large(req as never, res as never, next);
         small[0](req as never, res as never, (e?: unknown) => (e ? next(e) : small[1](req as never, res as never, next)));
     };
     const split: Step = (req, res, next) => {

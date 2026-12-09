@@ -84,6 +84,60 @@ describe('the public listener refuses an internal route before reading its body'
     });
 });
 
+describe('the internal listener reads a step that carries evidence grants', () => {
+    /** The pipeline on a server that is the internal listener; the status and whether the body reached the route parsed. */
+    async function postInternal(path: string, body: string) {
+        let steps: ReturnType<typeof hubRequestPipeline> = [];
+        let parsed = false;
+        const server = createServer((req, res) => {
+            const run = (i: number) => (e?: unknown) => {
+                if (e) {
+                    res.statusCode = (e as { status?: number }).status ?? 400;
+                    return res.end();
+                }
+                if (i === steps.length) {
+                    parsed = (req as { body?: unknown }).body !== undefined;
+                    return res.end('route');
+                }
+                steps[i](req, res, run(i + 1));
+            };
+            run(0)();
+        });
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+        const port = (server.address() as AddressInfo).port;
+        steps = hubRequestPipeline(port);
+        try {
+            const status = await new Promise<number>((resolve, reject) => {
+                const req = request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, (res) => {
+                    res.resume();
+                    resolve(res.statusCode ?? 0);
+                });
+                req.on('error', reject);
+                req.end(body);
+            });
+            return { status, parsed };
+        } finally {
+            await new Promise<void>((r) => server.close(() => r()));
+        }
+    }
+
+    // An S3 grant signed with an instance role carries its session token in the URL (about 2.5 kB); 32 of them and 10
+    // baseline screenshots are past 100 kB. The hub answered 413 and the Run errored with no probe run.
+    const grant = { type: 'video', url: `https://bucket.s3.sa-east-1.amazonaws.com/k?X-Amz-Security-Token=${'t'.repeat(4_000)}`, contentType: 'video/webm', maxBytes: 1, expiresAt: '2026-12-09T00:00:00.000Z' };
+    const evidence = { capture: ['browser'], uploads: Array.from({ length: 32 }, () => grant), baseline: Array.from({ length: 10 }, (_, i) => ({ step: 0, screenshot: i, url: grant.url })) };
+
+    it.each(['probe', 'exec'])('a %s with the most grants a step can carry is parsed, not refused as too large', async (route) => {
+        const body = JSON.stringify({ organizationId: 'o', stepId: 's', evidence });
+        expect(Buffer.byteLength(body)).toBeGreaterThan(100 * 1024);
+        expect(await postInternal(`/internal/claims/c1/${route}`, body)).toEqual({ status: 200, parsed: true });
+    });
+
+    it('any other internal route keeps the 100 kB limit', async () => {
+        const body = JSON.stringify({ organizationId: 'o', pad: 'x'.repeat(200 * 1024) });
+        expect((await postInternal('/internal/claims/c1/progress', body)).status).toBe(413);
+    });
+});
+
 describe('the public front behind TCP proxies', () => {
     it('an error on the front after it listens is logged, not an uncaught exception that ends the hub', async () => {
         const app = createServer((_req, res) => res.end('ok'));
