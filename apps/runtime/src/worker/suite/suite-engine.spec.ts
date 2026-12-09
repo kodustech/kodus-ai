@@ -3,7 +3,7 @@ import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-comm
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeSuiteWorld } from './testing';
 import { acquireSuiteClaim, missingTestRerun, type SuiteConfig, SuiteEngine } from './suite-engine';
-import { SHARD_START_KEY } from '@libs/runtime/suite';
+import { SHARD_CLAIM_KEY, SHARD_START_KEY } from '@libs/runtime/suite';
 import { CellUnavailableError } from '../../shared/errors';
 
 // docs/runtime/e2e-suites.md sections 2.2, 6, 9.2 and 14: the first pass of a suite run. The shards, the results as
@@ -594,11 +594,24 @@ describe('the runner start of a shard', () => {
     it('is planned once per shard: the specs get what the 5 minute target leaves after it', async () => {
         const specs = Array.from({ length: 12 }, (_, i) => `s${i}.cy.ts`);
         const w = world({ specs: Object.fromEntries(specs.map((s) => [s, { ms: 30_000 }])) }, { maxShards: 8 });
-        // 12 min of specs: three shards at 5 min of specs each, six when each shard first spends 3 min starting.
+        // 12 min of specs: three shards at 5 min of specs each; when each shard first spends 3 min starting, four, each with as
+        // much spec work as its start (2 min each would leave the start most of every host's time).
         for (const s of specs) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: s, status: 'passed', durationMs: MIN }]);
         await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 3 * MIN }]);
         await w.engine.run(request(), w.inputs(specs));
-        expect(w.demand.requested[0]).toEqual([0, 1, 2, 3, 4, 5]);
+        expect(w.demand.requested[0]).toEqual([0, 1, 2, 3]);
+    });
+
+    it('learns the claim time of the shards and plans with it: a long claim makes fewer shards', async () => {
+        const specs = Array.from({ length: 12 }, (_, i) => `s${i}.cy.ts`);
+        const w = world({ specs: Object.fromEntries(specs.map((s) => [s, { ms: 30_000 }])) }, { maxShards: 8 });
+        for (const s of specs) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: s, status: 'passed', durationMs: MIN }]);
+        await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: SHARD_CLAIM_KEY, status: 'passed', durationMs: 6 * MIN }]);
+        await w.engine.run(request(), w.inputs(specs));
+        // 12 min of specs and 6 min of claim per shard: two shards of 6 min of specs each.
+        expect(w.demand.requested[0]).toEqual([0, 1]);
+        const stored = await w.stats.read({ organizationId: ORG, environmentId: ENV }, [SHARD_CLAIM_KEY]);
+        expect(stored[SHARD_CLAIM_KEY]).toBeDefined();
     });
 });
 

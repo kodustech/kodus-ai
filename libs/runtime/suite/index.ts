@@ -1,4 +1,4 @@
-export { balanceSpecs, estimateDurations, estimateTotalMs, MIN_SPEC_BUDGET_MS, perSpecOverheadMs, SHARD_START_KEY, shardCount, shardStartMs, shardTargetMs, TARGET_SHARD_MS } from './balance';
+export { balanceSpecs, estimateDurations, estimateTotalMs, MIN_SPEC_BUDGET_MS, perSpecOverheadMs, SHARD_CLAIM_KEY, SHARD_START_KEY, shardCount, shardStartMs, shardTargetMs, TARGET_SHARD_MS } from './balance';
 export type { BalancedPlan, ShardCountInput, SpecBin, SpecStat, SpecStats, SuiteSpecFile } from './balance';
 export { ERROR_SIGNATURE_MAX, errorSignature } from './error-signature';
 export { parseJUnit } from './junit';

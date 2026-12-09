@@ -66,8 +66,15 @@ describe('shardCount', () => {
         // The 74-spec suite of a dev environment (2026-12-09): 57 min of specs, the runner starting in 2.5 min. Planned as 4 min of
         // specs per shard it took 8-10 min a shard; with the start counted, 23 shards of 2.5 min of specs plus the start.
         expect(shardCount({ totalMs: 57 * MIN, maxShards: 24, headroom: 24, specCount: 74, startMs: 2.5 * MIN })).toBe(23);
-        // A start past the target still leaves a minute of specs to each shard.
-        expect(shardCount({ totalMs: 10 * MIN, maxShards: 24, headroom: 24, specCount: 74, startMs: 9 * MIN })).toBe(10 * MIN / MIN_SPEC_BUDGET_MS);
+        // A start past the target: each shard gets at least as much spec work as its start, so the start is never most of a host's time.
+        expect(shardCount({ totalMs: 10 * MIN, maxShards: 24, headroom: 24, specCount: 74, startMs: 9 * MIN })).toBe(2);
+        expect(shardCount({ totalMs: 0.5 * MIN, maxShards: 24, headroom: 24, specCount: 74, startMs: 0 })).toBe(Math.ceil((0.5 * MIN) / MIN_SPEC_BUDGET_MS));
+    });
+    it('counts the claim (the PR build on each shard) in the fixed cost of a shard: fewer, fuller shards', () => {
+        // dev 2026-12-09: 53 min of specs, a 2 min runner start and a 6.5 min PR build per shard. Without the claim 23 shards
+        // (each of them building); with it 7, whose specs (7.5 min each) outweigh their fixed 8.5 min.
+        expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 24, specCount: 74, startMs: 2 * MIN })).toBe(18);
+        expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 24, specCount: 74, startMs: 2 * MIN, claimMs: 6.5 * MIN })).toBe(7);
     });
     it('is one host for 6 short specs', () => {
         expect(shardCount({ totalMs: 6 * 30_000, maxShards: 3, headroom: 10, specCount: 6 })).toBe(1);

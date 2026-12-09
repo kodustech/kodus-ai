@@ -37,6 +37,7 @@ import {
     type Rerun,
     shardCount,
     notRunCauseOf,
+    SHARD_CLAIM_KEY,
     SHARD_START_KEY,
     shardStartMs,
     sickShards,
@@ -423,6 +424,9 @@ interface ShardRun {
     missing: Map<string, 'not_run' | 'infra'>;
     /** Why the runner reported nothing (Ran.cause), stored with each `infra` spec. */
     cause?: string;
+    /** When the shard first asked for its claim, and how long the claim took to turn ready (`SHARD_CLAIM_KEY`). */
+    claimAskedAt?: number;
+    claimMs?: number;
     /** When the shard's claim turned ready, and when its last result was read: the wall time the stats learn each spec's cost from. */
     startedAt?: number;
     lastResultAt?: number;
@@ -591,7 +595,7 @@ export class SuiteEngine {
             side,
             sha: side === 'base' ? req.mainSha : (req.prSha as string),
             ...(this.d.quarantine ? { quarantined: await this.d.quarantine.quarantined(req) } : {}),
-            stats: await this.d.stats.read({ organizationId: req.organizationId, environmentId: req.environmentId }, [...inputs.specs.map((s) => s.path), SHARD_START_KEY]),
+            stats: await this.d.stats.read({ organizationId: req.organizationId, environmentId: req.environmentId }, [...inputs.specs.map((s) => s.path), SHARD_START_KEY, SHARD_CLAIM_KEY]),
             shards: new Map(),
             claims: [],
             demandShards: new Set(),
@@ -685,6 +689,7 @@ export class SuiteEngine {
             specCount: inputs.specs.length,
             targetShardMs: shardTargetMs({ shardTimeoutMs: inputs.config.shardTimeoutMs, ...(timeLeftMs !== undefined ? { timeLeftMs } : {}) }),
             ...(ctx.stats[SHARD_START_KEY] ? { startMs: ctx.stats[SHARD_START_KEY].p50Ms } : {}),
+            ...(ctx.stats[SHARD_CLAIM_KEY] ? { claimMs: ctx.stats[SHARD_CLAIM_KEY].p50Ms } : {}),
         });
         const asked = hostsToAsk(wanted, headroom);
         // Only a measured runner start makes a pull worth its share: without one, small pulls balance better and cost nothing more.
@@ -973,6 +978,7 @@ export class SuiteEngine {
         const baseKey = `suite:${req.suiteRunId}:${shard.shard}`;
         let claim: Claim | Blocked | 'drained' | 'cancelled';
         let lastKey: string | undefined;
+        shard.claimAskedAt ??= this.d.clock.now();
         for (let attempt = 0; ; attempt++) {
             const idempotencyKey = attempt === 0 ? baseKey : `${baseKey}:${attempt}`;
             lastKey = idempotencyKey;
@@ -1044,6 +1050,7 @@ export class SuiteEngine {
         shard.claimId = claim.claimId;
         ctx.claimShards.set(claim.claimId, shard.shard);
         shard.startedAt = this.d.clock.now();
+        shard.claimMs = shard.startedAt - (shard.claimAskedAt ?? shard.startedAt);
         // What a sibling took while the claim booted is theirs; the rest is this shard's from now on.
         for (const s of shard.planned) ctx.pending.delete(s);
         const runnable = shard.planned.filter((s) => SPEC_SAFE.test(s));
@@ -2199,7 +2206,9 @@ export class SuiteEngine {
     private wallObservations(ctx: RunCtx, firstPass: readonly FirstPassSpec[]): Array<{ spec: string; status: SpecResult['status']; durationMs: number }> {
         const overheadOf = new Map<number, number>();
         const starts: number[] = [];
+        const claims: number[] = [];
         for (const sh of ctx.shards.values()) {
+            if (sh.shard !== FRESH_HOST_SHARD && sh.claimMs !== undefined && sh.done.size > 0) claims.push(sh.claimMs);
             if (sh.shard === FRESH_HOST_SHARD || sh.startedAt === undefined || sh.lastResultAt === undefined || sh.firstResultAt === undefined || sh.done.size === 0) continue;
             const start = shardStartMs({ startedAt: sh.startedAt, firstResultAt: sh.firstResultAt, firstDurationsMs: sh.firstDurationsMs ?? [] });
             if (start !== undefined) starts.push(start);
@@ -2212,6 +2221,10 @@ export class SuiteEngine {
         if (starts.length > 0) {
             const sorted = starts.sort((a, b) => a - b);
             out.push({ spec: SHARD_START_KEY, status: 'passed', durationMs: sorted[Math.floor(sorted.length / 2)] });
+        }
+        if (claims.length > 0) {
+            const sorted = claims.sort((a, b) => a - b);
+            out.push({ spec: SHARD_CLAIM_KEY, status: 'passed', durationMs: sorted[Math.floor(sorted.length / 2)] });
         }
         return out;
     }
