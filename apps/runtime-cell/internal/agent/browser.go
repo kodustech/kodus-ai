@@ -100,6 +100,8 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 		a.sendStepResult(ctx, c, "probe.run", res)
 		return
 	}
+	// The round, its back-end lanes and its artifacts all end inside the hub's wait.
+	evidenceDeadline := a.evidenceDeadline(b)
 	capture := browser.Capture{Runner: a.cfg.Browser, Services: a.cfg.BrowserServices, Redactor: redactorOf(c), Baseline: a.cfg.EvidenceHTTP}
 	t0 := a.clock.Now()
 	out, err := capture.Run(ctx, browser.Request{
@@ -147,13 +149,16 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 		Browser: out.Browser, Requests: out.Requests, DurationMs: max(t1.Sub(t0).Milliseconds(), 0),
 	}
 	// The back-end lanes of the same window (service logs, outbound calls).
-	a.evidence.AttachProbe(ctx, evidenceOf(c), b, p, t0, t1)
+	// An upload past the deadline is dropped: the result goes without its ref.
+	ectx, cancel := context.WithDeadline(ctx, evidenceDeadline)
+	a.evidence.AttachProbe(ectx, evidenceOf(c), b, p, t0, t1)
 	var refs []protocol.EvidenceRef
 	for _, art := range out.Artifacts {
-		if ref := a.evidence.Upload(ctx, evidenceOf(c), b.Evidence, art.Type, art.ContentType, art.Body, art.Truncated, art.Redactions); ref != nil {
+		if ref := a.evidence.Upload(ectx, evidenceOf(c), b.Evidence, art.Type, art.ContentType, art.Body, art.Truncated, art.Redactions); ref != nil {
 			refs = append(refs, *ref)
 		}
 	}
+	cancel()
 	if len(refs) > 0 {
 		if p.Evidence == nil {
 			p.Evidence = &protocol.ProbeEvidence{T0: protocol.FormatTime(t0), WindowMs: max(t1.Sub(t0).Milliseconds(), 0)}

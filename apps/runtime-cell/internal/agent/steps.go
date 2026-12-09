@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -189,9 +190,7 @@ func (a *Agent) runProbe(ctx context.Context, frameID string, c *claims.Claim, b
 	m := c.Machines()
 	targets := observerTargets(c)
 	before, known := a.machineHealth(ctx, m.Workload)
-	// The hub waits timeoutMs and its grace for this result: the evidence
-	// (reads and uploads, each bounded on its own at 30 s) ends by then.
-	evidenceDeadline := time.Now().Add(time.Duration(probeTimeoutMs(b.Probe.Spec))*time.Millisecond + a.cfg.EvidenceGrace)
+	evidenceDeadline := a.evidenceDeadline(b)
 	t0 := a.clock.Now()
 	res, err := a.observe(ctx, frameID, c, b, targets)
 	t1 := a.clock.Now()
@@ -415,6 +414,20 @@ func (a *Agent) healthAfter(ctx context.Context, c *claims.Claim, stepID string,
 		return protocol.VMHealthOom
 	}
 	return protocol.VMHealthOk
+}
+
+// evidenceDeadline is when a probe step's evidence (reads and uploads, each
+// bounded on its own at 30 s) must end so its result still reaches the hub
+// inside the hub's wait: timeoutMs and 10 s, plus BROWSER_ROUND_GRACE_MS for
+// a browser probe that asks for the browser capture (step-dispatcher.ts).
+// EvidenceGrace stands for the 10 s, less a margin. Read when the step starts,
+// as the hub starts its own wait when it sends the step.
+func (a *Agent) evidenceDeadline(b *protocol.ProbeRunBody) time.Time {
+	wait := time.Duration(probeTimeoutMs(b.Probe.Spec))*time.Millisecond + a.cfg.EvidenceGrace
+	if b.Probe.Spec.Browser != nil && b.Evidence != nil && slices.Contains(b.Evidence.Capture, protocol.EvidenceCaptureBrowser) {
+		wait += a.cfg.BrowserRoundGrace
+	}
+	return time.Now().Add(wait)
 }
 
 // probeTimeoutMs is the probe's own timeoutMs, the one the hub adds its grace to.
