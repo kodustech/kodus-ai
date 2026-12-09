@@ -109,8 +109,11 @@ done
 
 log "2/7 the package: installer $INSTALLER_SHA (git archive), builder and browser image contexts, entrypoint, base-setup"
 mkdir -p "$STAGE/pkg/installer"
-# scripts/runtime/lib.sh sources scripts/license-lib.sh: packed with it, or cell-host.sh stops at its first line.
-git -C "$INSTALLER" archive --format=tar "$INSTALLER_REF" scripts/runtime scripts/license-lib.sh runtime | tar -x -C "$STAGE/pkg/installer"
+# scripts/runtime/lib.sh sources scripts/license-lib.sh where the installer has one: packed with it, or cell-host.sh
+# stops at its first line. An installer from before it (the last one with the fleet-host path, --fleet-bootstrap) has none.
+INSTALLER_PATHS=(scripts/runtime runtime)
+git -C "$INSTALLER" cat-file -e "$INSTALLER_REF:scripts/license-lib.sh" 2>/dev/null && INSTALLER_PATHS+=(scripts/license-lib.sh)
+git -C "$INSTALLER" archive --format=tar "$INSTALLER_REF" "${INSTALLER_PATHS[@]}" | tar -x -C "$STAGE/pkg/installer"
 cp -R "$ROOT/apps/runtime-cell/builder-image" "$STAGE/pkg/builder-image"
 # The browser runner (ADR-071): without it the cell runs no browser probe, so a Run records no screen and no video.
 rsync -a --exclude node_modules "$ROOT/apps/runtime-cell/browser-runner/" "$STAGE/pkg/browser-runner/"
