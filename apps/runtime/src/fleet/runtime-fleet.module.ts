@@ -4,9 +4,10 @@ import { Pool } from 'pg';
 import { FakeHostProvider } from '@libs/runtime/fleet/fake-provider';
 import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 import { cellBaseOf } from '@libs/runtime/fleet/pool';
+import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
 import { type FleetConfig, RUNTIME_CONFIG, RUNTIME_PG_POOL } from '../shared/config';
-import { degrade } from '../shared/observability/degrade';
+import { configureDegrade, degrade } from '../shared/observability/degrade';
 import { RuntimeLogger } from '../shared/observability/logger';
 import { PgDistributedLocks } from '../shared/persistence/locks';
 import { ensureDatabase, ensureRuntimeSchema } from '../shared/persistence/runtime-schema';
@@ -212,7 +213,15 @@ export class RuntimeFleetModule {
             module: RuntimeFleetModule,
             providers: [
                 { provide: RUNTIME_CONFIG, useValue: config },
-                { provide: FLEET_LOGGER, useFactory: () => new RuntimeLogger('runtime-fleet') },
+                {
+                    provide: FLEET_LOGGER,
+                    useFactory: () => {
+                        const logger = new RuntimeLogger('runtime-fleet');
+                        // Survived failures (spare hosts, template setup hosts) are counted and logged (degrade.ts); main.ts asserts it.
+                        configureDegrade({ log: logger.child('Degrade'), metrics: new RuntimeMetrics() });
+                        return logger;
+                    },
+                },
                 { provide: FLEET_TEMPLATES, useValue: opts.templates ?? null },
                 { provide: ProviderRegistry, useValue: providersOf(config, opts.providers) },
                 {

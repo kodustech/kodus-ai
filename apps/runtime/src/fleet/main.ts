@@ -6,6 +6,7 @@ import { Pool } from 'pg';
 import { NEST_APP_OPTIONS } from '@libs/core/infrastructure/nest/nest-app-options';
 
 import { loadFleetApplyConfig, loadFleetConfig } from '../shared/config';
+import { assertDegradeConfigured } from '../shared/observability/degrade';
 import { RuntimeLogger } from '../shared/observability/logger';
 import { setupRuntimeOtel } from '../shared/observability/otel';
 import { ensureRuntimeSchema } from '../shared/persistence/runtime-schema';
@@ -20,6 +21,8 @@ async function bootstrap() {
     const shutdownOtel = await setupRuntimeOtel({ serviceName: 'runtime-fleet', serviceVersion: config.releaseVersion }, config.metricsPort);
     const app = await NestFactory.createApplicationContext(RuntimeFleetModule.forConfig(config), { ...NEST_APP_OPTIONS, logger });
     app.enableShutdownHooks();
+    // The module wired degrade while the context was created; assert it before the loops start.
+    assertDegradeConfigured();
     await app.init();
     process.once('SIGTERM', () => void shutdownOtel());
 }
