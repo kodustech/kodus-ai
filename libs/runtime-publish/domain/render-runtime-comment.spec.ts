@@ -15,6 +15,7 @@ import {
     renderUndeliveredReportComment,
     previewLinks,
     runtimeLinks,
+    behaviorChange,
     RUNTIME_COMMENT_MARKER,
     usualDuration,
     withCommentMarker,
@@ -59,6 +60,48 @@ function report(patch: Partial<RuntimeRunReport> = {}): RuntimeRunReport {
         ...patch,
     };
 }
+
+describe('behaviorChange (a regression in plain words)', () => {
+    it.each([
+        [{ status: 200 }, { status: 500 }, /fails on the server/],
+        [{ status: 200 }, { status: 404 }, /no longer finds/],
+        [{ status: 200 }, { status: 403 }, /permission check/],
+        [{ status: 201 }, { status: 422 }, /rejects a request main accepts/],
+        [{ status: 401 }, { status: 200 }, /accepts a request main rejects/],
+        [{ status: 200 }, { transport: 'lost' as const }, /stops answering/],
+        [{ exitCode: 0 }, { exitCode: 1 }, /command passes on main and fails/],
+    ])('%j on main, %j on the PR', (base, pr, words) => {
+        expect(behaviorChange(base, pr)).toMatch(words);
+    });
+
+    it('says nothing it cannot back', () => {
+        expect(behaviorChange({ status: 500 }, { status: 502 })).toBeUndefined();
+        expect(behaviorChange(undefined, { status: 500 })).toBeUndefined();
+    });
+
+    it('names the changed file the route reaches and what was sent', () => {
+        const body = renderReportComment(
+            report({
+                paths: [
+                    {
+                        entryPoint: 'POST /orders',
+                        via: 'src/orders/total.ts',
+                        exercised: 'POST /orders {"items":[]}',
+                        probeId: 'empty-cart',
+                        verdict: 'finding',
+                        findingKind: 'behavior_change',
+                        intent: 'unintended',
+                        base: { status: 201 },
+                        pr: { status: 500 },
+                    },
+                ],
+            }),
+            links,
+        );
+        expect(body).toContain('(sent `POST /orders {"items":[]}`): main answered 201 Created, this PR 500 Internal Server Error.');
+        expect(body).toContain("Likely cause: this PR's change to `src/orders/total.ts`, which this route reaches.");
+    });
+});
 
 describe('runtimeLinks', () => {
     it('builds dashboard links and nothing from a missing or odd base URL', () => {
@@ -255,7 +298,7 @@ describe('renderReportComment (screen 7)', () => {
 
     it('a stack with no dashboard URL ends a finding line at its sentence, with no bare evidence label', () => {
         const body = renderReportComment(report(), runtimeLinks(undefined, { runId: RUN, repositoryId: 'repo-1' }));
-        expect(body).toContain('- **Regression** `POST /orders`: 400 on main, 500 on this PR.\n');
+        expect(body).toContain("- **Regression** `POST /orders`: main answered 400 Bad Request, this PR 500 Internal Server Error. In plain words, a request that main handles now fails on the server with this PR: the changed code throws or leaves an error unhandled. Likely cause: this PR's change to the code behind this route.\n");
         expect(body).not.toContain('Command and output');
         const reply = renderSuggestionReply(report().paths[0], {});
         expect(reply).toBe('**Ran it: confirmed.** I sent `POST /orders` to main and to this pull request: 400 on main, 500 here.');
@@ -266,7 +309,7 @@ describe('renderReportComment (screen 7)', () => {
         expect(body.startsWith('### 🔴 Kody Proof · 1 regression\n')).toBe(true);
         expect(body).toContain('Booted in 1m 48s · 2 checks · 1 regression');
         expect(body).toContain('- Confirmed 1 review suggestion: `POST /orders`.');
-        expect(body).toContain(`- **Regression** \`POST /orders\`: 400 on main, 500 on this PR. [Command and output](${RUN_URL})`);
+        expect(body).toContain(`- **Regression** \`POST /orders\`: main answered 400 Bad Request, this PR 500 Internal Server Error. In plain words, a request that main handles now fails on the server with this PR: the changed code throws or leaves an error unhandled. Likely cause: this PR's change to the code behind this route. [Command and output](${RUN_URL})`);
         expect(body).toContain('- `POST /payments`: missing `STRIPE_TEST_KEY`. [Add it](https://app.kodus.test/settings/code-review/repo-1/kody-runtime)');
         expect(body).toContain(`Commit \`a1b2c3d\` · [Open in Kodus](${RUN_URL}) · [Re-run](${RUN_URL}#run-again)`);
     });
@@ -874,7 +917,7 @@ describe('routes the PR adds (demo-shop#4)', () => {
             uncovered: [],
         });
         expect(renderCheckOutput(removed, links)).toMatchObject({ conclusion: 'failure', title: '1 regression' });
-        expect(renderReportComment(removed, links)).toContain('- **Regression** `POST /orders/preview`: 200 on main, 404 on this PR.');
+        expect(renderReportComment(removed, links)).toContain('- **Regression** `POST /orders/preview`: main answered 200 OK, this PR 404 Not Found. In plain words, this PR no longer finds what main returns');
     });
 });
 
@@ -1256,8 +1299,8 @@ describe('two probes of one route', () => {
     it('name their case in the findings too', () => {
         const signUp = (probeId: string) => ({ entryPoint: 'POST /auth/signUp', probeId, verdict: 'finding' as const, findingKind: 'behavior_change' as const, intent: 'unintended' as const, base: { status: 400 }, pr: { status: 201 } });
         const body = renderReportComment(report({ paths: [signUp('signup-invalid-email'), signUp('signup-password-no-symbol')], uncovered: [] }), links);
-        expect(body).toContain('- **Regression** `POST /auth/signUp` · `signup-invalid-email`: 400 on main, 201 on this PR.');
-        expect(body).toContain('- **Regression** `POST /auth/signUp` · `signup-password-no-symbol`: 400 on main, 201 on this PR.');
+        expect(body).toContain('- **Regression** `POST /auth/signUp` · `signup-invalid-email`: main answered 400 Bad Request, this PR 201 Created. In plain words, this PR accepts a request main rejects');
+        expect(body).toContain('- **Regression** `POST /auth/signUp` · `signup-password-no-symbol`: main answered 400 Bad Request, this PR 201 Created. In plain words, this PR accepts a request main rejects');
     });
 });
 
