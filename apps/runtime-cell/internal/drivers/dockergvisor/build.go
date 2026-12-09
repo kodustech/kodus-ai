@@ -651,7 +651,20 @@ func (d *Driver) buildCacheInput(ctx context.Context, ref driver.MachineRef, b s
 			}
 			run.CacheTo = dir
 		}
-		d.log().Info("build.state", "machine", ref.MachineID, "service", b.Service, "mode", st.Mode, "fresh", st.Fresh)
+		if st.Mode != buildstate.ModeSeed {
+			// The state may lack layers its seed had from an imported cache: BuildKit keeps such a hit lazy, out of
+			// the state. A template built on a new base from main's registry cache kept 4 GB of a 22 GB state, and a
+			// pull request on it ran every step again (a 344 s npm install). The environment's exported cache holds
+			// them: the build reads it too, a local import whose layers are read only on a hit.
+			if gen, releaseCache := d.caches.Acquire(cacheDir); gen != "" {
+				run.CacheFrom = gen
+				prev := release
+				release = func() { releaseCache(); prev() }
+			} else {
+				releaseCache()
+			}
+		}
+		d.log().Info("build.state", "machine", ref.MachineID, "service", b.Service, "mode", st.Mode, "fresh", st.Fresh, "exportedToo", run.CacheFrom != "")
 	} else {
 		// Held for the whole build: a promotion meanwhile adds a generation
 		// and leaves this one where the builder mounted it.

@@ -159,6 +159,28 @@ func TestTheBuildStateGoesFromTheSetupToPullRequestsOnly(t *testing.T) {
 	}
 }
 
+// A state may lack layers its seed had from an imported cache (BuildKit keeps
+// those hits lazy): a pull request on the overlay reads the environment's
+// exported cache too, so it does not run those steps again.
+func TestAPullRequestOnTheStateAlsoReadsTheExportedCache(t *testing.T) {
+	d, docker, _ := statefulDriver(t)
+	build := sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}
+	setup := machine("claim-setup", bakeEnv)
+	asSetup(d, setup, true)
+	boot(t, d, setup, build)
+	gen, release := d.caches.Acquire(d.envCacheDir(context.Background(), bakeOrg, bakeEnv, "api"))
+	release()
+	if gen == "" {
+		t.Fatal("the seeding setup promoted no exported cache")
+	}
+
+	boot(t, d, machine("claim-pr", bakeEnv), build)
+	got := docker.builds[len(docker.builds)-1]
+	if got.StateDir == "" || got.CacheFrom != gen {
+		t.Fatalf("PR build: state %q cache from %q, want an overlay and the exported cache %q", got.StateDir, got.CacheFrom, gen)
+	}
+}
+
 // A cell that cannot mount an overlay, or with the feature off, builds as before.
 func TestNoOverlayNoState(t *testing.T) {
 	d, docker, m := statefulDriver(t)
