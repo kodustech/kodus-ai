@@ -1565,7 +1565,7 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         CREATE INDEX IF NOT EXISTS runtime_spare_hosts_env_idx ON runtime.runtime_spare_hosts (pool_id, org_id, environment_id, state);`,
     },
     {
-        version: 77,
+        version: 78,
         name: 'the host class a spare host was made with',
         // docs/runtime/host-providers.md section 7.0.2: a spare's size and network allow list are fixed when it is created, so a spare
         // made before the pool's class changed (a hub address added to the allow list) is never taken and is ended by the sweep.
