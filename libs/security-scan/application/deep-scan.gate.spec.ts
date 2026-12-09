@@ -28,13 +28,15 @@ describe('DeepScanGate', () => {
         (environment as any).API_CLOUD_MODE = cloud;
     });
 
-    it('is off on a self-hosted install, allow-list or not: no worker there runs a scan', async () => {
+    it('asks the catalog on a self-hosted install too: ALPHA_FEATURES decides there', async () => {
         (environment as any).API_CLOUD_MODE = false;
-        process.env[DEEP_SCAN_ALPHA_ORGS_ENV] = '*';
         const { gate, featureGate } = gateWith(true);
 
-        await expect(gate.isEnabledFor('org-1')).resolves.toBe(false);
-        expect(featureGate.isEnabled).not.toHaveBeenCalled();
+        await expect(gate.isEnabledFor('org-1')).resolves.toBe(true);
+        expect(featureGate.isEnabled).toHaveBeenCalledWith(
+            'deep-scan',
+            expect.objectContaining({ identifier: 'org-1' }),
+        );
     });
 
     it("asks the catalog with the organization's release track", async () => {

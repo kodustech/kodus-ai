@@ -5,7 +5,7 @@ import type { FeaturesSnapshot } from '../domain/snapshot.types';
 
 export const FEATURES_SNAPSHOT: FeaturesSnapshot = {
     "schema_version": 1,
-    "generated_at": "2026-11-26T20:26:21.144Z",
+    "generated_at": "2026-12-09T21:57:53.962Z",
     "source": "manual",
     "features": {
         "conditional-pr-approval": {
@@ -31,7 +31,8 @@ export const FEATURES_SNAPSHOT: FeaturesSnapshot = {
             "stage": "alpha",
             "description": "Scan a whole repository for exploitable vulnerabilities on demand, with findings, attack paths and reproduction tests in Kody Issues.",
             "audience": [
-                "cloud"
+                "cloud",
+                "self-hosted"
             ]
         },
         "deterministic-evidence": {

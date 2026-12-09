@@ -75,7 +75,7 @@ features:
     deep-scan:
         name: "Deep scan"
         stage: alpha
-        audience: [cloud]
+        audience: [cloud, self-hosted]
         description: >-
             Scan a whole repository for exploitable vulnerabilities on demand,
             with findings, attack paths and reproduction tests in Kody Issues.

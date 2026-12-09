@@ -107,18 +107,12 @@ export const getLayoutData = cache(async (teamId: string) => {
 });
 
 /**
- * Whether the organization is in the deep scan's private alpha. Like the
- * API's gate, closed outside cloud mode before anything else; then the same
- * env allow-list (`*` or comma-separated organization ids) opens it, on dev
- * VMs and previews, so the page and the API agree.
+ * Whether the organization is in the deep scan's alpha. Like the API's gate,
+ * the env allow-list (`*` or comma-separated organization ids) opens it on
+ * dev VMs and previews, then the catalog decides: the release track and
+ * PostHog in cloud, `ALPHA_FEATURES` on a self-hosted install.
  */
 export const isDeepScanEnabled = cache(async () => {
-    // The API reads cloud mode the same way: on unless set to anything but "true".
-    const cloudMode =
-        (process.env.API_CLOUD_MODE || "true").toLowerCase() === "true";
-    if (!cloudMode || process.env.WEB_NODE_ENV === "self-hosted") {
-        return false;
-    }
     const allow = process.env.API_DEEP_SCAN_ALPHA_ORGS;
     if (
         allow?.trim() &&
