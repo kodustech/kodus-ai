@@ -339,7 +339,8 @@ describe('planner eval host adapter (scripted contract, not model quality)', () 
             throw new Error('no shell requested');
         });
         // The reconnaissance pass sends each http probe to base before the
-        // replay; a stable JSON answer raises no doubt, so no revision round.
+        // replay; a stable JSON answer that selects an item raises no doubt, so
+        // no revision round (an empty one would: plan-recon.ts emptyOnBase).
         const probe = jest.fn(
             async (_claim: string, _probe: unknown, stepId: string) => ({
                 stepId,
@@ -349,7 +350,7 @@ describe('planner eval host adapter (scripted contract, not model quality)', () 
                 http: {
                     status: 200,
                     headers: { 'content-type': 'application/json' },
-                    body: '{"orders":[]}',
+                    body: '{"orders":[{"id":1}]}',
                 },
             }),
         );
