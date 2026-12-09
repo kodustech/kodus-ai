@@ -12,8 +12,8 @@ import type { PullRequestAuthorDescriptionStore, PullRequestKey } from '../domai
 import { RuntimeRunRequestBuilder } from '../application/run-request-builder.service';
 import { RuntimeRunEnqueuer } from '../application/runtime-run-enqueuer.service';
 import { RuntimePullRequestTriggerUseCase, UNREADABLE_REPOSITORY_WARNING_WINDOW_MS } from '../application/use-cases/pull-request-trigger.use-case';
-import { ASKED_RUNS_REACHED_DETAIL } from '../application/asked-runs';
-import { COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY } from '../domain/trigger-rules';
+import { ASKED_RUNS_REACHED_REPLY } from '../application/asked-runs';
+import { askedRunsPerDayOf, COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY } from '../domain/trigger-rules';
 import type { PullRequestHead, RuntimeGitPort, RuntimeRepoTokenIssuer, RuntimeRepositorySettingsRecord, RuntimeReviewSettingsReader } from '../domain/ports';
 import { CodeManagementRepoTokenIssuer } from '../infrastructure/repo-token-issuer.adapter';
 import { BASE_SHA, clock, config, FakeOutbox, NOW, ORG, REPO, run, SECRET, SHA, runtimeReleaseGate, storeWith, TEAM } from './fixtures';
@@ -461,6 +461,15 @@ describe('Runtime PR trigger (PR 2)', () => {
         expect(await (await setup({ canWrite: true, runs: others })).useCase.execute(comment)).toMatchObject({ action: 'enqueued', trigger: 'comment' });
         // A PR event never reads the cap.
         expect(await (await setup({ runs: asked, settings: [rules({ runOnNewPushes: true })] })).useCase.execute(event())).toMatchObject({ action: 'enqueued', trigger: 'pull_request' });
+        // `@kody proof --all` (the e2e suite) is never refused by the daily count.
+        expect(await (await setup({ canWrite: true, runs: asked })).useCase.execute({ ...comment, flows: true })).toMatchObject({ action: 'enqueued', trigger: 'comment' });
+    });
+
+    it('the daily count is RUNTIME_ASKED_RUNS_PER_PR_DAY, high by default', () => {
+        expect(askedRunsPerDayOf(undefined)).toBe(100);
+        expect(askedRunsPerDayOf('250')).toBe(250);
+        expect(askedRunsPerDayOf('0')).toBe(100);
+        expect(askedRunsPerDayOf('x')).toBe(100);
     });
 
     it('@kody runtime and the Runs asked from Kodus (Run again, Run on this PR) share one daily count on a pull request', async () => {
@@ -559,7 +568,7 @@ describe('Runtime PR trigger (PR 2)', () => {
             const s = await setup({ canWrite: true, runs: asked });
             await s.useCase.execute(comment());
             // The shared line, with its mention in code so it notifies no one.
-            expect(s.platform.comments[0].body.split('\n')[0]).toBe(ASKED_RUNS_REACHED_DETAIL.replace('@kody runtime', '`@kody runtime`'));
+            expect(s.platform.comments[0].body.split('\n')[0]).toBe(ASKED_RUNS_REACHED_REPLY.replace('@kody runtime', '`@kody runtime`'));
         });
 
         it('someone who may not ask gets no answer, whatever the reason', async () => {
