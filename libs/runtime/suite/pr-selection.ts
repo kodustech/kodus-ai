@@ -3,6 +3,8 @@
 // lines of each spec file; the areas are a JSON map of area to globs at the PR head. Pure: the product reads the files and passes
 // their text. Any input it cannot trust gives an error, never a shorter list: the caller then runs what it runs without it.
 
+import { parsedJson } from '@libs/runtime/contracts/json-text';
+
 /** `suite.pr_selection` resolved (the recipe's snake_case keys in camelCase, defaults filled). */
 export interface PrSelectionRule {
     /** How many lines of a spec file the tags are read from. */
@@ -67,12 +69,9 @@ export function areaGlobPattern(glob: string): RegExp {
 /** `{ "<area>": ["<glob>", ...] }` with its globs compiled, or why it cannot be used. */
 export function parseAreaMap(text: string): { ok: true; areas: Map<string, RegExp[]> } | { ok: false; error: string } {
     if (new TextEncoder().encode(text).length > PR_SELECTION_LIMITS.mapBytes) return { ok: false, error: 'map_too_large' };
-    let raw: unknown;
-    try {
-        raw = JSON.parse(text);
-    } catch {
-        return { ok: false, error: 'map_not_json' };
-    }
+    const parsed = parsedJson(text);
+    if (!parsed.ok) return { ok: false, error: 'map_not_json' };
+    const raw = parsed.value;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'map_not_object' };
     const entries = Object.entries(raw as Record<string, unknown>);
     if (entries.length > PR_SELECTION_LIMITS.areas) return { ok: false, error: 'map_too_many_areas' };
@@ -85,11 +84,9 @@ export function parseAreaMap(text: string): { ok: true; areas: Map<string, RegEx
         const compiled: RegExp[] = [];
         for (const g of list) {
             if (g.split('/').filter((s) => s === '**').length > PR_SELECTION_LIMITS.globStars) return { ok: false, error: 'map_bad_globs' };
-            try {
-                compiled.push(areaGlobPattern(g));
-            } catch {
-                return { ok: false, error: 'map_bad_globs' };
-            }
+            // `?` is the one character areaGlobPattern leaves unescaped and the map does not support: refused here, so compiling cannot throw.
+            if (g.includes('?')) return { ok: false, error: 'map_bad_globs' };
+            compiled.push(areaGlobPattern(g));
         }
         areas.set(area, compiled);
     }
