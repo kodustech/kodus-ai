@@ -1,4 +1,4 @@
-import { checkClaims, HANDLER_NOT_REACHED, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
+import { checkClaims, EMPTY_ON_BOTH_SIDES, HANDLER_NOT_REACHED, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
 import { normalizeFields } from './probe-fields';
 
 const IMAGE = 'ami-0abc';
@@ -357,6 +357,34 @@ describe('decideProbe fails closed on what it cannot decide (review fixes)', () 
             step('pr', 2, { status: '500' }, { probeId: 'p2' }),
         ]);
         expect(d).toMatchObject({ verdict: 'inconclusive' });
+    });
+
+    // A store with no orders answers [] to any filter: base and PR agree whatever the filter does, so the probe proved
+    // nothing about the change (a filter that ORs its predicates passed as "same result" on an empty store).
+    it('an empty result on every round of both sides is inconclusive, never the same result', () => {
+        const empty = { status: '200', json: '[]' };
+        const d = decide([step('base', 1, empty), step('base', 2, empty), step('pr', 1, empty), step('pr', 2, empty)]);
+        expect(d).toMatchObject({ verdict: 'inconclusive' });
+        expect(d.kind === 'verdict' && d.reason.startsWith(EMPTY_ON_BOTH_SIDES)).toBe(true);
+    });
+
+    it('an envelope whose lists are empty and whose counts are zero is as empty as []', () => {
+        const empty = { status: '200', 'json.orders': '[]', 'json.total': '0', 'json.next': 'null' };
+        const d = decide([step('base', 1, empty), step('base', 2, empty), step('pr', 1, empty), step('pr', 2, empty)]);
+        expect(d).toMatchObject({ verdict: 'inconclusive' });
+    });
+
+    it('a list with an item on both sides, the same, is still the same result', () => {
+        const one = { status: '200', 'json[0].id': '"o1"' };
+        const d = decide([step('base', 1, one), step('base', 2, one), step('pr', 1, one), step('pr', 2, one)]);
+        expect(d).toMatchObject({ verdict: 'not_reproduced' });
+    });
+
+    it('a refusal or an answer with no JSON is not read as empty', () => {
+        const ok = { status: '204' };
+        expect(decide([step('base', 1, ok), step('base', 2, ok), step('pr', 1, ok), step('pr', 2, ok)])).toMatchObject({ verdict: 'not_reproduced' });
+        const zero = { status: '200', 'json.count': '0', 'json.name': '"store"' };
+        expect(decide([step('base', 1, zero), step('base', 2, zero), step('pr', 1, zero), step('pr', 2, zero)])).toMatchObject({ verdict: 'not_reproduced' });
     });
 
     it('refuses options it cannot honor', () => {

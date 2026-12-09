@@ -594,7 +594,7 @@ describe('warm-up after the reset', () => {
         spec: { kind: 'http', target: { service: 'web', port: 3000 }, method: 'GET', path: '/items', timeoutMs: 1_000 },
     });
     const step = ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner;
-    const http = (stepId: string, status: number) => ({ stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1, http: { status, headers: {}, body: '{}' }, requests: [{ method: 'GET', route: '/items', status }] });
+    const http = (stepId: string, status: number) => ({ stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1, http: { status, headers: {}, body: '{"items":[{"id":1}]}' }, requests: [{ method: 'GET', route: '/items', status }] });
     /** An env whose app answers `cold` 5xx after each reset, then `healthy(claim)`. Records every send with whether it asked for evidence. */
     const envOf = (cold: number, healthy: (claim: string) => number) => {
         const left = new Map<string, number>();

@@ -142,6 +142,21 @@ export const HANDLER_NOT_REACHED = 'the request was refused before the handler o
 export const BROWSER_NOT_REACHED = 'the browser never reached the page on either side (its first step failed on every round): the probe tested nothing of the app';
 const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
 /**
+ * The start of the reason of a probe both sides answered with an empty JSON result on every round (report.ts can read it
+ * for the uncovered reason): no item reached the code under test, so base and PR agree whatever that code does. A filter
+ * that ORs its predicates answers [] on an empty store like the right one does; the probe needs data its request selects.
+ */
+export const EMPTY_ON_BOTH_SIDES = 'both sides answered an empty result on every round, so the probe could not tell the change apart';
+const EMPTY_JSON_LEAVES = new Set(['[]', '{}', 'null', '0', '""']);
+
+/** A 2xx answer whose JSON holds no item: the body is [] or {}, or every leaf is an empty list, object, null, "" or 0 with one empty list or object among them. */
+function emptyJsonAnswer(fields: Record<string, string>): boolean {
+    if (!/^2\d\d$/.test(fields.status ?? '')) return false;
+    const leaves = Object.entries(fields).filter(([k]) => k === 'json' || k.startsWith('json.') || k.startsWith('json['));
+    if (!leaves.length) return false;
+    return leaves.every(([, v]) => EMPTY_JSON_LEAVES.has(v)) && leaves.some(([, v]) => v === '[]' || v === '{}');
+}
+/**
  * The start of the reason of a probe whose request errored the same way on both sides against its own expectation (a 5xx,
  * or the input refused with 400/422): the request itself is what broke, so nothing of the change was compared. It is the
  * probe failing, never pre-existing evidence (a malformed payload once hid the change a mirror PR planted).
@@ -383,6 +398,9 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         }
         if (onBase === 'fails') {
             return verdict('pre_existing', 'the expected behavior fails the same way on base and PR', { maskedFields: masked });
+        }
+        if (rounds.every((s) => emptyJsonAnswer(s.fields))) {
+            return verdict('inconclusive', `${EMPTY_ON_BOTH_SIDES}: give it data its request selects (given requests that create the items)`, { maskedFields: masked });
         }
         return verdict('not_reproduced', 'same result on base and PR', { maskedFields: masked });
     }
