@@ -204,7 +204,7 @@ describe('running a suite as a workflow', () => {
         expect(baseline.cell.starts.flatMap((s) => s.specs).sort()).toEqual(main);
 
         const pr = world({ recipe: unbounded, main });
-        await pr.service.run(request({ moreRepoTokens: ['sealed:v1:t1', 'sealed:v1:t2', 'sealed:v1:t3', 'sealed:v1:t4'] }), passthrough);
+        await pr.service.run(request({ moreRepoTokens: Array.from({ length: 9 }, (_, i) => `sealed:v1:t${i + 1}`) }), passthrough);
         expect(shardsAsked(pr.demand)).toEqual([0, 1]);
     });
 

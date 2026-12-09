@@ -38,14 +38,14 @@ describe('when the Runtime is waiting for the shadow of a selected PR run', () =
         expect(cmd.changedFiles).toEqual(['src/a.ts', 'cypress/e2e/new.cy.ts']);
         expect(cmd.removedFiles).toEqual(['cypress/e2e/old.cy.ts']);
         expect(openSealed(cmd.repoToken, SHADOW_ID)).toBe('ghs_download_1');
-        // The listing, each shard of the ceiling (16 when the recipe names none), the fresh host and the main host: one token each.
-        expect(cmd.moreRepoTokens).toHaveLength(16 + 2);
+        // The listing, each shard of the ceiling (24 when the recipe names none), the fresh host and main's re-run hosts: one token each.
+        expect(cmd.moreRepoTokens).toHaveLength(24 + 2 + 6 - 1);
     });
 
     it('mints only the tokens the recipe can use', async () => {
         const w = world({ recipe: recipe('  shards: 2\n') });
         await w.step.run();
-        expect(w.issued).toHaveLength(2 + 3);
+        expect(w.issued).toHaveLength(2 + 2 + 6);
     });
 
     it('issues nothing, and mints nothing, when the recipe at main no longer declares a suite', async () => {

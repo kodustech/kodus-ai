@@ -16,6 +16,7 @@ import {
     type RuntimeGitPort,
     type RuntimeRepoTokenIssuer,
 } from '../domain/ports';
+import { SUITE_TOKENS_BESIDE_SHARDS } from '@libs/runtime/protocol/recipe';
 import { sealForRuntime } from './secret-sealer';
 import { suiteOfRecipeAt, type SuiteSetup } from './suite-recipe';
 
@@ -95,7 +96,7 @@ export class RuntimeSuiteInputs {
     /** One sealed download token per claim of a suite with `shards` as its ceiling, bound to `sealTo`. */
     async tokensFor(repo: SuiteRepo, shards: number, sealTo: string): Promise<string[]> {
         const tokens: string[] = [];
-        for (let i = 0; i < shards + 3; i++) tokens.push(sealForRuntime(this.config, await this.repoTokens.issue(repo), sealTo));
+        for (let i = 0; i < shards + SUITE_TOKENS_BESIDE_SHARDS; i++) tokens.push(sealForRuntime(this.config, await this.repoTokens.issue(repo), sealTo));
         return tokens;
     }
 

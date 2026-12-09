@@ -188,7 +188,7 @@ describe('re-running what failed in the first pass', () => {
     });
 
     it('with no main host in two attempts the PR is classified without main: unconfirmed, not a finding', async () => {
-        const w = world({ specs: { ...oks, 'reg.cy.ts': { pr: [{ fail: ERR }] }, }, blocked: (r) => r.shard === 63 });
+        const w = world({ specs: { ...oks, 'reg.cy.ts': { pr: [{ fail: ERR }] }, }, blocked: (r) => r.shard >= 63 });
         const out = await w.run();
         expect(classOf(out)).toEqual({ 'reg.cy.ts': 'failed_unconfirmed' });
         // Two attempts at a main host, each asked again while it waits for room (one idempotency key per attempt).

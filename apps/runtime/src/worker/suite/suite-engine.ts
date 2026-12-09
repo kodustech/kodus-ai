@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { cleanMainExecution } from './pg-suite-main-results';
 import type { PgSuiteQuarantine } from './pg-suite-quarantine';
 import { SUITE_ARTIFACT_BUDGET_BYTES } from '@libs/runtime/contracts/evidence';
+import { SUITE_MAIN_RERUN_HOSTS } from '@libs/runtime/protocol/recipe';
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 import { type AcquireRequest, type Blocked, type Claim, type EnvironmentRuntime, isBlocked, prImageUnavailableMessage } from '@libs/runtime/environment';
 import type { EnvError, StepResult } from '@libs/runtime/environment';
@@ -290,7 +291,22 @@ const FORWARD_POLL_MS = 5_000;
 export const RERUN_TIMEOUT_MS = 12 * 60_000;
 /** The extra hosts of a run, beside the plan's shards 0..N-1: the fresh host an infra or unrun spec is retried on, and the template host of main. */
 export const FRESH_HOST_SHARD = 62;
+/** The first of main's re-run hosts; the others follow it (63..63 + SUITE_MAIN_RERUN_HOSTS - 1). */
 export const MAIN_HOST_SHARD = 63;
+
+/**
+ * Main's failed specs split over at most SUITE_MAIN_RERUN_HOSTS hosts, balanced by their stored durations (by size before any is
+ * stored), never a host with nothing to run. Specs the run did not list keep their own group at the end, one per host.
+ */
+export function mainRerunGroups(specs: readonly string[], listed: readonly SuiteSpecFile[], stats: SpecStats): string[][] {
+    const hosts = Math.max(1, Math.min(SUITE_MAIN_RERUN_HOSTS, specs.length));
+    const wanted = new Set(specs);
+    const files = listed.filter((f) => wanted.has(f.path));
+    const known = new Set(files.map((f) => f.path));
+    const groups: string[][] = balanceSpecs(files, stats, hosts).bins.map((b) => [...b.specs]);
+    specs.filter((s) => !known.has(s)).forEach((s, i) => groups[i % hosts].push(s));
+    return groups.filter((g) => g.length > 0);
+}
 /** Attempts to get a main host before main is given up on (9.5). */
 const MAIN_HOST_ATTEMPTS = 2;
 /** A spec path the engine puts in a command: no character the shell would read. */
@@ -1867,7 +1883,12 @@ export class SuiteEngine {
         return { ran: { done, missing } };
     }
 
-    /** The failed specs on main: a template host, no build. No template, or no host in two attempts, and main is not waited for (9.5). */
+    /**
+     * The failed specs on main: template hosts, no build. They are spread over up to SUITE_MAIN_RERUN_HOSTS hosts side by side
+     * (extra shards MAIN_HOST_SHARD and after it), balanced by the stored durations, so a long list never runs one spec after the
+     * other into the re-run cap. No template, or no host in two attempts for any of them, and main is not waited for (9.5); a
+     * group whose host did not come leaves its specs `infra`.
+     */
     private async mainRerun(ctx: RunCtx, specs: readonly string[]): Promise<{ state: 'ran'; ran: Ran } | { state: 'template_missing' } | { state: 'no_host' }> {
         const { req } = ctx;
         // A spec main already answered for this suite (the merge base first, then the template's commit) needs no host.
@@ -1875,18 +1896,35 @@ export class SuiteEngine {
         const toRun = specs.filter((s) => !stored.has(s));
         if (toRun.length === 0) return { state: 'ran', ran: { done: stored, missing: new Map() } };
         if (this.d.templates && !(await this.d.templates.hasReady(req.organizationId, req.environmentId))) return { state: 'template_missing' };
+        const groups = mainRerunGroups(toRun, ctx.inputs.specs, ctx.stats);
+        const ran = await Promise.all(groups.map((group, i) => this.mainRerunOn(ctx, MAIN_HOST_SHARD + i, group)));
+        if (ran.every((r) => r === undefined)) return { state: 'no_host' };
+        const done = new Map<string, SpecResult>();
+        const missing = new Map<string, 'not_run' | 'infra'>();
+        groups.forEach((group, i) => {
+            const r = ran[i];
+            if (!r) return void group.forEach((spec) => missing.set(spec, 'infra'));
+            for (const [k, v] of r.done) done.set(k, v);
+            for (const [k, v] of r.missing) missing.set(k, v);
+        });
+        await this.recordMain(ctx, 'rerun', req.mainSha, [...done.values()], groups.filter((_, i) => ran[i]).flat());
+        for (const [spec, r] of stored) done.set(spec, r);
+        return { state: 'ran', ran: { done, missing } };
+    }
+
+    /** One group of main's re-run on its own template host: two attempts to get the host, then the specs in its claim. */
+    private async mainRerunOn(ctx: RunCtx, shard: number, specs: readonly string[]): Promise<Ran | undefined> {
+        const { req } = ctx;
         for (let attempt = 0; attempt < MAIN_HOST_ATTEMPTS; attempt++) {
             const at = this.d.clock.now();
-            const claimId = await this.extraHost(ctx, MAIN_HOST_SHARD, 'base', req.mainSha, attempt);
+            const claimId = await this.extraHost(ctx, shard, 'base', req.mainSha, attempt);
             if (!claimId) continue;
-            const ran = await this.runSpecs(ctx, { claimId, shard: MAIN_HOST_SHARD }, 'rerun_main', toRun, `${req.suiteRunId}-${MAIN_HOST_SHARD}`, { timeoutMs: RERUN_TIMEOUT_MS, crashRetries: 0, clear: false });
+            const ran = await this.runSpecs(ctx, { claimId, shard }, 'rerun_main', specs, `${req.suiteRunId}-${shard}`, { timeoutMs: RERUN_TIMEOUT_MS, crashRetries: 0, clear: false });
             ctx.hostMs.rerun += Math.max(0, this.d.clock.now() - at);
-            await this.recordMissing(ctx, 'rerun_main', [{ shard: MAIN_HOST_SHARD, missing: ran.missing, ...(ran.cause ? { cause: ran.cause } : {}) }]);
-            await this.recordMain(ctx, 'rerun', req.mainSha, [...ran.done.values()], toRun);
-            for (const [spec, r] of stored) ran.done.set(spec, r);
-            return { state: 'ran', ran };
+            await this.recordMissing(ctx, 'rerun_main', [{ shard, missing: ran.missing, ...(ran.cause ? { cause: ran.cause } : {}) }]);
+            return ran;
         }
-        return { state: 'no_host' };
+        return undefined;
     }
 
     /** The results main already holds for `specs` at the merge base or, failing that, the template's commit, as the spec results a re-run would have given. Only runs that agree are reused. */

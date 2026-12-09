@@ -36,8 +36,8 @@ describe('when the fleet is waiting for a baseline suite run of a main commit', 
         expect(cmd).toMatchObject({ suiteRunId: SUITE_ID, key: SUITE_ID, organizationId: ORG, environmentId: 'env-1', repositoryId: REPO, repositoryFullName: 'acme/shop', mode: 'baseline', mainSha: SHA });
         expect(cmd.prNumber).toBeUndefined();
         expect(openSealed(cmd.repoToken, SUITE_ID)).toBe('ghs_download_1');
-        // One token for the spec listing and one per shard (the recipe names no ceiling: the limit of 16), none for a re-run: a baseline has none.
-        expect(cmd.moreRepoTokens).toHaveLength(16);
+        // One token for the spec listing and one per shard (the recipe names no ceiling: the limit of 24), none for a re-run: a baseline has none.
+        expect(cmd.moreRepoTokens).toHaveLength(24);
         expect(openSealed(cmd.moreRepoTokens[0], SUITE_ID)).toBe('ghs_download_2');
     });
 
