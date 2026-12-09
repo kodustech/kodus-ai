@@ -1,9 +1,10 @@
 import type { HostSealer, SealCounts } from './setup-host';
 
 // The live HostSealer of a template's setup host (docs/runtime/host-providers.md §8.2): no exec on the host. The hub
-// asks the host's own cell to seal itself (cell.seal; the cell starts its seal unit, which stops the cell and removes
-// identity, token file and /tmp). The seal is finished when that cell has gone, so this waits, bounded, for the hub
-// to see it disconnected before the snapshot is taken. A cell still working refuses the seal (a bake in progress: the
+// asks the host's own cell to seal itself (cell.seal; the cell starts its seal unit, which removes the workload, the
+// identity, the token file and /tmp, then stops the cell LAST: kodus-installer scripts/runtime/cell-host.sh cmd_seal).
+// The seal is finished when that cell has gone, so this waits, bounded, for the hub to see it disconnected before the
+// snapshot is taken. A seal unit that stopped the cell first let the snapshot carry the setup cell's identity. A cell still working refuses the seal (a bake in progress: the
 // setup claim is released once the bake is acked, minutes before the bake has recorded its images), so the seal is
 // asked again until it is taken, bounded too: a seal that stopped the cell mid-bake saved a template with no bake.
 
