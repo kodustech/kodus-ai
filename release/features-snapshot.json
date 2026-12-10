@@ -1,6 +1,6 @@
 {
     "schema_version": 1,
-    "generated_at": "2026-11-27T16:48:56.652Z",
+    "generated_at": "2026-12-10T12:29:59.728Z",
     "source": "manual",
     "features": {
         "conditional-pr-approval": {
@@ -42,15 +42,6 @@
             "name": "GitHub Enterprise Server (PAT auth)",
             "stage": "beta",
             "description": "Connect a GitHub Enterprise Server installation using a personal access token, for environments where the GitHub App flow isn't available.",
-            "audience": [
-                "cloud",
-                "self-hosted"
-            ]
-        },
-        "heavy-review": {
-            "name": "Heavy review (deeper pass)",
-            "stage": "alpha",
-            "description": "An opt-in deeper review that re-runs the finder multiple times to surface more real bugs, for the changes where catching everything matters more than speed.",
             "audience": [
                 "cloud",
                 "self-hosted"
