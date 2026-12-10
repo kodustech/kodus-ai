@@ -41,6 +41,7 @@ The agent reports only what its instructions ask for, and the verifier drops any
 Findings are checked before they post. Give the agent something it can prove:
 
 - **A rule in a guide**: link the doc or skill and ask the agent to quote the rule. The quote is checked against the guide on the target branch. A rule kept in another repository works the same way, checked against that repository at its default branch or the branch or tag you set.
+- **A requirement of the change's spec**: link the spec folder as a spec (`openspec/changes/**`) and ask the agent to check the change against its spec. The quote is checked against the lines the agent read, and only the spec this pull request changes or names counts.
 - **A CLI result**: the CLI output lines that name the file go into the comment as evidence.
 - **An ast-grep rule**: a match counts as proof on its own, with no model check.
 
@@ -80,6 +81,7 @@ Dropped findings tell you what to fix in the agent:
 | Reason | What to change |
 | --- | --- |
 | Quote not found | The guide on the target branch doesn't have that text. Link the right guide, or put the rule in the instructions. |
+| Spec not read, or not part of this PR | The agent quoted a spec it didn't open, or the spec of another change. Name the change folder in the pull request description, or change the spec in the same pull request. |
 | Outside the agent's focus | The instructions don't ask for it. Add it, or leave it to Kody. |
 | No support in the code | The agent guessed. Ask for concrete proof in the instructions. |
 

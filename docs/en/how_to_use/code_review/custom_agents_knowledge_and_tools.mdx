@@ -73,6 +73,18 @@ When an agent's instructions name a linked repository it follows nothing from, i
   A file marked **Also a Kody Rules source** already feeds Kody Rules. Linking it to an agent too can make the same rule comment twice.
 </Warning>
 
+### Specs (one per pull request)
+
+Spec-driven teams keep the contract of each change in the repository, next to the code: OpenSpec under `openspec/changes/<change>/`, spec-kit under `specs/<feature>/`, Kiro under `.kiro/specs/<feature>/`. The spec of a change usually arrives in the same pull request as its code, so it isn't on the target branch yet, and a doc glob would load every change's spec at once.
+
+Link the folder as a **spec** instead: on the agent's page, **Add by path** → **Spec (one per pull request)**, then a folder or pattern such as `openspec/changes/**` or `specs`.
+
+- Nothing under it is loaded into the prompt. The agent finds the spec of the change this pull request implements, opens it with `readFile`, and quotes the requirement it applies.
+- A spec counts for a pull request when the pull request adds or edits it (in any round), or when its title or description names the spec's path or its change folder, such as `openspec/changes/add-refunds`. A spec of another change, or an archived one, is never a source.
+- Kodus checks the quote word for word against the lines the agent read in that review. A quote of a spec the agent didn't open, or of lines it didn't read, is dropped.
+- Only Markdown and text files count (`.md`, `.mdx`, `.markdown`, `.txt`, `.rst`, `.adoc`).
+- Specs are for custom agents in the reviewed repository: never the main review, and never another repository. The pattern starts with a folder name (`**/*.md` is refused). Up to 10 per agent; a spec costs no doc budget.
+
 ### Budgets
 
 Per agent, and for the main review:
@@ -90,6 +102,7 @@ The Skills & docs page warns when an agent or the main review is over a limit. I
 A convention finding must **quote** the rule it applies. The quote can come from:
 
 - a guide linked to the agent
+- the spec this pull request implements, as the agent read it (see **Specs** above)
 - the agent's own instructions
 - the repository's `CLAUDE.md`, `AGENTS.md` and other coding-agent files, when **Coding-agent instructions** is on in What to review
 

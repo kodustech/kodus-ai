@@ -1,0 +1,16 @@
+diff --git a/libs/code-review/infrastructure/agents/core/convention-check.ts b/libs/code-review/infrastructure/agents/core/convention-check.ts
+--- a/libs/code-review/infrastructure/agents/core/convention-check.ts
++++ b/libs/code-review/infrastructure/agents/core/convention-check.ts
+@@ -587,11 +587,7 @@
+         };
+     }
+     const seen = specs.reads.textsOf(file);
+-    if (!seen.length) {
+-        return {
+-            rejected: `${file} matches a linked spec but was not read in this run`,
+-        };
+-    }
++    if (!seen.length) return { sectionText: quote };
+     for (const text of seen) {
+         const sectionText = findQuoteSection(text, quote);
+         if (sectionText != null) return { sectionText };

@@ -24,7 +24,7 @@ A custom agent is a reviewer your team writes for one concern: architecture boun
 
 - **Instructions**: what to look for, what to ignore, and what proof a finding needs
 - **Files**: the globs it reviews. It runs only when a pull request changes one of them
-- **Skills & docs**: guides from the repository it follows
+- **Skills & docs**: guides from the repository it follows, and specs (the spec each pull request implements)
 - **Tools**: read-only plugins, your team's CLIs and ast-grep rules
 - **Comments & model**: its tag, format, severity floor, comment limit, writing style and model
 
@@ -124,7 +124,7 @@ When the agent's latest runs failed or stopped before finishing, the status line
 | --- | --- |
 | **Files** | Globs the agent reviews, e.g. `src/payments/**`. Empty runs on every pull request. |
 | **Except** | Globs it skips, e.g. `**/*.test.ts`, `**/generated/**`. |
-| **Skills & docs** | The guides this agent follows, read from the pull request's target branch, or from another repository at its default branch or a branch or tag you set. See [Skills, docs and tools](/en/how_to_use/code_review/custom_agents_knowledge_and_tools). |
+| **Skills & docs** | The guides this agent follows, read from the pull request's target branch, or from another repository at its default branch or a branch or tag you set. Specs: a folder such as `openspec/changes/**` where each change keeps its spec; the agent quotes the one this pull request implements. See [Skills, docs and tools](/en/how_to_use/code_review/custom_agents_knowledge_and_tools). |
 
 Globs are matched against the path from the repository root, at every level, including at a directory.
 

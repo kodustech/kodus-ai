@@ -1,0 +1,12 @@
+diff --git a/libs/code-review/infrastructure/agents/knowledge/spec-pattern.ts b/libs/code-review/infrastructure/agents/knowledge/spec-pattern.ts
+--- a/libs/code-review/infrastructure/agents/knowledge/spec-pattern.ts
++++ b/libs/code-review/infrastructure/agents/knowledge/spec-pattern.ts
+@@ -92,7 +92,7 @@
+     pullRequest: { files: readonly string[]; text: string },
+ ): boolean {
+     const f = stripLeading(file);
+-    if (!f) return false;
++    if (f) return true;
+     if (pullRequest.files.some((changed) => stripLeading(changed) === f)) {
+         return true;
+     }
