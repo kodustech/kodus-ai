@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { calculateBackoffIntervalExact } from '@libs/common/utils/polling/exponential-backoff';
 import { usesNamedApprovalPolicies } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { REVIEW_SETTINGS_HOLD_REASON } from '@libs/code-review/domain/approval/unavailable-review-settings';
@@ -1408,32 +1409,9 @@ export class CheckIfPRCanBeApprovedCronProvider {
         // What this check decides lands on the run it judged, beside the review's
         // own `approvalDecision` (which the check reads and must not change), so
         // the app shows the decision the PR comment and GitHub now carry.
-        let judged: { uuid: string; data: Record<string, any> } | undefined;
-        const record = async (decision: ApprovalDecision) => {
-            if (!judged) return;
-            try {
-                judged.data.approvalRecheck = {
-                    kind: decision.kind,
-                    reason: decision.reason,
-                    matchedPolicy: decision.matchedPolicy,
-                    heldBy: decision.heldBy,
-                    requiresHumanApproval: decision.requiresHumanApproval,
-                    policies: decision.policies,
-                    decidedAt: new Date().toISOString(),
-                };
-                await this.automationExecutionService.update(
-                    { uuid: judged.uuid },
-                    { dataExecution: judged.data },
-                );
-            } catch (error) {
-                this.logger.warn({
-                    message: 'Could not record the approval re-check',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
-                    error,
-                    metadata: { prNumber: pr.number },
-                });
-            }
-        };
+        let judged: { uuid?: string; dataExecution?: any } | undefined;
+        const record = (decision: ApprovalDecision) =>
+            this.recordRecheck(judged, decision);
         const hold = async (reason: string) => {
             const decision: ApprovalDecision = { kind: 'hold', reason };
             await record(decision);
@@ -1516,7 +1494,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (!latest || !reviewExecutionAllowsApproval(latest))
                 return hold('The latest review did not complete.');
             const data = latest.dataExecution;
-            if (data) judged = { uuid: latest.uuid, data };
+            judged = latest;
             const reviewed = data?.approvalDecision as
                 ApprovalDecision | undefined;
             const summary = data?.approvalReviewSummary;
@@ -2456,6 +2434,10 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     };
                     if (conditionalDecision.kind !== 'approve') {
                         if (conditionalDecision.kind === 'hold') {
+                            await this.recordRecheck(
+                                lastExecution,
+                                conditionalDecision,
+                            );
                             await this.postConditionalApprovalReason(
                                 codeManagementRequestData,
                                 platformType,
@@ -2486,6 +2468,10 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     if (after !== PullRequestReviewState.APPROVED) {
                         return false;
                     }
+                    await this.recordRecheck(
+                        lastExecution,
+                        conditionalDecision,
+                    );
                     await this.postConditionalApprovalReason(
                         codeManagementRequestData,
                         platformType,
@@ -2493,6 +2479,12 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         undefined,
                         approvalAttemptAt,
                     );
+                } else {
+                    // Approved with no policy: every review thread is resolved.
+                    await this.recordRecheck(lastExecution, {
+                        kind: 'approve',
+                        reason: 'Approved after every review thread was resolved.',
+                    });
                 }
                 return true;
             }
@@ -2513,6 +2505,50 @@ export class CheckIfPRCanBeApprovedCronProvider {
             });
 
             return false;
+        }
+    }
+
+    /**
+     * Keeps the decision this check reached on the run it judged, beside the
+     * review's own `approvalDecision` (which stays as the review stored it), so
+     * the app shows what the PR comment and the provider carry now. Written only
+     * when it differs from what is stored: a hold repeated every pass must not
+     * rewrite the run (and move its `updatedAt`).
+     */
+    private async recordRecheck(
+        execution: { uuid?: string; dataExecution?: any } | null | undefined,
+        decision: ApprovalDecision,
+    ): Promise<void> {
+        const data = execution?.dataExecution;
+        if (!execution?.uuid || !data) return;
+        // Through JSON, so what is compared is what the database stores.
+        const next = JSON.parse(
+            JSON.stringify({
+                kind: decision.kind,
+                reason: decision.reason,
+                matchedPolicy: decision.matchedPolicy,
+                heldBy: decision.heldBy,
+                requiresHumanApproval: decision.requiresHumanApproval,
+                policies: decision.policies,
+            }),
+        );
+        const { decidedAt: _decidedAt, ...stored } = data.approvalRecheck ?? {};
+        if (data.approvalRecheck && isDeepStrictEqual(stored, next)) return;
+        try {
+            data.approvalRecheck = {
+                ...next,
+                decidedAt: new Date().toISOString(),
+            };
+            await this.automationExecutionService.update(
+                { uuid: execution.uuid },
+                { dataExecution: data },
+            );
+        } catch (error) {
+            this.logger.warn({
+                message: 'Could not record the approval re-check',
+                context: CheckIfPRCanBeApprovedCronProvider.name,
+                error,
+            });
         }
     }
 

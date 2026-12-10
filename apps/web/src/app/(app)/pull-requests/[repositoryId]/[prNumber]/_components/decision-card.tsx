@@ -132,18 +132,19 @@ export function DecisionCard({
                 </div>
             </div>
 
-            {view.reviewInProgress ? (
+            {view.reviewInProgress && (
                 <p className="text-text-tertiary mt-2">
-                    A review is running. This is the decision of the previous
-                    one.
+                    A review is running.
+                    {view.isLatestRun === false
+                        ? ""
+                        : " This is the decision of the previous one."}
                 </p>
-            ) : (
-                view.isLatestRun === false && (
-                    <p className="text-text-tertiary mt-2">
-                        From an earlier review. The latest review stored no
-                        decision.
-                    </p>
-                )
+            )}
+            {view.isLatestRun === false && (
+                <p className="text-text-tertiary mt-2">
+                    From an earlier review. The latest finished review stored
+                    no decision.
+                </p>
             )}
 
             {open && (

@@ -451,6 +451,45 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
             expect(result).toBe(false);
         });
 
+        it('records a legacy approval on the run, so the app stops showing the review hold', async () => {
+            const deps = buildDeps();
+            const execution = {
+                uuid: 'exec-9',
+                dataExecution: {
+                    lastAnalyzedCommit: 'sha-1',
+                    approvalDecision: {
+                        kind: 'hold',
+                        reason: 'The review is not clean or did not complete.',
+                    },
+                },
+            };
+            deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                execution,
+            );
+            deps.codeManagementService.getPullRequest.mockResolvedValue({
+                head: { sha: 'sha-1' },
+            });
+            deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
+                [{ fullDatabaseId: 1, isResolved: true }],
+            );
+            deps.automationExecutionService.find.mockResolvedValue([]);
+
+            const result = await call(deps, {
+                organizationAndTeamData: ORG_DATA,
+                pr: basePr(),
+                teamAutomationId: 'ta-1',
+            });
+
+            expect(result).toBe(true);
+            const [filter, written] =
+                deps.automationExecutionService.update.mock.calls.at(-1);
+            expect(filter).toEqual({ uuid: 'exec-9' });
+            expect(written.dataExecution.approvalRecheck).toMatchObject({
+                kind: 'approve',
+            });
+            expect(written.dataExecution.approvalDecision.kind).toBe('hold');
+        });
+
         it('approves when every review comment is resolved and no review is in progress', async () => {
             const deps = buildDeps();
             deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
@@ -769,6 +808,44 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
             expect(written.dataExecution.approvalDecision).toEqual(
                 execution.dataExecution.approvalDecision,
             );
+        });
+
+        it('does not rewrite the run when a later pass reaches the same hold', async () => {
+            const deps = buildDeps();
+            const latest = execution(AutomationStatus.SUCCESS, false);
+            deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                latest,
+            );
+            deps.codeManagementService.getPullRequest.mockResolvedValue(
+                finalPr,
+            );
+            const held = {
+                kind: 'out-of-scope',
+                reason: 'No approval policy matched.',
+                policies: [],
+            };
+            const provider = buildProvider(deps, true, {
+                evaluate: jest
+                    .fn()
+                    .mockResolvedValue({ decision: held, eligibility: {} }),
+            });
+            const pass = () =>
+                (provider as any).approveByNamedPolicy({
+                    organizationAndTeamData: ORG_DATA,
+                    pr: { ...basePr(), suggestions: [] },
+                    codeReviewConfig: { pullRequestApprovalActive: true },
+                    teamAutomationId: 'ta-1',
+                });
+
+            await pass();
+            const writes =
+                deps.automationExecutionService.update.mock.calls.length;
+            await pass();
+
+            expect(writes).toBe(1);
+            expect(
+                deps.automationExecutionService.update,
+            ).toHaveBeenCalledTimes(1);
         });
 
         it('records a hold the check decides later, keeping the review decision', async () => {

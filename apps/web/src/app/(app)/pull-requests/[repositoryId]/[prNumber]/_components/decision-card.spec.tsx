@@ -200,3 +200,15 @@ it("says a review is running instead of calling the decision outdated", () => {
     expect(screen.getByText(/A review is running/)).toBeInTheDocument();
     expect(screen.queryByText(/From an earlier review/)).not.toBeInTheDocument();
 });
+
+it("says both that a review runs and that the decision is from an earlier review", () => {
+    renderCard({
+        ...base,
+        isLatestRun: false,
+        reviewInProgress: true,
+        decision: { kind: "hold", reason: "x" },
+    });
+    expect(screen.getByText(/A review is running\./)).toBeInTheDocument();
+    expect(screen.getByText(/From an earlier review/)).toBeInTheDocument();
+    expect(screen.queryByText(/decision of the previous one/)).not.toBeInTheDocument();
+});

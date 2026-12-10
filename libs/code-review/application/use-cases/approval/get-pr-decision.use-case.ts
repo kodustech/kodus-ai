@@ -64,7 +64,9 @@ export class GetPrDecisionUseCase {
             const found = data.find(
                 (run) =>
                     !RUNNING.includes(run.status) &&
-                    run.dataExecution?.approvalDecision,
+                    // The approval check's re-decision counts as a stored decision.
+                    (run.dataExecution?.approvalRecheck ||
+                        run.dataExecution?.approvalDecision),
             );
             if (found)
                 return {

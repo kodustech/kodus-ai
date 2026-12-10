@@ -61,6 +61,28 @@ describe('GetPrDecisionUseCase', () => {
         expect(view?.isLatestRun).toBe(true);
     });
 
+    it("counts the approval check's re-decision on a run with no review decision", async () => {
+        const recheck = {
+            ...run('custom-agent-run'),
+            dataExecution: {
+                approvalRecheck: {
+                    kind: 'hold',
+                    reason: 'Run a complete PR review before automatic approval.',
+                },
+            },
+        };
+        const { useCase } = build([
+            recheck,
+            run('approved', { kind: 'approve', reason: 'Approved.' }),
+        ]);
+
+        const view = await useCase.execute(params);
+
+        expect(view?.executionId).toBe('custom-agent-run');
+        expect(view?.decision?.kind).toBe('hold');
+        expect(view?.isLatestRun).toBe(true);
+    });
+
     it('returns null when no run stored a decision', async () => {
         const { useCase } = build([run('a'), run('b')]);
 
