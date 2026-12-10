@@ -45,6 +45,54 @@ export interface PrDecisionView {
     };
 }
 
+const DECISION_KINDS: readonly ApprovalDecision['kind'][] = [
+    'approve',
+    'hold',
+    'out-of-scope',
+    'disabled',
+];
+const POLICY_STATUSES: readonly ApprovalPolicyResult['status'][] = [
+    'matched',
+    'not-matched',
+    'unavailable',
+    'disabled',
+    'not-evaluated',
+];
+const RISK_STATUSES: readonly RiskAssessmentResult['status'][] = [
+    'disabled',
+    'assessed',
+    'unavailable',
+];
+
+const count = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+        ? value
+        : undefined;
+
+/** Stored detail is read back untyped: keep only the fields and shapes we wrote. */
+function cleanDetail(value: unknown): ApprovalConditionDetail | undefined {
+    const detail = value as Record<string, unknown> | undefined;
+    if (!detail || typeof detail !== 'object') return undefined;
+    const files = Array.isArray(detail.files)
+        ? detail.files
+              .filter((file): file is string => typeof file === 'string')
+              .slice(0, 5)
+        : undefined;
+    const clean: ApprovalConditionDetail = {
+        ...(files?.length && { files }),
+        ...(count(detail.moreFiles) !== undefined && {
+            moreFiles: count(detail.moreFiles),
+        }),
+        ...(count(detail.changedLines) !== undefined && {
+            changedLines: count(detail.changedLines),
+        }),
+        ...(count(detail.maxChangedLines) !== undefined && {
+            maxChangedLines: count(detail.maxChangedLines),
+        }),
+    };
+    return Object.keys(clean).length ? clean : undefined;
+}
+
 const text = (value: unknown): string | undefined =>
     typeof value === 'string' && value.trim() ? value : undefined;
 
@@ -68,38 +116,63 @@ export function projectPrDecision(execution: {
         policies: [],
     };
 
-    if (stored && typeof stored.kind === 'string' && text(stored.reason)) {
+    const identity = (value: unknown) => {
+        const row = value as { id?: unknown; name?: unknown } | undefined;
+        return typeof row?.id === 'string' && typeof row?.name === 'string'
+            ? { id: row.id, name: row.name }
+            : undefined;
+    };
+
+    if (
+        stored &&
+        DECISION_KINDS.includes(stored.kind as ApprovalDecision['kind']) &&
+        text(stored.reason)
+    ) {
         view.decision = {
-            kind: stored.kind,
+            kind: stored.kind!,
             reason: stored.reason!,
-            matchedPolicy: stored.matchedPolicy,
-            heldBy: stored.heldBy,
-            requiresHumanApproval: stored.requiresHumanApproval,
+            matchedPolicy: identity(stored.matchedPolicy),
+            heldBy: stored.heldBy === 'risk' ? 'risk' : undefined,
+            requiresHumanApproval:
+                stored.requiresHumanApproval === true ? true : undefined,
         };
     }
 
     for (const row of Array.isArray(stored?.policies) ? stored!.policies : []) {
-        if (!row || typeof row.policyId !== 'string') continue;
+        if (
+            !row ||
+            typeof row.policyId !== 'string' ||
+            !POLICY_STATUSES.includes(row.status) ||
+            // Own keys only: a stored "constructor" must not find a function.
+            !Object.hasOwn(policyReasonText, row.reason)
+        )
+            continue;
         view.policies.push({
             id: row.policyId,
             name: String(row.policyName ?? row.policyId),
             status: row.status,
             reason: row.reason,
-            reasonText: policyReasonText[row.reason] ?? '',
+            reasonText: policyReasonText[row.reason],
             rationale: text(row.rationale),
-            detail: row.detail,
+            detail: cleanDetail(row.detail),
         });
     }
 
-    if (risk && typeof risk.status === 'string') {
-        view.risk = { status: risk.status };
+    if (
+        risk &&
+        RISK_STATUSES.includes(risk.status as RiskAssessmentResult['status'])
+    ) {
+        view.risk = { status: risk.status! };
         if (risk.status === 'assessed') {
             view.risk.riskIdentified = risk.riskIdentified === true;
             view.risk.reason = text(risk.reason);
             view.risk.rules = Array.isArray(risk.rules)
-                ? risk.rules
+                ? risk.rules.flatMap((rule) => identity(rule) ?? [])
                 : undefined;
-            view.risk.reviewedHeadSha = risk.snapshot?.headSha;
+            view.risk.reviewedHeadSha =
+                typeof risk.snapshot?.headSha === 'string'
+                    ? risk.snapshot.headSha
+                    : undefined;
         } else if (risk.status === 'unavailable') {
             view.risk.reason = text(risk.reason);
         }

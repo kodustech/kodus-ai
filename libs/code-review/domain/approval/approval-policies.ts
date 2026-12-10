@@ -141,16 +141,8 @@ async function fixedConditions(
 ): Promise<
     { reason: PolicyReason; detail?: ApprovalConditionDetail } | undefined
 > {
-    if (policy.labels?.length) {
-        if (
-            input.platformType === PlatformType.BITBUCKET ||
-            !Array.isArray(input.labels)
-        )
-            return { reason: 'labels-unavailable' };
-        const labels = new Set(input.labels.map(normalize));
-        if (!policy.labels.some((label) => labels.has(normalize(label))))
-            return { reason: 'labels-mismatch' };
-    }
+    // Author first: a policy for other authors never applied to this PR, whatever
+    // else it would also fail, so the comment can leave it out (#2949).
     if (policy.authors?.length || policy.authorTeams?.length) {
         const author = normalize(input.author ?? '');
         if (!author) return { reason: 'author-unavailable' };
@@ -174,6 +166,16 @@ async function fixedConditions(
                     reason: unknown ? 'author-unavailable' : 'author-mismatch',
                 };
         }
+    }
+    if (policy.labels?.length) {
+        if (
+            input.platformType === PlatformType.BITBUCKET ||
+            !Array.isArray(input.labels)
+        )
+            return { reason: 'labels-unavailable' };
+        const labels = new Set(input.labels.map(normalize));
+        if (!policy.labels.some((label) => labels.has(normalize(label))))
+            return { reason: 'labels-mismatch' };
     }
     const fileResult = evaluateApprovalFileConditions(policy, input.files);
     return 'code' in fileResult

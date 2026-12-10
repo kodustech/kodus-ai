@@ -827,11 +827,18 @@ export class PullRequestController implements OnApplicationShutdown {
     public async getPullRequestDecision(
         @Query('repositoryId') repositoryId: string,
         @Query('prNumber') prNumber: string,
-        @Query('teamId') teamId?: string,
+        @Query('teamId') teamId: string,
     ) {
         const organizationId = this.request.user?.organization?.uuid;
         const number = Number.parseInt(prNumber, 10);
-        if (!organizationId || !repositoryId || !Number.isInteger(number)) {
+        // The execution lookup resolves the team's automations first; without
+        // a team it finds none and would answer "no decision" for a PR that has one.
+        if (
+            !organizationId ||
+            !repositoryId ||
+            !teamId ||
+            !Number.isInteger(number)
+        ) {
             throw new NotFoundException('Missing required parameters');
         }
 

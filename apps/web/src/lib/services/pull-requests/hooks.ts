@@ -411,7 +411,7 @@ export const usePullRequestFiles = (
 export const usePullRequestDecision = (
     repositoryId: string | undefined,
     prNumber: number | undefined,
-    teamId?: string,
+    teamId: string | undefined,
 ) =>
     useQuery({
         queryKey: ["pull-request-decision", repositoryId, prNumber, teamId],
@@ -420,12 +420,15 @@ export const usePullRequestDecision = (
                 PULL_REQUEST_API.GET_DECISION({
                     repositoryId: repositoryId!,
                     prNumber: prNumber!,
-                    teamId,
+                    teamId: teamId!,
                 }),
             ),
-        enabled: !!repositoryId && !!prNumber,
+        // A review that finishes while the page is open changes the decision;
+        // poll while the tab is visible (react-query pauses it in background).
+        enabled: !!repositoryId && !!prNumber && !!teamId,
         retry: 1,
-        staleTime: 60 * 1000,
+        staleTime: 15 * 1000,
+        refetchInterval: 30 * 1000,
     });
 
 export const usePullRequestExecutionSSE = (enabled = true) => {

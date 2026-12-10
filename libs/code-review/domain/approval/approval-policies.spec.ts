@@ -380,6 +380,25 @@ describe('policies for other authors in the decision comment', () => {
         ]);
     });
 
+    it('also omits a policy for other authors that would fail on labels first', async () => {
+        const result = await run({
+            author: 'alice',
+            policies: [
+                policy('Bots', {
+                    authors: ['someone-else'],
+                    labels: ['ready'],
+                }),
+                policy('Labels', { labels: ['ready'] }),
+            ],
+            labels: [],
+        });
+        expect(result.policies?.[0].reason).toBe('author-mismatch');
+        expect(result.reason).not.toContain('Bots');
+        expect(result.reason).toContain(
+            '1 other policy applies only to different PR authors.',
+        );
+    });
+
     it('says so when no policy applies to the author', async () => {
         const result = await run({
             author: 'alice',

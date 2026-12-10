@@ -107,7 +107,8 @@ export function DecisionCard({
                     )}
                     {view.decision && (
                         <span className="text-text-secondary truncate">
-                            {view.decision.matchedPolicy
+                            {view.decision.kind === "approve" &&
+                            view.decision.matchedPolicy
                                 ? `Approved by policy ${view.decision.matchedPolicy.name}.`
                                 : view.decision.reason.split("\n")[0]}
                         </span>

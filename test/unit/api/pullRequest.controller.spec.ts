@@ -296,10 +296,13 @@ describe('PullRequestController', () => {
 
         it('rejects a missing repository or a PR number that is not a number', async () => {
             await expect(
-                controller.getPullRequestDecision('', '42'),
+                controller.getPullRequestDecision('', '42', 'team-1'),
             ).rejects.toThrow(NotFoundException);
             await expect(
-                controller.getPullRequestDecision('repo-123', 'abc'),
+                controller.getPullRequestDecision('repo-123', 'abc', 'team-1'),
+            ).rejects.toThrow(NotFoundException);
+            await expect(
+                controller.getPullRequestDecision('repo-123', '42', ''),
             ).rejects.toThrow(NotFoundException);
             expect(mockGetPrDecisionUseCase.execute).not.toHaveBeenCalled();
         });

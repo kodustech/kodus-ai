@@ -211,6 +211,26 @@ describe("PrListItem — approval decision chip", () => {
         );
     });
 
+    it("shows the hold reason, not the policy, when approval was held after a match", async () => {
+        renderRow(
+            execution({
+                approvalDecision: {
+                    kind: "hold",
+                    reason: "Automatic approval could not be confirmed.",
+                    matchedPolicy: { id: "p1", name: "Docs" },
+                },
+            }),
+        );
+
+        fireEvent.focus(screen.getByText("Approval held"));
+        expect(await screen.findByRole("tooltip")).toHaveTextContent(
+            "Automatic approval could not be confirmed.",
+        );
+        expect(
+            screen.queryByText(/Approved by policy/),
+        ).not.toBeInTheDocument();
+    });
+
     it("stays quiet when no policy matched or approval is off", () => {
         renderRow(
             execution({

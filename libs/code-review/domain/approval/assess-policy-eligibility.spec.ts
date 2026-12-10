@@ -143,8 +143,9 @@ describe('rationale', () => {
             judgment: 'ineligible',
             rationale: '  The PR changes\nsource code,\tnot only docs.  ',
         } as any);
-        await expect(assessPolicyEligibility(input)).resolves.toMatchObject({
+        await expect(assessPolicyEligibility(input)).resolves.toEqual({
             status: 'ineligible',
+            key: policyEligibilityKey(input),
             rationale: 'The PR changes source code, not only docs.',
         });
     });
@@ -157,6 +158,18 @@ describe('rationale', () => {
         const result = await assessPolicyEligibility(input);
         expect(result.rationale).toHaveLength(300);
         expect(result.rationale?.endsWith('…')).toBe(true);
+    });
+
+    it('does not split an emoji when it cuts a long rationale', async () => {
+        jest.mocked(LLM.run).mockResolvedValue({
+            judgment: 'eligible',
+            rationale: '😀'.repeat(400),
+        } as any);
+        const result = await assessPolicyEligibility(input);
+        expect(Array.from(result.rationale!)).toHaveLength(300);
+        expect(result.rationale).not.toMatch(
+            /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/,
+        );
     });
 
     it('still returns the verdict when the model omits it', async () => {

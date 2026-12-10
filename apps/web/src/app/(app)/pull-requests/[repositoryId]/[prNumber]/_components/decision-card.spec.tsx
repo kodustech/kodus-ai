@@ -143,3 +143,18 @@ it("names the files and the line counts that failed a condition", () => {
         screen.getByText("312 changed lines, over the limit of 200."),
     ).toBeInTheDocument();
 });
+
+it("does not claim policy approval for a decision that was held after the policy matched", () => {
+    renderCard({
+        ...base,
+        decision: {
+            kind: "hold",
+            reason: "Automatic approval could not be confirmed. Run a new review if the PR changed.",
+            matchedPolicy: { id: "p1", name: "Docs" },
+        },
+    });
+    expect(screen.queryByText(/Approved by policy/)).not.toBeInTheDocument();
+    expect(
+        screen.getByText(/Automatic approval could not be confirmed/),
+    ).toBeInTheDocument();
+});

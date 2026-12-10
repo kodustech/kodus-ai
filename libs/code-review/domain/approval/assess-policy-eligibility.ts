@@ -35,8 +35,10 @@ export const policyEligibilityOutputSchema = z.object({
 function cleanRationale(value: string | undefined): string | undefined {
     const text = value?.replace(/\s+/g, ' ').trim();
     if (!text) return undefined;
-    return text.length > MAX_ELIGIBILITY_RATIONALE_CHARS
-        ? `${text.slice(0, MAX_ELIGIBILITY_RATIONALE_CHARS - 1)}…`
+    // Cut by code points, not UTF-16 units, so an emoji is never split in half.
+    const points = Array.from(text);
+    return points.length > MAX_ELIGIBILITY_RATIONALE_CHARS
+        ? `${points.slice(0, MAX_ELIGIBILITY_RATIONALE_CHARS - 1).join('')}…`
         : text;
 }
 

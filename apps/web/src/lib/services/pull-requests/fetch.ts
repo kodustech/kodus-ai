@@ -175,12 +175,12 @@ export const PULL_REQUEST_API = {
     GET_DECISION: (params: {
         repositoryId: string;
         prNumber: number;
-        teamId?: string;
+        teamId: string;
     }) => {
         const searchParams = new URLSearchParams();
         searchParams.append("repositoryId", params.repositoryId);
         searchParams.append("prNumber", params.prNumber.toString());
-        if (params.teamId) searchParams.append("teamId", params.teamId);
+        searchParams.append("teamId", params.teamId);
         return pathToApiUrl(
             `/pull-requests/decision?${searchParams.toString()}`,
         );

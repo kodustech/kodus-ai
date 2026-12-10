@@ -741,7 +741,8 @@ export const PrListItem = ({ group, runtime }: PrListItemProps) => {
                                 </Badge>
                             </TooltipTrigger>
                             <TooltipContent className="max-w-sm text-xs break-words normal-case">
-                                {latest.approvalDecision.matchedPolicy
+                                {latest.approvalDecision.kind === "approve" &&
+                                latest.approvalDecision.matchedPolicy
                                     ? `Approved by policy ${latest.approvalDecision.matchedPolicy.name}.`
                                     : latest.approvalDecision.reason}
                             </TooltipContent>

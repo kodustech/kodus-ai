@@ -101,3 +101,53 @@ it('does not read model prose from an unavailable risk result as a rationale', (
         reason: 'Kody could not read the diff.',
     });
 });
+
+it('drops stored rows that are not valid evidence', () => {
+    const view = projectPrDecision(
+        execution({
+            approvalDecision: {
+                kind: 'approved-by-magic',
+                reason: 'Anything.',
+                policies: [
+                    {
+                        policyId: 'p1',
+                        policyName: 'Docs',
+                        status: 'not-matched',
+                        reason: 'constructor',
+                    },
+                    {
+                        policyId: 'p2',
+                        policyName: 'Docs',
+                        status: 'invented',
+                        reason: 'matched',
+                    },
+                    {
+                        policyId: 'p3',
+                        policyName: 'Ok',
+                        status: 'not-matched',
+                        reason: 'excluded-file',
+                        detail: {
+                            files: ['a.lock', 7],
+                            changedLines: -1,
+                            x: 1,
+                        },
+                    },
+                ],
+            },
+            riskAssessment: { status: 'sorcery' },
+        }),
+    );
+    expect(view.decision).toBeUndefined();
+    expect(view.policies).toEqual([
+        {
+            id: 'p3',
+            name: 'Ok',
+            status: 'not-matched',
+            reason: 'excluded-file',
+            reasonText: 'The PR changes an excluded file.',
+            rationale: undefined,
+            detail: { files: ['a.lock'] },
+        },
+    ]);
+    expect(view.risk).toBeUndefined();
+});

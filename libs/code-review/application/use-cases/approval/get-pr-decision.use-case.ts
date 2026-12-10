@@ -19,7 +19,7 @@ export class GetPrDecisionUseCase {
     /** The latest code review run's decision for one PR, or null when it has none. */
     async execute(params: {
         organizationId: string;
-        teamId?: string;
+        teamId: string;
         repositoryId: string;
         prNumber: number;
     }): Promise<PrDecisionView | null> {
