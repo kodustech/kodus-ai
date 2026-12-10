@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 
-import { EMPTY_SHA256, sha256Hex, signRequest, UNSIGNED_PAYLOAD } from '@libs/runtime/contracts/sigv4';
+import { EMPTY_SHA256, sha256Hex, signRequest } from '@libs/runtime/contracts/sigv4';
 import { EVIDENCE_S3_STAGING, s3ObjectLocation, type S3EvidenceConfig } from '@libs/runtime/contracts/evidence-s3';
 
 // The few S3 calls the runtime-worker makes on its evidence bucket, signed
@@ -14,6 +14,8 @@ export interface S3ObjectHead {
     etag: string;
     /** x-amz-meta-* headers, names without the prefix. */
     meta: Record<string, string>;
+    /** Last-Modified, when S3 sent a readable one. */
+    lastModified?: Date;
 }
 
 export interface S3Object extends S3ObjectHead {
@@ -37,17 +39,42 @@ const unescapeXml = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>')
 
 const codeOf = (xml: string) => /<Code>([^<]{1,64})<\/Code>/.exec(xml)?.[1];
 
+const metaHeaders = (meta: Record<string, string>) => Object.fromEntries(Object.entries(meta).map(([k, v]) => [`x-amz-meta-${k}`, v]));
+
+/** The smallest part S3 takes (but the last), and the part size a streamed upload buffers: at most two parts are in memory. */
+export const MULTIPART_MIN_PART_BYTES = 5 * 1024 * 1024;
+export const MULTIPART_PART_BYTES = 8 * 1024 * 1024;
+
+/** A streamed upload's own body failed while it was read (the source's error, not S3's): `cause` is that error. */
+export class UploadBodyError extends Error {
+    constructor(cause: unknown) {
+        super('the upload body failed while it was read', { cause });
+    }
+}
+
+/** What a streamed multipart upload wrote: its byte count, the SHA-256 (hex) of those bytes and the object's ETag. */
+export interface StreamedUpload {
+    size: number;
+    sha256: string;
+    etag: string;
+}
+
 export class S3ObjectClient {
     constructor(
         private readonly cfg: S3EvidenceConfig,
-        private readonly opts: { fetch?: Fetch; timeoutMs?: number; now?: () => Date } = {},
+        private readonly opts: { fetch?: Fetch; timeoutMs?: number; now?: () => Date; log?: (fields: Record<string, unknown>) => void } = {},
     ) {}
+
+    /** A cleanup after a failed upload that failed too (a cancel, an abort): logged by op and error, never the key. */
+    private cleanupFailed(op: string, e: unknown) {
+        this.opts.log?.({ msg: 's3.cleanup_failed', op, error: e instanceof S3RequestError ? e.message : e instanceof Error ? e.name : 'unknown' });
+    }
 
     private async call(
         op: string,
         method: string,
         objectKey: string,
-        init: { headers?: Record<string, string>; body?: Buffer; query?: Record<string, string>; stream?: ReadableStream<Uint8Array>; timeoutMs?: number } = {},
+        init: { headers?: Record<string, string>; body?: Buffer; query?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal } = {},
     ): Promise<Response> {
         const loc = s3ObjectLocation(this.cfg, objectKey);
         const signed = signRequest({
@@ -58,16 +85,16 @@ export class S3ObjectClient {
             region: this.cfg.region,
             credentials: this.cfg.credentials,
             now: this.opts.now?.() ?? new Date(),
-            // A streamed body is not hashed before it is sent (it may be 2 GiB): S3 takes an unsigned payload over TLS.
-            payloadHash: init.stream ? UNSIGNED_PAYLOAD : init.body ? sha256Hex(init.body) : EMPTY_SHA256,
+            payloadHash: init.body ? sha256Hex(init.body) : EMPTY_SHA256,
         });
         const res = await (this.opts.fetch ?? fetch)(signed.url, {
             method,
             headers: signed.headers,
             ...(init.body ? { body: new Uint8Array(init.body) } : {}),
-            ...(init.stream ? { body: init.stream, duplex: 'half' } : {}),
             redirect: 'manual',
-            signal: AbortSignal.timeout(init.timeoutMs ?? this.opts.timeoutMs ?? 30_000),
+            signal: init.signal
+                ? AbortSignal.any([init.signal, AbortSignal.timeout(init.timeoutMs ?? this.opts.timeoutMs ?? 30_000)])
+                : AbortSignal.timeout(init.timeoutMs ?? this.opts.timeoutMs ?? 30_000),
         } as RequestInit).catch((e: Error) => {
             throw new S3RequestError(op, 0, e.name === 'TimeoutError' ? 'Timeout' : 'NetworkError');
         });
@@ -75,7 +102,10 @@ export class S3ObjectClient {
     }
 
     private static head(res: Response): S3ObjectHead {
+        const modified = res.headers.get('last-modified');
+        const lastModified = modified ? new Date(modified) : undefined;
         return {
+            ...(lastModified && !Number.isNaN(lastModified.getTime()) ? { lastModified } : {}),
             contentLength: Number(res.headers.get('content-length') ?? '0'),
             contentType: (res.headers.get('content-type') ?? 'application/octet-stream').split(';')[0].trim().toLowerCase(),
             etag: res.headers.get('etag') ?? '',
@@ -139,16 +169,127 @@ export class S3ObjectClient {
         return { contentLength, body: res.body };
     }
 
-    /** One PUT of a body of known length read as it is sent (a single PUT takes up to 5 GiB). */
-    async putStream(objectKey: string, body: ReadableStream<Uint8Array>, contentLength: number, contentType: string, opts: { timeoutMs?: number } = {}): Promise<void> {
-        const headers = { 'content-type': contentType, 'content-length': String(contentLength) };
-        const res = await this.call('put', 'PUT', objectKey, { headers, stream: body, ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) });
-        if (!res.ok) return S3ObjectClient.fail('put', res);
+    /**
+     * A body of unknown length streamed into one object with a multipart upload: parts of `partBytes` (8 MiB; S3 takes
+     * 5 MiB at least, but the last), one uploading while the next fills, so at most two parts are in memory and nothing
+     * goes to disk. The SHA-256 and byte count of what was read come back with the object's ETag. Past `maxBytes`
+     * (S3RequestError 413 TooLarge), an empty body (400 EmptyBody), the body's own failure (UploadBodyError) or any
+     * S3 failure: the upload is aborted (no part is left billed) and the error thrown; the body is cancelled.
+     */
+    async putStreamMultipart(
+        objectKey: string,
+        body: ReadableStream<Uint8Array>,
+        contentType: string,
+        opts: { partBytes?: number; maxBytes?: number; timeoutMs?: number; signal?: AbortSignal; meta?: Record<string, string> } = {},
+    ): Promise<StreamedUpload> {
+        const partBytes = opts.partBytes ?? MULTIPART_PART_BYTES;
+        const callOpts = { ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}), ...(opts.signal ? { signal: opts.signal } : {}) };
+        const uploadId = await this.createMultipart(objectKey, contentType, opts.meta ?? {}, callOpts);
+        const hash = createHash('sha256');
+        const parts: Array<{ partNumber: number; etag: string }> = [];
+        let size = 0;
+        let pending: Buffer[] = [];
+        let pendingBytes = 0;
+        let inflight: Promise<void> | undefined;
+        // The first part that failed: kept here (never an unhandled rejection while the body is read), thrown at the next part or the end.
+        let partFailure: { error: unknown } | undefined;
+        const settle = async () => {
+            if (inflight) await inflight;
+            if (partFailure) throw partFailure.error;
+        };
+        const reader = body.getReader();
+        const send = async (part: Buffer) => {
+            // The part before this one is done first: one uploads while the next fills.
+            await settle();
+            const partNumber = parts.length + 1;
+            parts.push({ partNumber, etag: '' });
+            inflight = this.uploadPart(objectKey, uploadId, partNumber, part, callOpts).then(
+                (etag) => {
+                    parts[partNumber - 1].etag = etag;
+                },
+                (error) => {
+                    partFailure ??= { error };
+                },
+            );
+        };
+        try {
+            for (;;) {
+                let chunk: Awaited<ReturnType<typeof reader.read>>;
+                try {
+                    chunk = await reader.read();
+                } catch (e) {
+                    throw new UploadBodyError(e);
+                }
+                if (chunk.done) break;
+                const value = chunk.value;
+                size += value.byteLength;
+                if (opts.maxBytes !== undefined && size > opts.maxBytes) throw new S3RequestError('put', 413, 'TooLarge');
+                hash.update(value);
+                pending.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+                pendingBytes += value.byteLength;
+                while (pendingBytes >= partBytes) {
+                    const all = Buffer.concat(pending, pendingBytes);
+                    await send(all.subarray(0, partBytes));
+                    const rest = all.subarray(partBytes);
+                    pending = rest.length ? [rest] : [];
+                    pendingBytes = rest.length;
+                }
+            }
+            if (size === 0) throw new S3RequestError('put', 400, 'EmptyBody');
+            if (pendingBytes) await send(Buffer.concat(pending, pendingBytes));
+            pending = [];
+            await settle();
+            const etag = await this.completeMultipart(objectKey, uploadId, parts, callOpts);
+            return { size, sha256: hash.digest('hex'), etag };
+        } catch (e) {
+            await reader.cancel().catch((err) => this.cleanupFailed('cancel_body', err));
+            // Its failure, if any, is already in partFailure: only its end is waited for.
+            if (inflight) await inflight;
+            // Its own short bound, never the caller's signal (which may be what ended the upload).
+            await this.abortMultipart(objectKey, uploadId).catch((err) => this.cleanupFailed('abort_multipart', err));
+            throw e;
+        }
+    }
+
+    private async createMultipart(objectKey: string, contentType: string, meta: Record<string, string>, o: { timeoutMs?: number; signal?: AbortSignal }): Promise<string> {
+        const res = await this.call('create_multipart', 'POST', objectKey, { query: { uploads: '' }, headers: { 'content-type': contentType, ...metaHeaders(meta) }, ...o });
+        if (!res.ok) return S3ObjectClient.fail('create_multipart', res);
+        const id = /<UploadId>([^<]{1,1024})<\/UploadId>/.exec(await res.text())?.[1];
+        if (!id) throw new S3RequestError('create_multipart', res.status, 'NoUploadId');
+        return unescapeXml(id);
+    }
+
+    private async uploadPart(objectKey: string, uploadId: string, partNumber: number, body: Buffer, o: { timeoutMs?: number; signal?: AbortSignal }): Promise<string> {
+        const res = await this.call('upload_part', 'PUT', objectKey, { query: { partNumber: String(partNumber), uploadId }, body, ...o });
+        if (!res.ok) return S3ObjectClient.fail('upload_part', res);
+        await S3ObjectClient.discard(res);
+        const etag = res.headers.get('etag');
+        if (!etag) throw new S3RequestError('upload_part', res.status, 'NoETag');
+        return etag;
+    }
+
+    private async completeMultipart(objectKey: string, uploadId: string, parts: Array<{ partNumber: number; etag: string }>, o: { timeoutMs?: number; signal?: AbortSignal }): Promise<string> {
+        const xml = Buffer.from(
+            `<CompleteMultipartUpload xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${parts.map((p) => `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${escapeXml(p.etag)}</ETag></Part>`).join('')}</CompleteMultipartUpload>`,
+        );
+        const res = await this.call('complete_multipart', 'POST', objectKey, { query: { uploadId }, headers: { 'content-type': 'application/xml' }, body: xml, ...o });
+        if (!res.ok) return S3ObjectClient.fail('complete_multipart', res);
+        // A complete can fail after S3 has sent 200: the error is then in the body.
+        const text = await res.text();
+        if (/<Error>/.test(text)) throw new S3RequestError('complete_multipart', 200, codeOf(text));
+        const etag = /<ETag>([^<]{1,256})<\/ETag>/.exec(text)?.[1];
+        return etag ? unescapeXml(etag) : '';
+    }
+
+    /** Drops an upload's parts; an upload already gone (404) is a success. */
+    async abortMultipart(objectKey: string, uploadId: string): Promise<void> {
+        const res = await this.call('abort_multipart', 'DELETE', objectKey, { query: { uploadId } });
+        if (!res.ok && res.status !== 404) return S3ObjectClient.fail('abort_multipart', res);
         await S3ObjectClient.discard(res);
     }
 
     async put(objectKey: string, body: Buffer, contentType: string, meta: Record<string, string> = {}): Promise<void> {
-        const headers = { 'content-type': contentType, ...Object.fromEntries(Object.entries(meta).map(([k, v]) => [`x-amz-meta-${k}`, v])) };
+        const headers = { 'content-type': contentType, ...metaHeaders(meta) };
         const res = await this.call('put', 'PUT', objectKey, { headers, body });
         if (!res.ok) return S3ObjectClient.fail('put', res);
         await S3ObjectClient.discard(res);
@@ -159,14 +300,15 @@ export class S3ObjectClient {
      * REPLACE). With `ifMatch`, only the source version with that ETag is
      * copied: false when it changed or is gone.
      */
-    async copy(sourceKey: string, destKey: string, opts: { contentType: string; ifMatch?: string }): Promise<boolean> {
+    async copy(sourceKey: string, destKey: string, opts: { contentType: string; ifMatch?: string; meta?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal }): Promise<boolean> {
         const headers: Record<string, string> = {
             'x-amz-copy-source': `/${this.cfg.bucket}/${sourceKey.split('/').map(encodeURIComponent).join('/')}`,
             'x-amz-metadata-directive': 'REPLACE',
             'content-type': opts.contentType,
             ...(opts.ifMatch ? { 'x-amz-copy-source-if-match': opts.ifMatch } : {}),
+            ...metaHeaders(opts.meta ?? {}),
         };
-        const res = await this.call('copy', 'PUT', destKey, { headers });
+        const res = await this.call('copy', 'PUT', destKey, { headers, ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}), ...(opts.signal ? { signal: opts.signal } : {}) });
         if (res.status === 404 || res.status === 412) {
             await S3ObjectClient.discard(res);
             return false;

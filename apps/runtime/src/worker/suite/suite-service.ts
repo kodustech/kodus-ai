@@ -51,6 +51,8 @@ export interface SuiteEnvironmentContext {
     key: string;
     correlationId: string;
     fullName: string;
+    /** The repository's id (the key of a staged source). */
+    repositoryId?: string;
     imageId: string;
     expose: Claim['manifest']['expose'];
     /** Sealed, the first claim's first. */
@@ -220,6 +222,7 @@ export class SuiteService {
             key: cmd.key,
             correlationId: `suite-${cmd.suiteRunId}`,
             fullName: cmd.repositoryFullName,
+            repositoryId: cmd.repositoryId,
             imageId: s.imageId,
             expose: s.expose,
             tokens,

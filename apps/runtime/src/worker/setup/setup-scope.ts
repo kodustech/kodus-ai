@@ -30,7 +30,7 @@ export type SetupStepRunner = <T>(name: string, fn: () => Promise<T>) => Promise
 
 export interface SetupEnvFactory {
     /** The repo token stays sealed (bound to the setup key); the environment opens it inside the boot step. */
-    envForSetup(input: { correlationId: string; organizationId: string; setupKey: string; fullName: string; sealedRepoToken: string; imageId: string; expose: SetupExpose; admissionTicket?: PhysicalAdmissionTicket; workspace?: ClaimWorkspace }): EnvironmentRuntime;
+    envForSetup(input: { correlationId: string; organizationId: string; setupKey: string; fullName: string; repositoryId?: string; sealedRepoToken: string; imageId: string; expose: SetupExpose; admissionTicket?: PhysicalAdmissionTicket; workspace?: ClaimWorkspace }): EnvironmentRuntime;
 }
 
 export interface SetupExecutionOptions {
@@ -232,6 +232,7 @@ export function envFor(run: SetupRun, repoToken = run.tokens.sealedRepoToken, re
         organizationId: cmd.organizationId,
         setupKey: cmd.key,
         fullName: cmd.repositoryFullName ?? cmd.repositoryName,
+        repositoryId: cmd.repositoryId,
         sealedRepoToken: repoToken,
         imageId: SETUP_IMAGE,
         expose: run.expose,

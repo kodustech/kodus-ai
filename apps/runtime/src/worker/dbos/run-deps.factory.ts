@@ -106,6 +106,8 @@ export interface EnvironmentContext {
     organizationId: string;
     runId?: string;
     fullName: string;
+    /** The repository's id (the key of a staged source); absent (a preview, a session): one of its name. */
+    repositoryId?: string;
     /** Sealed. */
     sealedRepoToken: string;
     /** Sealed: the PR side's own download token (each claim revokes the one it fetched with). */
@@ -155,6 +157,7 @@ export function hubEnvironments(
             organizationId: ctx.organizationId,
             ...(ctx.runId ? { runId: ctx.runId } : {}),
             repo: { provider: git.provider, fullName: ctx.fullName, apiBase: git.apiBase },
+            ...(ctx.repositoryId ? { repositoryId: ctx.repositoryId } : {}),
             sealedRepoToken: ctx.sealedRepoToken,
             ...(ctx.sealedPrRepoToken ? { sealedPrRepoToken: ctx.sealedPrRepoToken } : {}),
             tokenBinding: ctx.tokenBinding,
@@ -243,6 +246,7 @@ export class RunDependenciesFactory implements RunDepsFactory {
             organizationId: req.organizationId,
             runId: req.runId,
             fullName: workspace?.primary.fullName ?? req.repository.fullName ?? req.repository.name,
+            repositoryId: workspace?.primary.repositoryId ?? req.repository.id,
             sealedRepoToken: req.repoToken,
             ...(req.prRepoToken ? { sealedPrRepoToken: req.prRepoToken } : {}),
             tokenBinding: req.runId,
@@ -286,12 +290,13 @@ export class RunDependenciesFactory implements RunDepsFactory {
     }
 
     /** The environment of a setup (no Run): same hub client and Git config as a Run's. */
-    envForSetup(input: { correlationId: string; organizationId: string; setupKey: string; fullName: string; sealedRepoToken: string; imageId: string; expose: Claim['manifest']['expose']; admissionTicket?: PhysicalAdmissionTicket; workspace?: ClaimWorkspace }): EnvironmentRuntime {
+    envForSetup(input: { correlationId: string; organizationId: string; setupKey: string; fullName: string; repositoryId?: string; sealedRepoToken: string; imageId: string; expose: Claim['manifest']['expose']; admissionTicket?: PhysicalAdmissionTicket; workspace?: ClaimWorkspace }): EnvironmentRuntime {
         const env = this.deps.environment({
             ...(input.admissionTicket ? { admissionTicket: input.admissionTicket } : {}),
             correlationId: input.correlationId,
             organizationId: input.organizationId,
             fullName: input.fullName,
+            ...(input.repositoryId ? { repositoryId: input.repositoryId } : {}),
             sealedRepoToken: input.sealedRepoToken,
             tokenBinding: setupTokenBinding(input.setupKey),
             imageId: input.imageId,
@@ -316,6 +321,7 @@ export class RunDependenciesFactory implements RunDepsFactory {
                     // The hub scopes a claim's exec, renew and release to the runId it was acquired with: a suite's is its suite run.
                     runId: input.suiteRunId,
                     fullName: input.fullName,
+                    ...(input.repositoryId ? { repositoryId: input.repositoryId } : {}),
                     sealedRepoToken,
                     tokenBinding: input.key,
                     bindings: input.bindings,

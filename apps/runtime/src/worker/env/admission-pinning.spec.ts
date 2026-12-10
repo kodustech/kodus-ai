@@ -51,14 +51,15 @@ describe('reserved ticket pins the environment client', () => {
         expect(h.post).not.toHaveBeenCalled();
     });
 
-    it('retargets a setup child before opening credentials without reserving another slot', async () => {
+    // The download tokens are opened (and a source ticket staged) before the admission is used: a long stage holds no slot.
+    it('opens the credentials once, before it retargets a setup child, without reserving another slot', async () => {
         const h = fixture();
         const setupTicket: PhysicalAdmissionTicket = { ...ticket, kind: 'setup', key: 'setup-key', members: [{ side: 'setup', idempotencyKey: 'setup:setup-key', claimId: claimIdFor(ticket.organizationId, 'setup:setup-key') }] };
         const env = new HubEnvironmentClient(new HubClient({ cellDirectory: h.directory, hubBaseUrl: 'http://hub', postImpl: h.post }), { open: h.open }, {
             organizationId: ticket.organizationId, correlationId: 'trace', sealedRepoToken: 'sealed:v1:synthetic', tokenBinding: 'setup-key', expose: [], admissionTicket: setupTicket,
         } as any);
         h.post.mockImplementationOnce(async (_url, _headers, _body, timeout) => {
-            expect(h.open).not.toHaveBeenCalled();
+            expect(h.open).toHaveBeenCalledTimes(1);
             expect(timeout).toBeLessThanOrEqual(5000);
             return { status: 200, text: '{"ok":true}' };
         });
@@ -82,7 +83,7 @@ describe('reserved ticket pins the environment client', () => {
         await expect(env.acquire({ ...h.request, runId: undefined, consumer: 'setup', ref: { side: 'setup', sha: 'a'.repeat(40) }, idempotencyKey: 'setup:setup-key:repair-99' })).rejects.toThrow('admission member mismatch');
     });
 
-    it('does not acquire or open credentials when setup retarget ownership is lost', async () => {
+    it('does not acquire when setup retarget ownership is lost (the credentials were opened only to stage)', async () => {
         const h = fixture();
         const env = new HubEnvironmentClient(new HubClient({ cellDirectory: h.directory, hubBaseUrl: 'http://hub', postImpl: h.post }), { open: h.open }, {
             organizationId: ticket.organizationId, sealedRepoToken: 'sealed:v1:synthetic', admissionTicket: { ...ticket, kind: 'setup', key: 'setup-key' },
@@ -90,7 +91,8 @@ describe('reserved ticket pins the environment client', () => {
         h.post.mockResolvedValueOnce({ status: 200, text: '{"ok":false,"reason":"owner_changed"}' });
         expect(isCapacityWait(await env.acquire({ ...h.request, runId: undefined, consumer: 'setup', ref: { side: 'setup', sha: 'a'.repeat(40) }, idempotencyKey: 'setup:setup-key:learn-1' }))).toBe(true);
         expect(h.post).toHaveBeenCalledTimes(1);
-        expect(h.open).not.toHaveBeenCalled();
+        expect(h.post.mock.calls[0][0]).toMatch(/retarget-setup$/);
+        expect(h.open).toHaveBeenCalledTimes(1);
         expect(h.directory.reserveCell).not.toHaveBeenCalled();
     });
 

@@ -1,21 +1,25 @@
-import { createReadStream, createWriteStream } from 'fs';
-import { mkdtemp, rm } from 'fs/promises';
-import { tmpdir } from 'os';
-import { join } from 'path';
-import { Readable } from 'stream';
-
 import { SOURCE_REDEEM_PATH } from '@libs/runtime/run/source-ticket';
 
-import { SOURCE_MAX_BYTES, sourceObjectKey } from '../../shared/evidence/source-objects';
-import type { S3ObjectClient } from '../../shared/evidence/s3-object-client';
-import { failureName, neverReached, PRODUCT_CONNECT_RETRY_MS } from '../agent/product-call';
+import {
+    type HubSource,
+    SOURCE_MAX_BYTES,
+    SOURCE_META_SHA256,
+    SOURCE_META_SIZE,
+    SOURCE_REUSE_MAX_AGE_MS,
+    sourceObjectKey,
+} from '../../shared/evidence/source-objects';
+import { S3RequestError, type S3ObjectClient, type S3ObjectHead, UploadBodyError } from '../../shared/evidence/s3-object-client';
+import { failureName } from '../agent/product-call';
 
 // A repository whose download token is a source ticket (an org connected to
 // GitHub with a personal token, which never leaves the product): the worker
-// redeems the ticket at the product for the commit's tarball and puts it in
-// the Runtime bucket under a key of the claim; the hub serves that object to
-// the claim's cell (/cells/source). The ticket is opened only by the product;
-// here it is sent once per redemption and never logged, stored or returned.
+// redeems the ticket at the product for the commit's tarball and streams it
+// into the Runtime bucket (a multipart upload, no file on the worker) under
+// the commit's key, hashing it on the way; the hub serves that object to the
+// claim's cell (/cells/source) with the digest, which the cell checks. An
+// object of the commit staged in the last 12 h, with its digest, is reused.
+// The ticket is opened only by the product; here it is sent once per
+// redemption and never logged, stored or returned.
 
 export interface SourceStageInput {
     /** The opened download token, a source ticket (isSourceTicket). */
@@ -23,13 +27,16 @@ export interface SourceStageInput {
     /** The commit, 40 hex. */
     sha: string;
     organizationId: string;
-    claimId: string;
-    /** `primary` or the member's alias. */
+    repositoryId: string;
+    /** `primary` or the member's alias: only for what a failure says and logs. */
     repo: string;
 }
 
-/** Where the object is, or why there is none (short, no ticket, no URL). */
-export type SourceStageOutcome = { key: string } | { failed: string };
+/** The two blockers a stage that failed is (platform kind): the ticket expired, or anything else on the way. */
+export type SourceFailureSignature = 'source_unavailable' | 'source_expired';
+
+/** The object and its digest, or why there is none (short, no ticket, no URL, no key). */
+export type SourceStageOutcome = { source: HubSource } | { failed: string; signature: SourceFailureSignature };
 
 export interface SourceStager {
     /** Never throws: every failure is a `failed` outcome. */
@@ -41,25 +48,46 @@ type Fetch = typeof fetch;
 export interface ProductSourceStagerOptions {
     /** The product's base URL (RUNTIME_LLM_GATEWAY_URL, as every worker call to the product). */
     productBaseUrl: string;
-    s3: Pick<S3ObjectClient, 'head' | 'putStream'>;
+    s3: Pick<S3ObjectClient, 'head' | 'putStreamMultipart' | 'copy'>;
     /** The bucket prefix of the Runtime store ('' or ending in '/'). */
     prefix: string;
     fetch?: Fetch;
     sleep?: (ms: number) => Promise<void>;
-    connectRetryDelaysMs?: readonly number[];
+    now?: () => number;
+    /** The pauses between the tries of a stage that failed on the way (5xx, network, a body cut short): 3 tries in all. */
+    retryDelaysMs?: readonly number[];
     /** Ceiling of one tarball (SOURCE_MAX_BYTES). */
     maxBytes?: number;
-    /** Ceiling of one redemption, from the request to the last byte, and of the put. */
+    /** Ceiling of one stage, every try included, from the first request to the last part. */
     timeoutMs?: number;
-    tmpDir?: string;
-    /** Warnings: why a stage failed or a cleanup did not finish (ids and reasons, never the ticket or the key). */
+    /** The multipart part size (tests); the client's default otherwise. */
+    partBytes?: number;
+    /** Warnings: why a stage failed or a try is retried (ids and reasons, never the ticket or the key). */
     log?: (fields: Record<string, unknown>) => void;
 }
 
 /** Ten minutes: 2 GiB at a few MB/s, the hub's relay has the same bound. */
 export const SOURCE_STAGE_TIMEOUT_MS = 10 * 60_000;
 
-class TooLarge extends Error {}
+/** 3 tries: the pauses between them. */
+export const SOURCE_STAGE_RETRY_MS: readonly number[] = [2_000, 8_000];
+
+/** The longest a product's Retry-After (503 busy) is waited before the next try. */
+const MAX_RETRY_AFTER_MS = 30_000;
+
+type Failure = { failed: string; signature: SourceFailureSignature; retry: boolean; retryAfterMs?: number };
+
+const unavailable = (failed: string, retry = false, retryAfterMs?: number): Failure => ({ failed, signature: 'source_unavailable', retry, ...(retryAfterMs ? { retryAfterMs } : {}) });
+
+/** An object the commit's key already holds, written in the last 12 h with its digest: its digest and size. */
+export function reusableSource(head: S3ObjectHead | null, nowMs: number): { sha256: string; size: number } | null {
+    if (!head?.lastModified) return null;
+    const sha256 = head.meta[SOURCE_META_SHA256];
+    const size = Number(head.meta[SOURCE_META_SIZE]);
+    if (!sha256 || !/^[0-9a-f]{64}$/.test(sha256) || !Number.isSafeInteger(size) || size <= 0 || size !== head.contentLength) return null;
+    const age = nowMs - head.lastModified.getTime();
+    return age >= 0 && age < SOURCE_REUSE_MAX_AGE_MS ? { sha256, size } : null;
+}
 
 export class ProductSourceStager implements SourceStager {
     private readonly url: string;
@@ -68,119 +96,122 @@ export class ProductSourceStager implements SourceStager {
         this.url = `${opts.productBaseUrl.replace(/\/+$/, '')}/${SOURCE_REDEEM_PATH}`;
     }
 
+    private now() {
+        return this.opts.now?.() ?? Date.now();
+    }
+
     async stage(input: SourceStageInput): Promise<SourceStageOutcome> {
-        const failed = (why: string): SourceStageOutcome => {
-            this.warn({ msg: 'source.stage_failed', organizationId: input.organizationId, claimId: input.claimId, repo: input.repo, why });
-            return { failed: why };
+        const ids = { organizationId: input.organizationId, repositoryId: input.repositoryId, repo: input.repo };
+        const failed = (f: Pick<Failure, 'failed' | 'signature'>): SourceStageOutcome => {
+            this.opts.log?.({ msg: 'source.stage_failed', ...ids, signature: f.signature, why: f.failed });
+            return { failed: f.failed, signature: f.signature };
         };
         let key: string;
         try {
-            key = sourceObjectKey(this.opts.prefix, input.organizationId, input.claimId, input.repo);
+            key = sourceObjectKey({ prefix: this.opts.prefix }, { orgId: input.organizationId, repositoryId: input.repositoryId, sha: input.sha });
         } catch (e) {
-            const why = `the source object has no valid key (${failureName(e)})`;
+            const why = unavailable(`the source object has no valid key (${failureName(e)})`);
             return failed(why);
         }
-        // Another round of the same claim (a capacity wait asks again) reuses the object: the claim's commit does not change,
-        // and the ticket may have expired since.
+        // Another claim of the commit (another round, the other side, a later Run) reuses the object: the ticket may have expired since.
         try {
-            const head = await this.opts.s3.head(key);
-            if (head && head.contentLength > 0) return { key };
+            const reuse = reusableSource(await this.opts.s3.head(key), this.now());
+            if (reuse) return { source: { kind: 'hub', key, ...reuse } };
         } catch (e) {
-            // Unreadable: redeem again, the put tells whether the store is there.
-            this.warn({ msg: 'source.stage_head_failed', claimId: input.claimId, repo: input.repo, error: failureName(e) });
+            // Unreadable: stage again, the upload tells whether the store is there.
+            this.opts.log?.({ msg: 'source.stage_head_failed', ...ids, error: failureName(e) });
         }
-        let dir: string;
-        try {
-            dir = await mkdtemp(join(this.opts.tmpDir ?? tmpdir(), 'kodus-source-'));
-        } catch (e) {
-            const why = `no room for the source on the worker (${failureName(e)})`;
-            return failed(why);
-        }
-        const deadline = AbortSignal.timeout(this.opts.timeoutMs ?? SOURCE_STAGE_TIMEOUT_MS);
-        try {
-            const res = await this.redeem(input, deadline);
-            if ('failed' in res) return failed(res.failed);
-            const file = join(dir, 'source.tar.gz');
-            let bytes: number;
-            try {
-                bytes = await this.toFile(res.body, file, this.opts.maxBytes ?? SOURCE_MAX_BYTES);
-            } catch (e) {
-                const why = e instanceof TooLarge ? 'the source is larger than the 2 GiB limit' : `the source download stopped (${failureName(e)})`;
-                return failed(why);
-            }
-            if (bytes === 0) return failed('the product answered an empty source');
-            try {
-                await this.opts.s3.putStream(key, Readable.toWeb(createReadStream(file)) as ReadableStream<Uint8Array>, bytes, 'application/gzip', { timeoutMs: this.opts.timeoutMs ?? SOURCE_STAGE_TIMEOUT_MS });
-            } catch (e) {
-                const why = `the source store refused the source (${failureName(e)})`;
-                return failed(why);
-            }
-            return { key };
-        } finally {
-            await rm(dir, { recursive: true, force: true }).catch((e) => this.warn({ msg: 'source.stage_cleanup_failed', claimId: input.claimId, error: failureName(e) }));
-        }
-    }
-
-    private warn(fields: Record<string, unknown>) {
-        this.opts.log?.(fields);
-    }
-
-    /** The product's answer body, sent again only while the request never reached it. */
-    private async redeem(input: SourceStageInput, signal: AbortSignal): Promise<{ body: ReadableStream<Uint8Array> } | { failed: string }> {
-        const doFetch = this.opts.fetch ?? fetch;
-        const delays = this.opts.connectRetryDelaysMs ?? PRODUCT_CONNECT_RETRY_MS;
+        const timeoutMs = this.opts.timeoutMs ?? SOURCE_STAGE_TIMEOUT_MS;
+        const deadlineAt = this.now() + timeoutMs;
+        const deadline = AbortSignal.timeout(timeoutMs);
+        const delays = this.opts.retryDelaysMs ?? SOURCE_STAGE_RETRY_MS;
         const sleep = this.opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
         for (let attempt = 0; ; attempt++) {
-            let res: Response;
-            try {
-                res = await doFetch(this.url, {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json', accept: 'application/gzip' },
-                    body: JSON.stringify({ ticket: input.ticket, sha: input.sha }),
-                    redirect: 'manual',
-                    signal,
-                });
-            } catch (e) {
-                if (neverReached(e) && attempt < delays.length && !signal.aborted) {
-                    await sleep(delays[attempt]);
-                    continue;
-                }
-                return { failed: `the product did not answer (${failureName(e)})` };
-            }
-            if (!res.ok || !res.body) {
-                await res.body?.cancel().catch((e) => this.warn({ msg: 'source.stage_cleanup_failed', claimId: input.claimId, error: failureName(e) }));
-                return { failed: refusalOf(res.status) };
-            }
-            return { body: res.body };
+            const out = await this.once(input, key, deadline, deadlineAt);
+            if ('source' in out) return out;
+            const pause = Math.max(delays[attempt] ?? 0, out.retryAfterMs ?? 0);
+            if (!out.retry || attempt >= delays.length || deadline.aborted || this.now() + pause >= deadlineAt) return failed(out);
+            this.opts.log?.({ msg: 'source.stage_retry', ...ids, attempt: attempt + 1, why: out.failed });
+            await sleep(pause);
         }
     }
 
-    private async toFile(body: ReadableStream<Uint8Array>, file: string, maxBytes: number): Promise<number> {
-        const out = createWriteStream(file, { mode: 0o600 });
-        let bytes = 0;
-        const reader = body.getReader();
+    /** One redemption streamed into the store. */
+    private async once(input: SourceStageInput, key: string, signal: AbortSignal, deadlineAt: number): Promise<{ source: HubSource } | Failure> {
+        const res = await this.redeem(input, signal);
+        if ('failed' in res) return res;
+        let up: { size: number; sha256: string; etag: string };
         try {
-            for (;;) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                bytes += value.byteLength;
-                if (bytes > maxBytes) throw new TooLarge();
-                if (!out.write(value)) await new Promise<void>((r) => out.once('drain', () => r()));
-            }
+            up = await this.opts.s3.putStreamMultipart(key, res.body, 'application/gzip', {
+                maxBytes: this.opts.maxBytes ?? SOURCE_MAX_BYTES,
+                signal,
+                timeoutMs: Math.max(1, deadlineAt - this.now()),
+                ...(this.opts.partBytes ? { partBytes: this.opts.partBytes } : {}),
+            });
         } catch (e) {
-            await reader.cancel().catch((err) => this.warn({ msg: 'source.stage_cleanup_failed', error: failureName(err) }));
-            out.destroy();
-            throw e;
+            if (e instanceof S3RequestError && e.code === 'TooLarge') return unavailable('the source is larger than the 2 GiB limit');
+            if (e instanceof S3RequestError && e.code === 'EmptyBody') return unavailable('the product answered an empty source');
+            if (e instanceof UploadBodyError) return unavailable(`the source download stopped (${failureName(e.cause)})`, true);
+            const transient = e instanceof S3RequestError && (e.status === 0 || e.status >= 500);
+            return unavailable(`the source store refused the source (${failureName(e)})`, transient);
         }
-        await new Promise<void>((resolve, reject) => out.end((err?: Error | null) => (err ? reject(err) : resolve())));
-        return bytes;
+        // The digest goes on the object for a later claim's reuse: a copy onto itself, pinned to the version just written.
+        const meta = { [SOURCE_META_SHA256]: up.sha256, [SOURCE_META_SIZE]: String(up.size) };
+        let pinned = false;
+        try {
+            pinned = await this.opts.s3.copy(key, key, { contentType: 'application/gzip', meta, ...(up.etag ? { ifMatch: up.etag } : {}), timeoutMs: Math.max(1, deadlineAt - this.now()), signal });
+        } catch (e) {
+            // The object is whole and its digest known: only a later reuse is lost.
+            this.opts.log?.({ msg: 'source.stage_meta_failed', organizationId: input.organizationId, repositoryId: input.repositoryId, repo: input.repo, error: failureName(e) });
+            return { source: { kind: 'hub', key, sha256: up.sha256, size: up.size } };
+        }
+        if (pinned) return { source: { kind: 'hub', key, sha256: up.sha256, size: up.size } };
+        // Another worker wrote the commit's object since: the cell will read that one, so its digest is the one to send.
+        try {
+            const theirs = reusableSource(await this.opts.s3.head(key), this.now());
+            if (theirs) return { source: { kind: 'hub', key, ...theirs } };
+        } catch (e) {
+            const why = unavailable(`the source object changed while it was staged (${failureName(e)})`, true);
+            return why;
+        }
+        return unavailable('the source object changed while it was staged', true);
+    }
+
+    /** The product's answer body, or why there is none. */
+    private async redeem(input: SourceStageInput, signal: AbortSignal): Promise<{ body: ReadableStream<Uint8Array> } | Failure> {
+        const doFetch = this.opts.fetch ?? fetch;
+        let res: Response;
+        try {
+            res = await doFetch(this.url, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', accept: 'application/gzip' },
+                body: JSON.stringify({ ticket: input.ticket, sha: input.sha }),
+                redirect: 'manual',
+                signal,
+            });
+        } catch (e) {
+            const why = unavailable(`the product did not answer (${failureName(e)})`, !signal.aborted);
+            return why;
+        }
+        if (!res.ok || !res.body) {
+            await res.body?.cancel().catch((e) => this.opts.log?.({ msg: 'source.stage_cleanup_failed', organizationId: input.organizationId, repositoryId: input.repositoryId, repo: input.repo, error: failureName(e) }));
+            return refusalOf(res);
+        }
+        return { body: res.body };
     }
 }
 
 /** What a refusal of the product says, by its status only (the body may echo the request). */
-function refusalOf(status: number): string {
-    if (status === 401 || status === 403) return 'the product refused the source ticket (expired or not valid)';
-    if (status === 404) return 'the forge has no such repository or commit for this organization';
-    if (status === 400) return 'the product refused the source request';
-    return `the product answered ${status} for the source`;
+function refusalOf(res: Response): Failure {
+    const status = res.status;
+    if (status === 410) return { failed: 'the source ticket expired before it was redeemed', signature: 'source_expired', retry: false };
+    if (status === 401) return unavailable('the product refused the source ticket (not valid)');
+    if (status === 403) return unavailable('the repository is no longer connected to the organization');
+    if (status === 404) return unavailable('the forge has no such repository or commit for this organization');
+    if (status === 400) return unavailable('the product refused the source request');
+    if (status >= 500) {
+        const after = Number(res.headers.get('retry-after'));
+        return unavailable(`the product answered ${status} for the source`, true, Number.isFinite(after) && after > 0 ? Math.min(after * 1000, MAX_RETRY_AFTER_MS) : undefined);
+    }
+    return unavailable(`the product answered ${status} for the source`);
 }

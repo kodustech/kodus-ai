@@ -80,7 +80,9 @@ export class CellGatewayService implements OnModuleInit, OnApplicationShutdown {
                 (level, msg, fields) => this.logger[level === 'warn' ? 'warn' : 'log']({ msg, ...fields }),
             );
         }
-        // Always routed: without a store (no RUNTIME_EVIDENCE_STORE=s3) the relay refuses, and the worker never sends repoSource.
+        // Always routed: without a store (no RUNTIME_EVIDENCE_STORE=s3) the relay refuses every request. A worker may still
+        // send repoSource (its own store is configured apart): the hub's acquire refuses it source_unavailable before
+        // recording or sending anything (ClaimService.sourceRefusal), so no cell is told to fetch what this relay cannot serve.
         this.sourceRelay = new SourceRelay(
             (cellId, claimId, repo) => this.hub.claimSourceKey(cellId, claimId, repo),
             this.config.sourceStore ? new S3ObjectClient(this.config.sourceStore) : undefined,

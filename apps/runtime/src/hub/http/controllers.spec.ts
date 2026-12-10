@@ -172,15 +172,22 @@ describe('hub HTTP', () => {
             expose: [],
             repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
         };
-        const source = { kind: 'hub', key: 'sources/org-a/claim-1/primary.tar.gz' };
+        const digest = { sha256: 'e'.repeat(64), size: 1234 };
+        const source = { kind: 'hub', key: `sources/org-a/repo-1/${'a'.repeat(40)}.tar.gz`, ...digest };
         const member = { alias: 'billing', repo: { provider: 'github', fullName: 'acme/billing', apiBase: 'https://api.github.com' }, sha: 'c'.repeat(40) };
-        await c.acquire('cell-a', { ...base, repoSource: source, repos: [{ ...member, repoSource: { kind: 'hub', key: 'sources/org-a/claim-1/billing.tar.gz' } }] });
+        await c.acquire('cell-a', { ...base, repoSource: source, repos: [{ ...member, repoSource: { kind: 'hub', key: `sources/org-a/repo-2/${'c'.repeat(40)}.tar.gz`, ...digest } }] });
         await c.acquire('cell-a', { ...base, repoToken: 'tok', repos: [{ ...member, repoToken: 'tok2' }] });
-        expect(seen[0]).toMatchObject({ repoSource: source, repos: [{ alias: 'billing', repoSource: { kind: 'hub' } }] });
+        expect(seen[0]).toMatchObject({ repoSource: source, repos: [{ alias: 'billing', repoSource: { kind: 'hub', ...digest } }] });
         expect(seen[1]).toMatchObject({ repoToken: 'tok' });
         expect(await status(c.acquire('cell-a', base))).toBe(400);
         expect(await status(c.acquire('cell-a', { ...base, repoToken: 'tok', repoSource: source }))).toBe(400);
-        expect(await status(c.acquire('cell-a', { ...base, repoSource: { kind: 'forge', key: 'x' } }))).toBe(400);
+        expect(await status(c.acquire('cell-a', { ...base, repoSource: { kind: 'forge', key: 'x', ...digest } }))).toBe(400);
+        // The digest is required, well formed, and the size a positive integer within the relay's ceiling.
+        const { sha256: _s, ...noDigest } = source;
+        for (const bad of [noDigest, { ...source, sha256: 'E'.repeat(64) }, { ...source, sha256: 'e'.repeat(63) }, { ...source, size: 0 }, { ...source, size: 1.5 }, { ...source, size: 3 * 1024 ** 3 }, { kind: 'hub', key: source.key }]) {
+            expect(await status(c.acquire('cell-a', { ...base, repoSource: bad }))).toBe(400);
+            expect(await status(c.acquire('cell-a', { ...base, repoToken: 'tok', repos: [{ ...member, repoSource: bad }] }))).toBe(400);
+        }
         expect(await status(c.acquire('cell-a', { ...base, repoToken: 'tok', repos: [member] }))).toBe(400);
         expect(await status(c.acquire('cell-a', { ...base, repoToken: 'tok', repos: [{ ...member, repoToken: 't', repoSource: source }] }))).toBe(400);
         expect(await status(c.acquire('cell-a', { ...base, repoToken: 'tok', repos: [{ ...member, alias: 'primary', repoSource: source }] }))).toBe(400);

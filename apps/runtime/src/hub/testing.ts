@@ -8,6 +8,7 @@ import { FleetTokenLedger } from '@libs/runtime/contracts/fleet-token';
 import { SANDBOX_ENVIRONMENT_ID } from '@libs/runtime/protocol/sandbox';
 
 import type { GrantRecord, ImageStoreBook, PrImage, PrImageRow } from './claims/image-store.service';
+import type { ClaimSourceObject } from './claims/claim.service';
 import { BAKE_ASK_TTL_MS, PIN_EXPIRY_MARGIN_HOURS, type BakeAskRow, type CellSession, type ClaimBlockerRow, type ClaimCause, type ClaimMemoryUsed, type ClaimMetering, type ClaimRow, type EvictedBuildStateRow, type HubStore, type RegisteredCell, type SandboxAuditRow, SHARED_IMAGE_BAKES_KEPT, type SharedBakeRecord, type StepRow } from './hub-store';
 
 export class InMemoryHubStore implements HubStore {
@@ -155,14 +156,15 @@ export class InMemoryHubStore implements HubStore {
     async cellHoldsSecretClaim(cellId: string) {
         return (await this.liveClaimsOfCell(cellId)).some((c) => this.secretClaims.has(c.claimId));
     }
-    readonly sourceKeys = new Map<string, Record<string, string>>();
-    async markClaimSourceKeys(claimId: string, keys: Record<string, string>) {
-        this.sourceKeys.set(claimId, { ...keys });
+    readonly sourceKeys = new Map<string, Record<string, ClaimSourceObject>>();
+    async markClaimSourceKeys(claimId: string, keys: Record<string, ClaimSourceObject>) {
+        this.sourceKeys.set(claimId, structuredClone(keys));
     }
     async claimSourceKey(cellId: string, claimId: string, repo: string) {
         const live = (await this.liveClaimsOfCell(cellId)).some((c) => c.claimId === claimId);
-        const key = live ? this.sourceKeys.get(claimId)?.[repo] : undefined;
-        return key && Object.prototype.hasOwnProperty.call(this.sourceKeys.get(claimId), repo) ? key : null;
+        const keys = live ? this.sourceKeys.get(claimId) : undefined;
+        const key = keys && Object.prototype.hasOwnProperty.call(keys, repo) ? keys[repo]?.key : undefined;
+        return typeof key === 'string' && key.length ? key : null;
     }
     async syncEvictedBuildStates(cellId: string, rows: EvictedBuildStateRow[]) {
         this.evictions.set(cellId, rows.map((r) => ({ ...r })));

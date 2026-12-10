@@ -37,7 +37,8 @@ const Consumer = z.enum(CLAIM_CONSUMERS);
 
 /**
  * A member repository of an acquire: the protocol's ClaimRepo, with the hub's source object (repoSource, from the
- * worker's staging of a source ticket) in place of the cell's `'hub'`. Exactly one of repoToken and repoSource.
+ * worker's staging of a source ticket: key, SHA-256 and size) in place of the cell's `'hub'`. Exactly one of repoToken
+ * and repoSource. The claim service checks the key is this org's and of the member's commit (isSourceKeyOf).
  */
 const AcquireRepoSchema = z
     .strictObject({

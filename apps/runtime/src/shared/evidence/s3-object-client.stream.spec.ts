@@ -1,8 +1,10 @@
-import { S3ObjectClient, S3RequestError } from './s3-object-client';
-import { isSourceKeyOf, sourceObjectKey } from './source-objects';
+import { createHash } from 'crypto';
 
-// The streamed calls the source path uses: a PUT of a body of known length read as it is sent (unsigned payload,
-// the length stated), and a GET whose body is handed on unread.
+import { S3ObjectClient, S3RequestError, UploadBodyError } from './s3-object-client';
+import { isSourceKeyOf, sourceObjectKey, sourcesPrefixOf } from './source-objects';
+
+// The streamed calls the source path uses: a multipart upload of a body of unknown length (parts bounded, the
+// digest computed on the way, aborted on any failure), and a GET whose body is handed on unread.
 
 const cfg = {
     bucket: 'runtime-bucket',
@@ -14,31 +16,112 @@ const cfg = {
     credentials: { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'secret' },
 };
 
-const streamOf = (s: string) =>
+const streamOf = (chunks: string[]) =>
     new ReadableStream<Uint8Array>({
         start(c) {
-            c.enqueue(new TextEncoder().encode(s));
+            for (const s of chunks) c.enqueue(new TextEncoder().encode(s));
             c.close();
         },
     });
 
-describe('S3ObjectClient streams', () => {
-    it('putStream states the length, signs an unsigned payload and sends the body as a stream', async () => {
-        const seen: any[] = [];
-        const client = new S3ObjectClient(cfg, {
-            fetch: (async (url: string, init: any) => {
-                seen.push({ url, init, body: await new Response(init.body).text() });
-                return new Response(null, { status: 200 });
-            }) as any,
-        });
-        await client.putStream('rt/sources/org-a/claim-1/primary.tar.gz', streamOf('tarball'), 7, 'application/gzip');
-        expect(seen).toHaveLength(1);
-        expect(seen[0].url).toBe('http://s3.local/runtime-bucket/rt/sources/org-a/claim-1/primary.tar.gz');
-        expect(seen[0].init).toMatchObject({ method: 'PUT', duplex: 'half' });
-        expect(seen[0].init.headers).toMatchObject({ 'content-length': '7', 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD', 'content-type': 'application/gzip' });
-        expect(seen[0].body).toBe('tarball');
+type Seen = { method: string; url: URL; body: string; headers: Record<string, string> };
+
+/** A fake S3 for the multipart calls; `fail` answers a call by its op instead. */
+function fakeS3(fail: (s: Seen) => Response | undefined = () => undefined) {
+    const seen: Seen[] = [];
+    const fetch = (async (url: string, init: any) => {
+        const s: Seen = { method: init.method, url: new URL(url), body: init.body ? Buffer.from(init.body).toString() : '', headers: init.headers };
+        seen.push(s);
+        const failed = fail(s);
+        if (failed) return failed;
+        const q = s.url.searchParams;
+        if (s.method === 'POST' && q.has('uploads')) return new Response('<InitiateMultipartUploadResult><UploadId>up-1</UploadId></InitiateMultipartUploadResult>', { status: 200 });
+        if (s.method === 'PUT' && q.has('partNumber')) return new Response(null, { status: 200, headers: { etag: `"p${q.get('partNumber')}"` } });
+        if (s.method === 'POST' && q.has('uploadId')) return new Response('<CompleteMultipartUploadResult><ETag>&quot;whole-2&quot;</ETag></CompleteMultipartUploadResult>', { status: 200 });
+        if (s.method === 'DELETE' && q.has('uploadId')) return new Response(null, { status: 204 });
+        return new Response(null, { status: 500 });
+    }) as any;
+    return { seen, client: new S3ObjectClient(cfg, { fetch }) };
+}
+
+const parts = (seen: Seen[]) => seen.filter((s) => s.method === 'PUT' && s.url.searchParams.has('partNumber'));
+const aborts = (seen: Seen[]) => seen.filter((s) => s.method === 'DELETE');
+
+describe('S3ObjectClient.putStreamMultipart', () => {
+    it('uploads the body in parts of the part size, the last one shorter, and returns its digest and size', async () => {
+        const { seen, client } = fakeS3();
+        const out = await client.putStreamMultipart('rt/sources/o/r/x.tar.gz', streamOf(['abcd', 'efghij', 'k']), 'application/gzip', { partBytes: 4, meta: { a: 'b' } });
+        expect(out).toEqual({ size: 11, sha256: createHash('sha256').update('abcdefghijk').digest('hex'), etag: '"whole-2"' });
+        expect(seen[0]).toMatchObject({ method: 'POST' });
+        expect(seen[0].headers).toMatchObject({ 'content-type': 'application/gzip', 'x-amz-meta-a': 'b' });
+        expect(parts(seen).map((p) => [p.url.searchParams.get('partNumber'), p.url.searchParams.get('uploadId'), p.body])).toEqual([
+            ['1', 'up-1', 'abcd'],
+            ['2', 'up-1', 'efgh'],
+            ['3', 'up-1', 'ijk'],
+        ]);
+        const complete = seen.find((s) => s.method === 'POST' && s.url.searchParams.has('uploadId'))!;
+        expect(complete.body).toContain('<Part><PartNumber>1</PartNumber><ETag>&quot;p1&quot;</ETag></Part>');
+        expect(complete.body).toContain('<PartNumber>3</PartNumber>');
+        expect(aborts(seen)).toHaveLength(0);
     });
 
+    it('a part S3 refuses aborts the upload and throws its status', async () => {
+        const { seen, client } = fakeS3((s) => (s.url.searchParams.get('partNumber') === '2' ? new Response('<Error><Code>SlowDown</Code></Error>', { status: 503 }) : undefined));
+        await expect(client.putStreamMultipart('k', streamOf(['abcd', 'efgh', 'ij']), 'application/gzip', { partBytes: 4 })).rejects.toMatchObject({ status: 503, code: 'SlowDown' });
+        expect(aborts(seen).map((a) => a.url.searchParams.get('uploadId'))).toEqual(['up-1']);
+        expect(seen.some((s) => s.method === 'POST' && s.url.searchParams.has('uploadId'))).toBe(false);
+    });
+
+    it('a body that fails while it is read aborts the upload (UploadBodyError)', async () => {
+        const { seen, client } = fakeS3();
+        let n = 0;
+        const body = new ReadableStream<Uint8Array>({
+            pull(c) {
+                if (n++ === 0) c.enqueue(new TextEncoder().encode('abcdef'));
+                else c.error(new Error('socket hang up'));
+            },
+        });
+        await expect(client.putStreamMultipart('k', body, 'application/gzip', { partBytes: 4 })).rejects.toBeInstanceOf(UploadBodyError);
+        expect(aborts(seen)).toHaveLength(1);
+    });
+
+    it('a body past maxBytes is refused TooLarge and aborted; an empty body is EmptyBody and aborted', async () => {
+        const big = fakeS3();
+        await expect(big.client.putStreamMultipart('k', streamOf(['abcd', 'efgh']), 'application/gzip', { partBytes: 4, maxBytes: 6 })).rejects.toMatchObject({ status: 413, code: 'TooLarge' });
+        expect(aborts(big.seen)).toHaveLength(1);
+        const empty = fakeS3();
+        await expect(empty.client.putStreamMultipart('k', streamOf([]), 'application/gzip')).rejects.toMatchObject({ status: 400, code: 'EmptyBody' });
+        expect(aborts(empty.seen)).toHaveLength(1);
+    });
+
+    it('a complete that answers 200 with an error aborts', async () => {
+        const { seen, client } = fakeS3((s) => (s.method === 'POST' && s.url.searchParams.has('uploadId') ? new Response('<Error><Code>InvalidPart</Code></Error>', { status: 200 }) : undefined));
+        await expect(client.putStreamMultipart('k', streamOf(['ab']), 'application/gzip')).rejects.toBeInstanceOf(S3RequestError);
+        expect(aborts(seen)).toHaveLength(1);
+    });
+
+    it('never holds more than two parts: the next part waits for the one uploading', async () => {
+        let uploading = 0;
+        let most = 0;
+        const fetch = (async (url: string, init: any) => {
+            const u = new URL(url);
+            if (init.method === 'POST' && u.searchParams.has('uploads')) return new Response('<UploadId>up-1</UploadId>', { status: 200 });
+            if (init.method === 'PUT') {
+                uploading++;
+                most = Math.max(most, uploading);
+                await new Promise((r) => setTimeout(r, 5));
+                uploading--;
+                return new Response(null, { status: 200, headers: { etag: '"p"' } });
+            }
+            return new Response('<ETag>"w"</ETag>', { status: 200 });
+        }) as any;
+        const client = new S3ObjectClient(cfg, { fetch });
+        await client.putStreamMultipart('k', streamOf(['aaaa', 'bbbb', 'cccc', 'dddd', 'eeee']), 'application/gzip', { partBytes: 4 });
+        expect(most).toBe(1);
+    });
+});
+
+describe('S3ObjectClient streams', () => {
     it('getStream hands on the body, reads null on 404 and refuses a stated length past the bound', async () => {
         let answer = () => new Response('tarball', { status: 200, headers: { 'content-length': '7' } });
         const client = new S3ObjectClient(cfg, { fetch: (async () => answer()) as any });
@@ -51,21 +134,33 @@ describe('S3ObjectClient streams', () => {
         answer = () => new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
         await expect(client.getStream('k')).rejects.toBeInstanceOf(S3RequestError);
     });
+
+    it('head reads Last-Modified and the metadata', async () => {
+        const client = new S3ObjectClient(cfg, {
+            fetch: (async () => new Response(null, { status: 200, headers: { 'content-length': '2', 'last-modified': 'Thu, 10 Dec 2026 12:00:00 GMT', 'x-amz-meta-sha256': 'ab' } })) as any,
+        });
+        expect(await client.head('k')).toMatchObject({ contentLength: 2, lastModified: new Date('2026-12-10T12:00:00Z'), meta: { sha256: 'ab' } });
+    });
 });
 
 describe('source object keys', () => {
-    it('are the claim folder under the prefix, and refuse a part that could leave it', () => {
-        expect(sourceObjectKey('rt/', 'org-a', 'claim-1', 'primary')).toBe('rt/sources/org-a/claim-1/primary.tar.gz');
-        expect(() => sourceObjectKey('', 'org/../b', 'claim-1', 'primary')).toThrow();
-        expect(() => sourceObjectKey('', 'org-a', 'claim-1', '../x')).toThrow();
+    const SHA = 'a'.repeat(40);
+    it("are the commit's under the org's folder, and refuse a part that could leave it", () => {
+        expect(sourceObjectKey({ prefix: 'rt/' }, { orgId: 'org-a', repositoryId: 'repo-1', sha: SHA })).toBe(`rt/sources/org-a/repo-1/${SHA}.tar.gz`);
+        expect(sourcesPrefixOf({ prefix: 'rt/' }, 'org-a')).toBe('rt/sources/org-a/');
+        expect(() => sourceObjectKey({ prefix: '' }, { orgId: 'org/../b', repositoryId: 'r', sha: SHA })).toThrow();
+        expect(() => sourceObjectKey({ prefix: '' }, { orgId: 'org-a', repositoryId: '../x', sha: SHA })).toThrow();
+        expect(() => sourceObjectKey({ prefix: '' }, { orgId: 'org-a', repositoryId: 'r', sha: 'HEAD' })).toThrow();
     });
 
-    it("a key is a claim's only when it ends in that claim's folder and repository, under a well formed prefix", () => {
-        expect(isSourceKeyOf('rt/sources/org-a/claim-1/primary.tar.gz', 'org-a', 'claim-1', 'primary')).toBe(true);
-        expect(isSourceKeyOf('sources/org-a/claim-1/billing.tar.gz', 'org-a', 'claim-1', 'billing')).toBe(true);
-        expect(isSourceKeyOf('rt/sources/org-a/claim-2/primary.tar.gz', 'org-a', 'claim-1', 'primary')).toBe(false);
-        expect(isSourceKeyOf('rt/sources/org-b/claim-1/primary.tar.gz', 'org-a', 'claim-1', 'primary')).toBe(false);
-        expect(isSourceKeyOf('../sources/org-a/claim-1/primary.tar.gz', 'org-a', 'claim-1', 'primary')).toBe(false);
-        expect(isSourceKeyOf('evil-sources/org-a/claim-1/primary.tar.gz', 'org-a', 'claim-1', 'primary')).toBe(false);
+    it("a key is the org's only under its folder and that prefix, with a repository id and a 40-hex commit", () => {
+        const p = { prefix: 'rt/' };
+        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/repo-1/${SHA}.tar.gz`)).toBe(true);
+        expect(isSourceKeyOf({ prefix: '' }, 'org-a', `sources/org-a/repo-1/${SHA}.tar.gz`)).toBe(true);
+        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-b/repo-1/${SHA}.tar.gz`)).toBe(false);
+        expect(isSourceKeyOf(p, 'org-a', `other/sources/org-a/repo-1/${SHA}.tar.gz`)).toBe(false);
+        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/../x/${SHA}.tar.gz`)).toBe(false);
+        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/repo-1/claim/${SHA}.tar.gz`)).toBe(false);
+        expect(isSourceKeyOf(p, 'org-a', 'rt/sources/org-a/repo-1/primary.tar.gz')).toBe(false);
     });
 });

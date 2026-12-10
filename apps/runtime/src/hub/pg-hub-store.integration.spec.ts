@@ -243,9 +243,17 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         const c = claim('bound');
         await store.insertClaim(c);
         expect(await store.claimSourceKey('cell-a', c.claimId, 'primary')).toBeNull();
-        await store.markClaimSourceKeys(c.claimId, { primary: 'sources/org/c/primary.tar.gz', billing: 'sources/org/c/billing.tar.gz' });
-        expect(await store.claimSourceKey('cell-a', c.claimId, 'primary')).toBe('sources/org/c/primary.tar.gz');
-        expect(await store.claimSourceKey('cell-a', c.claimId, 'billing')).toBe('sources/org/c/billing.tar.gz');
+        const primary = { key: `sources/org-a/repo-1/${'a'.repeat(40)}.tar.gz`, sha256: 'e'.repeat(64), size: 1234 };
+        const billing = { key: `sources/org-a/repo-2/${'c'.repeat(40)}.tar.gz`, sha256: 'f'.repeat(64), size: 99 };
+        await store.markClaimSourceKeys(c.claimId, { primary, billing });
+        // The row keeps each repository's digest beside its key; the relay reads the key.
+        expect((await pool.query('SELECT source_keys FROM runtime.runtime_claims WHERE claim_id = $1', [c.claimId])).rows[0].source_keys).toEqual({ primary, billing });
+        expect(await store.claimSourceKey('cell-a', c.claimId, 'primary')).toBe(primary.key);
+        expect(await store.claimSourceKey('cell-a', c.claimId, 'billing')).toBe(billing.key);
+        // A repository recorded without a key (or as a bare string, the shape before the digest) is not served.
+        await pool.query(`UPDATE runtime.runtime_claims SET source_keys = source_keys || '{"bare": "sources/x.tar.gz", "nokey": {"sha256": "e"}}'::jsonb WHERE claim_id = $1`, [c.claimId]);
+        expect(await store.claimSourceKey('cell-a', c.claimId, 'bare')).toBeNull();
+        expect(await store.claimSourceKey('cell-a', c.claimId, 'nokey')).toBeNull();
         expect(await store.claimSourceKey('cell-a', c.claimId, 'ledger')).toBeNull();
         expect(await store.claimSourceKey('cell-c', c.claimId, 'primary')).toBeNull();
         await store.transitionClaim(c.claimId, ['bound'], 'released', { reason: 'released' });
@@ -449,6 +457,25 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
             const own = await connect(s, 'customer', 1, org);
             expect(cellOf(await cells.reserveCell(org))).toBe(own);
             expect(await cells.reserveCell(org)).toMatchObject({ refused: 'org_capacity' });
+        }));
+
+    it('reserves only a cell that named every required feature; refuses feature_unavailable when none did, reserving nothing', () =>
+        isolated(async (db, s) => {
+            const org = `org-${randomUUID()}`;
+            const old = await connect(s, 'kodus', 10);
+            const cells = new PgCellDirectory(db, { sharedClaimCap: 100, inTransaction: savepoint(db) });
+            expect(await cells.reserveCell(org, { requiredFeatures: ['hubSource'] })).toEqual({ refused: 'feature_unavailable', features: ['hubSource'] });
+            expect(await freeSlots(db, old)).toBe(10);
+            // Without the requirement the old cell is as eligible as before.
+            expect(cellOf(await cells.reserveCell(org))).toBe(old);
+            const id = cellId();
+            await s.upsertSession({ cellId: id, replicaId: 'r', replicaUrl: `u-${id}`, owner: 'kodus', driver: 'fake', features: ['seedsCache', 'workspace', 'hubSource'] });
+            await s.heartbeat(id, 'r', 1);
+            // The newer cell has fewer free slots, and is the only one that may take it.
+            expect(cellOf(await cells.reserveCell(org, { requiredFeatures: ['hubSource'] }))).toBe(id);
+            expect(await cells.reserveCell(org, { requiredFeatures: ['hubSource', 'workspace'] })).toMatchObject({ refused: 'no_capacity' });
+            expect(await cells.reserveCell(org, { requiredFeatures: ['hubSource', 'suite'] })).toEqual({ refused: 'feature_unavailable', features: ['hubSource', 'suite'] });
+            await expect(cells.reserveCell(org, { requiredFeatures: ['notAFeature' as never] })).rejects.toThrow('unknown cell feature');
         }));
 
     it("spreads an org over the shared cells where it holds fewer claims; the pool cell with a slot still goes first", () =>

@@ -102,6 +102,8 @@ type ClaimSecretTokensAtStart = { tokens: OpenBaoClaimSecretTokens; stop(): void
                     logger: logger.child('CellHub'),
                     machineMinutes: { store: new PgMachineMinuteStore(pool), limitMinutes: c.machineMinutesPerOrgDay },
                     sandboxMemoryMb: c.sandboxMemoryMb,
+                    // The same store the source relay reads: without it the hub refuses a staged source before recording or sending.
+                    ...(c.sourceStore ? { sourceStore: c.sourceStore } : {}),
                     imageStore: { book: new PgImageStoreBook(pool), pools: new PgPoolImageStores(pool), providerFor: imageStoreProviders(c.imageStoreSigningKey), waitMs: c.prImageWaitMs },
                     ...(c.previewTunnelUrl ? { preview: { tunnelUrl: c.previewTunnelUrl, tickets: new PgPreviewStore(pool) } } : {}),
                     ...(secretsPool ? { secrets: new PgOrgSecretRefs(secretsPool) } : {}),

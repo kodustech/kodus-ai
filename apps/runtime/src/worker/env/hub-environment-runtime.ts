@@ -3,6 +3,7 @@ import { DEFAULT_RESET_TIMEOUT_MS } from './ready-check';
 import { BROWSER_ROUND_GRACE_MS } from '@libs/runtime/contracts/evidence';
 import { BROWSER_EXPLORE_LIMITS, BrowserExploreRequestSchema, BrowserExploreResultSchema, type BrowserExploreRequest, type BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
 import { z } from 'zod';
+import { createHash } from 'crypto';
 import { request as httpRequest } from 'http';
 import { Agent as HttpsAgent, request as httpsRequest } from 'https';
 
@@ -11,7 +12,7 @@ import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
 import { bootTimedOut, environmentHealthOf, isBlocked, isolationUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { typedBlocked } from '@libs/runtime/environment/typed-blocker';
 import type { Probe } from '@libs/runtime/probe';
-import type { ClaimRepo, EvidenceRequest, ExercisedRequest, ExercisedResult, RepoRef } from '@libs/runtime/protocol';
+import type { CellFeature, ClaimRepo, EvidenceRequest, ExercisedRequest, ExercisedResult, RepoRef } from '@libs/runtime/protocol';
 import { type ClaimWorkspace, type RunStreamEvent, workspaceSideOf } from '@libs/runtime/run';
 import { traceHeaders } from '@libs/runtime/telemetry';
 
@@ -32,7 +33,7 @@ import { degrade, settled } from '../../shared/observability/degrade';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import { isSourceTicket } from '@libs/runtime/run/source-ticket';
 import { type HubSource, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
-import type { SourceStager } from './source-stager';
+import type { SourceFailureSignature, SourceStager } from './source-stager';
 
 // EnvironmentRuntime over the hub (docs §1b "Do worker ao hub"): the worker
 // finds the replica that holds the cell in the cell directory and calls its
@@ -244,6 +245,8 @@ export interface HubRunContext {
     /** The Run of every claim this client touches; undefined for a setup (its claims have no Run). */
     runId?: string;
     repo: RepoRef;
+    /** The repository's id (a source object's key); absent (a preview, a session): an id of its name (repositoryIdOfName). */
+    repositoryId?: string;
     /** Sealed; opened only inside acquire. */
     sealedRepoToken: string;
     /** The PR side's own token (each claim revokes the one it fetched with); absent: the PR uses sealedRepoToken. */
@@ -360,6 +363,13 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
                 message: `asked ${describeMachineSize(r.size)}, and no connected cell that may serve this organization grants it: ${largest}; the claim was not started`,
             };
         }
+        case 'feature_unavailable':
+            // Only hubSource is ever asked (a repository the hub serves): a platform fault, like the cell that refuses it.
+            return {
+                kind: 'platform',
+                signature: 'source_unavailable',
+                message: `no connected cell that may serve this organization can take the claim: none names ${r.features.join(', ')} (a cell too old to download from the hub); the claim was not started`,
+            };
     }
 }
 
@@ -424,16 +434,34 @@ function workspaceTokenMissing(alias: string, side: string): Blocked {
     return { status: 'blocked', blockers: [blocker] };
 }
 
-/** A source ticket that could not be turned into a source object: nothing is sent, and the blocker says why (never the ticket). */
-export function sourceUnavailable(repo: string, why: string, member = repo !== SOURCE_PRIMARY): Blocked {
+/**
+ * A source ticket that could not be turned into a source object: nothing is sent, and the blocker says why (never the
+ * ticket). `source_expired`: the product answered the ticket expired (410); a setup boots again with new tokens.
+ */
+export function sourceUnavailable(repo: string, why: string, member = repo !== SOURCE_PRIMARY, signature: SourceFailureSignature = 'source_unavailable'): Blocked {
     const blocker: Blocker = {
         kind: 'platform',
-        signature: 'source_unavailable',
+        signature,
         message: `the source of ${repo} could not be prepared: ${why}; the claim was not started`,
         ...(member ? { alias: repo } : {}),
     };
     return { status: 'blocked', blockers: [blocker] };
 }
+
+/**
+ * A repository the worker knows by name only (a preview, a session): a stable id of its name for the source object's
+ * key, in the key's alphabet. A Run, a setup and a suite pass the repository's own id.
+ */
+export const repositoryIdOfName = (fullName: string) => `name-${createHash('sha256').update(fullName.toLowerCase()).digest('hex').slice(0, 40)}`;
+
+/** The cell feature a claim needs when any of its repositories is fetched from the hub (repoSource). */
+export const HUB_SOURCE_FEATURE = 'hubSource' satisfies CellFeature;
+
+/** The admission ticket of a claim's side that matched the request (HubEnvironmentClient.admissionOf). */
+type AdmissionCheck = { ticket: PhysicalAdmissionTicket; setupChild: boolean };
+
+/** Whether any repository of the claim is fetched from the hub. */
+const needsHubSource = (f: ClaimFetch) => 'repoSource' in f || !!f.repos?.some((r) => 'repoSource' in r);
 
 /** How the cell gets one repository's code: the forge with a token, or the hub's object (repoSource). */
 type RepoFetch = { repoToken: string } | { repoSource: HubSource };
@@ -484,31 +512,49 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
 
     private async acquireUntyped(req: AcquireRequest, opts: AcquireOptions): Promise<Claim | Blocked> {
         const { readyBy } = opts;
-        if (readyBy === undefined) return this.sendAcquire(req, TIMEOUT.acquire(req.consumer, req.ref?.side, req.setupBootMs));
+        if (readyBy !== undefined && readyBy <= Date.now()) return bootTimedOut(req.consumer, req.ref?.side, req.setupBootMs);
+        const checked = this.admissionOf(req);
+        if (checked && 'status' in checked) return checked;
+        const admission = checked as AdmissionCheck | undefined;
+        // The sources first (fetchOf): staging may take minutes, and no cell slot or admission is held meanwhile.
+        const fetch = await this.fetchOf(req);
+        if ('status' in fetch) return fetch;
+        // The boot's wait is counted from here, after the staging.
+        if (readyBy === undefined) return this.sendAcquire(req, admission, fetch, TIMEOUT.acquire(req.consumer, req.ref?.side, req.setupBootMs));
         const leftMs = readyBy - Date.now();
         if (leftMs <= 0) return bootTimedOut(req.consumer, req.ref?.side, req.setupBootMs);
         try {
-            return await this.sendAcquire(req, Math.min(TIMEOUT.acquire(req.consumer, req.ref?.side, req.setupBootMs), leftMs + READY_ANSWER_GRACE_MS));
+            return await this.sendAcquire(req, admission, fetch, Math.min(TIMEOUT.acquire(req.consumer, req.ref?.side, req.setupBootMs), leftMs + READY_ANSWER_GRACE_MS));
         } catch (e) {
             if (e instanceof HubUnreachableError && Date.now() >= readyBy) return bootTimedOut(req.consumer, req.ref?.side, req.setupBootMs);
             throw e;
         }
     }
 
-    private async sendAcquire(req: AcquireRequest, timeoutMs: number): Promise<Claim | Blocked> {
+    /**
+     * The admission ticket of the claim's side, checked against the request before anything is opened or staged: a
+     * mismatch throws; a cold base on an admitted Run is blocked. Undefined: no admission (the directory places it).
+     */
+    private admissionOf(req: AcquireRequest): AdmissionCheck | Blocked | undefined {
         // A pair split across hosts holds one ticket per side: the side's own host's.
-        const environmentBindings = this.bindingsOf(req);
         const ticket = this.run.admissionTicket && ticketOfSide(this.run.admissionTicket, req.ref?.side ?? '');
+        if (!ticket) return undefined;
         // A physical admission names the claims of its Run: a base built cold is none of them, so none is asked.
-        if (ticket && req.skipBake) return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'skip_bake_unsupported', message: 'a physically admitted Run takes no claim outside its admission' }] };
-        if (ticket) {
-            if (ticket.organizationId !== req.organizationId || req.organizationId !== this.run.organizationId ||
-                (ticket.kind === 'run' && (ticket.key !== this.run.runId || req.runId !== this.run.runId || req.consumer !== 'runtime')) ||
-                (ticket.kind === 'setup' && req.consumer !== 'setup')) throw new Error('admission scope mismatch');
-            const member = ticket.members.find((m) => m.side === req.ref.side && m.idempotencyKey === req.idempotencyKey && m.claimId === claimIdFor(req.organizationId, req.idempotencyKey));
-            const setupChild = ticket.kind === 'setup' && req.ref.side === 'setup' &&
-                req.idempotencyKey.startsWith(`setup:${ticket.key}:`) && isSetupChildSuffix(req.idempotencyKey.slice(`setup:${ticket.key}:`.length));
-            if (!member && !setupChild) throw new Error('admission member mismatch');
+        if (req.skipBake) return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'skip_bake_unsupported', message: 'a physically admitted Run takes no claim outside its admission' }] };
+        if (ticket.organizationId !== req.organizationId || req.organizationId !== this.run.organizationId ||
+            (ticket.kind === 'run' && (ticket.key !== this.run.runId || req.runId !== this.run.runId || req.consumer !== 'runtime')) ||
+            (ticket.kind === 'setup' && req.consumer !== 'setup')) throw new Error('admission scope mismatch');
+        const member = ticket.members.find((m) => m.side === req.ref.side && m.idempotencyKey === req.idempotencyKey && m.claimId === claimIdFor(req.organizationId, req.idempotencyKey));
+        const setupChild = ticket.kind === 'setup' && req.ref.side === 'setup' &&
+            req.idempotencyKey.startsWith(`setup:${ticket.key}:`) && isSetupChildSuffix(req.idempotencyKey.slice(`setup:${ticket.key}:`.length));
+        if (!member && !setupChild) throw new Error('admission member mismatch');
+        return { ticket, setupChild };
+    }
+
+    private async sendAcquire(req: AcquireRequest, admission: AdmissionCheck | undefined, fetch: ClaimFetch, timeoutMs: number): Promise<Claim | Blocked> {
+        const environmentBindings = this.bindingsOf(req);
+        if (admission) {
+            const { ticket, setupChild } = admission;
             const url = await this.hub.replicaForCell(ticket.cellId);
             if (!url) throw new CellUnavailableError('admission cell is unavailable');
             if (setupChild) {
@@ -528,8 +574,6 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
                     await new Promise<void>((resolve) => setTimeout(resolve, 500));
                 }
             }
-            const fetch = await this.fetchOf(req);
-            if ('status' in fetch) return fetch;
             try {
                 const outcome = await this.hub.post<Claim | Blocked>(url, `/internal/cells/${encodeURIComponent(ticket.cellId)}/acquire`, { ...wireOf(req), ...(environmentBindings.length ? { environmentBindings } : {}), ...(ticket.size ? { size: ticket.size } : {}), admission: ticket, expose: this.run.expose, ...fetch }, this.run.correlationId, timeoutMs);
                 if ('status' in outcome && outcome.status === 'blocked' && outcome.blockers.some((b) => b.signature === 'admission_ticket_invalid' || b.signature === 'admission_ticket_required')) return capacityBlocked({ refused: 'no_capacity' });
@@ -564,11 +608,11 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             ...(req.consumer === 'setup' && !req.boundKey && req.setupKey ? { setupKey: req.setupKey } : {}),
             // A suite shard: its own perRun host, bound to `suite:<org>/<suiteRun>/<shard>`.
             ...(req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined ? { suiteRunId: req.suiteRunId, shard: req.shard } : {}),
+            // A repository fetched from the hub: only a cell whose hello names hubSource may take the claim.
+            ...(needsHubSource(fetch) ? { requiredFeatures: [HUB_SOURCE_FEATURE] } : {}),
         });
         if (!cell) throw new NoCellConnectedError('no cell is connected for this organization');
         if (isCellRefusal(cell)) return capacityBlocked(cell);
-        const fetch = await this.fetchOf(req);
-        if ('status' in fetch) return fetch;
         const size = sizeOnOwnHost(req, cell);
         return this.hub.post(
             cell.replicaUrl,
@@ -607,21 +651,25 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         return rows;
     }
 
+    /**
+     * Every repository's fetch, staged before the claim reserves a cell or uses its admission (a long stage never
+     * holds a slot): a source ticket becomes an object the hub serves the cell, primary and members in parallel.
+     * The tokens are opened here, for this one call; never returned, stored or logged.
+     */
     private async fetchOf(req: AcquireRequest): Promise<ClaimFetch | Blocked> {
         const ws = this.run.workspace;
-        const claimId = claimIdFor(req.organizationId, req.idempotencyKey);
-        // A source ticket (an org's personal token stays in the product) becomes an object the hub serves the cell.
-        const via = async (token: string, sha: string, repo: string, member = false): Promise<RepoFetch | Blocked> => {
+        const via = async (token: string, sha: string, repositoryIdOf: () => string, repo: string, member = false): Promise<RepoFetch | Blocked> => {
             if (!isSourceTicket(token)) return { repoToken: token };
+            const repositoryId = repositoryIdOf();
             if (!this.run.sources) return sourceUnavailable(repo, 'no source store', member);
             // The hub keeps a claim's objects by `primary` and by alias: a member may not take the primary's name.
             if (repo === SOURCE_PRIMARY && member) return sourceUnavailable(repo, `the alias ${SOURCE_PRIMARY} is the claim's own repository's`, member);
-            const staged = await this.run.sources.stage({ ticket: token, sha, organizationId: req.organizationId, claimId, repo });
-            return 'failed' in staged ? sourceUnavailable(repo, staged.failed, member) : { repoSource: { kind: 'hub', key: staged.key } };
+            const staged = await this.run.sources.stage({ ticket: token, sha, organizationId: req.organizationId, repositoryId, repo });
+            return 'failed' in staged ? sourceUnavailable(repo, staged.failed, member, staged.signature) : { repoSource: staged.source };
         };
         if (!ws) {
             const sealed = req.ref?.side === 'pr' && this.run.sealedPrRepoToken ? this.run.sealedPrRepoToken : this.run.sealedRepoToken;
-            const primary = await via(this.secrets.open(sealed, this.run.tokenBinding), req.ref.sha, SOURCE_PRIMARY);
+            const primary = await via(this.secrets.open(sealed, this.run.tokenBinding), req.ref?.sha, () => this.run.repositoryId ?? repositoryIdOfName(this.run.repo.fullName), SOURCE_PRIMARY);
             return 'status' in primary ? primary : { repo: this.run.repo, ...primary };
         }
         const side = workspaceSideOf(req.ref.side);
@@ -629,15 +677,15 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         if (ws.members.length && repositoryAliasOf(ws.primary.fullName) !== ws.primary.alias) return workspacePrimaryAlias(ws.primary.alias, ws.primary.fullName);
         for (const r of [ws.primary, ...ws.members]) if (!r[side].sealedToken) return workspaceTokenMissing(r.alias, side);
         const open = (sealed: string | undefined) => this.secrets.open(sealed!, this.run.tokenBinding);
-        const primary = await via(open(ws.primary[side].sealedToken), ws.primary[side].sha, SOURCE_PRIMARY);
-        if ('status' in primary) return primary;
-        const repos: AcquireRepo[] = [];
-        for (const m of ws.members) {
-            const got = await via(open(m[side].sealedToken), m[side].sha, m.alias, true);
-            if ('status' in got) return got;
-            repos.push({ alias: m.alias, repo: { ...this.run.repo, fullName: m.fullName }, sha: m[side].sha, ...got });
-        }
-        return { repo: { ...this.run.repo, fullName: ws.primary.fullName }, ...primary, ...(repos.length ? { repos } : {}) };
+        const [primary, ...members] = await Promise.all([
+            via(open(ws.primary[side].sealedToken), ws.primary[side].sha, () => ws.primary.repositoryId, SOURCE_PRIMARY),
+            ...ws.members.map((m) => via(open(m[side].sealedToken), m[side].sha, () => m.repositoryId, m.alias, true)),
+        ]);
+        // The first that failed, in the workspace's order (the primary first).
+        const blocked = [primary, ...members].find((f): f is Blocked => 'status' in f);
+        if (blocked) return blocked;
+        const repos = ws.members.map((m, i): AcquireRepo => ({ alias: m.alias, repo: { ...this.run.repo, fullName: m.fullName }, sha: m[side].sha, ...(members[i] as RepoFetch) }));
+        return { repo: { ...this.run.repo, fullName: ws.primary.fullName }, ...(primary as RepoFetch), ...(repos.length ? { repos } : {}) };
     }
 
     /**

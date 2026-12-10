@@ -58,10 +58,19 @@ export { claimIdFor };
  * of the hosts approved for sandboxes (never an environment's, G5).
  */
 /**
- * A member repository as the worker hands it: the forge token, or the object the hub serves the cell (repoSource, from a
- * source ticket the worker redeemed). The cell gets `repoSource: 'hub'` and fetches it over /cells/source.
+ * What the hub records per claim in runtime_claims.source_keys, by `primary` or member alias: the staged tarball's
+ * content-addressed key (the relay reads it) and the SHA-256 and size the cell was told to check. Never sent to the cell.
  */
-export type AcquireRepo = Omit<ClaimRepo, 'repoToken' | 'repoSource'> & { repoToken?: string; repoSource?: HubSource };
+export type ClaimSourceObject = Pick<HubSource, 'key' | 'sha256' | 'size'>;
+
+/** A forge token that is in fact a source ticket: a worker older than repoSource sends it as repoToken. */
+export const SOURCE_TICKET_TOKEN_PREFIX = 'kodus-source:';
+
+/**
+ * A member repository as the worker hands it: the forge token, or the object the hub serves the cell (repoSource, from a
+ * source ticket the worker redeemed). The cell gets `repoSource: 'hub'` with the digest and fetches it over /cells/source.
+ */
+export type AcquireRepo = Omit<ClaimRepo, 'repoToken' | 'repoSource' | 'repoSourceSha256' | 'repoSourceSize'> & { repoToken?: string; repoSource?: HubSource };
 
 export type AcquireInput = AcquireRequest & { expose: Claim['manifest']['expose']; repo?: RepoRef; repoToken?: string; sandboxEgress?: string[];
     /** In place of repoToken: the repository's tarball the hub holds for the claim (feature hubSource). */
@@ -125,18 +134,31 @@ function withoutTokens<T>(value: T, req: Pick<AcquireInput, 'repoToken' | 'repos
     return JSON.parse(out) as T;
 }
 
+/** What the cell is told of a staged source: where to fetch it (the hub) and the digest it checks before extracting. */
+type CellSource = { repoSource: 'hub'; repoSourceSha256: string; repoSourceSize: number };
+const cellSourceOf = (s: HubSource): CellSource => ({ repoSource: 'hub', repoSourceSha256: s.sha256, repoSourceSize: s.size });
+
 /** What a claim of a Run, a setup or a session downloads; only a sandbox claim has none. The object key never goes to the cell. */
-function requireRepo(req: AcquireInput): { repo: RepoRef } & ({ repoToken: string } | { repoSource: 'hub' }) {
+function requireRepo(req: AcquireInput): { repo: RepoRef } & ({ repoToken: string } | CellSource) {
     if (!req.repo || (!req.repoToken && !req.repoSource)) throw new Error(`a ${req.consumer} claim needs its repository and download token`);
-    return req.repoSource ? { repo: req.repo, repoSource: 'hub' } : { repo: req.repo, repoToken: req.repoToken! };
+    return req.repoSource ? { repo: req.repo, ...cellSourceOf(req.repoSource) } : { repo: req.repo, repoToken: req.repoToken! };
 }
 
 /** The source objects a claim's cell fetches from the hub, by `primary` and member alias; empty when every repository has a token. */
-export function sourceKeysOf(req: Pick<AcquireInput, 'repoSource' | 'repos'>): Record<string, string> {
-    const keys: Record<string, string> = {};
-    if (req.repoSource) keys[SOURCE_PRIMARY] = req.repoSource.key;
-    for (const r of req.repos ?? []) if (r.repoSource) keys[r.alias] = r.repoSource.key;
+export function sourceKeysOf(req: Pick<AcquireInput, 'repoSource' | 'repos'>): Record<string, ClaimSourceObject> {
+    const keys: Record<string, ClaimSourceObject> = {};
+    const object = (s: HubSource): ClaimSourceObject => ({ key: s.key, sha256: s.sha256, size: s.size });
+    if (req.repoSource) keys[SOURCE_PRIMARY] = object(req.repoSource);
+    for (const r of req.repos ?? []) if (r.repoSource) keys[r.alias] = object(r.repoSource);
     return keys;
+}
+
+/** The commit each staged source must be, by `primary` and member alias: the content-addressed key ends in it. */
+function stagedCommits(req: Pick<AcquireInput, 'repoSource' | 'repos' | 'ref'>): Array<{ source: HubSource; sha: string }> {
+    return [
+        ...(req.repoSource ? [{ source: req.repoSource, sha: req.ref.sha }] : []),
+        ...(req.repos ?? []).flatMap((r) => (r.repoSource ? [{ source: r.repoSource, sha: r.sha }] : [])),
+    ];
 }
 
 /** A source object is refused before anything is recorded or sent: no catalog card, the claim is the platform's. */
@@ -268,7 +290,9 @@ export class ClaimService {
         private readonly metrics: RuntimeMetrics,
         private readonly hubMetrics: HubMetrics,
         private readonly log: HubLog,
-        private readonly opts: { readyTimeoutMs?: number; now: () => Date; machineMinutes?: MachineMinuteBudget; secrets?: OrgSecretRefs; secretTokens?: ClaimSecretTokens; sandboxMemoryMb?: number; imageStore?: ImageStoreService; bootPhasesOf?: (claimId: string, orgId: string) => BootPhases | undefined },
+        private readonly opts: { readyTimeoutMs?: number; now: () => Date; machineMinutes?: MachineMinuteBudget; secrets?: OrgSecretRefs; secretTokens?: ClaimSecretTokens; sandboxMemoryMb?: number; imageStore?: ImageStoreService; bootPhasesOf?: (claimId: string, orgId: string) => BootPhases | undefined;
+            /** The Runtime bucket the source relay reads (its prefix scopes a staged key); absent: every repoSource is refused. */
+            sourceStore?: { prefix: string } },
     ) {
         this.egress = new ClaimEgressService(store, connections, log, () => this.opts.now());
         this.layers = new ToolLayerService(store, this.egress, connections, log, () => this.opts.now(), (cellId, req) => this.acquireBuilder(cellId, req), (ref) => this.release(ref));
@@ -584,6 +608,38 @@ export class ClaimService {
     }
 
     /**
+     * A repository source the claim cannot use, refused before anything is recorded or sent (source_unavailable):
+     * a source ticket sent as a forge token (a worker older than repoSource: the cell would hand it to the forge),
+     * a staged source on a hub with no source store (the relay could serve nothing), a cell that does not name
+     * hubSource, a key outside this org's sources or of another commit.
+     */
+    private sourceRefusal(session: CellSession, ids: ClaimIds & { orgId: string }, req: AcquireInput): Blocked | undefined {
+        if (req.consumer === 'sandbox') return undefined;
+        const tokens = [req.repoToken, ...(req.repos ?? []).map((r) => r.repoToken)];
+        if (tokens.some((t) => t?.startsWith(SOURCE_TICKET_TOKEN_PREFIX))) {
+            this.log('warn', 'claim.source_ticket_as_token', ids);
+            return sourceUnavailable('the worker is too old for a source ticket');
+        }
+        const staged = stagedCommits(req);
+        if (!staged.length) return undefined;
+        const store = this.opts.sourceStore;
+        if (!store) {
+            this.log('warn', 'claim.source_store_missing', ids);
+            return sourceUnavailable('this hub has no source store to serve the repository from');
+        }
+        // The cell fetches these from the hub (/cells/source): only a cell that names hubSource can, and only this org's objects of these commits.
+        if (!supports(session, 'hubSource')) {
+            this.log('warn', 'claim.hub_source_unsupported', ids);
+            return sourceUnavailable('the cell is too old to download from the hub');
+        }
+        if (staged.some(({ source, sha }) => !isSourceKeyOf(store, req.organizationId, source.key) || !source.key.endsWith(`/${sha}.tar.gz`))) {
+            this.log('warn', 'claim.source_key_refused', ids);
+            return sourceUnavailable('the source object is not this claim\'s');
+        }
+        return undefined;
+    }
+
+    /**
      * What refuses the claim before anything is taken, recorded or sent: an
      * isolation the cell does not satisfy, a recipe the cell cannot read, an
      * admission ticket that is required or no longer valid, a machine size the
@@ -591,6 +647,9 @@ export class ClaimService {
      */
     private async refusalBeforeAdmission(session: CellSession, ids: ClaimIds & { orgId: string }, req: AcquireInput): Promise<Blocked | undefined> {
         const { cellId, claimId } = ids;
+        // First, before any ticket is prepared or anything recorded or sent.
+        const sourceRefused = this.sourceRefusal(session, ids, req);
+        if (sourceRefused) return sourceRefused;
         if (!isolationSatisfies(session.isolation, req.isolation)) {
             // Never placed lower: the worker routes the claim to a cell that satisfies it, so
             // this cell changed since, or the claim came through a path that does not route by it.
@@ -669,18 +728,6 @@ export class ClaimService {
             // templateKey alone is only a hint and goes to no cell that cannot read it.
             this.log('warn', 'claim.snapshots_unsupported', ids);
             return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'snapshot_unsupported', message: 'this cell keeps no memory snapshot' }] };
-        }
-        const sourceKeys = sourceKeysOf(req);
-        if (Object.keys(sourceKeys).length) {
-            // The cell fetches these from the hub (/cells/source): only a cell that names hubSource can, and only this claim's objects.
-            if (!supports(session, 'hubSource')) {
-                this.log('warn', 'claim.hub_source_unsupported', ids);
-                return sourceUnavailable('the cell is too old to download from the hub');
-            }
-            if (Object.entries(sourceKeys).some(([repo, key]) => !isSourceKeyOf(key, req.organizationId, claimId, repo))) {
-                this.log('warn', 'claim.source_key_refused', ids);
-                return sourceUnavailable('the source object is not this claim\'s');
-            }
         }
         if (req.repos?.length && !supports(session, 'workspace')) {
             // A cell that cannot fetch them would boot the claim's own repository alone, which is not the system.
@@ -889,7 +936,7 @@ export class ClaimService {
                     ...(canaries.length ? { canaries } : {}),
                     ...(identity ? { identity } : {}),
                     // Only to a cell whose hello names workspace (refused before admission otherwise).
-                    ...(req.repos?.length ? { repos: req.repos.map((r) => ({ alias: r.alias, repo: r.repo, sha: r.sha, ...(r.repoSource ? { repoSource: 'hub' as const } : { repoToken: r.repoToken! }) })) } : {}),
+                    ...(req.repos?.length ? { repos: req.repos.map((r) => ({ alias: r.alias, repo: r.repo, sha: r.sha, ...(r.repoSource ? cellSourceOf(r.repoSource) : { repoToken: r.repoToken! }) })) } : {}),
                     ...(secrets.length ? { secrets } : {}),
                     ...(secretsToken ? { secretsToken } : {}),
                     ...(sharedImages.length ? { sharedImages } : {}),
