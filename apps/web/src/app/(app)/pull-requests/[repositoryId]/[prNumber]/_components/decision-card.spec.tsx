@@ -185,7 +185,7 @@ it("flags a decision that comes from an earlier review", () => {
         decision: { kind: "hold", reason: "Risk rule: `Billing`." },
     });
     expect(
-        screen.getByText(/From an earlier review\. The latest review stored no decision\./),
+        screen.getByText(/From an earlier review\. The latest finished review stored no decision\./),
     ).toBeInTheDocument();
     renderCard({ ...base, isLatestRun: true, decision: { kind: "hold", reason: "x" } });
 });
