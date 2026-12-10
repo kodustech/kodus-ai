@@ -3,6 +3,7 @@ import { getSelectedDateRange } from "../_helpers/get-selected-date-range";
 import {
     getIgnoredCriticals,
     getImplementationRateByCategory,
+    getImplementationRateByCustomAgent,
     getImplementationRateBySeverity,
     getImplementationRateWeekly,
     getKodyRulesHealth,
@@ -12,6 +13,7 @@ import {
     getRepositoriesHealth,
     getReviewOperationalMetrics,
     getReviewOperationalOutcomesWeekly,
+    getTimelineMarkers,
 } from "../_services/analytics/review/fetch";
 import {
     FeedbackSection,
@@ -19,6 +21,7 @@ import {
     ReviewOperationalOutcomesChart,
     WeeklyImplementationChart,
 } from "./_components/charts.no-ssr";
+import { CustomAgentsTable } from "./_components/custom-agents-table";
 import { RateByCategoryChart } from "./_components/rate-by-category-chart";
 import { RepositoriesHealthTable } from "./_components/repositories-health-table";
 import { ReviewCards } from "./_components/review-cards";
@@ -32,6 +35,8 @@ export default async function KodusReviewTab() {
     const [
         weekly,
         byCategory,
+        byCustomAgent,
+        timelineMarkers,
         bySeverity,
         ignoredCriticals,
         negativeByCategory,
@@ -44,6 +49,11 @@ export default async function KodusReviewTab() {
     ] = await Promise.all([
         getImplementationRateWeekly(params).then(extractApiData),
         getImplementationRateByCategory(params).then(extractApiData),
+        getImplementationRateByCustomAgent(params).then(extractApiData),
+        // Markers only annotate the weekly chart: without them it still reads.
+        getTimelineMarkers(params)
+            .then(extractApiData)
+            .catch(() => []),
         getImplementationRateBySeverity(params).then(extractApiData),
         getIgnoredCriticals(params).then(extractApiData),
         getNegativeFeedbackByCategory(params).then(extractApiData),
@@ -95,7 +105,10 @@ export default async function KodusReviewTab() {
             <ReviewSection
                 title="Implementation rate — week over week"
                 description="% of sent suggestions the team implemented">
-                <WeeklyImplementationChart data={weekly ?? []} />
+                <WeeklyImplementationChart
+                    data={weekly ?? []}
+                    markers={timelineMarkers ?? []}
+                />
             </ReviewSection>
 
             <div className="grid grid-cols-2 gap-2">
@@ -117,6 +130,13 @@ export default async function KodusReviewTab() {
                     title="Implementation rate by severity"
                     description="expected: descending gradient (critical > low)">
                     <RateBySeverityChart data={bySeverity ?? []} />
+                </ReviewSection>
+
+                <ReviewSection
+                    className="col-span-2"
+                    title="Custom agents"
+                    description="implementation rate per custom agent · click an agent to see its suggestions">
+                    <CustomAgentsTable data={byCustomAgent ?? null} />
                 </ReviewSection>
             </div>
 

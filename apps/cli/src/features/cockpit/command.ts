@@ -21,7 +21,7 @@ type Highlight = {
 
 const TAB_DESCRIPTIONS: Record<CockpitTab, string> = {
     'kodus-review':
-        'Kodus Review tab: implementation rate (weekly, by category and severity), ignored criticals, 👍/👎 feedback, review outcomes, repository and Kody Rules health.',
+        'Kodus Review tab: implementation rate (weekly, by category, severity and custom agent), change markers, ignored criticals, 👍/👎 feedback, review outcomes, repository and Kody Rules health.',
     'intent':
         'Delivered as asked tab: pull requests checked against their task (business logic validation runs).',
     'productivity':
@@ -100,6 +100,75 @@ function printProductivity(metrics: Record<string, unknown>): void {
     );
 }
 
+type CustomAgentRow = {
+    agentName?: string;
+    sent?: number;
+    implemented?: number;
+    notMeasured?: number;
+    thumbsUp?: number;
+    thumbsDown?: number;
+    implementationRate?: number;
+};
+
+type TimelineMarkerRow = {
+    date?: string;
+    kind?: string;
+    title?: string;
+    details?: unknown;
+};
+
+function printCustomAgents(
+    metrics: Record<string, unknown>,
+    failed: Set<string>,
+): void {
+    if (!('implementationRateByCustomAgent' in metrics)) {
+        return;
+    }
+    if (failed.has('implementationRateByCustomAgent')) {
+        cliInfo('Custom agents: unavailable');
+        return;
+    }
+    const rows = metrics.implementationRateByCustomAgent;
+    if (!Array.isArray(rows) || rows.length === 0) {
+        cliInfo('Custom agents: no suggestions in this period');
+        return;
+    }
+    cliInfo('Custom agents:');
+    for (const row of rows as CustomAgentRow[]) {
+        cliInfo(
+            `  ${row.agentName ?? '-'}: ${formatPercent(row.implementationRate)} — ${formatNumber(row.implemented)}/${formatNumber(row.sent)} implemented, ${formatNumber(row.notMeasured)} not measured, ${formatNumber(row.thumbsUp)} 👍 ${formatNumber(row.thumbsDown)} 👎`,
+        );
+    }
+}
+
+function printTimelineMarkers(
+    metrics: Record<string, unknown>,
+    failed: Set<string>,
+): void {
+    if (!('timelineMarkers' in metrics)) {
+        return;
+    }
+    if (failed.has('timelineMarkers')) {
+        cliInfo('Changes: unavailable');
+        return;
+    }
+    const rows = metrics.timelineMarkers;
+    if (!Array.isArray(rows) || rows.length === 0) {
+        return;
+    }
+    cliInfo('Changes in this period:');
+    const sorted = [...(rows as TimelineMarkerRow[])].sort((a, b) =>
+        String(a.date ?? '').localeCompare(String(b.date ?? '')),
+    );
+    for (const row of sorted) {
+        const day = typeof row.date === 'string' ? row.date.slice(0, 10) : '-';
+        cliInfo(`  ${day} [${row.kind ?? '-'}] ${row.title ?? ''}`);
+        for (const detail of Array.isArray(row.details) ? row.details : []) {
+            cliInfo(chalk.dim(`      ${String(detail)}`));
+        }
+    }
+}
+
 function printKodusReview(
     metrics: Record<string, unknown>,
     failed: Set<string>,
@@ -155,6 +224,9 @@ function printKodusReview(
             );
         }
     }
+
+    printCustomAgents(metrics, failed);
+    printTimelineMarkers(metrics, failed);
 
     cliInfo(
         chalk.dim(
