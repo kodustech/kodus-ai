@@ -494,6 +494,50 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
             expect(written.dataExecution.approvalDecision.kind).toBe('hold');
         });
 
+        it('looks up the provider status once, not on every pass over an approved PR', async () => {
+            const deps = buildDeps();
+            deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                {
+                    uuid: 'exec-9',
+                    dataExecution: {
+                        lastAnalyzedCommit: 'sha-1',
+                        approvalDecision: { kind: 'hold', reason: 'x' },
+                    },
+                },
+            );
+            deps.codeManagementService.getPullRequest.mockResolvedValue({
+                head: { sha: 'sha-1' },
+            });
+            deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
+                [{ fullDatabaseId: 1, isResolved: true }],
+            );
+            deps.automationExecutionService.find.mockResolvedValue([]);
+            deps.codeManagementService.getReviewStatusByPullRequest.mockResolvedValue(
+                'APPROVED',
+            );
+            const pass = () =>
+                call(deps, {
+                    organizationAndTeamData: ORG_DATA,
+                    pr: basePr(),
+                    teamAutomationId: 'ta-1',
+                });
+
+            await pass();
+            const lookups =
+                deps.codeManagementService.getReviewStatusByPullRequest.mock
+                    .calls.length;
+            await pass();
+            await pass();
+
+            expect(lookups).toBe(1);
+            expect(
+                deps.codeManagementService.getReviewStatusByPullRequest,
+            ).toHaveBeenCalledTimes(1);
+            expect(
+                deps.automationExecutionService.update,
+            ).toHaveBeenCalledTimes(1);
+        });
+
         it('does not record an approval the provider did not confirm', async () => {
             const deps = buildDeps();
             deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(

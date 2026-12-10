@@ -2500,6 +2500,9 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         approvalAttemptAt,
                     );
                 } else if (
+                    // Already recorded on an earlier pass: no second status lookup.
+                    lastExecution?.dataExecution?.approvalRecheck?.kind !==
+                        'approve' &&
                     (await this.codeManagementService.getReviewStatusByPullRequest(
                         codeManagementRequestData,
                     )) === PullRequestReviewState.APPROVED
