@@ -189,3 +189,14 @@ it("flags a decision that comes from an earlier review", () => {
     ).toBeInTheDocument();
     renderCard({ ...base, isLatestRun: true, decision: { kind: "hold", reason: "x" } });
 });
+
+it("says a review is running instead of calling the decision outdated", () => {
+    renderCard({
+        ...base,
+        isLatestRun: true,
+        reviewInProgress: true,
+        decision: { kind: "hold", reason: "x" },
+    });
+    expect(screen.getByText(/A review is running/)).toBeInTheDocument();
+    expect(screen.queryByText(/From an earlier review/)).not.toBeInTheDocument();
+});

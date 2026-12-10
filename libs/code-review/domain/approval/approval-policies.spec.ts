@@ -448,3 +448,36 @@ it('migrates the legacy single scope and preserves an explicitly empty policy li
     ]);
     expect(approvalPoliciesFromConfig({ approvalPolicies: [] })).toEqual([]);
 });
+
+it('lets a label that is certainly missing decide when the author team could not be read', async () => {
+    const result = await run({
+        policies: [
+            policy('Team and label', {
+                authorTeams: ['acme/backend'],
+                labels: ['safe'],
+            }),
+        ],
+        author: 'alice',
+        labels: ['bug'],
+        resolveTeamMembership: jest.fn().mockRejectedValue(new Error('403')),
+    });
+    expect(result.kind).toBe('out-of-scope');
+    expect(result.policies?.[0].reason).toBe('labels-mismatch');
+    expect(result).toMatchObject({ requiresHumanApproval: true });
+});
+
+it('keeps author-unavailable when the label matches or is unknown', async () => {
+    const resolveTeamMembership = jest.fn().mockRejectedValue(new Error('403'));
+    const withLabel = await run({
+        policies: [
+            policy('Team and label', {
+                authorTeams: ['acme/backend'],
+                labels: ['safe'],
+            }),
+        ],
+        author: 'alice',
+        labels: ['safe'],
+        resolveTeamMembership,
+    });
+    expect(withLabel.policies?.[0].reason).toBe('author-unavailable');
+});

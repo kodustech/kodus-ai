@@ -344,6 +344,7 @@ export interface PullRequestDecision {
     executionId: string;
     reviewedAt?: string;
     isLatestRun?: boolean;
+    reviewInProgress?: boolean;
     decision?: {
         kind: "approve" | "hold" | "out-of-scope" | "disabled";
         reason: string;

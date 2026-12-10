@@ -3,6 +3,7 @@ import {
     AUTOMATION_EXECUTION_SERVICE_TOKEN,
     type IAutomationExecutionService,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
+import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import { AutomationType } from '@libs/automation/domain/automation/enum/automation-type';
 import {
     projectPrDecision,
@@ -12,6 +13,10 @@ import {
 /** Runs read per page, and how many pages are tried before giving up. */
 const PAGE_SIZE = 10;
 const MAX_PAGES = 5;
+const RUNNING: readonly AutomationStatus[] = [
+    AutomationStatus.PENDING,
+    AutomationStatus.IN_PROGRESS,
+];
 
 @Injectable()
 export class GetPrDecisionUseCase {
@@ -30,9 +35,11 @@ export class GetPrDecisionUseCase {
         repositoryId: string;
         prNumber: number;
     }): Promise<PrDecisionView | null> {
-        let newest: string | undefined;
+        let newestFinished: string | undefined;
+        let reviewInProgress: boolean | undefined;
         for (let page = 0; page < MAX_PAGES; page++) {
-            const { data, total } =
+            // A page query never counts (`total` is 0), so a short page is the end.
+            const { data } =
                 await this.executions.findPullRequestExecutionsByOrganizationAndTeam(
                     {
                         organizationAndTeamData: {
@@ -47,17 +54,25 @@ export class GetPrDecisionUseCase {
                         take: PAGE_SIZE,
                     },
                 );
-            newest ??= data[0]?.uuid;
+            for (const run of data) {
+                const running = RUNNING.includes(run.status);
+                if (reviewInProgress === undefined) reviewInProgress = running;
+                // A review still running has not decided yet: it is not "the
+                // latest review" the stored decision can be compared against.
+                if (!running) newestFinished ??= run.uuid;
+            }
             const found = data.find(
-                (run) => run.dataExecution?.approvalDecision,
+                (run) =>
+                    !RUNNING.includes(run.status) &&
+                    run.dataExecution?.approvalDecision,
             );
             if (found)
                 return {
                     ...projectPrDecision(found),
-                    isLatestRun: found.uuid === newest,
+                    isLatestRun: found.uuid === newestFinished,
+                    reviewInProgress,
                 };
-            if (data.length < PAGE_SIZE || (page + 1) * PAGE_SIZE >= total)
-                break;
+            if (data.length < PAGE_SIZE) break;
         }
         return null;
     }

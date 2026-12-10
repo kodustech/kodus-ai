@@ -141,12 +141,27 @@ async function fixedConditions(
 ): Promise<
     { reason: PolicyReason; detail?: ApprovalConditionDetail } | undefined
 > {
-    // Author first: a policy for other authors never applied to this PR, whatever
-    // else it would also fail, so the comment can leave it out (#2949).
+    // A policy for other authors never applied to this PR, whatever else it would
+    // also fail, so that verdict goes first and the comment can leave it out
+    // (#2949). A membership we could not read is only unknown: a label that is
+    // missing for certain still decides, so the team is sent to add the label.
+    const labelsReason = (): PolicyReason | undefined => {
+        if (!policy.labels?.length) return undefined;
+        if (
+            input.platformType === PlatformType.BITBUCKET ||
+            !Array.isArray(input.labels)
+        )
+            return 'labels-unavailable';
+        const labels = new Set(input.labels.map(normalize));
+        return policy.labels.some((label) => labels.has(normalize(label)))
+            ? undefined
+            : 'labels-mismatch';
+    };
     if (policy.authors?.length || policy.authorTeams?.length) {
         const author = normalize(input.author ?? '');
-        if (!author) return { reason: 'author-unavailable' };
-        if (
+        let authorReason: PolicyReason | undefined;
+        if (!author) authorReason = 'author-unavailable';
+        else if (
             !policy.authors?.some(
                 (candidate) => normalize(candidate) === author,
             )
@@ -162,21 +177,20 @@ async function fixedConditions(
                 unknown ||= result === 'unavailable';
             }
             if (!matched)
-                return {
-                    reason: unknown ? 'author-unavailable' : 'author-mismatch',
-                };
+                authorReason = unknown
+                    ? 'author-unavailable'
+                    : 'author-mismatch';
         }
+        if (authorReason === 'author-unavailable') {
+            const labels = labelsReason();
+            return {
+                reason: labels === 'labels-mismatch' ? labels : authorReason,
+            };
+        }
+        if (authorReason) return { reason: authorReason };
     }
-    if (policy.labels?.length) {
-        if (
-            input.platformType === PlatformType.BITBUCKET ||
-            !Array.isArray(input.labels)
-        )
-            return { reason: 'labels-unavailable' };
-        const labels = new Set(input.labels.map(normalize));
-        if (!policy.labels.some((label) => labels.has(normalize(label))))
-            return { reason: 'labels-mismatch' };
-    }
+    const labels = labelsReason();
+    if (labels) return { reason: labels };
     const fileResult = evaluateApprovalFileConditions(policy, input.files);
     return 'code' in fileResult
         ? { reason: fileResult.code, detail: fileResult.detail }
