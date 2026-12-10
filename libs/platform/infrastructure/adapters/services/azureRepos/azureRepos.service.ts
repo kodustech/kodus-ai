@@ -126,7 +126,10 @@ import {
     EMPTY_REPO_SEED_CONTENT,
     EMPTY_REPO_SEED_PATH,
 } from '../code-management-defaults.constants';
-import { AzureReposRequestHelper } from './azure-repos-request-helper';
+import {
+    AZURE_DEVOPS_AUTH_HEADERS,
+    AzureReposRequestHelper,
+} from './azure-repos-request-helper';
 import {
     AZURE_FILE_DIFF_TIMEOUT_MS,
     createFilePatchYielding,
@@ -1497,6 +1500,8 @@ export class AzureReposService implements Omit<
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
         prNumber: number;
+        /** Throw a failed listing instead of answering null, as the other platforms do. */
+        failOnError?: boolean;
     }): Promise<any[] | null> {
         try {
             const { organizationAndTeamData, repository, prNumber } = params;
@@ -1555,6 +1560,7 @@ export class AzureReposService implements Omit<
                 error,
                 metadata: { params },
             });
+            if (params.failOnError) throw error;
             return null;
         }
     }
@@ -1630,7 +1636,8 @@ export class AzureReposService implements Omit<
             }
 
             // Every push is an iteration that keeps its own source commit and
-            // merge base, so the earlier head is still readable after a rebase.
+            // merge base, so the earlier head is still readable after a rebase,
+            // and neither `baseBranch` nor `baseSha` is needed (#2872).
             const iterations = await this.azureReposRequestHelper.getIterations(
                 {
                     orgName,
@@ -2371,6 +2378,8 @@ export class AzureReposService implements Omit<
         commentId: number;
         body: string;
         threadId?: number;
+        /** Throw the failure (with its HTTP status) instead of answering null. */
+        failOnError?: boolean;
     }): Promise<any | null> {
         try {
             const {
@@ -2409,6 +2418,7 @@ export class AzureReposService implements Omit<
                 error,
                 metadata: { params },
             });
+            if (params.failOnError) throw error;
             return null;
         }
     }
@@ -2727,6 +2737,7 @@ export class AzureReposService implements Omit<
                 headers: {
                     'Authorization': `Basic ${Buffer.from(`:${decrypt(token)}`).toString('base64')}`,
                     'Content-Type': 'application/json',
+                    ...AZURE_DEVOPS_AUTH_HEADERS,
                 },
             });
 
@@ -3250,7 +3261,9 @@ export class AzureReposService implements Omit<
                 });
 
                 if (!res.success) {
-                    throw new BadRequestException(res.status);
+                    throw new BadRequestException(
+                        'Azure DevOps shows no repositories this token can read in the organization. Check the organization name and that the token has the Code (Read) scope.',
+                    );
                 }
             }
 
@@ -3363,54 +3376,40 @@ export class AzureReposService implements Omit<
         return user ?? null;
     }
 
+    /**
+     * Whether the token reads a repository in the organization. A host error
+     * is thrown, not read as "no repositories": the link words what Azure
+     * DevOps said (a refused token, an unknown organization).
+     */
     private async checkRepositoryPermissions(params: {
         token: string;
         orgUrl: string;
         orgName: string;
     }) {
-        try {
-            const projects = await this.azureReposRequestHelper.getProjects({
-                orgName: params.orgName,
-                token: params.token,
-            });
+        const projects = await this.azureReposRequestHelper.getProjects({
+            orgName: params.orgName,
+            token: params.token,
+        });
 
-            const repositories = [];
-
-            for (const project of projects) {
-                const prjectRepositories =
-                    await this.azureReposRequestHelper.getRepositories({
-                        orgName: params.orgName,
-                        token: params.token,
-                        projectId: project.id,
-                    });
-
-                repositories.push(...prjectRepositories);
-            }
-
-            if (repositories.length === 0) {
+        for (const project of projects) {
+            const projectRepositories =
+                await this.azureReposRequestHelper.getRepositories({
+                    orgName: params.orgName,
+                    token: params.token,
+                    projectId: project.id,
+                });
+            if (projectRepositories?.length) {
                 return {
-                    success: false,
-                    status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
+                    success: true,
+                    status: CreateAuthIntegrationStatus.SUCCESS,
                 };
             }
-
-            return {
-                success: true,
-                status: CreateAuthIntegrationStatus.SUCCESS,
-            };
-        } catch (error) {
-            this.logger.error({
-                message:
-                    'Failed to list repositories when creating integration',
-                context: this.checkRepositoryPermissions.name,
-                error: error,
-                metadata: { params },
-            });
-            return {
-                success: false,
-                status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
-            };
         }
+
+        return {
+            success: false,
+            status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
+        };
     }
 
     async handleIntegration(
@@ -6753,7 +6752,13 @@ export class AzureReposService implements Omit<
                 ref: pr?.sourceRefName?.replace('refs/heads/', ''),
                 sha: pr?.lastMergeSourceCommit?.commitId ?? '',
                 repo: {
-                    id: pr?.repository?.id ?? '',
+                    // A PR from a fork names its source repository in forkSource: the
+                    // head repo is then not the target's (the Runtime's fork policy reads it).
+                    id:
+                        (pr as { forkSource?: { repository?: { id?: string } } })
+                            ?.forkSource?.repository?.id ??
+                        pr?.repository?.id ??
+                        '',
                     name: pr?.repository?.name ?? '',
                     defaultBranch: pr?.repository?.defaultBranch ?? '',
                     fullName: `${pr?.repository?.name ?? ''}/${pr?.sourceRefName?.replace('refs/heads/', '')}`,

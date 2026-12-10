@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, LessThan, EntityManager } from 'typeorm';
+import { Repository, LessThan, EntityManager, In } from 'typeorm';
 
 import { createLogger } from '@libs/core/log/logger';
 import { OutboxMessage } from '../../domain/interfaces/outbox-message.interface';
@@ -25,6 +25,15 @@ export class OutboxMessageRepository implements IOutboxMessageRepository {
         @InjectRepository(OutboxMessageModel)
         private readonly repository: Repository<OutboxMessageModel>,
     ) {}
+
+    /** Writes all messages and their envelope ids in one product-database transaction. */
+    async createBatch(messages: OutboxMessage[]): Promise<OutboxMessageModel[]> {
+        return this.repository.manager.transaction(async (manager) => {
+            const saved: OutboxMessageModel[] = [];
+            for (const message of messages) saved.push(await this.create(message, manager));
+            return saved;
+        });
+    }
 
     async create(
         message: OutboxMessage,
@@ -295,6 +304,30 @@ export class OutboxMessageRepository implements IOutboxMessageRepository {
         } catch (error) {
             this.logger.error({
                 message: 'Failed to delete old outbox messages',
+                context: OutboxMessageRepository.name,
+                error,
+            });
+            throw error;
+        }
+    }
+
+    async deleteUnsentOlderThan(date: Date): Promise<number> {
+        try {
+            // A message due later (nextAttemptAt) is a scheduled publish and
+            // stays, however old the row is.
+            const result = await this.repository.delete({
+                status: In([
+                    OutboxStatus.READY,
+                    OutboxStatus.PROCESSING,
+                    OutboxStatus.FAILED,
+                ]),
+                updatedAt: LessThan(date),
+                nextAttemptAt: LessThan(date),
+            });
+            return result.affected || 0;
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to delete unsent outbox messages',
                 context: OutboxMessageRepository.name,
                 error,
             });

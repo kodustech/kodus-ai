@@ -5,15 +5,6 @@
     "compilerOptions": {
         "builder": "webpack",
         "typeCheck": false,
-        "plugins": [
-            {
-                "name": "@nestjs/swagger/plugin",
-                "options": {
-                    "classValidatorShim": true,
-                    "introspectComments": true
-                }
-            }
-        ],
         "webpackConfigPath": "webpack.config.js",
         "deleteOutDir": true,
         "webpack": true,
@@ -105,6 +96,46 @@
                         "outDir": "dist/apps/mcp-manager/config"
                     }
                 ]
+            }
+        },
+        "runtime-worker": {
+            "type": "application",
+            "root": "apps/runtime",
+            "entryFile": "worker/main",
+            "sourceRoot": "apps/runtime/src",
+            "compilerOptions": {
+                "tsConfigPath": "apps/runtime/tsconfig.json",
+                "deleteOutDir": false
+            }
+        },
+        "runtime-hub": {
+            "type": "application",
+            "root": "apps/runtime",
+            "entryFile": "hub/main",
+            "sourceRoot": "apps/runtime/src",
+            "compilerOptions": {
+                "tsConfigPath": "apps/runtime/tsconfig.json",
+                "deleteOutDir": false
+            }
+        },
+        "runtime-preview-edge": {
+            "type": "application",
+            "root": "apps/runtime",
+            "entryFile": "edge/main",
+            "sourceRoot": "apps/runtime/src",
+            "compilerOptions": {
+                "tsConfigPath": "apps/runtime/tsconfig.json",
+                "deleteOutDir": false
+            }
+        },
+        "runtime-fleet": {
+            "type": "application",
+            "root": "apps/runtime",
+            "entryFile": "fleet/main",
+            "sourceRoot": "apps/runtime/src",
+            "compilerOptions": {
+                "tsConfigPath": "apps/runtime/tsconfig.json",
+                "deleteOutDir": false
             }
         }
     }

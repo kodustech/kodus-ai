@@ -68,6 +68,7 @@ const build = (
         attributeLegacySeatsBeforeAdding: jest
             .fn()
             .mockResolvedValue(undefined),
+        handOverReservedPlan: jest.fn().mockResolvedValue(undefined),
         ensurePrimary: jest
             .fn()
             .mockResolvedValue(
@@ -281,6 +282,51 @@ describe('CreateIntegrationUseCase — connections', () => {
                 reconnect.connectionBilling.ensurePrimary,
             ).not.toHaveBeenCalled();
         });
+
+        it.each([
+            ['beside another connection', [{ uuid: 'gh-other' }]],
+            ['as the only one', []],
+        ])(
+            'hands a held plan to the connection once it is added %s',
+            async (_case, workspaceConnections) => {
+                const { useCase, connectionBilling, codeManagementService } =
+                    build({ workspaceConnections });
+
+                await useCase.execute({
+                    integrationType: 'github',
+                    newConnection: true,
+                    organizationAndTeamData: { teamId: TEAM },
+                });
+
+                expect(
+                    connectionBilling.handOverReservedPlan.mock.calls,
+                ).toEqual([[{ organizationId: ORG, teamId: TEAM }]]);
+                expect(
+                    connectionBilling.handOverReservedPlan.mock
+                        .invocationCallOrder[0],
+                ).toBeGreaterThan(
+                    codeManagementService.createAuthIntegration.mock
+                        .invocationCallOrder[0],
+                );
+            },
+        );
+
+        it('hands nothing over on a reconnect', async () => {
+            const { useCase, connectionBilling } = build({
+                existingConnection: { uuid: 'gh-a' },
+                workspaceConnections: [{ uuid: 'gh-a' }],
+            });
+
+            await useCase.execute({
+                integrationType: 'github',
+                connectionId: 'gh-a',
+                organizationAndTeamData: { teamId: TEAM },
+            });
+
+            expect(
+                connectionBilling.handOverReservedPlan,
+            ).not.toHaveBeenCalled();
+        });
     });
 
     describe('self-hosted seats from before connections', () => {
@@ -317,22 +363,35 @@ describe('CreateIntegrationUseCase — connections', () => {
         });
     });
 
-    it('refuses another connection while the workspace reviews all repositories of its connection', async () => {
+    it('allows adding another connection even while an existing one reviews all its repositories', async () => {
         const { useCase, codeManagementService } = build({
             workspaceConnections: [{ uuid: 'gh-a' }],
             selectionMode: 'all',
         });
 
-        await expect(
-            useCase.execute({
-                integrationType: 'gitlab',
+        const result = await useCase.execute({
+            integrationType: 'gitlab',
+            newConnection: true,
+            organizationAndTeamData: { teamId: TEAM },
+        });
+        expect(codeManagementService.createAuthIntegration).toHaveBeenCalledTimes(
+            1,
+        );
+        expect(codeManagementService.createAuthIntegration).toHaveBeenCalledWith(
+            expect.objectContaining({
                 newConnection: true,
-                organizationAndTeamData: { teamId: TEAM },
+                organizationAndTeamData: {
+                    organizationId: ORG,
+                    teamId: TEAM,
+                },
             }),
-        ).rejects.toBeInstanceOf(BadRequestException);
-        expect(
-            codeManagementService.createAuthIntegration,
-        ).not.toHaveBeenCalled();
+            'gitlab',
+        );
+        expect(result).toEqual({
+            success: true,
+            status: 'SUCCESS',
+            integrationId: 'new-conn',
+        });
     });
 
     it('adds a new GitHub connection when the sealed authorization asked for one, whatever the request says', async () => {

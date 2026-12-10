@@ -26,7 +26,7 @@ const REPO_ROOT = join(__dirname, '..', '..');
 // "Kodus-shaped" and therefore candidates to be in the schema. Anything
 // else from the grep (NODE_ENV, PATH, JEST_WORKER_ID, etc) is ignored.
 const KODUS_PREFIX_RE =
-    /^(API_|WEB_|KODUS_|GLOBAL_|GITHUB_|GITLAB_|BITBUCKET_|AZURE_|FORGEJO_|RABBIT|WORKFLOW_|AST_|ANALYTICS_|MCP_|METRICS_|REVIEW_|WEBHOOK_|MONGODB_|DATABASE_|SANDBOX_|LANGFUSE_|PYROSCOPE_|RESEND_|N8N_|CODE_MANAGEMENT_|NEXTAUTH_|RUN_)/;
+    /^(API_|WEB_|KODUS_|GLOBAL_|GITHUB_|GITLAB_|BITBUCKET_|AZURE_|FORGEJO_|RABBIT|WORKFLOW_|AST_|ANALYTICS_|MCP_|METRICS_|REVIEW_|WEBHOOK_|MONGODB_|DATABASE_|SANDBOX_|LANGFUSE_|PYROSCOPE_|RESEND_|N8N_|CODE_MANAGEMENT_|NEXTAUTH_|RUN_|RUNTIME_)/;
 
 // Names that match these patterns are deliberately NOT in the schema.
 // Grouped by reason so the gate's failure message can point reviewers at
@@ -50,6 +50,11 @@ const ALLOWLIST: Array<{ pattern: RegExp; reason: string }> = [
         // *_TEST_* vars are read by scripts/dev/test-emails.ts and similar
         // local test helpers, not by the runtime.
         pattern: /_TEST_/,
+        reason: 'test/dev fixtures (local-only helpers)',
+    },
+    {
+        // Local integration test fixture keys in claim-secret-tokens.integration.spec.ts.
+        pattern: /^API_(?:ROLE|SECRET)_ID_FILE$/,
         reason: 'test/dev fixtures (local-only helpers)',
     },
     {
@@ -81,6 +86,39 @@ const ALLOWLIST: Array<{ pattern: RegExp; reason: string }> = [
         // runtime config, so they don't belong in .env.schema.
         pattern: /^(GITHUB_OUTPUT|GITHUB_ENV|GITHUB_STATE|GITHUB_STEP_SUMMARY|GITHUB_PATH|GITHUB_WORKSPACE|RUNNER_TEMP)$/,
         reason: 'GitHub Actions workflow plumbing (inline node in *.yml), not a Kodus env var',
+    },
+    {
+        // Kody Runtime integration specs (*.integration.spec.ts in apps/runtime
+        // and libs/runtime): opt-in fixtures pointing at a local Postgres,
+        // Mongo, OpenBao, S3 or RabbitMQ. Never read by a running service.
+        pattern: /^RUNTIME_(IT|RETRY_IT)_/,
+        reason: 'Kody Runtime integration-spec fixtures (test-only)',
+    },
+    {
+        // Opt-in switches of the Runtime's live specs against a real provider
+        // (agent37-provider.live.spec.ts).
+        pattern: /^RUNTIME_[A-Z0-9_]+_LIVE_(TEST|BASE)$/,
+        reason: 'Kody Runtime live-spec opt-in (test-only)',
+    },
+    {
+        // The Runtime's dev and e2e harnesses, not its services: the fake cell
+        // (apps/runtime/src/fake-cell, RUNTIME_CELL_* and RUNTIME_FAKE_*), the e2e
+        // trigger and readers (apps/runtime/src/e2e), and a fixture name in
+        // config-boundary.spec.ts. The hub's RUNTIME_CELL_TOKENS is declared.
+        pattern: /^RUNTIME_(CELL_(CA|CERT|ID|KEY|OWNER|TOKEN)|FAKE_[A-Z0-9_]+|HUB_WS_URL|METRICS_URLS|EVIDENCE_RETENTION_DAYS|DATABASE_READ_URL|CRON_X)$/,
+        reason: 'Kody Runtime fake-cell / e2e harness (not a service setting)',
+    },
+    {
+        // scripts/runtime/backfill-runtime-mongo.ts, a one-off operator script.
+        pattern: /^RUNTIME_BACKFILL_/,
+        reason: 'one-off Kody Runtime backfill script input',
+    },
+    {
+        // Values the release workflow passes between its own steps (ECR
+        // repositories, the infra tfvars path, the release switch), read by
+        // inline node in .github/workflows/*.yml. CI plumbing, not app config.
+        pattern: /^RUNTIME_((FLEET|HUB|WORKER)_ECR_REPOSITORY|INFRA_TFVARS_PATH|RELEASE_ENABLED)$/,
+        reason: 'Kody Runtime release workflow plumbing (*.yml), not a service setting',
     },
 ];
 

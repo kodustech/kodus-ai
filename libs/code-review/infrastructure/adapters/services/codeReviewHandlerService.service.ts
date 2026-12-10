@@ -2,6 +2,10 @@
  * @license
  * Kodus Tech. All rights reserved.
  */
+import {
+    readyForHumanReview,
+    humanReviewCandidate,
+} from '@libs/code-review/domain/approval/ready-for-human-review';
 
 import type { RequestedReviewMode } from '@libs/code-review/domain/review-mode';
 import type { ReviewCommandAccess } from '@libs/platform/application/services/commenter-access';
@@ -368,13 +372,33 @@ export class CodeReviewHandlerService {
             }
 
             const finalStatus = classifiedStatus;
+            const humanReview =
+                readyForHumanReview(classifiedResult) ??
+                (classifiedStatus.status === AutomationStatus.SKIPPED
+                    ? result.rebasedHumanReview
+                    : undefined);
+            const candidate =
+                classifiedStatus.status === AutomationStatus.SUCCESS &&
+                result.unresolvedHumanReview &&
+                humanReviewCandidate(classifiedResult);
 
             return {
                 lastAnalyzedCommit: result?.lastAnalyzedCommit,
+                // The base commit the review read the PR against, as
+                // ResolveConfigStage filled it in; a rebase reads the earlier
+                // diff against it (#2872).
+                reviewedBaseSha: result?.pullRequest?.base?.sha || undefined,
                 commentId: result?.initialCommentData?.commentId,
                 noteId: result?.initialCommentData?.noteId,
                 threadId: result?.initialCommentData?.threadId,
                 automaticReviewStatus: result?.automaticReviewStatus,
+                humanReview,
+                pendingHumanReview: candidate
+                    ? { ...candidate, ...result.unresolvedHumanReview }
+                    : undefined,
+                unchangedReviewedHead:
+                    classifiedStatus.status === AutomationStatus.SKIPPED &&
+                    result.unchangedReviewedHead === true,
                 approvalDecision: result?.approvalDecision,
                 approvalRisk: result?.approvalRisk,
                 riskAssessment: result?.riskAssessment,

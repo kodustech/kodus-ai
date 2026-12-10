@@ -1,0 +1,70 @@
+import { z } from 'zod';
+
+/**
+ * A machine size: the memory (MB) and whole CPUs every build and service of
+ * a claim's workload gets. The environment's setting chooses one of the
+ * presets (absent: the cell's default size); the hub sends it in
+ * claim.acquire, and the cell refuses a size above the largest it grants
+ * (blocker resources/size_unavailable). The bounds only keep the numbers
+ * sane: what a claim can get is the cell's own maximum.
+ */
+export const MACHINE_SIZE_LIMITS = {
+    memoryMb: { min: 512, max: 262_144 },
+    cpus: { min: 1, max: 64 },
+} as const;
+
+export const MachineSizeSchema = z.strictObject({
+    memoryMb: z.number().int().min(MACHINE_SIZE_LIMITS.memoryMb.min).max(MACHINE_SIZE_LIMITS.memoryMb.max),
+    cpus: z.number().int().min(MACHINE_SIZE_LIMITS.cpus.min).max(MACHINE_SIZE_LIMITS.cpus.max),
+});
+
+export type MachineSize = z.infer<typeof MachineSizeSchema>;
+
+/** The sizes an environment can choose (Agent37 VM shapes: S, M, L, XL); none chosen is the cell's default. */
+export const MACHINE_SIZE_PRESETS = ['small', 'medium', 'large', 'xlarge'] as const;
+export type MachineSizePreset = (typeof MACHINE_SIZE_PRESETS)[number];
+
+export const MACHINE_SIZES: Readonly<Record<MachineSizePreset, MachineSize>> = {
+    small: { memoryMb: 8_192, cpus: 4 },
+    medium: { memoryMb: 16_384, cpus: 4 },
+    large: { memoryMb: 32_768, cpus: 4 },
+    xlarge: { memoryMb: 65_536, cpus: 8 },
+};
+
+export interface MachineSizePricingTier {
+    /** Short display label shown in UI (S, M, L, XL). */
+    label: 'S' | 'M' | 'L' | 'XL';
+    /** Included disk size in GB on Agent37. */
+    diskGb: number;
+    /** Customer rate per VM-minute in USD (billed by the second). */
+    usdPerVmMinute: number;
+    /** Allowance consumption multiplier relative to S (1x / 2x / 3x / 6x). */
+    multiplier: number;
+}
+
+export const MACHINE_SIZE_PRICING: Readonly<Record<MachineSizePreset, MachineSizePricingTier>> = {
+    small: { label: 'S', diskGb: 6, usdPerVmMinute: 0.001, multiplier: 1 },
+    medium: { label: 'M', diskGb: 12, usdPerVmMinute: 0.002, multiplier: 2 },
+    large: { label: 'L', diskGb: 24, usdPerVmMinute: 0.003, multiplier: 3 },
+    xlarge: { label: 'XL', diskGb: 48, usdPerVmMinute: 0.006, multiplier: 6 },
+};
+
+/** Monthly included VM-minutes (at S 1x rate) before prepaid USD balance is drawn. */
+export const INCLUDED_MACHINE_MINUTES_PER_MONTH = {
+    freeOrg: 500,
+    teamsPerSeat: 1_000,
+    enterprisePerSeat: 2_000,
+} as const;
+
+export const isMachineSizePreset = (v: unknown): v is MachineSizePreset => typeof v === 'string' && (MACHINE_SIZE_PRESETS as readonly string[]).includes(v);
+
+/** The size a preset asks for; none (null or absent) asks none, so the cell's default applies. */
+export function machineSizeOf(preset: MachineSizePreset | null | undefined): MachineSize | undefined {
+    return preset ? { ...MACHINE_SIZES[preset] } : undefined;
+}
+
+/** A size fits a maximum when neither its memory nor its CPUs are above it. */
+export const fitsWithin = (size: MachineSize, max: MachineSize): boolean => size.memoryMb <= max.memoryMb && size.cpus <= max.cpus;
+
+/** A size as the cell names it in its refusals (driver.ClaimSize.String): "16384 MB / 8 CPUs". */
+export const describeMachineSize = (s: MachineSize): string => `${s.memoryMb} MB / ${s.cpus} CPUs`;

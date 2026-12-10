@@ -86,6 +86,57 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         stage = module.get<CreateFileCommentsStage>(CreateFileCommentsStage);
     });
 
+    it('stamps each saved suggestion with the execution that produced it (#2412)', async () => {
+        const ctx = baseContext({
+            validSuggestions: [],
+            discardedSuggestions: [{ id: 'd1', relevantFile: 'src/foo.ts' }],
+            pipelineMetadata: { lastExecution: { uuid: 'exec-1' } },
+        } as any);
+        mockSuggestionService.extractRepriorizedSuggestions.mockReturnValue({
+            repriorizedSuggestions: [],
+            filteredDiscardedSuggestions: [
+                { id: 'd1', relevantFile: 'src/foo.ts' },
+            ],
+        });
+
+        await stage.execute(ctx);
+
+        const callArgs =
+            mockPullRequestService.aggregateAndSaveDataStructure.mock.calls[0];
+        expect(callArgs[4]).toEqual([
+            { id: 'd1', relevantFile: 'src/foo.ts', executionId: 'exec-1' },
+        ]);
+    });
+
+    it.each([
+        [null, false],
+        [{ uuid: 'pr-1' }, true],
+    ])(
+        'records whether the save stored the findings (save returned %j)',
+        async (saved, expected) => {
+            mockPullRequestService.aggregateAndSaveDataStructure.mockResolvedValue(
+                saved,
+            );
+            const result = await stage.execute(
+                baseContext({ validSuggestions: [] } as any),
+            );
+            expect(result.fileSuggestionsSaved).toBe(expected);
+        },
+    );
+
+    it('records the findings as not stored when a file write was rejected', async () => {
+        mockPullRequestService.aggregateAndSaveDataStructure.mockImplementation(
+            async (...args: any[]) => {
+                args[9]?.onWriteErrors?.(1);
+                return { uuid: 'pr-1' };
+            },
+        );
+        const result = await stage.execute(
+            baseContext({ validSuggestions: [] } as any),
+        );
+        expect(result.fileSuggestionsSaved).toBe(false);
+    });
+
     it('persists changedFiles even when there are no valid AND no discarded suggestions', async () => {
         // The bug: this exact combination (both arrays empty) used to skip
         // the save call entirely and leave files: [] in the document.
@@ -116,7 +167,9 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         expect(orgAndTeam.organizationId).toBe('org-A');
         // The pull request here is the one the review started with: the save
         // keeps a close or merge stored while it ran.
-        expect(callArgs[9]).toEqual({ keepStoredState: true });
+        expect(callArgs[9]).toEqual(
+            expect.objectContaining({ keepStoredState: true }),
+        );
 
         // An empty (not missing) lineComments is what lets
         // RequestChangesOrApproveStage approve a clean PR.
@@ -197,7 +250,7 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         );
         const ctx = baseContext({
             errors: [],
-            codeReviewConfig: {},
+            codeReviewConfig: {} as never,
             validSuggestions: [
                 {
                     relevantFile: 'src/foo.ts',

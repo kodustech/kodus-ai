@@ -16,7 +16,7 @@ Thank you for your interest in contributing to Kodus! This document provides gui
 ## Prerequisites
 
 Before you begin, ensure you have the following installed:
-- Node.js 22.x
+- Node.js 24.x (see `.nvmrc`)
 - Docker
 - Yarn or NPM
 - Git
@@ -105,7 +105,7 @@ The repository is organized as a monorepo:
 ## Code Conventions
 
 - Follow TypeScript best practices
-- Use ESLint and Prettier for code formatting
+- Use oxlint (`pnpm run lint`) and Prettier for code formatting
 - Write meaningful comments and documentation
 - Follow SOLID principles
 - Use dependency injection where appropriate

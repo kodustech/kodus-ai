@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@components/ui/button";
 import { Card, CardHeader } from "@components/ui/card";
 import {
@@ -15,7 +15,6 @@ import { magicModal } from "@components/ui/magic-modal";
 import { Switch } from "@components/ui/switch";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { createCodeManagementIntegration } from "@services/codeManagement/fetch";
-import { AxiosError } from "axios";
 import { SaveIcon } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import { GitTokenDocs } from "src/core/components/system/git-token-docs";
@@ -28,6 +27,7 @@ import {
     DialogTitle,
 } from "src/core/components/ui/dialog";
 import { AuthMode, PlatformType } from "src/core/types";
+import { reportIntegrationLinkError } from "src/core/utils/extract-error-message";
 import { z } from "zod";
 
 const tokenFormSchema = z.object({
@@ -57,8 +57,19 @@ export const GitlabTokenModal = (props: {
         },
     });
 
+    // Fields stay editable while a link is pending; a refusal that lands
+    // after an edit answers a submission no longer shown.
+    const editsRef = useRef(0);
+    useEffect(() => {
+        const subscription = form.watch(() => {
+            editsRef.current += 1;
+        });
+        return () => subscription.unsubscribe();
+    }, [form]);
+
     const submit = async (data: z.infer<typeof tokenFormSchema>) => {
         magicModal.lock();
+        const submittedAt = editsRef.current;
 
         try {
             await createCodeManagementIntegration({
@@ -74,13 +85,11 @@ export const GitlabTokenModal = (props: {
             magicModal.hide(true);
         } catch (error) {
             magicModal.unlock();
+            if (editsRef.current !== submittedAt) return;
 
-            if (error instanceof AxiosError && error.status === 400) {
-                form.setError("token", {
-                    type: "custom",
-                    message: "Invalid Token",
-                });
-            }
+            reportIntegrationLinkError(error, (message) =>
+                form.setError("token", { type: "custom", message }),
+            );
         }
     };
 

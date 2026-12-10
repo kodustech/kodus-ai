@@ -21,6 +21,7 @@ const build = (resolved: {
 }) => {
     const provider = {
         getRepositoryContentFile: jest.fn().mockResolvedValue({ ok: true }),
+        getDefaultBranchHead: jest.fn(),
         getRepositories: jest.fn().mockResolvedValue([]),
     };
     const getCodeManagementService = jest.fn().mockReturnValue(provider);
@@ -79,6 +80,54 @@ describe('CodeManagementService — connection routing', () => {
                 teamId: 'team-1',
                 integrationId: 'gl-b',
             },
+        });
+    });
+
+    it('routes the Runtime default-branch read by repository ID and full name', async () => {
+        const { service, provider, resolveCodeManagementConnection } = build({
+            integration: { uuid: 'gh-b', platform: PlatformType.GITHUB },
+            platform: PlatformType.GITHUB, ambiguous: false,
+        });
+        const repository = { id: '22', owner: 'second', name: 'shop' };
+        await service.getDefaultBranchHead({ organizationAndTeamData: orgTeam(), repository });
+        expect(resolveCodeManagementConnection).toHaveBeenCalledWith(orgTeam(), expect.objectContaining({
+            repository: { id: '22', name: 'shop', fullName: 'second/shop', fullNameFromOwner: true },
+        }));
+        expect(provider.getDefaultBranchHead).toHaveBeenCalledWith({
+            organizationAndTeamData: { ...orgTeam(), integrationId: 'gh-b' }, repository,
+        });
+    });
+
+    it('routes by owner and name when the caller has no full name', async () => {
+        const { service, provider, resolveCodeManagementConnection } = build({
+            integration: { uuid: 'gh-b', platform: PlatformType.GITHUB },
+            platform: PlatformType.GITHUB,
+            ambiguous: false,
+        });
+        const params = {
+            organizationAndTeamData: orgTeam(),
+            repository: { id: '22', owner: 'second', name: 'shop' },
+            file: {},
+            pullRequest: {},
+        };
+
+        await service.getRepositoryContentFile(params);
+
+        expect(resolveCodeManagementConnection).toHaveBeenCalledWith(
+            orgTeam(),
+            {
+                platform: undefined,
+                repository: {
+                    id: '22',
+                    name: 'shop',
+                    fullName: 'second/shop',
+                    fullNameFromOwner: true,
+                },
+            },
+        );
+        expect(provider.getRepositoryContentFile).toHaveBeenCalledWith({
+            ...params,
+            organizationAndTeamData: { ...orgTeam(), integrationId: 'gh-b' },
         });
     });
 

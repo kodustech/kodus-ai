@@ -1,0 +1,84 @@
+import { SuiteCatalogUseCases } from '../application/use-cases/suite-catalog.use-cases';
+const user = { uuid: 'owner', organization: { uuid: 'org' } } as never;
+const env = {
+    organizationId: 'org',
+    environmentId: 'env',
+    repositoryId: 'repo',
+};
+const create = jest.fn();
+const catalog = new SuiteCatalogUseCases(
+    { get: async () => env } as never,
+    { ensure: jest.fn() } as never,
+    undefined as never,
+    {
+        specVersion: async () => ({ version: 0 }),
+        flowVersion: async () => 2,
+    } as never,
+    { create } as never,
+    {
+        getDefaultBranchHead: async () => ({ status: 'ok', sha: 'abc' }),
+        readFileAtCommit: async () => null,
+        listFilesAtCommit: async () => ['tests/e2e/cart/test_login.py', 'tests/unit/test_cart.py'],
+    } as never,
+    { get: async () => null } as never,
+);
+const input = {
+    repositoryId: 'repo',
+    spec: 'checkout',
+    requestId: 'b121c8e7-ead2-40f4-a8e1-b949e89866a0',
+    state: 'quarantined',
+    expectedVersion: 0,
+    reason: 'unstable',
+};
+it('queues a toggle under the authenticated actor', async () => {
+    await catalog.change(user, 'env', 'toggle', input);
+    expect(create.mock.calls[0][0].payload.payload).toMatchObject({
+        actor: 'owner',
+        organizationId: 'org',
+        environmentId: 'env',
+        requestId: input.requestId,
+        mutation: { kind: 'toggle', expectedVersion: 0 },
+    });
+});
+it('rejects a supplied actor, another repository and a foreign environment', async () => {
+    await expect(
+        catalog.change(user, 'env', 'toggle', { ...input, actor: 'other' }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+        catalog.change(user, 'env', 'toggle', {
+            ...input,
+            repositoryId: 'other',
+        }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+        catalog.list(
+            { organization: { uuid: 'other' } } as never,
+            'env',
+            'flows',
+            {},
+        ),
+    ).rejects.toMatchObject({ status: 404 });
+});
+
+it('reports an already stale version before queuing the change', async () => {
+    await expect(
+        catalog.change(user, 'env', 'delete', { version: 1 }, input.requestId),
+    ).rejects.toMatchObject({ status: 409 });
+});
+
+it('queues discovered specs and flows at the default branch commit', async () => {
+    const result = await catalog.sync(user, 'env');
+    expect(result).toMatchObject({
+        state: 'requested',
+        discoveredSpecs: 1,
+        discoveredFlows: 1,
+    });
+    const path = 'tests/e2e/cart/test_login.py';
+    expect(create.mock.lastCall[0].payload.payload.mutation).toEqual({
+        kind: 'sync',
+        repositoryId: 'repo',
+        sha: 'abc',
+        specs: [path],
+        flows: [{ name: 'Cart', specs: [path] }],
+    });
+});

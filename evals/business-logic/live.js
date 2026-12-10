@@ -63,6 +63,9 @@ const result = spawnSync(
             ...process.env,
             RUN_BR_EVAL: '1',
             API_NODE_ENV: 'test',
+            // Nest 12 is ESM-only; jest's require(esm) needs the VM modules API.
+            NODE_OPTIONS:
+                `${process.env.NODE_OPTIONS || ''} --experimental-vm-modules`.trim(),
             EVAL_MODEL: String(args.model),
         },
     },

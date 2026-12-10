@@ -131,6 +131,13 @@ export function firewallReasonFrom(
     return /Could not resolve host/i.test(text) ? undefined : 'unreachable';
 }
 
+/**
+ * The E2B timeout a `Sandbox.connect` sets. Sent explicitly: e2b >= 2.51 no
+ * longer presets 5 minutes on connect and leaves the value to the API's
+ * default instead.
+ */
+export const E2B_CONNECT_TIMEOUT_MS = 300_000;
+
 const TIMEOUTS = {
     // Shallow `git fetch` of the PR head / base branch. Kept at 5 min: the
     // largest repositories need it on a healthy path, and lowering it would
@@ -512,7 +519,7 @@ export function buildE2BRemoteCommands(
 /** Standalone so `syncE2BSandboxRepo` (reconnect path) and the instance
  *  method (create path) can never drift — same reasoning as
  *  `buildE2BRemoteCommands` above. */
-function resolvePrRefspec(
+export function resolvePrRefspec(
     platform: PlatformType,
     prNumber: number,
     cloneUrl: string,
@@ -1386,7 +1393,10 @@ export class E2BSandboxService implements ISandboxProvider {
             context: E2BSandboxService.name,
             metadata: { sandboxId },
         });
-        return Sandbox.connect(sandboxId, { apiKey });
+        return Sandbox.connect(sandboxId, {
+            apiKey,
+            timeoutMs: E2B_CONNECT_TIMEOUT_MS,
+        });
     }
 
     private async installDependencies(sandbox: Sandbox): Promise<void> {
@@ -1712,8 +1722,10 @@ export class E2BSandboxService implements ISandboxProvider {
                     lifecycle: { onTimeout: 'pause', autoResume: true }, // SBX-03: pause not kill; autoResume must be explicit
                     // envd (which runs commands as any user, root included)
                     // answers only with the access token the SDK holds, so
-                    // a process inside the sandbox cannot use it. SDK
-                    // default, pinned because the privilege drop relies on it.
+                    // a process inside the sandbox cannot use it. The privilege
+                    // drop relies on it. Since e2b 2.51 every sandbox is created
+                    // secured (v2 endpoint) and this option is deprecated and
+                    // ignored; kept so a downgrade cannot silently lose it.
                     secure: true,
                 });
                 return { sandbox, usedTemplate: true };

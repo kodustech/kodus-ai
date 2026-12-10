@@ -9,6 +9,7 @@ import { IParametersService } from '@libs/organization/domain/parameters/contrac
 import { PARAMETERS_SERVICE_TOKEN } from '@libs/organization/domain/parameters/contracts/parameters.service.contract';
 
 import { DeleteIntegrationUseCase } from './delete-integration.use-case';
+import { NEXT_CONNECTION } from '@libs/platform/application/services/billing/connection-billing.service';
 import {
     IKodyRulesService,
     KODY_RULES_SERVICE_TOKEN,
@@ -50,6 +51,8 @@ export class DeleteIntegrationAndRepositoriesUseCase {
         organizationId: string;
         teamId: string;
         connectionId?: string;
+        /** Where the workspace plan goes; see `DeleteIntegrationUseCase`. */
+        workspacePlanTo?: string;
     }): Promise<void> {
         const { organizationId, teamId } = params;
 
@@ -74,6 +77,19 @@ export class DeleteIntegrationAndRepositoriesUseCase {
         if (!params.connectionId && connections.length > 1) {
             throw new BadRequestException(
                 'This workspace has several Git connections: choose the one to reset.',
+            );
+        }
+        if (
+            params.workspacePlanTo != null &&
+            params.workspacePlanTo !== NEXT_CONNECTION &&
+            !connections.some(
+                (c) =>
+                    c.uuid === params.workspacePlanTo &&
+                    c.uuid !== connection?.uuid,
+            )
+        ) {
+            throw new BadRequestException(
+                'The workspace plan can only go to another Git connection of this workspace.',
             );
         }
         const workspaceKeepsAConnection = connections.some(
@@ -117,6 +133,9 @@ export class DeleteIntegrationAndRepositoriesUseCase {
                     organizationId,
                     teamId,
                     ...(connection ? { connectionId: connection.uuid } : {}),
+                    ...(params.workspacePlanTo != null
+                        ? { workspacePlanTo: params.workspacePlanTo }
+                        : {}),
                 });
 
                 this.logger.log({

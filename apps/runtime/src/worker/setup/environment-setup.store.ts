@@ -1,0 +1,32 @@
+import { servingSetup } from '@libs/runtime/run/environment-setup';
+import type { EnvironmentSetupProgress, EnvironmentSetupRecord } from '@libs/runtime/run';
+
+export const ENVIRONMENT_SETUP_STORE = Symbol('ENVIRONMENT_SETUP_STORE');
+
+/** The latest setup of each environment (Environment Health reads it; a Run boots with its recipe). */
+export interface EnvironmentSetupStore {
+    getRevision?(environmentId: string, organizationId: string, key: string): Promise<EnvironmentSetupRecord | null>;
+    get(environmentId: string): Promise<EnvironmentSetupRecord | null>;
+    save(record: EnvironmentSetupRecord): Promise<void>;
+    /**
+     * Sets only the running boot's progress of that setup (key), outside the
+     * workflow's journal: a live view, best effort; the setup's own saves
+     * carry it from the boot's end.
+     */
+    saveProgress?(environmentId: string, key: string, progress: EnvironmentSetupProgress): Promise<void>;
+    /** A template build's setup record by its command key (template-routing-setup.store.ts); other stores have none. */
+    getTemplate?(key: string): Promise<EnvironmentSetupRecord | null>;
+}
+
+/** The Runtime Postgres store (runtime.runtime_environment_setups), one row per environment (the latest setup). */
+export { PgEnvironmentSetupStore } from '@libs/runtime/run/adapters/pg-environment-setup.store';
+
+
+export async function admittedSetup(store: Pick<EnvironmentSetupStore, 'get' | 'getRevision'>, environmentId: string, organizationId: string, key?: string) {
+    const current = servingSetup(await store.get(environmentId));
+    if (!key) return current?.organizationId === organizationId ? current : null;
+    if (current?.key === key && current.organizationId === organizationId && current.state === 'active') return current;
+    const record = await store.getRevision?.(environmentId,organizationId,key);
+    if (!record || record.organizationId !== organizationId || record.state !== 'active') throw new Error('Pinned environment setup is unavailable');
+    return record;
+}

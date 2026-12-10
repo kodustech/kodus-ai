@@ -713,7 +713,12 @@ export class CodeManagementService implements ICodeManagementService {
         params: any,
         type?: PlatformType,
     ): Promise<CreateAuthIntegrationResult> {
-        ({ type, params } = await this.route(params, type));
+        // A new connection is none of the workspace's: routing would name the
+        // platform's only connection, and the provider would rewrite it.
+        const addsConnection = params?.newConnection === true && !!type;
+        if (!addsConnection) {
+            ({ type, params } = await this.route(params, type));
+        }
 
         const codeManagementService =
             this.platformIntegrationFactory.getCodeManagementService(type);
@@ -1721,6 +1726,98 @@ export class CodeManagementService implements ICodeManagementService {
             .userCanWrite?.(params);
     }
 
+    /**
+     * The default branch head, or `undefined` when the platform has no way to
+     * read it here (the caller reports that as unsupported, not as missing).
+     */
+    async getDefaultBranchHead(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+    }): Promise<{ branch: string; sha: string } | null | undefined> {
+        const routed = await this.route(params);
+        const type = routed.type;
+        params = routed.params;
+        if (!type || !params.organizationAndTeamData.integrationId) {
+            return undefined;
+        }
+        const service =
+            this.platformIntegrationFactory.getCodeManagementService(type);
+        if (!service.getDefaultBranchHead) {
+            return undefined;
+        }
+        return service.getDefaultBranchHead(params);
+    }
+
+    /** The merge base and the commits `base` is ahead of `head` (compare API); `undefined` when the platform cannot say. */
+    async compareCommits(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        base: string;
+        head: string;
+    }): Promise<{ mergeBase: string; behindBy: number } | null | undefined> {
+        const routed = await this.route(params);
+        const type = routed.type;
+        params = routed.params;
+        if (!type || !params.organizationAndTeamData.integrationId) {
+            return undefined;
+        }
+        const service =
+            this.platformIntegrationFactory.getCodeManagementService(type);
+        if (!service.compareCommits) {
+            return undefined;
+        }
+        return service.compareCommits(params);
+    }
+
+    /** A file at an exact commit; `undefined` when the platform cannot read it here. */
+    async getFileContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        maxBytes: number;
+    }): Promise<string | null | undefined> {
+        const routed = await this.route(params);
+        const type = routed.type;
+        params = routed.params;
+        if (!type || !params.organizationAndTeamData.integrationId) {
+            return undefined;
+        }
+        const service =
+            this.platformIntegrationFactory.getCodeManagementService(type);
+        if (!service.getFileContentAtRef) {
+            return undefined;
+        }
+        return service.getFileContentAtRef(params);
+    }
+
+    /**
+     * Files at an exact commit, batched by the platform when it can: the
+     * paths it settled (text, or null when not there); a path left out is to
+     * be read with `getFileContentAtRef`. `undefined` when the platform has no
+     * batch read.
+     */
+    async getFilesContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        paths: string[];
+        ref: string;
+        maxBytes: number;
+    }): Promise<Map<string, string | null> | undefined> {
+        const routed = await this.route(params);
+        const type = routed.type;
+        params = routed.params;
+        if (!type || !params.organizationAndTeamData.integrationId) {
+            return undefined;
+        }
+        const service =
+            this.platformIntegrationFactory.getCodeManagementService(type);
+        if (!service.getFilesContentAtRef) {
+            return undefined;
+        }
+        return service.getFilesContentAtRef(params);
+    }
+
     async diagnoseRepositoryAccess(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; fullName?: string };
@@ -1849,6 +1946,29 @@ export class CodeManagementService implements ICodeManagementService {
             this.platformIntegrationFactory.getCodeManagementService(type);
 
         return codeManagementService.isDraftPullRequest(params);
+    }
+
+    async updateHumanReviewLabel(
+        params: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            repository: Partial<Repository>;
+            prNumber: number;
+            name: string;
+            add: boolean;
+            evaluatedAt?: Date;
+        },
+        platform?: PlatformType,
+    ): Promise<void | 'dismissed'> {
+        const routed = await this.route(params, platform);
+        const provider =
+            this.platformIntegrationFactory.getCodeManagementService(
+                routed.type,
+            );
+        if (!provider?.updateHumanReviewLabel)
+            throw new Error(
+                'Human review labels are unavailable for this provider.',
+            );
+        return provider.updateHumanReviewLabel(routed.params);
     }
 
     async getReviewStatusByPullRequest(
@@ -2016,6 +2136,7 @@ function repositoryHint(params: unknown): ConnectionRepositoryHint | undefined {
         repository?: {
             id?: string | number;
             name?: string;
+            owner?: string;
             fullName?: string;
             full_name?: string;
         };
@@ -2023,9 +2144,14 @@ function repositoryHint(params: unknown): ConnectionRepositoryHint | undefined {
     };
     if (p.repository && typeof p.repository === 'object') {
         const { id, name } = p.repository;
-        const fullName = p.repository.fullName ?? p.repository.full_name;
+        const sent = p.repository.fullName ?? p.repository.full_name;
+        const fromOwner =
+            !sent && typeof p.repository.owner === 'string' && !!name;
+        const fullName = fromOwner ? p.repository.owner + '/' + name : sent;
         if (id == null && !name && !fullName) return undefined;
-        return { id, name, fullName };
+        return fromOwner
+            ? { id, name, fullName, fullNameFromOwner: true }
+            : { id, name, fullName };
     }
     if (p.repositoryId != null) return { id: p.repositoryId };
     return undefined;

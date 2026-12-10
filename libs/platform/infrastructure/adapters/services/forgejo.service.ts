@@ -182,20 +182,16 @@ import {
     toIntegrationLinkError,
 } from './integration-link-error';
 
-/**
- * The Forgejo client returns failures instead of throwing. Turns one into an
- * error carrying the HTTP status and headers, so it can be classified.
- *
- * A request that got no answer (connection dropped, reset, refused) comes
- * back as the axios error itself, with `error: {}` and no `response`. Its
- * `code` and message are what tell a transport failure, so they are kept;
- * its `config` holds the token, so it is not passed on.
- */
-/** Gitea's answer to a hook type it does not have, such as `forgejo`. */
-function isInvalidHookTypeError(result: {
+/** What a Forgejo client call resolves to, failed or not. */
+type ForgejoResult = {
     error?: unknown;
-    response?: { status?: number };
-}): boolean {
+    response?: { status?: number; headers?: unknown };
+    code?: unknown;
+    message?: unknown;
+};
+
+/** Gitea's answer to a hook type it does not have, such as `forgejo`. */
+function isInvalidHookTypeError(result: ForgejoResult): boolean {
     const message = (result?.error as { message?: unknown } | undefined)
         ?.message;
     return (
@@ -205,12 +201,16 @@ function isInvalidHookTypeError(result: {
     );
 }
 
-function throwIfForgejoFailed(result: {
-    error?: unknown;
-    response?: { status?: number; headers?: unknown };
-    code?: unknown;
-    message?: unknown;
-}): void {
+/**
+ * The Forgejo client returns failures instead of throwing. Turns one into an
+ * error carrying the HTTP status and headers, so it can be classified.
+ *
+ * A request that got no answer (connection dropped, reset, refused) comes
+ * back as the axios error itself, with `error: {}` and no `response`. Its
+ * `code` and message are what tell a transport failure, so they are kept;
+ * its `config` holds the token, so it is not passed on.
+ */
+function throwIfForgejoFailed(result: ForgejoResult): void {
     // `error` is the response body, and a proxy's 429 or 502 often has none
     // (`error === ""`): the status, or the result being the axios error
     // itself, is what says the request failed.
@@ -221,20 +221,23 @@ function throwIfForgejoFailed(result: {
     if (!failed) {
         return;
     }
+    // Read as the client's result shape: `failed` above narrowed `result` to
+    // `Error | ForgejoResult`, and an axios error carries these fields too.
+    const failure: ForgejoResult = result;
 
-    if (!result.response) {
+    if (!failure.response) {
         throw Object.assign(
             new Error(
-                typeof result.message === 'string'
-                    ? result.message
+                typeof failure.message === 'string'
+                    ? failure.message
                     : 'Forgejo request got no response',
             ),
-            typeof result.code === 'string' ? { code: result.code } : {},
+            typeof failure.code === 'string' ? { code: failure.code } : {},
         );
     }
 
-    const status = result.response?.status;
-    const rawHeaders = result.response?.headers as
+    const status = failure.response?.status;
+    const rawHeaders = failure.response?.headers as
         | { forEach?: (cb: (value: string, key: string) => void) => void }
         | Record<string, unknown>
         | undefined;
@@ -249,8 +252,8 @@ function throwIfForgejoFailed(result: {
         }
     }
     const detail =
-        (result.error as { message?: string })?.message ??
-        (typeof result.error === 'string' ? result.error : undefined);
+        (failure.error as { message?: string })?.message ??
+        (typeof failure.error === 'string' ? failure.error : undefined);
 
     throw Object.assign(
         // An empty body gives an empty detail: the status says more.
@@ -262,6 +265,20 @@ function throwIfForgejoFailed(result: {
 function isForgejoServerError(error: unknown): boolean {
     const status = (error as { status?: unknown } | null)?.status;
     return typeof status === 'number' && status >= 500;
+}
+
+/**
+ * The list a link-time call answered with. A 200 is not proof that Forgejo
+ * answered: a sign-in page in front of it answers 200 too, and its text once
+ * read as a list of repositories.
+ */
+function forgejoLinkList<T>(data: T[] | undefined): T[] {
+    if (!Array.isArray(data)) {
+        throw new BadRequestException(
+            'Forgejo did not answer with a repository list. Check that the URL points at the Forgejo server itself, not a sign-in page in front of it.',
+        );
+    }
+    return data;
 }
 
 const FORGEJO_REACTIONS_CONCURRENCY = 5;
@@ -1224,61 +1241,54 @@ export class ForgejoService implements Omit<
         }
     }
 
+    /**
+     * Whether the token sees a repository. A host error is thrown, not read
+     * as "no repositories": the Forgejo client returns a failed call instead
+     * of throwing unless told to, and the link words what the host said.
+     */
     private async checkRepositoryPermissions(params: {
         authDetails: ForgejoAuthDetail;
     }): Promise<CreateAuthIntegrationResult> {
-        try {
-            const client = this.createForgejoClient(params.authDetails);
+        const client = this.createForgejoClient(params.authDetails);
 
-            const userReposResult = await userCurrentListRepos({
+        const userReposResult = await userCurrentListRepos({
+            client,
+            query: { limit: 50 },
+            throwOnError: true,
+        });
+
+        if (forgejoLinkList(userReposResult.data).length > 0) {
+            return {
+                success: true,
+                status: CreateAuthIntegrationStatus.SUCCESS,
+            };
+        }
+
+        const orgsResult = await orgListCurrentUserOrgs({
+            client,
+            query: { limit: 50 },
+            throwOnError: true,
+        });
+
+        for (const org of forgejoLinkList(orgsResult.data)) {
+            const orgReposResult = await orgListRepos({
                 client,
-                query: { limit: 50 },
+                path: { org: org.name! },
+                query: { limit: 10 },
+                throwOnError: true,
             });
-
-            const userRepos = userReposResult.data ?? [];
-            if (userRepos.length > 0) {
+            if (forgejoLinkList(orgReposResult.data).length > 0) {
                 return {
                     success: true,
                     status: CreateAuthIntegrationStatus.SUCCESS,
                 };
             }
-
-            const orgsResult = await orgListCurrentUserOrgs({
-                client,
-                query: { limit: 50 },
-            });
-
-            const orgs = orgsResult.data ?? [];
-            for (const org of orgs) {
-                const orgReposResult = await orgListRepos({
-                    client,
-                    path: { org: org.name! },
-                    query: { limit: 10 },
-                });
-                const orgRepos = orgReposResult.data ?? [];
-                if (orgRepos.length > 0) {
-                    return {
-                        success: true,
-                        status: CreateAuthIntegrationStatus.SUCCESS,
-                    };
-                }
-            }
-
-            return {
-                success: false,
-                status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
-            };
-        } catch (error) {
-            this.logger.error({
-                message: 'Failed to check repository permissions',
-                context: ForgejoService.name,
-                error,
-            });
-            return {
-                success: false,
-                status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
-            };
         }
+
+        return {
+            success: false,
+            status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
+        };
     }
 
     private async addAccessToken(
@@ -3767,18 +3777,28 @@ export class ForgejoService implements Omit<
         repository: { name: string };
         commentId: number;
         body: string;
+        /** Throw the failure (with its HTTP status) instead of answering null. */
+        failOnError?: boolean;
     }): Promise<any | null> {
         try {
             const authDetail = await this.getAuthDetails(
                 params.organizationAndTeamData,
             );
-            if (!authDetail) return null;
+            if (!authDetail) {
+                if (params.failOnError)
+                    throw new Error('Forgejo authentication unavailable');
+                return null;
+            }
 
             const repoInfo = this.extractRepoInfo(
                 params.repository.name,
                 'updateIssueComment',
             );
-            if (!repoInfo) return null;
+            if (!repoInfo) {
+                if (params.failOnError)
+                    throw new Error('Forgejo repository unavailable');
+                return null;
+            }
 
             const client = this.createForgejoClient(authDetail);
             const result = await issueEditComment({
@@ -3789,6 +3809,10 @@ export class ForgejoService implements Omit<
                     id: params.commentId,
                 },
                 body: { body: params.body },
+                // The client answers an HTTP error with `{ error }` unless
+                // told to throw; thrown, it carries `response.status`, which
+                // tells a deleted comment (404) from an outage.
+                throwOnError: params.failOnError === true,
             });
 
             return result.data;
@@ -3798,6 +3822,7 @@ export class ForgejoService implements Omit<
                 context: ForgejoService.name,
                 error,
             });
+            if (params.failOnError) throw error;
             return null;
         }
     }

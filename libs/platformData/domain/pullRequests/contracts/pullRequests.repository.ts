@@ -74,6 +74,16 @@ export interface BulkApplyResult {
 
 export interface IPullRequestsRepository {
     /**
+     * The review comment id of a suggestion Kody posted, read in one PR of one
+     * repository of one organization; null when it was never posted as a comment.
+     */
+    findSuggestionCommentId(scope: {
+        organizationId: string;
+        repositoryId: string;
+        prNumber: number;
+        suggestionId: string;
+    }): Promise<number | null>;
+    /**
      * Each custom agent's stored findings (file and PR level) in one
      * repository, one row per agent, pull request and statuses. Analytics
      * read: off the primary, bounded.

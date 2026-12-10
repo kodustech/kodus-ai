@@ -54,6 +54,33 @@ describe('BuildFixPromptUseCase', () => {
         expect(result.prompt).not.toContain(`Issue ${FOREIGN}`);
     });
 
+    it("returns a large selection's header for every request's issues on its last request", async () => {
+        const useCase = new BuildFixPromptUseCase(
+            issuesService,
+            request,
+            { getRepositoryScope: jest.fn().mockResolvedValue(null) } as any,
+            kodyIssues,
+        );
+
+        const result = await useCase.execute([MINE, OTHER], true, {
+            included: 25,
+            anyTest: true,
+            repositories: ['["","","repo-a"]', '["","","web"]'],
+        });
+
+        expect(result.facts).toEqual({
+            anyTest: false,
+            repositories: ['["","","repo-a"]', '["","","repo-b"]'],
+        });
+        expect(result.header?.split('\n')[0]).toBe(
+            'Fix these 27 issues Kody found across 3 repositories (each issue names its own), one at a time, most severe first.',
+        );
+        expect(result.header).toContain(
+            'A supplied test is model-generated.',
+        );
+        expect(result.prompt).not.toContain('Fix these');
+    });
+
     it('returns an empty prompt when nothing is readable', async () => {
         const authorizationService: any = {
             getRepositoryScope: jest.fn().mockResolvedValue([]),

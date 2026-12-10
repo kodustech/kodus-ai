@@ -98,7 +98,10 @@ export class SyncAllRepositoriesUseCase {
         const targets = (await this.findTargets()).filter(
             (target) =>
                 target.organizationAndTeamData.teamId ===
-                organizationAndTeamData.teamId,
+                    organizationAndTeamData.teamId &&
+                (!organizationAndTeamData.integrationId ||
+                    target.integrationId ===
+                        organizationAndTeamData.integrationId),
         );
 
         if (!targets.length) {
@@ -153,7 +156,7 @@ export class SyncAllRepositoriesUseCase {
      */
     async preview(
         organizationAndTeamData: OrganizationAndTeamData,
-        options: { includeForksAndMirrors?: boolean },
+        options: { includeForksAndMirrors?: boolean; platform?: PlatformType },
     ): Promise<{
         visible: number;
         eligible: number;
@@ -161,23 +164,35 @@ export class SyncAllRepositoriesUseCase {
         toAdd: number;
         skipped: { archived: number; forksAndMirrors: number };
     }> {
-        const visible = await this.codeManagementService.getRepositories({
-            organizationAndTeamData,
-        });
+        const visible = await this.codeManagementService.getRepositories(
+            { organizationAndTeamData },
+            options.platform,
+        );
         const { eligible, skipped } = filterDiscoveredRepositories(
             visible,
             options,
         );
         const selectedIds = await this.selectedIds(organizationAndTeamData);
+        const listedElsewhere = organizationAndTeamData.integrationId
+            ? await this.listedElsewhereIds(
+                  organizationAndTeamData,
+                  options.platform,
+              )
+            : new Set<string>();
         const alreadySelected = eligible.filter((repo) =>
             selectedIds.has(String(repo.id)),
+        ).length;
+        const toAdd = eligible.filter(
+            (repo) =>
+                !selectedIds.has(String(repo.id)) &&
+                !listedElsewhere.has(String(repo.id)),
         ).length;
 
         return {
             visible: visible.length,
             eligible: eligible.length,
             alreadySelected,
-            toAdd: eligible.length - alreadySelected,
+            toAdd,
             skipped,
         };
     }
@@ -240,7 +255,10 @@ export class SyncAllRepositoriesUseCase {
             }
 
             const groupKey =
-                fingerprint ?? `team:${target.organizationAndTeamData.teamId}`;
+                fingerprint ??
+                (target.integrationId
+                    ? `integration:${target.integrationId}`
+                    : `team:${target.organizationAndTeamData.teamId}`);
             groups.set(groupKey, [...(groups.get(groupKey) ?? []), target]);
         }
 
@@ -364,9 +382,9 @@ export class SyncAllRepositoriesUseCase {
             // connection on the same server lists stays with it, as a
             // manual selection would be refused.
             const listedElsewhere = organizationAndTeamData.integrationId
-                ? await this.integrationConfigService.repositoryIdsListedByOtherConnections(
-                      organizationAndTeamData.organizationId,
-                      organizationAndTeamData.integrationId,
+                ? await this.listedElsewhereIds(
+                      organizationAndTeamData,
+                      target.platform,
                   )
                 : new Set<string>();
             const added = eligible
@@ -700,6 +718,58 @@ export class SyncAllRepositoriesUseCase {
 
         state.pendingAstRepositoryIds = [...retry, ...remaining];
         state.pendingAstAttempts = attempts;
+    }
+
+    private async listedElsewhereIds(
+        organizationAndTeamData: OrganizationAndTeamData,
+        platform?: PlatformType,
+    ): Promise<Set<string>> {
+        const integrationId = organizationAndTeamData.integrationId;
+        if (!integrationId) {
+            return new Set();
+        }
+        const ownServer = await this.resolveConnectionServer(
+            organizationAndTeamData,
+            platform,
+        );
+        return this.integrationConfigService.repositoryIdsListedByOtherConnections(
+            organizationAndTeamData.organizationId,
+            integrationId,
+            ownServer,
+        );
+    }
+
+    private async resolveConnectionServer(
+        organizationAndTeamData: OrganizationAndTeamData,
+        platform?: PlatformType,
+    ): Promise<{ platform: PlatformType; host?: string | null }> {
+        let resolvedPlatform = platform;
+        if (!resolvedPlatform && organizationAndTeamData.integrationId) {
+            const integration = await this.integrationService.findOne?.({
+                uuid: organizationAndTeamData.integrationId,
+            });
+            resolvedPlatform = integration?.platform as
+                | PlatformType
+                | undefined;
+        }
+        if (!resolvedPlatform) {
+            throw new Error(
+                'Could not resolve the connection platform for repository sync',
+            );
+        }
+        const authDetails =
+            await this.integrationService.getPlatformAuthDetails<{
+                host?: string | null;
+            }>(organizationAndTeamData, resolvedPlatform);
+        if (!authDetails) {
+            throw new Error(
+                'Could not load connection credentials to resolve the server host',
+            );
+        }
+        return {
+            platform: resolvedPlatform,
+            host: authDetails.host ?? null,
+        };
     }
 
     private async selectedIds(

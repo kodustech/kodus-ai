@@ -36,7 +36,11 @@ import { environment } from '@libs/ee/configs/environment';
 import { initPyroscope } from '@libs/core/infrastructure/config/profiling/pyroscope';
 import { reportExceptionToSentry } from '@libs/core/infrastructure/config/log/sentry';
 import { configureLongFetchTimeouts } from '@libs/core/infrastructure/http/fetch-timeouts';
-import { NEST_APP_OPTIONS } from '@libs/core/infrastructure/nest/nest-app-options';
+import { applyServerKeepAlive } from '@libs/core/infrastructure/http/server-keep-alive';
+import {
+    NEST_APP_OPTIONS,
+    NEST_HTTP_ROUTING_OPTIONS,
+} from '@libs/core/infrastructure/nest/nest-app-options';
 
 // Bump undici HTTP timeouts before any fetch() happens so long-running
 // LLM calls don't get aborted by the HTTP layer's default 5-minute
@@ -52,6 +56,11 @@ import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import * as bodyParser from 'body-parser';
+import { runtimeA2AJsonParser } from '@libs/runtime/api/infrastructure/a2a/a2a-body-parser';
+import {
+    runtimeModelTurnJsonParser,
+    runtimePlannerSourceJsonParser,
+} from '@libs/runtime/api/infrastructure/worker-rpc-body-parser';
 import * as compression from 'compression';
 import { useContainer } from 'class-validator';
 import expressRateLimit from 'express-rate-limit';
@@ -90,6 +99,7 @@ async function bootstrap() {
     console.log('[BOOTSTRAP] calling NestFactory.create...');
     const app = await NestFactory.create<NestExpressApplication>(ApiModule, {
         ...NEST_APP_OPTIONS,
+        ...NEST_HTTP_ROUTING_OPTIONS,
     });
 
     console.log('[BOOTSTRAP] NestFactory.create returned, wiring app...');
@@ -186,6 +196,9 @@ async function bootstrap() {
                 }),
             );
         }
+        app.use('/runtime/a2a', ...runtimeA2AJsonParser());
+        app.use('/internal/runtime/model-turn', ...runtimeModelTurnJsonParser());
+        app.use('/internal/runtime/planner-source', ...runtimePlannerSourceJsonParser());
         app.use(bodyParser.json({ limit: '25mb' }));
         app.use(bodyParser.urlencoded({ limit: '25mb', extended: true }));
         app.set('trust proxy', 1);
@@ -295,6 +308,8 @@ async function bootstrap() {
         console.log(
             `[API] - Running in ${environment.API_CLOUD_MODE ? 'CLOUD' : 'SELF-HOSTED'} mode`,
         );
+        // Idle connections must outlive the load balancer's (server-keep-alive.ts).
+        applyServerKeepAlive(app.getHttpServer());
         await app.listen(apiPort, host, () => {
             console.log(`[API] - Ready on http://${host}:${apiPort}`);
         });

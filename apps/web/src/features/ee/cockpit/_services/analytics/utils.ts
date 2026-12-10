@@ -14,7 +14,7 @@ import { getSelectedRepository } from "../../_helpers/get-selected-repository";
  * whole organization). Asked once per render however many charts read, and
  * only a refusal (403) blanks them: any other failure surfaces as an error.
  */
-const mayReadCockpit = cache(async (repository?: string | null) => {
+export const mayReadCockpit = cache(async (repository?: string | null) => {
     try {
         await authorizedFetch(pathToApiUrl("/cockpit/access"), {
             params: repository ? { repository } : {},
@@ -95,6 +95,13 @@ export const analyticsFetch = async <Data>(
     };
 
     if (source === "internal") {
+        // A member granted some Git connections reads one repository of
+        // theirs at a time: a refusal blanks the chart without a request
+        // each. Any other failure is left to the request below.
+        if (!(await mayReadCockpit(selectedRepository).catch(() => true))) {
+            return null as Data;
+        }
+
         // New path: route through apps/api (Postgres analytics warehouse).
         // `authorizedFetch` injects the JWT (cookie or session), and
         // unwraps the apps/api `{ data, statusCode, type }` envelope so

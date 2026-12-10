@@ -13,6 +13,13 @@ permissions:
     contents: read
     id-token: write # quality signal (report-signal action, WIF)
 
+concurrency:
+    # A new push to the PR cancels this workflow's run on the older commit. Runs from
+    # other events (push to main, schedule, dispatch) get a group of their own and are
+    # never cancelled.
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: true
+
 jobs:
     matrix-check:
         runs-on: ubuntu-latest

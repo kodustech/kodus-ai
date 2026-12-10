@@ -34,7 +34,17 @@ export const resourceRoutes: Partial<Record<ResourceType, string[]>> = {
     [ResourceType.CliReview]: ["/cli-reviews/*"],
     [ResourceType.SecurityScan]: ["/deep-scan/*"],
     [ResourceType.Issues]: ["/issues/*"],
-    [ResourceType.CodeReviewSettings]: ["/settings/code-review/*"],
+    [ResourceType.CodeReviewSettings]: [
+        "/settings/code-review/*",
+        // Kody Runtime settings are per-repository settings (when it runs,
+        // who may ask @kody runtime); the screen gates each control, and the
+        // organization-wide sections need OrganizationSettings.
+        "/runtime/settings/*",
+    ],
+    // Kody Runtime screens. `/runtime` itself only redirects to the Runs.
+    [ResourceType.RuntimeRun]: ["/runtime", "/runtime/runs/*"],
+    // Proof Flows reads each environment's suite catalog (RuntimeEnvironment read).
+    [ResourceType.RuntimeEnvironment]: ["/runtime/environments/*", "/runtime/flows/*"],
     [ResourceType.OrganizationSettings]: [
         "/organization/*",
         "/byok/*",

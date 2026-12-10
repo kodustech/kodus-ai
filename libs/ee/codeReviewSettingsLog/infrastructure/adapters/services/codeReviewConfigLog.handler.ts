@@ -94,15 +94,6 @@ const PROPERTY_CONFIGS: Record<string, PropertyConfig> = {
     //#endregion
 
     //#region Suggestion Control
-    'suggestionControl.groupingMode': {
-        actionDescription: 'Grouping Mode',
-    },
-    'suggestionControl.limitationType': {
-        actionDescription: 'Limitation Type',
-    },
-    'suggestionControl.maxSuggestions': {
-        actionDescription: 'Max Suggestions',
-    },
     'suggestionControl.severityLevelFilter': {
         actionDescription: 'Severity Level Filter',
     },

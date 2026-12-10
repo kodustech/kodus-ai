@@ -1,0 +1,77 @@
+import { captureFrom, type Given, givenProbeOf, givenRequestText, type GivenVars, probeWithGiven } from '@libs/runtime/contracts/probe-given';
+import { type EnvError, type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
+import type { Probe } from '@libs/runtime/probe';
+
+import { prepareRole, type RunRoles } from './probe-roles';
+import { isSecurityViolation } from './security-violation';
+
+// A probe's given requests (contracts/probe-given.ts), played on one side's
+// machine after its reset: each one as an http probe of its own, unrecorded
+// and without evidence capture, so neither its request log (entry-point
+// coverage) nor its logs and db effects (the evidence window starts at the
+// probe) ever count. What they answered decides only whether the probe can be
+// sent at all, and with which captured values.
+
+/**
+ * An app still starting answers these: the given request is sent again, as the warm-up sends a cold route. A write is
+ * sent again only on 503 (refused before it ran); a 502 or 504 may come after the app applied it, so only a read retries them.
+ */
+const STARTING = new Set([502, 503, 504]);
+const sendAgain = (method: string, status: number) => STARTING.has(status) && (status === 503 || method === 'GET');
+export const GIVEN_MAX_TRIES = 3;
+export const GIVEN_INTERVAL_MS = 1_000;
+
+export type GivenPlayed =
+    /** Every given request answered 2xx: the probe to send, with the captured values written in. */
+    | { probe: Probe }
+    /** One did not, or a value it should have answered is missing: the probe is not sent. `failure` says which and how. */
+    | { failure: string; imageId: string }
+    /** The link or the machine failed: the round ends as that error, as a failed reset does. */
+    | { error: EnvError };
+
+export async function playGiven(args: {
+    env: EnvironmentRuntime;
+    claimId: string;
+    probe: Probe;
+    given: Given;
+    /** The step id of try `t` of given request `i`: derived from the round's, so a resumed workflow reuses it. */
+    stepIdOf: (i: number, t: number) => string;
+    sleep: (ms: number) => Promise<void>;
+    /** The Run's probe roles: a given request that names one is sent with its header, resolved on this claim (probe-roles.ts). */
+    roles?: RunRoles;
+}): Promise<GivenPlayed> {
+    const vars: GivenVars = {};
+    // The image the machine answered on: the gate checks a round against the Run's pin.
+    let imageId = '';
+    for (let i = 0; i < args.given.length; i++) {
+        const r = args.given[i];
+        const toSend = givenProbeOf(args.probe, args.given, i, vars);
+        if (!toSend) return { failure: `given request ${i + 1} (${givenRequestText(r)}) could not be written: a value it uses was not captured`, imageId };
+        let status: number | undefined;
+        let body = '';
+        // The header of its role, read from the machine this request goes to; never sent as `role`. Try GIVEN_MAX_TRIES is no send's: its step id is the read's.
+        const prepared = await prepareRole(args.roles, { env: args.env, claimId: args.claimId, probe: toSend, stepId: args.stepIdOf(i, GIVEN_MAX_TRIES) });
+        if ('error' in prepared) return { error: prepared.error };
+        if ('failure' in prepared) return { failure: `given request ${i + 1} (${givenRequestText(r)}): ${prepared.failure}`, imageId };
+        for (let t = 0; t < GIVEN_MAX_TRIES; t++) {
+            // Masked the moment it comes back: nothing below reads a role value.
+            const sent = await args.env.probe(args.claimId, prepared.probe, args.stepIdOf(i, t));
+            const out = args.roles ? args.roles.redact(sent) : sent;
+            if (isSecurityViolation(out) || isEnvError(out)) return { error: out };
+            // No answer from a lost link or a machine that went down: the round is unhealthy, which the gate reads as such, never as a given failure.
+            if (out.transport !== 'ok') return { error: { code: 'transport_lost', stepId: out.stepId } };
+            if (out.vmHealth && out.vmHealth !== 'ok') return { error: { code: 'vm_unhealthy', stepId: out.stepId, vmHealth: out.vmHealth } };
+            imageId = out.imageId;
+            status = out.http?.status;
+            body = out.http?.body ?? '';
+            if (status === undefined || !sendAgain(r.method, status)) break;
+            if (t < GIVEN_MAX_TRIES - 1) await args.sleep(GIVEN_INTERVAL_MS);
+        }
+        if (status === undefined || status < 200 || status > 299) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status ?? 'nothing'}`, imageId };
+        const captured = captureFrom(r, body);
+        if ('missing' in captured) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status} without a value for ${captured.missing} at ${r.capture?.[captured.missing]}`, imageId };
+        Object.assign(vars, captured.vars);
+    }
+    const probe = probeWithGiven(args.probe, vars);
+    return probe ? { probe } : { failure: 'the probe could not be written: a value it uses was not captured', imageId };
+}

@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import {
     FindManyOptions,
     FindOneOptions,
+    FindOptionsRelations,
     FindOptionsWhere,
     In,
     LessThan,
@@ -14,7 +15,10 @@ import {
 import { createLogger } from '@libs/core/log/logger';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import type { AutomationType } from '@libs/automation/domain/automation/enum/automation-type';
-import { IAutomationExecutionRepository } from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
+import {
+    type LatestExecutionOptions,
+    IAutomationExecutionRepository,
+} from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
 import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
 import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -215,18 +219,18 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
     ): Promise<AutomationExecutionEntity[]> {
         try {
             // Determine which relations to load based on the filter
-            const relations = ['teamAutomation', 'codeReviewExecutions'];
-
             // Only load deep nested relations if the filter requires them
-            if (filter?.teamAutomation) {
-                const teamAutomationFilter = filter.teamAutomation;
-                if (teamAutomationFilter.team) {
-                    relations.push('teamAutomation.team');
-                    if (teamAutomationFilter.team.organization) {
-                        relations.push('teamAutomation.team.organization');
-                    }
-                }
-            }
+            const teamFilter = filter?.teamAutomation?.team;
+            const relations: FindOptionsRelations<AutomationExecutionModel> = {
+                teamAutomation: teamFilter
+                    ? {
+                          team: teamFilter.organization
+                              ? { organization: true }
+                              : true,
+                      }
+                    : true,
+                codeReviewExecutions: true,
+            };
 
             const findOneOptions: FindManyOptions<AutomationExecutionModel> = {
                 where: filter as FindOptionsWhere<AutomationExecutionModel>,
@@ -851,7 +855,7 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
 
     async findLatestExecutionByFilters(
         filters?: Partial<any>,
-        options?: { rethrow?: boolean },
+        options?: LatestExecutionOptions,
     ): Promise<AutomationExecutionEntity | null> {
         try {
             const queryBuilder =
@@ -861,6 +865,23 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
 
             let result: AutomationExecutionModel | null = null;
 
+            if (options?.ignoreVerifiedNoChange)
+                queryBuilder.andWhere(
+                    `NOT (automation_execution.status='skipped' AND COALESCE(automation_execution."dataExecution"->>'unchangedReviewedHead','false')='true')`,
+                );
+            if (options?.repositoryInstance) {
+                // Unknown historical identities still supersede an older clean
+                // run, but never establish readiness on their own.
+                queryBuilder.andWhere(
+                    `(automation_execution."dataExecution"->>'providerHost' IS NULL OR
+                    (automation_execution."dataExecution"->>'platformType' = :instancePlatform AND
+                     automation_execution."dataExecution"->>'providerHost' = :instanceHost))`,
+                    {
+                        instancePlatform: options.repositoryInstance.platform,
+                        instanceHost: options.repositoryInstance.host,
+                    },
+                );
+            }
             if (filters) {
                 Object.keys(filters).forEach((key) => {
                     const value =
@@ -891,6 +912,40 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
             });
             if (options?.rethrow) throw error;
         }
+    }
+
+    async findPreviousPullRequestExecution(params: {
+        teamAutomationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+        excludeUuid: string;
+        before?: Date;
+    }): Promise<AutomationExecutionEntity | null> {
+        const queryBuilder = this.automationExecutionRepository
+            .createQueryBuilder('automation_execution')
+            .where(
+                'automation_execution.team_automation_id = :teamAutomationId',
+                { teamAutomationId: params.teamAutomationId },
+            )
+            .andWhere('automation_execution.repositoryId = :repositoryId', {
+                repositoryId: params.repositoryId,
+            })
+            .andWhere(
+                'automation_execution.pullRequestNumber = :pullRequestNumber',
+                { pullRequestNumber: params.pullRequestNumber },
+            )
+            .andWhere('automation_execution.uuid != :excludeUuid', {
+                excludeUuid: params.excludeUuid,
+            });
+        if (params.before) {
+            queryBuilder.andWhere('automation_execution.createdAt < :before', {
+                before: params.before,
+            });
+        }
+        const result = await queryBuilder
+            .orderBy('automation_execution.createdAt', 'DESC')
+            .getOne();
+        return mapSimpleModelToEntity(result, AutomationExecutionEntity);
     }
 
     async hasPullRequestExecutionWithDataKey(params: {

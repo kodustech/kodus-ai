@@ -1,3 +1,7 @@
+import {
+    BindPrimaryConnectionResult,
+    ReleaseConnectionResult,
+} from '@libs/ee/license/interfaces/license.interface';
 import { ConnectionBillingService } from './connection-billing.service';
 
 jest.mock('@libs/core/log/logger', () => ({
@@ -32,20 +36,34 @@ const make = (opts: {
                   },
         ),
         detachConnectionSeats: jest.fn(async () => undefined),
-        releaseConnection: jest.fn(async (_w, id: string) => {
-            if (primary !== id) return 'not_held';
-            primary = null;
-            return 'released';
-        }),
-        bindPrimaryConnection: jest.fn(async (_w, id: string) => {
-            if (primary == null && !own.has(id)) primary = id;
-            return { ok: true, licensed: true, primaryConnectionId: primary };
-        }),
+        releaseConnection: jest.fn(
+            async (_w, id: string): Promise<ReleaseConnectionResult> => {
+                if (primary !== id) return 'not_held';
+                primary = null;
+                return 'released';
+            },
+        ),
+        bindPrimaryConnection: jest.fn(
+            async (_w, id: string): Promise<BindPrimaryConnectionResult> => {
+                if (primary == null && !own.has(id)) primary = id;
+                return {
+                    ok: true,
+                    licensed: true,
+                    primaryConnectionId: primary,
+                };
+            },
+        ),
         attributeLegacySeats: jest.fn(async () => undefined),
+    };
+    const parametersService = {
+        findByKey: jest.fn(async () => null),
+        createOrUpdateConfig: jest.fn(),
+        delete: jest.fn(),
     };
     const service = new ConnectionBillingService(
         integrationService as any,
         licenseService as any,
+        parametersService as any,
     );
     return { service, licenseService, integrationService };
 };

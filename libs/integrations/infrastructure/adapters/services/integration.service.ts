@@ -329,6 +329,7 @@ export class IntegrationService implements IIntegrationService {
             hint.repository?.id != null ? String(hint.repository.id) : null,
             hint.repository?.fullName ?? null,
             hint.repository?.name ?? null,
+            hint.repository?.fullNameFromOwner === true,
         ]);
         const now = Date.now();
         const cached = this.resolutions.get(key);
@@ -446,12 +447,24 @@ export class IntegrationService implements IIntegrationService {
         organizationAndTeamData: OrganizationAndTeamData,
         repository: ConnectionRepositoryHint,
     ): Promise<IntegrationEntity[]> {
-        const listings =
+        const find = async (hint: ConnectionRepositoryHint) =>
             (await this.integrationConfigService.findRepositoryListings({
                 teamId: organizationAndTeamData.teamId,
                 integrationIds: candidates.map((candidate) => candidate.uuid),
-                repository,
+                repository: hint,
             })) ?? [];
+        let listings = await find(repository);
+        // A full name built from the caller's owner that no listing carries
+        // (an owner renamed on the platform) does not hide the repository
+        // its name alone finds; one the caller sent stays exact.
+        if (
+            !listings.length &&
+            repository.fullNameFromOwner &&
+            repository.id == null &&
+            repository.name
+        ) {
+            listings = await find({ name: repository.name });
+        }
 
         let matched = new Set(listings.map((listing) => listing.integrationId));
         const fullName = repository.fullName;

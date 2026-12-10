@@ -330,7 +330,6 @@ describe('UpdateCommentsAndGenerateSummaryStage - Trace pack forwarding', () => 
             pullRequest: { number: 42 },
             repository: { id: 'repo-1', name: 'repo-1' },
             traceDecisions: selected,
-            dryRun: { enabled: false },
         };
 
         await (stage as any).postTraceComment(context);
@@ -1119,6 +1118,16 @@ describe('UpdateCommentsAndGenerateSummaryStage - Ultra review notice', () => {
         expect(args.at(-1)).toBe(
             '> Ultra review: `openai:b` failed, and the fallback `openai:f` took its place.',
         );
+    });
+
+    it('says in the final comment that the Kody Rules were reused (#2412)', async () => {
+        const { stage, commentManagerService } = makeStage();
+        await stage.execute(
+            context(undefined, undefined, { kodyRulesReusedFrom: 'exec-1' }),
+        );
+        expect(
+            commentManagerService.updateOverallComment.mock.calls[0][18],
+        ).toBe('> Kody Rules reused from the previous attempt on this commit.');
     });
 
     it('posts nothing for a review that is not Ultra', async () => {

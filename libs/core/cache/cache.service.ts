@@ -5,6 +5,18 @@ import { Inject, Injectable } from '@nestjs/common';
 import { Cache } from 'cache-manager';
 
 /**
+ * The Map behind the first store of a cache-manager cache, or undefined.
+ * Keyv 5 exposes the Map itself as `keyv.store`; Keyv 6 wraps it in a
+ * `KeyvMemoryAdapter`, whose own `store` is the Map.
+ */
+export function cacheBackingMap(cache: Cache): Map<string, any> | undefined {
+    const store = (cache as any)?.stores?.[0]?.store;
+    if (store instanceof Map) return store;
+    const inner = store?.store;
+    return inner instanceof Map ? inner : undefined;
+}
+
+/**
  * What the in-process cache holds: entries, the characters of their values
  * (JSON strings) and how many already expired. The store is a plain Map
  * that drops an expired entry only when it is read again, so `expired`
@@ -12,8 +24,8 @@ import { Cache } from 'cache-manager';
  * one GlobalCacheModule configures.
  */
 export function cacheFootprint(cache: Cache): Record<string, number> {
-    const map = (cache as any)?.stores?.[0]?.store;
-    if (!(map instanceof Map)) return { entries: -1 };
+    const map = cacheBackingMap(cache);
+    if (!map) return { entries: -1 };
     const now = Date.now();
     let chars = 0;
     let expired = 0;

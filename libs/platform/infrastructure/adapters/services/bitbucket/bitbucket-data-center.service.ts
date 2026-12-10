@@ -1732,6 +1732,7 @@ export class BitbucketDataCenterService implements Omit<
             repository,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         } = params;
         const metadata = {
@@ -1739,6 +1740,7 @@ export class BitbucketDataCenterService implements Omit<
             repositoryId: repository?.id,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         };
 
@@ -1755,10 +1757,13 @@ export class BitbucketDataCenterService implements Omit<
             const axiosClient = this.getAxiosInstance(authDetails);
             const repoPath = `/projects/${repoConfig.workspaceId}/repos/${repoConfig.name}`;
 
-            const prResponse = await axiosClient.get(
-                `${repoPath}/pull-requests/${prNumber}`,
-            );
-            const target = prResponse.data?.toRef?.latestCommit;
+            // The target the review saw, when known: the PR's live one moves
+            // when its target branch is rewritten, as a stacked PR's lower
+            // branch is (#2872).
+            const target =
+                baseSha ||
+                (await axiosClient.get(`${repoPath}/pull-requests/${prNumber}`))
+                    .data?.toRef?.latestCommit;
             if (!target) {
                 throw new Error('PR has no target commit');
             }
@@ -3085,6 +3090,8 @@ export class BitbucketDataCenterService implements Omit<
         prNumber: number;
         commentId: number;
         body: any;
+        /** Throw the failure (with its HTTP status) instead of answering null. */
+        failOnError?: boolean;
     }): Promise<any | null> {
         try {
             const {
@@ -3102,7 +3109,13 @@ export class BitbucketDataCenterService implements Omit<
                 repository.id || repository.name,
             );
 
-            if (!authDetails || !repoConfig) return null;
+            if (!authDetails || !repoConfig) {
+                if (params.failOnError)
+                    throw new Error(
+                        'Bitbucket credentials or repository unavailable',
+                    );
+                return null;
+            }
 
             const axiosClient = this.getAxiosInstance(authDetails);
 
@@ -3128,6 +3141,7 @@ export class BitbucketDataCenterService implements Omit<
                 context: BitbucketDataCenterService.name,
                 error,
             });
+            if (params.failOnError) throw error;
             return null;
         }
     }

@@ -146,7 +146,7 @@ export class IssuesRepository implements IIssuesRepository {
         const doc = await this.issuesModel.findByIdAndUpdate(
             issue.uuid,
             { $set: updateData },
-            { new: true },
+            { returnDocument: 'after' },
         );
         return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
     }
@@ -163,7 +163,7 @@ export class IssuesRepository implements IIssuesRepository {
                     'representativeSuggestion.label': label,
                 },
             },
-            { new: true },
+            { returnDocument: 'after' },
         );
         return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
     }
@@ -180,7 +180,7 @@ export class IssuesRepository implements IIssuesRepository {
                     'representativeSuggestion.severity': severity,
                 },
             },
-            { new: true },
+            { returnDocument: 'after' },
         );
         return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
     }
@@ -197,7 +197,7 @@ export class IssuesRepository implements IIssuesRepository {
                       $set: { status, consecutiveScanMisses: 0 },
                       $unset: { resolvedAt: '' },
                   },
-            { new: true },
+            { returnDocument: 'after' },
         );
         return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
     }
@@ -360,7 +360,7 @@ export class IssuesRepository implements IIssuesRepository {
             const doc = await this.issuesModel.findOneAndUpdate(
                 { _id: existing._id, status: existing.status, ...guard },
                 update,
-                { new: true },
+                { returnDocument: 'after' },
             );
             if (doc) {
                 return {
@@ -562,7 +562,7 @@ export class IssuesRepository implements IIssuesRepository {
                     },
                     ...(reopen ? { $unset: { resolvedAt: '' } } : {}),
                 },
-                { new: true },
+                { returnDocument: 'after' },
             );
             if (doc) {
                 return {

@@ -107,10 +107,16 @@ describe("RabbitMQDLQInitializer lifecycle", () => {
             "",
             { "x-match": "all", "kodus-retry-bucket": "5000" },
         );
-        for (const [, , , args] of [
+        // Only the headers exchanges match on headers; a topic binding (the
+        // Kody Runtime queues on workflow.exchange) carries none.
+        const headerBindings = [
             ...ch.bindQueue.mock.calls,
             ...ch.bindExchange.mock.calls,
-        ]) {
+        ].filter(([, exchange]) =>
+            ["kodus.retry", "kodus.retry.return"].includes(exchange),
+        );
+        expect(headerBindings.length).toBeGreaterThan(0);
+        for (const [, , , args] of headerBindings) {
             const matched = Object.keys(args).filter((k) => k !== "x-match");
             expect(matched.length).toBeGreaterThan(0);
             expect(matched.every((k) => !k.startsWith("x-"))).toBe(true);

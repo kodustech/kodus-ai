@@ -74,7 +74,11 @@ export class UserNotificationRepository
 
         const [rows, total] = await this.repo.findAndCount({
             where,
-            relations: ['delivery', 'delivery.organization'],
+            relations: {
+                delivery: {
+                    organization: true,
+                },
+            },
             order: { createdAt: 'DESC' },
             take: options.limit,
             skip: options.offset,

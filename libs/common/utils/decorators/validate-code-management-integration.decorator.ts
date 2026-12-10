@@ -11,6 +11,8 @@ import { extractOrganizationAndTeamData } from './extractOrganizationAndTeamData
 interface ValidateToolsManagementIntegrationOptions {
     allowPartialTeamConnection?: boolean;
     onlyCheckConnection?: boolean;
+    /** Argument naming the repository, so a workspace with several Git connections checks the one listing it. */
+    repositoryArgIndex?: number;
 }
 
 export function ValidateCodeManagementIntegration(
@@ -27,7 +29,13 @@ export function ValidateCodeManagementIntegration(
     ) {
         const originalMethod = descriptor.value;
 
-        descriptor.value = async function (...args: any[]) {
+        descriptor.value = async function (
+            this: {
+                codeManagementService?: ICodeManagementService;
+                logger?: SimpleLogger;
+            },
+            ...args: any[]
+        ) {
             const organizationAndTeamData =
                 extractOrganizationAndTeamData(args);
 
@@ -58,9 +66,18 @@ export function ValidateCodeManagementIntegration(
             // Validation logic
             let verifyConnection: CodeManagementConnectionStatus;
             try {
+                const repository =
+                    options?.repositoryArgIndex != null
+                        ? args[options.repositoryArgIndex]
+                        : undefined;
                 verifyConnection = await codeManagementService.verifyConnection(
                     {
                         organizationAndTeamData,
+                        ...(repository?.id != null ||
+                        repository?.name ||
+                        repository?.fullName
+                            ? { repository }
+                            : {}),
                     },
                 );
 

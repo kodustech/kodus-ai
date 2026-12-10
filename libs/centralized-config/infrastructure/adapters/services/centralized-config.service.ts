@@ -5,6 +5,7 @@ import {
 } from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
 import {
     ICentralizedConfigService,
+    ICentralizedRepositoryTree,
     IConfigFileMeta,
     IKodyRuleFileMeta,
 } from '@libs/centralized-config/domain/contracts/CentralizedConfigService.contract';
@@ -42,7 +43,7 @@ import {
 } from '@libs/centralized-config/utils/path-encoder';
 import { Inject, Injectable } from '@nestjs/common';
 import path from 'path';
-import { CustomMessageConfig } from 'apps/web/src/lib/services/pull-request-messages/types';
+import { ICustomMessageConfig as CustomMessageConfig } from '@libs/code-review/domain/pullRequestMessages/interfaces/pullRequestMessages.interface';
 import { KodusConfigFile } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { DeepPartial } from 'typeorm';
 import { CreateOrUpdateKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/create-or-update.use-case';
@@ -264,6 +265,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
     async discoverConfigFiles(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
+        tree?: ICentralizedRepositoryTree;
     }): Promise<IConfigFileMeta[]> {
         const { organizationAndTeamData, repository } = params;
 
@@ -345,6 +347,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                 });
                 return null;
             },
+            params.tree,
         );
 
         return this.sortConfigFiles(configFilePaths);
@@ -2006,6 +2009,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
     async discoverKodyRulesFiles(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
+        tree?: ICentralizedRepositoryTree;
     }): Promise<IKodyRuleFileMeta[]> {
         const { organizationAndTeamData, repository } = params;
 
@@ -2130,6 +2134,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                     path: item.path,
                 };
             },
+            params.tree,
         );
 
         return this.sortKodyRuleFiles(ruleFilePaths);
@@ -2756,6 +2761,12 @@ export class CentralizedConfigService implements ICentralizedConfigService {
          * last rule" apart from "the tree came back empty".
          */
         configFiles?: IConfigFileMeta[];
+        /**
+         * Files the read that found `ruleFiles` returned. Any file proves the
+         * read worked, also in a Git connection's own config, which holds no
+         * root `kodus-config.yml`.
+         */
+        repositoryFileCount?: number;
         actor: {
             organizationId: string;
             source: 'sync' | 'web' | 'cli';
@@ -2768,8 +2779,13 @@ export class CentralizedConfigService implements ICentralizedConfigService {
         message: string;
         removedRuleCount?: number;
     }> {
-        const { organizationAndTeamData, ruleFiles, configFiles, actor } =
-            params;
+        const {
+            organizationAndTeamData,
+            ruleFiles,
+            configFiles,
+            repositoryFileCount,
+            actor,
+        } = params;
 
         try {
             const source =
@@ -2830,17 +2846,20 @@ export class CentralizedConfigService implements ICentralizedConfigService {
             // Unqualified, though, this guard also made the LAST rule
             // undeletable: removing one of two propagated, removing the
             // survivor did not, because "none left" and "read failed" are the
-            // same zero. `configFiles` breaks the tie — it comes from the same
-            // tree read, and a configured centralized repository always holds
-            // the root `kodus-config.yml`, so finding one proves the read
-            // worked and the rules really are gone.
+            // same zero. The read breaks the tie: any file it returned proves
+            // it worked and the rules really are gone. A config file counts
+            // too, for callers that pass no file count. A Git connection's own
+            // config holds no root `kodus-config.yml`, so there only the file
+            // count can tell.
             const centralizedRuleCount = existingRules.filter(
                 (rule) =>
                     rule.centralizedConfig?.path &&
                     centralizedRuleOwner(rule.centralizedConfig, source) !==
                         'other',
             ).length;
-            const treeReadProven = (configFiles?.length ?? 0) > 0;
+            const treeReadProven =
+                (repositoryFileCount ?? 0) > 0 ||
+                (configFiles?.length ?? 0) > 0;
             if (
                 currentSourcePaths.size === 0 &&
                 centralizedRuleCount > 0 &&
@@ -2853,6 +2872,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                     metadata: {
                         organizationAndTeamData,
                         centralizedRuleCount,
+                        repositoryFileCount,
                     },
                 });
                 return {
@@ -2993,7 +3013,27 @@ export class CentralizedConfigService implements ICentralizedConfigService {
             item: TreeItem,
             resolvedRepoIds: Map<string, string>,
         ) => T | null,
+        tree?: ICentralizedRepositoryTree,
     ): Promise<T[]> {
+        const { files, resolvedRepoIds } =
+            tree ??
+            (await this.readRepositoryTree(
+                organizationAndTeamData,
+                repository,
+            ));
+
+        const results: T[] = [];
+        for (const item of files) {
+            const matched = matcher(item, resolvedRepoIds);
+            if (matched) results.push(matched);
+        }
+        return results;
+    }
+
+    async readRepositoryTree(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+    ): Promise<ICentralizedRepositoryTree> {
         const repoTree = await this.codeManagementService.getRepositoryTree({
             organizationAndTeamData,
             repositoryId: repository.id,
@@ -3029,12 +3069,9 @@ export class CentralizedConfigService implements ICentralizedConfigService {
             ),
         );
 
-        const results: T[] = [];
-        for (const item of repoTree) {
-            if (item.type === 'directory') continue;
-            const matched = matcher(item, resolvedRepoIds);
-            if (matched) results.push(matched);
-        }
-        return results;
+        return {
+            files: (repoTree ?? []).filter((item) => item.type !== 'directory'),
+            resolvedRepoIds,
+        };
     }
 }

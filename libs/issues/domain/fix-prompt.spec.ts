@@ -1,4 +1,10 @@
-import { buildFixPrompt, FixPromptIssue } from './fix-prompt';
+import {
+    buildFixPrompt,
+    buildFixPromptHeader,
+    buildRemediationSections,
+    FixPromptIssue,
+    fixPromptFacts,
+} from './fix-prompt';
 
 const scanFinding: FixPromptIssue = {
     uuid: 'issue-1',
@@ -264,4 +270,62 @@ describe('buildFixPrompt: one root cause, several places', () => {
         expect(prompt).toContain('one fix should close all of them');
         expect(prompt).toContain('src/orders/orders.routes.ts:3 Route reaches the order');
     });
+});
+
+it('returns whole sections, attack path and test included, without the header', () => {
+    const sections = buildRemediationSections([reviewIssue, scanFinding]);
+    expect(sections).toContain('Kody issue issue-1');
+    expect(sections).toContain('Kody issue issue-2');
+    expect(sections).toContain('Scope the query by the caller');
+    expect(sections).toContain('Reproduction test path');
+    expect(sections).toContain('How an attacker reaches it');
+    expect(sections).not.toContain('Fix these');
+});
+
+it('writes one header, the same lines as a single prompt, for a large selection', () => {
+    const header = buildFixPromptHeader({
+        count: 40,
+        ...fixPromptFacts([reviewIssue, scanFinding]),
+    });
+    const single = buildFixPrompt([reviewIssue, scanFinding]).split(
+        '\n\n---\n\n',
+    )[0];
+    expect(header.split('\n')[0]).toBe(
+        'Fix these 40 issues Kody found in this repository, one at a time, most severe first.',
+    );
+    // One copy of the instructions: a single prompt opens with the same lines.
+    expect(header).toBe(single.replace('these 2 issues', 'these 40 issues'));
+    expect(header).toContain(
+        'confirm the problem is there before changing anything',
+    );
+    expect(header).toContain('Review any suggested test and command for safety');
+});
+
+it('names no single repository when the selection spans several', () => {
+    expect(
+        buildFixPromptHeader({
+            count: 3,
+            anyTest: false,
+            repositories: ['a/web', 'b/api'],
+        }).split('\n')[0],
+    ).toBe(
+        'Fix these 3 issues Kody found across 2 repositories (each issue names its own), one at a time, most severe first.',
+    );
+});
+
+it('counts two instances\' repositories of one name as two', () => {
+    const on = (host: string) =>
+        ({
+            ...scanFinding,
+            repository: {
+                id: '7',
+                name: 'shop',
+                full_name: 'acme/shop',
+                platform: 'GITLAB',
+                host,
+            },
+        }) as FixPromptIssue;
+    expect(
+        fixPromptFacts([on('gitlab.com'), on('git.acme.dev')]).repositories,
+    ).toEqual(['["GITLAB","gitlab.com","7"]', '["GITLAB","git.acme.dev","7"]']);
 });

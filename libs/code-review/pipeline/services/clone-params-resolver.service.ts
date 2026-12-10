@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { createLogger } from '@libs/core/log/logger';
 import { PlatformType } from '@libs/core/domain/enums';
+import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { CliReviewPipelineContext } from '@libs/cli-review/pipeline/context/cli-review-pipeline.context';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
@@ -188,6 +189,15 @@ export class CloneParamsResolverService {
             // arrives with `inferredPlatform === GITHUB` from the hostname
             // check above, so `platform` needs no help here.
             try {
+                // The remote carries no repository id, so the placeholder id
+                // below matches no connection's list: with several Git
+                // connections, find the one listing it by its full name.
+                const organizationAndTeamData =
+                    await this.scopeToRemoteRepository(
+                        context.organizationAndTeamData,
+                        parsed,
+                    );
+
                 // Passing an undefined platform is deliberate: getCloneParams
                 // then resolves the team's connected integration itself, which
                 // is the only thing that knows a self-managed host.
@@ -200,8 +210,7 @@ export class CloneParamsResolverService {
                                 fullName: parsed.fullName,
                                 name: parsed.name,
                             },
-                            organizationAndTeamData:
-                                context.organizationAndTeamData,
+                            organizationAndTeamData,
                         },
                         inferredPlatform,
                     );
@@ -275,5 +284,34 @@ export class CloneParamsResolverService {
             platform,
             checkoutSha: gitContext.mergeBaseSha,
         };
+    }
+
+    private async scopeToRemoteRepository(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { fullName: string; name: string },
+    ): Promise<OrganizationAndTeamData> {
+        if (organizationAndTeamData?.integrationId) {
+            return organizationAndTeamData;
+        }
+
+        const integrationId = await this.codeManagementService.connectionIdFor(
+            organizationAndTeamData,
+            { fullName: repository.fullName, name: repository.name },
+        );
+        if (!integrationId) {
+            this.logger.warn({
+                message:
+                    'No single Git connection lists the CLI remote repository; cloning with the workspace scope',
+                context: CloneParamsResolverService.name,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                    repositoryFullName: repository.fullName,
+                },
+            });
+            return organizationAndTeamData;
+        }
+
+        return { ...organizationAndTeamData, integrationId };
     }
 }
