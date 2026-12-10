@@ -101,6 +101,7 @@ const TIER0 = {
     'muse-spark-1.2': { provider: 'openai_compatible', keyEnvs: ['META_MUSE_API_KEY'], baseURL: 'https://api.meta.ai/v1' },
     // A versao que a producao roda (#1821).
     'muse-spark-1.3': { provider: 'openai_compatible', keyEnvs: ['META_MUSE_API_KEY'], baseURL: 'https://api.meta.ai/v1' },
+    'muse-ember-1.1': { provider: 'openai_compatible', keyEnvs: ['META_MUSE_API_KEY'], baseURL: 'https://api.meta.ai/v1' },
 
     // xAI — OpenAI-compatible. ATENCAO no custo: o preco DOBRA acima de 200k
     // tokens de prompt, e os casos do light 30 passam disso com folga (media
