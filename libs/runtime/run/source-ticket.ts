@@ -23,6 +23,9 @@ export const SOURCE_REDEEM_PATH = 'internal/runtime/source-tarball';
  */
 export const SOURCE_AUTHORIZE_PATH = 'internal/runtime/source-tarball/authorize';
 
+/** The product route that answers the forge's own signed archive URL of the ticket's commit, when it has one (no bytes). */
+export const SOURCE_LINK_PATH = 'internal/runtime/source-tarball/link';
+
 /** The redeem response header that carries the source scope of the tarball served. */
 export const SOURCE_SCOPE_HEADER = 'x-kodus-source-scope';
 

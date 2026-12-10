@@ -117,6 +117,12 @@ export interface RuntimeConfig {
     /** Product API base URL of the LLM gateway (RUNTIME_LLM_GATEWAY_URL); unset → recorded responses. */
     llmGatewayUrl?: string;
     /**
+     * Worker: a repository whose download token is a source ticket asks the product first for the forge's own
+     * signed archive URL (repoSource link, feature linkSource), so the cell downloads from the forge and no byte
+     * crosses the hub (RUNTIME_SOURCE_LINK on/off, default on). Off, or no link: the archive is staged and relayed.
+     */
+    sourceLinks: boolean;
+    /**
      * Preview URLs (docs/runtime/preview-urls.md). previewDomain
      * (RUNTIME_PREVIEW_DOMAIN): the registrable domain previews are served
      * under, never the one Kodus runs on; absent, previews are off and the
@@ -404,6 +410,7 @@ export function loadRuntimeConfig(env: Env = process.env): RuntimeConfig {
         prImageWaitMs: boundedInt(env, 'RUNTIME_PR_IMAGE_WAIT_SECONDS', 1800, 0, 7200) * 1000,
         maxTokensPerRun: int(env, 'RUNTIME_MAX_TOKENS_PER_RUN', DEFAULT_MAX_TOKENS_PER_RUN, 1),
         llmGatewayUrl: env.RUNTIME_LLM_GATEWAY_URL || undefined,
+        sourceLinks: onOff(env, 'RUNTIME_SOURCE_LINK', true),
         ...previewSettings(env),
         productionImage: isProductionImage(env),
     };
@@ -894,6 +901,15 @@ export function microvmReposOf(raw: string | undefined): string[] {
         if (!/^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)+$/.test(n)) throw new Error(`RUNTIME_MICROVM_REPOS: "${n}" is not an owner/repo name`);
     }
     return [...new Set(names)];
+}
+
+/** An on/off flag (unset or empty: the default); anything else refuses the config. */
+function onOff(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boolean {
+    const flag = (env[name] ?? '').trim();
+    if (flag === '') return fallback;
+    if (flag === 'on') return true;
+    if (flag === 'off') return false;
+    throw new Error(`${name} must be on or off`);
 }
 
 /** RUNTIME_OPENBAO_RELAY (on/off, default off) with the host and port of RUNTIME_OPENBAO_ADDR. */

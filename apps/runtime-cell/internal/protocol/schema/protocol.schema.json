@@ -556,7 +556,10 @@
         },
         "repoSource": {
           "type": "string",
-          "const": "hub"
+          "enum": [
+            "hub",
+            "link"
+          ]
         },
         "repoSourceSha256": {
           "type": "string",
@@ -566,6 +569,11 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 2147483648
+        },
+        "repoSourceUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^https:\\/\\/codeload\\.github\\.com\\/[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}\\/legacy\\.tar\\.gz\\/[0-9a-f]{40}(\\?token=[A-Za-z0-9_-]{1,512})?$"
         },
         "expose": {
           "maxItems": 64,
@@ -848,7 +856,10 @@
               },
               "repoSource": {
                 "type": "string",
-                "const": "hub"
+                "enum": [
+                  "hub",
+                  "link"
+                ]
               },
               "repoSourceSha256": {
                 "type": "string",
@@ -858,6 +869,11 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 2147483648
+              },
+              "repoSourceUrl": {
+                "type": "string",
+                "maxLength": 2048,
+                "pattern": "^https:\\/\\/codeload\\.github\\.com\\/[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}\\/legacy\\.tar\\.gz\\/[0-9a-f]{40}(\\?token=[A-Za-z0-9_-]{1,512})?$"
               }
             },
             "required": [

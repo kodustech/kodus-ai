@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -27,7 +28,8 @@ type Revoker interface {
 	Revoke(ctx context.Context, token string) error
 }
 
-// Extractor turns a downloaded tarball into a directory.
+// Extractor turns a downloaded archive (a gzip tarball or a zip, ExtractFile)
+// into a directory.
 type Extractor interface {
 	Extract(ctx context.Context, tarPath, dest string) (Stats, error)
 }
@@ -37,12 +39,7 @@ type Extractor interface {
 type InProcessExtractor struct{ Limits Limits }
 
 func (p InProcessExtractor) Extract(_ context.Context, tarPath, dest string) (Stats, error) {
-	f, err := os.Open(tarPath) //nolint:gosec // G304: tarPath is the cell's own download in its work dir
-	if err != nil {
-		return Stats{}, err
-	}
-	defer func() { _ = f.Close() }()
-	return Extract(f, dest, p.Limits)
+	return ExtractFile(tarPath, dest, p.Limits)
 }
 
 // NetNSExtractor runs the extraction in a child process with no network: on
@@ -202,6 +199,20 @@ type HubFetchOptions struct {
 	// never. The retry waits RetryBackoff (default two seconds).
 	Retryable    func(error) bool
 	RetryBackoff time.Duration
+	// Cache keeps the downloaded archive on the host by its digest, so the
+	// same commit is downloaded from the hub once per host; nil: every fetch
+	// downloads into WorkDir and removes the file after extracting.
+	Cache SourceCache
+	// Log is the claim's logger, for the cache's line about this fetch.
+	Log *slog.Logger
+}
+
+// SourceCache is a host's archives by digest (internal/sourcecache.Cache).
+// Fetch returns a file of exactly size bytes with SHA-256 sha, the one kept
+// or the one download writes into dir (checked against both); release is
+// called once the file was extracted.
+type SourceCache interface {
+	Fetch(ctx context.Context, log *slog.Logger, sha string, size int64, download func(ctx context.Context, dir string) (string, error)) (path string, release func(), err error)
 }
 
 // ErrDigestMismatch means the hub's download is not the tarball the worker staged
@@ -231,18 +242,16 @@ func FetchExtract(ctx context.Context, o HubFetchOptions) (Stats, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	var path string
-	for attempt := 1; ; attempt++ {
-		path, err = downloadHub(ctx, o, want)
-		if err == nil || attempt == hubDownloadAttempts || o.Retryable == nil || !o.Retryable(err) {
-			break
+	download := func(ctx context.Context, dir string) (string, error) { return downloadHubRetrying(ctx, o, want, dir) }
+	if o.Cache != nil {
+		path, release, err := o.Cache.Fetch(ctx, o.Log, o.SHA256, o.Size, download)
+		if err != nil {
+			return Stats{}, err
 		}
-		select {
-		case <-ctx.Done():
-			return Stats{}, errors.Join(err, ctx.Err())
-		case <-time.After(o.RetryBackoff):
-		}
+		defer release()
+		return extractInto(ctx, path, o.Dest, o.Extractor)
 	}
+	path, err := download(ctx, o.WorkDir)
 	if err != nil {
 		return Stats{}, err
 	}
@@ -250,16 +259,32 @@ func FetchExtract(ctx context.Context, o HubFetchOptions) (Stats, error) {
 	return extractInto(ctx, path, o.Dest, o.Extractor)
 }
 
-// downloadHub writes one hub download to a temp file in o.WorkDir, hashing
-// it as it is written, and returns the file only when it is exactly o.Size
-// bytes with SHA-256 want; on any error the file is gone.
-func downloadHub(ctx context.Context, o HubFetchOptions, want []byte) (path string, err error) {
+// downloadHubRetrying is downloadHub into dir, tried once more when
+// o.Retryable says the failure is worth it.
+func downloadHubRetrying(ctx context.Context, o HubFetchOptions, want []byte, dir string) (path string, err error) {
+	for attempt := 1; ; attempt++ {
+		path, err = downloadHub(ctx, o, want, dir)
+		if err == nil || attempt == hubDownloadAttempts || o.Retryable == nil || !o.Retryable(err) {
+			return path, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", errors.Join(err, ctx.Err())
+		case <-time.After(o.RetryBackoff):
+		}
+	}
+}
+
+// downloadHub writes one hub download to a temp file in dir, hashing it as
+// it is written, and returns the file only when it is exactly o.Size bytes
+// with SHA-256 want; on any error the file is gone.
+func downloadHub(ctx context.Context, o HubFetchOptions, want []byte, dir string) (path string, err error) {
 	body, err := o.Open(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = body.Close() }()
-	tmp, err := os.CreateTemp(o.WorkDir, "repo-*.tar.gz")
+	tmp, err := os.CreateTemp(dir, "repo-*.tar.gz")
 	if err != nil {
 		return "", err
 	}

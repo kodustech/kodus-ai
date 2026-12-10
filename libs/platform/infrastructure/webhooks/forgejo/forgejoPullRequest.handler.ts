@@ -5,6 +5,8 @@ import { EnqueueImplementationCheckUseCase } from '@libs/code-review/application
 import {
     hasReviewMarker,
     isForceReviewCommand,
+    isRuntimeAllCommand,
+    isRuntimeCommand,
     isKodyMentionNonReview,
     isReviewCommand,
     parseReviewDirective,
@@ -44,6 +46,45 @@ import {
     SandboxInvalidatePayload,
 } from '@libs/sandbox/domain/events/sandbox-invalidate.event';
 import { CodeManagementService } from '../../adapters/services/codeManagement.service';
+import {
+    RUNTIME_PULL_REQUEST_GATE_TOKEN,
+    type RuntimePullRequestGate,
+} from '@libs/runtime-publish/domain/pull-request-observation-gate';
+import {
+    RuntimeWebhookEvents,
+    type RuntimePullRequestEvent,
+} from '../runtime-webhook-events';
+import { defaultBranchPushOf } from '../github/default-branch-push';
+
+/** Forgejo's pull_request actions as the Runtime names them (Forgejo says `synchronized`). */
+const RUNTIME_PULL_REQUEST_EVENTS: Record<string, RuntimePullRequestEvent> = {
+    opened: 'opened',
+    reopened: 'reopened',
+    synchronized: 'synchronize',
+    closed: 'closed',
+};
+
+/** Forgejo's default WIP prefixes (setting `[repository.pull-request] WORK_IN_PROGRESS_PREFIXES`). */
+const WIP_TITLE = /^\s*(?:wip:|\[wip\])/i;
+
+/**
+ * Forgejo has no ready_for_review action: a draft is a PR whose title starts
+ * with a WIP prefix, and dropping it is an `edited` event whose `changes.title.from`
+ * had the prefix and whose PR is no longer a draft.
+ */
+function isReadyForReviewEdit(payload: any): boolean {
+    const from = payload?.changes?.title?.from;
+    return (
+        payload?.action === WebhookForgejoHookIssueAction.EDITED &&
+        typeof from === 'string' &&
+        WIP_TITLE.test(from) &&
+        payload?.pull_request?.draft === false
+    );
+}
+
+/** Forgejo users carry no bot flag; a `[bot]` login is the only sign of one. */
+const isBotLogin = (login: unknown) =>
+    typeof login === 'string' && /\[bot\]$/i.test(login);
 
 /**
  * Handler for Forgejo/Gitea webhook events.
@@ -66,6 +107,11 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
         private readonly outboxRepository: IOutboxMessageRepository,
         @Optional()
         private readonly enqueueAstGraphUpdateOnMergedUseCase?: EnqueueAstGraphUpdateOnMergedUseCase,
+        // Provided only where Kody Runtime is on (RuntimePullRequestGateModule);
+        // without it nothing is written for the Runtime.
+        @Optional()
+        @Inject(RUNTIME_PULL_REQUEST_GATE_TOKEN)
+        private readonly runtimeGate?: RuntimePullRequestGate,
     ) {}
 
     public canHandle(params: IWebhookEventParams): boolean {
@@ -92,7 +138,11 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
                 WebhookForgejoHookIssueAction.REOPENED,
             ] as const;
 
-            return allowedActions.includes(params.payload?.action);
+            return (
+                allowedActions.includes(params.payload?.action) ||
+                // Only the Runtime reads a draft turning ready.
+                (!!this.runtimeGate && isReadyForReviewEdit(params.payload))
+            );
         }
 
         return true;
@@ -103,7 +153,11 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
 
         switch (event) {
             case WebhookForgejoEvent.PULL_REQUEST:
-                await this.handlePullRequest(params);
+                if (isReadyForReviewEdit(params.payload)) {
+                    await this.handleReadyForReview(params);
+                } else {
+                    await this.handlePullRequest(params);
+                }
                 break;
             case WebhookForgejoEvent.PUSH:
                 await this.handlePush(params);
@@ -169,6 +223,17 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
                 ...params,
                 organizationAndTeamData: context?.organizationAndTeamData,
             });
+
+            const runtimeEvent = RUNTIME_PULL_REQUEST_EVENTS[payload?.action];
+            if (runtimeEvent) {
+                await this.recordPullRequestEventForRuntime({
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    payload,
+                    prNumber,
+                    event: runtimeEvent,
+                    correlationId: params.correlationId,
+                });
+            }
 
             if (this.enqueueCodeReviewJobUseCase) {
                 this.enqueueCodeReviewJobUseCase
@@ -385,6 +450,8 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
         // and detect force-pushes.
         const payload = params.payload as IWebhookForgejoPushEvent;
 
+        await this.recordDefaultBranchPushForRuntime(params);
+
         const repository = {
             id: String(payload?.repository?.id || ''),
             name:
@@ -535,6 +602,50 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
                     },
                     context: ForgejoPullRequestHandler.name,
                 });
+                return;
+            }
+
+            // `@kody runtime` goes to the Runtime trigger, not to a review or
+            // the chat, on a repository in a Runtime environment: only a new
+            // comment asks (an edit does not run it again), and never Kody's
+            // own. Anywhere else it stays a chat mention.
+            const runtimeCtx = isRuntimeCommand(comment.body)
+                ? await this.runtime.commandContext(
+                      String(payload?.repository?.id ?? ''),
+                      forgejoWebhookSource(payload),
+                  )
+                : undefined;
+            if (runtimeCtx) {
+                const number =
+                    payload?.issue?.number ?? payload?.pull_request?.number;
+                const isPullRequest =
+                    payload?.is_pull === true ||
+                    !!payload?.issue?.pull_request ||
+                    !!payload?.pull_request;
+                if (
+                    payload?.action === WebhookForgejoCommentAction.CREATED &&
+                    number &&
+                    isPullRequest &&
+                    // Kody's own Runtime comments carry this marker.
+                    !/<!--\s*kody-runtime:/i.test(comment.body) &&
+                    !isBotLogin(payload?.sender?.login)
+                ) {
+                    await this.recordPullRequestEventForRuntime({
+                        organizationAndTeamData: runtimeCtx,
+                        payload,
+                        prNumber: number,
+                        event: 'comment',
+                        commenter: {
+                            id: payload?.sender?.id?.toString(),
+                            login: payload?.sender?.login,
+                        },
+                        commentId: payload?.comment?.id,
+                        ...(isRuntimeAllCommand(comment.body)
+                            ? { flows: true as const }
+                            : {}),
+                        correlationId: params.correlationId,
+                    });
+                }
                 return;
             }
 
@@ -730,5 +841,111 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
                 error,
             });
         }
+    }
+    /** The Runtime's outbox writes (runtime-webhook-events.ts), shared by every platform's handler. */
+    private get runtime(): RuntimeWebhookEvents {
+        this.runtimeEvents ??= new RuntimeWebhookEvents({
+            gate: this.runtimeGate,
+            outbox: this.outboxRepository,
+            context: this.webhookContextService,
+            platform: PlatformType.FORGEJO,
+        });
+        return this.runtimeEvents;
+    }
+
+    private runtimeEvents?: RuntimeWebhookEvents;
+
+    /** A draft PR whose WIP prefix was dropped: only the Runtime reads it, never a review. */
+    private async handleReadyForReview(
+        params: IWebhookEventParams,
+    ): Promise<void> {
+        const { payload } = params;
+        if (!this.runtime.enabled) return;
+        const context = await this.webhookContextService.getContext(
+            PlatformType.FORGEJO,
+            String(payload?.repository?.id),
+            forgejoWebhookSource(payload),
+        );
+        if (!context?.organizationAndTeamData) return;
+        await this.recordPullRequestEventForRuntime({
+            organizationAndTeamData: context.organizationAndTeamData,
+            payload,
+            prNumber: payload?.pull_request?.number || payload?.number,
+            event: 'ready_for_review',
+            correlationId: params.correlationId,
+        });
+    }
+
+    /** A push to the repository's default branch, for the Runtime (R6). */
+    private async recordDefaultBranchPushForRuntime(
+        params: IWebhookEventParams,
+    ): Promise<void> {
+        const push = defaultBranchPushOf(params.event, params.payload);
+        const repository = params.payload?.repository;
+        if (
+            !this.runtime.enabled ||
+            !push ||
+            !repository?.id ||
+            !repository?.full_name
+        ) {
+            return;
+        }
+        await this.runtime.recordDefaultBranchPush({
+            platform: PlatformType.FORGEJO,
+            // The product stores a Forgejo repository as owner/repo.
+            repository: {
+                id: String(repository.id),
+                name: repository.full_name,
+                fullName: repository.full_name,
+            },
+            branch: push.branch,
+            headSha: push.after,
+            correlationId: params.correlationId,
+            source: forgejoWebhookSource(params.payload),
+        });
+    }
+
+    private async recordPullRequestEventForRuntime(input: {
+        organizationAndTeamData: { organizationId?: string; teamId?: string };
+        payload: any;
+        prNumber: number;
+        event: RuntimePullRequestEvent;
+        commenter?: { id?: string; login?: string };
+        commentId?: unknown;
+        flows?: true;
+        correlationId?: string;
+    }): Promise<void> {
+        if (!this.runtime.enabled) return;
+        const { payload } = input;
+        // An issue_comment carries the PR as `issue` (head sha absent): the trigger reads the head back.
+        const pr = payload?.pull_request ?? payload?.issue;
+        const fullName = payload?.repository?.full_name;
+        await this.runtime.recordPullRequestEvent({
+            organizationAndTeamData: input.organizationAndTeamData,
+            repository: {
+                id: String(payload?.repository?.id ?? ''),
+                name: fullName,
+                ...(fullName ? { fullName } : {}),
+            },
+            prNumber: input.prNumber,
+            event: input.event,
+            headSha: payload?.pull_request?.head?.sha,
+            draft: payload?.pull_request?.draft,
+            labels: (Array.isArray(pr?.labels) ? pr.labels : []).map(
+                (l: { name?: unknown }) => l?.name as string,
+            ),
+            ...(pr?.user
+                ? {
+                      author: {
+                          login: pr.user.login,
+                          isBot: isBotLogin(pr.user.login),
+                      },
+                  }
+                : {}),
+            commenter: input.commenter,
+            commentId: input.commentId,
+            flows: input.flows,
+            correlationId: input.correlationId,
+        });
     }
 }

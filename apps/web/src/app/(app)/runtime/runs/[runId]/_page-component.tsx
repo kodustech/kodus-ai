@@ -96,6 +96,7 @@ const PLATFORM: Record<string, string> = {
     GITLAB: "GitLab",
     BITBUCKET: "Bitbucket",
     AZURE_REPOS: "Azure Repos",
+    FORGEJO: "Forgejo",
 };
 
 /**

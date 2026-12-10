@@ -1,3 +1,9 @@
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveLinkAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+import { RepositoryDownloadTokenError } from './github/repository-download-token';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable, forwardRef } from '@nestjs/common';
 
@@ -1816,6 +1822,64 @@ export class CodeManagementService implements ICodeManagementService {
             return undefined;
         }
         return service.getFilesContentAtRef(params);
+    }
+
+    /**
+     * One commit's archive for the Kody Runtime source ticket, from the
+     * connection's own platform. A platform without it, or no connection,
+     * throws RepositoryDownloadTokenError('unsupported_auth'): an admin's
+     * problem, never retried.
+     */
+    async streamRepositoryArchive(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer> {
+        const routed = await this.route(params);
+        const service = routed.type
+            ? this.platformIntegrationFactory.getCodeManagementService(routed.type)
+            : undefined;
+        if (!service?.streamRepositoryArchive || !routed.params.organizationAndTeamData.integrationId) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                `The repository archive is not available for ${routed.type ?? 'an organization without a Git integration'}`,
+            );
+        }
+        return service.streamRepositoryArchive(routed.params);
+    }
+
+    /**
+     * The forge's own short-lived signed archive URL of one commit, for the
+     * Kody Runtime cell to download from the forge directly; `none` for a
+     * platform that has none (the archive is then streamed through the
+     * product as before). Never throws for a platform without it.
+     */
+    async repositoryArchiveLink(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveLinkAnswer> {
+        const routed = await this.route(params);
+        const service = routed.type
+            ? this.platformIntegrationFactory.getCodeManagementService(routed.type)
+            : undefined;
+        if (!service?.repositoryArchiveLink || !routed.params.organizationAndTeamData.integrationId) {
+            return { kind: 'none', reason: 'platform_has_no_signed_archive_url' };
+        }
+        return service.repositoryArchiveLink(routed.params);
+    }
+
+    /** The connection's API host for the Runtime source scope; same refusal as streamRepositoryArchive. */
+    async repositorySourceApiHost(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string> {
+        const routed = await this.route({ organizationAndTeamData });
+        const service = routed.type
+            ? this.platformIntegrationFactory.getCodeManagementService(routed.type)
+            : undefined;
+        if (!service?.repositorySourceApiHost || !routed.params.organizationAndTeamData.integrationId) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                `The repository archive is not available for ${routed.type ?? 'an organization without a Git integration'}`,
+            );
+        }
+        return service.repositorySourceApiHost(routed.params.organizationAndTeamData);
     }
 
     async diagnoseRepositoryAccess(params: {

@@ -104,10 +104,10 @@ func fromHub(b *protocol.ClaimAcquireBody, src *fakeHubSource) {
 		size := int64(len(body))
 		return ptr(hex.EncodeToString(sum[:])), &size
 	}
-	b.RepoToken, b.RepoSource = nil, ptr("hub")
+	b.RepoToken, b.RepoSource = nil, ptr(protocol.ClaimAcquireBodyRepoSourceHub)
 	b.RepoSourceSha256, b.RepoSourceSize = digest("primary")
 	for i := range b.Repos {
-		b.Repos[i].RepoToken, b.Repos[i].RepoSource = nil, ptr("hub")
+		b.Repos[i].RepoToken, b.Repos[i].RepoSource = nil, ptr(protocol.ClaimAcquireBodyRepoSourceHub)
 		b.Repos[i].RepoSourceSha256, b.Repos[i].RepoSourceSize = digest(b.Repos[i].Alias)
 	}
 }

@@ -196,6 +196,7 @@ type settings struct {
 	Driver                                        string
 	Regions                                       string
 	WorkDir                                       string
+	HubSourceCacheMB                              int // -hub-source-cache-mb; 0: no cache
 	StateDir                                      string
 	GitAPI                                        string
 	ObsMode                                       string
@@ -394,6 +395,7 @@ func (s *settings) register(fs *flag.FlagSet) {
 	fs.StringVar(&s.Driver, "driver", "", "docker-gvisor | auto (docker-gvisor) | local-docker (dev only, no isolation) | fake (dev only, no isolation); required")
 	fs.StringVar(&s.Regions, "regions", "", "comma-separated regions")
 	fs.StringVar(&s.WorkDir, "workdir", "/var/lib/kodus-cell", "scratch directory for tarballs")
+	fs.IntVar(&s.HubSourceCacheMB, "hub-source-cache-mb", defaultHubSourceCacheMB, "the most the host keeps of the repository archives it downloaded from the hub (claim.acquire repoSource hub), in MB, under <workdir>/hub-source-cache, by the digest the hub sent: a commit several claims check out (a PR's base) is downloaded once per host; the least recently used archive goes first; 0: no cache, every claim downloads")
 	fs.StringVar(&s.StateDir, "state-dir", "", "driver state (default <workdir>/state)")
 	fs.StringVar(&s.GitAPI, "git-api", "https://api.github.com", "Git API base for tarballs and token revocation")
 	fs.StringVar(&s.ObsMode, "observer", "inprocess", "inprocess (fake and local-docker only) | http")
@@ -477,6 +479,14 @@ func (s *settings) register(fs *flag.FlagSet) {
 	fs.BoolVar(&s.DevInsecureLocalDocker, "dev-insecure-local-docker", false, "allow the local-docker driver (NO isolation; also needs KODY_RUNTIME_DEV=1)")
 }
 
+// defaultHubSourceCacheMB holds two archives at the hub's 2 GiB download cap,
+// or dozens of a typical repository's; maxHubSourceCacheMB (1 TiB) refuses a
+// value that is a typo of bytes.
+const (
+	defaultHubSourceCacheMB = 4096
+	maxHubSourceCacheMB     = 1 << 20
+)
+
 // parseSettings parses the flags, then sets from the config file each flag
 // the command line did not give, marking it explicitly set.
 func parseSettings(fs *flag.FlagSet, args []string) (settings, error) {
@@ -525,6 +535,9 @@ func parseSettings(fs *flag.FlagSet, args []string) (settings, error) {
 		if s.GVisorClaimLimitBackend == "systemd" && (s.GVisorClaimRootSlice == "" || s.GVisorClaimCgroupRoot != "") {
 			return s, fmt.Errorf("systemd needs only an explicit owned root slice")
 		}
+	}
+	if s.HubSourceCacheMB < 0 || s.HubSourceCacheMB > maxHubSourceCacheMB {
+		return s, fmt.Errorf("-hub-source-cache-mb must be 0..%d", maxHubSourceCacheMB)
 	}
 	if s.StateDir == "" {
 		s.StateDir = filepath.Join(s.WorkDir, "state")

@@ -51,11 +51,29 @@ describe('CodeManagementRepoTokenIssuer', () => {
         expect(t.issue).not.toHaveBeenCalled();
     });
 
-    it('other platforms and orgs without integration answer 503', async () => {
-        for (const p of [PlatformType.GITLAB, PlatformType.BITBUCKET, PlatformType.AZURE_REPOS, PlatformType.FORGEJO, null]) {
+    // Only a GitHub App narrows a credential to one repository: every other platform's stays in the product.
+    it('GitLab, Bitbucket, Azure Repos and Forgejo get a source ticket for that repository, never a credential', async () => {
+        for (const p of [PlatformType.GITLAB, PlatformType.BITBUCKET, PlatformType.AZURE_REPOS, PlatformType.FORGEJO]) {
+            const t = setup(p);
+            const token = await t.issuer.issue(input);
+            expect(isSourceTicket(token)).toBe(true);
+            expect(openSourceTicket(token, sealingKeyFrom(SEAL_KEY), new Date())).toMatchObject({ v: 1, ...input });
+            expect(t.issue).not.toHaveBeenCalled();
+        }
+    });
+
+    it('an org without a Git integration, or a platform with no repository source, answers 503', async () => {
+        for (const p of [null, PlatformType.AZURE_BOARDS]) {
             const t = setup(p);
             await expect(t.issuer.issue(input)).rejects.toBeInstanceOf(ServiceUnavailableException);
             expect(t.issue).not.toHaveBeenCalled();
+        }
+    });
+
+    it('a ticket is never issued for a repository the team no longer connects, on any platform', async () => {
+        for (const p of [PlatformType.GITLAB, PlatformType.AZURE_REPOS]) {
+            const t = setup(p, undefined, jest.fn().mockResolvedValue([]));
+            await expect(t.issuer.issue(input)).rejects.toBeInstanceOf(ServiceUnavailableException);
         }
     });
 
@@ -134,11 +152,11 @@ describe('source ticket redeemed for the commit tarball', () => {
 
     function redeem(stream: jest.Mock, opts: { clock?: () => Date; codeManagement?: object; listings?: jest.Mock } = {}) {
         const codeManagement = opts.codeManagement ?? { connectionIdFor: jest.fn().mockResolvedValue('connection-b'), getTypeIntegration: jest.fn().mockResolvedValue(PlatformType.GITHUB) };
-        const adapter = new CodeManagementSourceTarballAdapter(codeManagement as any, { streamRepositoryTarball: stream, repositorySourceApiHost: jest.fn().mockResolvedValue('api.github.com') }, { findRepositoryListings: opts.listings ?? connectedListings() });
+        const adapter = new CodeManagementSourceTarballAdapter({ ...codeManagement, streamRepositoryArchive: stream, repositorySourceApiHost: jest.fn().mockResolvedValue('api.github.com') } as any, { findRepositoryListings: opts.listings ?? connectedListings() });
         return new RuntimeSourceTarballUseCase({ secretSealKey: SEAL_KEY }, adapter, opts.clock ?? (() => now));
     }
 
-    const okStream = () => jest.fn().mockResolvedValue({ status: 200, body: Readable.toWeb(Readable.from([Buffer.from('tar-gz-bytes')])), contentLength: 12, apiHost: 'api.github.com' });
+    const okStream = () => jest.fn().mockResolvedValue({ status: 200, body: Readable.toWeb(Readable.from([Buffer.from('tar-gz-bytes')])), contentLength: 12, apiHost: 'api.github.com', format: 'tar.gz' });
 
     async function text(stream: NodeJS.ReadableStream) {
         const chunks: Buffer[] = [];
@@ -152,7 +170,7 @@ describe('source ticket redeemed for the commit tarball', () => {
         expect(await text(out.stream)).toBe('tar-gz-bytes');
         expect(stream).toHaveBeenCalledWith(expect.objectContaining({
             organizationAndTeamData: { organizationId: 'org-a', teamId: 'team-a', integrationId: 'connection-b' },
-            repositoryId: '123', sha,
+            repository: { id: '123', name: 'acme/shop' }, sha,
         }));
     });
 
@@ -195,7 +213,7 @@ describe('source ticket redeemed for the commit tarball', () => {
         const stream = jest.fn(async () => {
             const body = new Readable({ read() {} });
             pending.push(body);
-            return { status: 200, body: Readable.toWeb(body), apiHost: 'api.github.com' };
+            return { status: 200, body: Readable.toWeb(body), apiHost: 'api.github.com', format: 'tar.gz' };
         });
         const useCase = redeem(stream);
         const good = await ticket();
@@ -232,7 +250,7 @@ describe('source ticket redeemed for the commit tarball', () => {
     });
 
     it('refuses a tarball announced above 2 GiB without streaming it', async () => {
-        const stream = jest.fn().mockResolvedValue({ status: 200, body: Readable.toWeb(Readable.from([Buffer.from('x')])), contentLength: 2 * 1024 ** 3 + 1, apiHost: 'api.github.com' });
+        const stream = jest.fn().mockResolvedValue({ status: 200, body: Readable.toWeb(Readable.from([Buffer.from('x')])), contentLength: 2 * 1024 ** 3 + 1, apiHost: 'api.github.com', format: 'tar.gz' });
         await expect(redeem(stream).execute({ body: { ticket: await ticket(), sha, ...expected } })).rejects.toMatchObject({ status: 502 });
     });
 });
@@ -251,9 +269,9 @@ describe('source ticket: expected identity and source scope', () => {
         const codeManagement = { connectionIdFor: jest.fn().mockResolvedValue(integrationId), getTypeIntegration: jest.fn().mockResolvedValue(PlatformType.GITHUB) };
         const listings = jest.fn(async () => [{ integrationId, repository: { id: 'any' } }]);
         const apiHost = opts.apiHost ?? 'api.github.com';
-        const stream = opts.stream ?? jest.fn(async () => ({ status: 200, body: Readable.toWeb(Readable.from([Buffer.from('tar')])), contentLength: 3, apiHost }));
+        const stream = opts.stream ?? jest.fn(async () => ({ status: 200, body: Readable.toWeb(Readable.from([Buffer.from('tar')])), contentLength: 3, apiHost, format: 'tar.gz' }));
         const repositorySourceApiHost = jest.fn().mockResolvedValue(apiHost);
-        const adapter = new CodeManagementSourceTarballAdapter(codeManagement as any, { streamRepositoryTarball: stream, repositorySourceApiHost }, { findRepositoryListings: listings });
+        const adapter = new CodeManagementSourceTarballAdapter({ ...codeManagement, streamRepositoryArchive: stream, repositorySourceApiHost } as any, { findRepositoryListings: listings });
         const useCase = new RuntimeSourceTarballUseCase({ secretSealKey: SEAL_KEY }, adapter, () => now);
         return { useCase, codeManagement, listings, stream, repositorySourceApiHost };
     }
@@ -369,7 +387,7 @@ describe('source ticket: expected identity and source scope', () => {
         const stream = jest.fn(async () => {
             const b = new Readable({ read() {} });
             pending.push(b);
-            return { status: 200, body: Readable.toWeb(b), apiHost: 'api.github.com' };
+            return { status: 200, body: Readable.toWeb(b), apiHost: 'api.github.com', format: 'tar.gz' };
         });
         const w = world({ stream });
         const ticket = mint();
@@ -392,5 +410,39 @@ describe('source ticket: expected identity and source scope', () => {
         const last = await w.useCase.execute(body(ticket));
         last.stream.destroy();
         for (const out of outs) out.stream.destroy();
+    });
+});
+
+describe('source ticket on every Git platform', () => {
+    const sha = 'd'.repeat(40);
+    const now = new Date();
+    const ticketFor = () => mintSourceTicket({ ...input, expiresAt: new Date(now.getTime() + 3_600_000).toISOString() }, sealingKeyFrom(SEAL_KEY));
+
+    function world(platform: PlatformType, format: 'tar.gz' | 'zip', apiHost = 'gitlab.example.test') {
+        const codeManagement = {
+            connectionIdFor: jest.fn().mockResolvedValue('connection-b'),
+            getTypeIntegration: jest.fn().mockResolvedValue(platform),
+            streamRepositoryArchive: jest.fn(async () => ({ status: 200, body: Readable.toWeb(Readable.from([Buffer.from('archive')])), contentLength: 7, apiHost, format })),
+            repositorySourceApiHost: jest.fn().mockResolvedValue(apiHost),
+        };
+        const adapter = new CodeManagementSourceTarballAdapter(codeManagement as any, { findRepositoryListings: connectedListings() });
+        return { codeManagement, useCase: new RuntimeSourceTarballUseCase({ secretSealKey: SEAL_KEY }, adapter, () => now) };
+    }
+
+    it('redeems from the connection platform, passes a zip through as zip, and scopes it to that platform', async () => {
+        const gitlab = world(PlatformType.GITLAB, 'tar.gz');
+        const azure = world(PlatformType.AZURE_REPOS, 'zip');
+        const outGitlab = await gitlab.useCase.execute({ body: { ticket: ticketFor(), sha, ...expected } });
+        const outAzure = await azure.useCase.execute({ body: { ticket: ticketFor(), sha, ...expected } });
+        expect(outGitlab.format).toBe('tar.gz');
+        expect(outAzure.format).toBe('zip');
+        expect(gitlab.codeManagement.streamRepositoryArchive).toHaveBeenCalledWith(expect.objectContaining({ repository: { id: '123', name: 'acme/shop' }, sha }));
+        // Same org, team, connection, host and repository id on two platforms: two scopes, never one shared archive.
+        const sameHostAzure = world(PlatformType.AZURE_REPOS, 'zip', 'gitlab.example.test');
+        const a = await gitlab.useCase.authorize({ body: { ticket: ticketFor(), sha, ...expected } });
+        const b = await sameHostAzure.useCase.authorize({ body: { ticket: ticketFor(), sha, ...expected } });
+        expect(a.scope).not.toBe(b.scope);
+        outGitlab.stream.destroy();
+        outAzure.stream.destroy();
     });
 });

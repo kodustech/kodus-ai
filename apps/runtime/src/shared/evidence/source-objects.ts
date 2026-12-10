@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { SOURCE_LINK_URL_PATTERN } from '@libs/runtime/protocol/messages';
+
 // The source of a repository when the forge credential stays in the product
 // (an org's personal token): the worker redeems the source ticket for the
 // commit's tarball, puts it in the Runtime bucket under a key of the org, the
@@ -33,6 +35,27 @@ export const HubSourceSchema = z.strictObject({
     size: z.number().int().positive().max(SOURCE_MAX_BYTES),
 });
 export type HubSource = z.infer<typeof HubSourceSchema>;
+
+/**
+ * In place of a staged object: the forge's own short-lived signed archive URL the product resolved with the org's
+ * credential (GitHub's codeload URL, SOURCE_LINK_URL_PATTERN, pinned to the claim's commit). The hub hands it to the
+ * claim's cell only (repoSource 'link', feature linkSource) and records nothing of it; never logged.
+ */
+export const LinkSourceSchema = z.strictObject({
+    kind: z.literal('link'),
+    url: z.string().max(2_048).regex(SOURCE_LINK_URL_PATTERN),
+});
+export type LinkSource = z.infer<typeof LinkSourceSchema>;
+
+/** What the worker hands the hub in place of a download token: a staged object, or the forge's signed link. */
+export const RepoSourceSchema = z.discriminatedUnion('kind', [HubSourceSchema, LinkSourceSchema]);
+export type RepoSource = z.infer<typeof RepoSourceSchema>;
+
+/**
+ * The blocker signature of a claim with a link source that no cell can take (none names linkSource, or the hub's
+ * chosen cell does not): the worker stages its sources for the hub and asks again; never a blocker a Run ends on.
+ */
+export const LINK_SOURCE_REFUSED = 'link_source_unsupported';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SHA = /^[0-9a-f]{40}$/;

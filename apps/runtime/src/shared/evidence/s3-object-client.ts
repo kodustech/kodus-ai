@@ -352,7 +352,8 @@ export class S3ObjectClient {
 
     /**
      * The evidence retention as the bucket's lifecycle (§11): the prefix
-     * expires after `days`, the staging prefix of cell uploads after one day.
+     * expires after `days`, the staging prefix of cell uploads and the staged
+     * repository archives (`sources/`, source-objects.ts) after one day.
      * Replaces the bucket's lifecycle configuration.
      */
     async putEvidenceLifecycle(days = 30): Promise<void> {
@@ -362,6 +363,7 @@ export class S3ObjectClient {
             `<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
                 rule('kody-runtime-evidence', this.cfg.prefix, days) +
                 rule('kody-runtime-evidence-uploads', `${this.cfg.prefix}${EVIDENCE_S3_STAGING}`, 1) +
+                rule('kody-runtime-sources', `${this.cfg.prefix}sources/`, 1) +
                 `</LifecycleConfiguration>`,
         );
         const res = await this.call('put_lifecycle', 'PUT', '', {

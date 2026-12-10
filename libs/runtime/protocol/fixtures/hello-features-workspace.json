@@ -70,7 +70,8 @@
         "claimMemoryPeak",
         "vaultRelay",
         "uploadForm",
-        "hubSource"
+        "hubSource",
+        "linkSource"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

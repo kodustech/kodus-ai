@@ -132,6 +132,10 @@ type Config struct {
 	// VaultRelay: this cell reaches OpenBao through the hub (RUNTIME_OPENBAO_VIA_HUB, the injector's
 	// -openbao-via-hub); its hello names vaultRelay.
 	VaultRelay bool
+	// SourceCache keeps hub archives on the host by the digest the hub sent,
+	// so one commit is downloaded once per host (internal/sourcecache); nil:
+	// every hub fetch downloads.
+	SourceCache tarball.SourceCache
 	// HubSource downloads a claim's code from the hub (feature hubSource); nil: the hello does not name it.
 	HubSource HubSource
 	CellID    string

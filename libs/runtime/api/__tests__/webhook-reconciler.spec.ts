@@ -311,10 +311,21 @@ describe('Lost-webhook reconciler', () => {
 
     it('only platforms whose webhooks write Runtime events are reconciled', async () => {
         const db = await shared();
-        const r = replica(db, { platform: PlatformType.GITLAB });
+        const r = replica(db, { platform: PlatformType.AZURE_BOARDS });
         expect((await r.reconciler.tick(NOW)).skipped).toMatchObject({ platform_not_reconciled: 1 });
         expect(r.git.listOpenPullRequests).not.toHaveBeenCalled();
     });
+
+    it.each([PlatformType.GITLAB, PlatformType.AZURE_REPOS, PlatformType.BITBUCKET, PlatformType.FORGEJO])(
+        'reconciles %s like GitHub: its webhooks write Runtime events too',
+        async (platform) => {
+            const db = await shared();
+            const r = replica(db, { platform });
+            const tick = await r.reconciler.tick(NOW);
+            expect(tick.skipped).not.toHaveProperty('platform_not_reconciled');
+            expect(r.git.listOpenPullRequests).toHaveBeenCalled();
+        },
+    );
 
     it('hands at most the per-org cap per tick; the rest waits for the next ticks', async () => {
         const prs = [1, 2, 3, 4, 5].map((n) => openPr({ number: n, headSha: String(n).repeat(40) }));

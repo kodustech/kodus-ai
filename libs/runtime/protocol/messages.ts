@@ -144,6 +144,36 @@ export const ClaimRunIdentitySchema = z.strictObject({
 export type ClaimRunIdentity = z.infer<typeof ClaimRunIdentitySchema>;
 
 /**
+ * How a repository reaches the cell when no download token does (claim.acquire repoSource and repos[].repoSource):
+ * `hub`, the tarball the worker staged, over /cells/source (feature hubSource); `link`, the forge's own short-lived
+ * signed archive URL (feature linkSource), downloaded by the cell straight from the forge with no credential of ours.
+ */
+export const REPO_SOURCE_KINDS = ['hub', 'link'] as const;
+export type RepoSourceKind = (typeof REPO_SOURCE_KINDS)[number];
+
+/**
+ * The only host a `link` source may name: GitHub's archive host. GitHub's
+ * GET /repos/{o}/{r}/tarball/{ref} answers 302 to it, and for a private
+ * repository the URL carries a token that expires after five minutes
+ * (docs.github.com/en/rest/repos/contents#download-a-repository-archive-tar).
+ * A self-hosted forge (GHES included) is never a link: cells must not reach
+ * private hosts, which allowlist the hub's fixed address only.
+ */
+export const SOURCE_LINK_HOST = 'codeload.github.com';
+
+/**
+ * A `link` source URL: https, SOURCE_LINK_HOST, no port or user info, GitHub's tarball path pinned to a full commit,
+ * and at most GitHub's `token` query. Checked by the product before it answers, by the hub, and by the cell's decoder.
+ */
+export const SOURCE_LINK_URL_PATTERN = /^https:\/\/codeload\.github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}\/legacy\.tar\.gz\/[0-9a-f]{40}(\?token=[A-Za-z0-9_-]{1,512})?$/;
+
+/** The commit a `link` source URL is pinned to (the last path segment), or undefined when the URL is not a link source. */
+export function sourceLinkCommit(url: string): string | undefined {
+    if (!SOURCE_LINK_URL_PATTERN.test(url)) return undefined;
+    return /\/legacy\.tar\.gz\/([0-9a-f]{40})(?:\?|$)/.exec(url)?.[1];
+}
+
+/**
  * One other repository of a multi-repository claim (claim.acquire repos):
  * fetched like `repo`, at its own commit, with a download token for that
  * repository only, into the workspace directory named by its alias.
@@ -156,17 +186,24 @@ export const ClaimRepoSchema = z.strictObject({
     // repoSource 'hub' (the cell downloads the tarball the hub holds,
     // feature hubSource: an org's personal token never leaves the product).
     repoToken: z.string().min(1).max(8_192).optional(),
-    repoSource: z.literal('hub').optional(),
-    // With repoSource only: the staged tarball's SHA-256 (hex) and size in
+    // 'link' (feature linkSource): the forge's signed archive URL in repoSourceUrl.
+    repoSource: z.enum(REPO_SOURCE_KINDS).optional(),
+    // With repoSource 'hub' only: the staged tarball's SHA-256 (hex) and size in
     // bytes; the cell refuses a download that does not match before extracting.
     repoSourceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     repoSourceSize: z.number().int().min(1).max(2 * 1_024 * 1_024 * 1_024).optional(),
+    // With repoSource 'link' only: the signed URL (SOURCE_LINK_URL_PATTERN), pinned to `sha`. A secret for its
+    // few minutes: never logged, stored or put in a message.
+    repoSourceUrl: z.string().max(2_048).regex(SOURCE_LINK_URL_PATTERN).optional(),
 }).refine((r) => (r.repoToken === undefined) !== (r.repoSource === undefined), {
     message: 'a repository has a download token or the hub source, exactly one',
     path: ['repoToken'],
-}).refine((r) => (r.repoSource !== undefined) === (r.repoSourceSha256 !== undefined && r.repoSourceSize !== undefined), {
+}).refine((r) => (r.repoSource === 'hub') === (r.repoSourceSha256 !== undefined && r.repoSourceSize !== undefined), {
     message: 'the hub source comes with its SHA-256 and size, and only with it',
     path: ['repoSourceSha256'],
+}).refine((r) => (r.repoSource === 'link') === (r.repoSourceUrl !== undefined) && (r.repoSourceUrl === undefined || sourceLinkCommit(r.repoSourceUrl) === r.sha), {
+    message: 'the link source comes with its URL, pinned to the commit, and only with it',
+    path: ['repoSourceUrl'],
 });
 export type ClaimRepo = z.infer<typeof ClaimRepoSchema>;
 
@@ -495,6 +532,11 @@ export const CELL_FEATURES = [
     // (/cells/source on its mTLS identity) and gets no download token. The hub sends it only to a cell that names this
     // and refuses the claim otherwise (source_unavailable). At the end, like the features before it.
     'hubSource',
+    // claim.acquire repoSource 'link' (and repos[].repoSource) with repoSourceUrl: the cell downloads the commit's
+    // archive from the forge's own short-lived signed URL (SOURCE_LINK_HOST only, no Authorization, no redirect),
+    // so the bytes never cross the hub. The hub sends it only to a cell that names this and refuses the claim
+    // otherwise (source_unavailable). At the end, like the features before it.
+    'linkSource',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -1093,10 +1135,13 @@ export const MessageBodySchemas = {
         // Feature hubSource: the cell downloads the commit's tarball from the
         // hub (/cells/source on its mTLS identity) instead of the forge, for an
         // org whose only credential is a personal token the product keeps.
-        repoSource: z.literal('hub').optional(),
-        // With repoSource only: the staged tarball's SHA-256 (hex) and size in bytes, checked by the cell.
+        // 'link' (feature linkSource): the forge's own short-lived signed archive URL, repoSourceUrl.
+        repoSource: z.enum(REPO_SOURCE_KINDS).optional(),
+        // With repoSource 'hub' only: the staged tarball's SHA-256 (hex) and size in bytes, checked by the cell.
         repoSourceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
         repoSourceSize: z.number().int().min(1).max(2 * 1_024 * 1_024 * 1_024).optional(),
+        // With repoSource 'link' only: the signed URL (SOURCE_LINK_URL_PATTERN), pinned to `sha`; never logged or stored.
+        repoSourceUrl: z.string().max(2_048).regex(SOURCE_LINK_URL_PATTERN).optional(),
         expose: ExposeListSchema,
         hardExpiresAt: z.iso.datetime(),
         // The lease the hub keeps for this claim (LEASE_TTL_MINUTES of its
@@ -1189,9 +1234,12 @@ export const MessageBodySchemas = {
     }).refine((b) => (b.repoToken === undefined) !== (b.repoSource === undefined), {
         message: 'a claim has a download token or the hub source, exactly one',
         path: ['repoToken'],
-    }).refine((b) => (b.repoSource !== undefined) === (b.repoSourceSha256 !== undefined && b.repoSourceSize !== undefined), {
+    }).refine((b) => (b.repoSource === 'hub') === (b.repoSourceSha256 !== undefined && b.repoSourceSize !== undefined), {
         message: 'the hub source comes with its SHA-256 and size, and only with it',
         path: ['repoSourceSha256'],
+    }).refine((b) => (b.repoSource === 'link') === (b.repoSourceUrl !== undefined) && (b.repoSourceUrl === undefined || sourceLinkCommit(b.repoSourceUrl) === b.sha), {
+        message: 'the link source comes with its URL, pinned to the commit, and only with it',
+        path: ['repoSourceUrl'],
     }),
     // A code sandbox (feature sandbox): the claim's network and one tool
     // container with an empty /workspace, under the claim's lease and

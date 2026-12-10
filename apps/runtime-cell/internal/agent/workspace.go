@@ -81,14 +81,19 @@ func (p *preparation) fetchWorkspace(workDir, url string) error {
 	for i := range p.ws.Members {
 		m := &p.ws.Members[i]
 		src := url
-		if !m.Primary && !m.HubSource {
+		if !m.Primary && !m.HubSource && m.LinkURL == "" {
 			var err error
 			if src, err = a.cfg.Repo(memberAcquire(p.acq, *m)); err != nil {
 				return blockerErr(protocol.BlockerKindPlatform, "repo_source", inRepository(m.Alias, err))
 			}
 		}
 		var hub *hubRepo
-		if m.HubSource {
+		if m.LinkURL != "" {
+			hub = &hubRepo{name: m.Alias, link: true}
+			if m.Primary {
+				hub.name = hubsource.PrimaryRepo
+			}
+		} else if m.HubSource {
 			hub = &hubRepo{name: m.Alias, sha256: m.SourceSHA256, size: m.SourceSize}
 			if m.Primary {
 				hub.name = hubsource.PrimaryRepo
@@ -122,6 +127,9 @@ type hubRepo struct {
 	name   string
 	sha256 string
 	size   int64
+	// link: the code comes from the forge's signed URL instead (repoSource
+	// "link"), downloaded since the preparation started (linksource.go).
+	link bool
 }
 
 // fetchRepo brings one repository into dest: from the hub when hub is set,
@@ -131,6 +139,9 @@ type hubRepo struct {
 // extract with the same extractor and limits.
 func (p *preparation) fetchRepo(url, token string, hub *hubRepo, dest, workDir string) (tarball.Stats, error) {
 	a := p.a
+	if hub != nil && hub.link {
+		return p.fetchLink(hub.name, dest)
+	}
 	if hub != nil {
 		if a.cfg.HubSource == nil {
 			return tarball.Stats{}, errors.New("hubsource: this cell does not download from the hub")
@@ -144,6 +155,8 @@ func (p *preparation) fetchRepo(url, token string, hub *hubRepo, dest, workDir s
 			WorkDir:   workDir,
 			Extractor: a.cfg.Extractor,
 			Retryable: hubsource.Retryable,
+			Cache:     a.cfg.SourceCache,
+			Log:       p.c.Log,
 		})
 	}
 	p.markFetched(token)

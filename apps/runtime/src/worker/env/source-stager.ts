@@ -1,7 +1,9 @@
-import { SOURCE_AUTHORIZE_PATH, SOURCE_REDEEM_PATH, SOURCE_SCOPE_HEADER } from '@libs/runtime/run/source-ticket';
+import { sourceLinkCommit } from '@libs/runtime/protocol/messages';
+import { SOURCE_AUTHORIZE_PATH, SOURCE_LINK_PATH, SOURCE_REDEEM_PATH, SOURCE_SCOPE_HEADER } from '@libs/runtime/run/source-ticket';
 
 import {
     type HubSource,
+    type LinkSource,
     SOURCE_MAX_BYTES,
     SOURCE_META_SHA256,
     SOURCE_META_SIZE,
@@ -52,10 +54,21 @@ export type SourceFailureSignature = 'source_unavailable' | 'source_expired';
 /** The object and its digest, or why there is none (short, no ticket, no URL, no key). */
 export type SourceStageOutcome = { source: HubSource; reused?: boolean } | { failed: string; signature: SourceFailureSignature };
 
+/** The forge's own signed archive URL for the cell (no bytes through the hub), or why there is none (short, never the URL). */
+export type SourceLinkOutcome = { link: LinkSource } | { none: string };
+
 export interface SourceStager {
     /** Never throws: every failure is a `failed` outcome. */
     stage(input: SourceStageInput): Promise<SourceStageOutcome>;
+    /**
+     * The forge's own signed archive URL of the commit, asked of the product with the ticket (POST .../source-tarball/link),
+     * so the cell downloads from the forge. Never throws: anything but a valid link is `none`, and the caller stages.
+     */
+    link?(input: SourceStageInput): Promise<SourceLinkOutcome>;
 }
+
+/** How long the product may take to resolve a link (one call to the forge's API, no download). */
+export const SOURCE_LINK_TIMEOUT_MS = 20_000;
 
 type Fetch = typeof fetch;
 
@@ -78,6 +91,8 @@ export interface ProductSourceStagerOptions {
     partBytes?: number;
     /** Warnings: why a stage failed or a try is retried (ids and reasons, never the ticket, the scope or the key). */
     log?: (fields: Record<string, unknown>) => void;
+    /** Ask the product for the forge's signed archive URL before staging (RUNTIME_SOURCE_LINK, default on). */
+    links?: boolean;
 }
 
 /** Ten minutes: 2 GiB at a few MB/s, the hub's relay has the same bound. */
@@ -106,11 +121,55 @@ export function reusableSource(head: S3ObjectHead | null, nowMs: number): { sha2
 export class ProductSourceStager implements SourceStager {
     private readonly redeemUrl: string;
     private readonly authorizeUrl: string;
+    private readonly linkUrl: string;
 
     constructor(private readonly opts: ProductSourceStagerOptions) {
         const base = opts.productBaseUrl.replace(/\/+$/, '');
         this.redeemUrl = `${base}/${SOURCE_REDEEM_PATH}`;
         this.authorizeUrl = `${base}/${SOURCE_AUTHORIZE_PATH}`;
+        this.linkUrl = `${base}/${SOURCE_LINK_PATH}`;
+    }
+
+    /**
+     * One call: the product checks the ticket and the expected identity as for a redeem, then answers the forge's signed
+     * archive URL or `{ url: null, reason }`. Only an URL of the allowed shape pinned to this commit is a link; any other
+     * answer, a refusal or no answer is `none` (the caller stages, which reports a real refusal). The URL is never logged.
+     */
+    async link(input: SourceStageInput): Promise<SourceLinkOutcome> {
+        if (this.opts.links === false) return { none: 'links_off' };
+        if (!input.repositoryId && !input.repositoryName) return { none: 'no_repository_identity' };
+        const ids = { organizationId: input.organizationId, repositoryId: input.repositoryId, repo: input.repo };
+        const failed = (why: string): SourceLinkOutcome => {
+            this.opts.log?.({ msg: 'source.link_failed', ...ids, why });
+            return { none: why };
+        };
+        const identity: ExpectedIdentity = {
+            ticket: input.ticket,
+            sha: input.sha,
+            organizationId: input.organizationId,
+            ...(input.repositoryId ? { repositoryId: input.repositoryId } : {}),
+            ...(input.repositoryName ? { repositoryName: input.repositoryName } : {}),
+        };
+        const res = await this.post(this.linkUrl, identity, 'application/json', AbortSignal.timeout(SOURCE_LINK_TIMEOUT_MS));
+        if ('failed' in res) return failed('product_unreachable');
+        if (res.status !== 200) {
+            await this.drop(res, identity);
+            return failed(`product_status_${res.status}`);
+        }
+        const read = await res.json().then(
+            (json: unknown) => ({ body: unwrapProductBody(json) }),
+            (e: unknown) => ({ unreadable: failureName(e) }),
+        );
+        if ('unreadable' in read) return failed(`product_answer_unreadable:${read.unreadable}`);
+        const body = read.body;
+        const url = (body as { url?: unknown } | null)?.url;
+        if (url === null) {
+            const reason = (body as { reason?: unknown }).reason;
+            return { none: typeof reason === 'string' && /^[A-Za-z0-9_:.-]{1,64}$/.test(reason) ? reason : 'no_link' };
+        }
+        if (typeof url !== 'string' || url.length > 2_048 || sourceLinkCommit(url) !== input.sha) return failed('product_answered_a_link_not_allowed');
+        this.opts.log?.({ msg: 'source.linked', ...ids });
+        return { link: { kind: 'link', url } };
     }
 
     private now() {
@@ -199,9 +258,10 @@ export class ProductSourceStager implements SourceStager {
     private async once(identity: ExpectedIdentity, input: SourceStageInput, key: string, scope: string, signal: AbortSignal, deadlineAt: number): Promise<{ source: HubSource } | Failure> {
         const res = await this.redeem(identity, scope, signal);
         if ('failed' in res) return res;
+        const { contentType } = res;
         let up: { size: number; sha256: string; etag: string };
         try {
-            up = await this.opts.s3.putStreamMultipart(key, res.body, 'application/gzip', {
+            up = await this.opts.s3.putStreamMultipart(key, res.body, contentType, {
                 maxBytes: this.opts.maxBytes ?? SOURCE_MAX_BYTES,
                 signal,
                 timeoutMs: Math.max(1, deadlineAt - this.now()),
@@ -218,7 +278,7 @@ export class ProductSourceStager implements SourceStager {
         const meta = { [SOURCE_META_SHA256]: up.sha256, [SOURCE_META_SIZE]: String(up.size) };
         let pinned = false;
         try {
-            pinned = await this.opts.s3.copy(key, key, { contentType: 'application/gzip', meta, ...(up.etag ? { ifMatch: up.etag } : {}), timeoutMs: Math.max(1, deadlineAt - this.now()), signal });
+            pinned = await this.opts.s3.copy(key, key, { contentType, meta, ...(up.etag ? { ifMatch: up.etag } : {}), timeoutMs: Math.max(1, deadlineAt - this.now()), signal });
         } catch (e) {
             // The object is whole and its digest known: only a later reuse is lost.
             this.opts.log?.({ msg: 'source.stage_meta_failed', organizationId: input.organizationId, repositoryId: input.repositoryId, repo: input.repo, error: failureName(e) });
@@ -237,8 +297,8 @@ export class ProductSourceStager implements SourceStager {
     }
 
     /** The product's answer body, of the authorized scope, or why there is none. */
-    private async redeem(identity: ExpectedIdentity, scope: string, signal: AbortSignal): Promise<{ body: ReadableStream<Uint8Array> } | Failure> {
-        const res = await this.post(this.redeemUrl, identity, 'application/gzip', signal);
+    private async redeem(identity: ExpectedIdentity, scope: string, signal: AbortSignal): Promise<{ body: ReadableStream<Uint8Array>; contentType: string } | Failure> {
+        const res = await this.post(this.redeemUrl, identity, 'application/gzip, application/zip', signal);
         if ('failed' in res) return res;
         if (!res.ok || !res.body) {
             await this.drop(res, identity);
@@ -249,7 +309,8 @@ export class ProductSourceStager implements SourceStager {
             await this.drop(res, identity);
             return unavailable('the product answered a source of another scope than the one it authorized');
         }
-        return { body: res.body };
+        // A zip where the platform serves no tarball (Azure Repos); the cell reads either by its leading bytes.
+        return { body: res.body, contentType: res.headers.get('content-type')?.startsWith('application/zip') ? 'application/zip' : 'application/gzip' };
     }
 
     private async post(url: string, identity: ExpectedIdentity, accept: string, signal: AbortSignal): Promise<Response | Failure> {

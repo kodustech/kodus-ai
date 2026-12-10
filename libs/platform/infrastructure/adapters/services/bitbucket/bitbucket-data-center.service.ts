@@ -1,8 +1,19 @@
+import {
+    COMMIT_SHA_PATTERN,
+    RepositoryDownloadTokenError,
+} from '../github/repository-download-token';
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import { assertGitServerUrlAllowed } from '../git-server-url.guard';
-import { integrationRequestGuard } from '@libs/llm/gateway-address-guard';
+import {
+    integrationGuardedFetch,
+    integrationRequestGuard,
+} from '@libs/llm/gateway-address-guard';
 import {
     isFileMatchingGlob,
     isFileMatchingGlobCaseInsensitive,
@@ -1130,6 +1141,9 @@ export class BitbucketDataCenterService implements Omit<
                         'pr:comment:added',
                         'pr:merged',
                         'pr:declined',
+                        // Kody Runtime: new commits on a PR and default-branch pushes.
+                        'pr:from_ref_updated',
+                        'repo:refs_changed',
                     ],
                 });
 
@@ -4155,5 +4169,116 @@ export class BitbucketDataCenterService implements Omit<
         // Not implemented for Bitbucket Data Center — callers fall
         // back to per-user `getUserByUsername`.
         return null;
+    }
+    // ---- Kody Runtime (code-management.interface.ts optional methods) ----
+
+    /** The server's base URL and the Authorization header of the stored credential; throws unsupported_auth without one. */
+    private async runtimeServer(organizationAndTeamData: OrganizationAndTeamData) {
+        const authDetails = await this.getAuthDetails(organizationAndTeamData);
+        const host = authDetails?.host?.trim();
+        if (!host || !authDetails?.appPassword || (authDetails.authMode !== AuthMode.TOKEN && !authDetails.username)) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'A Bitbucket Data Center source download needs a stored host and token',
+            );
+        }
+        const base = new URL(host.replace(/\/+$/, ''));
+        return { authDetails, base: base.toString().replace(/\/+$/, ''), apiHost: base.host.toLowerCase() };
+    }
+
+    /** `projects/{key}/repos/{slug}` of a configured repository, encoded; null when it is not the team's. */
+    private async runtimeRepoPath(organizationAndTeamData: OrganizationAndTeamData, repositoryId: string): Promise<string | null> {
+        const repoConfig = await this.getRepoConfig(organizationAndTeamData, repositoryId);
+        if (!repoConfig?.workspaceId || !repoConfig?.name) return null;
+        return `projects/${encodeURIComponent(repoConfig.workspaceId)}/repos/${encodeURIComponent(repoConfig.name)}`;
+    }
+
+    /**
+     * The commit's tarball from the server's archive API
+     * (`/rest/api/latest/.../archive?at=<sha>&format=tar.gz`), dialed through
+     * the guard every org-typed Git server goes through; every redirect hop is
+     * judged again. The credential goes in the header only.
+     */
+    async streamRepositoryArchive(params: RepositoryArchiveRequest): Promise<RepositoryArchiveAnswer> {
+        if (!COMMIT_SHA_PATTERN.test(params.sha ?? '')) {
+            throw new RepositoryDownloadTokenError('invalid_repository_id', 'A source archive needs a full commit SHA');
+        }
+        const { authDetails, base, apiHost } = await this.runtimeServer(params.organizationAndTeamData);
+        const repo = await this.runtimeRepoPath(params.organizationAndTeamData, params.repository.id);
+        if (!repo) return { status: 404 };
+        const headers = this.getAxiosInstance(authDetails).defaults.headers as Record<string, any>;
+        const authorization = headers?.Authorization ?? headers?.common?.Authorization;
+        const response = await integrationGuardedFetch(undefined, 'Git server')(
+            `${base}/rest/api/latest/${repo}/archive?at=${params.sha}&format=tar.gz`,
+            { headers: { Authorization: String(authorization) }, signal: params.signal },
+        );
+        if (response.status !== 200 || !response.body) {
+            await response.body?.cancel().catch(() => undefined);
+            return { status: response.status === 200 ? 502 : response.status };
+        }
+        const length = Number(response.headers.get('content-length'));
+        return {
+            status: 200,
+            body: response.body,
+            ...(Number.isSafeInteger(length) && length > 0 ? { contentLength: length } : {}),
+            format: 'tar.gz',
+            apiHost,
+        };
+    }
+
+    /** The connection's server host, from the stored connection only. */
+    async repositorySourceApiHost(organizationAndTeamData: OrganizationAndTeamData): Promise<string> {
+        return (await this.runtimeServer(organizationAndTeamData)).apiHost;
+    }
+
+    /** The default branch and its latest commit (`/branches/default`, one call). Null on 404 or an empty repository. */
+    async getDefaultBranchHead(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string };
+    }): Promise<{ branch: string; sha: string } | null> {
+        const { authDetails } = await this.runtimeServer(params.organizationAndTeamData);
+        const repo = await this.runtimeRepoPath(params.organizationAndTeamData, params.repository.id);
+        if (!repo) return null;
+        try {
+            const { data, status } = await this.getAxiosInstance(authDetails).get(`/${repo}/branches/default`);
+            if (status === 204) return null;
+            const branch = data?.displayId;
+            const sha = data?.latestCommit;
+            return typeof branch === 'string' && branch && typeof sha === 'string' && COMMIT_SHA_PATTERN.test(sha) ? { branch, sha } : null;
+        } catch (error) {
+            if ((error as any)?.response?.status === 404) return null;
+            throw error;
+        }
+    }
+
+    /** One file at an exact commit (`/raw/{path}?at=`); null when it is not there. Larger than maxBytes throws. */
+    async getFileContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string };
+        path: string;
+        ref: string;
+        maxBytes: number;
+    }): Promise<string | null> {
+        const { authDetails } = await this.runtimeServer(params.organizationAndTeamData);
+        const repo = await this.runtimeRepoPath(params.organizationAndTeamData, params.repository.id);
+        if (!repo) return null;
+        const filePath = params.path.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
+        try {
+            const { data } = await this.getAxiosInstance(authDetails).get(`/${repo}/raw/${filePath}`, {
+                params: { at: params.ref },
+                responseType: 'arraybuffer',
+                // Stop reading past the bound instead of buffering any size.
+                maxContentLength: params.maxBytes,
+            });
+            const bytes = Buffer.from(data);
+            if (bytes.length > params.maxBytes) throw new Error(`${params.path} is larger than ${params.maxBytes} bytes`);
+            return bytes.toString('utf8');
+        } catch (error) {
+            if ((error as any)?.response?.status === 404) return null;
+            if ((error as any)?.code === 'ERR_BAD_RESPONSE' && /maxContentLength/.test(String((error as any)?.message))) {
+                throw new Error(`${params.path} is larger than ${params.maxBytes} bytes`);
+            }
+            throw error;
+        }
     }
 }

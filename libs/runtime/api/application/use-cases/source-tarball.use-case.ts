@@ -98,15 +98,15 @@ export function cappedStream(max: number): Transform {
  * POST /internal/runtime/source-tarball — the Runtime worker redeems a source
  * ticket (`run/source-ticket.ts`) for the tarball of one commit, so a PAT
  * never leaves the product. The ticket is the credential: only the product's
- * seal key mints one. The answer is GitHub's archive as is, capped at
+ * seal key mints one. The answer is the Git platform's archive as is (tar.gz, or zip from Azure Repos), capped at
  * SOURCE_TARBALL_MAX_BYTES, with the source scope (`sourceScope`) of the
  * connection it came from. POST .../authorize runs the same checks without
- * calling GitHub and answers that scope. Answers: 400 bad body, 401 forged,
+ * calling the Git platform and answers that scope. Answers: 400 bad body, 401 forged,
  * 410 expired, 403 `source_mismatch` (the ticket names another org or
  * repository than the body), 403 repository no longer connected, 404 no such
- * commit, 502 other GitHub failure, 503 (SourceTarballBusyException) past
+ * commit, 502 other Git platform failure, 503 (SourceTarballBusyException) past
  * SOURCE_REDEEM_MAX_IN_FLIGHT requests in flight in this process (redeems and
- * authorizes together). The ticket, the PAT and GitHub's answer text are never
+ * authorizes together). The ticket, the PAT and the platform's answer text are never
  * logged or echoed.
  */
 @Injectable()
@@ -121,7 +121,7 @@ export class RuntimeSourceTarballUseCase {
         @Inject(RUNTIME_CLOCK) private readonly clock: Clock,
     ) {}
 
-    async execute(input: { body: unknown; signal?: AbortSignal }): Promise<{ stream: Readable; contentLength?: number; scope: string }> {
+    async execute(input: { body: unknown; signal?: AbortSignal }): Promise<{ stream: Readable; contentLength?: number; format: 'tar.gz' | 'zip'; scope: string }> {
         const { body, fields } = this.checked(input.body);
         const release = this.claimSlot();
         try {
@@ -134,7 +134,7 @@ export class RuntimeSourceTarballUseCase {
         }
     }
 
-    /** POST .../authorize: the scope the redeem of this ticket would carry, from the product's records only (GitHub is not called). */
+    /** POST .../authorize: the scope the redeem of this ticket would carry, from the product's records only (the Git platform is not called). */
     async authorize(input: { body: unknown }): Promise<{ scope: string }> {
         const { fields } = this.checked(input.body);
         const release = this.claimSlot();
@@ -151,6 +151,41 @@ export class RuntimeSourceTarballUseCase {
                 throw new BadGatewayException('Could not check the Git connection of this repository');
             }
             return { scope: this.scopeOf(fields, answer.connection) };
+        } finally {
+            release();
+        }
+    }
+
+    /**
+     * POST .../link: the same checks as the redeem (body, ticket, expected identity, the repository still connected
+     * for this org and team), then the forge's own short-lived signed archive URL instead of the bytes, so the cell
+     * downloads from the forge and nothing crosses the hub. `{ url: null, reason }` when the connection has none
+     * (any platform but GitHub on github.com with a PAT, or a redirect that is not allowed): the worker then stages
+     * the archive as before. The URL is returned to the worker only, never logged.
+     */
+    async link(input: { body: unknown; signal?: AbortSignal }): Promise<{ url: string } | { url: null; reason: string }> {
+        const { body, fields } = this.checked(input.body);
+        const release = this.claimSlot();
+        try {
+            const answer = await this.source.link({
+                organizationId: fields.organizationId,
+                teamId: fields.teamId,
+                repositoryId: fields.repositoryId,
+                repositoryName: fields.repositoryName,
+                sha: body.sha,
+                signal: input.signal,
+            });
+            if (answer.kind === 'link') {
+                this.logger.log({ message: 'Runtime source link resolved', context: RuntimeSourceTarballUseCase.name, metadata: this.idsOf(fields) });
+                return { url: answer.url };
+            }
+            if (answer.kind === 'none') {
+                this.logger.log({ message: 'Runtime source has no forge link; the hub serves it', context: RuntimeSourceTarballUseCase.name, metadata: { ...this.idsOf(fields), reason: answer.reason } });
+                return { url: null, reason: answer.reason };
+            }
+            this.logger.warn({ message: 'Runtime source link not served', context: RuntimeSourceTarballUseCase.name, metadata: { ...this.idsOf(fields), outcome: answer.kind } });
+            if (answer.kind === 'refused') throw new ForbiddenException('The Git connection of this repository no longer serves it');
+            throw new BadGatewayException('Could not check the Git connection of this repository');
         } finally {
             release();
         }
@@ -207,7 +242,7 @@ export class RuntimeSourceTarballUseCase {
         });
     }
 
-    private async serve(fields: SourceTicketFields, sha: string, signal?: AbortSignal): Promise<{ stream: Readable; contentLength?: number; scope: string }> {
+    private async serve(fields: SourceTicketFields, sha: string, signal?: AbortSignal): Promise<{ stream: Readable; contentLength?: number; format: 'tar.gz' | 'zip'; scope: string }> {
         const meta = { organizationId: fields.organizationId, repositoryId: fields.repositoryId };
         const answer = await this.source.open({
             organizationId: fields.organizationId,
@@ -219,9 +254,9 @@ export class RuntimeSourceTarballUseCase {
         });
         if (answer.kind !== 'ok') {
             this.logger.warn({ message: 'Runtime source tarball not served', context: RuntimeSourceTarballUseCase.name, metadata: { ...meta, outcome: answer.kind } });
-            if (answer.kind === 'not_found') throw new NotFoundException('GitHub has no such commit for this repository');
+            if (answer.kind === 'not_found') throw new NotFoundException('The Git platform has no such commit for this repository');
             if (answer.kind === 'refused') throw new ForbiddenException('The Git connection of this repository no longer serves it');
-            throw new BadGatewayException('GitHub did not serve the source tarball');
+            throw new BadGatewayException('The Git platform did not serve the source archive');
         }
         if (answer.contentLength !== undefined && answer.contentLength > SOURCE_TARBALL_MAX_BYTES) {
             await answer.body.cancel().catch((error: Error) =>
@@ -230,12 +265,12 @@ export class RuntimeSourceTarballUseCase {
             throw new BadGatewayException(`The source tarball is larger than ${SOURCE_TARBALL_MAX_BYTES} bytes`);
         }
         this.logger.log({ message: 'Runtime source tarball served', context: RuntimeSourceTarballUseCase.name, metadata: meta });
-        // pipeline, not pipe: a GitHub stream that breaks mid-way ends the response with an error instead of hanging it.
+        // pipeline, not pipe: a platform stream that breaks mid-way ends the response with an error instead of hanging it.
         const stream = cappedStream(SOURCE_TARBALL_MAX_BYTES);
         pipeline(Readable.fromWeb(answer.body as unknown as WebReadableStream<Uint8Array>), stream, (error) => {
             if (error) this.logger.warn({ message: 'Runtime source tarball cut', context: RuntimeSourceTarballUseCase.name, metadata: { ...meta, error: error.name } });
         });
-        return { stream, contentLength: answer.contentLength, scope: this.scopeOf(fields, answer.connection) };
+        return { stream, contentLength: answer.contentLength, format: answer.format ?? 'tar.gz', scope: this.scopeOf(fields, answer.connection) };
     }
 
     private ticketFields(ticket: string): SourceTicketFields {

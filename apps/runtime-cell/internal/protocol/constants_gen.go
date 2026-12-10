@@ -60,6 +60,7 @@ const (
 	FeatureVaultRelay            = "vaultRelay"
 	FeatureUploadForm            = "uploadForm"
 	FeatureHubSource             = "hubSource"
+	FeatureLinkSource            = "linkSource"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -119,6 +120,7 @@ var CellFeatures = []string{
 	FeatureVaultRelay,
 	FeatureUploadForm,
 	FeatureHubSource,
+	FeatureLinkSource,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):
@@ -278,6 +280,9 @@ const ToolLayerIDPattern = `^[a-z][a-z0-9-]{0,31}$`
 
 // ToolLayerKeyPattern is TOOL_LAYER_KEY_PATTERN (libs/runtime/protocol/messages.ts): a tool layer key or digest, sha256 in hex.
 const ToolLayerKeyPattern = `^[a-f0-9]{64}$`
+
+// SourceLinkHost is SOURCE_LINK_HOST (libs/runtime/protocol/messages.ts): the only host a claim's link source (repoSource link) may name.
+const SourceLinkHost = "codeload.github.com"
 
 // MaxHealthTimeoutSeconds is MAX_HEALTH_TIMEOUT_SECONDS (libs/runtime/protocol/recipe.ts): the most a boot waits for the app, in seconds.
 const MaxHealthTimeoutSeconds = 900
