@@ -27,7 +27,8 @@ type Revoker interface {
 	Revoke(ctx context.Context, token string) error
 }
 
-// Extractor turns a downloaded tarball into a directory.
+// Extractor turns a downloaded archive (a gzip tarball or a zip, ExtractFile)
+// into a directory.
 type Extractor interface {
 	Extract(ctx context.Context, tarPath, dest string) (Stats, error)
 }
@@ -37,12 +38,7 @@ type Extractor interface {
 type InProcessExtractor struct{ Limits Limits }
 
 func (p InProcessExtractor) Extract(_ context.Context, tarPath, dest string) (Stats, error) {
-	f, err := os.Open(tarPath) //nolint:gosec // G304: tarPath is the cell's own download in its work dir
-	if err != nil {
-		return Stats{}, err
-	}
-	defer func() { _ = f.Close() }()
-	return Extract(f, dest, p.Limits)
+	return ExtractFile(tarPath, dest, p.Limits)
 }
 
 // NetNSExtractor runs the extraction in a child process with no network: on

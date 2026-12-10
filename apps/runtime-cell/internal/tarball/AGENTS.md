@@ -1,11 +1,11 @@
 # apps/runtime-cell/internal/tarball
 
-How a repository reaches the cell without git (S-05): the commit's tarball is downloaded through the Git API with the claim's download token, extracted by a child process with no network that refuses links and paths outside the root, and the token is revoked right after, whatever happened. It runs in the cell process; the agent calls it for each repository of a claim, and `cmd/cell extract` is the child.
+How a repository reaches the cell without git (S-05): the commit's archive (a gzip tarball; a zip from Azure Repos, which serves no other) is downloaded through the Git API with the claim's download token, extracted by a child process with no network that refuses links and paths outside the root, and the token is revoked right after, whatever happened. It runs in the cell process; the agent calls it for each repository of a claim, and `cmd/cell extract` is the child.
 
 ## Owns
 - `fetch.go` `FetchExtractRevoke` and `FetchOptions` (download capped at `MaxBytes`, 2 GiB by default), `Revoke` (three tries with backoff, each up to 10 s past the caller's ctx), the `Revoker` and `Extractor` ports; `FetchExtract` and `HubFetchOptions` (a hub download: hashed while written, extracted only when its size and SHA-256 match the claim's digest, else `ErrDigestMismatch`; tried once more when `Retryable` says so).
 - Extractors: `NetNSExtractor` (a new network and user namespace on Linux, `isolate_linux.go`; refused elsewhere unless `AllowWithoutNetNS`, `isolate_other.go`), `RunExtractChild` (the child's side), `InProcessExtractor` (tests and the fake cell only).
-- The extraction rules: `extract.go` `Extract`, `Limits` (`DefaultLimits`: 200 000 files, 4 GiB total, 1 GiB a file, directories counted), `RefusedError`, `Stats`.
+- The extraction rules: `extract.go` `Extract` (gzip tarball, streamed), `zip.go` `ExtractZip` and `ExtractFile` (what every extractor calls: the format by its leading bytes, gzip `1f 8b` or zip `PK\x03\x04`, `PK\x05\x06` an empty repo; anything else refused), `Limits` (`DefaultLimits`: 200 000 files, 4 GiB total, 1 GiB a file, directories counted), `RefusedError`, `Stats`.
 
 ## Does not own
 - The tarball URL and the revocation call on the Git API: `internal/gitsource`.
@@ -14,6 +14,7 @@ How a repository reaches the cell without git (S-05): the commit's tarball is do
 ## Rules and limits
 - The token is revoked on every path, a refused archive and a failed download included; a revocation that never works fails the fetch, so a valid token is never let go silently ([`../../AGENTS.md`](../../AGENTS.md) "Untrusted input": every download token of a claim is revoked).
 - A symlink is kept only when it resolves inside the destination. A symlink to an absolute path is never created: it is left out and named in `Stats.SkippedLinks` (the agent logs `repo.links_skipped`), since a repository can carry one by mistake (dev, 2026-11-26: a design partner's link to a path on one developer's laptop refused the whole repository). Any other symlink that leaves the destination, a hard link, a device, a `..` or absolute path, or a `.git` entry refuses the whole archive and leaves the destination empty.
+- A zip gets the tarball's rules through the same `writer`: the limits count the bytes an entry really inflates to (an entry past its header's size refuses the archive), its declared entry count is checked against `MaxFiles` before `zip.NewReader` holds the central directory, only stored and deflated entries are read (another method or an encrypted entry refuses it), and nothing is stripped: Azure's zip puts the files at the top, so a lone top-level directory (`src/`) is the repository's own and kept (`Stats.Prefix` ""), where a tarball's single top-level directory is always stripped.
 - The child runs with `PATH=/usr/bin:/bin` only and dies with its parent (`Pdeathsig`).
 - `Revoke` sleeps with `time.Sleep` between tries rather than a `clock.Clock`; tests shorten `revokeBackoff`.
 
@@ -24,7 +25,7 @@ How a repository reaches the cell without git (S-05): the commit's tarball is do
 
 ## Module map
 
-Files (4, tests apart): `extract.go`, `fetch.go`, `isolate_linux.go`, `isolate_other.go`
+Files (5, tests apart): `extract.go`, `fetch.go`, `isolate_linux.go`, `isolate_other.go`, `zip.go`
 
 Imports these Runtime modules:
 

@@ -1,5 +1,5 @@
 // Package tarball brings the repo into the cell without git (S-05): the SHA's
-// tarball is downloaded through the Git API with the claim's download token,
+// archive (a gzip tarball, or a zip from Azure Repos) is downloaded through the Git API with the claim's download token,
 // extracted by a process with no network that refuses links and paths
 // outside the root, and the token is revoked right after, whatever happened.
 package tarball
@@ -59,7 +59,15 @@ const maxSkippedLinks = 20
 // machine) and nothing it points at is the cell's to give. Any other symlink
 // that leaves dest, a hard link, a device, a path with "..", an absolute
 // path or a .git entry refuses the whole archive and leaves dest empty.
-func Extract(r io.Reader, dest string, lim Limits) (st Stats, err error) {
+// ExtractFile reads a zip as well, by its leading bytes.
+func Extract(r io.Reader, dest string, lim Limits) (Stats, error) {
+	return intoRoot(dest, lim, func(w *writer) error { return w.tarGz(r) })
+}
+
+// intoRoot runs fill on a writer confined to dest (an empty directory),
+// checks every link it made once all entries are on disk, and empties dest
+// on any error.
+func intoRoot(dest string, lim Limits, fill func(*writer) error) (st Stats, err error) {
 	if lim.MaxFiles == 0 {
 		lim = DefaultLimits
 	}
@@ -80,121 +88,169 @@ func Extract(r io.Reader, dest string, lim Limits) (st Stats, err error) {
 			emptyDir(dest)
 		}
 	}()
+	w := &writer{root: root, lim: lim}
+	if err := fill(w); err != nil {
+		return w.st, err
+	}
+	// Where a link points is checked once every entry is on disk, since a
+	// later entry can be a link it goes through.
+	for _, l := range w.links {
+		if reason := confinedSymlink(root, l); reason != "" {
+			return w.st, &RefusedError{path.Join(w.st.Prefix, l), reason}
+		}
+	}
+	return w.st, nil
+}
 
+func (w *writer) tarGz(r io.Reader) error {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
-		return st, fmt.Errorf("tarball: %w", err)
+		return fmt.Errorf("tarball: %w", err)
 	}
 	tr := tar.NewReader(gz)
-	var links []string
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			break
+			return nil
 		}
 		if err != nil {
-			return st, fmt.Errorf("tarball: %w", err)
+			return fmt.Errorf("tarball: %w", err)
 		}
 		if h.Typeflag == tar.TypeXGlobalHeader {
 			continue // GitHub's pax header with the commit id
 		}
-		rel, err := relativeName(h.Name, &st.Prefix)
+		rel, err := relativeName(h.Name, &w.st.Prefix)
 		if err != nil {
-			return st, err
+			return err
 		}
 		switch h.Typeflag {
 		case tar.TypeDir:
-			if rel == "" {
-				continue
-			}
-			if st.Files+st.Dirs >= lim.MaxFiles {
-				return st, &RefusedError{h.Name, "too many entries"}
-			}
-			if err := mkdirAll(root, rel); err != nil {
-				return st, err
-			}
-			st.Dirs++
+			err = w.dir(h.Name, rel)
 		case tar.TypeReg:
-			if rel == "" {
-				return st, &RefusedError{h.Name, "file at the archive root"}
-			}
-			if st.Files+st.Dirs >= lim.MaxFiles {
-				return st, &RefusedError{h.Name, "too many entries"}
-			}
-			st.Files++
-			if h.Size > lim.MaxFileBytes || st.Bytes+h.Size > lim.MaxTotal {
-				return st, &RefusedError{h.Name, "archive too large"}
-			}
-			if dir := path.Dir(rel); dir != "." {
-				if err := mkdirAll(root, dir); err != nil {
-					return st, err
-				}
-			}
-			// Executable bit kept, setuid, setgid and sticky never.
-			mode := fs.FileMode(0o644)
-			if h.Mode&0o111 != 0 {
-				mode = 0o755
-			}
-			f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-			if err != nil {
-				return st, fmt.Errorf("tarball: %s: %w", rel, err)
-			}
-			n, err := io.Copy(f, io.LimitReader(tr, h.Size))
-			cerr := f.Close()
-			if err != nil {
-				return st, err
-			}
-			if cerr != nil {
-				return st, cerr
-			}
-			st.Bytes += n
+			err = w.file(h.Name, rel, h.Mode&0o111 != 0, h.Size, tr)
 		case tar.TypeSymlink:
-			// Repos keep links inside themselves (packages/prisma/.env ->
-			// ../../.env). Where it points is checked once every entry is
-			// on disk, since a later entry can be a link it goes through.
-			if rel == "" {
-				return st, &RefusedError{h.Name, "symlink at the archive root"}
-			}
-			if st.Files+st.Dirs >= lim.MaxFiles {
-				return st, &RefusedError{h.Name, "too many entries"}
-			}
-			t := h.Linkname
-			switch {
-			case t == "" || len(t) > maxLinkTarget:
-				return st, &RefusedError{h.Name, "symlink with an empty or too long target"}
-			case strings.ContainsRune(t, 0) || strings.Contains(t, `\`):
-				return st, &RefusedError{h.Name, "symlink target with NUL or backslash"}
-			case strings.HasPrefix(t, "/"):
-				// Never created: nothing outside dest is reachable through it,
-				// and an entry the archive puts at the same path later is an
-				// ordinary file or directory inside dest.
-				if len(st.SkippedLinks) < maxSkippedLinks {
-					st.SkippedLinks = append(st.SkippedLinks, rel)
-				}
-				continue
-			}
-			if dir := path.Dir(rel); dir != "." {
-				if err := mkdirAll(root, dir); err != nil {
-					return st, err
-				}
-			}
-			if err := root.Symlink(t, rel); err != nil {
-				return st, fmt.Errorf("tarball: %s: %w", rel, err)
-			}
-			st.Files++
-			links = append(links, rel)
+			err = w.symlink(h.Name, rel, h.Linkname)
 		case tar.TypeLink:
-			return st, &RefusedError{h.Name, "hard link"}
+			err = &RefusedError{h.Name, "hard link"}
 		default:
-			return st, &RefusedError{h.Name, fmt.Sprintf("entry type %q", h.Typeflag)}
+			err = &RefusedError{h.Name, fmt.Sprintf("entry type %q", h.Typeflag)}
+		}
+		if err != nil {
+			return err
 		}
 	}
-	for _, l := range links {
-		if reason := confinedSymlink(root, l); reason != "" {
-			return st, &RefusedError{st.Prefix + "/" + l, reason}
+}
+
+// writer puts the entries of one archive, whatever its format, under root
+// with the same rules: names already made relative by the caller, counted
+// against Limits, links recorded for the check after the last entry.
+type writer struct {
+	root  *os.Root
+	lim   Limits
+	st    Stats
+	links []string
+}
+
+func (w *writer) count(name string) error {
+	if w.st.Files+w.st.Dirs >= w.lim.MaxFiles {
+		return &RefusedError{name, "too many entries"}
+	}
+	return nil
+}
+
+func (w *writer) dir(name, rel string) error {
+	if rel == "" {
+		return nil // the top-level directory itself
+	}
+	if err := w.count(name); err != nil {
+		return err
+	}
+	if err := mkdirAll(w.root, rel); err != nil {
+		return err
+	}
+	w.st.Dirs++
+	return nil
+}
+
+// file writes r to rel. declared is the size the archive's header gives;
+// the bytes actually read are counted too, so an entry that inflates past
+// its header (a zip bomb) stops at the limit, never past it.
+func (w *writer) file(name, rel string, exec bool, declared int64, r io.Reader) error {
+	if rel == "" {
+		return &RefusedError{name, "file at the archive root"}
+	}
+	if err := w.count(name); err != nil {
+		return err
+	}
+	w.st.Files++
+	allowed := min(w.lim.MaxFileBytes, w.lim.MaxTotal-w.st.Bytes)
+	if declared < 0 || declared > allowed {
+		return &RefusedError{name, "archive too large"}
+	}
+	if dir := path.Dir(rel); dir != "." {
+		if err := mkdirAll(w.root, dir); err != nil {
+			return err
 		}
 	}
-	return st, nil
+	// Executable bit kept, setuid, setgid and sticky never.
+	mode := fs.FileMode(0o644)
+	if exec {
+		mode = 0o755
+	}
+	f, err := w.root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return fmt.Errorf("tarball: %s: %w", rel, err)
+	}
+	n, err := io.Copy(f, io.LimitReader(r, allowed+1))
+	cerr := f.Close()
+	if err != nil {
+		return err
+	}
+	if cerr != nil {
+		return cerr
+	}
+	if n > allowed {
+		return &RefusedError{name, "archive too large"}
+	}
+	w.st.Bytes += n
+	return nil
+}
+
+// symlink makes rel a link to target. Repos keep links inside themselves
+// (packages/prisma/.env -> ../../.env); where it points is checked once
+// every entry is on disk (intoRoot).
+func (w *writer) symlink(name, rel, target string) error {
+	if rel == "" {
+		return &RefusedError{name, "symlink at the archive root"}
+	}
+	if err := w.count(name); err != nil {
+		return err
+	}
+	switch {
+	case target == "" || len(target) > maxLinkTarget:
+		return &RefusedError{name, "symlink with an empty or too long target"}
+	case strings.ContainsRune(target, 0) || strings.Contains(target, `\`):
+		return &RefusedError{name, "symlink target with NUL or backslash"}
+	case strings.HasPrefix(target, "/"):
+		// Never created: nothing outside dest is reachable through it,
+		// and an entry the archive puts at the same path later is an
+		// ordinary file or directory inside dest.
+		if len(w.st.SkippedLinks) < maxSkippedLinks {
+			w.st.SkippedLinks = append(w.st.SkippedLinks, rel)
+		}
+		return nil
+	}
+	if dir := path.Dir(rel); dir != "." {
+		if err := mkdirAll(w.root, dir); err != nil {
+			return err
+		}
+	}
+	if err := w.root.Symlink(target, rel); err != nil {
+		return fmt.Errorf("tarball: %s: %w", rel, err)
+	}
+	w.st.Files++
+	w.links = append(w.links, rel)
+	return nil
 }
 
 // maxLinkTarget bounds a symlink's target; a forge never needs more.
@@ -269,6 +325,22 @@ func confinedSymlink(root *os.Root, rel string) string {
 // relativeName strips the single top-level prefix and refuses any name that
 // could land outside the root.
 func relativeName(name string, prefix *string) (string, error) {
+	clean, err := cleanName(name)
+	if err != nil {
+		return "", err
+	}
+	top, rest, _ := strings.Cut(clean, "/")
+	if *prefix == "" {
+		*prefix = top
+	} else if top != *prefix {
+		return "", &RefusedError{name, "more than one top-level directory"}
+	}
+	return rest, nil
+}
+
+// cleanName refuses any name that could land outside the root, a .git
+// entry or a non-canonical one, and returns it without its trailing slash.
+func cleanName(name string) (string, error) {
 	switch {
 	case name == "":
 		return "", &RefusedError{name, "empty name"}
@@ -294,13 +366,7 @@ func relativeName(name string, prefix *string) (string, error) {
 	if clean == "." || clean != strings.TrimSuffix(name, "/") {
 		return "", &RefusedError{name, "non-canonical path"}
 	}
-	top, rest, _ := strings.Cut(clean, "/")
-	if *prefix == "" {
-		*prefix = top
-	} else if top != *prefix {
-		return "", &RefusedError{name, "more than one top-level directory"}
-	}
-	return rest, nil
+	return clean, nil
 }
 
 func mkdirAll(root *os.Root, rel string) error {
