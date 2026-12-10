@@ -247,6 +247,41 @@ func TestRunBuildUnderRuncLeavesTheAppArmorProfileOnly(t *testing.T) {
 	}
 }
 
+// The threat: a RUN step of a pull request's build under runc sees and can signal or ptrace buildkitd and the other
+// steps (it used to: BuildKit's process sandbox was off on every runtime). Under runc every step now gets a PID
+// namespace of its own (the sandbox on, /proc unmasked for it); under runsc BuildKit cannot mount /proc, so it stays
+// off and nothing is unmasked.
+func TestRunBuildUnderRuncSandboxesEachStepsProcesses(t *testing.T) {
+	for _, rt := range []string{"runsc", "runc"} {
+		for _, mirror := range []string{"", "mirror.cell.internal:5000"} {
+			var got []string
+			c := CLI{Run: func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
+				got = args
+				return nil, nil
+			}}
+			b := BuildRun{Image: "buildkit", Runtime: rt, Network: "n", Address: "10.0.0.9", Resolv: "/r", Context: "/c", Dockerfile: "Dockerfile", Tag: "t", Out: t.TempDir(), RegistryMirror: mirror}
+			if err := c.RunBuild(context.Background(), b); err != nil {
+				t.Fatal(err)
+			}
+			j := strings.Join(got, " ")
+			var flags string
+			for i, a := range got {
+				if a == "-e" && i+1 < len(got) && strings.HasPrefix(got[i+1], "BUILDKITD_FLAGS=") {
+					flags = strings.TrimPrefix(got[i+1], "BUILDKITD_FLAGS=")
+				}
+			}
+			off := strings.Contains(flags, "--oci-worker-no-process-sandbox")
+			unmasked := strings.Contains(j, "--security-opt systempaths=unconfined")
+			if off != (rt == "runsc") || unmasked != (rt == "runc") {
+				t.Fatalf("runtime %s, mirror %q: sandbox off %v, /proc unmasked %v: %s", rt, mirror, off, unmasked, j)
+			}
+			if flags != strings.TrimSpace(flags) || (mirror != "" && !strings.Contains(flags, "--config /out/"+BuildkitdConfig)) {
+				t.Fatalf("runtime %s, mirror %q: flags %q", rt, mirror, flags)
+			}
+		}
+	}
+}
+
 // The goal: a build with registry cache refs imports and exports them as BuildKit registry caches, reads the registry's
 // token from a read-only docker config directory (and says nothing of the token itself), and an export failure never
 // fails the build; a ref that could add an attribute is refused before any container starts.

@@ -48,3 +48,22 @@ func TestAPullRequestBuildNeverRunsInARuncBuilder(t *testing.T) {
 		t.Fatalf("a PR build with no gVisor runtime: err %v, builds %d -> %d", err, n, len(docker.builds))
 	}
 }
+
+// The goal: on a fleet host bound to one org (BakeAdoptOrg: the VM serves that org alone, its workload already runs
+// under runc), a pull request's build runs in the runc builder the host gave, rootless with BuildKit's process sandbox
+// on, instead of under gVisor, which cost it 4 to 9 minutes (dev 2026-12-10). A host bound to no org keeps the rule
+// above.
+func TestAPullRequestBuildRunsInTheRuncBuilderOfAHostBoundToOneOrg(t *testing.T) {
+	d, docker := bakeDriver(t)
+	d.cfg.BuilderRuntime = "runc"
+	d.cfg.BakeAdoptOrg = "org-1"
+	boot(t, d, machine("claim-pr-bound", bakeEnv), sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"})
+	if got := docker.builds[len(docker.builds)-1].Runtime; got != "runc" {
+		t.Fatalf("a PR build on a host bound to one org ran under %q", got)
+	}
+	d.cfg.BakeAdoptOrg = ""
+	boot(t, d, machine("claim-pr-unbound", bakeEnv), sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"})
+	if got := docker.builds[len(docker.builds)-1].Runtime; got != d.cfg.Runtime {
+		t.Fatalf("a PR build on a host bound to no org ran under %q (machines %q)", got, d.cfg.Runtime)
+	}
+}
