@@ -176,23 +176,26 @@ function printKodusReview(
     const weekly = (metrics.implementationRateWeekly ?? []) as Array<{
         sent?: number;
         implemented?: number;
+        notImplementedThumbsDown?: number;
     }>;
     const totals = (Array.isArray(weekly) ? weekly : []).reduce<{
         sent: number;
         implemented: number;
+        rejected: number;
     }>(
         (acc, row) => ({
             sent: acc.sent + (row.sent ?? 0),
             implemented: acc.implemented + (row.implemented ?? 0),
+            rejected: acc.rejected + (row.notImplementedThumbsDown ?? 0),
         }),
-        { sent: 0, implemented: 0 },
+        { sent: 0, implemented: 0, rejected: 0 },
     );
     const rate = totals.sent > 0 ? totals.implemented / totals.sent : null;
     // A failed series sums to zero: say it is unavailable instead.
     cliInfo(
         failed.has('implementationRateWeekly')
             ? 'Suggestions: unavailable'
-            : `Suggestions: ${totals.sent} sent, ${totals.implemented} implemented (${formatPercent(rate)})`,
+            : `Suggestions: ${totals.sent} sent, ${totals.implemented} implemented (${formatPercent(rate)}), ${totals.sent - totals.implemented} not implemented, of which ${totals.rejected} with 👎`,
     );
 
     const ignored = metrics.ignoredCriticals as { count?: number } | null;
