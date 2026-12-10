@@ -26,10 +26,14 @@ export const MAX_ELIGIBILITY_RATIONALE_CHARS = 300;
 
 export const policyEligibilityOutputSchema = z.object({
     judgment: z.enum(['eligible', 'ineligible', 'insufficient-context']),
-    // Optional so a model that omits it still produces a usable verdict. It is
-    // shown in the app only, never in the PR comment (#2400).
+    // Optional so a model that omits it still produces a usable verdict; the
+    // gap is filled with fixed text below. App only, never in the PR comment (#2400).
     rationale: z.string().optional(),
 });
+
+/** Fixed text stored when the model returns a verdict with no justification. */
+export const NO_RATIONALE_FROM_MODEL =
+    'The model gave no justification for this verdict.';
 
 /** Bounded, single-line text safe to store and render as plain text. */
 function cleanRationale(value: string | undefined): string | undefined {
@@ -148,7 +152,10 @@ export async function assessPolicyEligibility(
             ].join('\n'),
             user: evidence,
         });
-        const rationale = cleanRationale(result?.rationale);
+        // A verdict never goes without a justification: when the model gives
+        // none, the app says so in Kody's own words instead of staying blank.
+        const rationale =
+            cleanRationale(result?.rationale) ?? NO_RATIONALE_FROM_MODEL;
         if (result?.judgment === 'eligible')
             return { status: 'eligible', key, rationale };
         if (result?.judgment === 'ineligible')

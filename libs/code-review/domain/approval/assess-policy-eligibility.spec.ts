@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { LLM } from '@libs/llm/llm';
 import {
     assessPolicyEligibility,
+    NO_RATIONALE_FROM_MODEL,
     policyEligibilityKey,
     type PolicyEligibilityInput,
 } from './assess-policy-eligibility';
@@ -172,10 +173,20 @@ describe('rationale', () => {
         );
     });
 
-    it('still returns the verdict when the model omits it', async () => {
+    it('keeps the verdict and stores fixed text when the model omits the rationale', async () => {
         jest.mocked(LLM.run).mockResolvedValue({ judgment: 'eligible' } as any);
         const result = await assessPolicyEligibility(input);
         expect(result.status).toBe('eligible');
-        expect(result.rationale).toBeUndefined();
+        expect(result.rationale).toBe(NO_RATIONALE_FROM_MODEL);
+    });
+
+    it('treats a blank rationale like a missing one', async () => {
+        jest.mocked(LLM.run).mockResolvedValue({
+            judgment: 'ineligible',
+            rationale: '   ',
+        } as any);
+        const result = await assessPolicyEligibility(input);
+        expect(result.status).toBe('ineligible');
+        expect(result.rationale).toBe(NO_RATIONALE_FROM_MODEL);
     });
 });

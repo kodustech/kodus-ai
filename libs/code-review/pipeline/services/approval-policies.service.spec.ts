@@ -1,4 +1,5 @@
 import { prRiskDescriptionKey } from '@libs/code-review/domain/risk/risk-configuration';
+import { NO_RATIONALE_FROM_MODEL } from '@libs/code-review/domain/approval/assess-policy-eligibility';
 import {
     ApprovalPoliciesService,
     type ApprovalPoliciesRequest,
@@ -88,7 +89,11 @@ it('uses the complete PR diff and persists explicit eligibility on the reviewed 
         reviewedBaseSha: 'base',
     });
     expect(Object.values(result.eligibility)).toEqual([
-        { status: 'eligible', key: expect.any(String) },
+        {
+            status: 'eligible',
+            key: expect.any(String),
+            rationale: NO_RATIONALE_FROM_MODEL,
+        },
     ]);
     expect(code.getFilesByPullRequestId).toHaveBeenCalledWith(
         expect.objectContaining({ headSha: 'head', prNumber: 4 }),

@@ -54,4 +54,37 @@ describe('GetPrDecisionUseCase', () => {
 
         expect(await useCase.execute(params)).toBeNull();
     });
+
+    it('looks past the first page for the latest stored decision', async () => {
+        const first = Array.from({ length: 10 }, (_, i) => run(`n${i}`));
+        const find = jest
+            .fn()
+            .mockResolvedValueOnce({ data: first, total: 11 })
+            .mockResolvedValueOnce({
+                data: [run('held', { kind: 'hold', reason: 'Risk.' })],
+                total: 11,
+            });
+        const useCase = new GetPrDecisionUseCase({
+            findPullRequestExecutionsByOrganizationAndTeam: find,
+        } as any);
+
+        const view = await useCase.execute(params);
+
+        expect(view?.executionId).toBe('held');
+        expect(view?.isLatestRun).toBe(false);
+        expect(find.mock.calls[1][0]).toMatchObject({ skip: 10, take: 10 });
+    });
+
+    it('stops after five pages', async () => {
+        const find = jest.fn().mockResolvedValue({
+            data: Array.from({ length: 10 }, (_, i) => run(`n${i}`)),
+            total: 500,
+        });
+        const useCase = new GetPrDecisionUseCase({
+            findPullRequestExecutionsByOrganizationAndTeam: find,
+        } as any);
+
+        expect(await useCase.execute(params)).toBeNull();
+        expect(find).toHaveBeenCalledTimes(5);
+    });
 });

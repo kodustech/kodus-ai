@@ -9,7 +9,9 @@ import {
     type PrDecisionView,
 } from '@libs/code-review/domain/approval/pr-decision-view';
 
-const RECENT_RUNS = 10;
+/** Runs read per page, and how many pages are tried before giving up. */
+const PAGE_SIZE = 10;
+const MAX_PAGES = 5;
 
 @Injectable()
 export class GetPrDecisionUseCase {
@@ -19,7 +21,7 @@ export class GetPrDecisionUseCase {
     ) {}
 
     /**
-     * The decision of the latest run that stored one, or null. A newer run that
+     * The decision of the latest run that stored one (looking back up to 50 runs), or null. A newer run that
      * stored none (skipped, failed early) must not hide the decision before it.
      */
     async execute(params: {
@@ -28,28 +30,35 @@ export class GetPrDecisionUseCase {
         repositoryId: string;
         prNumber: number;
     }): Promise<PrDecisionView | null> {
-        const { data: recent } =
-            await this.executions.findPullRequestExecutionsByOrganizationAndTeam(
-                {
-                    organizationAndTeamData: {
-                        organizationId: params.organizationId,
-                        teamId: params.teamId,
+        let newest: string | undefined;
+        for (let page = 0; page < MAX_PAGES; page++) {
+            const { data, total } =
+                await this.executions.findPullRequestExecutionsByOrganizationAndTeam(
+                    {
+                        organizationAndTeamData: {
+                            organizationId: params.organizationId,
+                            teamId: params.teamId,
+                        },
+                        repositoryIds: [params.repositoryId],
+                        automationType: AutomationType.AUTOMATION_CODE_REVIEW,
+                        pullRequestNumber: params.prNumber,
+                        order: 'DESC',
+                        skip: page * PAGE_SIZE,
+                        take: PAGE_SIZE,
                     },
-                    repositoryIds: [params.repositoryId],
-                    automationType: AutomationType.AUTOMATION_CODE_REVIEW,
-                    pullRequestNumber: params.prNumber,
-                    order: 'DESC',
-                    take: RECENT_RUNS,
-                },
+                );
+            newest ??= data[0]?.uuid;
+            const found = data.find(
+                (run) => run.dataExecution?.approvalDecision,
             );
-        const latest = recent.find(
-            (run) => run.dataExecution?.approvalDecision,
-        );
-        return latest
-            ? {
-                  ...projectPrDecision(latest),
-                  isLatestRun: latest.uuid === recent[0].uuid,
-              }
-            : null;
+            if (found)
+                return {
+                    ...projectPrDecision(found),
+                    isLatestRun: found.uuid === newest,
+                };
+            if (data.length < PAGE_SIZE || (page + 1) * PAGE_SIZE >= total)
+                break;
+        }
+        return null;
     }
 }
