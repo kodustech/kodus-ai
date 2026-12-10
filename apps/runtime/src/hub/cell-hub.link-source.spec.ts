@@ -135,5 +135,9 @@ describe('claim.acquire repoSource link', () => {
         const out = (await p) as any;
         expect(JSON.stringify(out)).not.toContain('SIGNEDtoken123');
         expect(JSON.stringify(ctx.logs)).not.toContain('SIGNEDtoken123');
+        const stored = ctx.store.claims.get(claimId);
+        expect(stored).toMatchObject({ state: 'blocked', reason: 'cell_blocked', reasonDetail: 'repo_fetch' });
+        expect(JSON.stringify(stored)).not.toContain('SIGNEDtoken123');
+        expect(JSON.stringify(stored)).not.toContain('codeload');
     });
 });
