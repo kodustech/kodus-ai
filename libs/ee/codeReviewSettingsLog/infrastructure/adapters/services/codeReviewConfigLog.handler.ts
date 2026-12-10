@@ -353,10 +353,18 @@ export class CodeReviewConfigLogHandler {
             ...Object.keys(previous),
             ...Object.keys(current),
         ]);
+        // The saved request comes through class-transformer DTOs, which set
+        // absent optional fields to an explicit `undefined`; the stored
+        // config has no such keys. Compare what would be stored.
+        const stored = (value: unknown) =>
+            value === undefined ? undefined : JSON.parse(JSON.stringify(value));
         return [...keys]
             .filter((key) => !ignored.has(key))
             .filter((key) =>
-                UnifiedLogHandler.hasChanged(previous[key], current[key]),
+                UnifiedLogHandler.hasChanged(
+                    stored(previous[key]),
+                    stored(current[key]),
+                ),
             )
             .sort();
     }

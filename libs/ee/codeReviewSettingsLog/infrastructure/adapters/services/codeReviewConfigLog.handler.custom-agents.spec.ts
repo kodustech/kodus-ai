@@ -92,6 +92,22 @@ describe('CodeReviewConfigLogHandler — custom agents', () => {
         expect(JSON.stringify(changed)).not.toMatch(/SECRET INSTRUCTIONS/);
     });
 
+    it('names only the field that changed when the request carries explicit undefined keys', async () => {
+        // What class-transformer hands the handler: absent optional fields
+        // set to `undefined`, which the stored config does not have.
+        const fromRequest = agent({
+            scope: { include: ['src/**'], exclude: undefined },
+            tools: { mcp: undefined, cli: undefined },
+            presentation: { tag: { color: '#000' }, minSeverity: 'low' },
+        });
+
+        const [entry] = await log([agent()], [fromRequest]);
+
+        expect(entry.description).toBe(
+            'User dev@acme.io edited custom agent "Architecture": changed presentation',
+        );
+    });
+
     it('writes nothing when the agents did not change', async () => {
         await log([agent({ level: 'global' })], [agent()]);
 
