@@ -5,7 +5,8 @@ import { LATEST_IMAGE } from '@libs/runtime/gate/gate';
 import { type BootPhases, type ClaimRepo, type ClaimRunIdentity, type ClaimSecret, type Envelope, type LayerBuild, MAX_SHARED_IMAGES, type MessageBody, recipeContentForCell, type RepoRef, SANDBOX_ENVIRONMENT_ID, type SharedImage, type ToolLayerPlan } from '@libs/runtime/protocol';
 import { redactPatterns } from '@libs/runtime/redaction';
 import { bootOutputOf } from '@libs/runtime/run/boot-failure';
-import { type HubSource, isSourceKeyOf, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
+import { type HubSource, isSourceKeyOf, LINK_SOURCE_REFUSED, type RepoSource, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
+import { sourceLinkCommit } from '@libs/runtime/protocol/messages';
 import { memberAliasOfReason } from '@libs/runtime/run/run-workspace';
 import type { RuntimeMetrics } from '@libs/runtime/telemetry';
 import { blockerSignatureClass, telemetryDetail, telemetryPhaseName } from '@libs/runtime/telemetry';
@@ -64,7 +65,7 @@ export const SOURCE_TICKET_TOKEN_PREFIX = 'kodus-source:';
  * A member repository as the worker hands it: the forge token, or the object the hub serves the cell (repoSource, from a
  * source ticket the worker redeemed). The cell gets `repoSource: 'hub'` with the digest and fetches it over /cells/source.
  */
-export type AcquireRepo = Omit<ClaimRepo, 'repoToken' | 'repoSource' | 'repoSourceSha256' | 'repoSourceSize'> & { repoToken?: string; repoSource?: HubSource };
+export type AcquireRepo = Omit<ClaimRepo, 'repoToken' | 'repoSource' | 'repoSourceSha256' | 'repoSourceSize'> & { repoToken?: string; repoSource?: RepoSource };
 
 /**
  * repo and repoToken: what the cell downloads; a sandbox claim (consumer
@@ -73,8 +74,8 @@ export type AcquireRepo = Omit<ClaimRepo, 'repoToken' | 'repoSource' | 'repoSour
  * of the hosts approved for sandboxes (never an environment's, G5).
  */
 export type AcquireInput = AcquireRequest & { expose: Claim['manifest']['expose']; repo?: RepoRef; repoToken?: string; sandboxEgress?: string[];
-    /** In place of repoToken: the repository's tarball the hub holds for the claim (feature hubSource). */
-    repoSource?: HubSource;
+    /** In place of repoToken: the repository's tarball the hub holds for the claim (feature hubSource), or the forge's signed link (feature linkSource). */
+    repoSource?: RepoSource;
     /** A sandbox claim that asked for the org's secrets (SandboxOpen.secrets). */
     sandboxSecrets?: boolean;
     /**
@@ -125,8 +126,10 @@ function claimRecipe(r: NonNullable<AcquireInput['recipe']>, fillSupported: bool
  * (its own repository's and every other one's), whatever the cell's own
  * redactor missed: what the hub records, logs and hands back never holds one.
  */
-function withoutTokens<T>(value: T, req: Pick<AcquireInput, 'repoToken' | 'repos'>): T {
-    const tokens = [req.repoToken ?? '', ...(req.repos ?? []).map((r) => r.repoToken ?? '')].filter((t) => t.length >= 8);
+function withoutTokens<T>(value: T, req: Pick<AcquireInput, 'repoToken' | 'repos' | 'repoSource'>): T {
+    // A link is as secret as a token for its few minutes: the whole URL, and its token alone.
+    const links = [req.repoSource, ...(req.repos ?? []).map((r) => r.repoSource)].flatMap((s) => (s?.kind === 'link' ? [s.url, new URL(s.url).searchParams.get('token') ?? ''] : []));
+    const tokens = [req.repoToken ?? '', ...(req.repos ?? []).map((r) => r.repoToken ?? ''), ...links].filter((t) => t.length >= 8).sort((a, b) => b.length - a.length);
     const text = JSON.stringify(value);
     if (text === undefined || !tokens.some((t) => text.includes(t))) return value;
     let out = text;
@@ -134,9 +137,14 @@ function withoutTokens<T>(value: T, req: Pick<AcquireInput, 'repoToken' | 'repos
     return JSON.parse(out) as T;
 }
 
-/** What the cell is told of a staged source: where to fetch it (the hub) and the digest it checks before extracting. */
-type CellSource = { repoSource: 'hub'; repoSourceSha256: string; repoSourceSize: number };
-const cellSourceOf = (s: HubSource): CellSource => ({ repoSource: 'hub', repoSourceSha256: s.sha256, repoSourceSize: s.size });
+/**
+ * What the cell is told of a source: a staged one, where to fetch it (the hub) and the digest it checks before
+ * extracting; a link, the forge's signed URL it downloads with no credential (sent to this claim's cell only, never
+ * recorded or logged by the hub).
+ */
+type CellSource = { repoSource: 'hub'; repoSourceSha256: string; repoSourceSize: number } | { repoSource: 'link'; repoSourceUrl: string };
+const cellSourceOf = (s: RepoSource): CellSource =>
+    s.kind === 'link' ? { repoSource: 'link', repoSourceUrl: s.url } : { repoSource: 'hub', repoSourceSha256: s.sha256, repoSourceSize: s.size };
 
 /** What a claim of a Run, a setup or a session downloads; only a sandbox claim has none. The object key never goes to the cell. */
 function requireRepo(req: AcquireInput): { repo: RepoRef } & ({ repoToken: string } | CellSource) {
@@ -148,16 +156,25 @@ function requireRepo(req: AcquireInput): { repo: RepoRef } & ({ repoToken: strin
 export function sourceKeysOf(req: Pick<AcquireInput, 'repoSource' | 'repos'>): Record<string, ClaimSourceObject> {
     const keys: Record<string, ClaimSourceObject> = {};
     const object = (s: HubSource): ClaimSourceObject => ({ key: s.key, sha256: s.sha256, size: s.size });
-    if (req.repoSource) keys[SOURCE_PRIMARY] = object(req.repoSource);
-    for (const r of req.repos ?? []) if (r.repoSource) keys[r.alias] = object(r.repoSource);
+    // A link is not the hub's to serve: nothing of it is recorded.
+    if (req.repoSource?.kind === 'hub') keys[SOURCE_PRIMARY] = object(req.repoSource);
+    for (const r of req.repos ?? []) if (r.repoSource?.kind === 'hub') keys[r.alias] = object(r.repoSource);
     return keys;
 }
 
 /** The commit each staged source must be, by `primary` and member alias: the content-addressed key ends in it. */
 function stagedCommits(req: Pick<AcquireInput, 'repoSource' | 'repos' | 'ref'>): Array<{ source: HubSource; sha: string }> {
     return [
-        ...(req.repoSource ? [{ source: req.repoSource, sha: req.ref.sha }] : []),
-        ...(req.repos ?? []).flatMap((r) => (r.repoSource ? [{ source: r.repoSource, sha: r.sha }] : [])),
+        ...(req.repoSource?.kind === 'hub' ? [{ source: req.repoSource, sha: req.ref.sha }] : []),
+        ...(req.repos ?? []).flatMap((r) => (r.repoSource?.kind === 'hub' ? [{ source: r.repoSource, sha: r.sha }] : [])),
+    ];
+}
+
+/** The commit each link source must be pinned to, by `primary` and member alias. */
+function linkedCommits(req: Pick<AcquireInput, 'repoSource' | 'repos' | 'ref'>): Array<{ url: string; sha: string }> {
+    return [
+        ...(req.repoSource?.kind === 'link' ? [{ url: req.repoSource.url, sha: req.ref.sha }] : []),
+        ...(req.repos ?? []).flatMap((r) => (r.repoSource?.kind === 'link' ? [{ url: r.repoSource.url, sha: r.sha }] : [])),
     ];
 }
 
@@ -619,6 +636,17 @@ export class ClaimService {
         if (tokens.some((t) => t?.startsWith(SOURCE_TICKET_TOKEN_PREFIX))) {
             this.log('warn', 'claim.source_ticket_as_token', ids);
             return sourceUnavailable('the worker is too old for a source ticket');
+        }
+        // A link goes only to a cell that names linkSource, and only pinned to the claim's commits (the product checked
+        // its host and commit; the hub checks again). A cell without it: the worker stages the source and asks again.
+        const linked = linkedCommits(req);
+        if (linked.length && !supports(session, 'linkSource')) {
+            this.log('warn', 'claim.link_source_unsupported', ids);
+            return { status: 'blocked', blockers: [{ kind: 'platform', signature: LINK_SOURCE_REFUSED, message: 'the cell is too old to download a source from the forge\'s link' }] };
+        }
+        if (linked.some(({ url, sha }) => sourceLinkCommit(url) !== sha)) {
+            this.log('warn', 'claim.source_link_refused', ids);
+            return sourceUnavailable('the source link is not of this claim\'s commit');
         }
         const staged = stagedCommits(req);
         if (!staged.length) return undefined;

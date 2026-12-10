@@ -35,3 +35,17 @@ export type RepositoryArchiveAnswer =
       }
     /** Any other status, with its body already discarded: 404 is the commit or repository not there. */
     | { status: number; body?: undefined };
+
+/**
+ * Where the forge itself serves one commit's archive with no credential of
+ * the connection: a short-lived signed URL (GitHub's codeload redirect), for
+ * the Kody Runtime cell to download straight from the forge. `location` is a
+ * secret for its few minutes: never logged, stored or put in an error. The
+ * caller checks it (host, scheme, commit) before using it. `none`: the
+ * connection has no such URL (a self-hosted server, an App installation, a
+ * platform that signs none, or the forge did not answer one), with a short
+ * reason that carries nothing of the request.
+ */
+export type RepositoryArchiveLinkAnswer =
+    | { kind: 'link'; location: string; apiHost: string }
+    | { kind: 'none'; reason: string };

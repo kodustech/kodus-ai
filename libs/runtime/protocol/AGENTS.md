@@ -54,6 +54,7 @@ Imported by:
 - [`apps/runtime/src/hub/gateway`](../../../apps/runtime/src/hub/gateway/AGENTS.md)
 - [`apps/runtime/src/hub/http`](../../../apps/runtime/src/hub/http/AGENTS.md)
 - [`apps/runtime/src/shared`](../../../apps/runtime/src/shared/AGENTS.md)
+- [`apps/runtime/src/shared/evidence`](../../../apps/runtime/src/shared/evidence/AGENTS.md)
 - [`apps/runtime/src/shared/persistence`](../../../apps/runtime/src/shared/persistence/AGENTS.md)
 - [`apps/runtime/src/worker/agent`](../../../apps/runtime/src/worker/agent/AGENTS.md)
 - [`apps/runtime/src/worker/commands`](../../../apps/runtime/src/worker/commands/AGENTS.md)

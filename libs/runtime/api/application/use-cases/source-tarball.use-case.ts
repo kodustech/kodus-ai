@@ -156,6 +156,41 @@ export class RuntimeSourceTarballUseCase {
         }
     }
 
+    /**
+     * POST .../link: the same checks as the redeem (body, ticket, expected identity, the repository still connected
+     * for this org and team), then the forge's own short-lived signed archive URL instead of the bytes, so the cell
+     * downloads from the forge and nothing crosses the hub. `{ url: null, reason }` when the connection has none
+     * (any platform but GitHub on github.com with a PAT, or a redirect that is not allowed): the worker then stages
+     * the archive as before. The URL is returned to the worker only, never logged.
+     */
+    async link(input: { body: unknown; signal?: AbortSignal }): Promise<{ url: string } | { url: null; reason: string }> {
+        const { body, fields } = this.checked(input.body);
+        const release = this.claimSlot();
+        try {
+            const answer = await this.source.link({
+                organizationId: fields.organizationId,
+                teamId: fields.teamId,
+                repositoryId: fields.repositoryId,
+                repositoryName: fields.repositoryName,
+                sha: body.sha,
+                signal: input.signal,
+            });
+            if (answer.kind === 'link') {
+                this.logger.log({ message: 'Runtime source link resolved', context: RuntimeSourceTarballUseCase.name, metadata: this.idsOf(fields) });
+                return { url: answer.url };
+            }
+            if (answer.kind === 'none') {
+                this.logger.log({ message: 'Runtime source has no forge link; the hub serves it', context: RuntimeSourceTarballUseCase.name, metadata: { ...this.idsOf(fields), reason: answer.reason } });
+                return { url: null, reason: answer.reason };
+            }
+            this.logger.warn({ message: 'Runtime source link not served', context: RuntimeSourceTarballUseCase.name, metadata: { ...this.idsOf(fields), outcome: answer.kind } });
+            if (answer.kind === 'refused') throw new ForbiddenException('The Git connection of this repository no longer serves it');
+            throw new BadGatewayException('Could not check the Git connection of this repository');
+        } finally {
+            release();
+        }
+    }
+
     /** Body (400), seal key (503), ticket (401/410), expected identity (403 source_mismatch), in this order; nothing reaches the port before. */
     private checked(raw: unknown): { body: SourceTarballBody; fields: SourceTicketFields } {
         const body = SourceTarballBodySchema.safeParse(raw);

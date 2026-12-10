@@ -3,9 +3,10 @@
 How a repository reaches the cell without git (S-05): the commit's archive (a gzip tarball; a zip from Azure Repos, which serves no other) is downloaded through the Git API with the claim's download token, extracted by a child process with no network that refuses links and paths outside the root, and the token is revoked right after, whatever happened. It runs in the cell process; the agent calls it for each repository of a claim, and `cmd/cell extract` is the child.
 
 ## Owns
-- `fetch.go` `FetchExtractRevoke` and `FetchOptions` (download capped at `MaxBytes`, 2 GiB by default), `Revoke` (three tries with backoff, each up to 10 s past the caller's ctx), the `Revoker` and `Extractor` ports; `FetchExtract` and `HubFetchOptions` (a hub download: hashed while written, extracted only when its size and SHA-256 match the claim's digest, else `ErrDigestMismatch`; tried once more when `Retryable` says so).
+- `fetch.go` `FetchExtractRevoke` and `FetchOptions` (download capped at `MaxBytes`, 2 GiB by default), `Revoke` (three tries with backoff, each up to 10 s past the caller's ctx), the `Revoker` and `Extractor` ports; `FetchExtract` and `HubFetchOptions` (a hub download: hashed while written, extracted only when its size and SHA-256 match the claim's digest, else `ErrDigestMismatch`; tried once more when `Retryable` says so; with `Cache`, the `SourceCache` port, the archive is kept on the host by its digest and the hub opened once per digest, see `internal/sourcecache`).
 - Extractors: `NetNSExtractor` (a new network and user namespace on Linux, `isolate_linux.go`; refused elsewhere unless `AllowWithoutNetNS`, `isolate_other.go`), `RunExtractChild` (the child's side), `InProcessExtractor` (tests and the fake cell only).
 - The extraction rules: `extract.go` `Extract` (gzip tarball, streamed), `zip.go` `ExtractZip` and `ExtractFile` (what every extractor calls: the format by its leading bytes, gzip `1f 8b` or zip `PK\x03\x04`, `PK\x05\x06` an empty repo; anything else refused), `Limits` (`DefaultLimits`: 200 000 files, 4 GiB total, 1 GiB a file, directories counted), `RefusedError`, `Stats`.
+- `link.go` `DownloadLink` and `LinkFetchOptions` (claim.acquire repoSource `link`, feature linkSource: the forge's own signed archive URL, fetched with no Authorization and no redirect, only https to `Host` with GitHub's tarball path ending in the claim's commit and no query but `token`, else `ErrLinkRefused` before any request; errors never carry the URL), `ExtractArchive`, `PrefixNamesCommit` (the tarball's `owner-repo-<short sha>` top directory names the commit).
 
 ## Does not own
 - The tarball URL and the revocation call on the Git API: `internal/gitsource`.
@@ -25,7 +26,7 @@ How a repository reaches the cell without git (S-05): the commit's archive (a gz
 
 ## Module map
 
-Files (5, tests apart): `extract.go`, `fetch.go`, `isolate_linux.go`, `isolate_other.go`, `zip.go`
+Files (6, tests apart): `extract.go`, `fetch.go`, `isolate_linux.go`, `isolate_other.go`, `link.go`, `zip.go`
 
 Imports these Runtime modules:
 

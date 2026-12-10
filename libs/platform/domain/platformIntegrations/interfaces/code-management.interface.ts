@@ -9,6 +9,7 @@ import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/
 import { WebhookSetupResult } from '../types/codeManagement/webhook-setup.type';
 import type {
     RepositoryArchiveAnswer,
+    RepositoryArchiveLinkAnswer,
     RepositoryArchiveRequest,
 } from '../types/codeManagement/repository-archive.type';
 import { TreeItem } from '@libs/core/infrastructure/config/types/general/tree.type';
@@ -530,6 +531,16 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
     repositorySourceApiHost?(
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<string>;
+
+    /**
+     * The forge's own short-lived signed URL for one commit's archive, which
+     * carries no credential of the connection (RepositoryArchiveLinkAnswer).
+     * Optional: a provider without it always serves the archive through
+     * streamRepositoryArchive.
+     */
+    repositoryArchiveLink?(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveLinkAnswer>;
 
     diagnoseRepositoryAccess?(params: {
         organizationAndTeamData: OrganizationAndTeamData;

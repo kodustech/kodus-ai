@@ -247,6 +247,13 @@ func buildAgent(log *slog.Logger, st settings, cfg *agent.Config, drv opened, ho
 	fail := func(err error) (func(context.Context) error, func(context.Context) error, error) {
 		return nil, release, err
 	}
+	if cfg.HubSource != nil && st.HubSourceCacheMB > 0 {
+		cache, err := openSourceCache(st, log)
+		if err != nil {
+			return fail(err)
+		}
+		cfg.SourceCache = cache
+	}
 
 	if st.EgressEPs != "" {
 		// Every component that enforces a claim's policy, by name: the

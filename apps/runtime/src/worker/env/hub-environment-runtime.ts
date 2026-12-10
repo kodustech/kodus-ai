@@ -31,7 +31,7 @@ import { canonicalEvidenceKey } from '../../shared/evidence/file-evidence-store'
 import { degrade, settled } from '../../shared/observability/degrade';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import { isSourceTicket } from '@libs/runtime/run/source-ticket';
-import { type HubSource, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
+import { LINK_SOURCE_REFUSED, type RepoSource, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
 import type { SourceFailureSignature, SourceStager } from './source-stager';
 
 // EnvironmentRuntime over the hub (docs §1b "Do worker ao hub"): the worker
@@ -363,6 +363,14 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
             };
         }
         case 'feature_unavailable':
+            // A link no cell can download: the acquire stages the source for the hub instead (acquireUntyped).
+            if (r.features.includes(LINK_SOURCE_FEATURE)) {
+                return {
+                    kind: 'platform',
+                    signature: LINK_SOURCE_REFUSED,
+                    message: 'no connected cell that may serve this organization downloads a source from the forge\'s link (linkSource); the claim was not started',
+                };
+            }
             // Only hubSource is ever asked (a repository the hub serves): a platform fault, like the cell that refuses it.
             return {
                 kind: 'platform',
@@ -448,16 +456,27 @@ export function sourceUnavailable(repo: string, why: string, member = repo !== S
 }
 
 /** The cell feature a claim needs when any of its repositories is fetched from the hub (repoSource). */
-export const HUB_SOURCE_FEATURE = 'hubSource' satisfies CellFeature;
+export const HUB_SOURCE_FEATURE: CellFeature = 'hubSource';
 
 /** The admission ticket of a claim's side that matched the request (HubEnvironmentClient.admissionOf). */
 type AdmissionCheck = { ticket: PhysicalAdmissionTicket; setupChild: boolean };
 
-/** Whether any repository of the claim is fetched from the hub. */
-const needsHubSource = (f: ClaimFetch) => 'repoSource' in f || !!f.repos?.some((r) => 'repoSource' in r);
+/** The cell feature a claim needs when any of its repositories is downloaded from the forge's signed link (repoSource link). */
+export const LINK_SOURCE_FEATURE: CellFeature = 'linkSource';
 
-/** How the cell gets one repository's code: the forge with a token, or the hub's object (repoSource). */
-type RepoFetch = { repoToken: string } | { repoSource: HubSource };
+const sourcesOf = (f: ClaimFetch): RepoSource[] => [
+    ...('repoSource' in f ? [f.repoSource] : []),
+    ...(f.repos ?? []).flatMap((r) => ('repoSource' in r ? [r.repoSource] : [])),
+];
+
+/** Whether any repository of the claim is fetched from the hub. */
+const needsHubSource = (f: ClaimFetch) => sourcesOf(f).some((s) => s.kind === 'hub');
+
+/** Whether any repository of the claim is downloaded from the forge's signed link. */
+const needsLinkSource = (f: ClaimFetch) => sourcesOf(f).some((s) => s.kind === 'link');
+
+/** How the cell gets one repository's code: the forge with a token, the hub's object, or the forge's signed link (repoSource). */
+type RepoFetch = { repoToken: string } | { repoSource: RepoSource };
 /** A member repository as the hub's acquire route takes it. */
 type AcquireRepo = Omit<ClaimRepo, 'repoToken' | 'repoSource'> & RepoFetch;
 type ClaimFetch = { repo: RepoRef; repos?: AcquireRepo[] } & RepoFetch;
@@ -510,8 +529,18 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         if (checked && 'status' in checked) return checked;
         const admission = checked as AdmissionCheck | undefined;
         // The sources first (fetchOf): staging may take minutes, and no cell slot or admission is held meanwhile.
-        const fetch = await this.fetchOf(req);
+        const fetch = await this.fetchOf(req, true);
         if ('status' in fetch) return fetch;
+        const out = await this.sendTimed(req, admission, fetch, readyBy);
+        // A link no cell can take (a fleet older than linkSource): the same claim again, its sources staged for the hub.
+        if (!needsLinkSource(fetch) || !isBlocked(out) || !out.blockers.some((b) => b.signature === LINK_SOURCE_REFUSED)) return out;
+        const staged = await this.fetchOf(req, false);
+        if ('status' in staged) return staged;
+        return this.sendTimed(req, admission, staged, readyBy);
+    }
+
+    /** The acquire with its fetch, within readyBy when a boot began on an earlier call. */
+    private async sendTimed(req: AcquireRequest, admission: AdmissionCheck | undefined, fetch: ClaimFetch, readyBy: number | undefined): Promise<Claim | Blocked> {
         // The boot's wait is counted from here, after the staging.
         if (readyBy === undefined) return this.sendAcquire(req, admission, fetch, TIMEOUT.acquire(req.consumer, req.ref?.side, req.setupBootMs));
         const leftMs = readyBy - Date.now();
@@ -601,8 +630,10 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             ...(req.consumer === 'setup' && !req.boundKey && req.setupKey ? { setupKey: req.setupKey } : {}),
             // A suite shard: its own perRun host, bound to `suite:<org>/<suiteRun>/<shard>`.
             ...(req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined ? { suiteRunId: req.suiteRunId, shard: req.shard } : {}),
-            // A repository fetched from the hub: only a cell whose hello names hubSource may take the claim.
-            ...(needsHubSource(fetch) ? { requiredFeatures: [HUB_SOURCE_FEATURE] } : {}),
+            // A repository fetched from the hub, or from the forge's link: only a cell whose hello names the feature may take the claim.
+            ...(needsHubSource(fetch) || needsLinkSource(fetch)
+                ? { requiredFeatures: [...(needsHubSource(fetch) ? [HUB_SOURCE_FEATURE] : []), ...(needsLinkSource(fetch) ? [LINK_SOURCE_FEATURE] : [])] }
+                : {}),
         });
         if (!cell) throw new NoCellConnectedError('no cell is connected for this organization');
         if (isCellRefusal(cell)) return capacityBlocked(cell);
@@ -649,7 +680,7 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
      * holds a slot): a source ticket becomes an object the hub serves the cell, primary and members in parallel.
      * The tokens are opened here, for this one call; never returned, stored or logged.
      */
-    private async fetchOf(req: AcquireRequest): Promise<ClaimFetch | Blocked> {
+    private async fetchOf(req: AcquireRequest, links: boolean): Promise<ClaimFetch | Blocked> {
         const ws = this.run.workspace;
         // The product checks the ticket against the org and the repository the worker expects (its id when known, its name always).
         const via = async (token: string, sha: string, targetOf: () => { repositoryId?: string; repositoryName: string }, repo: string, member = false): Promise<RepoFetch | Blocked> => {
@@ -658,14 +689,21 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             // The hub keeps a claim's objects by `primary` and by alias: a member may not take the primary's name.
             if (repo === SOURCE_PRIMARY && member) return sourceUnavailable(repo, `the alias ${SOURCE_PRIMARY} is the claim's own repository's`, member);
             const target = targetOf();
-            const staged = await this.run.sources.stage({
+            const input = {
                 ticket: token,
                 sha,
                 organizationId: req.organizationId,
                 ...(target.repositoryId ? { repositoryId: target.repositoryId } : {}),
                 repositoryName: target.repositoryName,
                 repo,
-            });
+            };
+            // The forge's own signed link first (asked on every acquire, so it is minutes old at most): no byte crosses the hub.
+            // No link (another platform, a self-hosted server, the product refused or did not answer): staged as before.
+            if (links && this.run.sources.link) {
+                const linked = await this.run.sources.link(input);
+                if ('link' in linked) return { repoSource: linked.link };
+            }
+            const staged = await this.run.sources.stage(input);
             return 'failed' in staged ? sourceUnavailable(repo, staged.failed, member, staged.signature) : { repoSource: staged.source };
         };
         if (!ws) {

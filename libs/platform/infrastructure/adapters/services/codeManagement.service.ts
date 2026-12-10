@@ -1,5 +1,6 @@
 import type {
     RepositoryArchiveAnswer,
+    RepositoryArchiveLinkAnswer,
     RepositoryArchiveRequest,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
 import { RepositoryDownloadTokenError } from './github/repository-download-token';
@@ -1843,6 +1844,25 @@ export class CodeManagementService implements ICodeManagementService {
             );
         }
         return service.streamRepositoryArchive(routed.params);
+    }
+
+    /**
+     * The forge's own short-lived signed archive URL of one commit, for the
+     * Kody Runtime cell to download from the forge directly; `none` for a
+     * platform that has none (the archive is then streamed through the
+     * product as before). Never throws for a platform without it.
+     */
+    async repositoryArchiveLink(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveLinkAnswer> {
+        const routed = await this.route(params);
+        const service = routed.type
+            ? this.platformIntegrationFactory.getCodeManagementService(routed.type)
+            : undefined;
+        if (!service?.repositoryArchiveLink || !routed.params.organizationAndTeamData.integrationId) {
+            return { kind: 'none', reason: 'platform_has_no_signed_archive_url' };
+        }
+        return service.repositoryArchiveLink(routed.params);
     }
 
     /** The connection's API host for the Runtime source scope; same refusal as streamRepositoryArchive. */

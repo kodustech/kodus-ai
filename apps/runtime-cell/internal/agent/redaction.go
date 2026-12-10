@@ -20,6 +20,9 @@ func (a *Agent) claimKnown(c *claims.Claim) []redact.Known {
 	for _, token := range claimTokens(c.Acquire) {
 		known = append(known, redact.Known{Label: "download-token", Value: token})
 	}
+	for _, link := range claimLinkSecrets(c.Acquire) {
+		known = append(known, redact.Known{Label: "source-link", Value: link})
+	}
 	for _, s := range a.cfg.Secrets {
 		known = append(known, s.ClaimSecrets(c.ID)...)
 	}

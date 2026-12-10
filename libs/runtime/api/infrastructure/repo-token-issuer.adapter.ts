@@ -11,6 +11,7 @@ import { GithubService } from '@libs/platform/infrastructure/adapters/services/g
 import { RepositoryDownloadTokenError } from '@libs/platform/infrastructure/adapters/services/github/repository-download-token';
 import { sealingKeyFrom } from '@libs/runtime/run/sealed-secret';
 import { mintSourceTicket, SOURCE_TICKET_TTL_MS } from '@libs/runtime/run/source-ticket';
+import { SOURCE_LINK_HOST, sourceLinkCommit } from '@libs/runtime/protocol/messages';
 
 import {
     RUNTIME_API_CONFIG,
@@ -20,6 +21,7 @@ import {
     type RuntimeRepoTokenIssuer,
     type RuntimeSourceTarballPort,
     type SourceAuthorizeAnswer,
+    type SourceLinkAnswer,
     type SourceTarballAnswer,
 } from '../domain/ports';
 
@@ -29,7 +31,7 @@ const ACCESS_PROBLEM = { unsupported_auth: 'repository_unreachable', no_installa
 
 type RepoInput = OrgTeam & { repositoryId: string; repositoryName: string };
 type GitConnection = Pick<CodeManagementService, 'connectionIdFor' | 'getTypeIntegration'>;
-type ArchiveSource = Pick<CodeManagementService, 'streamRepositoryArchive' | 'repositorySourceApiHost'>;
+type ArchiveSource = Pick<CodeManagementService, 'streamRepositoryArchive' | 'repositorySourceApiHost' | 'repositoryArchiveLink'>;
 type RepositoryListings = Pick<IIntegrationConfigService, 'findRepositoryListings'>;
 
 const logger = createLogger('RuntimeSourceTarball');
@@ -218,6 +220,40 @@ export class CodeManagementSourceTarballAdapter implements RuntimeSourceTarballP
         }
     }
 
+    /**
+     * The checks of `open` (the repository still connected for this org and team), then the forge's own signed
+     * archive URL in place of the bytes. Only GitHub on github.com with a PAT has one (GithubService.repositoryArchiveLink);
+     * the answer is used only when it is an https URL of SOURCE_LINK_HOST pinned to this very commit
+     * (sourceLinkCommit), else `none` with the reason, logged without the URL.
+     */
+    async link(input: RepoInput & { sha: string; signal?: AbortSignal }): Promise<SourceLinkAnswer> {
+        const connection = await this.connectionOf(input);
+        if (connection.kind !== 'ok') return connection;
+        const { organizationAndTeamData, platform } = connection;
+        const ids = { organizationId: input.organizationId, repositoryId: input.repositoryId, platform };
+        if (platform !== PlatformType.GITHUB) return { kind: 'none', reason: 'platform_has_no_signed_archive_url' };
+        let answer: Awaited<ReturnType<ArchiveSource['repositoryArchiveLink']>>;
+        try {
+            answer = await this.codeManagement.repositoryArchiveLink({
+                organizationAndTeamData,
+                repository: { id: input.repositoryId, name: input.repositoryName },
+                sha: input.sha,
+                signal: input.signal,
+            });
+        } catch (error) {
+            if (error instanceof RepositoryDownloadTokenError && error.reason !== 'unexpected_scope') return { kind: 'refused' };
+            logger.warn({ message: 'Could not resolve the source archive link', context: CodeManagementSourceTarballAdapter.name, metadata: { ...ids, error: (error as Error)?.name } });
+            return { kind: 'none', reason: 'link_lookup_failed' };
+        }
+        if (answer.kind !== 'link') return answer;
+        if (!isAllowedSourceLink(answer.location, input.sha)) {
+            // Never the location: it may carry GitHub's token.
+            logger.warn({ message: 'The forge answered an archive link outside the allowed host or commit; the source goes through the hub', context: CodeManagementSourceTarballAdapter.name, metadata: ids });
+            return { kind: 'none', reason: 'link_not_allowed' };
+        }
+        return { kind: 'link', url: answer.location, connection: { integrationId: organizationAndTeamData.integrationId, platform: sourcePlatformOf(platform), apiHost: answer.apiHost } };
+    }
+
     private async connectionOf(input: RepoInput): Promise<
         ({ kind: 'ok' } & Awaited<ReturnType<typeof connectionOf>>) | { kind: 'refused' } | { kind: 'failed' }
     > {
@@ -233,4 +269,15 @@ export class CodeManagementSourceTarballAdapter implements RuntimeSourceTarballP
             return { kind: 'failed' };
         }
     }
+}
+
+/**
+ * Whether a forge's archive redirect may go to a cell: https, exactly SOURCE_LINK_HOST (no port, no user info),
+ * the shape SOURCE_LINK_URL_PATTERN allows, and pinned to the commit asked.
+ */
+export function isAllowedSourceLink(location: string, sha: string): boolean {
+    if (!URL.canParse(location)) return false;
+    const url = new URL(location);
+    if (url.protocol !== 'https:' || url.host !== SOURCE_LINK_HOST || url.username || url.password || url.hash) return false;
+    return sourceLinkCommit(location) === sha;
 }

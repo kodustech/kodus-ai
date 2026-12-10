@@ -1,5 +1,6 @@
 import type {
     RepositoryArchiveAnswer,
+    RepositoryArchiveLinkAnswer,
     RepositoryArchiveRequest,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
@@ -3651,6 +3652,67 @@ export class GithubService
         return answer.status === 200 && answer.body && 'apiHost' in answer
             ? { ...answer, format: 'tar.gz' }
             : { status: answer.status === 200 ? 502 : answer.status };
+    }
+
+    /**
+     * GitHub's own signed archive URL of one commit, for the Kody Runtime cell
+     * to download from GitHub directly (no bytes through Kodus). Only for a
+     * PAT connection on github.com: GET /repositories/{id}/tarball/{sha} with
+     * the PAT, redirect not followed, answers 302 with a codeload URL whose
+     * `token` expires after five minutes (GitHub REST docs, "Download a
+     * repository archive (tar)") and reads that one repository only. The PAT
+     * goes to api.github.com and nowhere else; the Location is returned as
+     * is, for the caller to check, and is never logged. A GHES server is never
+     * a link (cells must not reach a private host), nor an App installation
+     * (its cell gets a one-repository token already). Every other outcome is
+     * `none` with a reason that carries nothing of the request.
+     */
+    async repositoryArchiveLink(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveLinkAnswer> {
+        const repositoryId = numericRepositoryId(params.repository.id);
+        if (repositoryId === null || !COMMIT_SHA_PATTERN.test(params.sha)) {
+            return { kind: 'none', reason: 'invalid_repository_or_commit' };
+        }
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            params.organizationAndTeamData,
+        );
+        if (
+            githubAuthDetail?.authMode !== AuthMode.TOKEN ||
+            !githubAuthDetail.authToken
+        ) {
+            return { kind: 'none', reason: 'not_a_personal_token' };
+        }
+        const { apiBase, apiHost, ghes } = this.sourceApiOf(githubAuthDetail);
+        if (ghes || apiBase !== GITHUB_COM_API_BASE) {
+            return { kind: 'none', reason: 'self_hosted_server' };
+        }
+        const signal = params.signal
+            ? AbortSignal.any([params.signal, AbortSignal.timeout(INTEGRATION_REQUEST_TIMEOUT_MS)])
+            : AbortSignal.timeout(INTEGRATION_REQUEST_TIMEOUT_MS);
+        let response: Response;
+        try {
+            response = await fetch(
+                `${apiBase}/repositories/${repositoryId}/tarball/${params.sha}`,
+                {
+                    headers: {
+                        'Authorization': `Bearer ${decrypt(githubAuthDetail.authToken)}`,
+                        'Accept': 'application/vnd.github+json',
+                        'X-GitHub-Api-Version': '2022-11-28',
+                    },
+                    redirect: 'manual',
+                    signal,
+                },
+            );
+        } catch (error) {
+            return { kind: 'none', reason: `request_failed:${(error as Error)?.name ?? 'Error'}` };
+        }
+        await response.body?.cancel().catch(() => undefined);
+        const location = response.headers.get('location');
+        if (response.status !== 302 || !location) {
+            return { kind: 'none', reason: `status_${response.status}` };
+        }
+        return { kind: 'link', location, apiHost };
     }
 
     /**

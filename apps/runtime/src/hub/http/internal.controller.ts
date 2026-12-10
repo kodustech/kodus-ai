@@ -28,7 +28,7 @@ import {
 // claim route names the tenant (organizationId, and the Run when there is
 // one); the hub checks it against the claim row and answers 404 on a mismatch.
 
-import { HubSourceSchema, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
+import { RepoSourceSchema, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
 
 const Sha = z.string().regex(/^[0-9a-f]{40}$/);
 const Id = z.string().min(1).max(256);
@@ -38,7 +38,8 @@ const Consumer = z.enum(CLAIM_CONSUMERS);
 /**
  * A member repository of an acquire: the protocol's ClaimRepo, with the hub's source object (repoSource, from the
  * worker's staging of a source ticket: key, SHA-256 and size) in place of the cell's `'hub'`. Exactly one of repoToken
- * and repoSource. The claim service checks the key is this org's and of the member's commit (isSourceKeyOf).
+ * and repoSource; or the forge's signed link ({ kind: 'link', url }). The claim service checks the key is this org's
+ * and of the member's commit (isSourceKeyOf), and a link is pinned to it (sourceLinkCommit).
  */
 const AcquireRepoSchema = z
     .strictObject({
@@ -46,7 +47,7 @@ const AcquireRepoSchema = z
         repo: RepoRefSchema,
         sha: Sha,
         repoToken: z.string().min(1).max(8_192).optional(),
-        repoSource: HubSourceSchema.optional(),
+        repoSource: RepoSourceSchema.optional(),
     })
     .refine((r) => (r.repoToken === undefined) !== (r.repoSource === undefined), { message: 'a repository has a download token or a source object, exactly one', path: ['repoToken'] })
     .refine((r) => r.repoSource === undefined || r.alias !== SOURCE_PRIMARY, { message: `the alias ${SOURCE_PRIMARY} is the claim's own repository's`, path: ['alias'] });
@@ -64,7 +65,7 @@ const AcquireBody = z.strictObject({
     repo: RepoRefSchema,
     // Exactly one: the token the cell downloads from the forge with, or the object the hub serves it (feature hubSource).
     repoToken: z.string().min(1).optional(),
-    repoSource: HubSourceSchema.optional(),
+    repoSource: RepoSourceSchema.optional(),
     diagnosticHold: z.boolean().optional(),
     seedsCache: z.boolean().optional(),
     skipBake: z.boolean().optional(),

@@ -98,7 +98,7 @@ function sourceStagerOf(config: WorkerConfig): SourceStager | undefined {
     const s3 = config.evidence.s3;
     if (!s3 || !config.llmGatewayUrl) return undefined;
     const logger = new Logger('SourceStager');
-    return new ProductSourceStager({ productBaseUrl: config.llmGatewayUrl, s3: new S3ObjectClient(s3, { log: (fields) => logger.warn(fields) }), prefix: s3.prefix, log: (fields) => logger.warn(fields) });
+    return new ProductSourceStager({ productBaseUrl: config.llmGatewayUrl, s3: new S3ObjectClient(s3, { log: (fields) => logger.warn(fields) }), prefix: s3.prefix, log: (fields) => logger.warn(fields), links: config.sourceLinks !== false });
 }
 
 /**

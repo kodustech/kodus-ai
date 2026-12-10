@@ -32,6 +32,8 @@ func (a *Agent) prepare(ctx context.Context, c *claims.Claim, hard time.Time) er
 	// given, whichever step it stops at (revokeUnfetched).
 	p.after = append(p.after, p.revokeUnfetched)
 	defer p.finish()
+	// A link (repoSource "link") lives minutes: its download starts now, beside the network and the machines.
+	p.startLinkFetches(ctx)
 	for _, step := range []func() error{
 		p.network,     // the claim's network, or a warm pool machine's
 		p.machines,    // the workload and the observer, under the claim's lease
@@ -76,6 +78,8 @@ type preparation struct {
 	// others of a claim of several repositories are revoked when the
 	// preparation ends (revokeUnfetched).
 	fetched map[string]bool
+	// links are the claim's downloads from the forge's signed URLs (linksource.go), by fetch name.
+	links map[string]*linkFetch
 	// after runs when the preparation ends, whatever its outcome.
 	after []func()
 }
@@ -248,7 +252,9 @@ func (p *preparation) code() error {
 		token = *acq.RepoToken
 	}
 	var hub *hubRepo
-	if checkout.FromHub(acq.RepoSource) {
+	if checkout.LinkOf(acq.RepoSource, acq.RepoSourceURL) != "" {
+		hub = &hubRepo{name: hubsource.PrimaryRepo, link: true}
+	} else if checkout.FromHub(acq.RepoSource) {
 		hub = &hubRepo{name: hubsource.PrimaryRepo}
 		if acq.RepoSourceSha256 != nil {
 			hub.sha256 = *acq.RepoSourceSha256

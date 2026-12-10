@@ -16,7 +16,9 @@ type RedeemResponse = {
  * source ticket of an org connected with a PAT for one commit's tarball, so
  * the PAT never leaves the product; the answer carries the source scope in
  * SOURCE_SCOPE_HEADER. POST /internal/runtime/source-tarball/authorize
- * (SOURCE_AUTHORIZE_PATH) answers that scope without downloading. Not user
+ * (SOURCE_AUTHORIZE_PATH) answers that scope without downloading; POST
+ * .../source-tarball/link (SOURCE_LINK_PATH) answers the forge's own signed
+ * archive URL, when it has one, for the cell to download from the forge. Not user
  * routes: the only credential is the ticket the product sealed, checked by the
  * use case, hence @Public.
  */
@@ -42,6 +44,21 @@ export class RuntimeSourceTarballController {
             const { stream, contentLength, format, scope } = await this.sourceTarball.execute({ body, signal: gone.signal });
             res.setHeader(SOURCE_SCOPE_HEADER, scope);
             return new StreamableFile(stream, { type: format === 'zip' ? 'application/zip' : 'application/gzip', length: contentLength });
+        } catch (error) {
+            retryAfterOnBusy(error, res);
+            throw error;
+        }
+    }
+
+    @Post('source-tarball/link')
+    @HttpCode(200)
+    // Body: SourceTarballBodySchema (strict), validated by the use case. The answer's url is a short-lived secret: never logged.
+    async linkSource(
+        @Body() body: unknown,
+        @Res({ passthrough: true }) res: RedeemResponse,
+    ): Promise<{ url: string } | { url: null; reason: string }> {
+        try {
+            return await this.sourceTarball.link({ body });
         } catch (error) {
             retryAfterOnBusy(error, res);
             throw error;
