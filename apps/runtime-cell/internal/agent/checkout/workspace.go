@@ -55,8 +55,8 @@ func (w *Workspace) PrimaryDir() string { return filepath.Join(w.Root, w.Primary
 // Has reports whether the workspace holds repo (owner/name, any case) in
 // the directory alias.
 func (w *Workspace) Has(alias, repo string) bool {
-	for _, m := range w.Members {
-		if m.Alias == alias && strings.EqualFold(m.Repo.FullName, repo) {
+	for i := range w.Members {
+		if m := &w.Members[i]; m.Alias == alias && strings.EqualFold(m.Repo.FullName, repo) {
 			return true
 		}
 	}

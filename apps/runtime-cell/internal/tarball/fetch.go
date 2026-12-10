@@ -204,7 +204,7 @@ type HubFetchOptions struct {
 	RetryBackoff time.Duration
 }
 
-// ErrDigestMismatch: the hub's download is not the tarball the worker staged
+// ErrDigestMismatch means the hub's download is not the tarball the worker staged
 // (its size or SHA-256 differ). Nothing was extracted.
 var ErrDigestMismatch = errors.New("tarball: the hub source does not match its digest")
 

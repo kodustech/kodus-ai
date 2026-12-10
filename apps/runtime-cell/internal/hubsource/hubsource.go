@@ -27,7 +27,7 @@ const PrimaryRepo = "primary"
 // frameLimit is the largest binary frame the hub sends (64 KiB).
 const frameLimit = 64 << 10
 
-// ErrConfig: the hub URL is not wss://host[:port][/path].
+// ErrConfig means the hub URL is not wss://host[:port][/path].
 var ErrConfig = errors.New("hubsource: the hub URL must be wss://host[:port]")
 
 // Error is a failed download. Retryable tells a failure another try may

@@ -78,11 +78,12 @@ func (p *preparation) fetchWorkspace(workDir, url string) error {
 		return blockerErr(protocol.BlockerKindPlatform, "workdir", err)
 	}
 	p.c.Log.Info("claim.workspace", "primary", p.ws.Primary, "repositories", len(p.ws.Members))
-	for _, m := range p.ws.Members {
+	for i := range p.ws.Members {
+		m := &p.ws.Members[i]
 		src := url
 		if !m.Primary && !m.HubSource {
 			var err error
-			if src, err = a.cfg.Repo(memberAcquire(p.acq, m)); err != nil {
+			if src, err = a.cfg.Repo(memberAcquire(p.acq, *m)); err != nil {
 				return blockerErr(protocol.BlockerKindPlatform, "repo_source", inRepository(m.Alias, err))
 			}
 		}
