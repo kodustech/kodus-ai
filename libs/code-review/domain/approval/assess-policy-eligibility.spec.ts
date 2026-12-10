@@ -136,3 +136,33 @@ it.each([
         );
     },
 );
+
+describe('rationale', () => {
+    it('keeps a short single-line rationale beside the verdict', async () => {
+        jest.mocked(LLM.run).mockResolvedValue({
+            judgment: 'ineligible',
+            rationale: '  The PR changes\nsource code,\tnot only docs.  ',
+        } as any);
+        await expect(assessPolicyEligibility(input)).resolves.toMatchObject({
+            status: 'ineligible',
+            rationale: 'The PR changes source code, not only docs.',
+        });
+    });
+
+    it('bounds a long rationale', async () => {
+        jest.mocked(LLM.run).mockResolvedValue({
+            judgment: 'eligible',
+            rationale: 'x'.repeat(1000),
+        } as any);
+        const result = await assessPolicyEligibility(input);
+        expect(result.rationale).toHaveLength(300);
+        expect(result.rationale?.endsWith('…')).toBe(true);
+    });
+
+    it('still returns the verdict when the model omits it', async () => {
+        jest.mocked(LLM.run).mockResolvedValue({ judgment: 'eligible' } as any);
+        const result = await assessPolicyEligibility(input);
+        expect(result.status).toBe('eligible');
+        expect(result.rationale).toBeUndefined();
+    });
+});

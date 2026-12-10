@@ -44,12 +44,20 @@ export interface ApprovalPolicyResult {
         | 'disabled'
         | 'not-evaluated';
     reason: PolicyReason;
+    /**
+     * The model's short justification for an eligibility verdict. For the app
+     * only: it never enters the decision comment (#2400). Absent on results
+     * computed before it existed.
+     */
+    rationale?: string;
 }
 
 export interface PolicyEligibility {
     status: 'eligible' | 'ineligible' | 'unavailable';
     /** Persisted identity for reuse on this exact PR/configuration. */
     key?: string;
+    /** Short model justification, app-only. */
+    rationale?: string;
 }
 
 export type TeamMembership = 'member' | 'not-member' | 'unavailable';
@@ -264,6 +272,8 @@ export async function evaluateApprovalPolicies(
             } catch {
                 /* No instruction result can authorize. */
             }
+            if (judgment.rationale)
+                results[index].rationale = judgment.rationale;
             if (judgment.status !== 'eligible') {
                 results[index].status =
                     judgment.status === 'ineligible'
@@ -288,18 +298,30 @@ export async function evaluateApprovalPolicies(
             policies: results,
         };
     }
+    // A policy that targets other authors never applied to this PR, so the
+    // comment does not list it; the count says something was left out, and
+    // `policies` keeps every result for the audit trail (#2949).
+    const evaluated = results.filter((result) => result.status !== 'disabled');
+    const listed = evaluated.filter(
+        (result) => result.reason !== 'author-mismatch',
+    );
+    const hidden = evaluated.length - listed.length;
+    const lines = listed.map(
+        (result) =>
+            `- ${publicName(result.policyName)}: ${policyReasonText[result.reason]}`,
+    );
+    if (hidden > 0)
+        lines.push(
+            listed.length
+                ? `${hidden === 1 ? '1 other policy applies' : `${hidden} other policies apply`} only to different PR authors.`
+                : `No approval policy applies to this PR's author.`,
+        );
     return {
         kind: 'out-of-scope',
         ...(results.every((result) => result.status !== 'unavailable') && {
             requiresHumanApproval: true as const,
         }),
-        reason: `No approval policy matched.\n${results
-            .filter((result) => result.status !== 'disabled')
-            .map(
-                (result) =>
-                    `- ${publicName(result.policyName)}: ${policyReasonText[result.reason]}`,
-            )
-            .join('\n')}`,
+        reason: `No approval policy matched.\n${lines.join('\n')}`,
         policies: results,
     };
 }
