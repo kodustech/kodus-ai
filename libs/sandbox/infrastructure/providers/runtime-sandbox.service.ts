@@ -35,7 +35,7 @@ import { buildGitAuthHeader } from '@libs/sandbox/infrastructure/providers/git-a
 import {
     commitIdObjectFormat,
     objectFormatInitArgs,
-    serverObjectFormat,
+    refusedObjectFormat,
     type GitObjectFormat,
 } from '@libs/sandbox/infrastructure/providers/git-object-format';
 import { sedLineRange } from '@libs/sandbox/infrastructure/providers/read-within-root';
@@ -732,7 +732,18 @@ export class RuntimeSandboxService implements ISandboxProvider {
         let r = await attempt(startedIn);
         const format =
             r.exitCode !== 0
-                ? serverObjectFormat(`${r.stderr}\n${r.stdout}`)
+                ? await refusedObjectFormat(
+                      `${r.stderr}\n${r.stdout}`,
+                      startedIn,
+                      // Asked only for the refusal that names no format.
+                      async () =>
+                          (
+                              await sandbox.run(
+                                  `git -C ${REPO} rev-parse --show-object-format`,
+                                  { timeoutMs: TIMEOUTS.PRIVILEGES_MS },
+                              )
+                          ).stdout,
+                  )
                 : undefined;
         if (format && format !== startedIn) r = await attempt(format, true);
         if (r.exitCode !== 0) {

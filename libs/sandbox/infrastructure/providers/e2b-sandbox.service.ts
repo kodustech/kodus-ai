@@ -33,7 +33,7 @@ import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/service
 import {
     commitIdObjectFormat,
     objectFormatInitArgs,
-    serverObjectFormat,
+    refusedObjectFormat,
     type GitObjectFormat,
 } from './git-object-format';
 import { hasParentDirSegment } from './path-segments';
@@ -1549,12 +1549,24 @@ export class E2BSandboxService implements ISandboxProvider {
         // A full commit id says its format already (git-object-format.ts).
         const startedIn = commitIdObjectFormat(checkoutSha);
         let startedOver = false;
+        // Asked only for the refusal that names no format, after a failure.
+        const readClientFormat = async () =>
+            (
+                await sandbox.commands.run(
+                    `git -C ${REPO_DIR} rev-parse --show-object-format`,
+                    { timeoutMs: TIMEOUTS.VERIFY_MS },
+                )
+            ).stdout;
         try {
             cloneResult = await attempt(startedIn);
         } catch (error) {
             const refused =
                 error instanceof CommandExitError
-                    ? serverObjectFormat(`${error.stderr}\n${error.stdout}`)
+                    ? await refusedObjectFormat(
+                          `${error.stderr}\n${error.stdout}`,
+                          startedIn,
+                          readClientFormat,
+                      )
                     : undefined;
             if (!refused || refused === startedIn) throw error;
             startedOver = true;
@@ -1564,8 +1576,10 @@ export class E2BSandboxService implements ISandboxProvider {
         // is the failure.
         const returnedRefusal =
             !startedOver && cloneResult.exitCode !== 0
-                ? serverObjectFormat(
+                ? await refusedObjectFormat(
                       `${cloneResult.stderr}\n${cloneResult.stdout}`,
+                      startedIn,
+                      readClientFormat,
                   )
                 : undefined;
         if (returnedRefusal && returnedRefusal !== startedIn) {

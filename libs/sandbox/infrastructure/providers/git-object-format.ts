@@ -17,17 +17,16 @@ export type GitObjectFormat = 'sha1' | 'sha256';
  * (`remote: ...`) and never matches.
  */
 const MISMATCH =
-    /^fatal: mismatched algorithms: client (sha1|sha256); server (sha1|sha256)$/m;
+    /^fatal: mismatched algorithms: client (sha1|sha256); server (sha1|sha256)\r?$/m;
 
 /**
  * What git prints on protocol v0 (a server that does not pass the
- * `Git-Protocol` header on, such as a plain `git-http-backend`) when a SHA-1
- * client meets a SHA-256 repository: no format named. A SHA-256 client reads
- * such a server fine, and the opposite pairing prints neither line, so this
- * line means the server is SHA-256.
+ * `Git-Protocol` header on, such as a plain `git-http-backend`) when the
+ * client's format is not the server's, in EITHER direction: no format named.
+ * The server's is the one the client does not use.
  */
 const SERVER_LACKS_CLIENT_FORMAT =
-    /^fatal: Server does not support this repository's object format$/m;
+    /^fatal: Server does not support this repository's object format\r?$/m;
 
 /**
  * Pins git's messages to English: the line above is translated on a host with
@@ -49,7 +48,31 @@ export function serverObjectFormat(
         return match[1] === match[2]
             ? undefined
             : (match[2] as GitObjectFormat);
-    return SERVER_LACKS_CLIENT_FORMAT.test(output ?? '') ? 'sha256' : undefined;
+    return undefined;
+}
+
+/**
+ * The format to start over in after a failed fetch, or `undefined` when the
+ * failure is not a refusal of the format. `startedIn` is the format the failed
+ * attempt asked for; without one it was git's default, which `readClientFormat`
+ * reports (`git rev-parse --show-object-format`, asked only for the v0 line,
+ * the one refusal that names no format). A client that cannot be read is taken
+ * to be SHA-1, today's default.
+ */
+export async function refusedObjectFormat(
+    output: string | undefined | null,
+    startedIn: GitObjectFormat | undefined,
+    readClientFormat: () => Promise<string | undefined>,
+): Promise<GitObjectFormat | undefined> {
+    const named = serverObjectFormat(output);
+    if (named) return named;
+    if (!SERVER_LACKS_CLIENT_FORMAT.test(output ?? '')) return undefined;
+    const read = startedIn
+        ? undefined
+        : (await readClientFormat().catch(() => undefined))?.trim();
+    const client: GitObjectFormat =
+        startedIn ?? (read === 'sha256' ? 'sha256' : 'sha1');
+    return client === 'sha1' ? 'sha256' : 'sha1';
 }
 
 /**

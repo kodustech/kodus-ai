@@ -7,7 +7,7 @@ import {
     GIT_MESSAGES_ENV,
     commitIdObjectFormat,
     objectFormatInitArgs,
-    serverObjectFormat,
+    refusedObjectFormat,
     type GitObjectFormat,
 } from './git-object-format';
 import { withJudgedGitRedirects } from '@libs/llm/gateway-address-guard';
@@ -352,8 +352,22 @@ export class LocalSandboxService implements ISandboxProvider {
             try {
                 fetched = await initAndFetch(startedIn);
             } catch (error: any) {
-                const format = serverObjectFormat(
+                const format = await refusedObjectFormat(
                     typeof error?.stderr === 'string' ? error.stderr : '',
+                    startedIn,
+                    async () =>
+                        (
+                            await execFileAsync(
+                                'git',
+                                [
+                                    '-C',
+                                    tempDir,
+                                    'rev-parse',
+                                    '--show-object-format',
+                                ],
+                                { timeout: 5_000, env: sandboxEnv() },
+                            )
+                        ).stdout,
                 );
                 if (!format || format === startedIn) throw error;
                 this.logger.warn({
