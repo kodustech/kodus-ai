@@ -11,7 +11,7 @@ import {
     sourceObjectKey,
 } from '../../shared/evidence/source-objects';
 import { S3RequestError, type S3ObjectClient, type S3ObjectHead, UploadBodyError } from '../../shared/evidence/s3-object-client';
-import { failureName } from '../agent/product-call';
+import { failureName, unwrapProductBody } from '../agent/product-call';
 
 // A repository whose download token is a source ticket (an org connected to
 // GitHub with a personal token, which never leaves the product). Per
@@ -186,7 +186,7 @@ export class ProductSourceStager implements SourceStager {
         }
         let body: unknown;
         try {
-            body = await res.json();
+            body = unwrapProductBody(await res.json());
         } catch (e) {
             this.opts.log?.({ msg: 'source.authorize_unreadable', organizationId: identity.organizationId, repositoryId: identity.repositoryId, error: failureName(e) });
             body = null;

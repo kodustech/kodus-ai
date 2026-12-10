@@ -101,6 +101,15 @@ const ok = (s = 'gz-1gz-2', scope: string | null = SCOPE) =>
     new Response(streamOf([Buffer.from(s.slice(0, 4)), Buffer.from(s.slice(4))]), { status: 200, headers: scope === null ? {} : { [SOURCE_SCOPE_HEADER]: scope } });
 
 describe('ProductSourceStager', () => {
+    it("reads the authorized scope inside the API's { data, statusCode, type } envelope (TransformInterceptor)", async () => {
+        const wrapped = async () =>
+            new Response(JSON.stringify({ data: { scope: SCOPE }, statusCode: 200, type: 'object' }), { status: 200, headers: { 'content-type': 'application/json' } });
+        const { s3, stager } = setup(async () => ok(), { authorize: wrapped });
+        const out = await stager.stage(input);
+        expect(out).toEqual({ source: { kind: 'hub', key: KEY, sha256: sha256('gz-1gz-2'), size: 8 } });
+        expect(s3.objects.get(KEY)?.body.toString()).toBe('gz-1gz-2');
+    });
+
     it("authorizes, redeems the ticket with the expected identity and streams the tarball under the org's, scope's and commit's key", async () => {
         const { s3, calls, auths, stager } = setup(async () => ok());
         const out = await stager.stage(input);
