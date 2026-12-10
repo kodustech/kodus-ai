@@ -33,15 +33,15 @@ export class RuntimeSourceTarballController {
         @Body() body: unknown,
         @Res({ passthrough: true }) res: RedeemResponse,
     ): Promise<StreamableFile> {
-        // When the worker's request closes before the end, the download from GitHub stops with it.
+        // When the worker's request closes before the end, the download from the Git platform stops with it.
         const gone = new AbortController();
         res.once('close', () => {
             if (!res.writableEnded) gone.abort();
         });
         try {
-            const { stream, contentLength, scope } = await this.sourceTarball.execute({ body, signal: gone.signal });
+            const { stream, contentLength, format, scope } = await this.sourceTarball.execute({ body, signal: gone.signal });
             res.setHeader(SOURCE_SCOPE_HEADER, scope);
-            return new StreamableFile(stream, { type: 'application/gzip', length: contentLength });
+            return new StreamableFile(stream, { type: format === 'zip' ? 'application/zip' : 'application/gzip', length: contentLength });
         } catch (error) {
             retryAfterOnBusy(error, res);
             throw error;

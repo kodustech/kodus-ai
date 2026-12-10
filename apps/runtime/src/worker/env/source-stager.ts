@@ -199,9 +199,10 @@ export class ProductSourceStager implements SourceStager {
     private async once(identity: ExpectedIdentity, input: SourceStageInput, key: string, scope: string, signal: AbortSignal, deadlineAt: number): Promise<{ source: HubSource } | Failure> {
         const res = await this.redeem(identity, scope, signal);
         if ('failed' in res) return res;
+        const { contentType } = res;
         let up: { size: number; sha256: string; etag: string };
         try {
-            up = await this.opts.s3.putStreamMultipart(key, res.body, 'application/gzip', {
+            up = await this.opts.s3.putStreamMultipart(key, res.body, contentType, {
                 maxBytes: this.opts.maxBytes ?? SOURCE_MAX_BYTES,
                 signal,
                 timeoutMs: Math.max(1, deadlineAt - this.now()),
@@ -218,7 +219,7 @@ export class ProductSourceStager implements SourceStager {
         const meta = { [SOURCE_META_SHA256]: up.sha256, [SOURCE_META_SIZE]: String(up.size) };
         let pinned = false;
         try {
-            pinned = await this.opts.s3.copy(key, key, { contentType: 'application/gzip', meta, ...(up.etag ? { ifMatch: up.etag } : {}), timeoutMs: Math.max(1, deadlineAt - this.now()), signal });
+            pinned = await this.opts.s3.copy(key, key, { contentType, meta, ...(up.etag ? { ifMatch: up.etag } : {}), timeoutMs: Math.max(1, deadlineAt - this.now()), signal });
         } catch (e) {
             // The object is whole and its digest known: only a later reuse is lost.
             this.opts.log?.({ msg: 'source.stage_meta_failed', organizationId: input.organizationId, repositoryId: input.repositoryId, repo: input.repo, error: failureName(e) });
@@ -237,8 +238,8 @@ export class ProductSourceStager implements SourceStager {
     }
 
     /** The product's answer body, of the authorized scope, or why there is none. */
-    private async redeem(identity: ExpectedIdentity, scope: string, signal: AbortSignal): Promise<{ body: ReadableStream<Uint8Array> } | Failure> {
-        const res = await this.post(this.redeemUrl, identity, 'application/gzip', signal);
+    private async redeem(identity: ExpectedIdentity, scope: string, signal: AbortSignal): Promise<{ body: ReadableStream<Uint8Array>; contentType: string } | Failure> {
+        const res = await this.post(this.redeemUrl, identity, 'application/gzip, application/zip', signal);
         if ('failed' in res) return res;
         if (!res.ok || !res.body) {
             await this.drop(res, identity);
@@ -249,7 +250,8 @@ export class ProductSourceStager implements SourceStager {
             await this.drop(res, identity);
             return unavailable('the product answered a source of another scope than the one it authorized');
         }
-        return { body: res.body };
+        // A zip where the platform serves no tarball (Azure Repos); the cell reads either by its leading bytes.
+        return { body: res.body, contentType: res.headers.get('content-type')?.startsWith('application/zip') ? 'application/zip' : 'application/gzip' };
     }
 
     private async post(url: string, identity: ExpectedIdentity, accept: string, signal: AbortSignal): Promise<Response | Failure> {

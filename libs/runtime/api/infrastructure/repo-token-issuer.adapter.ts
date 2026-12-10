@@ -29,21 +29,31 @@ const ACCESS_PROBLEM = { unsupported_auth: 'repository_unreachable', no_installa
 
 type RepoInput = OrgTeam & { repositoryId: string; repositoryName: string };
 type GitConnection = Pick<CodeManagementService, 'connectionIdFor' | 'getTypeIntegration'>;
+type ArchiveSource = Pick<CodeManagementService, 'streamRepositoryArchive' | 'repositorySourceApiHost'>;
 type RepositoryListings = Pick<IIntegrationConfigService, 'findRepositoryListings'>;
 
 const logger = createLogger('RuntimeSourceTarball');
 
-/** The source scope's platform part: GitHub is the only forge with source tickets. */
-const SOURCE_PLATFORM = 'github';
+/** The Git platforms the Runtime serves a repository from (each implements streamRepositoryArchive). */
+export const RUNTIME_SOURCE_PLATFORMS: ReadonlySet<PlatformType> = new Set([
+    PlatformType.GITHUB,
+    PlatformType.GITLAB,
+    PlatformType.AZURE_REPOS,
+    PlatformType.BITBUCKET,
+    PlatformType.FORGEJO,
+]);
+
+/** The source scope's platform part (`github`, `gitlab`, `azure_repos`, `bitbucket`, `forgejo`). */
+const sourcePlatformOf = (platform: PlatformType) => platform.toLowerCase();
 
 /**
- * The org's GitHub connection of this repository; 503 when there is none or it
- * is another platform, and 503 naming `repository_unreachable` when the
+ * The org's Git connection of this repository and its platform; 503 when there
+ * is none or its platform has no Runtime source, and 503 naming `repository_unreachable` when the
  * repository is not in that connection's list of the team's repositories (by
  * id, whatever the number of connections): a token or ticket is only for a
  * repository the team still connects.
  */
-async function githubConnectionOf(codeManagement: GitConnection, listings: RepositoryListings, input: RepoInput) {
+async function connectionOf(codeManagement: GitConnection, listings: RepositoryListings, input: RepoInput) {
     const workspace = { organizationId: input.organizationId, teamId: input.teamId };
     const integrationId = await codeManagement.connectionIdFor(workspace, {
         id: input.repositoryId, fullName: input.repositoryName,
@@ -51,9 +61,9 @@ async function githubConnectionOf(codeManagement: GitConnection, listings: Repos
     if (!integrationId) throw new ServiceUnavailableException('No unambiguous Git connection for this repository');
     const organizationAndTeamData = { ...workspace, integrationId };
     const platform = await codeManagement.getTypeIntegration(organizationAndTeamData);
-    if (platform !== PlatformType.GITHUB) {
+    if (!platform || !RUNTIME_SOURCE_PLATFORMS.has(platform)) {
         throw new ServiceUnavailableException(
-            `The repository download token is not available for ${platform ?? 'an organization without a Git integration'} yet`,
+            `The repository source is not available for ${platform ?? 'an organization without a Git integration'}`,
         );
     }
     const listed = await listings.findRepositoryListings({
@@ -65,7 +75,7 @@ async function githubConnectionOf(codeManagement: GitConnection, listings: Repos
         const message = 'The repository is not among the repositories this team connects';
         throw new ServiceUnavailableException(message, { cause: new RepositoryAccessRefusedError('repository_unreachable', message) });
     }
-    return organizationAndTeamData;
+    return { organizationAndTeamData, platform };
 }
 
 /**
@@ -91,7 +101,12 @@ export class CodeManagementRepoTokenIssuer implements RuntimeRepoTokenIssuer {
     ) {}
 
     async issue(input: RepoInput): Promise<string> {
-        const organizationAndTeamData = await githubConnectionOf(this.codeManagement, this.listings, input);
+        const { organizationAndTeamData, platform } = await connectionOf(this.codeManagement, this.listings, input);
+        // Only a GitHub App installation narrows a credential to one repository
+        // and read-only. Every other connection (a PAT, an OAuth or app
+        // password, a GitLab, Azure, Bitbucket or Forgejo token) is wider than
+        // one repository, so it stays in the product: the cell gets a ticket.
+        if (platform !== PlatformType.GITHUB) return this.sourceTicketFor(input);
         try {
             const { token } = await this.github.issueRepositoryDownloadToken({
                 organizationAndTeamData,
@@ -115,7 +130,7 @@ export class CodeManagementRepoTokenIssuer implements RuntimeRepoTokenIssuer {
 
     private sourceTicketFor(input: RepoInput): string {
         if (!this.config.secretSealKey) {
-            throw new ServiceUnavailableException('API_RUNTIME_SECRET_SEAL_KEY is not configured; no source ticket for a PAT connection');
+            throw new ServiceUnavailableException('API_RUNTIME_SECRET_SEAL_KEY is not configured; no source ticket for this connection');
         }
         return mintSourceTicket(
             {
@@ -134,16 +149,14 @@ export class CodeManagementRepoTokenIssuer implements RuntimeRepoTokenIssuer {
  * The commit tarball a source ticket redeems, from GitHub with the org's
  * credential (its PAT, or a one-repo installation token minted and revoked
  * there). The repository must still be in the team's connected repositories,
- * checked by id on every redemption (`githubConnectionOf`), else `refused`.
+ * checked by id on every redemption (`connectionOf`), else `refused`.
  * GitHub's answer text and the credential are never logged.
  */
 @Injectable()
 export class CodeManagementSourceTarballAdapter implements RuntimeSourceTarballPort {
     constructor(
         @Inject(CodeManagementService)
-        private readonly codeManagement: GitConnection,
-        @Inject(GithubService)
-        private readonly github: Pick<GithubService, 'streamRepositoryTarball' | 'repositorySourceApiHost'>,
+        private readonly codeManagement: GitConnection & ArchiveSource,
         @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
         private readonly listings: RepositoryListings,
     ) {}
@@ -153,8 +166,8 @@ export class CodeManagementSourceTarballAdapter implements RuntimeSourceTarballP
         const connection = await this.connectionOf(input);
         if (connection.kind !== 'ok') return connection;
         try {
-            const apiHost = await this.github.repositorySourceApiHost(connection.organizationAndTeamData);
-            return { kind: 'ok', connection: { integrationId: connection.organizationAndTeamData.integrationId, platform: SOURCE_PLATFORM, apiHost } };
+            const apiHost = await this.codeManagement.repositorySourceApiHost(connection.organizationAndTeamData);
+            return { kind: 'ok', connection: { integrationId: connection.organizationAndTeamData.integrationId, platform: sourcePlatformOf(connection.platform), apiHost } };
         } catch (error) {
             if (error instanceof RepositoryDownloadTokenError) return { kind: 'refused' };
             logger.warn({
@@ -169,27 +182,28 @@ export class CodeManagementSourceTarballAdapter implements RuntimeSourceTarballP
     async open(input: RepoInput & { sha: string; signal?: AbortSignal }): Promise<SourceTarballAnswer> {
         const connection = await this.connectionOf(input);
         if (connection.kind !== 'ok') return connection;
-        const { organizationAndTeamData } = connection;
+        const { organizationAndTeamData, platform } = connection;
         try {
-            const answer = await this.github.streamRepositoryTarball({
+            const answer = await this.codeManagement.streamRepositoryArchive({
                 organizationAndTeamData,
-                repositoryId: input.repositoryId,
+                repository: { id: input.repositoryId, name: input.repositoryName },
                 sha: input.sha,
                 signal: input.signal,
             });
-            if (answer.status === 200 && answer.body && 'apiHost' in answer) {
+            if (answer.status === 200 && answer.body && 'format' in answer) {
                 return {
                     kind: 'ok',
                     body: answer.body,
                     contentLength: answer.contentLength,
-                    connection: { integrationId: organizationAndTeamData.integrationId, platform: SOURCE_PLATFORM, apiHost: answer.apiHost },
+                    format: answer.format,
+                    connection: { integrationId: organizationAndTeamData.integrationId, platform: sourcePlatformOf(platform), apiHost: answer.apiHost },
                 };
             }
             if (answer.status === 404) return { kind: 'not_found' };
             logger.warn({
-                message: 'GitHub did not serve the source tarball',
+                message: 'The Git platform did not serve the source archive',
                 context: CodeManagementSourceTarballAdapter.name,
-                metadata: { organizationId: input.organizationId, repositoryId: input.repositoryId, status: answer.status },
+                metadata: { organizationId: input.organizationId, repositoryId: input.repositoryId, platform, status: answer.status },
             });
             return { kind: 'failed' };
         } catch (error) {
@@ -205,10 +219,10 @@ export class CodeManagementSourceTarballAdapter implements RuntimeSourceTarballP
     }
 
     private async connectionOf(input: RepoInput): Promise<
-        { kind: 'ok'; organizationAndTeamData: Awaited<ReturnType<typeof githubConnectionOf>> } | { kind: 'refused' } | { kind: 'failed' }
+        ({ kind: 'ok' } & Awaited<ReturnType<typeof connectionOf>>) | { kind: 'refused' } | { kind: 'failed' }
     > {
         try {
-            return { kind: 'ok', organizationAndTeamData: await githubConnectionOf(this.codeManagement, this.listings, input) };
+            return { kind: 'ok', ...(await connectionOf(this.codeManagement, this.listings, input)) };
         } catch (error) {
             if (error instanceof ServiceUnavailableException) return { kind: 'refused' };
             logger.warn({

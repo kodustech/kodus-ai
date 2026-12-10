@@ -1,3 +1,7 @@
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
@@ -3632,6 +3636,21 @@ export class GithubService
             // token has no further use, so it does not live out its hour.
             if (minted) await this.revokeInstallationToken(credential);
         }
+    }
+
+    /** The Runtime archive (code-management.interface.ts): GitHub's tarball of the commit. */
+    async streamRepositoryArchive(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer> {
+        const answer = await this.streamRepositoryTarball({
+            organizationAndTeamData: params.organizationAndTeamData,
+            repositoryId: params.repository.id,
+            sha: params.sha,
+            signal: params.signal,
+        });
+        return answer.status === 200 && answer.body && 'apiHost' in answer
+            ? { ...answer, format: 'tar.gz' }
+            : { status: answer.status === 200 ? 502 : answer.status };
     }
 
     /**

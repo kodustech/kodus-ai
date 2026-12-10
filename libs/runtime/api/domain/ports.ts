@@ -468,7 +468,8 @@ export interface SourceConnection {
 
 /** What the forge answered for a commit's tarball: the stream and the connection it came from, or why there is none. */
 export type SourceTarballAnswer =
-    | { kind: 'ok'; body: ReadableStream<Uint8Array>; contentLength?: number; connection: SourceConnection }
+    /** `format`: tar.gz, or zip where the platform serves no tarball (Azure Repos); the cell reads either. */
+    | { kind: 'ok'; body: ReadableStream<Uint8Array>; contentLength?: number; format?: 'tar.gz' | 'zip'; connection: SourceConnection }
     | { kind: 'not_found' }
     | { kind: 'refused' }
     | { kind: 'failed' };
@@ -481,7 +482,7 @@ export type SourceAuthorizeAnswer =
 
 /** The forge's tarball of one commit, downloaded with the org's credential, which stays in the product. */
 export interface RuntimeSourceTarballPort {
-    /** The same checks as `open` (GitHub connection of that org and team, repository listed by id), without calling the forge. */
+    /** The same checks as `open` (the Git connection of that org and team, repository listed by id), without calling the forge. */
     authorize(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<SourceAuthorizeAnswer>;
     open(input: OrgTeam & { repositoryId: string; repositoryName: string; sha: string; signal?: AbortSignal }): Promise<SourceTarballAnswer>;
 }
