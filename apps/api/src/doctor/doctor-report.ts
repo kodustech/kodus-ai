@@ -75,7 +75,7 @@ const INLINE_SECRET_PATTERNS: RegExp[] = [
     /\b(bearer|basic)\s+[a-z0-9._~+/=-]{8,}/gi,
     // well-known token prefixes. Case-sensitive on purpose: `KODUS_LICENSE_KEY`
     // is an env var name the fixes cite, `kodus_…` is a team key.
-    /\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_-]{20,}|kodus_[A-Za-z0-9_-]{8,})/g,
+    /\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_-]{20,}|kodus_[A-Za-z0-9_-]{8,})/g,
 ];
 
 export function redact(text: string, secrets: string[]): string {

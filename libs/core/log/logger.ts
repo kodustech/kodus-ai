@@ -573,7 +573,7 @@ function redactDuplicateKeyValues(value: string): string {
 // git or HTTP library message). Linear patterns, no nested quantifiers.
 const KNOWN_TOKEN_HINT = /gh[pousr]_|github_pat_|glpat-|bearer\s/i;
 const KNOWN_TOKEN_PATTERN =
-    /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,})/g;
+    /\b(?:gh[pousr]_[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,})/g;
 const BEARER_VALUE_PATTERN = /\b(Bearer)[ \t]+[A-Za-z0-9._~+/-]{8,}=*/gi;
 
 function redactKnownTokenFormats(value: string): string {
