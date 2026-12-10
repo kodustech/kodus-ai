@@ -74,6 +74,7 @@ import { AgentProgressReporter } from '@libs/code-review/infrastructure/agents/c
 import type { AgentTool } from '@libs/agent-harness/domain/contracts/tool.contract';
 import { sandboxBaseBranchReader } from '@libs/code-review/infrastructure/agents/knowledge/base-branch-reader';
 import { renderKnowledgeSection } from '@libs/code-review/infrastructure/agents/knowledge/knowledge-prompt';
+import { matchingSpecPattern } from '@libs/code-review/infrastructure/agents/knowledge/spec-pattern';
 import { buildKnowledgeTools } from '@libs/code-review/infrastructure/agents/knowledge/knowledge-tools';
 import type { BaseBranchReader } from '@libs/code-review/infrastructure/agents/knowledge/base-branch-reader';
 import type { ResolvedKnowledge } from '@libs/code-review/infrastructure/agents/knowledge/knowledge-resolver';
@@ -228,6 +229,14 @@ export abstract class BaseCodeReviewAgentProvider {
      * skills and docs (possibly none).
      */
     protected getConventionGuides(
+        _input: ReviewAgentInput,
+    ): string[] | undefined {
+        return undefined;
+    }
+
+    /** Spec patterns whose documents a finding may quote once read (#2921).
+     *  Unset for every built-in agent; a custom agent returns its own. */
+    protected getConventionSpecs(
         _input: ReviewAgentInput,
     ): string[] | undefined {
         return undefined;
@@ -826,6 +835,7 @@ export abstract class BaseCodeReviewAgentProvider {
                     ),
                     allowedLabels: this.getAllowedSuggestionLabels(input),
                     conventionGuides: this.getConventionGuides(input),
+                    ...specLoopParams(this.getConventionSpecs(input), input),
                     // The target branch: the knowledge reader, else the
                     // sandbox's fetched base ref through sandbox.run (a code
                     // file a convention cites, with no skill or doc linked).
@@ -1230,6 +1240,11 @@ export abstract class BaseCodeReviewAgentProvider {
             allowedLabels: this.getAllowedSuggestionLabels(input),
             supportsMixed: this.supportsMixedLabels(),
             conventionGuides: this.getConventionGuides(input),
+            conventionSpecs: this.getConventionSpecs(input),
+            conventionSpecFiles: specFilesOf(
+                this.getConventionSpecs(input),
+                input,
+            ),
             knowledgeSection: renderKnowledgeSection(input.knowledge),
         };
     }
@@ -1316,4 +1331,45 @@ export function knowledgeRepositories(
                 .filter((repository): repository is string => !!repository),
         ),
     ];
+}
+
+/** The loop fields of an agent's specs (#2921): the patterns, and the pull
+ *  request a spec must belong to (its files in every round, ignored ones
+ *  included, else this round's; its title and description). Nothing for an
+ *  agent without specs, whose loop stays as before. */
+export function specLoopParams(
+    specs: string[] | undefined,
+    input: Pick<
+        ReviewAgentInput,
+        'specPullRequestFiles' | 'changedFiles' | 'prTitle' | 'prBody'
+    >,
+): {
+    conventionSpecs?: string[];
+    specPullRequest?: { files: string[]; text: string };
+} {
+    if (specs === undefined) return {};
+    if (!specs.length) return { conventionSpecs: [] };
+    return {
+        conventionSpecs: specs,
+        specPullRequest: {
+            files:
+                input.specPullRequestFiles ??
+                (input.changedFiles ?? []).map((file) => file.filename),
+            text: [input.prTitle, input.prBody]
+                .filter((part) => part?.trim())
+                .join('\n\n'),
+        },
+    };
+}
+
+/** The pull request's files under an agent's spec patterns, which its prompt
+ *  names: the agent is not handed them when they are outside its scope. */
+export function specFilesOf(
+    specs: string[] | undefined,
+    input: Parameters<typeof specLoopParams>[1],
+): string[] | undefined {
+    if (!specs?.length) return undefined;
+    return specLoopParams(specs, input).specPullRequest?.files.filter(
+        (file) => matchingSpecPattern(file, specs) !== undefined,
+    );
 }

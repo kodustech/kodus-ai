@@ -317,6 +317,36 @@ describe('KnowledgeResolver', () => {
         ]);
     });
 
+    it('passes a spec pattern through to its agent, reading nothing (#2921)', async () => {
+        const reader = new InMemoryBaseBranchReader(baseFiles());
+        const resolver = new KnowledgeResolver(reader);
+
+        const all = await resolver.resolveAll({
+            items: [
+                {
+                    path: './openspec/changes/',
+                    kind: 'spec',
+                    linkedTo: [{ agentId: 'agent-refunds' }],
+                },
+                {
+                    path: 'specs/*/spec.md',
+                    kind: 'spec',
+                    linkedTo: [{ agentId: 'agent-refunds' }, 'main-review'],
+                },
+            ],
+            agentIds: ['agent-refunds'],
+        });
+
+        const agent = all.get('agent-refunds')!;
+        expect(agent.specs).toEqual(['openspec/changes/**', 'specs/*/spec.md']);
+        expect(agent.skills).toEqual([]);
+        expect(agent.docs).toEqual([]);
+        expect(agent.warnings).toEqual([]);
+        // The main review never follows a spec (it has no quote gate).
+        expect(all.has('main-review')).toBe(false);
+        expect(reader.reads).toEqual([]);
+    });
+
     it('warns DOC_NOT_FOUND for a missing doc, an empty glob and a traversal path', async () => {
         const resolver = new KnowledgeResolver(
             new InMemoryBaseBranchReader(baseFiles()),

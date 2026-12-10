@@ -800,9 +800,9 @@ const knowledgeTargetKey = (target: KnowledgeItem['linkedTo'][number]) =>
     typeof target === 'string' ? target : `agent:${target.agentId}`;
 
 /**
- * Skills and docs are capped per target (the main review or one agent),
- * not per config: twelve docs split across two agents is fine, eleven on
- * one agent is not.
+ * Skills, docs and specs are capped per target (the main review or one
+ * agent), not per config: twelve docs split across two agents is fine,
+ * eleven on one agent is not.
  */
 function KnowledgeWithinTargetLimits(validationOptions?: ValidationOptions) {
     return ValidateBy(
@@ -823,13 +823,15 @@ function KnowledgeWithinTargetLimits(validationOptions?: ValidationOptions) {
                     for (const [key, count] of counts) {
                         const limit = key.startsWith('skill|')
                             ? CUSTOM_AGENT_LIMITS.maxSkills
-                            : CUSTOM_AGENT_LIMITS.maxDocs;
+                            : key.startsWith('spec|')
+                              ? CUSTOM_AGENT_LIMITS.maxSpecs
+                              : CUSTOM_AGENT_LIMITS.maxDocs;
                         if (count > limit) return false;
                     }
                     return true;
                 },
                 defaultMessage: () =>
-                    `knowledge allows at most ${CUSTOM_AGENT_LIMITS.maxSkills} skills and ${CUSTOM_AGENT_LIMITS.maxDocs} docs per target`,
+                    `knowledge allows at most ${CUSTOM_AGENT_LIMITS.maxSkills} skills, ${CUSTOM_AGENT_LIMITS.maxDocs} docs and ${CUSTOM_AGENT_LIMITS.maxSpecs} specs per target`,
             },
         },
         validationOptions,
@@ -840,8 +842,8 @@ class KnowledgeItemDto {
     @IsString()
     path: string;
 
-    @IsIn(['skill', 'doc'])
-    kind: 'skill' | 'doc';
+    @IsIn(['skill', 'doc', 'spec'])
+    kind: KnowledgeItem['kind'];
 
     /** Another connected repository (`owner/repo`); unset for the reviewed one. */
     @IsOptional()

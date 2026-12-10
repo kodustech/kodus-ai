@@ -34,16 +34,20 @@ export function withDirectoryAgentLists<T extends object>(
         result.knowledge = addOrReplace(
             inherited.knowledge,
             directory.knowledge,
-            // The same path in another repository is another item.
+            // The same path in another repository is another item, and so
+            // is a spec of the same path as a skill or doc: a spec loads
+            // nothing, a doc loads the file.
             // Stored JSON: only a string path is a key, and only a string
             // repository names one.
             (item) => {
                 const entry = item as
-                    { path?: unknown; repository?: unknown } | undefined;
+                    | { path?: unknown; repository?: unknown; kind?: unknown }
+                    | undefined;
                 const path = entry?.path;
                 if (typeof path !== 'string') return undefined;
                 const repository = entry?.repository;
-                return `${typeof repository === 'string' ? repository.toLowerCase() : ''}:${path}`;
+                const kind = entry?.kind === 'spec' ? 'spec|' : '';
+                return `${kind}${typeof repository === 'string' ? repository.toLowerCase() : ''}:${path}`;
             },
         );
     }

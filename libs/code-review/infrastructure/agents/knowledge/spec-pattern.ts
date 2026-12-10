@@ -1,0 +1,120 @@
+import { isFileMatchingGlob } from '@libs/common/utils/glob-utils';
+
+/**
+ * Specs a custom agent follows by path pattern (`openspec/changes/**`): the
+ * contract of each change, kept in the repository, one per pull request.
+ * Nothing under the pattern is loaded into the prompt. A file under it can be
+ * quoted as a source once the agent has read it in this review and the file
+ * belongs to the pull request (see `specBelongsToPullRequest`).
+ */
+
+/** Whether a custom agent the config runs links a spec: the review then
+ *  needs the pull request's full file list, which a spec must belong to. */
+export function customAgentsLinkASpec(config: {
+    customAgents?: ReadonlyArray<{ id?: string; enabled?: boolean }>;
+    knowledge?: ReadonlyArray<{ kind?: string; linkedTo?: readonly unknown[] }>;
+}): boolean {
+    const agents = new Set(
+        (config.customAgents ?? [])
+            .filter((agent) => agent?.id && agent.enabled !== false)
+            .map((agent) => agent.id),
+    );
+    return (config.knowledge ?? []).some(
+        (item) =>
+            item?.kind === 'spec' &&
+            (item.linkedTo ?? []).some(
+                (target) =>
+                    typeof target === 'object' &&
+                    target !== null &&
+                    agents.has((target as { agentId?: string }).agentId),
+            ),
+    );
+}
+
+/** Files a spec can be: prose a team writes a contract in. Not `.mdc`,
+ *  which is an IDE rule file. */
+export const SPEC_DOCUMENT_FILE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
+
+/** A segment holding one of these is a glob, not a folder name: wildcards,
+ *  classes, braces, an extglob opener or a leading negation. A plain `@` or
+ *  `+` stays a folder name (`packages/@app/specs`). */
+export const SPEC_GLOB_CHAR = /[*?[\]{}]|[!+@]\(|^!/;
+
+/** Characters a path is written with; anything else ends one in prose. */
+const PATH_CHAR = 'A-Za-z0-9_.\\-/';
+
+function stripLeading(path: string): string {
+    return (path ?? '')
+        .trim()
+        .replace(/\\/g, '/')
+        .replace(/^(\.\/+|\/+)+/, '');
+}
+
+/** The pattern as matched: a path with no glob character names a folder. */
+export function specGlob(pattern: string): string {
+    const p = stripLeading(pattern).replace(/\/+$/, '');
+    return SPEC_GLOB_CHAR.test(p) ? p : `${p}/**`;
+}
+
+/** The folders before the first glob segment (`openspec/changes`). */
+export function specLiteralPrefix(pattern: string): string {
+    const literal: string[] = [];
+    for (const segment of specGlob(pattern).split('/')) {
+        if (SPEC_GLOB_CHAR.test(segment)) break;
+        literal.push(segment);
+    }
+    return literal.join('/');
+}
+
+/** The linked pattern `file` is a spec under, if any: a document file the
+ *  pattern matches. */
+export function matchingSpecPattern(
+    file: string,
+    patterns: readonly string[],
+): string | undefined {
+    const f = stripLeading(file);
+    if (!f || !SPEC_DOCUMENT_FILE.test(f)) return undefined;
+    return patterns.find((pattern) =>
+        isFileMatchingGlob(f, [specGlob(pattern)]),
+    );
+}
+
+/**
+ * A spec counts only for the pull request it belongs to: one the pull
+ * request changes (any round, ignored files included), or one its title or
+ * description names, by the file's path or a folder of it below the pattern's
+ * literal prefix (`openspec/changes/add-refunds`). Another change's spec, or
+ * an archived one, does not, however word for word the quote is.
+ */
+export function specBelongsToPullRequest(
+    file: string,
+    pattern: string,
+    pullRequest: { files: readonly string[]; text: string },
+): boolean {
+    const f = stripLeading(file);
+    if (!f) return false;
+    if (pullRequest.files.some((changed) => stripLeading(changed) === f)) {
+        return true;
+    }
+    const text = (pullRequest.text ?? '').replace(
+        new RegExp(`(^|[^${PATH_CHAR}])\\./+`, 'g'),
+        '$1',
+    );
+    if (!text.trim()) return false;
+    const prefix = specLiteralPrefix(pattern);
+    const segments = f.split('/');
+    const start = prefix ? prefix.split('/').length + 1 : 1;
+    const named: string[] = [];
+    for (let end = start; end <= segments.length; end++) {
+        named.push(segments.slice(0, end).join('/'));
+    }
+    return named.some((path) =>
+        new RegExp(
+            `(?<![${PATH_CHAR}])${escapeRegExp(path)}(?![A-Za-z0-9_\\-])(?!\\.[A-Za-z0-9])`,
+        ).test(text),
+    );
+}
+
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}

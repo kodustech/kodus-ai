@@ -91,6 +91,7 @@ export function buildOrchestratorInput(
             !context.pipelineMetadata?.forceFullRerun &&
             !!context.lastExecution?.lastAnalyzedCommit,
         prFilePaths: context.prFilePaths,
+        specPullRequestFiles: context.specPullRequestFiles,
         // remoteCommands is undefined when no sandbox is available (e.g. trial
         // mode). The agent loop detects the empty-tools case and switches to a
         // self-contained analysis variant.

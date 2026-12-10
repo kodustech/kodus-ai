@@ -339,6 +339,56 @@ describe('CreateOrUpdateCodeReviewParameterDto — custom agents', () => {
         );
     });
 
+    it('accepts a spec pattern, counted apart from the docs', async () => {
+        const docs = Array.from(
+            { length: CUSTOM_AGENT_LIMITS.maxDocs },
+            (_, i) => ({
+                path: `docs/ledger-${i}.md`,
+                kind: 'doc',
+                linkedTo: [{ agentId: 'agent-ledger' }],
+            }),
+        );
+        const spec = {
+            path: 'openspec/changes/**',
+            kind: 'spec',
+            linkedTo: [{ agentId: 'agent-ledger' }],
+        };
+        expect(await validateConfig({ knowledge: [...docs, spec] })).toBe('[]');
+    });
+
+    it(`rejects more than ${CUSTOM_AGENT_LIMITS.maxSpecs} specs linked to one agent`, async () => {
+        const specs = Array.from(
+            { length: CUSTOM_AGENT_LIMITS.maxSpecs + 1 },
+            (_, i) => ({
+                path: `specs/area-${i}/**`,
+                kind: 'spec',
+                linkedTo: [{ agentId: 'agent-ledger' }],
+            }),
+        );
+        expect(await validateConfig({ knowledge: specs })).toContain(
+            'knowledgeWithinTargetLimits',
+        );
+        expect(
+            await validateConfig({
+                knowledge: specs.slice(0, CUSTOM_AGENT_LIMITS.maxSpecs),
+            }),
+        ).toBe('[]');
+    });
+
+    it('rejects a knowledge kind it does not know', async () => {
+        expect(
+            await validateConfig({
+                knowledge: [
+                    {
+                        path: 'openspec/changes/**',
+                        kind: 'contract',
+                        linkedTo: [{ agentId: 'agent-ledger' }],
+                    },
+                ],
+            }),
+        ).toContain('isIn');
+    });
+
     it('counts docs per target, not across targets', async () => {
         const docs = Array.from({ length: 12 }, (_, i) => ({
             path: `docs/ledger-${i}.md`,

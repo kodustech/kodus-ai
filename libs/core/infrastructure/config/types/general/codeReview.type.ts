@@ -387,6 +387,8 @@ export const CUSTOM_AGENT_LIMITS = {
     maxSkills: 20,
     /** Docs linked per target (main review or one agent). */
     maxDocs: 10,
+    /** Spec patterns linked per agent. */
+    maxSpecs: 10,
     /** Token budget for the docs a target loads whole. */
     maxDocTokens: 20000,
     maxInstructionsLength: 8000,
@@ -622,9 +624,13 @@ export const KNOWLEDGE_REF_PATTERN = /^(?!-)[A-Za-z0-9._\-/@+]{1,200}$/;
 export const knowledgeItemSchema = z.object({
     /** Path in its repository. In the reviewed repository it is read from
      *  the PR's target branch; in another one, at `ref` or that
-     *  repository's default branch. Never at a ref the PR controls. */
+     *  repository's default branch. Never at a ref the PR controls.
+     *  A `spec` is the exception: its path is a pattern of the reviewed
+     *  repository (`openspec/changes/**`), and nothing under it is loaded.
+     *  A document under it that belongs to the pull request and that the
+     *  agent read in the review is quotable, as the agent read it. */
     path: z.string().min(1),
-    kind: z.enum(['skill', 'doc']),
+    kind: z.enum(['skill', 'doc', 'spec']),
     /** Another repository connected on the reviewed repository's
      *  integration (`owner/repo`); unset for the reviewed repository. */
     repository: z
@@ -738,6 +744,30 @@ export function linksMainReview(item: {
     return (item.linkedTo ?? []).includes(KNOWLEDGE_MAIN_REVIEW_TARGET);
 }
 
+/** Glob characters that make a pattern segment more than a folder name:
+ *  wildcards, classes, braces, an extglob opener or a leading negation. */
+const SPEC_GLOB_SEGMENT = /[*?[\]{}]|[!+@]\(|^!/;
+
+/**
+ * Why a spec's path cannot be saved, if it cannot: it must stay inside the
+ * reviewed repository, and start with a folder name, so that `**` or
+ * `**\/*.md` never makes every file the agent reads quotable.
+ */
+function specPathProblem(path: string): string | undefined {
+    const segments = path.replace(/^(\.\/)+/, '').split('/');
+    if (
+        path.startsWith('/') ||
+        path.includes('\\') ||
+        segments.some((segment) => segment === '..' || segment === '.git')
+    ) {
+        return `${path}: a spec pattern is a path inside the reviewed repository`;
+    }
+    if (!segments[0] || SPEC_GLOB_SEGMENT.test(segments[0])) {
+        return `${path}: a spec pattern starts with a folder name, like openspec/changes/**`;
+    }
+    return undefined;
+}
+
 /**
  * Skills and docs that name their source wrongly: a `ref` without a
  * `repository` (the reviewed repository is always read on the PR's target
@@ -769,6 +799,24 @@ export function knowledgeSourceProblems(
                 `${item.path} names its repository or ref with something other than text; use owner/repo and a branch or tag name`,
             );
             continue;
+        }
+        if (item.kind === 'spec') {
+            if (item.repository) {
+                problems.push(
+                    `${knowledgeSourcePath({ path: item.path, repository: item.repository })} is a spec of another repository; a spec is read from the pull request, so link a pattern of the reviewed repository`,
+                );
+                continue;
+            }
+            const pathProblem = specPathProblem(item.path);
+            if (pathProblem) {
+                problems.push(pathProblem);
+                continue;
+            }
+            if (linksMainReview(item)) {
+                problems.push(
+                    `${item.path} is a spec, which only custom agents follow; unlink it from the main review`,
+                );
+            }
         }
         if (item.repository) {
             const key = item.repository.toLowerCase();

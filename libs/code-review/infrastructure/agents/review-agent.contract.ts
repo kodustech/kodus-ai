@@ -161,6 +161,10 @@ export interface PrReviewContext {
     /** Diffs were requested relative to the last reviewed commit. */
     incrementalDiff?: boolean;
     prFilePaths?: string[];
+    /** Every file the pull request changes, in every round and ignored ones
+     *  included, when a custom agent links a spec (#2921): a spec counts only
+     *  for the pull request it belongs to. */
+    specPullRequestFiles?: string[];
     prNumber: number;
     repositoryId?: string;
     repositoryFullName: string;
@@ -550,6 +554,14 @@ export interface AgentLoopInput {
      *  take the quote check (target branch, via the sandbox) and the
      *  convention verifier instead of HV2. Unset for every other agent. */
     conventionGuides?: string[];
+    /** Custom agents only: the spec patterns linked to this agent (#2921).
+     *  Set and non-empty → readFile's outputs are recorded, and a spec the
+     *  agent read that belongs to this pull request is quotable. */
+    conventionSpecs?: string[];
+    /** Custom agents with specs only: the pull request a spec must belong
+     *  to, its files (every round, ignored ones included) and its title and
+     *  description. */
+    specPullRequest?: { files: string[]; text: string };
     /** Custom agents only: the knowledge reader, which also reads the
      *  guides of other repositories (`owner/repo:path`) for the quote check,
      *  and the reviewed repository's guides when there is no sandbox. */

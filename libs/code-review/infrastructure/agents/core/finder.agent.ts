@@ -45,8 +45,10 @@ import {
     type ConventionCheckRejected,
     type GuideDirLister,
     type GuideFileReader,
+    type SpecCitationSources,
 } from '@libs/code-review/infrastructure/agents/core/convention-check';
 import { buildToolEvidenceSummary } from '@libs/code-review/infrastructure/agents/core/agent-anomalies';
+import { matchingSpecPattern } from '@libs/code-review/infrastructure/agents/knowledge/spec-pattern';
 import { supportsStrictToolsForRun } from '@libs/code-review/infrastructure/agents/core/model-strictness';
 import type { ToolEvidenceSummary } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import type { PrDecisionRecord } from '@libs/code-review/domain/contracts/pr-decision-store.contract';
@@ -876,6 +878,10 @@ export interface ConventionCheckParams {
     /** What the ast-grep tool returned during this review (see
      *  recordAstGrepOutputs). Absent → no finding is proven by ast-grep. */
     astGrepLog?: AstGrepOutputLog;
+    /** Specs linked by path pattern (#2921): a document under one, belonging
+     *  to this pull request, is quotable from what readFile showed the agent
+     *  (see recordReadFileOutputs). Absent → no spec is. */
+    specs?: SpecCitationSources;
 }
 
 export interface VerifyUsage {
@@ -1050,6 +1056,7 @@ export async function runFinderWithVerify(
                 agentName: params.agentName,
                 recoverProse: params.recoverProse,
                 conventionGuides: params.conventionCheck?.guideFiles,
+                conventionSpecs: params.conventionCheck?.specs?.patterns,
                 teamSystemTools: params.teamSystemTools,
                 laneScoped: !!params.laneFocus,
             },
@@ -1534,12 +1541,13 @@ async function routeByKind(
               check.listGuideDir,
               check.teamInstructions,
               check.instructionFiles,
+              check.specs,
           )
         : { passed: [], rejected: [] };
     const rejected = [...code.rejected, ...quoted.rejected];
     if (rejected.length > 0) {
         finderLogger.log({
-            message: `[quote-check] dropped ${rejected.length} convention finding(s) whose quote is not in the guide on the target branch`,
+            message: `[quote-check] dropped ${rejected.length} convention finding(s) whose source failed the quote check`,
             context: 'finder',
             serviceName: 'finder',
             metadata: {
@@ -1561,6 +1569,27 @@ async function routeByKind(
             },
         });
     }
+    const specPatterns = check.specs?.patterns ?? [];
+    const fromSpec = specPatterns.length
+        ? quoted.passed.filter((p) =>
+              matchingSpecPattern(p.finding.source?.file ?? '', specPatterns),
+          )
+        : [];
+    if (fromSpec.length > 0) {
+        finderLogger.log({
+            message: `[quote-check] passed ${fromSpec.length} convention finding(s) quoting a spec read in this run`,
+            context: 'finder',
+            serviceName: 'finder',
+            metadata: {
+                ...logContext,
+                patterns: specPatterns,
+                specs: fromSpec.map((p) => ({
+                    file: p.finding.relevantFile,
+                    spec: p.finding.source?.file,
+                })),
+            },
+        });
+    }
     return {
         bugs,
         proven,
@@ -1575,6 +1604,8 @@ async function routeByKind(
 /** A quote-check rejection's detail without the guide's path, so the log
  *  counts rejections by why. */
 function quoteRejectReason(detail: string): string {
+    if (detail.startsWith('quote not found in what was read of '))
+        return 'quote not in what was read';
     if (detail.startsWith('quote not found in ')) return 'quote not in guide';
     if (detail.startsWith('quoted code not found in '))
         return 'code not in cited file';
@@ -1584,6 +1615,14 @@ function quoteRejectReason(detail: string): string {
         return 'guide not on target branch';
     if (detail.startsWith('could not list the files of '))
         return 'skill files not listable';
+    if (
+        detail.endsWith(
+            ' matches a linked spec but is not part of this pull request',
+        )
+    )
+        return 'spec not part of this PR';
+    if (detail.endsWith(' matches a linked spec but was not read in this run'))
+        return 'spec not read';
     return detail;
 }
 
@@ -1672,6 +1711,9 @@ interface RecallPassesParams {
     /** Guides linked to a custom agent: the synthesis rescue also asks for
      *  missed violations of them, not only missed bugs. */
     conventionGuides?: string[];
+    /** Spec patterns linked to a custom agent (#2921): the synthesis rescue
+     *  also asks for missed violations of this pull request's spec. */
+    conventionSpecs?: readonly string[];
     /** A custom agent's team system (MCP) tools: the synthesis rescue also
      *  asks whether one it consulted states a requirement the change breaks.
      *  Unset or empty for every other agent, whose prompt stays unchanged. */
@@ -1851,6 +1893,7 @@ export async function runRecallPasses(
                 params.conventionGuides,
                 params.teamSystemTools,
                 params.laneScoped,
+                params.conventionSpecs,
             ),
             'synthesis-rescue',
         );
@@ -1928,6 +1971,7 @@ function buildSynthesisPrompt(
     conventionGuides?: string[],
     teamSystemTools?: string[],
     laneScoped?: boolean,
+    conventionSpecs?: readonly string[],
 ): string {
     const inspectedList = inspected.size
         ? [...inspected].join('\n')
@@ -1954,7 +1998,7 @@ ${investigationSummary(toolCalls) || 'No tool calls captured.'}
 ${currentSummary}
 </CurrentFindings>
 
-${laneScoped ? LANE_SYNTHESIS_TASK : SYNTHESIS_TASK}${formatMissedConventionsTask(conventionGuides)}${formatTeamSystemsTask(teamSystemTools, toolCalls)}`;
+${laneScoped ? LANE_SYNTHESIS_TASK : SYNTHESIS_TASK}${formatMissedConventionsTask(conventionGuides)}${formatMissedSpecsTask(conventionSpecs)}${formatTeamSystemsTask(teamSystemTools, toolCalls)}`;
 }
 
 const SYNTHESIS_TASK = `Your task:
@@ -2002,6 +2046,21 @@ Did a team system you consulted state a requirement this change breaks?
 /** Custom agents with linked guides: the rescue also looks for rules of those
  *  guides the changed code breaks. Empty for every other agent, so their
  *  rescue prompt is unchanged. */
+/** The rescue's ask for missed violations of this pull request's spec
+ *  (#2921), for an agent with spec patterns; '' for every other agent. */
+function formatMissedSpecsTask(specs?: readonly string[]): string {
+    if (!specs?.length) return '';
+    return `
+
+<Specs>
+${specs.map((s) => `- ${s}`).join('\n')}
+</Specs>
+
+This agent also checks the change against the spec of the change this pull request implements, under the patterns above (a spec file the pull request adds or edits, or the change its description names):
+- Also look for MISSED VIOLATIONS of that spec's requirements in the changed code.
+- For each, set kind "convention" and source { file, section, quote }, where file is the spec file and quote is the requirement's exact sentence copied verbatim from what readFile showed you (open it with readFile first; never paraphrase). A spec of another change or an archived one is never a source.`;
+}
+
 function formatMissedConventionsTask(guides?: string[]): string {
     if (!guides?.length) return '';
     return `

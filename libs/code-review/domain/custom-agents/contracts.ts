@@ -38,6 +38,9 @@ export type KnowledgeItemResolution = {
     issues: KnowledgeValidationIssue[];
     /** Docs: tokens the whole file costs against the per-target budget. */
     tokens?: number;
+    /** Specs: documents under the pattern on the branch. None is loaded,
+     *  so a spec costs no budget. */
+    documents?: number;
 };
 
 export type KnowledgeCandidate = {
