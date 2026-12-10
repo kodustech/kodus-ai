@@ -46,6 +46,18 @@ function riskBadge(risk: NonNullable<PullRequestDecision["risk"]>) {
     return { label: "Off", tone: NEUTRAL };
 }
 
+/** What the failed condition found, in the PR's own words (paths, counts). */
+function detailText(
+    detail: PullRequestDecision["policies"][number]["detail"],
+): string | undefined {
+    if (!detail) return undefined;
+    if (detail.changedLines !== undefined)
+        return `${detail.changedLines} changed lines, over the limit of ${detail.maxChangedLines}.`;
+    if (detail.files?.length)
+        return `${detail.files.join(", ")}${detail.moreFiles ? ` and ${detail.moreFiles} more` : ""}`;
+    return undefined;
+}
+
 /**
  * Why Kody decided what it did on this PR (#2955): the approval decision, the
  * result of each policy and the risk assessment, read from what the latest run
@@ -150,6 +162,11 @@ export function DecisionCard({
                                                     </span>
                                                 )}
                                         </div>
+                                        {detailText(policy.detail) && (
+                                            <p className="text-text-secondary mt-1 pl-3">
+                                                {detailText(policy.detail)}
+                                            </p>
+                                        )}
                                         {policy.rationale && (
                                             <p className="text-text-secondary mt-1 pl-3">
                                                 {policy.rationale}

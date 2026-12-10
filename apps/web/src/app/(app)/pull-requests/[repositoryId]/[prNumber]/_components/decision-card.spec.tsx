@@ -109,3 +109,37 @@ it("starts collapsed for an approval and expands on request", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show details" }));
     expect(screen.getByRole("list")).toBeInTheDocument();
 });
+
+it("names the files and the line counts that failed a condition", () => {
+    renderCard({
+        ...base,
+        decision: {
+            kind: "out-of-scope",
+            reason: "No approval policy matched.",
+        },
+        policies: [
+            {
+                id: "p1",
+                name: "Docs",
+                status: "not-matched",
+                reason: "outside-included-files",
+                reasonText: "The PR changes files outside the included paths.",
+                detail: { files: ["src/a.ts", "src/b.ts"], moreFiles: 3 },
+            },
+            {
+                id: "p2",
+                name: "Small",
+                status: "not-matched",
+                reason: "line-limit-exceeded",
+                reasonText: "The changed-line limit was exceeded.",
+                detail: { changedLines: 312, maxChangedLines: 200 },
+            },
+        ],
+    });
+    expect(
+        screen.getByText("src/a.ts, src/b.ts and 3 more"),
+    ).toBeInTheDocument();
+    expect(
+        screen.getByText("312 changed lines, over the limit of 200."),
+    ).toBeInTheDocument();
+});

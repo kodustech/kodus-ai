@@ -176,6 +176,56 @@ describe("PrListItem — conditional approval notice", () => {
     });
 });
 
+describe("PrListItem — approval decision chip", () => {
+    it("says a risk hold is a risk hold, and why on hover", async () => {
+        renderRow(
+            execution({
+                approvalDecision: {
+                    kind: "hold",
+                    reason: "Risk rule: Payments.",
+                    heldBy: "risk",
+                },
+            }),
+        );
+
+        fireEvent.focus(screen.getByText("Held by risk"));
+        expect(await screen.findByRole("tooltip")).toHaveTextContent(
+            "Risk rule: Payments.",
+        );
+    });
+
+    it("names the policy that approved", async () => {
+        renderRow(
+            execution({
+                approvalDecision: {
+                    kind: "approve",
+                    reason: "Approved by policy Docs.",
+                    matchedPolicy: { id: "p1", name: "Docs" },
+                },
+            }),
+        );
+
+        fireEvent.focus(screen.getByText("Auto-approved"));
+        expect(await screen.findByRole("tooltip")).toHaveTextContent(
+            "Approved by policy Docs.",
+        );
+    });
+
+    it("stays quiet when no policy matched or approval is off", () => {
+        renderRow(
+            execution({
+                approvalDecision: {
+                    kind: "out-of-scope",
+                    reason: "No approval policy matched.",
+                },
+            }),
+        );
+
+        expect(screen.queryByText("Auto-approved")).not.toBeInTheDocument();
+        expect(screen.queryByText("Approval held")).not.toBeInTheDocument();
+    });
+});
+
 const warning = (overrides = {}) => ({
     kind: "PROMPT_COMPACTED",
     reason: "small_context_window",

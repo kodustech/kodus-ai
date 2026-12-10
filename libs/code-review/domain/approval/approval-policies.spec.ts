@@ -332,6 +332,25 @@ it('records the eligibility rationale per policy and keeps it out of the comment
     expect(result.reason).not.toContain('payments');
 });
 
+it('keeps the offending paths and line counts on the policy result, never in the comment', async () => {
+    const result = await run({
+        policies: [
+            policy('Docs', { includedFiles: ['docs/**'] }),
+            policy('Small', { maxChangedLines: 1 }),
+        ],
+        files: [file('src/payments/charge.ts'), file('docs/readme.md')],
+    });
+    expect(result.policies?.[0]).toMatchObject({
+        reason: 'outside-included-files',
+        detail: { files: ['src/payments/charge.ts'] },
+    });
+    expect(result.policies?.[1]).toMatchObject({
+        reason: 'line-limit-exceeded',
+        detail: { changedLines: 2, maxChangedLines: 1 },
+    });
+    expect(result.reason).not.toContain('payments');
+});
+
 describe('policies for other authors in the decision comment', () => {
     const forTeam = (id: string) => policy(id, { authors: ['someone-else'] });
 

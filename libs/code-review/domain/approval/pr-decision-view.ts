@@ -4,6 +4,7 @@ import {
     type ApprovalPolicyResult,
     type PolicyReason,
 } from './approval-policies';
+import type { ApprovalConditionDetail } from './approval-file-conditions';
 import type { RiskAssessmentResult } from '../risk/risk-assessment';
 
 /**
@@ -33,6 +34,7 @@ export interface PrDecisionView {
         /** The same fixed wording the PR comment uses for this reason. */
         reasonText: string;
         rationale?: string;
+        detail?: ApprovalConditionDetail;
     }>;
     risk?: {
         status: RiskAssessmentResult['status'];
@@ -85,6 +87,7 @@ export function projectPrDecision(execution: {
             reason: row.reason,
             reasonText: policyReasonText[row.reason] ?? '',
             rationale: text(row.rationale),
+            detail: row.detail,
         });
     }
 

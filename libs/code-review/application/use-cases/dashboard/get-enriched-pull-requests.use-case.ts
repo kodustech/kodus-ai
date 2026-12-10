@@ -670,6 +670,7 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                                     kind: approval.kind,
                                     reason: approval.reason,
                                     matchedPolicy: approval.matchedPolicy,
+                                    heldBy: approval.heldBy,
                                 },
                             }),
                             url: pullRequest.url,

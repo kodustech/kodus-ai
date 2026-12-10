@@ -20,6 +20,7 @@ it('projects the stored decision, per-policy results and risk', () => {
                         status: 'not-matched',
                         reason: 'instruction-mismatch',
                         rationale: 'Touches src/payments.',
+                        detail: { files: ['src/payments/charge.ts'] },
                     },
                     {
                         policyId: 'p2',
@@ -48,6 +49,7 @@ it('projects the stored decision, per-policy results and risk', () => {
             reason: 'instruction-mismatch',
             reasonText: 'The eligibility instruction did not match.',
             rationale: 'Touches src/payments.',
+            detail: { files: ['src/payments/charge.ts'] },
         },
         {
             id: 'p2',
@@ -56,6 +58,7 @@ it('projects the stored decision, per-policy results and risk', () => {
             reason: 'author-mismatch',
             reasonText: 'The PR author did not match.',
             rationale: undefined,
+            detail: undefined,
         },
     ]);
     expect(view.risk).toEqual({

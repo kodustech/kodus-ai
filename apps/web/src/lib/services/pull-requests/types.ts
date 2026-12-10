@@ -178,6 +178,13 @@ export interface ReviewWarning {
 }
 
 export interface PullRequestExecution {
+    /** Present when the latest review recorded an approval decision. */
+    approvalDecision?: {
+        kind: "approve" | "hold" | "out-of-scope" | "disabled";
+        reason: string;
+        matchedPolicy?: { id: string; name: string };
+        heldBy?: "risk";
+    };
     approvalReasonDeliveryFailure?: {
         decision: "hold" | "approve";
         reason: string;
@@ -356,6 +363,13 @@ export interface PullRequestDecision {
         reasonText: string;
         /** Model prose: render as plain text only. */
         rationale?: string;
+        /** What a failed file condition found: the PR's paths and line counts. */
+        detail?: {
+            files?: string[];
+            moreFiles?: number;
+            changedLines?: number;
+            maxChangedLines?: number;
+        };
     }>;
     risk?: {
         status: "disabled" | "assessed" | "unavailable";

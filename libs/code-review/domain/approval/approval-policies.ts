@@ -15,6 +15,7 @@ import { publicName } from '../public-name';
 import {
     evaluateApprovalFileConditions,
     type ApprovalChangedFile,
+    type ApprovalConditionDetail,
 } from './approval-file-conditions';
 
 export type PolicyReason =
@@ -50,6 +51,11 @@ export interface ApprovalPolicyResult {
      * computed before it existed.
      */
     rationale?: string;
+    /**
+     * What a failed file condition found (paths, line counts). For the app
+     * only: the comment keeps the fixed wording (#2400).
+     */
+    detail?: ApprovalConditionDetail;
 }
 
 export interface PolicyEligibility {
@@ -132,20 +138,22 @@ async function fixedConditions(
     policy: NamedApprovalPolicy,
     input: ApprovalPolicyInput,
     membership: (team: string, author: string) => Promise<TeamMembership>,
-): Promise<PolicyReason | undefined> {
+): Promise<
+    { reason: PolicyReason; detail?: ApprovalConditionDetail } | undefined
+> {
     if (policy.labels?.length) {
         if (
             input.platformType === PlatformType.BITBUCKET ||
             !Array.isArray(input.labels)
         )
-            return 'labels-unavailable';
+            return { reason: 'labels-unavailable' };
         const labels = new Set(input.labels.map(normalize));
         if (!policy.labels.some((label) => labels.has(normalize(label))))
-            return 'labels-mismatch';
+            return { reason: 'labels-mismatch' };
     }
     if (policy.authors?.length || policy.authorTeams?.length) {
         const author = normalize(input.author ?? '');
-        if (!author) return 'author-unavailable';
+        if (!author) return { reason: 'author-unavailable' };
         if (
             !policy.authors?.some(
                 (candidate) => normalize(candidate) === author,
@@ -162,11 +170,15 @@ async function fixedConditions(
                 unknown ||= result === 'unavailable';
             }
             if (!matched)
-                return unknown ? 'author-unavailable' : 'author-mismatch';
+                return {
+                    reason: unknown ? 'author-unavailable' : 'author-mismatch',
+                };
         }
     }
     const fileResult = evaluateApprovalFileConditions(policy, input.files);
-    return 'code' in fileResult ? fileResult.code : undefined;
+    return 'code' in fileResult
+        ? { reason: fileResult.code, detail: fileResult.detail }
+        : undefined;
 }
 
 export async function evaluateApprovalPolicies(
@@ -255,9 +267,11 @@ export async function evaluateApprovalPolicies(
     // Check every policy's cheap conditions before any eligibility instruction.
     for (const [index, policy] of policies.entries()) {
         if (!policy.enabled) continue;
-        const reason = await fixedConditions(policy, input, membership);
-        if (reason) {
+        const failed = await fixedConditions(policy, input, membership);
+        if (failed) {
+            const { reason } = failed;
             results[index].reason = reason;
+            if (failed.detail) results[index].detail = failed.detail;
             results[index].status = reason.endsWith('unavailable')
                 ? 'unavailable'
                 : 'not-matched';
