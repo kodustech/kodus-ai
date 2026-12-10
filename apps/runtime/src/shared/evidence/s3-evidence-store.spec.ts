@@ -263,7 +263,7 @@ describe('S3EvidenceStore', () => {
             expect([...s3.objects.keys()].filter((k) => k.includes('sources/'))).toEqual([`${cfg.prefix}sources/org-10/${'1'.repeat(32)}/${sha('a')}.tar.gz`]);
             expect(s3.objects.size).toBe(2);
             expect(await store.deleteSources('org-1')).toBe(0);
-            await expect(store.deleteSources('../x')).rejects.toThrow();
+            await expect(store.deleteSources('../x')).rejects.toThrow(new Error('invalid source object key part'));
         });
 
         it('deletes one Run only when given its prefix, and is idempotent', async () => {

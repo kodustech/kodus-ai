@@ -52,12 +52,6 @@ const WORKLOAD_SIGNATURE = /^[A-Za-z0-9._:-]{1,200}$/;
 export { claimIdFor };
 
 /**
- * repo and repoToken: what the cell downloads; a sandbox claim (consumer
- * sandbox) has neither, its caller fetches its code itself. sandboxEgress:
- * the hosts a sandbox claim may reach (sandbox.acquire egressAllow), on top
- * of the hosts approved for sandboxes (never an environment's, G5).
- */
-/**
  * What the hub records per claim in runtime_claims.source_keys, by `primary` or member alias: the staged tarball's
  * content-addressed key (the relay reads it) and the SHA-256 and size the cell was told to check. Never sent to the cell.
  */
@@ -72,6 +66,12 @@ export const SOURCE_TICKET_TOKEN_PREFIX = 'kodus-source:';
  */
 export type AcquireRepo = Omit<ClaimRepo, 'repoToken' | 'repoSource' | 'repoSourceSha256' | 'repoSourceSize'> & { repoToken?: string; repoSource?: HubSource };
 
+/**
+ * repo and repoToken: what the cell downloads; a sandbox claim (consumer
+ * sandbox) has neither, its caller fetches its code itself. sandboxEgress:
+ * the hosts a sandbox claim may reach (sandbox.acquire egressAllow), on top
+ * of the hosts approved for sandboxes (never an environment's, G5).
+ */
 export type AcquireInput = AcquireRequest & { expose: Claim['manifest']['expose']; repo?: RepoRef; repoToken?: string; sandboxEgress?: string[];
     /** In place of repoToken: the repository's tarball the hub holds for the claim (feature hubSource). */
     repoSource?: HubSource;

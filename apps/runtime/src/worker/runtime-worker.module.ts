@@ -91,11 +91,6 @@ export function runtimePgPoolOptions(config: Pick<WorkerConfig, 'databaseUrl' | 
 const logger = new Logger('RuntimeWorker');
 
 /**
- * The runtime-worker: the broker consumer, the DBOS engine and the evidence
- * server, wired from one validated WorkerConfig (no import-time side effects).
- */
-
-/**
  * The source stager of repositories whose token is a source ticket: the product redeems it (RUNTIME_LLM_GATEWAY_URL) and
  * the object goes to the Runtime S3 bucket the hub reads. Without both, such a claim is blocked source_unavailable.
  */
@@ -106,6 +101,10 @@ function sourceStagerOf(config: WorkerConfig): SourceStager | undefined {
     return new ProductSourceStager({ productBaseUrl: config.llmGatewayUrl, s3: new S3ObjectClient(s3, { log: (fields) => logger.warn(fields) }), prefix: s3.prefix, log: (fields) => logger.warn(fields) });
 }
 
+/**
+ * The runtime-worker: the broker consumer, the DBOS engine and the evidence
+ * server, wired from one validated WorkerConfig (no import-time side effects).
+ */
 @Module({})
 export class RuntimeWorkerModule implements OnApplicationShutdown {
     constructor(

@@ -21,7 +21,7 @@ describe('cappedStream (source tarball cap)', () => {
 
     it('errors past the cap instead of serving a cut archive as complete', async () => {
         const out = await run([Buffer.alloc(4), Buffer.alloc(4), Buffer.alloc(1)], 8);
-        expect(out.error?.message).toContain('larger than 8 bytes');
+        expect(out.error?.message).toBe('the source tarball is larger than 8 bytes');
         expect(out.bytes).toBeLessThanOrEqual(8);
     });
 });
