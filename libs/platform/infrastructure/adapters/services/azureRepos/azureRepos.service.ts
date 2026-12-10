@@ -2557,10 +2557,7 @@ export class AzureReposService implements Omit<
             );
         }
         const source = await this.runtimeSourceOf(organizationAndTeamData);
-        const projectId = await this.getProjectIdFromRepository(
-            organizationAndTeamData,
-            repository.id,
-        ).catch(() => null);
+        const projectId = await this.runtimeProjectIdOf(organizationAndTeamData, repository.id);
         // Not in the team's repository listing: the repository is not there for this team.
         if (!projectId) return { status: 404 };
         const response = await this.runtimeFetch(
@@ -2599,10 +2596,7 @@ export class AzureReposService implements Omit<
     }): Promise<{ branch: string; sha: string } | null> {
         const { organizationAndTeamData, repository } = params;
         const source = await this.runtimeSourceOf(organizationAndTeamData);
-        const projectId = await this.getProjectIdFromRepository(
-            organizationAndTeamData,
-            repository.id,
-        ).catch(() => null);
+        const projectId = await this.runtimeProjectIdOf(organizationAndTeamData, repository.id);
         if (!projectId) return null;
         const repo = await this.runtimeJson<{ defaultBranch?: string }>(
             source,
@@ -2639,10 +2633,7 @@ export class AzureReposService implements Omit<
             throw new Error('getFileContentAtRef needs a full commit SHA');
         }
         const source = await this.runtimeSourceOf(organizationAndTeamData);
-        const projectId = await this.getProjectIdFromRepository(
-            organizationAndTeamData,
-            repository.id,
-        ).catch(() => null);
+        const projectId = await this.runtimeProjectIdOf(organizationAndTeamData, repository.id);
         if (!projectId) return null;
         const item = await this.runtimeJson<{
             isFolder?: boolean;
@@ -4985,6 +4976,27 @@ export class AzureReposService implements Omit<
             });
             return null; // Return null to indicate failure for this specific file
         }
+    }
+
+    /**
+     * The repository's project for a Kody Runtime call: null when the team's
+     * repository listing does not hold it; a failed lookup is thrown, never
+     * read as "not there".
+     */
+    private async runtimeProjectIdOf(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repositoryId: string,
+    ): Promise<string | null> {
+        const repositories =
+            await this.findOneByOrganizationAndTeamDataAndConfigKey(
+                organizationAndTeamData,
+                IntegrationConfigKey.REPOSITORIES,
+            );
+        if (!Array.isArray(repositories)) return null;
+        const repo = (repositories as Repositories[]).find(
+            (r) => r?.id === repositoryId,
+        );
+        return repo?.project?.id || null;
     }
 
     private async getProjectIdFromRepository(

@@ -288,6 +288,30 @@ describe('ForgejoService — default branch head and file at ref', () => {
         );
     });
 
+    it('throws when the configured repositories cannot be read, never reads it as no repository', async () => {
+        const service = makeService();
+        jest.spyOn(
+            service as unknown as {
+                findOneByOrganizationAndTeamDataAndConfigKey: () => Promise<unknown>;
+            },
+            'findOneByOrganizationAndTeamDataAndConfigKey',
+        ).mockRejectedValue(new Error('database unavailable'));
+        await expect(
+            service.getDefaultBranchHead({
+                organizationAndTeamData: orgTeam,
+                repository: { id: '7', name: 'ledger' },
+            }),
+        ).rejects.toThrow('database unavailable');
+        expect(repoGet).not.toHaveBeenCalled();
+        expect(
+            await service.userCanWrite({
+                organizationAndTeamData: orgTeam,
+                repository: { id: '7', name: 'ledger' },
+                login: 'someone',
+            }),
+        ).toBeUndefined();
+    });
+
     it('throws when Forgejo fails, never reads it as no branch', async () => {
         repoGet.mockResolvedValue({
             error: { message: 'x' },

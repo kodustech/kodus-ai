@@ -508,10 +508,29 @@ export class BitbucketService implements Omit<
     // Kody Runtime source and reads: each forwards to the connection's
     // implementation (codeManagement.service.ts checks the method here).
 
+    /**
+     * The connection's implementation for a Kody Runtime call. Unlike
+     * getImplementation, a failed lookup of the stored auth is thrown, never
+     * read as Cloud: a Data Center connection's credential must not go to
+     * Bitbucket Cloud because the lookup was unavailable.
+     */
+    private async getRuntimeImplementation(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<any> {
+        const authDetails =
+            await this.integrationService.getPlatformAuthDetails<BitbucketAuthDetail>(
+                organizationAndTeamData,
+                PlatformType.BITBUCKET,
+            );
+        return authDetails?.host?.trim()
+            ? this.bitbucketDataCenterService
+            : this.bitbucketCloudService;
+    }
+
     async streamRepositoryArchive(
         params: RepositoryArchiveRequest,
     ): Promise<RepositoryArchiveAnswer> {
-        const impl = await this.getImplementation(
+        const impl = await this.getRuntimeImplementation(
             params.organizationAndTeamData,
         );
         if (!impl.streamRepositoryArchive) {
@@ -526,7 +545,7 @@ export class BitbucketService implements Omit<
     async repositorySourceApiHost(
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<string> {
-        const impl = await this.getImplementation(organizationAndTeamData);
+        const impl = await this.getRuntimeImplementation(organizationAndTeamData);
         if (!impl.repositorySourceApiHost) {
             throw new RepositoryDownloadTokenError(
                 'unsupported_auth',
@@ -540,7 +559,7 @@ export class BitbucketService implements Omit<
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; owner?: string };
     }): Promise<{ branch: string; sha: string } | null> {
-        const impl = await this.getImplementation(
+        const impl = await this.getRuntimeImplementation(
             params.organizationAndTeamData,
         );
         return impl.getDefaultBranchHead?.(params);
@@ -553,7 +572,7 @@ export class BitbucketService implements Omit<
         ref: string;
         maxBytes: number;
     }): Promise<string | null> {
-        const impl = await this.getImplementation(
+        const impl = await this.getRuntimeImplementation(
             params.organizationAndTeamData,
         );
         return impl.getFileContentAtRef?.(params);

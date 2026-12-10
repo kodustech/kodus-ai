@@ -24,7 +24,7 @@ const BASIC = `Basic ${Buffer.from(':plain-enc-pat').toString('base64')}`;
 function makeService(auth: Record<string, unknown> | undefined, projectId: string | null = 'project-1') {
     const service = new AzureReposService({} as any, {} as any, {} as any, {} as any, {} as any, undefined);
     jest.spyOn(service as any, 'getAuthDetails').mockResolvedValue(auth);
-    jest.spyOn(service as any, 'getProjectIdFromRepository').mockResolvedValue(projectId);
+    jest.spyOn(service as any, 'runtimeProjectIdOf').mockResolvedValue(projectId);
     return service;
 }
 
@@ -200,5 +200,29 @@ describe('AzureReposService Kody Runtime source', () => {
 
     it('userCanWrite does not answer (the trigger fails closed)', async () => {
         await expect(makeService(services()).userCanWrite({ organizationAndTeamData: ORG, repository: REPO, login: 'someone' })).resolves.toBeUndefined();
+    });
+
+    describe('the repository project lookup', () => {
+        const withListing = (lookup: jest.Mock) => {
+            const service = new AzureReposService({} as any, {} as any, {} as any, {} as any, {} as any, undefined);
+            jest.spyOn(service as any, 'getAuthDetails').mockResolvedValue(services());
+            jest.spyOn(service as any, 'findOneByOrganizationAndTeamDataAndConfigKey').mockImplementation(lookup);
+            return service;
+        };
+
+        it('a failed lookup is thrown, never answered as a repository that is not there', async () => {
+            const service = withListing(jest.fn().mockRejectedValue(new Error('database unavailable')));
+            await expect(service.streamRepositoryArchive({ organizationAndTeamData: ORG, repository: REPO, sha: SHA })).rejects.toThrow('database unavailable');
+            await expect(service.getDefaultBranchHead({ organizationAndTeamData: ORG, repository: REPO })).rejects.toThrow('database unavailable');
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(guardedSend).not.toHaveBeenCalled();
+        });
+
+        it('a repository the listing does not hold is not there (404), without a request', async () => {
+            const service = withListing(jest.fn().mockResolvedValue([{ id: 'another', project: { id: 'p' } }]));
+            expect(await service.streamRepositoryArchive({ organizationAndTeamData: ORG, repository: REPO, sha: SHA })).toEqual({ status: 404 });
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(guardedSend).not.toHaveBeenCalled();
+        });
     });
 });

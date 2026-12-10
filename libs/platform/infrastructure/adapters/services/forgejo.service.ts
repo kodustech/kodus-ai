@@ -1759,15 +1759,17 @@ export class ForgejoService implements Omit<
         if (!authDetail) {
             return undefined;
         }
-        const repoInfo = await this.resolveRepoPath(
-            params.organizationAndTeamData,
-            params.repository,
-            'userCanWrite',
-        );
-        if (!repoInfo) {
-            return undefined;
-        }
         try {
+            // A failed lookup of the configured repository is not an answer
+            // either: it lands in the warning below, undefined.
+            const repoInfo = await this.resolveRepoPath(
+                params.organizationAndTeamData,
+                params.repository,
+                'userCanWrite',
+            );
+            if (!repoInfo) {
+                return undefined;
+            }
             const result = await repoGetRepoPermissions({
                 client: this.createForgejoClient(authDetail),
                 path: {
@@ -1802,7 +1804,8 @@ export class ForgejoService implements Omit<
      * stores Forgejo repositories as `owner/repo`, the Runtime hands the owner
      * apart (code-management-git.adapter.ts splitFullName), and some callers
      * pass the bare name with the id only, which the team's configured
-     * repositories resolve.
+     * repositories resolve. A failed lookup of those is thrown, never read
+     * as a repository that is not there.
      */
     private async resolveRepoPath(
         organizationAndTeamData: OrganizationAndTeamData,
@@ -1833,7 +1836,7 @@ export class ForgejoService implements Omit<
             await this.findOneByOrganizationAndTeamDataAndConfigKey(
                 organizationAndTeamData,
                 IntegrationConfigKey.REPOSITORIES,
-            ).catch(() => undefined);
+            );
         const match = Array.isArray(configured)
             ? configured.find(
                   (r: any) => String(r?.id) === String(repository.id),

@@ -4,7 +4,7 @@ const org = { organizationId: 'org-1', teamId: 'team-1' };
 
 const make = (impl: Record<string, unknown>) => {
     const service = Object.create(BitbucketService.prototype) as any;
-    Object.defineProperty(service, 'getImplementation', { value: jest.fn().mockResolvedValue(impl) });
+    Object.defineProperty(service, 'getRuntimeImplementation', { value: jest.fn().mockResolvedValue(impl) });
     return service as BitbucketService;
 };
 
@@ -30,5 +30,29 @@ describe('BitbucketService Kody Runtime forwarding', () => {
         await expect(service.streamRepositoryArchive({ organizationAndTeamData: org, repository: { id: '1', name: 'a' }, sha: 'c'.repeat(40) })).rejects.toMatchObject({ reason: 'unsupported_auth' });
         await expect(service.repositorySourceApiHost(org)).rejects.toMatchObject({ reason: 'unsupported_auth' });
         expect(await service.getDefaultBranchHead({ organizationAndTeamData: org, repository: { id: '1', name: 'a' } })).toBeUndefined();
+    });
+
+    it('a failed connection lookup is thrown, never routed to Cloud as a guess', async () => {
+        const service = Object.create(BitbucketService.prototype) as any;
+        const cloud = { streamRepositoryArchive: jest.fn().mockResolvedValue({ status: 404 }), repositorySourceApiHost: jest.fn() };
+        Object.assign(service, {
+            integrationService: { getPlatformAuthDetails: jest.fn().mockRejectedValue(new Error('database unavailable')) },
+            bitbucketCloudService: cloud,
+            bitbucketDataCenterService: {},
+        });
+        await expect(service.streamRepositoryArchive({ organizationAndTeamData: org, repository: { id: '1', name: 'a' }, sha: 'c'.repeat(40) })).rejects.toThrow('database unavailable');
+        await expect(service.repositorySourceApiHost(org)).rejects.toThrow('database unavailable');
+        expect(cloud.streamRepositoryArchive).not.toHaveBeenCalled();
+        expect(cloud.repositorySourceApiHost).not.toHaveBeenCalled();
+    });
+
+    it('a stored host routes to Data Center, none to Cloud', async () => {
+        const service = Object.create(BitbucketService.prototype) as any;
+        const dc = { repositorySourceApiHost: jest.fn().mockResolvedValue('bitbucket.example.test') };
+        const cloud = { repositorySourceApiHost: jest.fn().mockResolvedValue('api.bitbucket.org') };
+        const getPlatformAuthDetails = jest.fn().mockResolvedValueOnce({ host: 'https://bitbucket.example.test' }).mockResolvedValueOnce({});
+        Object.assign(service, { integrationService: { getPlatformAuthDetails }, bitbucketCloudService: cloud, bitbucketDataCenterService: dc });
+        expect(await service.repositorySourceApiHost(org)).toBe('bitbucket.example.test');
+        expect(await service.repositorySourceApiHost(org)).toBe('api.bitbucket.org');
     });
 });

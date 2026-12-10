@@ -6971,7 +6971,9 @@ export class BitbucketCloudService implements Omit<
                 await res.body?.cancel().catch(() => undefined);
                 return undefined;
             }
-            const values: { permission?: string }[] = (await res.json())?.values ?? [];
+            // An answer without the list says nothing: undefined, never a no.
+            const values: unknown = (await res.json())?.values;
+            if (!Array.isArray(values)) return undefined;
             if (values.length === 0) return false;
             return values.some((v) => v?.permission === 'admin' || v?.permission === 'write');
         } catch (error) {

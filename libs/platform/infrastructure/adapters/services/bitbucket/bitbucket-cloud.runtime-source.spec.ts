@@ -134,5 +134,9 @@ describe('BitbucketCloudService Kody Runtime source', () => {
         expect(await make(jest.fn().mockResolvedValue(json(200, { values: [{ permission: 'write' }] }))).userCanWrite(params)).toBe(true);
         expect(await make(jest.fn().mockResolvedValue(json(200, { values: [{ permission: 'read' }] }))).userCanWrite(params)).toBe(false);
         expect(await make(jest.fn().mockResolvedValue(json(403, {}))).userCanWrite(params)).toBeUndefined();
+        // A 200 without the permissions list is no evidence: never read as a denial.
+        expect(await make(jest.fn().mockResolvedValue(json(200, {}))).userCanWrite(params)).toBeUndefined();
+        expect(await make(jest.fn().mockResolvedValue(json(200, { values: null }))).userCanWrite(params)).toBeUndefined();
+        expect(await make(jest.fn().mockResolvedValue(json(200, { values: [] }))).userCanWrite(params)).toBe(false);
     });
 });
