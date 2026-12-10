@@ -10,6 +10,7 @@ import { GetPullRequestsDailyDigestUseCase } from '@libs/code-review/application
 import { GetPullRequestsFacetsUseCase } from '@libs/code-review/application/use-cases/dashboard/get-pull-requests-facets.use-case';
 import { GetAwaitingPullRequestsUseCase } from '@libs/code-review/application/use-cases/dashboard/get-awaiting-pull-requests.use-case';
 import { GetPullRequestAuthorsUseCase } from '@libs/code-review/application/use-cases/dashboard/get-pull-request-authors.use-case';
+import { GetPrDecisionUseCase } from '@libs/code-review/application/use-cases/approval/get-pr-decision.use-case';
 import { GetPullRequestFilesUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-files.use-case';
 import { GetPullRequestSuggestionsUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-suggestions.use-case';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
@@ -129,6 +130,7 @@ const mockGetAwaitingPullRequests = { execute: jest.fn() };
 const mockGetPullRequestAuthors = { execute: jest.fn() };
 const mockGetPullRequestSuggestionsUseCase = { execute: jest.fn() };
 const mockGetPullRequestFilesUseCase = { execute: jest.fn() };
+const mockGetPrDecisionUseCase = { execute: jest.fn() };
 const mockCodeManagement = {
     getRepositories: jest.fn(),
     getPullRequestReviewThreads: jest.fn(),
@@ -179,6 +181,7 @@ function buildProviders(eventEmitter: any) {
             provide: GetPullRequestFilesUseCase,
             useValue: mockGetPullRequestFilesUseCase,
         },
+        { provide: GetPrDecisionUseCase, useValue: mockGetPrDecisionUseCase },
         { provide: BackfillHistoricalPRsUseCase, useValue: mockBackfillPRs },
         { provide: REQUEST, useValue: mockRequest },
         {
@@ -270,6 +273,35 @@ describe('PullRequestController', () => {
                 },
             },
             suggestionsCount: 2,
+        });
+    });
+
+    describe('GET /pull-requests/decision', () => {
+        it("reads the caller's organization, never one from the query", async () => {
+            mockGetPrDecisionUseCase.execute.mockResolvedValue({
+                executionId: 'e1',
+                policies: [],
+            });
+
+            await expect(
+                controller.getPullRequestDecision('repo-123', '42', 'team-1'),
+            ).resolves.toEqual({ executionId: 'e1', policies: [] });
+            expect(mockGetPrDecisionUseCase.execute).toHaveBeenCalledWith({
+                organizationId: ORG_ID,
+                teamId: 'team-1',
+                repositoryId: 'repo-123',
+                prNumber: 42,
+            });
+        });
+
+        it('rejects a missing repository or a PR number that is not a number', async () => {
+            await expect(
+                controller.getPullRequestDecision('', '42'),
+            ).rejects.toThrow(NotFoundException);
+            await expect(
+                controller.getPullRequestDecision('repo-123', 'abc'),
+            ).rejects.toThrow(NotFoundException);
+            expect(mockGetPrDecisionUseCase.execute).not.toHaveBeenCalled();
         });
     });
 

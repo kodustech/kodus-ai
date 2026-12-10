@@ -80,7 +80,9 @@ Kody can reconsider a reviewed PR when a label changes or delivered line comment
 
 ## Decision comment
 
-When Kody approves under a policy, or holds approval, it posts a decision comment on the PR and keeps it up to date. The comment names the matching policy or explains the failed conditions. Private eligibility instructions and free-form model reasoning are not published.
+When Kody approves under a policy, or holds approval, it posts a decision comment on the PR and keeps it up to date. The comment names the matching policy or explains the failed conditions. A policy limited to other authors never applied to the PR, so the comment leaves it out and says how many it left out. Private eligibility instructions and free-form model reasoning are not published in the comment.
+
+The PR page in the app shows the same decision with more detail: the result of every policy (including those left out of the comment), a short model justification for each eligibility instruction verdict, and the risk assessment of the run, with its rules and reason. It reads what the latest review stored, so it can differ from the **Preview** in the Risk settings, which runs a new assessment. Justifications are recorded for reviews run after this change.
 
 If Kody cannot confirm the comment appeared on the PR, the PR in the [Pull requests](/en/how_to_use/reviews/pull_requests) list shows **Approval note unverified**, and its tooltip gives the reason Kody tried to post. Check the PR's comments and the repository integration permissions.
 

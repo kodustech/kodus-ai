@@ -331,3 +331,44 @@ export interface PullRequestFilesResponse {
     statusCode: number;
     type: string;
 }
+
+/** The approval decision a PR's latest review run stored (#2955). */
+export interface PullRequestDecision {
+    executionId: string;
+    reviewedAt?: string;
+    decision?: {
+        kind: "approve" | "hold" | "out-of-scope" | "disabled";
+        reason: string;
+        matchedPolicy?: { id: string; name: string };
+        heldBy?: "risk";
+        requiresHumanApproval?: boolean;
+    };
+    policies: Array<{
+        id: string;
+        name: string;
+        status:
+            | "matched"
+            | "not-matched"
+            | "unavailable"
+            | "disabled"
+            | "not-evaluated";
+        reason: string;
+        reasonText: string;
+        /** Model prose: render as plain text only. */
+        rationale?: string;
+    }>;
+    risk?: {
+        status: "disabled" | "assessed" | "unavailable";
+        riskIdentified?: boolean;
+        /** Model prose when assessed: render as plain text only. */
+        reason?: string;
+        rules?: Array<{ id: string; name: string }>;
+        reviewedHeadSha?: string;
+    };
+}
+
+export interface PullRequestDecisionResponse {
+    data: PullRequestDecision | null;
+    statusCode: number;
+    type: string;
+}

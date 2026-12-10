@@ -28,6 +28,7 @@ import { isReleasedTo } from "src/core/config/feature-flags";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
 import { BusinessLogicCard } from "./business-logic-card";
+import { DecisionCard } from "./decision-card";
 import { DiffViewer } from "./diff-viewer";
 import {
     effectiveReviewStatus,
@@ -687,6 +688,11 @@ function ReviewLayout({
                             />
 
                             <BusinessLogicCard
+                                repositoryId={repositoryId}
+                                prNumber={prNumber}
+                            />
+
+                            <DecisionCard
                                 repositoryId={repositoryId}
                                 prNumber={prNumber}
                             />
