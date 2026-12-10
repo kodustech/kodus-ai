@@ -98,6 +98,28 @@ describe('a spec belongs to the pull request', () => {
         }
     });
 
+    it('when its description names a file in a folder of it, which names that folder', () => {
+        for (const text of [
+            'Implements [proposal](openspec/changes/add-refunds/proposal.md)',
+            'See openspec/changes/add-refunds/tasks.md for the plan.',
+            'Notes in openspec/changes/add-refunds/specs/refunds/.notes.txt',
+        ]) {
+            expect(specBelongsToPullRequest(SPEC, OPENSPEC, pr([], text))).toBe(
+                true,
+            );
+        }
+        expect(
+            specBelongsToPullRequest(
+                'openspec/changes/archive/2026-06-10-add-ledger/specs/ledger/spec.md',
+                OPENSPEC,
+                pr(
+                    [],
+                    'Reverts openspec/changes/archive/2026-06-10-add-ledger/proposal.md',
+                ),
+            ),
+        ).toBe(true);
+    });
+
     it('not when it only shares the pattern with a changed file', () => {
         expect(
             specBelongsToPullRequest(
@@ -123,6 +145,41 @@ describe('a spec belongs to the pull request', () => {
                 pr([], 'Specs live in openspec/changes as usual.'),
             ),
         ).toBe(false);
+    });
+
+    it('not when the description names the archive folder, which holds changes and is none', () => {
+        const archived =
+            'openspec/changes/archive/2026-06-10-add-ledger/specs/ledger/spec.md';
+        for (const text of [
+            'Moves finished work to openspec/changes/archive after merge.',
+            'See `openspec/changes/archive/` for older changes',
+            'Rules in openspec/changes/archive/README.md',
+        ]) {
+            expect(
+                specBelongsToPullRequest(archived, OPENSPEC, pr([], text)),
+            ).toBe(false);
+        }
+    });
+
+    it('not when the description names a file of the literal prefix', () => {
+        expect(
+            specBelongsToPullRequest(
+                SPEC,
+                OPENSPEC,
+                pr([], 'How changes work: openspec/changes/README.md'),
+            ),
+        ).toBe(false);
+    });
+
+    it('not when the description names a file of another folder', () => {
+        for (const text of [
+            'See openspec/changes/add-refunds-v2/proposal.md',
+            'See openspec/changes/add-refunds/specs/fees/proposal.md',
+        ]) {
+            expect(specBelongsToPullRequest(SPEC, OPENSPEC, pr([], text))).toBe(
+                false,
+            );
+        }
     });
 
     it('not when the named folder only starts the same way', () => {

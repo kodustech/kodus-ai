@@ -351,6 +351,9 @@ describe('CustomAgentProvider — knowledge and tools', () => {
                 knowledgeReader: reader,
                 prTitle: 'Refunds',
                 prBody: 'Implements openspec/changes/add-refunds.',
+                // A sandbox: without one there is no readFile, and the
+                // prompt leaves specs out.
+                remoteCommands: { exec: jest.fn() },
                 specPullRequestFiles: [
                     'openspec/changes/add-refunds/specs/refunds/spec.md',
                     'src/refunds/refunds.controller.ts',

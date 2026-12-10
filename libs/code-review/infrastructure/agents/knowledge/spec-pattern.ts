@@ -43,6 +43,13 @@ export const SPEC_GLOB_CHAR = /[*?[\]{}]|[!+@]\(|^!/;
 /** Characters a path is written with; anything else ends one in prose. */
 const PATH_CHAR = 'A-Za-z0-9_.\\-/';
 
+/** OpenSpec's folder of finished changes, under the changes folder. */
+const SPEC_ARCHIVE_FOLDER = 'archive';
+
+/** One file name written after a folder (`proposal.md`, `.notes.txt`): the
+ *  file names that folder. */
+const FILE_SEGMENT = '\\.?[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]*\\.[A-Za-z0-9]+';
+
 function stripLeading(path: string): string {
     return (path ?? '')
         .trim()
@@ -83,10 +90,13 @@ export function matchingSpecPattern(
  * A spec counts only for the pull request it belongs to: one the pull
  * request changes (any round, ignored files included), or one its title or
  * description names, by the file's path or a folder of it below the pattern's
- * literal prefix (`openspec/changes/add-refunds`). A path names itself only:
- * `openspec/changes/archive/<one-change>` does not name `archive`. Another
- * change's spec, or an archived one, the pull request neither changes nor
- * names does not count, however word for word the quote is.
+ * literal prefix (`openspec/changes/add-refunds`). A file path names its own
+ * folder too (`openspec/changes/add-refunds/proposal.md`), and no folder
+ * above it: `openspec/changes/archive/<one-change>` does not name `archive`.
+ * A folder named `archive` holds changes and is not one, so naming it names
+ * no spec. Another change's spec, or an archived one, the pull request
+ * neither changes nor names does not count, however word for word the quote
+ * is.
  */
 export function specBelongsToPullRequest(
     file: string,
@@ -108,11 +118,12 @@ export function specBelongsToPullRequest(
     const start = prefix ? prefix.split('/').length + 1 : 1;
     const named: string[] = [];
     for (let end = start; end <= segments.length; end++) {
+        if (segments[end - 1] === SPEC_ARCHIVE_FOLDER) continue;
         named.push(segments.slice(0, end).join('/'));
     }
     return named.some((path) =>
         new RegExp(
-            `(?<![${PATH_CHAR}])${escapeRegExp(path)}(?![A-Za-z0-9_\\-])(?!\\.[A-Za-z0-9])(?!/+\\.?[A-Za-z0-9_\\-])`,
+            `(?<![${PATH_CHAR}])${escapeRegExp(path)}(?:/+${FILE_SEGMENT})?(?![A-Za-z0-9_\\-])(?!\\.[A-Za-z0-9])(?!/+\\.?[A-Za-z0-9_\\-])`,
         ).test(text),
     );
 }

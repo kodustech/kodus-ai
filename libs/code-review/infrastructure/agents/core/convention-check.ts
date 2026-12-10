@@ -210,7 +210,8 @@ export class ReadFileOutputLog {
         const file = stripLeading(path);
         if (!file || !output) return;
         const lines = new Map<number, string>();
-        for (const line of output.split('\n')) {
+        // A file with CRLF endings keeps its `\r` through readFile.
+        for (const line of output.split(/\r?\n/)) {
             const m = READ_FILE_LINE.exec(line);
             if (m) lines.set(Number(m[1]), m[2]);
         }

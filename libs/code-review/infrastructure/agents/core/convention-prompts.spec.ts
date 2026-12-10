@@ -178,6 +178,23 @@ describe('formatConventionFindingRules', () => {
         );
     });
 
+    it('names the first 50 spec files and counts the rest, however many the pull request changes', () => {
+        const files = Array.from(
+            { length: 60 },
+            (_, i) => `openspec/changes/archive/c${i + 1}/specs/a/spec.md`,
+        );
+        const block = formatConventionFindingRules(
+            [],
+            ['openspec/changes/**'],
+            files,
+        );
+        expect(block).toContain(
+            '      - openspec/changes/archive/c50/specs/a/spec.md\n',
+        );
+        expect(block).not.toContain('/c51/');
+        expect(block).toContain('      - and 10 more\n');
+    });
+
     it("keeps a spec file's path, which the pull request's author chose, from closing the block or adding a line", () => {
         const block = formatConventionFindingRules(
             [],

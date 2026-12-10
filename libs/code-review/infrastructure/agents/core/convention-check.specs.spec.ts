@@ -112,6 +112,19 @@ describe('quote gate: a spec read during the review', () => {
         expect(neverRead).not.toHaveBeenCalled();
     });
 
+    it('passes a quote from a spec written with CRLF line endings', async () => {
+        const reads = new ReadFileOutputLog();
+        reads.record(
+            SPEC,
+            SPEC_LINES.map((line, i) => `${i + 1}: ${line}`).join('\r\n'),
+        );
+        const r = await gate([finding(SPEC)], specs(reads));
+        expect(r.rejected).toEqual([]);
+        expect(r.passed).toHaveLength(1);
+        expect(r.passed[0].sectionText).toContain(RULE);
+        expect(r.passed[0].sectionText).not.toContain('\r');
+    });
+
     it('passes a spec the description names by its change folder', async () => {
         const r = await gate(
             [finding(SPEC)],
