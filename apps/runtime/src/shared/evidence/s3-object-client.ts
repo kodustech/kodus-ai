@@ -184,7 +184,14 @@ export class S3ObjectClient {
     ): Promise<StreamedUpload> {
         const partBytes = opts.partBytes ?? MULTIPART_PART_BYTES;
         const callOpts = { ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}), ...(opts.signal ? { signal: opts.signal } : {}) };
-        const uploadId = await this.createMultipart(objectKey, contentType, opts.meta ?? {}, callOpts);
+        let uploadId: string;
+        try {
+            uploadId = await this.createMultipart(objectKey, contentType, opts.meta ?? {}, callOpts);
+        } catch (e) {
+            // No upload to abort, but the body is the caller's open download: it ends here, not at its own timeout.
+            await body.cancel().catch((err) => this.cleanupFailed('cancel_body', err));
+            throw e;
+        }
         const hash = createHash('sha256');
         const parts: Array<{ partNumber: number; etag: string }> = [];
         let size = 0;
@@ -227,10 +234,15 @@ export class S3ObjectClient {
                 hash.update(value);
                 pending.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
                 pendingBytes += value.byteLength;
-                while (pendingBytes >= partBytes) {
+                if (pendingBytes >= partBytes) {
+                    // One copy per filled buffer, then views of it: a chunk of many parts is never copied again per part.
                     const all = Buffer.concat(pending, pendingBytes);
-                    await send(all.subarray(0, partBytes));
-                    const rest = all.subarray(partBytes);
+                    let offset = 0;
+                    while (pendingBytes - offset >= partBytes) {
+                        await send(all.subarray(offset, offset + partBytes));
+                        offset += partBytes;
+                    }
+                    const rest = all.subarray(offset);
                     pending = rest.length ? [rest] : [];
                     pendingBytes = rest.length;
                 }

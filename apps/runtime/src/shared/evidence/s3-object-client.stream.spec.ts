@@ -94,6 +94,29 @@ describe('S3ObjectClient.putStreamMultipart', () => {
         expect(aborts(empty.seen)).toHaveLength(1);
     });
 
+    it('a multipart start S3 refuses cancels the body: the download ends with it, no upload to abort', async () => {
+        const { seen, client } = fakeS3((s) => (s.url.searchParams.has('uploads') ? new Response('<Error><Code>SlowDown</Code></Error>', { status: 503 }) : undefined));
+        let cancelled = 0;
+        const body = new ReadableStream<Uint8Array>({
+            pull() {
+                // Stays open, as a download that still waits for bytes.
+            },
+            cancel() {
+                cancelled++;
+            },
+        });
+        await expect(client.putStreamMultipart('k', body, 'application/gzip')).rejects.toMatchObject({ status: 503, code: 'SlowDown' });
+        expect(cancelled).toBe(1);
+        expect(aborts(seen)).toHaveLength(0);
+    });
+
+    it('one chunk of several parts is split into parts of the part size, the rest kept for the next', async () => {
+        const { seen, client } = fakeS3();
+        const out = await client.putStreamMultipart('k', streamOf(['abcdefghij', 'kl']), 'application/gzip', { partBytes: 4 });
+        expect(out.size).toBe(12);
+        expect(parts(seen).map((p) => p.body)).toEqual(['abcd', 'efgh', 'ijkl']);
+    });
+
     it('a complete that answers 200 with an error aborts', async () => {
         const { seen, client } = fakeS3((s) => (s.method === 'POST' && s.url.searchParams.has('uploadId') ? new Response('<Error><Code>InvalidPart</Code></Error>', { status: 200 }) : undefined));
         await expect(client.putStreamMultipart('k', streamOf(['ab']), 'application/gzip')).rejects.toBeInstanceOf(S3RequestError);
