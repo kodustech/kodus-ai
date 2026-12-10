@@ -353,6 +353,38 @@ describe('the egress of a runtime sandbox for a review', () => {
         expect(client.seal).not.toHaveBeenCalled();
     });
 
+    it('checks out again in the format a remote names when git refuses its object format (#2960)', async () => {
+        const { client, events } = recording();
+        let refused = false;
+        client.op.mockImplementation(async (_r: unknown, _s: string, op: any) => {
+            if (op.op !== 'exec') return { ok: true, content: '', eof: true };
+            events.push(`exec:${String(op.command)}`);
+            if (String(op.command).includes('git init') && !refused) {
+                refused = true;
+                return { ok: true, exec: { stdout: '', stderr: 'fatal: mismatched algorithms: client sha1; server sha256', exitCode: 128 } };
+            }
+            return { ok: true, exec: { stdout: '', stderr: '', exitCode: 0 } };
+        });
+        const sandbox = await new RuntimeSandboxService(conf({}), client as any).createSandboxWithRepo(params);
+        const clones = events.filter((e) => e.includes('git init'));
+        expect(clones).toHaveLength(2);
+        expect(clones[0]).not.toMatch(/object-format|rm -rf/);
+        expect(clones[1]).toMatch(/rm -rf repo && git init -q --object-format=sha256 repo && /);
+        expect(clones.every((c) => c.includes('LC_ALL=C git'))).toBe(true);
+        expect(client.seal).toHaveBeenCalledTimes(1);
+        await sandbox.cleanup();
+    });
+
+    it('does not check out again when the failure is not about the object format', async () => {
+        const { client, events } = recording();
+        client.op.mockImplementation(async (_r: unknown, _s: string, op: any) => {
+            if (op.op === 'exec') events.push(`exec:${String(op.command)}`);
+            return op.op === 'exec' && String(op.command).includes('git init') ? { ok: true, exec: { stdout: '', stderr: 'fatal: Authentication failed', exitCode: 128 } } : { ok: true, exec: { stdout: '', stderr: '', exitCode: 0 } };
+        });
+        await expect(new RuntimeSandboxService(conf({}), client as any).createSandboxWithRepo(params)).rejects.toBeDefined();
+        expect(events.filter((e) => e.includes('git init'))).toHaveLength(1);
+    });
+
     it('is not sealed when the checkout fails, and the sandbox is released', async () => {
         const { client } = recording();
         client.op.mockImplementation(async (_r: unknown, _s: string, op: any) =>
