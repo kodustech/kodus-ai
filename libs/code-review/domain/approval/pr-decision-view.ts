@@ -100,6 +100,22 @@ function cleanDetail(value: unknown): ApprovalConditionDetail | undefined {
 const text = (value: unknown): string | undefined =>
     typeof value === 'string' && value.trim() ? value : undefined;
 
+/**
+ * The decision the PR carries now: the approval check's own re-decision when it
+ * made one on this run (`approvalRecheck`), else the review's. Both the PR page
+ * and the PR list read it here, so they never disagree.
+ */
+export function currentApprovalDecision(
+    data: Record<string, any> | null | undefined,
+): Partial<ApprovalDecision> | undefined {
+    const recheck = data?.approvalRecheck;
+    return (
+        recheck && typeof recheck === 'object'
+            ? recheck
+            : data?.approvalDecision
+    ) as Partial<ApprovalDecision> | undefined;
+}
+
 /** Stored executions are not schema-validated on read, so every field is checked. */
 export function projectPrDecision(execution: {
     uuid: string;
@@ -107,8 +123,7 @@ export function projectPrDecision(execution: {
     dataExecution?: Record<string, any> | null;
 }): PrDecisionView {
     const data = execution.dataExecution ?? {};
-    const stored = data.approvalDecision as
-        Partial<ApprovalDecision> | undefined;
+    const stored = currentApprovalDecision(data);
     const risk = data.riskAssessment as
         Partial<RiskAssessmentResult> | undefined;
 
@@ -142,7 +157,12 @@ export function projectPrDecision(execution: {
         };
     }
 
-    for (const row of Array.isArray(stored?.policies) ? stored!.policies : []) {
+    // A re-check that held before judging any policy has no results of its own:
+    // the review's list is the last one that was evaluated.
+    const storedPolicies = stored?.policies?.length
+        ? stored.policies
+        : data.approvalDecision?.policies;
+    for (const row of Array.isArray(storedPolicies) ? storedPolicies : []) {
         if (
             !row ||
             typeof row.policyId !== 'string' ||

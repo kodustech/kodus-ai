@@ -1,4 +1,4 @@
-import { projectPrDecision } from './pr-decision-view';
+import { currentApprovalDecision, projectPrDecision } from './pr-decision-view';
 
 const execution = (dataExecution: Record<string, any> | null) => ({
     uuid: 'exec-1',
@@ -150,4 +150,70 @@ it('drops stored rows that are not valid evidence', () => {
         },
     ]);
     expect(view.risk).toBeUndefined();
+});
+
+describe('the approval check re-deciding on the same run', () => {
+    const reviewed = {
+        kind: 'hold',
+        reason: 'The review is not clean or did not complete.',
+        policies: [
+            {
+                policyId: 'p1',
+                policyName: 'Docs',
+                status: 'not-evaluated',
+                reason: 'global-veto',
+            },
+        ],
+    };
+
+    it('shows the re-check, not the review hold it replaced', () => {
+        const view = projectPrDecision(
+            execution({
+                approvalDecision: reviewed,
+                approvalRecheck: {
+                    kind: 'approve',
+                    reason: 'Approved.',
+                    matchedPolicy: { id: 'p1', name: 'Docs' },
+                    policies: [
+                        {
+                            policyId: 'p1',
+                            policyName: 'Docs',
+                            status: 'matched',
+                            reason: 'matched',
+                        },
+                    ],
+                },
+            }),
+        );
+        expect(view.decision?.kind).toBe('approve');
+        expect(view.policies[0].status).toBe('matched');
+    });
+
+    it('keeps the review policy results when the re-check held before judging any', () => {
+        const view = projectPrDecision(
+            execution({
+                approvalDecision: reviewed,
+                approvalRecheck: {
+                    kind: 'hold',
+                    reason: 'The PR changed after it was reviewed.',
+                },
+            }),
+        );
+        expect(view.decision?.reason).toBe(
+            'The PR changed after it was reviewed.',
+        );
+        expect(view.policies).toHaveLength(1);
+    });
+
+    it('reads the same decision for the list and the card', () => {
+        const data = {
+            approvalDecision: reviewed,
+            approvalRecheck: { kind: 'approve', reason: 'Approved.' },
+        };
+        expect(currentApprovalDecision(data)?.kind).toBe('approve');
+        expect(
+            currentApprovalDecision({ approvalDecision: reviewed })?.kind,
+        ).toBe('hold');
+        expect(currentApprovalDecision(null)).toBeUndefined();
+    });
 });

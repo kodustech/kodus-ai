@@ -1405,11 +1405,43 @@ export class CheckIfPRCanBeApprovedCronProvider {
             prNumber: pr.number,
         };
         const platformType = pr.provider as PlatformType;
+        // What this check decides lands on the run it judged, beside the review's
+        // own `approvalDecision` (which the check reads and must not change), so
+        // the app shows the decision the PR comment and GitHub now carry.
+        let judged: { uuid: string; data: Record<string, any> } | undefined;
+        const record = async (decision: ApprovalDecision) => {
+            if (!judged) return;
+            try {
+                judged.data.approvalRecheck = {
+                    kind: decision.kind,
+                    reason: decision.reason,
+                    matchedPolicy: decision.matchedPolicy,
+                    heldBy: decision.heldBy,
+                    requiresHumanApproval: decision.requiresHumanApproval,
+                    policies: decision.policies,
+                    decidedAt: new Date().toISOString(),
+                };
+                await this.automationExecutionService.update(
+                    { uuid: judged.uuid },
+                    { dataExecution: judged.data },
+                );
+            } catch (error) {
+                this.logger.warn({
+                    message: 'Could not record the approval re-check',
+                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    error,
+                    metadata: { prNumber: pr.number },
+                });
+            }
+        };
         const hold = async (reason: string) => {
-            await this.postConditionalApprovalReason(request, platformType, {
-                kind: 'hold',
-                reason,
-            });
+            const decision: ApprovalDecision = { kind: 'hold', reason };
+            await record(decision);
+            await this.postConditionalApprovalReason(
+                request,
+                platformType,
+                decision,
+            );
             return false;
         };
         try {
@@ -1484,6 +1516,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (!latest || !reviewExecutionAllowsApproval(latest))
                 return hold('The latest review did not complete.');
             const data = latest.dataExecution;
+            if (data) judged = { uuid: latest.uuid, data };
             const reviewed = data?.approvalDecision as
                 ApprovalDecision | undefined;
             const summary = data?.approvalReviewSummary;
@@ -1558,6 +1591,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 });
                 if (fixed.decision.kind !== 'approve') {
                     // As the full evaluation below reports it.
+                    await record(fixed.decision);
                     await this.postConditionalApprovalReason(
                         request,
                         platformType,
@@ -1593,17 +1627,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     heavy: data.heavy,
                     previousEligibility: data.approvalPolicyEligibility,
                 });
-            if (Object.keys(eligibility).length)
+            if (Object.keys(eligibility).length) {
+                data.approvalPolicyEligibility = eligibility;
                 await this.automationExecutionService.update(
                     { uuid: latest.uuid },
-                    {
-                        dataExecution: {
-                            ...data,
-                            approvalPolicyEligibility: eligibility,
-                        },
-                    },
+                    { dataExecution: data },
                 );
+            }
             if (decision.kind !== 'approve') {
+                await record(decision);
                 await this.postConditionalApprovalReason(
                     request,
                     platformType,
@@ -1662,6 +1694,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 )) !== PullRequestReviewState.APPROVED
             )
                 return hold('The provider did not confirm automatic approval.');
+            await record(decision);
             await this.postConditionalApprovalReason(
                 request,
                 platformType,

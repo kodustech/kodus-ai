@@ -15,6 +15,7 @@ type Deps = {
     automationExecutionService: {
         findLatestExecutionByFilters: jest.Mock;
         find: jest.Mock;
+        update: jest.Mock;
     };
     codeManagementService: {
         getPullRequest: jest.Mock;
@@ -35,6 +36,7 @@ function buildDeps(): Deps {
         automationExecutionService: {
             findLatestExecutionByFilters: jest.fn().mockResolvedValue(null),
             find: jest.fn().mockResolvedValue([]),
+            update: jest.fn().mockResolvedValue(undefined),
         },
         codeManagementService: {
             getPullRequest: jest.fn().mockResolvedValue(undefined),
@@ -757,6 +759,53 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
                 expect.objectContaining({ headSha: 'sha-1' }),
                 PlatformType.GITHUB,
             );
+            // The app sees the approval; the review's own decision is untouched.
+            const [filter, written] =
+                deps.automationExecutionService.update.mock.calls.at(-1);
+            expect(filter).toEqual({ uuid: 'exec-1' });
+            expect(written.dataExecution.approvalRecheck).toMatchObject({
+                kind: 'approve',
+            });
+            expect(written.dataExecution.approvalDecision).toEqual(
+                execution.dataExecution.approvalDecision,
+            );
+        });
+
+        it('records a hold the check decides later, keeping the review decision', async () => {
+            const deps = buildDeps();
+            const latest = execution(AutomationStatus.SUCCESS, false);
+            deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                latest,
+            );
+            deps.codeManagementService.getPullRequest.mockResolvedValue(
+                finalPr,
+            );
+            const held = {
+                kind: 'out-of-scope',
+                reason: 'No approval policy matched.',
+                policies: [],
+            };
+            const provider = buildProvider(deps, true, {
+                evaluate: jest
+                    .fn()
+                    .mockResolvedValue({ decision: held, eligibility: {} }),
+            });
+
+            const approved = await (provider as any).approveByNamedPolicy({
+                organizationAndTeamData: ORG_DATA,
+                pr: { ...basePr(), suggestions: [] },
+                codeReviewConfig: { pullRequestApprovalActive: true },
+                teamAutomationId: 'ta-1',
+            });
+
+            expect(approved).toBe(false);
+            const written =
+                deps.automationExecutionService.update.mock.calls.at(-1)[1];
+            expect(written.dataExecution.approvalRecheck).toMatchObject({
+                kind: 'out-of-scope',
+                reason: 'No approval policy matched.',
+            });
+            expect(written.dataExecution.approvalDecision).toEqual(decision);
         });
     });
 });
