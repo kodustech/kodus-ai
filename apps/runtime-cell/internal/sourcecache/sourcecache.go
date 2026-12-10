@@ -52,10 +52,17 @@ type Cache struct {
 	max int64
 	log *slog.Logger
 	now func() time.Time
+	// verify hashes a kept entry before a hit hands it out (a field so a
+	// test can hold a hit between the hash and the hand-out).
+	verify func(path string, size int64, sum []byte) error
 
 	mu      sync.Mutex
 	entries map[string]*entry
 	total   int64
+	// reserved is the bytes of the misses downloading now: each counts
+	// against the cap from before its download, so misses of different
+	// digests in parallel never each find the same room.
+	reserved int64
 	// busy holds the digests a fetch is checking or downloading; a second
 	// fetch of the same digest waits for the channel to close, then finds
 	// the entry, so one host downloads a digest once.
@@ -100,7 +107,7 @@ func Open(o Options) (*Cache, error) {
 	if err := os.Chmod(o.Dir, 0o700); err != nil { //nolint:gosec // G302: a directory needs its x bit; 0700 is the cell alone
 		return nil, fmt.Errorf("sourcecache: %w", err)
 	}
-	c := &Cache{dir: o.Dir, max: o.MaxBytes, log: o.Log, now: o.Now, entries: map[string]*entry{}, busy: map[string]chan struct{}{}}
+	c := &Cache{dir: o.Dir, max: o.MaxBytes, log: o.Log, now: o.Now, verify: verify, entries: map[string]*entry{}, busy: map[string]chan struct{}{}}
 	des, err := os.ReadDir(o.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("sourcecache: %w", err)
@@ -177,8 +184,13 @@ func (c *Cache) Fetch(ctx context.Context, log *slog.Logger, sha string, size in
 	defer c.unclaim(key)
 
 	final := filepath.Join(c.dir, key)
+	// The entry is pinned before it is hashed, so a fetch of another digest
+	// that evicts meanwhile never takes it from under this one.
 	c.mu.Lock()
-	_, known := c.entries[key]
+	e, known := c.entries[key]
+	if known {
+		e.pins++
+	}
 	c.mu.Unlock()
 	if known {
 		// Every hit is hashed again before it is used. The file is 0400 in a
@@ -189,25 +201,30 @@ func (c *Cache) Fetch(ctx context.Context, log *slog.Logger, sha string, size in
 		// named, and the extraction that follows reads the whole file anyway,
 		// so one more sequential read is the cheap part of a hit. Trusting
 		// the size alone would let a same-size corrupt file through.
-		if err := verify(final, size, sum); err == nil {
+		if err := c.verify(final, size, sum); err == nil {
 			now := c.now()
 			c.mu.Lock()
-			e := c.entries[key]
 			e.used = now
-			e.pins++
 			c.mu.Unlock()
 			_ = os.Chtimes(final, time.Time{}, now) // the next process's LRU order; atime is often off (noatime)
 			outcome = OutcomeHit
 			return final, c.releaser(key), nil
 		}
 		discarded = true
+		c.mu.Lock()
+		e.pins--
+		c.mu.Unlock()
 		c.drop(key)
 	}
 
 	c.mu.Lock()
 	c.evictLocked(size) // room for this one before it is written
+	c.reserved += size
 	c.mu.Unlock()
 	tmp, err := download(ctx, c.dir)
+	c.mu.Lock()
+	c.reserved -= size
+	c.mu.Unlock()
 	if err != nil {
 		return "", nil, err
 	}
@@ -304,9 +321,11 @@ func (c *Cache) drop(key string) {
 }
 
 // evictLocked removes the least recently used entries no fetch is reading
-// until room more bytes fit under the cap, or nothing unread is left (an
-// entry in use stays, so the cap can be exceeded while claims read).
+// until room more bytes fit under the cap beside the misses downloading
+// now, or nothing unread is left (an entry in use stays, so the cap can be
+// exceeded while claims read).
 func (c *Cache) evictLocked(room int64) {
+	room += c.reserved
 	if c.total+room <= c.max {
 		return
 	}

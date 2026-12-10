@@ -384,3 +384,91 @@ func TestDigestsAreValidatedAndStrayFilesRemoved(t *testing.T) {
 		t.Fatal("a cap of 0 opened a cache")
 	}
 }
+
+// A hit is pinned before it is hashed: a miss of another digest that needs
+// room while the hit hashes never evicts it, so the hit hands out a file
+// that is still there (and the cell does not crash on a vanished entry).
+func TestAHitBeingHashedIsNeverEvicted(t *testing.T) {
+	c, _, dir := open(t, 10)
+	a := &fakeHub{body: []byte("aaaaaa")}
+	fetch(t, c, a)
+	shaA, sizeA := digest(a.body)
+
+	hashed, resume := make(chan struct{}), make(chan struct{})
+	c.verify = func(path string, size int64, sum []byte) error {
+		err := verify(path, size, sum)
+		close(hashed)
+		<-resume
+		return err
+	}
+	type result struct {
+		path    string
+		release func()
+		err     error
+	}
+	hit := make(chan result, 1)
+	go func() {
+		p, r, err := c.Fetch(context.Background(), nil, shaA, sizeA, a.download)
+		hit <- result{p, r, err}
+	}()
+	<-hashed
+	b := &fakeHub{body: []byte("bbbbbbbb")} // 6+8 > 10: wants a evicted
+	fetch(t, c, b)
+	close(resume)
+	got := <-hit
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	defer got.release()
+	if got.path != filepath.Join(dir, shaA) {
+		t.Fatalf("hit at %s", got.path)
+	}
+	if body, err := os.ReadFile(got.path); err != nil || !bytes.Equal(body, a.body) {
+		t.Fatalf("hit file %q %v", body, err)
+	}
+	if n := a.calls.Load(); n != 1 {
+		t.Fatalf("hub downloads of a %d, want 1", n)
+	}
+}
+
+// Misses of different digests in parallel each reserve their room before
+// downloading, so together they evict what the cap needs instead of each
+// finding the same free bytes.
+func TestParallelMissesReserveTheirRoom(t *testing.T) {
+	c, _, dir := open(t, 10)
+	old := &fakeHub{body: []byte("oooo")}
+	fetch(t, c, old)
+	shaOld, _ := digest(old.body)
+
+	gate := make(chan struct{})
+	a := &fakeHub{body: []byte("aaaaaa"), gate: gate}
+	b := &fakeHub{body: []byte("bbbbbb"), gate: gate}
+	var wg sync.WaitGroup
+	for _, h := range []*fakeHub{a, b} {
+		wg.Go(func() {
+			sha, size := digest(h.body)
+			_, release, err := c.Fetch(context.Background(), nil, sha, size, h.download)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			release()
+		})
+	}
+	for a.calls.Load() == 0 || b.calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	// 4 kept + 6 + 6 downloading > 10: the old entry is gone before the
+	// downloads write.
+	if _, err := os.Stat(filepath.Join(dir, shaOld)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old entry kept while two misses download: %v", err)
+	}
+	close(gate)
+	wg.Wait()
+	if c.reserved != 0 {
+		t.Fatalf("reserved %d after the downloads", c.reserved)
+	}
+	if c.total > 10 {
+		t.Fatalf("total %d past the cap", c.total)
+	}
+}

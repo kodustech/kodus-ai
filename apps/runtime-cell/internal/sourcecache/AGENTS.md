@@ -12,8 +12,8 @@ The host's cache of the archives a claim downloads from the hub (`claim.acquire`
 
 ## Rules and limits
 - The directory is the cell agent's alone: never under `claims/`, a machine's mount or a checkout. Entries are 0400. A name is the digest the hub sent, never a value from a checkout.
-- Every hit is hashed again before it is handed out; a mismatch (or a missing or truncated file) is discarded and downloaded again, outcome `miss` with `discarded: true`.
-- A miss reserves room under the cap before the download, then renames the verified file into place (same directory, so atomic). An archive larger than the cap is downloaded and used once (`bypass`), never kept.
+- Every hit is pinned, then hashed again before it is handed out (a miss of another digest never evicts it meanwhile); a mismatch (or a missing or truncated file) is discarded and downloaded again, outcome `miss` with `discarded: true`.
+- A miss reserves room under the cap before the download (its bytes count against the cap until the download ends, so misses in parallel never share the same room), then renames the verified file into place (same directory, so atomic). An archive larger than the cap is downloaded and used once (`bypass`), never kept.
 - An entry a claim is reading is never evicted; the cap can be exceeded while claims read, and is enforced again on each release.
 - Fetches of one digest wait for each other (`busy`), so a host downloads a digest once; different digests download in parallel. One process owns the directory.
 - One `source.cache.fetch` line per fetch on the claim's logger: `outcome` (`hit`, `miss`, `bypass`, `failed`), `bytes` (the archive), `hubBytes` (what left the hub), `discarded`, `ms`, `cachedBytes`, `entries`. No digest, org, repository or path.

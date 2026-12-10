@@ -46,7 +46,7 @@ func TestDownloadLinkRefusesWhatIsNotTheClaimsSignedArchive(t *testing.T) {
 	var calls atomic.Int32
 	srv, host := linkServer(t, func(w http.ResponseWriter, _ *http.Request) { calls.Add(1) })
 	other := strings.Repeat("f", 40)
-	for _, link := range []string{
+	for i, link := range []string{
 		strings.Replace(srv.URL, "https://", "http://", 1) + "/o/r/legacy.tar.gz/" + linkSHA,
 		srv.URL + "/o/r/legacy.tar.gz/" + other,
 		srv.URL + "/o/r/legacy.zip/" + linkSHA,
@@ -57,7 +57,7 @@ func TestDownloadLinkRefusesWhatIsNotTheClaimsSignedArchive(t *testing.T) {
 		"https://evil.example/o/r/legacy.tar.gz/" + linkSHA,
 	} {
 		if _, err := DownloadLink(context.Background(), LinkFetchOptions{Client: srv.Client(), URL: link, Host: host, SHA: linkSHA, WorkDir: t.TempDir()}); !errors.Is(err, ErrLinkRefused) {
-			t.Fatalf("%s: %v", link, err)
+			t.Fatalf("link %d was not refused: %v", i, err)
 		}
 	}
 	if n := calls.Load(); n != 0 {
