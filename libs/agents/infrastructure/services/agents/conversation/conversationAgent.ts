@@ -343,6 +343,8 @@ export class ConversationAgentProvider {
                         repositoryId:
                             prepareContext?.repository?.id?.toString(),
                     },
+                    // The developer's message, not the assembled context block.
+                    input: prompt,
                 },
                 () =>
                     runner.run(
@@ -360,6 +362,7 @@ export class ConversationAgentProvider {
                         },
                         ctx,
                     ),
+                (runState) => finalText(runState),
             );
 
             // Cost is recorded by LLM.run's span (inside the runner) — ONE place,

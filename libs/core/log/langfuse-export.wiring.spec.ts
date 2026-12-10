@@ -40,6 +40,7 @@ interface ExportedSpan {
     scope: string;
     name: string;
     traceId: string;
+    parentSpanId?: string;
     attributes: Record<string, unknown>;
 }
 
@@ -76,6 +77,28 @@ function decodedMetadata(
                 key.slice(prefix.length),
                 JSON.parse(String(value)),
             ]),
+    );
+}
+
+/** Every span in the OTLP batches the fake server received. */
+function exportedSpans(batches: ReceivedBatch[]): ExportedSpan[] {
+    return batches.flatMap((batch) =>
+        batch.body.resourceSpans.flatMap((rs: any) =>
+            rs.scopeSpans.flatMap((ss: any) =>
+                ss.spans.map((s: any) => ({
+                    scope: ss.scope.name,
+                    name: s.name,
+                    traceId: s.traceId,
+                    parentSpanId: s.parentSpanId || undefined,
+                    attributes: Object.fromEntries(
+                        s.attributes.map((a: any) => [
+                            a.key,
+                            otlpValue(a.value),
+                        ]),
+                    ),
+                })),
+            ),
+        ),
     );
 }
 
@@ -207,23 +230,7 @@ describe('Langfuse span export wiring (Sentry 11 + Langfuse 6 + AI SDK 7)', () =
             expect(batch.contentEncoding).toBe('gzip');
         }
 
-        const spans: ExportedSpan[] = batches.flatMap((batch) =>
-            batch.body.resourceSpans.flatMap((rs: any) =>
-                rs.scopeSpans.flatMap((ss: any) =>
-                    ss.spans.map((s: any) => ({
-                        scope: ss.scope.name,
-                        name: s.name,
-                        traceId: s.traceId,
-                        attributes: Object.fromEntries(
-                            s.attributes.map((a: any) => [
-                                a.key,
-                                otlpValue(a.value),
-                            ]),
-                        ),
-                    })),
-                ),
-            ),
-        );
+        const spans = exportedSpans(batches);
 
         const observation = spans.find((s) => s.name === 'finder-call');
         expect(observation).toBeDefined();
@@ -279,5 +286,73 @@ describe('Langfuse span export wiring (Sentry 11 + Langfuse 6 + AI SDK 7)', () =
                 organizationId: 'org-1',
             });
         }
+    });
+
+    it('puts every model call of one run under a single root observation that carries the input and output', async () => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { generateText } = require('ai');
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { MockLanguageModelV4 } = require('ai/test');
+        const model = new MockLanguageModelV4({
+            doGenerate: async () =>
+                ({
+                    content: [{ type: 'text', text: 'done' }],
+                    finishReason: { unified: 'stop', raw: 'stop' },
+                    usage: {
+                        inputTokens: { total: 3 },
+                        outputTokens: { total: 1 },
+                    },
+                    warnings: [],
+                }) as any,
+        });
+        const telemetry = langfuse.buildLangfuseTelemetry('two-calls');
+        batches.length = 0;
+
+        // No withLangfuseObservation here: the conversation and business
+        // validation runs open nothing but this wrapper.
+        await langfuse.withLangfuseTrace(
+            {
+                traceName: 'businessRulesValidation',
+                sessionId: 'org-1:repo-1:8',
+                input: { door: 'command', pullRequestId: 8 },
+            },
+            async () => {
+                await generateText({
+                    model,
+                    prompt: 'resolve the task',
+                    ...langfuse.toAiSdkTelemetryArgs(telemetry),
+                });
+                await generateText({
+                    model,
+                    prompt: 'judge the diff',
+                    ...langfuse.toAiSdkTelemetryArgs(telemetry),
+                });
+                return { outcome: 'validated' };
+            },
+            (r) => r,
+        );
+        await langfuse.flushLangfuse();
+
+        const spans = exportedSpans(batches);
+        const root = spans.find((s) => s.name === 'businessRulesValidation');
+        expect(root).toBeDefined();
+        expect(root.parentSpanId).toBeUndefined();
+        expect(
+            JSON.parse(String(root.attributes['langfuse.observation.input'])),
+        ).toEqual({ door: 'command', pullRequestId: 8 });
+        expect(
+            JSON.parse(String(root.attributes['langfuse.observation.output'])),
+        ).toEqual({ outcome: 'validated' });
+
+        // Both model calls land in the root's trace instead of two of their own.
+        expect(
+            spans.filter(
+                (s) => s.attributes['gen_ai.operation.name'] === 'chat',
+            ),
+        ).toHaveLength(2);
+        expect(new Set(spans.map((s) => s.traceId))).toEqual(
+            new Set([root.traceId]),
+        );
+        expect(spans.filter((s) => !s.parentSpanId)).toEqual([root]);
     });
 });
