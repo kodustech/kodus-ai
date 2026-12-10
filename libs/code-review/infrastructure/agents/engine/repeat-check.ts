@@ -40,7 +40,6 @@ import { normalizeEnvelope } from '@libs/llm/structured-output-repair';
 import { contentSimilarity } from './dedup-prompt';
 import { withoutCommentsOrStrings } from './is-usable-fix';
 import { OTHER_LOCATIONS_HEADING } from './kody-rules-merge';
-import { suggestionLocations } from './suggestion-locations';
 
 const logger = createLogger('RepeatCheck');
 
@@ -312,12 +311,17 @@ export function repeatCandidates(
     const byLink = comparable.filter((earlier) =>
         linkedByFinder(finding, earlier),
     );
+    const listing = new Set(
+        file
+            ? comparable.filter((earlier) => listedFiles(earlier).has(file))
+            : [],
+    );
     const taken = new Set<PrDecisionRecord>(byLink);
     const linked = comparable.filter(
         (earlier) =>
             !taken.has(earlier) &&
             ((!!file && normalizePath(earlier.relevantFile) === file) ||
-                (!!file && listsFile(earlier, file)) ||
+                listing.has(earlier) ||
                 sharesRule(finding, earlier) ||
                 (code.length >= MIN_CODE_MATCH &&
                     normalizeCode(earlier.existingCode) === code)),
@@ -327,9 +331,8 @@ export function repeatCandidates(
     // Comments on the finding's file, or listing it, before the same rule
     // elsewhere, so the cap never drops the one about this place.
     const onFile = (earlier: PrDecisionRecord) =>
-        !!file &&
-        (normalizePath(earlier.relevantFile) === file ||
-            listsFile(earlier, file));
+        (!!file && normalizePath(earlier.relevantFile) === file) ||
+        listing.has(earlier);
     const kept = [
         ...linked.filter(onFile),
         ...linked.filter((earlier) => !onFile(earlier)),
@@ -437,20 +440,33 @@ function locationOf(entry: {
 /** The places an earlier comment listed under "Also found in": the same
  *  problem, posted once for all of them. */
 function otherLocationsOf(entry: PrDecisionRecord): string[] {
-    if (!entry.relevantFile) return [];
-    return suggestionLocations(entry)
-        .filter((location) => !location.own)
-        .map((location) =>
-            location.start == null
-                ? location.file
-                : `${location.file}:${location.start}-${location.end ?? location.start}`,
-        );
+    const text = entry.suggestionContent ?? '';
+    const at = text.indexOf(OTHER_LOCATIONS_HEADING);
+    if (at < 0) return [];
+    // `file:start-end`, or the file alone for a finding with no line.
+    const listed = [
+        ...text
+            .slice(at + OTHER_LOCATIONS_HEADING.length)
+            .matchAll(/^- `([^`\n]+)`/gm),
+    ].map(([, location]) => location.trim());
+    return [
+        ...new Set(
+            listed.filter(
+                (location) =>
+                    !!location &&
+                    !location.endsWith(':?-?') &&
+                    !/^(undefined|null)(:|$)/.test(location),
+            ),
+        ),
+    ];
 }
 
-/** An earlier comment that listed the finding's file among its places. */
-function listsFile(earlier: PrDecisionRecord, file: string): boolean {
-    return otherLocationsOf(earlier).some(
-        (location) => normalizePath(location.replace(/:[^:]*$/, '')) === file,
+/** The files an earlier comment listed under "Also found in". */
+function listedFiles(entry: PrDecisionRecord): Set<string> {
+    return new Set(
+        otherLocationsOf(entry).map((location) =>
+            normalizePath(location.replace(/:[^:/]*-[^:/]*$/, '')),
+        ),
     );
 }
 
@@ -462,13 +478,12 @@ export function buildRepeatCheckPrompt(
     ruleTitleByUuid?: ReadonlyMap<string, string>,
 ): string {
     const blocks = items.map(({ finding, candidates }, n) => {
-        const earlier = candidates.map((entry) =>
-            [
+        const earlier = candidates.map((entry) => {
+            const covers = otherLocationsOf(entry);
+            return [
                 `  <Earlier id="${entry.suggestionId}">`,
                 `  Where: ${locationOf(entry)}`,
-                otherLocationsOf(entry).length
-                    ? `  Also covers: ${otherLocationsOf(entry).join(', ')}`
-                    : '',
+                covers.length ? `  Also covers: ${covers.join(', ')}` : '',
                 `  Kind: ${kindOf(entry, ruleTitleByUuid)}`,
                 applied(entry) ? '  Status: the developer applied it' : '',
                 entry.answered
@@ -484,8 +499,8 @@ export function buildRepeatCheckPrompt(
                 `  </Earlier>`,
             ]
                 .filter(Boolean)
-                .join('\n'),
-        );
+                .join('\n');
+        });
         return [
             `<Finding n="${n}">`,
             `Where: ${locationOf(finding)}`,

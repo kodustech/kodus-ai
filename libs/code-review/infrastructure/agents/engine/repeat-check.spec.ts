@@ -422,12 +422,55 @@ describe('repeat check: places listed under "Also found in"', () => {
         expect(ids[0]).toBe('grouped');
     });
 
+    const earlierBlock = (prompt: string) =>
+        prompt
+            .slice(
+                prompt.indexOf('  <Earlier id="grouped">'),
+                prompt.indexOf('  </Earlier>'),
+            )
+            .split('\n');
+
     it('shows the listed places as part of where the earlier comment is', () => {
         const prompt = buildRepeatCheckPrompt([
             { finding, candidates: [grouped] },
         ]);
-        expect(prompt).toContain('Also covers: src/b.ts:76-76');
-        expect(prompt).not.toContain('- `src/b.ts:76-76`');
+        const block = earlierBlock(prompt);
+        expect(block.slice(1, 3)).toEqual([
+            '  Where: src/a.ts:10-10',
+            '  Also covers: src/b.ts:76-76',
+        ]);
+        expect(block.find((line) => line.startsWith('  Comment:'))).toBe(
+            '  Comment: Validate the input.',
+        );
+    });
+
+    // A finding with no line is listed by its file alone (kody-rules-merge).
+    it('keeps a place listed by its file alone', () => {
+        const fileOnly = earlier({
+            ...grouped,
+            suggestionContent:
+                'Validate the input.\n\n**Also found in:**\n- `src/b.ts`\n',
+        });
+        const ids = repeatCandidates(
+            { ...finding, relevantLinesStart: undefined },
+            [
+                ...Array.from({ length: 14 }, (_, i) =>
+                    earlier({
+                        suggestionId: `rule-${i}`,
+                        relevantFile: `src/x${i}.ts`,
+                        label: 'kody_rules',
+                        brokenKodyRulesIds: ['rule-x'],
+                    }),
+                ),
+                fileOnly,
+            ],
+        ).map((c) => c.suggestionId);
+        expect(ids[0]).toBe('grouped');
+        expect(
+            earlierBlock(
+                buildRepeatCheckPrompt([{ finding, candidates: [fileOnly] }]),
+            )[2],
+        ).toBe('  Also covers: src/b.ts');
     });
 });
 
