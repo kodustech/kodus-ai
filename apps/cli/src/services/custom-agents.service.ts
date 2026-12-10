@@ -861,8 +861,9 @@ function applyKnowledgeLinks(
     link(input.linkSpecs, 'spec');
     for (const path of input.unlink ?? []) {
         const item = knowledgeItemFromPath(path);
-        const existing = next.find((entry) => entry.path === item?.path);
-        if (existing) {
+        for (const existing of next.filter(
+            (entry) => entry.path === item?.path && !entry.repository,
+        )) {
             next = setAgentKnowledge(next, existing, agentId, false);
         }
     }
@@ -973,6 +974,29 @@ function targetLabel(target: KnowledgeLinkTarget, agents: CustomAgent[]) {
         ? MAIN_REVIEW_LABEL
         : (agents.find((agent) => agent.id === target.agentId)?.name ??
               target.agentId);
+}
+
+/** The items of the reviewed repository at `path`, of the kind `--kind`
+ *  names; one path can be a doc and a spec at once, and then `--kind` picks. */
+function knowledgeAtPath(
+    knowledge: KnowledgeItem[],
+    path: string,
+    kind?: string,
+): KnowledgeItem[] {
+    const atPath = knowledge.filter(
+        (entry) =>
+            entry.path === path &&
+            !entry.repository &&
+            (kind === undefined || entry.kind === kind),
+    );
+    const kinds = [...new Set(atPath.map((entry) => entry.kind))];
+    if (kinds.length > 1) {
+        throw new CommandError(
+            'INVALID_INPUT',
+            `'${path}' is ${kinds.map((k) => `a ${k}`).join(' and ')} here: pass ${kinds.map((k) => `--kind ${k}`).join(' or ')}.`,
+        );
+    }
+    return atPath;
 }
 
 function requireKnowledgeItem(
@@ -1634,12 +1658,14 @@ class CustomAgentsService {
     async removeKnowledge(
         paths: string[],
         target: LevelTarget,
+        options: { kind?: string } = {},
     ): Promise<KnowledgeSaveResult> {
         const { ctx, view } = await this.load(target);
         let next = view.knowledge;
         for (const path of paths) {
-            const item = requireKnowledgeItem(path);
-            if (!next.some((entry) => entry.path === item.path)) {
+            const item = requireKnowledgeItem(path, options.kind);
+            const removed = knowledgeAtPath(next, item.path, options.kind);
+            if (removed.length === 0) {
                 const inherited = view.reviewKnowledge.some(
                     (entry) => entry.path === item.path,
                 );
@@ -1650,7 +1676,7 @@ class CustomAgentsService {
                         : `'${item.path}' is not added here. Added: ${view.knowledge.map((entry) => entry.path).join(', ') || 'none'}.`,
                 );
             }
-            next = next.filter((entry) => entry.path !== item.path);
+            next = next.filter((entry) => !removed.includes(entry));
         }
         return this.saveKnowledge(ctx, view, next);
     }
@@ -1660,6 +1686,7 @@ class CustomAgentsService {
         targets: string[],
         linked: boolean,
         target: LevelTarget,
+        options: { kind?: string } = {},
     ): Promise<KnowledgeSaveResult> {
         if (targets.length === 0) {
             throw new CommandError(
@@ -1668,9 +1695,11 @@ class CustomAgentsService {
             );
         }
         const { ctx, view } = await this.load(target);
-        const item = requireKnowledgeItem(path);
-        const existing = view.knowledge.find(
-            (entry) => entry.path === item.path,
+        const item = requireKnowledgeItem(path, options.kind);
+        const [existing] = knowledgeAtPath(
+            view.knowledge,
+            item.path,
+            options.kind,
         );
         if (!existing && !linked) {
             throw new CommandError(

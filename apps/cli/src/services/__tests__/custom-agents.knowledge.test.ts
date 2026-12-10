@@ -310,6 +310,96 @@ describe('customAgentsService skills & docs', () => {
         ]);
     });
 
+    describe('a doc and a spec of the same path (#2921)', () => {
+        const doc = {
+            path: 'openspec/changes',
+            kind: 'doc' as const,
+            linkedTo: ['main-review' as const],
+        };
+        const spec = {
+            path: 'openspec/changes',
+            kind: 'spec' as const,
+            linkedTo: [{ agentId: 'security' }],
+        };
+
+        beforeEach(() => {
+            const both = config();
+            both.configValue.repositories![0].configs.knowledge!.value = [
+                owasp,
+                doc,
+                spec,
+            ];
+            api.getCodeReviewConfig
+                .mockReset()
+                .mockResolvedValueOnce(both)
+                .mockResolvedValue(saved(both));
+        });
+
+        it('removes only the kind --kind names', async () => {
+            await customAgentsService.removeKnowledge(
+                ['openspec/changes'],
+                { repo: 'kodus-ai' },
+                { kind: 'spec' },
+            );
+
+            expect(api.save.mock.calls[0][1].configValue.knowledge).toEqual([
+                owasp,
+                doc,
+            ]);
+        });
+
+        it('links only the kind --kind names', async () => {
+            await customAgentsService.linkKnowledge(
+                'openspec/changes',
+                ['security'],
+                false,
+                { repo: 'kodus-ai' },
+                { kind: 'spec' },
+            );
+
+            expect(api.save.mock.calls[0][1].configValue.knowledge).toEqual([
+                owasp,
+                doc,
+                { ...spec, linkedTo: [] },
+            ]);
+        });
+
+        it('asks for --kind instead of picking one', async () => {
+            const ask = {
+                code: 'INVALID_INPUT',
+                message:
+                    "'openspec/changes' is a doc and a spec here: pass --kind doc or --kind spec.",
+            };
+            await expect(
+                customAgentsService.removeKnowledge(['openspec/changes'], {
+                    repo: 'kodus-ai',
+                }),
+            ).rejects.toMatchObject(ask);
+            await expect(
+                customAgentsService.linkKnowledge(
+                    'openspec/changes',
+                    ['security'],
+                    true,
+                    { repo: 'kodus-ai' },
+                ),
+            ).rejects.toMatchObject(ask);
+            expect(api.save).not.toHaveBeenCalled();
+        });
+
+        it("stops the agent following every kind of the path on the agent's --unlink", async () => {
+            await customAgentsService.update(
+                'Security reviewer',
+                { unlink: ['openspec/changes'] },
+                { repo: 'kodus-ai' },
+            );
+
+            expect(api.save.mock.calls[0][1].configValue.knowledge).toEqual([
+                owasp,
+                doc,
+            ]);
+        });
+    });
+
     it('names every kind when --kind is wrong', async () => {
         await expect(
             customAgentsService.addKnowledge(

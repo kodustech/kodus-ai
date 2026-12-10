@@ -233,6 +233,24 @@ describe('quote gate: a spec read during the review', () => {
         expect(r.passed).toHaveLength(1);
         expect(r.passed[0].finding.source?.file).toBe('TeamInstructions');
     });
+
+    it('still passes a coding-agent instruction file the review loaded under a spec pattern', async () => {
+        const agents = 'openspec/AGENTS.md';
+        const rule = 'Refund handlers SHALL log the reasonCode they return.';
+        const r = await checkConventionQuotes(
+            [finding(agents, rule)],
+            neverRead,
+            [],
+            undefined,
+            INSTRUCTIONS,
+            [{ path: agents, content: `# Refunds\n\n${rule}\n` }],
+            { ...specs(readsOf([])), patterns: ['openspec/**'] },
+        );
+        expect(r.rejected).toEqual([]);
+        expect(r.passed.map((p) => p.finding.source)).toEqual([
+            { file: agents, section: 'Rejected refunds', quote: rule },
+        ]);
+    });
 });
 
 describe('recordReadFileOutputs', () => {

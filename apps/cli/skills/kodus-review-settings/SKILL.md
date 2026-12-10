@@ -159,6 +159,7 @@ kodus config remote skills remove . docs/payments.md --json
 - At a directory, items inherited from the repository are listed under `inherited`; change them without `--directory`.
 - A conflict ("Someone else changed these skills and docs…") means someone saved in between: run the command again; nothing was saved.
 - `--kind spec` adds a spec pattern (custom agents only, reviewed repository only, starting with a folder name). Nothing under it is loaded: the agent quotes the spec of the pull request (a file it changes, or a folder its description names) after reading it.
+- A path that is both a doc and a spec is two items: `link`, `unlink` and `remove` then ask for `--kind doc` or `--kind spec`.
 - Linking to a single agent is also available as `kodus agents update <agent> --skill/--doc/--spec`.
 
 ## Not Covered Here

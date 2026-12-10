@@ -20,7 +20,7 @@ const spec = (over: Record<string, unknown> = {}) => ({
 describe('saving a spec pattern', () => {
     it('is a knowledge kind of its own', () => {
         expect(knowledgeItemSchema.safeParse(spec()).success).toBe(true);
-        expect(CUSTOM_AGENT_LIMITS.maxSpecs).toBeGreaterThan(0);
+        expect(CUSTOM_AGENT_LIMITS.maxSpecs).toBe(10);
     });
 
     it.each([
@@ -57,6 +57,22 @@ describe('saving a spec pattern', () => {
             `${path}: a spec pattern is a path inside the reviewed repository`,
         ]);
     });
+
+    it.each([
+        ' /**',
+        '\t/**/*.md',
+        'openspec/changes/** ',
+        '\u200b/**',
+        '\ufeff**',
+        'openspec/\u200bchanges/**',
+    ])(
+        'refuses %j, whose spaces or invisible characters would hide what it matches',
+        (path) => {
+            expect(knowledgeSourceProblems([spec({ path })])).toEqual([
+                `${JSON.stringify(path)}: a spec pattern has no spaces around it and no invisible characters`,
+            ]);
+        },
+    );
 
     it('refuses a spec of another repository: specs are read from the pull request', () => {
         expect(

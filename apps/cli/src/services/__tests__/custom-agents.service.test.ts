@@ -279,7 +279,7 @@ describe('customAgentsService', () => {
     });
 
     it('links a spec pattern to the agent (#2921)', async () => {
-        const result = await customAgentsService.update(
+        await customAgentsService.update(
             'Security reviewer',
             { linkSpecs: ['openspec/changes/**'] },
             {},
@@ -297,7 +297,6 @@ describe('customAgentsService', () => {
                 linkedTo: [{ agentId: 'security' }],
             },
         ]);
-        expect(result).toBeDefined();
     });
 
     it('turns an agent off', async () => {

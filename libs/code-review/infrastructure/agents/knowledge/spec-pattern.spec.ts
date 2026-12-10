@@ -150,6 +150,26 @@ describe('a spec belongs to the pull request', () => {
         ).toBe(false);
     });
 
+    it('not when the description names a path inside a folder of it, which names that path only', () => {
+        const archived =
+            'openspec/changes/archive/2026-06-10-add-ledger/specs/ledger/spec.md';
+        for (const text of [
+            'Follows openspec/changes/archive/2026-07-01-add-fees',
+            'Follows openspec/changes/archive/2026-07-01-add-fees/specs/fees/spec.md',
+        ]) {
+            expect(
+                specBelongsToPullRequest(archived, OPENSPEC, pr([], text)),
+            ).toBe(false);
+        }
+        expect(
+            specBelongsToPullRequest(
+                SPEC,
+                OPENSPEC,
+                pr([], 'See openspec/changes/add-refunds/specs/fees/spec.md'),
+            ),
+        ).toBe(false);
+    });
+
     it('not when nothing in the pull request points at it', () => {
         expect(specBelongsToPullRequest(SPEC, OPENSPEC, pr([], ''))).toBe(
             false,

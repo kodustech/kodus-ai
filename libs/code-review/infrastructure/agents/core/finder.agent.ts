@@ -2046,6 +2046,20 @@ Did a team system you consulted state a requirement this change breaks?
 /** Custom agents with linked guides: the rescue also looks for rules of those
  *  guides the changed code breaks. Empty for every other agent, so their
  *  rescue prompt is unchanged. */
+function formatMissedConventionsTask(guides?: string[]): string {
+    if (!guides?.length) return '';
+    return `
+
+<LinkedGuides>
+${guides.map((g) => `- ${g}`).join('\n')}
+</LinkedGuides>
+
+This agent also enforces the team guides above:
+- Also look for MISSED VIOLATIONS of these guides in the changed code — a rule the change breaks that no current finding reports.
+- For each, set kind "convention" and source { file, section, quote }, where file is the file you read the rule from (a skill's SKILL.md or the skill file you opened) and quote is the rule's exact sentence copied verbatim from it (read it with the tools; never paraphrase or invent a rule).
+- A rule that does not cover this file or case is not a violation.`;
+}
+
 /** The rescue's ask for missed violations of this pull request's spec
  *  (#2921), for an agent with spec patterns; '' for every other agent. */
 function formatMissedSpecsTask(specs?: readonly string[]): string {
@@ -2059,18 +2073,4 @@ ${specs.map((s) => `- ${s}`).join('\n')}
 This agent also checks the change against the spec of the change this pull request implements, under the patterns above (a spec file the pull request adds or edits, or the change its description names):
 - Also look for MISSED VIOLATIONS of that spec's requirements in the changed code.
 - For each, set kind "convention" and source { file, section, quote }, where file is the spec file and quote is the requirement's exact sentence copied verbatim from what readFile showed you (open it with readFile first; never paraphrase). A spec of another change or an archived one is never a source.`;
-}
-
-function formatMissedConventionsTask(guides?: string[]): string {
-    if (!guides?.length) return '';
-    return `
-
-<LinkedGuides>
-${guides.map((g) => `- ${g}`).join('\n')}
-</LinkedGuides>
-
-This agent also enforces the team guides above:
-- Also look for MISSED VIOLATIONS of these guides in the changed code — a rule the change breaks that no current finding reports.
-- For each, set kind "convention" and source { file, section, quote }, where file is the file you read the rule from (a skill's SKILL.md or the skill file you opened) and quote is the rule's exact sentence copied verbatim from it (read it with the tools; never paraphrase or invent a rule).
-- A rule that does not cover this file or case is not a violation.`;
 }

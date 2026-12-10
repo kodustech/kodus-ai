@@ -496,16 +496,22 @@ export async function checkConventionQuotes(
             const pattern = specs
                 ? matchingSpecPattern(file, specs.patterns)
                 : undefined;
+            const instruction = instructionByPath.get(file);
             if (specs && pattern) {
                 const spec = specSection(file, pattern, quote, specs);
                 if ('sectionText' in spec) {
                     passed.push({ finding, sectionText: spec.sectionText });
-                } else if (!passFromInstructions()) {
-                    reject(finding, spec.rejected);
+                    continue;
                 }
-                continue;
+                // A coding-agent instruction file the review loaded stays
+                // quotable as one, whatever spec pattern its path matches.
+                if (!instruction) {
+                    if (!passFromInstructions()) {
+                        reject(finding, spec.rejected);
+                    }
+                    continue;
+                }
             }
-            const instruction = instructionByPath.get(file);
             const instructionSection = instruction
                 ? findQuoteSection(instruction.content, quote)
                 : null;

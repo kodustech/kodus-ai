@@ -83,8 +83,10 @@ export function matchingSpecPattern(
  * A spec counts only for the pull request it belongs to: one the pull
  * request changes (any round, ignored files included), or one its title or
  * description names, by the file's path or a folder of it below the pattern's
- * literal prefix (`openspec/changes/add-refunds`). Another change's spec, or
- * an archived one, does not, however word for word the quote is.
+ * literal prefix (`openspec/changes/add-refunds`). A path names itself only:
+ * `openspec/changes/archive/<one-change>` does not name `archive`. Another
+ * change's spec, or an archived one, the pull request neither changes nor
+ * names does not count, however word for word the quote is.
  */
 export function specBelongsToPullRequest(
     file: string,
@@ -110,7 +112,7 @@ export function specBelongsToPullRequest(
     }
     return named.some((path) =>
         new RegExp(
-            `(?<![${PATH_CHAR}])${escapeRegExp(path)}(?![A-Za-z0-9_\\-])(?!\\.[A-Za-z0-9])`,
+            `(?<![${PATH_CHAR}])${escapeRegExp(path)}(?![A-Za-z0-9_\\-])(?!\\.[A-Za-z0-9])(?!/+\\.?[A-Za-z0-9_\\-])`,
         ).test(text),
     );
 }

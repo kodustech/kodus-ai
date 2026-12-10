@@ -754,6 +754,13 @@ const SPEC_GLOB_SEGMENT = /[*?[\]{}]|[!+@]\(|^!/;
  * `**\/*.md` never makes every file the agent reads quotable.
  */
 function specPathProblem(path: string): string | undefined {
+    // The matcher trims a pattern: ` /**` would match as `**`.
+    if (
+        path !== path.trim() ||
+        /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(path)
+    ) {
+        return `${JSON.stringify(path)}: a spec pattern has no spaces around it and no invisible characters`;
+    }
     const segments = path.replace(/^(\.\/)+/, '').split('/');
     if (
         path.startsWith('/') ||
