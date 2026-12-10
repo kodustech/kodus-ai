@@ -558,6 +558,15 @@
           "type": "string",
           "const": "hub"
         },
+        "repoSourceSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "repoSourceSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483648
+        },
         "expose": {
           "maxItems": 64,
           "type": "array",
@@ -840,6 +849,15 @@
               "repoSource": {
                 "type": "string",
                 "const": "hub"
+              },
+              "repoSourceSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "repoSourceSize": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483648
               }
             },
             "required": [

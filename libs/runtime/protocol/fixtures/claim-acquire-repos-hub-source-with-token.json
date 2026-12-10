@@ -36,7 +36,9 @@
           },
           "sha": "1123456789abcdef0123456789abcdef01234567",
           "repoSource": "hub",
-          "repoToken": "ghs_example_not_a_real_token_2"
+          "repoToken": "ghs_example_not_a_real_token_2",
+          "repoSourceSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "repoSourceSize": 4096
         },
         {
           "alias": "web.app",
@@ -46,10 +48,14 @@
             "apiBase": "https://api.github.com"
           },
           "sha": "2123456789abcdef0123456789abcdef01234567",
-          "repoSource": "hub"
+          "repoSource": "hub",
+          "repoSourceSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "repoSourceSize": 4096
         }
       ],
-      "repoSource": "hub"
+      "repoSource": "hub",
+      "repoSourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "repoSourceSize": 1048576
     }
   },
   "expect": {

@@ -28,7 +28,11 @@ type Member struct {
 	SHA       string
 	Token     string
 	HubSource bool
-	Primary   bool
+	// SourceSHA256 and SourceSize are the hub source's digest
+	// (repoSourceSha256, repoSourceSize), with HubSource only.
+	SourceSHA256 string
+	SourceSize   int64
+	Primary      bool
 	// Dir is ws/<alias> under the claim's directory.
 	Dir string
 }
@@ -79,7 +83,7 @@ func PlanWorkspace(claimDir string, acq protocol.ClaimAcquireBody) (*Workspace, 
 	// A name that leaves no alias is laid out as "repo", the alias the product gives it too.
 	primary := recipe.AliasOf(acq.Repo.FullName)
 	w := &Workspace{Root: filepath.Join(claimDir, WorkspaceDir), Primary: primary}
-	w.Members = append(w.Members, Member{Alias: primary, Repo: acq.Repo, SHA: acq.Sha, Token: deref(acq.RepoToken), HubSource: FromHub(acq.RepoSource), Primary: true, Dir: filepath.Join(w.Root, primary)})
+	w.Members = append(w.Members, Member{Alias: primary, Repo: acq.Repo, SHA: acq.Sha, Token: deref(acq.RepoToken), HubSource: FromHub(acq.RepoSource), SourceSHA256: deref(acq.RepoSourceSha256), SourceSize: derefInt(acq.RepoSourceSize), Primary: true, Dir: filepath.Join(w.Root, primary)})
 	aliases := map[string]bool{primary: true}
 	repos := map[string]bool{repoKey(acq.Repo): true}
 	for _, r := range acq.Repos {
@@ -96,7 +100,7 @@ func PlanWorkspace(claimDir string, acq protocol.ClaimAcquireBody) (*Workspace, 
 			return nil, fmt.Errorf("workspace: repository %s twice", r.Repo.FullName)
 		}
 		aliases[r.Alias], repos[repoKey(r.Repo)] = true, true
-		w.Members = append(w.Members, Member{Alias: r.Alias, Repo: r.Repo, SHA: r.Sha, Token: deref(r.RepoToken), HubSource: FromHub(r.RepoSource), Dir: filepath.Join(w.Root, r.Alias)})
+		w.Members = append(w.Members, Member{Alias: r.Alias, Repo: r.Repo, SHA: r.Sha, Token: deref(r.RepoToken), HubSource: FromHub(r.RepoSource), SourceSHA256: deref(r.RepoSourceSha256), SourceSize: derefInt(r.RepoSourceSize), Dir: filepath.Join(w.Root, r.Alias)})
 	}
 	return w, nil
 }
@@ -114,4 +118,11 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+func derefInt(n *int64) int64 {
+	if n == nil {
+		return 0
+	}
+	return *n
 }

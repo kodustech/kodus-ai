@@ -132,3 +132,50 @@ func TestNewRefusesAHubThatIsNotWSS(t *testing.T) {
 		}
 	}
 }
+
+// A refusal (4xx) is final; a hub that answers 5xx, a dial that reaches
+// nothing and a download the hub cut (1001 on a deploy) are worth one more
+// try. Before, every failure was the same untyped error and no download was
+// tried again.
+func TestRetryableTellsATransientFailureFromARefusal(t *testing.T) {
+	c, _ := start(t, http.StatusForbidden, nil)
+	if _, err := c.Open(context.Background(), "claim-1", "primary"); err == nil || Retryable(err) {
+		t.Fatalf("a 403 is retryable: %v", err)
+	}
+	c, _ = start(t, http.StatusServiceUnavailable, nil)
+	if _, err := c.Open(context.Background(), "claim-1", "primary"); err == nil || !Retryable(err) {
+		t.Fatalf("a 503 is not retryable: %v", err)
+	}
+	gone, err := New("wss://127.0.0.1:1/v1/cell", func() *tls.Config { return &tls.Config{MinVersion: tls.VersionTLS13} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gone.Open(context.Background(), "claim-1", "primary"); err == nil || !Retryable(err) {
+		t.Fatalf("a failed dial is not retryable: %v", err)
+	}
+	c, _ = start(t, 0, frames([]byte("partial"), frameLimit, websocket.StatusGoingAway))
+	body, err := c.Open(context.Background(), "claim-1", "primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = body.Close() }()
+	if _, err := io.ReadAll(body); err == nil || !Retryable(err) {
+		t.Fatalf("a download cut with 1001 is not retryable: %v", err)
+	}
+}
+
+// A text frame is the hub breaking the protocol, not a blip: no retry.
+func TestATextFrameIsNotRetryable(t *testing.T) {
+	c, _ := start(t, 0, func(ctx context.Context, ws *websocket.Conn) {
+		_ = ws.Write(ctx, websocket.MessageText, []byte("nope"))
+		_ = ws.Close(websocket.StatusNormalClosure, "")
+	})
+	body, err := c.Open(context.Background(), "claim-1", "primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = body.Close() }()
+	if _, err := io.ReadAll(body); err == nil || Retryable(err) {
+		t.Fatalf("a text frame: %v", err)
+	}
+}

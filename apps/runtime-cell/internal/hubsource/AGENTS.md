@@ -3,15 +3,16 @@
 A claim's code from the hub instead of the forge (`claim.acquire` `repoSource: 'hub'`, feature `hubSource`): an org whose only forge credential is a personal token keeps it in the product, the worker stores the commit's tarball for the hub, and the cell reads it over one WebSocket on `/cells/source?claim=<id>&repo=<primary|alias>` with its mTLS identity. No token reaches the cell for it.
 
 ## Owns
-- `hubsource.go`: `New` (only the host of the cell's `-hub-url` is kept; `wss` only), `Client.Open` (the download as an `io.ReadCloser`), `Path`, `PrimaryRepo`.
+- `hubsource.go`: `New` (only the host of the cell's `-hub-url` is kept; `wss` only), `Client.Open` (the download as an `io.ReadCloser`), `Retryable` (which failure is worth one more try), `Path`, `PrimaryRepo`.
 
 ## Does not own
-- The temp file, the 2 GiB cap, the ten minutes and the extraction: `internal/tarball` (`FetchExtract`), the same as a forge download.
+- The temp file, the 2 GiB cap, the ten minutes, the size and SHA-256 check, the one retry and the extraction: `internal/tarball` (`FetchExtract`).
 - Which repository comes from the hub and its blocker: `internal/agent` (`fetchRepo`, `workspace.go`).
 - What the hub admits and serves: `apps/runtime/src/hub/gateway`.
 
 ## Rules and limits
 - Only a normal close (1000) ends a download; a hub going away (1001) or any other close mid-stream is an error, so a cut archive is never extracted as a whole one. A frame past 64 KiB ends it.
+- `Retryable`: a dial with no answer or a 5xx, and a close other than 1000 (1001 on a hub deploy), are retryable; a 4xx (the hub refused) and a text frame never are.
 - An error names the hub's HTTP status only, never the URL, the claim or a key.
 - The client TLS is read on each dial, so a renewed certificate is used.
 

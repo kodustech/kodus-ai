@@ -211,6 +211,9 @@ func refine(body any) error {
 		if (b.RepoToken == nil) == (b.RepoSource == nil) {
 			return fmt.Errorf("repoToken: a claim has a download token or the hub source, exactly one")
 		}
+		if !hubDigestMatches(b.RepoSource, b.RepoSourceSha256, b.RepoSourceSize) {
+			return fmt.Errorf("repoSourceSha256: the hub source comes with its SHA-256 and size, and only with it")
+		}
 		if err := refineRepos(b.Repos); err != nil {
 			return err
 		}
@@ -258,12 +261,21 @@ func refineRepos(repos []ClaimAcquireBodyReposItem) error {
 		if (r.RepoToken == nil) == (r.RepoSource == nil) {
 			return fmt.Errorf("repos: %s has a download token or the hub source, exactly one", r.Alias)
 		}
+		if !hubDigestMatches(r.RepoSource, r.RepoSourceSha256, r.RepoSourceSize) {
+			return fmt.Errorf("repos: %s: the hub source comes with its SHA-256 and size, and only with it", r.Alias)
+		}
 		if seen[r.Alias] {
 			return fmt.Errorf("repos: alias %s twice", r.Alias)
 		}
 		seen[r.Alias] = true
 	}
 	return nil
+}
+
+// hubDigestMatches: a hub source comes with its SHA-256 and size, and a
+// token's download with neither (the repoSourceSha256 refine in messages.ts).
+func hubDigestMatches(source, sha256 *string, size *int64) bool {
+	return (source != nil) == (sha256 != nil && size != nil)
 }
 
 // refineSecrets: each secret once, its id the lower case of its name

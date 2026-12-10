@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
@@ -99,5 +100,31 @@ func TestAProductionCellRefusesAPersonalToken(t *testing.T) {
 	}
 	if err := prod.Accepts("ghs_x"); err != nil {
 		t.Fatalf("an installation token is refused: %v", err)
+	}
+}
+
+// A worker older than the hub source path could hand a cell the product's
+// source ticket as a download token. Accepts took it (it is no personal
+// token) and the cell sent it to GitHub as a Bearer and to DELETE
+// /installation/token. Now every cell, dev too, refuses it before the
+// download, and its revocation sends nothing.
+func TestACellNeverSendsASourceTicketToTheForge(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	ticket := "kodus-source:v1.payload.signature"
+	for _, g := range []GitHub{{APIBase: srv.URL}, {APIBase: srv.URL, KeepPersonalTokens: true}} {
+		if err := g.Accepts(ticket); !errors.Is(err, ErrSourceTicket) {
+			t.Fatalf("a cell (keep personal %v) accepts a source ticket: %v", g.KeepPersonalTokens, err)
+		}
+		if err := g.Revoke(context.Background(), ticket); err != nil {
+			t.Fatalf("revoke: %v", err)
+		}
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("a source ticket reached the forge %d times", n)
 	}
 }

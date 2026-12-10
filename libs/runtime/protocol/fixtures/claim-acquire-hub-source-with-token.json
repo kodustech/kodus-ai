@@ -49,7 +49,9 @@
           "repoToken": "ghs_example_not_a_real_token_3"
         }
       ],
-      "repoSource": "hub"
+      "repoSource": "hub",
+      "repoSourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "repoSourceSize": 1048576
     }
   },
   "expect": {

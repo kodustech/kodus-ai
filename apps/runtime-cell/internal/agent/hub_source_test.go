@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -89,10 +92,23 @@ func (w *tokenWatch) calls() []string {
 	return slices.Clone(w.seen)
 }
 
-func fromHub(b *protocol.ClaimAcquireBody) {
+// fromHub moves b's repositories to the hub, each with the digest of the
+// tarball src serves for it (a placeholder for one src does not serve).
+func fromHub(b *protocol.ClaimAcquireBody, src *fakeHubSource) {
+	digest := func(repo string) (*string, *int64) {
+		body := []byte("not served")
+		if src != nil && src.bodies[repo] != nil {
+			body = src.bodies[repo]
+		}
+		sum := sha256.Sum256(body)
+		size := int64(len(body))
+		return ptr(hex.EncodeToString(sum[:])), &size
+	}
 	b.RepoToken, b.RepoSource = nil, ptr("hub")
+	b.RepoSourceSha256, b.RepoSourceSize = digest("primary")
 	for i := range b.Repos {
 		b.Repos[i].RepoToken, b.Repos[i].RepoSource = nil, ptr("hub")
+		b.Repos[i].RepoSourceSha256, b.Repos[i].RepoSourceSize = digest(b.Repos[i].Alias)
 	}
 }
 
@@ -122,7 +138,7 @@ func TestAClaimFromTheHubIsDownloadedWithoutAToken(t *testing.T) {
 		}
 	})
 	b := h.acquireBody()
-	fromHub(b)
+	fromHub(b, src)
 	if err := h.handle("claim-1", protocol.MessageTypeClaimAcquire, b); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +167,7 @@ func TestAWorkspaceFromTheHubFetchesEveryRepositoryByAlias(t *testing.T) {
 	w.a.cfg.HubSource = src
 	b := w.acquireBody()
 	b.Repos = twoOtherRepos()
-	fromHub(b)
+	fromHub(b, src)
 	if err := w.handle("claim-1", protocol.MessageTypeClaimAcquire, b); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +195,7 @@ func TestAHubSourceTheHubRefusesBlocksTheClaim(t *testing.T) {
 	src := &fakeHubSource{refuse: map[string]bool{"primary": true}}
 	h := newHarness(t, func(c *Config) { c.HubSource = src })
 	b := h.acquireBody()
-	fromHub(b)
+	fromHub(b, src)
 	if err := h.handle("claim-1", protocol.MessageTypeClaimAcquire, b); err != nil {
 		t.Fatal(err)
 	}
@@ -194,12 +210,33 @@ func TestAHubSourceTheHubRefusesBlocksTheClaim(t *testing.T) {
 func TestAHubSourceOnACellWithoutOneBlocksTheClaim(t *testing.T) {
 	h := newHarness(t)
 	b := h.acquireBody()
-	fromHub(b)
+	fromHub(b, nil)
 	if err := h.handle("claim-1", protocol.MessageTypeClaimAcquire, b); err != nil {
 		t.Fatal(err)
 	}
 	f := h.conn.next(t, isFailed).(*protocol.ClaimFailedBody)
 	if f.Kind != protocol.BlockerKindPlatform || f.Signature != "repo_fetch" {
 		t.Fatalf("claim.failed %+v", f)
+	}
+}
+
+// A download from the hub that is not the tarball the worker staged (a
+// digest that does not match) blocks the claim as a platform fetch failure
+// and extracts nothing. Before, the cell extracted whatever the hub sent.
+func TestAHubSourceThatDoesNotMatchItsDigestBlocksTheClaim(t *testing.T) {
+	src := &fakeHubSource{bodies: map[string][]byte{"primary": hubTarball(t, "o-r-0123", map[string]string{"README.md": "shop"})}}
+	h := newHarness(t, func(c *Config) { c.HubSource = src })
+	b := h.acquireBody()
+	fromHub(b, src)
+	src.bodies["primary"] = hubTarball(t, "o-r-0123", map[string]string{"README.md": "swapped"})
+	if err := h.handle("claim-1", protocol.MessageTypeClaimAcquire, b); err != nil {
+		t.Fatal(err)
+	}
+	f := h.conn.next(t, isFailed).(*protocol.ClaimFailedBody)
+	if f.Kind != protocol.BlockerKindPlatform || f.Signature != "repo_fetch" || !strings.Contains(f.Reason, "the hub source does not match its digest") {
+		t.Fatalf("claim.failed %+v", f)
+	}
+	if got := src.opened(); len(got) != 1 {
+		t.Fatalf("a mismatch was downloaded again: %v", got)
 	}
 }

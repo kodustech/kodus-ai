@@ -30,6 +30,22 @@ const frameLimit = 64 << 10
 // ErrConfig: the hub URL is not wss://host[:port][/path].
 var ErrConfig = errors.New("hubsource: the hub URL must be wss://host[:port]")
 
+// Error is a failed download. Retryable tells a failure another try may
+// cure (a dial that got no answer or a 5xx, a close other than 1000 such as
+// 1001 on a hub deploy) from one it cannot (a 4xx: the hub refused).
+type Error struct {
+	msg   string
+	retry bool
+}
+
+func (e *Error) Error() string { return e.msg }
+
+// Retryable reports whether err is a hub download failure worth one more try.
+func Retryable(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.retry
+}
+
 // Client opens a claim's source on the hub the cell is enrolled with.
 type Client struct {
 	base string
@@ -64,7 +80,7 @@ func (c *Client) Open(ctx context.Context, claimID, repo string) (io.ReadCloser,
 			status = resp.StatusCode
 		}
 		// Only the status: the hub's URL and the claim stay out of the blocker.
-		return nil, fmt.Errorf("hubsource: the hub refused the source (%d)", status)
+		return nil, &Error{msg: fmt.Sprintf("hubsource: the hub refused the source (%d)", status), retry: status == 0 || status >= 500}
 	}
 	ws.SetReadLimit(frameLimit)
 	return &body{ctx: ctx, ws: ws}, nil
@@ -87,7 +103,7 @@ func (b *body) Read(p []byte) (int, error) {
 				if websocket.CloseStatus(err) == websocket.StatusNormalClosure {
 					return 0, io.EOF
 				}
-				return 0, fmt.Errorf("hubsource: download cut (close %d)", websocket.CloseStatus(err))
+				return 0, &Error{msg: fmt.Sprintf("hubsource: download cut (close %d)", websocket.CloseStatus(err)), retry: true}
 			}
 			if typ != websocket.MessageBinary {
 				return 0, errors.New("hubsource: the hub sent a text frame")

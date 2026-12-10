@@ -3,7 +3,7 @@
 How a repository reaches the cell without git (S-05): the commit's tarball is downloaded through the Git API with the claim's download token, extracted by a child process with no network that refuses links and paths outside the root, and the token is revoked right after, whatever happened. It runs in the cell process; the agent calls it for each repository of a claim, and `cmd/cell extract` is the child.
 
 ## Owns
-- `fetch.go` `FetchExtractRevoke` and `FetchOptions` (download capped at `MaxBytes`, 2 GiB by default), `Revoke` (three tries with backoff, each up to 10 s past the caller's ctx), the `Revoker` and `Extractor` ports.
+- `fetch.go` `FetchExtractRevoke` and `FetchOptions` (download capped at `MaxBytes`, 2 GiB by default), `Revoke` (three tries with backoff, each up to 10 s past the caller's ctx), the `Revoker` and `Extractor` ports; `FetchExtract` and `HubFetchOptions` (a hub download: hashed while written, extracted only when its size and SHA-256 match the claim's digest, else `ErrDigestMismatch`; tried once more when `Retryable` says so).
 - Extractors: `NetNSExtractor` (a new network and user namespace on Linux, `isolate_linux.go`; refused elsewhere unless `AllowWithoutNetNS`, `isolate_other.go`), `RunExtractChild` (the child's side), `InProcessExtractor` (tests and the fake cell only).
 - The extraction rules: `extract.go` `Extract`, `Limits` (`DefaultLimits`: 200 000 files, 4 GiB total, 1 GiB a file, directories counted), `RefusedError`, `Stats`.
 

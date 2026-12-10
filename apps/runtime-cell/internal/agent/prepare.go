@@ -247,7 +247,17 @@ func (p *preparation) code() error {
 	if acq.RepoToken != nil {
 		token = *acq.RepoToken
 	}
-	st, err := p.fetchRepo(url, token, checkout.FromHub(acq.RepoSource), hubsource.PrimaryRepo, p.repo, dir)
+	var hub *hubRepo
+	if checkout.FromHub(acq.RepoSource) {
+		hub = &hubRepo{name: hubsource.PrimaryRepo}
+		if acq.RepoSourceSha256 != nil {
+			hub.sha256 = *acq.RepoSourceSha256
+		}
+		if acq.RepoSourceSize != nil {
+			hub.size = *acq.RepoSourceSize
+		}
+	}
+	st, err := p.fetchRepo(url, token, hub, p.repo, dir)
 	if err != nil {
 		// The extractor refused an entry of the repository (a link out of it, a
 		// .git entry): the repository's to change, not a retry.

@@ -157,9 +157,16 @@ export const ClaimRepoSchema = z.strictObject({
     // feature hubSource: an org's personal token never leaves the product).
     repoToken: z.string().min(1).max(8_192).optional(),
     repoSource: z.literal('hub').optional(),
+    // With repoSource only: the staged tarball's SHA-256 (hex) and size in
+    // bytes; the cell refuses a download that does not match before extracting.
+    repoSourceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    repoSourceSize: z.number().int().min(1).max(2 * 1_024 * 1_024 * 1_024).optional(),
 }).refine((r) => (r.repoToken === undefined) !== (r.repoSource === undefined), {
     message: 'a repository has a download token or the hub source, exactly one',
     path: ['repoToken'],
+}).refine((r) => (r.repoSource !== undefined) === (r.repoSourceSha256 !== undefined && r.repoSourceSize !== undefined), {
+    message: 'the hub source comes with its SHA-256 and size, and only with it',
+    path: ['repoSourceSha256'],
 });
 export type ClaimRepo = z.infer<typeof ClaimRepoSchema>;
 
@@ -1087,6 +1094,9 @@ export const MessageBodySchemas = {
         // hub (/cells/source on its mTLS identity) instead of the forge, for an
         // org whose only credential is a personal token the product keeps.
         repoSource: z.literal('hub').optional(),
+        // With repoSource only: the staged tarball's SHA-256 (hex) and size in bytes, checked by the cell.
+        repoSourceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+        repoSourceSize: z.number().int().min(1).max(2 * 1_024 * 1_024 * 1_024).optional(),
         expose: ExposeListSchema,
         hardExpiresAt: z.iso.datetime(),
         // The lease the hub keeps for this claim (LEASE_TTL_MINUTES of its
@@ -1179,6 +1189,9 @@ export const MessageBodySchemas = {
     }).refine((b) => (b.repoToken === undefined) !== (b.repoSource === undefined), {
         message: 'a claim has a download token or the hub source, exactly one',
         path: ['repoToken'],
+    }).refine((b) => (b.repoSource !== undefined) === (b.repoSourceSha256 !== undefined && b.repoSourceSize !== undefined), {
+        message: 'the hub source comes with its SHA-256 and size, and only with it',
+        path: ['repoSourceSha256'],
     }),
     // A code sandbox (feature sandbox): the claim's network and one tool
     // container with an empty /workspace, under the claim's lease and

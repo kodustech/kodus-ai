@@ -86,11 +86,14 @@ func (p *preparation) fetchWorkspace(workDir, url string) error {
 				return blockerErr(protocol.BlockerKindPlatform, "repo_source", inRepository(m.Alias, err))
 			}
 		}
-		repo := m.Alias
-		if m.Primary {
-			repo = hubsource.PrimaryRepo
+		var hub *hubRepo
+		if m.HubSource {
+			hub = &hubRepo{name: m.Alias, sha256: m.SourceSHA256, size: m.SourceSize}
+			if m.Primary {
+				hub.name = hubsource.PrimaryRepo
+			}
 		}
-		st, err := p.fetchRepo(src, m.Token, m.HubSource, repo, m.Dir, workDir)
+		st, err := p.fetchRepo(src, m.Token, hub, m.Dir, workDir)
 		if err != nil {
 			if refusedArchive(err) {
 				return blockerErr(protocol.BlockerKindToolchain, "repo_refused", inRepository(m.Alias, err))
@@ -112,23 +115,34 @@ func (p *preparation) logSkippedLinks(st tarball.Stats, alias string) {
 	p.c.Log.Warn("repo.links_skipped", "reason", "absolute_target", "repository", alias, "links", st.SkippedLinks)
 }
 
-// fetchRepo brings one repository into dest: from the hub when its code
-// comes from there (repo names it on the hub: hubsource.PrimaryRepo or its
-// alias), with no token, accept or revoke; else from url with token, which
-// is revoked whatever happens. Both write the same temp file and extract
-// with the same extractor and limits.
-func (p *preparation) fetchRepo(url, token string, fromHub bool, repo, dest, workDir string) (tarball.Stats, error) {
+// hubRepo is a repository whose code comes from the hub: its name there
+// (hubsource.PrimaryRepo or its alias) and the staged tarball's digest.
+type hubRepo struct {
+	name   string
+	sha256 string
+	size   int64
+}
+
+// fetchRepo brings one repository into dest: from the hub when hub is set,
+// with no token, accept or revoke, the download checked against hub's digest
+// and tried once more on a transient failure; else from url with token,
+// which is revoked whatever happens. Both write the same temp file and
+// extract with the same extractor and limits.
+func (p *preparation) fetchRepo(url, token string, hub *hubRepo, dest, workDir string) (tarball.Stats, error) {
 	a := p.a
-	if fromHub {
+	if hub != nil {
 		if a.cfg.HubSource == nil {
 			return tarball.Stats{}, errors.New("hubsource: this cell does not download from the hub")
 		}
 		claimID := p.c.ID
 		return tarball.FetchExtract(p.ctx, tarball.HubFetchOptions{
-			Open:      func(ctx context.Context) (io.ReadCloser, error) { return a.cfg.HubSource.Open(ctx, claimID, repo) },
+			Open:      func(ctx context.Context) (io.ReadCloser, error) { return a.cfg.HubSource.Open(ctx, claimID, hub.name) },
+			SHA256:    hub.sha256,
+			Size:      hub.size,
 			Dest:      dest,
 			WorkDir:   workDir,
 			Extractor: a.cfg.Extractor,
+			Retryable: hubsource.Retryable,
 		})
 	}
 	p.markFetched(token)
