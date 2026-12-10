@@ -160,7 +160,7 @@ describe('the environment template step (agent37 profile, docs/runtime/host-prov
         expect(w.hosts.booted).toHaveLength(1);
     });
 
-    it("refuses an org the pool does not admit before any host: customer data at rest in agent37 waits for legal", async () => {
+    it("refuses an org a pool restricted to named orgs (admission.allowOrgs) does not admit, before any host", async () => {
         const w = world();
         expect(await buildEnvironmentTemplate({ ...w.req, organizationId: 'org-acme' }, w.deps)).toEqual({ ok: false, reason: 'org_not_admitted' });
         expect(w.hosts.booted).toEqual([]);

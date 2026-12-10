@@ -117,7 +117,7 @@ export const TEMPLATE_SOURCED_FAILURE = '@template';
 export const SAVE_CANCELLED = 'cancelled';
 
 export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: BuildTemplateDeps): Promise<BuildTemplateResult> {
-    // Customer data at rest in the provider needs legal sign-off: until then the pool's admission list is the gate.
+    // A pool that names orgs (admission.allowOrgs) builds templates only for them; without it, every org the product admits.
     if (req.pool.admission && !req.pool.admission.allowOrgs.includes(req.organizationId)) return { ok: false, reason: 'org_not_admitted' };
     const images = d.provider.images;
     if (!images) return { ok: false, reason: 'no_images' };

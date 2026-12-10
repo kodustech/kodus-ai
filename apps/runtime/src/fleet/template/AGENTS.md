@@ -15,7 +15,7 @@ The environment template on agent37 (docs/runtime/host-providers.md §8.2): a pr
 - The saved-snapshot calls: the provider's `images` (`../providers/agent37/agent37-provider.ts`).
 
 ## Rules and limits
-- Only orgs in the pool's admission list: customer data at rest in agent37 needs legal sign-off first.
+- A pool that names orgs (`admission.allowOrgs`) builds templates only for them; without it, every org the product admits.
 - Never a PR's code: the bake must report the default branch and the requested fingerprint, or nothing is saved.
 - The saved disk holds no identity: the seal step removes the key, the certificate, the token file and `/tmp` before the save.
 - The setup host is destroyed whatever happens; a failed save keeps the older template.
