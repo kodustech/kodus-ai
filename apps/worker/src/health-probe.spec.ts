@@ -93,6 +93,85 @@ describe('startHealthProbe', () => {
         expect(res.body.status).toBe('ok_starting');
     });
 
+    it('returns ok when consumers are kept in the 9.2+ layout (Map of Maps)', async () => {
+        // @golevelup 9.2 changed AmqpConnection._consumers from a Record to
+        // Map<consumerTag, Map<channel, registration>>. Read as a Record it is
+        // empty, which made a healthy worker report consumer_missing.
+        const registration = (tag: string, channel: string) => ({
+            consumerTag: tag,
+            msgOptions: { queueOptions: { channel } },
+        });
+        const amqp = {
+            managedConnection: { isConnected: () => true },
+            managedChannels: {
+                'channel-webhook': {},
+                'channel-code-review': {},
+            },
+            _consumers: new Map([
+                [
+                    'tag-wh',
+                    new Map([[{}, registration('tag-wh', 'channel-webhook')]]),
+                ],
+                [
+                    'tag-cr',
+                    new Map([
+                        [{}, registration('tag-cr', 'channel-code-review')],
+                    ]),
+                ],
+            ]),
+        };
+        server = startHealthProbe({
+            port: 0,
+            appContext: makeAppContext(amqp),
+            requireAmqp: true,
+            requiredChannels: ['channel-webhook', 'channel-code-review'],
+            startupGraceMs: 0,
+        });
+        await waitListening(server);
+
+        const res = await getHealth(server);
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.status).toBe('ok');
+    });
+
+    it('returns 503 consumer_missing when the 9.2+ Map has no consumer for a required channel', async () => {
+        const amqp = {
+            managedConnection: { isConnected: () => true },
+            managedChannels: { 'channel-webhook': {}, 'channel-feedback': {} },
+            _consumers: new Map([
+                [
+                    'tag-wh',
+                    new Map([
+                        [
+                            {},
+                            {
+                                consumerTag: 'tag-wh',
+                                msgOptions: {
+                                    queueOptions: { channel: 'channel-webhook' },
+                                },
+                            },
+                        ],
+                    ]),
+                ],
+            ]),
+        };
+        server = startHealthProbe({
+            port: 0,
+            appContext: makeAppContext(amqp),
+            requireAmqp: true,
+            requiredChannels: ['channel-webhook', 'channel-feedback'],
+            startupGraceMs: 0,
+        });
+        await waitListening(server);
+
+        const res = await getHealth(server);
+
+        expect(res.statusCode).toBe(503);
+        expect(res.body.status).toBe('consumer_missing');
+        expect(res.body.noConsumer).toEqual(['channel-feedback']);
+    });
+
     it('returns ok when all required channels have consumers in v9 layout', async () => {
         // v9 layout: consumers live on AmqpConnection._consumers (Record by
         // consumerTag) with consumer.msgOptions.channel naming the channel.
