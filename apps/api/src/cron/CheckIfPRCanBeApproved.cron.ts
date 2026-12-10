@@ -1979,13 +1979,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                 timeoutMs: APPROVAL_FILES_TIMEOUT_MS,
                             },
                         });
+                        const unverified: ApprovalDecision = {
+                            kind: 'hold',
+                            reason: 'Changed files could not be verified for the sensitive-path policy. Automatic approval will be retried.',
+                        };
+                        await this.recordRecheck(lastExecution, unverified);
                         await this.postConditionalApprovalReason(
                             codeManagementRequestData,
                             platformType,
-                            {
-                                kind: 'hold',
-                                reason: 'Changed files could not be verified for the sensitive-path policy. Automatic approval will be retried.',
-                            },
+                            unverified,
                         );
                         return false;
                     }
@@ -1993,13 +1995,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         !files?.length ||
                         files.some((file) => !(file.filename ?? file.path))
                     ) {
+                        const incomplete: ApprovalDecision = {
+                            kind: 'hold',
+                            reason: 'The Git provider returned an incomplete changed-file list for the sensitive-path policy. Automatic approval is on hold until the files can be verified.',
+                        };
+                        await this.recordRecheck(lastExecution, incomplete);
                         await this.postConditionalApprovalReason(
                             codeManagementRequestData,
                             platformType,
-                            {
-                                kind: 'hold',
-                                reason: 'The Git provider returned an incomplete changed-file list for the sensitive-path policy. Automatic approval is on hold until the files can be verified.',
-                            },
+                            incomplete,
                         );
                         return false;
                     }
@@ -2057,12 +2061,17 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         policy: { ...policy, assessRisk: false },
                     });
                     if (withoutRisk.kind !== 'approve') {
-                        if (withoutRisk.kind === 'hold')
+                        if (withoutRisk.kind === 'hold') {
+                            await this.recordRecheck(
+                                lastExecution,
+                                withoutRisk,
+                            );
                             await this.postConditionalApprovalReason(
                                 codeManagementRequestData,
                                 platformType,
                                 withoutRisk,
                             );
+                        }
                         return false;
                     }
                 }
@@ -2099,10 +2108,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                       )
                     : undefined;
                 if (sharedVeto) {
+                    const vetoed: ApprovalDecision = {
+                        kind: 'hold',
+                        reason: sharedVeto,
+                    };
+                    await this.recordRecheck(lastExecution, vetoed);
                     await this.postConditionalApprovalReason(
                         codeManagementRequestData,
                         platformType,
-                        { kind: 'hold', reason: sharedVeto },
+                        vetoed,
                     );
                     return false;
                 }
@@ -2113,6 +2127,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 conditionalDecision = decision;
                 if (decision.kind !== 'approve') {
                     if (decision.kind === 'hold') {
+                        await this.recordRecheck(lastExecution, decision);
                         await this.postConditionalApprovalReason(
                             codeManagementRequestData,
                             platformType,
@@ -2408,10 +2423,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                           })
                         : undefined;
                     if (sharedVeto) {
+                        const vetoed: ApprovalDecision = {
+                            kind: 'hold',
+                            reason: sharedVeto,
+                        };
+                        await this.recordRecheck(lastExecution, vetoed);
                         await this.postConditionalApprovalReason(
                             codeManagementRequestData,
                             platformType,
-                            { kind: 'hold', reason: sharedVeto },
+                            vetoed,
                         );
                         return false;
                     }
@@ -2479,8 +2499,14 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         undefined,
                         approvalAttemptAt,
                     );
-                } else {
+                } else if (
+                    (await this.codeManagementService.getReviewStatusByPullRequest(
+                        codeManagementRequestData,
+                    )) === PullRequestReviewState.APPROVED
+                ) {
                     // Approved with no policy: every review thread is resolved.
+                    // Recorded only once the provider shows the approval: several
+                    // providers swallow a refused approval and return nothing.
                     await this.recordRecheck(lastExecution, {
                         kind: 'approve',
                         reason: 'Approved after every review thread was resolved.',

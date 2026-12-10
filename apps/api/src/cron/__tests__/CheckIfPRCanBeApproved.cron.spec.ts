@@ -1810,6 +1810,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         const { cron, deps } = makeCron();
         deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
             {
+                uuid: 'exec-sensitive',
                 dataExecution: {
                     lastAnalyzedCommit: 'same-sha',
                     approvalDecision: { kind: 'hold' },
@@ -1846,9 +1847,17 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             }),
             PlatformType.GITLAB,
         );
-        expect(
-            deps.codeManagementService.checkIfPullRequestShouldBeApproved,
-        ).not.toHaveBeenCalled();
+        // The app shows the sensitive-path hold, not the review's stale one.
+        const [filter, written] =
+            deps.automationExecutionService.update.mock.calls.at(-1);
+        expect(filter).toEqual({ uuid: 'exec-sensitive' });
+        expect(written.dataExecution.approvalRecheck).toMatchObject({
+            kind: 'hold',
+            reason: expect.stringContaining('src/qa-approval/smoke.ts'),
+        });
+        expect(written.dataExecution.approvalDecision).toEqual({
+            kind: 'hold',
+        });
     });
 
     it('approves a clean zero-comment PR outside sensitive paths without requiring labels', async () => {

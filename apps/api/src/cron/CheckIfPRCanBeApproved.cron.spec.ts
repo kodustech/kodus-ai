@@ -474,6 +474,10 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
             );
             deps.automationExecutionService.find.mockResolvedValue([]);
 
+            deps.codeManagementService.getReviewStatusByPullRequest.mockResolvedValue(
+                'APPROVED',
+            );
+
             const result = await call(deps, {
                 organizationAndTeamData: ORG_DATA,
                 pr: basePr(),
@@ -488,6 +492,37 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
                 kind: 'approve',
             });
             expect(written.dataExecution.approvalDecision.kind).toBe('hold');
+        });
+
+        it('does not record an approval the provider did not confirm', async () => {
+            const deps = buildDeps();
+            deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                {
+                    uuid: 'exec-9',
+                    dataExecution: {
+                        lastAnalyzedCommit: 'sha-1',
+                        approvalDecision: { kind: 'hold', reason: 'x' },
+                    },
+                },
+            );
+            deps.codeManagementService.getPullRequest.mockResolvedValue({
+                head: { sha: 'sha-1' },
+            });
+            deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
+                [{ fullDatabaseId: 1, isResolved: true }],
+            );
+            deps.automationExecutionService.find.mockResolvedValue([]);
+            // The default status stays NONE: a refused approval returned nothing.
+
+            await call(deps, {
+                organizationAndTeamData: ORG_DATA,
+                pr: basePr(),
+                teamAutomationId: 'ta-1',
+            });
+
+            expect(
+                deps.automationExecutionService.update,
+            ).not.toHaveBeenCalled();
         });
 
         it('approves when every review comment is resolved and no review is in progress', async () => {
