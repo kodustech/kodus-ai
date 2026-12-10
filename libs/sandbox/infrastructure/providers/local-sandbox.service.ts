@@ -5,6 +5,7 @@ import {
 import { buildGitAuthHeader } from './git-auth-header';
 import {
     GIT_MESSAGES_ENV,
+    commitIdObjectFormat,
     objectFormatInitArgs,
     serverObjectFormat,
     type GitObjectFormat,
@@ -344,14 +345,17 @@ export class LocalSandboxService implements ISandboxProvider {
             // starts over in the format the server named (#2960). Same url,
             // same judged hops, same token scope: nothing new reaches the
             // network, and any other failure is not retried.
+            // A full commit id says its format already; starting there avoids
+            // a fetch git answers with `couldn't find remote ref`.
+            const startedIn = commitIdObjectFormat(checkoutSha);
             let fetched: Awaited<ReturnType<typeof initAndFetch>>;
             try {
-                fetched = await initAndFetch();
+                fetched = await initAndFetch(startedIn);
             } catch (error: any) {
                 const format = serverObjectFormat(
                     typeof error?.stderr === 'string' ? error.stderr : '',
                 );
-                if (!format) throw error;
+                if (!format || format === startedIn) throw error;
                 this.logger.warn({
                     message: `[SANDBOX] Remote uses ${format} objects; checking out again in that format`,
                     context: LocalSandboxService.name,

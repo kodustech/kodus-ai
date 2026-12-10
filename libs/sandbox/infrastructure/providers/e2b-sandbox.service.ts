@@ -31,6 +31,7 @@ import {
 import { RemoteCommands } from '@libs/code-review/infrastructure/adapters/services/collectCrossFileContexts.service';
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
 import {
+    commitIdObjectFormat,
     objectFormatInitArgs,
     serverObjectFormat,
     type GitObjectFormat,
@@ -1428,7 +1429,7 @@ export class E2BSandboxService implements ISandboxProvider {
     }
 
     private cloneAgainIn<T>(
-        attempt: (format: GitObjectFormat) => Promise<T>,
+        attempt: (format: GitObjectFormat, startOver: boolean) => Promise<T>,
         format: GitObjectFormat,
         prNumber?: number,
     ): Promise<T> {
@@ -1437,7 +1438,7 @@ export class E2BSandboxService implements ISandboxProvider {
             context: E2BSandboxService.name,
             metadata: { prNumber, format },
         });
-        return attempt(format);
+        return attempt(format, true);
     }
 
     private async cloneRepository(
@@ -1506,13 +1507,13 @@ export class E2BSandboxService implements ISandboxProvider {
         // format can be told apart (git-object-format.ts).
         const fetchCmd = `LC_ALL=C git fetch --depth=${depth} ${safeCloneUrl} ${safeRefspec}:${safeLocalRef}`;
 
-        const attempt = (format?: GitObjectFormat) =>
+        const attempt = (format?: GitObjectFormat, startOver = false) =>
             sandbox.commands
                 .run(
                     [
                         // A retry starts over: git cannot re-init a repository
                         // in another object format.
-                        ...(format ? [`rm -rf ${REPO_DIR}`] : []),
+                        ...(startOver ? [`rm -rf ${REPO_DIR}`] : []),
                         `git init ${format ? `${objectFormatInitArgs(format).join(' ')} ` : ''}${REPO_DIR}`,
                         `cd ${REPO_DIR}`,
                         // Fetch using token from env var via git credential header (never touches disk/process args)
@@ -1545,15 +1546,17 @@ export class E2BSandboxService implements ISandboxProvider {
         // E2B throws a CommandExitError on a non-zero exit; a result that is
         // returned instead is read the same way.
         let cloneResult: { stdout?: string; stderr?: string; exitCode: number };
+        // A full commit id says its format already (git-object-format.ts).
+        const startedIn = commitIdObjectFormat(checkoutSha);
         let startedOver = false;
         try {
-            cloneResult = await attempt();
+            cloneResult = await attempt(startedIn);
         } catch (error) {
             const refused =
                 error instanceof CommandExitError
                     ? serverObjectFormat(`${error.stderr}\n${error.stdout}`)
                     : undefined;
-            if (!refused) throw error;
+            if (!refused || refused === startedIn) throw error;
             startedOver = true;
             cloneResult = await this.cloneAgainIn(attempt, refused, prNumber);
         }
@@ -1565,7 +1568,7 @@ export class E2BSandboxService implements ISandboxProvider {
                       `${cloneResult.stderr}\n${cloneResult.stdout}`,
                   )
                 : undefined;
-        if (returnedRefusal) {
+        if (returnedRefusal && returnedRefusal !== startedIn) {
             cloneResult = await this.cloneAgainIn(
                 attempt,
                 returnedRefusal,

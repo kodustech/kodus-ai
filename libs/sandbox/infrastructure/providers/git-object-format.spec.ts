@@ -1,4 +1,5 @@
 import {
+    commitIdObjectFormat,
     GIT_MESSAGES_ENV,
     objectFormatInitArgs,
     serverObjectFormat,
@@ -46,5 +47,34 @@ describe('serverObjectFormat (#2960)', () => {
 
     it('pins git to English messages', () => {
         expect(GIT_MESSAGES_ENV).toEqual({ LC_ALL: 'C' });
+    });
+});
+
+describe('protocol v0 refusal (#2960)', () => {
+    it("reads git's own line as a SHA-256 server", () => {
+        expect(
+            serverObjectFormat(
+                "fatal: Server does not support this repository's object format\nfatal: the remote end hung up unexpectedly",
+            ),
+        ).toBe('sha256');
+    });
+
+    it('ignores the same words when a remote relays them', () => {
+        expect(
+            serverObjectFormat(
+                "remote: fatal: Server does not support this repository's object format",
+            ),
+        ).toBeUndefined();
+    });
+});
+
+describe('commitIdObjectFormat (#2960)', () => {
+    it('reads a 64-digit id as SHA-256 and leaves everything else to the default', () => {
+        expect(commitIdObjectFormat('a'.repeat(64))).toBe('sha256');
+        expect(commitIdObjectFormat('A'.repeat(64))).toBe('sha256');
+        expect(commitIdObjectFormat('a'.repeat(40))).toBeUndefined();
+        expect(commitIdObjectFormat('refs/tags/v1')).toBeUndefined();
+        expect(commitIdObjectFormat('g'.repeat(64))).toBeUndefined();
+        expect(commitIdObjectFormat(undefined)).toBeUndefined();
     });
 });

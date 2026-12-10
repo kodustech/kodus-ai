@@ -375,6 +375,16 @@ describe('the egress of a runtime sandbox for a review', () => {
         await sandbox.cleanup();
     });
 
+    it('starts in SHA-256 for a 64-digit commit id, with no restart (#2960)', async () => {
+        const { client, events } = recording();
+        const sandbox = await new RuntimeSandboxService(conf({}), client as any).createSandboxWithRepo({ ...params, checkoutSha: 'b'.repeat(64) });
+        const clones = events.filter((e) => e.includes('git init'));
+        expect(clones).toHaveLength(1);
+        expect(clones[0]).toMatch(/git init -q --object-format=sha256 repo && /);
+        expect(clones[0]).not.toContain('rm -rf');
+        await sandbox.cleanup();
+    });
+
     it('does not check out again when the failure is not about the object format', async () => {
         const { client, events } = recording();
         client.op.mockImplementation(async (_r: unknown, _s: string, op: any) => {

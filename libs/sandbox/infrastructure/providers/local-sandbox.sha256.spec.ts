@@ -158,6 +158,22 @@ describe('sandbox checkout when the object format is refused (#2960)', () => {
         }
     });
 
+    it('starts over when a protocol v0 server refuses without naming a format', async () => {
+        // A server that does not pass `Git-Protocol` on answers v0, and git
+        // then says "Server does not support this repository's object format".
+        const home = mkdtempSync(join(tmpdir(), 'kodus-home-'));
+        writeFileSync(join(home, '.gitconfig'), '[protocol]\n\tversion = 0\n');
+        process.env.HOME = home;
+        const sandbox = await checkout(sha256Remote);
+        try {
+            const out = await sandbox.run('git rev-parse --show-object-format');
+            expect(out.stdout.trim()).toBe('sha256');
+            expect(restarts()).toBe(1);
+        } finally {
+            await sandbox.cleanup();
+        }
+    });
+
     it('still disables hooks in the repository it starts over in', async () => {
         const sandbox = await checkout(sha256Remote);
         try {

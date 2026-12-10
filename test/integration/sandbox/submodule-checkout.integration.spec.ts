@@ -784,6 +784,7 @@ describe('sandbox checkout of a repository with submodules', () => {
         ['sha256', 'sha256'],
     ])('a %s repository with a %s submodule', (parentFormat, childFormat) => {
         const name = `fmt-${parentFormat}-${childFormat}`;
+        let headSha = '';
 
         beforeAll(async () => {
             const child = join(scratch, `${name}-child`);
@@ -818,7 +819,31 @@ describe('sandbox checkout of a repository with submodules', () => {
             );
             await git(['-C', dir, 'add', '.gitmodules']);
             await git(['-C', dir, 'commit', '-m', name]);
+            headSha = (await git(['-C', dir, 'rev-parse', 'HEAD'])).stdout.trim();
             await publish(dir, name);
+        });
+
+        it('checks out a full commit id, the way the CLI and security scans ask for it', async () => {
+            expect(headSha).toHaveLength(parentFormat === 'sha256' ? 64 : 40);
+            const sandbox = await sandboxService.createSandboxWithRepo({
+                cloneUrl: `http://127.0.0.1:${port}/${name}.git`,
+                authToken: 'test-token',
+                branch: 'main',
+                checkoutSha: headSha,
+                platform: PlatformType.GITHUB,
+            } as any);
+            try {
+                const out = await sandbox.run(
+                    'git rev-parse HEAD && git rev-parse --show-object-format',
+                );
+                expect(out.exitCode).toBe(0);
+                expect(out.stdout.trim().split('\n')).toEqual([
+                    headSha,
+                    parentFormat,
+                ]);
+            } finally {
+                await sandbox.cleanup?.();
+            }
         });
 
         it('checks out the repository and populates the submodule', async () => {

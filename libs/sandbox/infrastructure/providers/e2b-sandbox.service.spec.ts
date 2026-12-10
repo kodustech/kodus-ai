@@ -1128,7 +1128,10 @@ describe('E2B repository provisioning', () => {
             if (mode === 'returned') run.mockResolvedValueOnce(refusal);
             else run.mockRejectedValueOnce(new CommandExitError(refusal));
             run.mockResolvedValue(ok);
-            await service['cloneRepository']({ commands: { run } } as never, params);
+            await service['cloneRepository'](
+                { commands: { run } } as never,
+                params,
+            );
             const clones = run.mock.calls.filter(([cmd]) =>
                 cmd.includes('git init'),
             );
@@ -1137,9 +1140,49 @@ describe('E2B repository provisioning', () => {
             expect(clones[1][0]).toMatch(
                 /^rm -rf \S+ && git init --object-format=sha256 \S+ && /,
             );
-            for (const [cmd] of clones) expect(cmd).toContain('LC_ALL=C git fetch');
+            for (const [cmd] of clones)
+                expect(cmd).toContain('LC_ALL=C git fetch');
         },
     );
+    it('starts in SHA-256 for a 64-digit commit id, with no restart', async () => {
+        const run = jest
+            .fn()
+            .mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+        await service['cloneRepository']({ commands: { run } } as never, {
+            ...params,
+            checkoutSha: 'a'.repeat(64),
+        });
+        const inits = run.mock.calls.filter(([cmd]) =>
+            cmd.includes('git init'),
+        );
+        expect(inits).toHaveLength(1);
+        expect(inits[0][0]).toMatch(/^git init --object-format=sha256 \S+ && /);
+        expect(inits[0][0]).not.toContain('rm -rf');
+    });
+    it('starts over for the protocol v0 refusal that names no format', async () => {
+        const run = jest
+            .fn()
+            .mockRejectedValueOnce(
+                new CommandExitError({
+                    stdout: '',
+                    stderr: "fatal: Server does not support this repository's object format",
+                    exitCode: 128,
+                    error: '',
+                }),
+            )
+            .mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+        await service['cloneRepository'](
+            { commands: { run } } as never,
+            params,
+        );
+        const inits = run.mock.calls.filter(([cmd]) =>
+            cmd.includes('git init'),
+        );
+        expect(inits).toHaveLength(2);
+        expect(inits[1][0]).toMatch(
+            /^rm -rf \S+ && git init --object-format=sha256 /,
+        );
+    });
     it('starts over once, not twice, when the second attempt is refused too', async () => {
         const refusal = {
             stdout: '',
@@ -1151,9 +1194,10 @@ describe('E2B repository provisioning', () => {
             .fn()
             .mockRejectedValueOnce(new CommandExitError(refusal))
             .mockResolvedValue(refusal);
-        await service['cloneRepository']({ commands: { run } } as never, params).catch(
-            () => undefined,
-        );
+        await service['cloneRepository'](
+            { commands: { run } } as never,
+            params,
+        ).catch(() => undefined);
         expect(
             run.mock.calls.filter(([cmd]) => cmd.includes('git init')),
         ).toHaveLength(2);

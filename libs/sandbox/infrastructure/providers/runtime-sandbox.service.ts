@@ -33,6 +33,7 @@ import {
 } from '@libs/sandbox/infrastructure/providers/cli-prefix-install';
 import { buildGitAuthHeader } from '@libs/sandbox/infrastructure/providers/git-auth-header';
 import {
+    commitIdObjectFormat,
     objectFormatInitArgs,
     serverObjectFormat,
     type GitObjectFormat,
@@ -703,12 +704,12 @@ export class RuntimeSandboxService implements ISandboxProvider {
         const fetch = authHeader
             ? `LC_ALL=C git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 ${url} ${shSingleQuote(refspec)}:${shSingleQuote(localRef)}`
             : `LC_ALL=C git fetch --depth=1 ${url} ${shSingleQuote(refspec)}:${shSingleQuote(localRef)}`;
-        const attempt = (format?: GitObjectFormat) =>
+        const attempt = (format?: GitObjectFormat, startOver = false) =>
             sandbox.run(
                 [
                     // A retry starts over: git cannot re-init a repository in
                     // another object format.
-                    ...(format ? [`rm -rf ${REPO}`] : []),
+                    ...(startOver ? [`rm -rf ${REPO}`] : []),
                     `git init -q ${format ? `${objectFormatInitArgs(format).join(' ')} ` : ''}${REPO}`,
                     `cd ${REPO}`,
                     fetch,
@@ -726,12 +727,14 @@ export class RuntimeSandboxService implements ISandboxProvider {
         // The checkout starts in git's default object format; a remote in the
         // other one (SHA-256 vs SHA-1) is refused, so it starts over in the
         // format the server named (#2960). Any other failure is not retried.
-        let r = await attempt();
+        // A full commit id says its format already (git-object-format.ts).
+        const startedIn = commitIdObjectFormat(checkoutSha);
+        let r = await attempt(startedIn);
         const format =
             r.exitCode !== 0
                 ? serverObjectFormat(`${r.stderr}\n${r.stdout}`)
                 : undefined;
-        if (format) r = await attempt(format);
+        if (format && format !== startedIn) r = await attempt(format, true);
         if (r.exitCode !== 0) {
             throw new Error(
                 `Git clone failed in the runtime sandbox (exit code ${r.exitCode}): ${r.stderr || r.stdout}`.slice(
