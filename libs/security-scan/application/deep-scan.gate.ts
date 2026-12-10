@@ -12,7 +12,7 @@ import {
 export const DEEP_SCAN_ALPHA_ORGS_ENV = 'API_DEEP_SCAN_ALPHA_ORGS';
 
 export const DEEP_SCAN_NOT_ENABLED_MESSAGE =
-    'Deep scan is in private alpha and is not enabled for this organization.';
+    'Deep scan is in alpha and is not enabled for this organization. A self-hosted install turns it on with ALPHA_FEATURES=true.';
 
 /**
  * Release gate for the deep scan (alpha).

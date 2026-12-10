@@ -1518,7 +1518,7 @@ describe('ValidateConfigStage — custom agents plan gate', () => {
             expect(result.statusInfo).toEqual({
                 status: 'skipped',
                 message:
-                    'Custom agents are in beta and BETA_FEATURES is off on this install.',
+                    'Custom agents are in beta and neither BETA_FEATURES nor ALPHA_FEATURES is on for this install.',
             });
         });
     });

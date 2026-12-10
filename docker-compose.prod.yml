@@ -87,6 +87,12 @@ services:
             - API_CLOUD_MODE=false
             - COMPONENT_TYPE=worker
             - WORKER_ROLE=security-scan
+        deploy:
+            resources:
+                limits:
+                    # The consumer and each slice child are separate Node
+                    # heaps (#2601): at 2G the first slice was OOM-killed.
+                    memory: 4G
         depends_on:
             db_postgres:
                 condition: service_healthy
