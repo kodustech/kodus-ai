@@ -349,7 +349,7 @@ export class LocalSandboxService implements ISandboxProvider {
                 fetched = await initAndFetch();
             } catch (error: any) {
                 const format = serverObjectFormat(
-                    `${error?.stderr ?? ''}\n${error?.message ?? ''}`,
+                    typeof error?.stderr === 'string' ? error.stderr : '',
                 );
                 if (!format) throw error;
                 this.logger.warn({

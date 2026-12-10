@@ -1140,6 +1140,24 @@ describe('E2B repository provisioning', () => {
             for (const [cmd] of clones) expect(cmd).toContain('LC_ALL=C git fetch');
         },
     );
+    it('starts over once, not twice, when the second attempt is refused too', async () => {
+        const refusal = {
+            stdout: '',
+            stderr: 'fatal: mismatched algorithms: client sha1; server sha256',
+            exitCode: 128,
+            error: '',
+        };
+        const run = jest
+            .fn()
+            .mockRejectedValueOnce(new CommandExitError(refusal))
+            .mockResolvedValue(refusal);
+        await service['cloneRepository']({ commands: { run } } as never, params).catch(
+            () => undefined,
+        );
+        expect(
+            run.mock.calls.filter(([cmd]) => cmd.includes('git init')),
+        ).toHaveLength(2);
+    });
     it('does not check out again when the failure is not about the object format', async () => {
         const run = jest.fn().mockRejectedValue(
             new CommandExitError({

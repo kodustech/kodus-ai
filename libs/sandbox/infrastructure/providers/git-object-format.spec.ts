@@ -22,6 +22,10 @@ describe('serverObjectFormat (#2960)', () => {
         'fatal: Authentication failed for https://x/y.git',
         "fatal: couldn't find remote ref refs/pull/1/head",
         'fatal: mismatched algorithms: client sha1; server sha1',
+        // Text a remote relays arrives prefixed and is never git's own line.
+        'remote: fatal: mismatched algorithms: client sha1; server sha256',
+        'remote: mismatched algorithms: client sha1; server sha256',
+        'error: fatal: mismatched algorithms: client sha1; server sha256',
         'fatal: mismatched algorithms: client sha1; server md5',
         'Algorithmen stimmen nicht überein: Client sha1; Server sha256',
         '',
@@ -33,7 +37,7 @@ describe('serverObjectFormat (#2960)', () => {
 
     it('only ever yields one of two constants, never text from the remote', () => {
         const hostile =
-            'mismatched algorithms: client sha1; server sha256; rm -rf /';
+            'remote: rm -rf /; $(reboot)\nfatal: mismatched algorithms: client sha1; server sha256';
         expect(serverObjectFormat(hostile)).toBe('sha256');
         expect(objectFormatInitArgs('sha256')).toEqual([
             '--object-format=sha256',

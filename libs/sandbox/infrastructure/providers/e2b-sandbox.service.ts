@@ -1545,6 +1545,7 @@ export class E2BSandboxService implements ISandboxProvider {
         // E2B throws a CommandExitError on a non-zero exit; a result that is
         // returned instead is read the same way.
         let cloneResult: { stdout?: string; stderr?: string; exitCode: number };
+        let startedOver = false;
         try {
             cloneResult = await attempt();
         } catch (error) {
@@ -1553,10 +1554,13 @@ export class E2BSandboxService implements ISandboxProvider {
                     ? serverObjectFormat(`${error.stderr}\n${error.stdout}`)
                     : undefined;
             if (!refused) throw error;
+            startedOver = true;
             cloneResult = await this.cloneAgainIn(attempt, refused, prNumber);
         }
+        // Once, never twice: a result that is still refused after starting over
+        // is the failure.
         const returnedRefusal =
-            cloneResult.exitCode !== 0
+            !startedOver && cloneResult.exitCode !== 0
                 ? serverObjectFormat(
                       `${cloneResult.stderr}\n${cloneResult.stdout}`,
                   )

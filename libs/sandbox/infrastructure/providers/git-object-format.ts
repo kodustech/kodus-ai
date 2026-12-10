@@ -11,9 +11,13 @@
 
 export type GitObjectFormat = 'sha1' | 'sha256';
 
-/** Only the message git prints for a client/server hash mismatch (English). */
+/**
+ * Only the line git itself prints for a client/server hash mismatch (English),
+ * at the start of a line: whatever a remote relays arrives prefixed
+ * (`remote: ...`) and never matches.
+ */
 const MISMATCH =
-    /mismatched algorithms: client (sha1|sha256); server (sha1|sha256)/;
+    /^fatal: mismatched algorithms: client (sha1|sha256); server (sha1|sha256)$/m;
 
 /**
  * Pins git's messages to English: the line above is translated on a host with

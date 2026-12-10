@@ -106,13 +106,22 @@ describe('sandbox checkout when the object format is refused (#2960)', () => {
         git(work, 'push', '-q', bare, 'HEAD:refs/pull/1/head');
         return bare;
     };
-    const checkout = (cloneUrl: string) =>
-        new LocalSandboxService({} as any).createSandboxWithRepo({
+    /** How many times the checkout started over in the server's format. */
+    let startedOver: jest.SpyInstance;
+    const restarts = () =>
+        startedOver.mock.calls.filter(([arg]) =>
+            /checking out again/.test(String(arg?.message)),
+        ).length;
+    const checkout = (cloneUrl: string) => {
+        const service = new LocalSandboxService({} as any);
+        startedOver = jest.spyOn((service as any).logger, 'warn');
+        return service.createSandboxWithRepo({
             cloneUrl,
             branch: 'feature',
             prNumber: 1,
             platform: PlatformType.GITHUB,
         } as any);
+    };
 
     beforeAll(() => {
         root = mkdtempSync(join(tmpdir(), 'kodus-objfmt2-'));
@@ -125,9 +134,14 @@ describe('sandbox checkout when the object format is refused (#2960)', () => {
     afterAll(() => rmSync(root, { recursive: true, force: true }));
 
     it('reads a SHA-1 remote when the worker git defaults to SHA-256 (Git 3.0, or init.defaultObjectFormat)', async () => {
-        process.env.GIT_CONFIG_COUNT = '1';
-        process.env.GIT_CONFIG_KEY_0 = 'init.defaultObjectFormat';
-        process.env.GIT_CONFIG_VALUE_0 = 'sha256';
+        // The worker's own git configuration, through the home the sandbox
+        // keeps: `git init` there creates SHA-256 repositories.
+        const home = mkdtempSync(join(tmpdir(), 'kodus-home-'));
+        writeFileSync(
+            join(home, '.gitconfig'),
+            '[init]\n\tdefaultObjectFormat = sha256\n',
+        );
+        process.env.HOME = home;
         const sandbox = await checkout(sha1Remote);
         try {
             const out = await sandbox.run(
@@ -136,6 +150,9 @@ describe('sandbox checkout when the object format is refused (#2960)', () => {
             expect(out.exitCode).toBe(0);
             expect(out.stdout).toContain('sha1');
             expect(out.stdout).toContain('hello');
+            // The worker's git really did start in SHA-256, so the checkout
+            // started over once, in SHA-1.
+            expect(restarts()).toBe(1);
         } finally {
             await sandbox.cleanup();
         }
@@ -151,6 +168,7 @@ describe('sandbox checkout when the object format is refused (#2960)', () => {
                 '/dev/null',
                 'sha256',
             ]);
+            expect(restarts()).toBe(1);
         } finally {
             await sandbox.cleanup();
         }
@@ -160,6 +178,7 @@ describe('sandbox checkout when the object format is refused (#2960)', () => {
         process.env.LANG = 'de_DE.UTF-8';
         process.env.LC_ALL = 'de_DE.UTF-8';
         const sandbox = await checkout(sha256Remote);
+        expect(restarts()).toBe(1);
         await sandbox.cleanup();
     });
 
@@ -168,5 +187,6 @@ describe('sandbox checkout when the object format is refused (#2960)', () => {
         const err = await checkout(gone).catch((e) => e);
         expect(String(err?.message)).not.toMatch(/mismatched algorithms/);
         expect(String(err?.message)).toMatch(/fetch/);
+        expect(restarts()).toBe(0);
     });
 });
