@@ -7,6 +7,7 @@ import { FeatureGateModule } from '@libs/feature-gate/modules/feature-gate.modul
 import { TelemetryModule } from '@libs/telemetry/modules/telemetry.module';
 import { AnalyticsWarehouseModule } from '@libs/ee/analytics-warehouse';
 import { CockpitModule } from '@libs/cockpit/modules/cockpit.module';
+import { CockpitTimelineModule } from '@libs/cockpit/modules/cockpit-timeline.module';
 import { AutomationModule } from '@libs/automation/modules/automation.module';
 import { CliReviewModule } from '@libs/cli-review/cli-review.module';
 import { CodeReviewConfigurationModule } from '@libs/code-review/modules/code-review-configuration.module';
@@ -179,6 +180,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         TelemetryModule,
         FeatureGateModule,
         CockpitModule,
+        CockpitTimelineModule,
         CodeReviewSettingsLogModule,
         AutomationModule,
         CodeReviewConfigurationModule,

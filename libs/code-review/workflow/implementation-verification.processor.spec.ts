@@ -21,6 +21,7 @@ describe('ImplementationVerificationProcessor', () => {
     let pullRequestManagerService: {
         getPullRequestDetails: jest.Mock;
         getChangedFiles: jest.Mock;
+        getFilePatchesBetweenCommits: jest.Mock;
     };
     let automationExecutionService: { findLatestExecutionByFilters: jest.Mock };
     let suggestionService: {

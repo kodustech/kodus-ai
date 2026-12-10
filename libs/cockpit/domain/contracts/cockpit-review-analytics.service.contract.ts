@@ -1,7 +1,9 @@
 import {
     CockpitRangeQuery,
     IgnoredCriticalsHighlight,
+    ImplementationCheckMethodDates,
     ImplementationRateByCategoryRow,
+    ImplementationRateByCustomAgentRow,
     ImplementationRateBySeverityRow,
     ImplementationRateWeeklyRow,
     KodyRuleUsageRow,
@@ -32,6 +34,16 @@ export interface ICockpitReviewAnalyticsService {
     getImplementationRateByCategory(
         q: CockpitRangeQuery,
     ): Promise<ImplementationRateByCategoryRow[]>;
+    getImplementationRateByCustomAgent(
+        q: CockpitRangeQuery,
+    ): Promise<ImplementationRateByCustomAgentRow[]>;
+    /**
+     * When each implementation check method first measured a suggestion of
+     * the organization: the timeline's method markers.
+     */
+    getImplementationCheckMethodDates(
+        organizationId: string,
+    ): Promise<ImplementationCheckMethodDates>;
     getImplementationRateBySeverity(
         q: CockpitRangeQuery,
     ): Promise<ImplementationRateBySeverityRow[]>;

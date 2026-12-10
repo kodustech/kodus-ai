@@ -24,6 +24,7 @@ import {
     SuggestionsExplorerQuery,
 } from '@libs/cockpit';
 import { GetKodyRulesHealthUseCase } from '@libs/cockpit/application/use-cases/get-kody-rules-health.use-case';
+import { GetTimelineMarkersUseCase } from '@libs/cockpit/application/use-cases/get-timeline-markers.use-case';
 import { CockpitTierGuard } from '@libs/cockpit/infrastructure/guards/cockpit-tier.guard';
 import {
     CockpitConnectionScopeGuard,
@@ -233,6 +234,7 @@ export class CockpitReviewAnalyticsController {
         @Inject(COCKPIT_REVIEW_ANALYTICS_SERVICE_TOKEN)
         private readonly reviewAnalytics: ICockpitReviewAnalyticsService,
         private readonly kodyRulesHealth: GetKodyRulesHealthUseCase,
+        private readonly getTimelineMarkers: GetTimelineMarkersUseCase,
     ) {}
 
     @Get('/charts/implementation-rate-weekly')
@@ -249,6 +251,26 @@ export class CockpitReviewAnalyticsController {
     implementationRateByCategory(@Query() q: CockpitRangeQuery) {
         requireRange(q);
         return this.reviewAnalytics.getImplementationRateByCategory(q);
+    }
+
+    @Get('/charts/implementation-rate-by-custom-agent')
+    @ApiOperation({
+        summary:
+            'Implementation rate, volume and votes per custom agent',
+    })
+    implementationRateByCustomAgent(@Query() q: CockpitRangeQuery) {
+        requireRange(q);
+        return this.reviewAnalytics.getImplementationRateByCustomAgent(q);
+    }
+
+    @Get('/charts/timeline-markers')
+    @ApiOperation({
+        summary:
+            'Changes to how the rate is measured and to the review setup, in the window',
+    })
+    timelineMarkers(@Query() q: CockpitRangeQuery) {
+        requireRange(q);
+        return this.getTimelineMarkers.execute(q);
     }
 
     @Get('/charts/implementation-rate-by-severity')

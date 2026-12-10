@@ -242,6 +242,17 @@
     }
   },
   {
+    "key": "cockpit.controller.ts#implementationRateByCustomAgent",
+    "httpMethod": "GET",
+    "urlPath": "/review-analytics/charts/implementation-rate-by-custom-agent",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "cockpit.controller.ts#implementationRateBySeverity",
     "httpMethod": "GET",
     "urlPath": "/review-analytics/charts/implementation-rate-by-severity",
@@ -443,6 +454,17 @@
     "key": "cockpit.controller.ts#suggestionsByRepository",
     "httpMethod": "GET",
     "urlPath": "/code-health/charts/suggestions-by-repository",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "cockpit.controller.ts#timelineMarkers",
+    "httpMethod": "GET",
+    "urlPath": "/review-analytics/charts/timeline-markers",
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",

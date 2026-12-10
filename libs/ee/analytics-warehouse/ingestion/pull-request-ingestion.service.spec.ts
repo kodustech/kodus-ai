@@ -293,7 +293,82 @@ describe('PullRequestIngestionService (deterministic logic)', () => {
                 ['r1', 'r2'], // brokenKodyRulesIds (array kept)
                 JSON.stringify(suggestion), // raw
                 null, // implementation check outcome (never checked)
+                null, // implementation check version (never checked)
+                null, // customAgentId (main review)
+                null, // customAgentName
             ]);
+        });
+
+        it("carries the custom agent and the implementation check's version", async () => {
+            const pr = {
+                _id: 'PR_A',
+                files: [
+                    {
+                        path: 'a.ts',
+                        suggestions: [
+                            {
+                                id: 's',
+                                customAgent: {
+                                    id: 'agent-1',
+                                    name: 'Security agent',
+                                    color: '#f00',
+                                },
+                                implementationCheck: {
+                                    checkedAt: '2026-12-10T00:00:00.000Z',
+                                    outcome: 'decided',
+                                    version: 2,
+                                },
+                            },
+                        ],
+                    },
+                ],
+                commits: [],
+            };
+            const manager = makeManager();
+
+            await writeOnePR(pr, manager);
+
+            const [sql, params] = manager.query.mock.calls.find(([q]) =>
+                q.includes('INSERT INTO "analytics"."suggestions_mv"'),
+            );
+            expect(params.slice(13)).toEqual([2, 'agent-1', 'Security agent']);
+            for (const col of [
+                'suggestionImplementationCheckVersion',
+                'customAgentId',
+                'customAgentName',
+            ]) {
+                expect(sql).toContain(`"${col}" = EXCLUDED."${col}"`);
+            }
+        });
+
+        it('leaves the version null for a record written by the first check', async () => {
+            const pr = {
+                _id: 'PR_V1',
+                files: [
+                    {
+                        path: 'a.ts',
+                        suggestions: [
+                            {
+                                id: 's',
+                                implementationCheck: {
+                                    checkedAt: '2026-11-07T00:00:00.000Z',
+                                    outcome: 'decided',
+                                },
+                            },
+                        ],
+                    },
+                ],
+                commits: [],
+            };
+            const manager = makeManager();
+
+            await writeOnePR(pr, manager);
+
+            const [, params] = manager.query.mock.calls.find(([q]) =>
+                q.includes('INSERT INTO "analytics"."suggestions_mv"'),
+            );
+            expect(params[12]).toBe('decided');
+            expect(params[13]).toBeNull();
         });
 
         it('counts as decided a suggestion an earlier check decided, even when the last one could not', async () => {

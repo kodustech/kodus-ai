@@ -239,18 +239,126 @@ export class CodeReviewConfigLogHandler {
 
         const allChanges = [...basicChanges, ...specialChanges];
 
-        if (allChanges.length > 0) {
-            return [
-                this.createUnifiedChangedData(
-                    allChanges,
-                    userInfo,
-                    resolvedOld,
-                    resolvedNew,
-                ),
-            ];
+        const changedData: ChangedDataToExport[] =
+            allChanges.length > 0
+                ? [
+                      this.createUnifiedChangedData(
+                          allChanges,
+                          userInfo,
+                          resolvedOld,
+                          resolvedNew,
+                      ),
+                  ]
+                : [];
+
+        return [
+            ...changedData,
+            ...this.collectCustomAgentChanges(
+                resolvedOld?.customAgents,
+                resolvedNew?.customAgents,
+                userInfo,
+            ),
+        ];
+    }
+
+    /**
+     * One entry per custom agent added, removed, switched on or off, or
+     * edited, named by the agent. Values carry only id, name and enabled: the
+     * instructions and tools stay out of the log.
+     */
+    private collectCustomAgentChanges(
+        oldAgents: unknown,
+        newAgents: unknown,
+        userInfo: UserInfo,
+    ): ChangedDataToExport[] {
+        const toMap = (agents: unknown) =>
+            new Map(
+                (Array.isArray(agents) ? agents : [])
+                    .filter((a) => a && typeof a.id === 'string')
+                    .map((a) => [a.id as string, a as Record<string, any>]),
+            );
+        const before = toMap(oldAgents);
+        const after = toMap(newAgents);
+        const summary = (a: Record<string, any>) => ({
+            id: a.id,
+            name: a.name,
+            enabled: a.enabled,
+        });
+        const who = `User ${userInfo.userEmail}`;
+        const entries: ChangedDataToExport[] = [];
+
+        for (const [id, agent] of after) {
+            const previous = before.get(id);
+            if (!previous) {
+                entries.push({
+                    actionDescription: 'Custom Agent Added',
+                    previousValue: null,
+                    currentValue: summary(agent),
+                    description: `${who} added custom agent "${agent.name}"`,
+                });
+                continue;
+            }
+
+            const parts: string[] = [];
+            if (previous.name !== agent.name) {
+                parts.push(`renamed it from "${previous.name}"`);
+            }
+            if (Boolean(previous.enabled) !== Boolean(agent.enabled)) {
+                parts.push(agent.enabled ? 'enabled it' : 'disabled it');
+            }
+            const editedFields = this.changedAgentFields(previous, agent);
+            if (editedFields.length > 0) {
+                parts.push(`changed ${editedFields.join(', ')}`);
+            }
+            if (parts.length === 0) continue;
+
+            const onlyToggled =
+                parts.length === 1 &&
+                Boolean(previous.enabled) !== Boolean(agent.enabled);
+            entries.push({
+                actionDescription: onlyToggled
+                    ? agent.enabled
+                        ? 'Custom Agent Enabled'
+                        : 'Custom Agent Disabled'
+                    : 'Custom Agent Edited',
+                previousValue: summary(previous),
+                currentValue: summary(agent),
+                description: onlyToggled
+                    ? `${who} ${agent.enabled ? 'enabled' : 'disabled'} custom agent "${agent.name}"`
+                    : `${who} edited custom agent "${agent.name}": ${parts.join('; ')}`,
+            });
         }
 
-        return [];
+        for (const [id, agent] of before) {
+            if (after.has(id)) continue;
+            entries.push({
+                actionDescription: 'Custom Agent Removed',
+                previousValue: summary(agent),
+                currentValue: null,
+                description: `${who} removed custom agent "${agent.name}"`,
+            });
+        }
+
+        return entries;
+    }
+
+    /** Top-level fields of an agent that differ, besides name and enabled. */
+    private changedAgentFields(
+        previous: Record<string, any>,
+        current: Record<string, any>,
+    ): string[] {
+        // `level` is where the agent was read from, not part of it.
+        const ignored = new Set(['id', 'name', 'enabled', 'level']);
+        const keys = new Set([
+            ...Object.keys(previous),
+            ...Object.keys(current),
+        ]);
+        return [...keys]
+            .filter((key) => !ignored.has(key))
+            .filter((key) =>
+                UnifiedLogHandler.hasChanged(previous[key], current[key]),
+            )
+            .sort();
     }
 
     private resolveAgainstParent(deltaConfig: any, parentConfig?: any): any {
