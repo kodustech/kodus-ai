@@ -208,6 +208,9 @@ func refine(body any) error {
 		if b.SkipBake != nil && *b.SkipBake && (b.Consumer == ConsumerSetup || b.Side != SideBase) {
 			return fmt.Errorf("skipBake: only a base claim that is not a setup may skip the bake")
 		}
+		if (b.RepoToken == nil) == (b.RepoSource == nil) {
+			return fmt.Errorf("repoToken: a claim has a download token or the hub source, exactly one")
+		}
 		if err := refineRepos(b.Repos); err != nil {
 			return err
 		}
@@ -251,6 +254,10 @@ func refine(body any) error {
 func refineRepos(repos []ClaimAcquireBodyReposItem) error {
 	seen := map[string]bool{}
 	for _, r := range repos {
+		// A repository has a download token or the hub source, exactly one (ClaimRepoSchema).
+		if (r.RepoToken == nil) == (r.RepoSource == nil) {
+			return fmt.Errorf("repos: %s has a download token or the hub source, exactly one", r.Alias)
+		}
 		if seen[r.Alias] {
 			return fmt.Errorf("repos: alias %s twice", r.Alias)
 		}

@@ -32,7 +32,7 @@ func otherRepos() []protocol.ClaimAcquireBodyReposItem {
 		Alias:     "billing",
 		Repo:      protocol.RepoRef{Provider: protocol.GitProviderGithub, FullName: "o/billing", APIBase: "https://api.github.com"},
 		Sha:       billingSHA,
-		RepoToken: billingToken,
+		RepoToken: ptr(billingToken),
 	}}
 }
 
@@ -41,7 +41,7 @@ func twoOtherRepos() []protocol.ClaimAcquireBodyReposItem {
 		Alias:     "ledger",
 		Repo:      protocol.RepoRef{Provider: protocol.GitProviderGithub, FullName: "o/ledger", APIBase: "https://api.github.com"},
 		Sha:       ledgerSHA,
-		RepoToken: ledgerToken,
+		RepoToken: ptr(ledgerToken),
 	})
 }
 
@@ -222,7 +222,7 @@ func TestAClaimWithReposOnACellWithoutWorkspacesRevokesTheirTokens(t *testing.T)
 		t.Fatal(err)
 	}
 	h.conn.next(t, isReady)
-	if got := rev.tokens(); !slices.Contains(got, billingToken) || !slices.Contains(got, b.RepoToken) || len(got) != 2 {
+	if got := rev.tokens(); !slices.Contains(got, billingToken) || !slices.Contains(got, *b.RepoToken) || len(got) != 2 {
 		t.Fatalf("revoked %v, want the claim's own token and %s once each", got, billingToken)
 	}
 }
@@ -481,7 +481,7 @@ func TestARejoinWithOtherReposIsRefused(t *testing.T) {
 	w.conn.next(t, isReady)
 	again := *b
 	again.Repos = otherRepos()
-	again.Repos[0].RepoToken = "member-token-new-0123456789"
+	again.Repos[0].RepoToken = ptr("member-token-new-0123456789")
 	if err := w.handle("claim-1", protocol.MessageTypeClaimAcquire, &again); err != nil {
 		t.Fatalf("rejoin: %v", err)
 	}

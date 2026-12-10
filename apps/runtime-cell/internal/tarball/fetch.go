@@ -178,24 +178,58 @@ func FetchExtractRevoke(ctx context.Context, o FetchOptions) (st Stats, err erro
 	if resp.StatusCode != http.StatusOK {
 		return st, fmt.Errorf("tarball: download status %d", resp.StatusCode)
 	}
-	tmp, err := os.CreateTemp(o.WorkDir, "repo-*.tar.gz")
+	return saveExtract(ctx, resp.Body, o.Dest, o.WorkDir, o.MaxBytes, o.Extractor)
+}
+
+// HubFetchOptions is a download from the hub (claim.acquire repoSource "hub",
+// feature hubSource): Open streams the commit's tarball the hub holds for
+// the claim. There is no token, so nothing to accept or revoke.
+type HubFetchOptions struct {
+	Open      func(ctx context.Context) (io.ReadCloser, error)
+	Dest      string
+	WorkDir   string
+	MaxBytes  int64 // compressed download cap
+	Extractor Extractor
+}
+
+// FetchExtract downloads a tarball from the hub and extracts it the way
+// FetchExtractRevoke does a forge's: the same temp file, cap, extractor and
+// limits, within the same ten minutes.
+func FetchExtract(ctx context.Context, o HubFetchOptions) (Stats, error) {
+	if o.MaxBytes == 0 {
+		o.MaxBytes = 2 << 30
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	body, err := o.Open(ctx)
+	if err != nil {
+		return Stats{}, err
+	}
+	defer func() { _ = body.Close() }()
+	return saveExtract(ctx, body, o.Dest, o.WorkDir, o.MaxBytes, o.Extractor)
+}
+
+// saveExtract writes at most maxBytes of body to a temp file in workDir and
+// extracts it into dest with ex; a body past maxBytes extracts nothing.
+func saveExtract(ctx context.Context, body io.Reader, dest, workDir string, maxBytes int64, ex Extractor) (st Stats, err error) {
+	tmp, err := os.CreateTemp(workDir, "repo-*.tar.gz")
 	if err != nil {
 		return st, err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	n, err := io.Copy(tmp, io.LimitReader(resp.Body, o.MaxBytes+1))
+	n, err := io.Copy(tmp, io.LimitReader(body, maxBytes+1))
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return st, err
 	}
-	if n > o.MaxBytes {
-		return st, fmt.Errorf("tarball: download larger than %d bytes", o.MaxBytes)
+	if n > maxBytes {
+		return st, fmt.Errorf("tarball: download larger than %d bytes", maxBytes)
 	}
-	if err := os.MkdirAll(o.Dest, 0o755); err != nil { //nolint:gosec // G301: keeps today's mode; the checkout is read by the build and service users, not only the cell's
+	if err := os.MkdirAll(dest, 0o755); err != nil { //nolint:gosec // G301: keeps today's mode; the checkout is read by the build and service users, not only the cell's
 		return st, err
 	}
-	dest, _ := filepath.Abs(o.Dest)
-	return o.Extractor.Extract(ctx, tmp.Name(), dest)
+	abs, _ := filepath.Abs(dest)
+	return ex.Extract(ctx, tmp.Name(), abs)
 }

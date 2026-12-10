@@ -32,6 +32,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/enrollment"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/gitsource"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/hubprotocol"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/hubsource"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/injector"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/lifecycle"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/metrics"
@@ -236,6 +237,12 @@ func buildAgent(log *slog.Logger, st settings, cfg *agent.Config, drv opened, ho
 		svc := preview.New(preview.Config{TLS: func() *tls.Config { return holder.ClientTLS(hubRoots) }, Log: log, Metrics: reg})
 		release = func(deadline context.Context) error { return lifecycle.WaitWithin(deadline, "preview", svc.Close) }
 		cfg.Preview = &agent.PreviewCapability{Service: svc, Upstreams: previewUpstreams}
+	}
+	// A claim's code from the hub (repoSource "hub") comes over the cell's own
+	// mTLS identity; a hub URL that is not wss (a local dev hub) leaves the
+	// feature unnamed, and such a hub sends forge tokens as before.
+	if src, err := hubsource.New(st.HubURL, func() *tls.Config { return holder.ClientTLS(hubRoots) }); err == nil {
+		cfg.HubSource = src
 	}
 	fail := func(err error) (func(context.Context) error, func(context.Context) error, error) {
 		return nil, release, err

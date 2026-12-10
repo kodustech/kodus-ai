@@ -20,13 +20,15 @@ const WorkspaceDir = "ws"
 const MaxWorkspaceRepositories = recipe.MaxNeeds + 1
 
 // Member is one repository of a workspace: what the cell fetches into
-// Dir, at SHA, with Token, a download token for that repository alone.
+// Dir, at SHA, with Token, a download token for that repository alone, or
+// from the hub (HubSource, no token: feature hubSource).
 type Member struct {
-	Alias   string
-	Repo    protocol.RepoRef
-	SHA     string
-	Token   string
-	Primary bool
+	Alias     string
+	Repo      protocol.RepoRef
+	SHA       string
+	Token     string
+	HubSource bool
+	Primary   bool
 	// Dir is ws/<alias> under the claim's directory.
 	Dir string
 }
@@ -77,7 +79,7 @@ func PlanWorkspace(claimDir string, acq protocol.ClaimAcquireBody) (*Workspace, 
 	// A name that leaves no alias is laid out as "repo", the alias the product gives it too.
 	primary := recipe.AliasOf(acq.Repo.FullName)
 	w := &Workspace{Root: filepath.Join(claimDir, WorkspaceDir), Primary: primary}
-	w.Members = append(w.Members, Member{Alias: primary, Repo: acq.Repo, SHA: acq.Sha, Token: acq.RepoToken, Primary: true, Dir: filepath.Join(w.Root, primary)})
+	w.Members = append(w.Members, Member{Alias: primary, Repo: acq.Repo, SHA: acq.Sha, Token: deref(acq.RepoToken), HubSource: FromHub(acq.RepoSource), Primary: true, Dir: filepath.Join(w.Root, primary)})
 	aliases := map[string]bool{primary: true}
 	repos := map[string]bool{repoKey(acq.Repo): true}
 	for _, r := range acq.Repos {
@@ -94,11 +96,22 @@ func PlanWorkspace(claimDir string, acq protocol.ClaimAcquireBody) (*Workspace, 
 			return nil, fmt.Errorf("workspace: repository %s twice", r.Repo.FullName)
 		}
 		aliases[r.Alias], repos[repoKey(r.Repo)] = true, true
-		w.Members = append(w.Members, Member{Alias: r.Alias, Repo: r.Repo, SHA: r.Sha, Token: r.RepoToken, Dir: filepath.Join(w.Root, r.Alias)})
+		w.Members = append(w.Members, Member{Alias: r.Alias, Repo: r.Repo, SHA: r.Sha, Token: deref(r.RepoToken), HubSource: FromHub(r.RepoSource), Dir: filepath.Join(w.Root, r.Alias)})
 	}
 	return w, nil
 }
 
 func repoKey(r protocol.RepoRef) string {
 	return string(r.Provider) + "\x00" + strings.TrimRight(r.APIBase, "/") + "\x00" + strings.ToLower(r.FullName)
+}
+
+// FromHub reports whether a repository's code comes from the hub
+// (repoSource "hub", feature hubSource) rather than from its forge.
+func FromHub(source *string) bool { return source != nil && *source == "hub" }
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

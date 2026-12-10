@@ -57,6 +57,7 @@ Imports these Runtime modules:
 - [`apps/runtime-cell/internal/gitsource`](../../internal/gitsource/AGENTS.md)
 - [`apps/runtime-cell/internal/hostcheck`](../../internal/hostcheck/AGENTS.md)
 - [`apps/runtime-cell/internal/hubprotocol`](../../internal/hubprotocol/AGENTS.md)
+- [`apps/runtime-cell/internal/hubsource`](../../internal/hubsource/AGENTS.md)
 - [`apps/runtime-cell/internal/injector`](../../internal/injector/AGENTS.md)
 - [`apps/runtime-cell/internal/isolation`](../../internal/isolation/AGENTS.md)
 - [`apps/runtime-cell/internal/isolation/vmsnap`](../../internal/isolation/vmsnap/AGENTS.md)

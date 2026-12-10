@@ -278,10 +278,11 @@ type ClaimAcquireBodyIdentity struct {
 }
 
 type ClaimAcquireBodyReposItem struct {
-	Alias     string  `json:"alias"`
-	Repo      RepoRef `json:"repo"`
-	Sha       string  `json:"sha"`
-	RepoToken string  `json:"repoToken"`
+	Alias      string  `json:"alias"`
+	Repo       RepoRef `json:"repo"`
+	Sha        string  `json:"sha"`
+	RepoToken  *string `json:"repoToken,omitempty"`
+	RepoSource *string `json:"repoSource,omitempty"`
 }
 
 type ClaimAcquireBodyEnvironmentBindingsItemConsumer string
@@ -350,7 +351,8 @@ type ClaimAcquireBody struct {
 	Sha                 string                                    `json:"sha"`
 	Consumer            Consumer                                  `json:"consumer"`
 	Repo                RepoRef                                   `json:"repo"`
-	RepoToken           string                                    `json:"repoToken"`
+	RepoToken           *string                                   `json:"repoToken,omitempty"`
+	RepoSource          *string                                   `json:"repoSource,omitempty"`
 	Expose              []Expose                                  `json:"expose"`
 	HardExpiresAt       string                                    `json:"hardExpiresAt"`
 	LeaseExpiresAt      *string                                   `json:"leaseExpiresAt,omitempty"`

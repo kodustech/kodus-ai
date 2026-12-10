@@ -66,6 +66,7 @@ Imports these Runtime modules:
 - [`apps/runtime-cell/internal/guest`](../guest/AGENTS.md)
 - [`apps/runtime-cell/internal/hubclient`](../hubclient/AGENTS.md)
 - [`apps/runtime-cell/internal/hubprotocol`](../hubprotocol/AGENTS.md)
+- [`apps/runtime-cell/internal/hubsource`](../hubsource/AGENTS.md)
 - [`apps/runtime-cell/internal/isolation`](../isolation/AGENTS.md)
 - [`apps/runtime-cell/internal/isolation/vmsnap`](../isolation/vmsnap/AGENTS.md)
 - [`apps/runtime-cell/internal/kodyexec`](../kodyexec/AGENTS.md)

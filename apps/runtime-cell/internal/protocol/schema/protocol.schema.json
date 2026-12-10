@@ -554,6 +554,10 @@
           "minLength": 1,
           "maxLength": 8192
         },
+        "repoSource": {
+          "type": "string",
+          "const": "hub"
+        },
         "expose": {
           "maxItems": 64,
           "type": "array",
@@ -832,13 +836,16 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 8192
+              },
+              "repoSource": {
+                "type": "string",
+                "const": "hub"
               }
             },
             "required": [
               "alias",
               "repo",
-              "sha",
-              "repoToken"
+              "sha"
             ],
             "additionalProperties": false
           }
@@ -1071,7 +1078,6 @@
         "sha",
         "consumer",
         "repo",
-        "repoToken",
         "expose",
         "hardExpiresAt"
       ],

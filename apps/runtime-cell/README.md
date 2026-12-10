@@ -37,6 +37,7 @@ Control side (the agent and what it talks to):
 - `dedup`: at-most-once execution of steps, by `stepId`, for an hour.
 - `enrollment`: the cell's key and short client certificate (register, renew, `CertHolder`, `Renewer`).
 - `tarball`: download through the Git API, extraction in a child with no network, token revocation on every path.
+- `hubsource`: a claim's code from the hub instead of the forge (`claim.acquire` `repoSource: 'hub'`, feature `hubSource`): the commit's tarball over a WebSocket on `/cells/source` with the cell's mTLS identity, no token.
 - `gitsource`: tarball URLs built from validated parts on the one configured Git API, and token revocation.
 - `transport`: commands to a machine (a local directory for the fake driver; `Compose` for a driver that boots the checkout itself, where exec runs in the service container's working directory).
 - `kodyexec`: the command runner behind every driver's exec.
@@ -201,7 +202,7 @@ Not implemented yet:
 4. **Prepare** (each phase logs `claim.phase`):
    1. the claim network;
    2. the workload and observer machines (a PR side's workload is tainted: never baked, snapshotted or pooled);
-   3. the tarball at the SHA, extracted in a no-network child (links, devices, `..` and `.git` refused), then the download token revoked. A claim of several repositories (`claim.acquire` `repos`, only on a cell that announces `workspace`: one whose driver boots the compose project, docker-gvisor) is laid out as `claim/ws/<alias>/`, its own repository under its short name, each fetched at its commit with its own token; every token is revoked, a fetched one after extraction and the others when the preparation ends. The sandbox root is `ws/`, the compose project and the recipe are `ws/<primary>`, and a build context or bind may name `../<alias>`, never what is outside `ws/` (`sandbox.Options.Root`). Mirror pins are read over `ws/`. A claim of one repository keeps `claim/repo`;
+   3. the tarball at the SHA, extracted in a no-network child (links, devices, `..` and `.git` refused), then the download token revoked. A claim of several repositories (`claim.acquire` `repos`, only on a cell that announces `workspace`: one whose driver boots the compose project, docker-gvisor) is laid out as `claim/ws/<alias>/`, its own repository under its short name, each fetched at its commit with its own token (or from the hub by its alias, the claim's own as `primary`, when the claim says `repoSource: 'hub'`: no token to check or revoke); every token is revoked, a fetched one after extraction and the others when the preparation ends. The sandbox root is `ws/`, the compose project and the recipe are `ws/<primary>`, and a build context or bind may name `../<alias>`, never what is outside `ws/` (`sandbox.Options.Root`). Mirror pins are read over `ws/`. A claim of one repository keeps `claim/repo`;
    4. the default branch's recipe written over the PR's copy;
    5. the upload (local-docker boots here);
    6. `ComposeBooter.Up` (docker-gvisor), with the claim's policy already pushed: a build fetches through the proxy during Up;

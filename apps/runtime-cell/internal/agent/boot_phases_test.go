@@ -78,8 +78,8 @@ func TestABootPhaseNeverCarriesAClaimSecret(t *testing.T) {
 	h := newHarness(t, func(c *Config) { c.Parts.BootTimes, c.Parts.BootPhases = drv, drv })
 	h.a.accepts = protocol.Accepted(&protocol.AckBody{Accepts: []string{protocol.FeatureBootPhases}})
 	acq := protocol.ClaimAcquireBody{
-		ImageID: "img-acq", Expose: []protocol.Expose{}, RepoToken: own,
-		Repos: []protocol.ClaimAcquireBodyReposItem{{Alias: "api", Repo: protocol.RepoRef{FullName: "acme/api"}, Sha: strings.Repeat("a", 40), RepoToken: other}},
+		ImageID: "img-acq", Expose: []protocol.Expose{}, RepoToken: ptr(own),
+		Repos: []protocol.ClaimAcquireBodyReposItem{{Alias: "api", Repo: protocol.RepoRef{FullName: "acme/api"}, Sha: strings.Repeat("a", 40), RepoToken: ptr(other)}},
 	}
 	c := claims.New("claim-1", acq, h.a.log, h.clk.Now())
 	for _, phases := range [][]protocol.BootPhase{h.a.readyBody(c).Timing.Phases, h.a.bootPhases(c)} {

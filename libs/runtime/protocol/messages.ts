@@ -152,7 +152,14 @@ export const ClaimRepoSchema = z.strictObject({
     alias: z.string().regex(REPOSITORY_ALIAS_PATTERN),
     repo: RepoRefSchema,
     sha: z.string().regex(/^[0-9a-f]{40}$/),
-    repoToken: z.string().min(1).max(8_192),
+    // Exactly one of repoToken (the cell downloads from the forge) and
+    // repoSource 'hub' (the cell downloads the tarball the hub holds,
+    // feature hubSource: an org's personal token never leaves the product).
+    repoToken: z.string().min(1).max(8_192).optional(),
+    repoSource: z.literal('hub').optional(),
+}).refine((r) => (r.repoToken === undefined) !== (r.repoSource === undefined), {
+    message: 'a repository has a download token or the hub source, exactly one',
+    path: ['repoToken'],
 });
 export type ClaimRepo = z.infer<typeof ClaimRepoSchema>;
 
@@ -477,6 +484,10 @@ export const CELL_FEATURES = [
     // the probe never runs: the hub sends a form grant only to a cell that names this (evidenceRequestFor) and leaves
     // it out otherwise; a PUT grant goes either way. At the end, like the features before it.
     'uploadForm',
+    // claim.acquire repoSource 'hub' (and repos[].repoSource): the cell downloads the commit's tarball from the hub
+    // (/cells/source on its mTLS identity) and gets no download token. The hub sends it only to a cell that names this
+    // and refuses the claim otherwise (source_unavailable). At the end, like the features before it.
+    'hubSource',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -1070,7 +1081,12 @@ export const MessageBodySchemas = {
         consumer: z.enum(CLAIM_CONSUMERS),
         repo: RepoRefSchema,
         // Download token for this repo only, 1 h, contents:read (ADR-002, ADR-052).
-        repoToken: z.string().min(1).max(8_192),
+        // Exactly one of repoToken and repoSource.
+        repoToken: z.string().min(1).max(8_192).optional(),
+        // Feature hubSource: the cell downloads the commit's tarball from the
+        // hub (/cells/source on its mTLS identity) instead of the forge, for an
+        // org whose only credential is a personal token the product keeps.
+        repoSource: z.literal('hub').optional(),
         expose: ExposeListSchema,
         hardExpiresAt: z.iso.datetime(),
         // The lease the hub keeps for this claim (LEASE_TTL_MINUTES of its
@@ -1160,6 +1176,9 @@ export const MessageBodySchemas = {
     }).refine((b) => claimReposError(b.repos) === undefined, {
         message: 'each repository of a claim has its own alias',
         path: ['repos'],
+    }).refine((b) => (b.repoToken === undefined) !== (b.repoSource === undefined), {
+        message: 'a claim has a download token or the hub source, exactly one',
+        path: ['repoToken'],
     }),
     // A code sandbox (feature sandbox): the claim's network and one tool
     // container with an empty /workspace, under the claim's lease and

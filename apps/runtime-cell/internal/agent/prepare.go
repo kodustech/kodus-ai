@@ -10,6 +10,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/checkout"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/hubsource"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/lease"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/tarball"
@@ -242,8 +243,11 @@ func (p *preparation) code() error {
 	p.repo = filepath.Join(dir, "repo")
 	p.root = p.repo
 	p.phases.started("fetch")
-	p.markFetched(acq.RepoToken)
-	st, err := tarball.FetchExtractRevoke(p.ctx, tarball.FetchOptions{URL: url, Token: acq.RepoToken, Dest: p.repo, WorkDir: dir, Extractor: a.cfg.Extractor, Revoker: a.cfg.Revoker})
+	token := ""
+	if acq.RepoToken != nil {
+		token = *acq.RepoToken
+	}
+	st, err := p.fetchRepo(url, token, checkout.FromHub(acq.RepoSource), hubsource.PrimaryRepo, p.repo, dir)
 	if err != nil {
 		// The extractor refused an entry of the repository (a link out of it, a
 		// .git entry): the repository's to change, not a retry.
