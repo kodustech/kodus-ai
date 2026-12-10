@@ -258,13 +258,26 @@ async function jest(specs) {
             '--runTestsByPath',
             ...specs,
         ],
-        { API_NODE_ENV: 'test' },
+        {
+            API_NODE_ENV: 'test',
+            // jest.config.ts loads only with it (pnpm run test sets it).
+            NODE_OPTIONS:
+                `${process.env.NODE_OPTIONS ?? ''} --experimental-vm-modules`.trim(),
+        },
     );
     const out = `${r.stdout}\n${r.stderr}`;
     const failed = [...out.matchAll(/^\s+● (.+)$/gm)].map((m) =>
         m[1].replace(/\s+/g, ' ').trim(),
     );
-    const tally = (out.match(/^Tests:.*$/m) || ['Tests: ?'])[0];
+    const tally = (out.match(/^Tests:.*$/m) || [])[0];
+    // A jest that ran no test (a config it could not load) proves nothing.
+    if (!tally) {
+        return {
+            red: false,
+            measured: false,
+            summary: `jest ran no test: ${(out.match(/^.*Error.*$/m) || ['no output'])[0].trim()}`,
+        };
+    }
     return {
         red: r.status !== 0,
         measured: true,
