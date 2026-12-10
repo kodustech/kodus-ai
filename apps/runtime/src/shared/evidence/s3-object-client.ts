@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 
-import { EMPTY_SHA256, sha256Hex, signRequest } from '@libs/runtime/contracts/sigv4';
+import { EMPTY_SHA256, sha256Hex, signRequest, UNSIGNED_PAYLOAD } from '@libs/runtime/contracts/sigv4';
 import { EVIDENCE_S3_STAGING, s3ObjectLocation, type S3EvidenceConfig } from '@libs/runtime/contracts/evidence-s3';
 
 // The few S3 calls the runtime-worker makes on its evidence bucket, signed
@@ -43,7 +43,12 @@ export class S3ObjectClient {
         private readonly opts: { fetch?: Fetch; timeoutMs?: number; now?: () => Date } = {},
     ) {}
 
-    private async call(op: string, method: string, objectKey: string, init: { headers?: Record<string, string>; body?: Buffer; query?: Record<string, string> } = {}): Promise<Response> {
+    private async call(
+        op: string,
+        method: string,
+        objectKey: string,
+        init: { headers?: Record<string, string>; body?: Buffer; query?: Record<string, string>; stream?: ReadableStream<Uint8Array>; timeoutMs?: number } = {},
+    ): Promise<Response> {
         const loc = s3ObjectLocation(this.cfg, objectKey);
         const signed = signRequest({
             method,
@@ -53,15 +58,17 @@ export class S3ObjectClient {
             region: this.cfg.region,
             credentials: this.cfg.credentials,
             now: this.opts.now?.() ?? new Date(),
-            payloadHash: init.body ? sha256Hex(init.body) : EMPTY_SHA256,
+            // A streamed body is not hashed before it is sent (it may be 2 GiB): S3 takes an unsigned payload over TLS.
+            payloadHash: init.stream ? UNSIGNED_PAYLOAD : init.body ? sha256Hex(init.body) : EMPTY_SHA256,
         });
         const res = await (this.opts.fetch ?? fetch)(signed.url, {
             method,
             headers: signed.headers,
             ...(init.body ? { body: new Uint8Array(init.body) } : {}),
+            ...(init.stream ? { body: init.stream, duplex: 'half' } : {}),
             redirect: 'manual',
-            signal: AbortSignal.timeout(this.opts.timeoutMs ?? 30_000),
-        }).catch((e: Error) => {
+            signal: AbortSignal.timeout(init.timeoutMs ?? this.opts.timeoutMs ?? 30_000),
+        } as RequestInit).catch((e: Error) => {
             throw new S3RequestError(op, 0, e.name === 'TimeoutError' ? 'Timeout' : 'NetworkError');
         });
         return res;
@@ -110,6 +117,34 @@ export class S3ObjectClient {
         const body = Buffer.from(await res.arrayBuffer());
         if (opts.maxBytes !== undefined && body.length > opts.maxBytes) throw new S3RequestError('get', 413, 'TooLarge');
         return { ...head, contentLength: body.length, body };
+    }
+
+    /**
+     * The object's body as a stream, or null when there is none; past `maxBytes` (its stated length) it is refused
+     * unread. The caller reads or cancels the body, and bounds what it reads itself.
+     */
+    async getStream(objectKey: string, opts: { maxBytes?: number; timeoutMs?: number } = {}): Promise<{ contentLength: number; body: ReadableStream<Uint8Array> } | null> {
+        const res = await this.call('get', 'GET', objectKey, opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {});
+        if (res.status === 404) {
+            await S3ObjectClient.discard(res);
+            return null;
+        }
+        if (!res.ok) return S3ObjectClient.fail('get', res);
+        const contentLength = Number(res.headers.get('content-length') ?? '-1');
+        if (opts.maxBytes !== undefined && contentLength > opts.maxBytes) {
+            await S3ObjectClient.discard(res);
+            throw new S3RequestError('get', 413, 'TooLarge');
+        }
+        if (!res.body) throw new S3RequestError('get', res.status, 'NoBody');
+        return { contentLength, body: res.body };
+    }
+
+    /** One PUT of a body of known length read as it is sent (a single PUT takes up to 5 GiB). */
+    async putStream(objectKey: string, body: ReadableStream<Uint8Array>, contentLength: number, contentType: string, opts: { timeoutMs?: number } = {}): Promise<void> {
+        const headers = { 'content-type': contentType, 'content-length': String(contentLength) };
+        const res = await this.call('put', 'PUT', objectKey, { headers, stream: body, ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) });
+        if (!res.ok) return S3ObjectClient.fail('put', res);
+        await S3ObjectClient.discard(res);
     }
 
     async put(objectKey: string, body: Buffer, contentType: string, meta: Record<string, string> = {}): Promise<void> {

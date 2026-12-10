@@ -1,3 +1,4 @@
+import type { SourceStager } from '../env/source-stager';
 import type { SealedEnvironmentBindings } from '@libs/runtime/contracts/environment-bindings';
 import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
 import { randomUUID } from 'crypto';
@@ -143,6 +144,8 @@ export function hubEnvironments(
     isolationMinimum?: IsolationMinimum,
     /** Lowercase `owner/repo` names whose claims ask `vm` isolation (RUNTIME_MICROVM_REPOS). */
     microvmRepos: readonly string[] = [],
+    /** Where a repository whose token is a source ticket is staged for the hub (absent: such a claim is blocked). */
+    sources?: SourceStager,
 ) {
     const health = setups ? healthOfSetup(setups) : undefined;
     return (ctx: EnvironmentContext): EnvironmentRuntime =>
@@ -165,6 +168,7 @@ export function hubEnvironments(
             ...(preferCell ? { preferCell } : {}),
             ...(health ? { health } : {}),
             ...(evidenceReads ? { evidenceReads } : {}),
+            ...(sources ? { sources } : {}),
         });
 }
 

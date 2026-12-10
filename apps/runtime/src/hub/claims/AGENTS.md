@@ -42,6 +42,7 @@ Everything the runtime-hub does with a claim: acquire, the cell's outcome, relea
 - A new step kind: `StepDispatcher` (its `StepKind`, refusal codes), the protocol first.
 - A new refusal before admission: `ClaimService.refusalBeforeAdmission`, with a blocker card in `libs/runtime/blockers/catalog.ts` when users see it.
 
+- `claim.acquire repoSource 'hub'` (feature `hubSource`): the worker sends `repoSource { kind: 'hub', key }` (and per member in `repos`) in place of a token, for an org whose forge token stays in the product. `refusalBeforeAdmission` refuses it with `source_unavailable` on a cell without the feature ("the cell is too old to download from the hub") or a key that is not this claim's (`isSourceKeyOf`); `sendAndAwaitReady` records the keys (`markClaimSourceKeys`) before the frame, which carries `repoSource: 'hub'` and neither the token nor the key (`cell-hub.hub-source.spec.ts`).
 - `claim.acquire skipBake` (a base built cold, `claim.service.ts`): sent only to a cell that names `skipBake`, with no shared images; any other cell gets the blocker `skip_bake_unsupported` before anything is recorded or sent.
 
 ## Tests
@@ -60,6 +61,7 @@ Imports these Runtime modules:
 - [`apps/runtime/src/hub/gateway`](../gateway/AGENTS.md)
 - [`apps/runtime/src/shared`](../../shared/AGENTS.md)
 - [`apps/runtime/src/shared/admission`](../../shared/admission/AGENTS.md)
+- [`apps/runtime/src/shared/evidence`](../../shared/evidence/AGENTS.md)
 - [`apps/runtime/src/shared/observability`](../../shared/observability/AGENTS.md)
 - [`libs/runtime/api/domain`](../../../../../libs/runtime/api/domain/AGENTS.md)
 - [`libs/runtime/contracts`](../../../../../libs/runtime/contracts/AGENTS.md)

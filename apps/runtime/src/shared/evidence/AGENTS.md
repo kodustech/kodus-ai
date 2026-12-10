@@ -6,7 +6,8 @@ The evidence object store of a Run: where each step's output and the cells' arti
 - The port: `file-evidence-store.ts` `EvidenceStore` (`put`, `get`, `deletePrefix`, optional `takeUpload`), `TakenUpload`, `canonicalEvidenceKey` (the exact five-part key or `InvalidEvidenceKeyError`) and `canonicalEvidencePrefix` (`{orgId}/` or `{orgId}/{runId}/`, never empty or wide). `deletePrefix` is the organization purge's delete of its evidence: the file store removes the directory, S3 lists and deletes the prefix and its `.uploads/` staging twin.
 - The local volume adapter: `file-evidence-store.ts` `FileEvidenceStore` (one file per key, 0600 under 0700 directories, a metadata sidecar) and its retention `sweep` (`EVIDENCE_RETENTION_DAYS`).
 - The S3 adapter: `s3-evidence-store.ts` `S3EvidenceStore`, also the `EvidencePresigner` of grants and reads; `takeUpload` checks a cell's staging object (type, size, ETag) and commits it, or a redacted text, to the evidence key.
-- The S3 calls: `s3-object-client.ts` `S3ObjectClient` (`head`, `get`, `put`, `copy`, `delete`, `list` (ListObjectsV2) and `deleteMany` (DeleteObjects, for the purge), and `createBucket`, `putEvidenceLifecycle` for setup) signed with SigV4 over `fetch`, no SDK; `S3RequestError` names the operation and status only.
+- Source objects (`source-objects.ts`): `sourceObjectKey`, `isSourceKeyOf`, `HubSourceSchema`, `SOURCE_MAX_BYTES` (2 GiB), `SOURCE_PRIMARY`: the key of a claim's repository tarball the worker stages and the hub's source relay reads, in the same bucket and prefix as the evidence. They are not evidence keys and no evidence read signs them; they go with the bucket's lifecycle rule.
+- The S3 calls: `s3-object-client.ts` `S3ObjectClient` (`head`, `get`, `getStream` and `putStream` (an unsigned payload of stated length, for the source tarballs), `put`, `copy`, `delete`, `list` (ListObjectsV2) and `deleteMany` (DeleteObjects, for the purge), and `createBucket`, `putEvidenceLifecycle` for setup) signed with SigV4 over `fetch`, no SDK; `S3RequestError` names the operation and status only.
 
 ## Does not own
 - Signing grants and the HTTP server cells PUT to: `apps/runtime/src/worker/evidence/`.
@@ -33,7 +34,7 @@ The evidence object store of a Run: where each step's output and the cells' arti
 
 ## Module map
 
-Files (4, tests apart): `file-evidence-store.ts`, `s3-evidence-store.ts`, `s3-object-client.ts`, `testing.ts`
+Files (5, tests apart): `file-evidence-store.ts`, `s3-evidence-store.ts`, `s3-object-client.ts`, `source-objects.ts`, `testing.ts`
 
 Imports these Runtime modules:
 
@@ -42,6 +43,10 @@ Imports these Runtime modules:
 Imported by:
 
 - [`apps/runtime/src/e2e`](../../e2e/AGENTS.md)
+- [`apps/runtime/src/hub`](../../hub/AGENTS.md)
+- [`apps/runtime/src/hub/claims`](../../hub/claims/AGENTS.md)
+- [`apps/runtime/src/hub/gateway`](../../hub/gateway/AGENTS.md)
+- [`apps/runtime/src/hub/http`](../../hub/http/AGENTS.md)
 - [`apps/runtime/src/worker`](../../worker/AGENTS.md)
 - [`apps/runtime/src/worker/commands`](../../worker/commands/AGENTS.md)
 - [`apps/runtime/src/worker/dbos`](../../worker/dbos/AGENTS.md)

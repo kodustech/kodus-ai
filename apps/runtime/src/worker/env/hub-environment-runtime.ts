@@ -30,6 +30,9 @@ import { evidenceReadUrl, type EvidenceUploads } from '../run/run-evidence';
 import { canonicalEvidenceKey } from '../../shared/evidence/file-evidence-store';
 import { degrade, settled } from '../../shared/observability/degrade';
 import type { SecretOpener } from '../secrets/sealed-tokens';
+import { isSourceTicket } from '@libs/runtime/run/source-ticket';
+import { type HubSource, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
+import type { SourceStager } from './source-stager';
 
 // EnvironmentRuntime over the hub (docs §1b "Do worker ao hub"): the worker
 // finds the replica that holds the cell in the cell directory and calls its
@@ -276,6 +279,11 @@ export interface HubRunContext {
     health?: (organizationId: string, environmentId: string) => Promise<EnvironmentHealth>;
     /** Where a cell reads evidence objects (the store its upload grants go to): absent, an upload is upload_unavailable. */
     evidenceReads?: EvidenceUploads;
+    /**
+     * Where a repository whose token is a source ticket is staged for the hub (source-stager.ts): absent (no S3
+     * store or no product URL), such a claim is blocked source_unavailable.
+     */
+    sources?: SourceStager;
 }
 
 /**
@@ -416,6 +424,23 @@ function workspaceTokenMissing(alias: string, side: string): Blocked {
     return { status: 'blocked', blockers: [blocker] };
 }
 
+/** A source ticket that could not be turned into a source object: nothing is sent, and the blocker says why (never the ticket). */
+export function sourceUnavailable(repo: string, why: string, member = repo !== SOURCE_PRIMARY): Blocked {
+    const blocker: Blocker = {
+        kind: 'platform',
+        signature: 'source_unavailable',
+        message: `the source of ${repo} could not be prepared: ${why}; the claim was not started`,
+        ...(member ? { alias: repo } : {}),
+    };
+    return { status: 'blocked', blockers: [blocker] };
+}
+
+/** How the cell gets one repository's code: the forge with a token, or the hub's object (repoSource). */
+type RepoFetch = { repoToken: string } | { repoSource: HubSource };
+/** A member repository as the hub's acquire route takes it. */
+type AcquireRepo = Omit<ClaimRepo, 'repoToken' | 'repoSource'> & RepoFetch;
+type ClaimFetch = { repo: RepoRef; repos?: AcquireRepo[] } & RepoFetch;
+
 /** The primary's alias is not the one the cell gives its directory: the members' `../<alias>` paths would not meet. */
 function workspacePrimaryAlias(alias: string, fullName: string): Blocked {
     const blocker: Blocker = {
@@ -503,7 +528,7 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
                     await new Promise<void>((resolve) => setTimeout(resolve, 500));
                 }
             }
-            const fetch = this.fetchOf(req);
+            const fetch = await this.fetchOf(req);
             if ('status' in fetch) return fetch;
             try {
                 const outcome = await this.hub.post<Claim | Blocked>(url, `/internal/cells/${encodeURIComponent(ticket.cellId)}/acquire`, { ...wireOf(req), ...(environmentBindings.length ? { environmentBindings } : {}), ...(ticket.size ? { size: ticket.size } : {}), admission: ticket, expose: this.run.expose, ...fetch }, this.run.correlationId, timeoutMs);
@@ -542,7 +567,7 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         });
         if (!cell) throw new NoCellConnectedError('no cell is connected for this organization');
         if (isCellRefusal(cell)) return capacityBlocked(cell);
-        const fetch = this.fetchOf(req);
+        const fetch = await this.fetchOf(req);
         if ('status' in fetch) return fetch;
         const size = sizeOnOwnHost(req, cell);
         return this.hub.post(
@@ -582,19 +607,37 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         return rows;
     }
 
-    private fetchOf(req: AcquireRequest): { repo: RepoRef; repoToken: string; repos?: ClaimRepo[] } | Blocked {
+    private async fetchOf(req: AcquireRequest): Promise<ClaimFetch | Blocked> {
         const ws = this.run.workspace;
+        const claimId = claimIdFor(req.organizationId, req.idempotencyKey);
+        // A source ticket (an org's personal token stays in the product) becomes an object the hub serves the cell.
+        const via = async (token: string, sha: string, repo: string, member = false): Promise<RepoFetch | Blocked> => {
+            if (!isSourceTicket(token)) return { repoToken: token };
+            if (!this.run.sources) return sourceUnavailable(repo, 'no source store', member);
+            // The hub keeps a claim's objects by `primary` and by alias: a member may not take the primary's name.
+            if (repo === SOURCE_PRIMARY && member) return sourceUnavailable(repo, `the alias ${SOURCE_PRIMARY} is the claim's own repository's`, member);
+            const staged = await this.run.sources.stage({ ticket: token, sha, organizationId: req.organizationId, claimId, repo });
+            return 'failed' in staged ? sourceUnavailable(repo, staged.failed, member) : { repoSource: { kind: 'hub', key: staged.key } };
+        };
         if (!ws) {
             const sealed = req.ref?.side === 'pr' && this.run.sealedPrRepoToken ? this.run.sealedPrRepoToken : this.run.sealedRepoToken;
-            return { repo: this.run.repo, repoToken: this.secrets.open(sealed, this.run.tokenBinding) };
+            const primary = await via(this.secrets.open(sealed, this.run.tokenBinding), req.ref.sha, SOURCE_PRIMARY);
+            return 'status' in primary ? primary : { repo: this.run.repo, ...primary };
         }
         const side = workspaceSideOf(req.ref.side);
         // The cell lays the primary out under the alias of its name (repositoryAliasOf), which the protocol does not carry.
         if (ws.members.length && repositoryAliasOf(ws.primary.fullName) !== ws.primary.alias) return workspacePrimaryAlias(ws.primary.alias, ws.primary.fullName);
         for (const r of [ws.primary, ...ws.members]) if (!r[side].sealedToken) return workspaceTokenMissing(r.alias, side);
         const open = (sealed: string | undefined) => this.secrets.open(sealed!, this.run.tokenBinding);
-        const repos = ws.members.map((m): ClaimRepo => ({ alias: m.alias, repo: { ...this.run.repo, fullName: m.fullName }, sha: m[side].sha, repoToken: open(m[side].sealedToken) }));
-        return { repo: { ...this.run.repo, fullName: ws.primary.fullName }, repoToken: open(ws.primary[side].sealedToken), ...(repos.length ? { repos } : {}) };
+        const primary = await via(open(ws.primary[side].sealedToken), ws.primary[side].sha, SOURCE_PRIMARY);
+        if ('status' in primary) return primary;
+        const repos: AcquireRepo[] = [];
+        for (const m of ws.members) {
+            const got = await via(open(m[side].sealedToken), m[side].sha, m.alias, true);
+            if ('status' in got) return got;
+            repos.push({ alias: m.alias, repo: { ...this.run.repo, fullName: m.fullName }, sha: m[side].sha, ...got });
+        }
+        return { repo: { ...this.run.repo, fullName: ws.primary.fullName }, ...primary, ...(repos.length ? { repos } : {}) };
     }
 
     /**

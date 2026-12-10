@@ -24,6 +24,8 @@ import { PgSnapshotPlacements } from '../shared/persistence/snapshot-placements'
 import { PullRequestSessions } from './sandbox/pr-sessions';
 import { type EvidenceStore, FileEvidenceStore } from '../shared/evidence/file-evidence-store';
 import { S3EvidenceStore } from '../shared/evidence/s3-evidence-store';
+import { S3ObjectClient } from '../shared/evidence/s3-object-client';
+import { ProductSourceStager, type SourceStager } from './env/source-stager';
 import { PgDistributedLocks } from '../shared/persistence/locks';
 import { PgCommandStore } from '../shared/persistence/pg-command-store';
 import { ORGANIZATION_PURGE_STORE, PgOrganizationPurgeStore } from '../shared/persistence/organization-purge';
@@ -92,6 +94,18 @@ const logger = new Logger('RuntimeWorker');
  * The runtime-worker: the broker consumer, the DBOS engine and the evidence
  * server, wired from one validated WorkerConfig (no import-time side effects).
  */
+
+/**
+ * The source stager of repositories whose token is a source ticket: the product redeems it (RUNTIME_LLM_GATEWAY_URL) and
+ * the object goes to the Runtime S3 bucket the hub reads. Without both, such a claim is blocked source_unavailable.
+ */
+function sourceStagerOf(config: WorkerConfig): SourceStager | undefined {
+    const s3 = config.evidence.s3;
+    if (!s3 || !config.llmGatewayUrl) return undefined;
+    const logger = new Logger('SourceStager');
+    return new ProductSourceStager({ productBaseUrl: config.llmGatewayUrl, s3: new S3ObjectClient(s3), prefix: s3.prefix, log: (fields) => logger.warn(fields) });
+}
+
 @Module({})
 export class RuntimeWorkerModule implements OnApplicationShutdown {
     constructor(
@@ -227,7 +241,7 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                         const environment =
                             config.envDriver === 'fake'
                                 ? await fakeEnvironments() // dev only: the production image refuses RUNTIME_ENV_DRIVER=fake
-                                : hubEnvironments(hub, secrets, config.git, poolCellOf(setups), setups, evidenceUploads, config.isolationMinimum, config.microvmRepos);
+                                : hubEnvironments(hub, secrets, config.git, poolCellOf(setups), setups, evidenceUploads, config.isolationMinimum, config.microvmRepos, sourceStagerOf(config));
                         return new RunDependenciesFactory({
                             environment,
                             allowUnrenewedClaims: config.envDriver === 'fake',

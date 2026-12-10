@@ -113,6 +113,10 @@ export class CellHub {
     cellHoldsSecretClaim(cellId: string): Promise<boolean> {
         return this.store.cellHoldsSecretClaim(cellId);
     }
+    /** The source relay's admission: the object key of a repository of a claim this cell holds live, or null. */
+    claimSourceKey(cellId: string, claimId: string, repo: string): Promise<string | null> {
+        return this.store.claimSourceKey(cellId, claimId, repo);
+    }
 
     constructor(
         private readonly store: HubStore,

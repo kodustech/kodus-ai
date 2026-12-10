@@ -155,6 +155,15 @@ export class InMemoryHubStore implements HubStore {
     async cellHoldsSecretClaim(cellId: string) {
         return (await this.liveClaimsOfCell(cellId)).some((c) => this.secretClaims.has(c.claimId));
     }
+    readonly sourceKeys = new Map<string, Record<string, string>>();
+    async markClaimSourceKeys(claimId: string, keys: Record<string, string>) {
+        this.sourceKeys.set(claimId, { ...keys });
+    }
+    async claimSourceKey(cellId: string, claimId: string, repo: string) {
+        const live = (await this.liveClaimsOfCell(cellId)).some((c) => c.claimId === claimId);
+        const key = live ? this.sourceKeys.get(claimId)?.[repo] : undefined;
+        return key && Object.prototype.hasOwnProperty.call(this.sourceKeys.get(claimId), repo) ? key : null;
+    }
     async syncEvictedBuildStates(cellId: string, rows: EvictedBuildStateRow[]) {
         this.evictions.set(cellId, rows.map((r) => ({ ...r })));
     }

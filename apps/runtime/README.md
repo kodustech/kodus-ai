@@ -305,7 +305,7 @@ All config is read in one place, `shared/config.ts`:
 | `RUNTIME_LLM_GATEWAY_URL` | unset → recorded turns | `RUNTIME_LLM_FIXTURE` picks the recording. |
 | `RUNTIME_GIT_PROVIDER`, `RUNTIME_GIT_API_BASE` | github, api.github.com | Where the cell downloads tarballs. |
 | `RUNTIME_STREAM_STORE` | `postgres` | `file` keeps the shared volume (`RUNTIME_STREAM_DIR`). Hub (the API: `API_RUNTIME_STREAM_STORE`, `API_RUNTIME_STREAM_DIR`). |
-| `RUNTIME_EVIDENCE_STORE` | `file` | `s3` needs `RUNTIME_EVIDENCE_S3_*` (see [Evidence](#evidence)). Worker (the API: `API_RUNTIME_EVIDENCE_STORE`, `API_RUNTIME_EVIDENCE_S3_*`). |
+| `RUNTIME_EVIDENCE_STORE` | `file` | `s3` needs `RUNTIME_EVIDENCE_S3_*` (see [Evidence](#evidence)). Worker (the API: `API_RUNTIME_EVIDENCE_STORE`, `API_RUNTIME_EVIDENCE_S3_*`). The hub reads the same pair for the source relay (`/cells/source`): with `file`, a claim whose token is a source ticket (an org connected with a personal GitHub token) is blocked `source_unavailable`. |
 | `RUNTIME_EVIDENCE_DIR`, `_PORT`, `_SIGNING_SECRET` | unset | File store: evidence off without them. |
 
 The production image (`docker/Dockerfile` target `runtime-control-plane`, `RUNTIME_PRODUCTION_IMAGE=1`, `NODE_ENV=production`) refuses three dev switches:

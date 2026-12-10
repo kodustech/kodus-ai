@@ -239,6 +239,19 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         expect(await store.cellHoldsSecretClaim('cell-a')).toBe(false);
     });
 
+    it("serves a claim's source key only to its cell while the claim is live (source relay admission)", async () => {
+        const c = claim('bound');
+        await store.insertClaim(c);
+        expect(await store.claimSourceKey('cell-a', c.claimId, 'primary')).toBeNull();
+        await store.markClaimSourceKeys(c.claimId, { primary: 'sources/org/c/primary.tar.gz', billing: 'sources/org/c/billing.tar.gz' });
+        expect(await store.claimSourceKey('cell-a', c.claimId, 'primary')).toBe('sources/org/c/primary.tar.gz');
+        expect(await store.claimSourceKey('cell-a', c.claimId, 'billing')).toBe('sources/org/c/billing.tar.gz');
+        expect(await store.claimSourceKey('cell-a', c.claimId, 'ledger')).toBeNull();
+        expect(await store.claimSourceKey('cell-c', c.claimId, 'primary')).toBeNull();
+        await store.transitionClaim(c.claimId, ['bound'], 'released', { reason: 'released' });
+        expect(await store.claimSourceKey('cell-a', c.claimId, 'primary')).toBeNull();
+    });
+
     it('never rebinds a compromised claim: it keeps its cell and its violation', async () => {
         const c = claim('bound');
         await store.insertClaim(c);

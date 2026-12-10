@@ -4,7 +4,7 @@ import { Pool } from 'pg';
 import { FileRunStreamStore } from '@libs/runtime/run/adapters/file-run-stream.store';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
-import { loadRuntimeConfig, RUNTIME_CONFIG, RUNTIME_PG_POOL, RuntimeConfig } from '../shared/config';
+import { loadHubConfig, RUNTIME_CONFIG, RUNTIME_PG_POOL, RuntimeConfig } from '../shared/config';
 import { pgTransaction } from '../shared/persistence/cell-directory';
 import { PgHostPoolReader } from '../shared/persistence/host-pools';
 import { PgAdmissionStore } from '../shared/admission/pg-admission-store';
@@ -54,7 +54,7 @@ type ClaimSecretTokensAtStart = { tokens: OpenBaoClaimSecretTokens; stop(): void
 @Module({
     controllers: [PublicCellController, InternalController, FleetInternalController],
     providers: [
-        { provide: RUNTIME_CONFIG, useFactory: () => loadRuntimeConfig() },
+        { provide: RUNTIME_CONFIG, useFactory: () => loadHubConfig() },
         { provide: HUB_LOGGER, useFactory: () => new RuntimeLogger('runtime-hub') },
         {
             provide: RUNTIME_PG_POOL,

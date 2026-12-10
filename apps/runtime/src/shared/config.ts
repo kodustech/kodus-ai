@@ -127,6 +127,17 @@ export interface RuntimeConfig {
     previewTunnelUrl?: string;
     /** True in the production image (NODE_ENV=production or RUNTIME_PRODUCTION_IMAGE=1). */
     productionImage: boolean;
+    /**
+     * Hub only (loadHubConfig): the Runtime bucket (RUNTIME_EVIDENCE_STORE=s3, RUNTIME_EVIDENCE_S3_*) the source relay
+     * (/cells/source) reads a claim's repository tarball from. Absent: the relay refuses every request.
+     */
+    sourceStore?: S3EvidenceConfig;
+}
+
+/** The hub's config: the shared one, plus the store the worker stages source tarballs in when it is S3. */
+export function loadHubConfig(env: Env = process.env): RuntimeConfig {
+    const base = loadRuntimeConfig(env);
+    return (env.RUNTIME_EVIDENCE_STORE || 'file') === 's3' ? { ...base, sourceStore: loadS3EvidenceConfig(env, 'RUNTIME_') } : base;
 }
 
 export interface WorkerConfig extends RuntimeConfig {
