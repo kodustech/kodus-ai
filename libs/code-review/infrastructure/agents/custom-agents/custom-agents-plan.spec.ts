@@ -15,10 +15,20 @@ jest.mock('@libs/ee/configs/environment', () => {
 
 describe('isCustomAgentsReleaseAllowed', () => {
     const betaFeatures = process.env.BETA_FEATURES;
+    const alphaFeatures = process.env.ALPHA_FEATURES;
+
+    // ALPHA_FEATURES also opens betas: one set in the shell must not leak in.
+    beforeEach(() => {
+        delete process.env.ALPHA_FEATURES;
+    });
 
     afterEach(() => {
         environment.API_CLOUD_MODE = true;
-        delete process.env.ALPHA_FEATURES;
+        if (alphaFeatures === undefined) {
+            delete process.env.ALPHA_FEATURES;
+        } else {
+            process.env.ALPHA_FEATURES = alphaFeatures;
+        }
         if (betaFeatures === undefined) {
             delete process.env.BETA_FEATURES;
         } else {
@@ -74,6 +84,7 @@ describe('isCustomAgentsReleaseAllowed', () => {
 // What the review's config stage and Try it both ask before running an agent.
 describe('customAgentsBlockedBy', () => {
     const betaFeatures = process.env.BETA_FEATURES;
+    const alphaFeatures = process.env.ALPHA_FEATURES;
     const organizationAndTeamData = {
         organizationId: 'org-1',
         teamId: 'team-1',
@@ -92,10 +103,16 @@ describe('customAgentsBlockedBy', () => {
     beforeEach(() => {
         environment.API_CLOUD_MODE = false;
         delete process.env.BETA_FEATURES;
+        delete process.env.ALPHA_FEATURES;
     });
 
     afterEach(() => {
         environment.API_CLOUD_MODE = true;
+        if (alphaFeatures === undefined) {
+            delete process.env.ALPHA_FEATURES;
+        } else {
+            process.env.ALPHA_FEATURES = alphaFeatures;
+        }
         if (betaFeatures === undefined) {
             delete process.env.BETA_FEATURES;
         } else {
