@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { structuredPatch } = require('diff');
-const { SUGGESTIONS, KINDS, MULTI, KEEPS } = require('./sources');
+const { SUGGESTIONS, KINDS, MULTI, KEEPS, MERGED } = require('./sources');
 
 const DATASETS = path.join(__dirname, '../investigation/datasets');
 const OUT = path.join(__dirname, 'cases.json');
@@ -119,6 +119,21 @@ function build() {
             suggestions: [savedSuggestion(k.suggestion, k.stored)],
             changedFiles: changedFiles([[k.suggestion, k.edit]], { [k.suggestion]: s.edits[k.base] }),
             expected: { [`sugg-${k.suggestion}`]: k.stored },
+        });
+    }
+    for (const m of MERGED) {
+        const s = SUGGESTIONS[m.suggestion];
+        const before = fileAtHead(s.dataset, s.file);
+        const after = applyEdits(before, [...s.edits[m.edit], ...s.edits.untouched], `${m.id}`);
+        cases.push({
+            id: m.id,
+            checks: `${s.language} suggestion read after a base merge: ${KINDS[m.edit].checks}, with an unrelated merged-in change in the file`,
+            kind: kindOf(m.suggestion),
+            edit: `merged-${m.edit}`,
+            diffSource: 'contents',
+            suggestions: [savedSuggestion(m.suggestion)],
+            changedFiles: [{ filename: s.file, status: 'modified', patch: githubPatch(before, after) }],
+            expected: { [`sugg-${m.suggestion}`]: KINDS[m.edit].expected },
         });
     }
     return cases;

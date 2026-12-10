@@ -312,4 +312,20 @@ const KEEPS = [
     { id: 'keeps-partial-rb', checks: 'keeps a recorded partial when a later push leaves the code alone', suggestion: 'rb-embed-import', stored: 'partially_implemented', base: 'partial', edit: 'untouched' },
 ];
 
-module.exports = { SUGGESTIONS, KINDS, MULTI, KEEPS };
+// A push after a base-branch merge, read at the reviewed commit and at the
+// head (#2964): the file's diff carries the developer's change and, elsewhere
+// in the file, a change that came from the base branch (here the suggestion's
+// own "untouched" edit plays that part). The verdict must follow the
+// developer's change alone.
+const MERGED = [
+    { id: 'merged-ts-fixed', suggestion: 'ts-admin-or-owner', edit: 'fixed' },
+    { id: 'merged-ts-declined', suggestion: 'ts-admin-or-owner', edit: 'declined' },
+    { id: 'merged-py-fixed', suggestion: 'py-sender-keyerror', edit: 'fixed' },
+    { id: 'merged-py-declined', suggestion: 'py-sender-keyerror', edit: 'declined' },
+    { id: 'merged-java-different', suggestion: 'java-subgroups-null', edit: 'different' },
+    { id: 'merged-java-declined', suggestion: 'java-subgroups-null', edit: 'declined' },
+    { id: 'merged-rb-fixed', suggestion: 'rb-embed-import', edit: 'fixed' },
+    { id: 'merged-rb-declined', suggestion: 'rb-embed-import', edit: 'declined' },
+];
+
+module.exports = { SUGGESTIONS, KINDS, MULTI, KEEPS, MERGED };
