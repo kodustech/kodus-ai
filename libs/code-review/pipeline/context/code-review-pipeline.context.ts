@@ -345,6 +345,8 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     /** Shared pre-review result, including disabled and unavailable states. */
     riskAssessment?: RiskAssessmentResult;
     /** Intentional automatic skips, including reviews stopped before dispatch. */
+    /** Custom agents a run condition kept from starting: confirmed risk
+     *  (`risk-not-found`, …) or pull-request conditions (`condition N: …`). */
     customAgentRiskSkips?: Array<{ id: string; reason: string }>;
     /** Complete base-to-head diff; never filtered for incremental review or ignorePaths. */
     fullPrFiles?: FileChange[];

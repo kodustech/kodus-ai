@@ -114,6 +114,68 @@ const renderFiles = (scope: CustomAgent["scope"]) =>
         />,
     );
 
+describe("pull-request conditions", () => {
+    it("adds a title-or-description condition and clears the field when the last one goes", () => {
+        const change = jest.fn();
+        render(<InstructionsCard agent={agent} canEdit onChange={change} />);
+        fireEvent.click(screen.getByRole("button", { name: "Add condition" }));
+        expect(change.mock.calls[0][0](agent)).toEqual({
+            ...agent,
+            prConditions: [
+                {
+                    field: "title-or-description",
+                    operator: "contains",
+                    values: [],
+                },
+            ],
+        });
+    });
+
+    it("asks for a value before the condition can be saved, and removes it", () => {
+        const change = jest.fn();
+        const withEmpty: CustomAgent = {
+            ...agent,
+            prConditions: [
+                { field: "label", operator: "is-one-of", values: [] },
+            ],
+        };
+        render(
+            <InstructionsCard agent={withEmpty} canEdit onChange={change} />,
+        );
+        expect(screen.getByRole("alert")).toHaveTextContent(
+            "Condition 1 needs at least one value, or remove it.",
+        );
+        fireEvent.click(
+            screen.getByRole("button", { name: "Remove condition 1" }),
+        );
+        expect(change.mock.calls[0][0](withEmpty)).toEqual(agent);
+    });
+
+    it("lists the values of an existing condition", () => {
+        render(
+            <InstructionsCard
+                agent={{
+                    ...agent,
+                    prConditions: [
+                        {
+                            field: "title-or-description",
+                            operator: "contains",
+                            values: ["PF-"],
+                        },
+                    ],
+                }}
+                canEdit
+                onChange={jest.fn()}
+            />,
+        );
+        expect(screen.getAllByTestId("agent-pr-condition")).toHaveLength(1);
+        expect(screen.getByText("PF-")).toBeInTheDocument();
+        expect(
+            screen.getByText(/All conditions must match/),
+        ).toBeInTheDocument();
+    });
+});
+
 describe("FilesAndKnowledge", () => {
     it("explains that brackets and parentheses also match literally", () => {
         renderFiles({ include: ["src/app/(shop)/[id]/**"] });

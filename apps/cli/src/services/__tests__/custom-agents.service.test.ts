@@ -78,6 +78,51 @@ it('preserves a saved risk trigger when editing an unrelated field', () => {
     );
 });
 
+it('sets, keeps and clears pull-request conditions (#2974)', () => {
+    const saved = agent();
+    const withTicket = prepareAgentForSave(
+        applyAgentInput(saved, {
+            prConditions: [
+                'title-or-description contains PF-, PF',
+                'label IS-ONE-OF bug,hotfix',
+            ],
+        }),
+    );
+    expect(withTicket.prConditions).toEqual([
+        {
+            field: 'title-or-description',
+            operator: 'contains',
+            values: ['PF-', 'PF'],
+        },
+        { field: 'label', operator: 'is-one-of', values: ['bug', 'hotfix'] },
+    ]);
+    // Editing another field keeps the conditions a web save wrote.
+    expect(
+        prepareAgentForSave(
+            applyAgentInput(withTicket, { instructions: 'Updated' }),
+        ).prConditions,
+    ).toEqual(withTicket.prConditions);
+    expect(
+        prepareAgentForSave(
+            applyAgentInput(withTicket, { clearPrConditions: true }),
+        ),
+    ).not.toHaveProperty('prConditions');
+});
+
+it('refuses a pull-request condition it cannot match', () => {
+    for (const raw of [
+        'title contains',
+        'author contains x',
+        'label contains bug',
+        'branch is-one-of fix/',
+        'title contains ,',
+    ]) {
+        expect(() => applyAgentInput(agent(), { prConditions: [raw] })).toThrow(
+            /--pr-condition/,
+        );
+    }
+});
+
 function config(): FormattedCodeReviewParameter {
     return {
         configValue: {

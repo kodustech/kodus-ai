@@ -396,6 +396,11 @@ export const CUSTOM_AGENT_LIMITS = {
     /** UTF-8 bytes of ast-grep rule YAML (inline or a rule file); anything
      *  larger is not a rule file, and the tool refuses to run it. */
     maxAstGrepRuleBytes: 64_000,
+    /** Pull-request conditions per agent, values per condition, and the
+     *  length of one value. */
+    maxPrConditions: 10,
+    maxPrConditionValues: 20,
+    maxPrConditionValueLength: 200,
 } as const;
 
 /** UTF-8 size of a string, the same in Node and the browser. */
@@ -494,12 +499,81 @@ export const customAgentPresentationSchema = z.object({
     writing: z.string().max(CUSTOM_AGENT_LIMITS.maxWritingLength).optional(),
 });
 
+/**
+ * Which pull requests a custom agent starts on, read from the PR's metadata
+ * (#2974). Text fields match when they contain (or start with) one of the
+ * values, case-insensitively; `label` matches when the PR carries one of the
+ * values. `title-or-description` matches either field.
+ */
+export const CUSTOM_AGENT_PR_CONDITION_FIELDS = [
+    'title',
+    'description',
+    'title-or-description',
+    'branch',
+    'label',
+] as const;
+
+export const CUSTOM_AGENT_PR_CONDITION_OPERATORS = [
+    'contains',
+    'starts-with',
+    'is-one-of',
+] as const;
+
+export const customAgentPrConditionSchema = z
+    .object({
+        field: z.enum(CUSTOM_AGENT_PR_CONDITION_FIELDS),
+        operator: z.enum(CUSTOM_AGENT_PR_CONDITION_OPERATORS),
+        values: z
+            .array(
+                z
+                    .string()
+                    .max(CUSTOM_AGENT_LIMITS.maxPrConditionValueLength)
+                    .refine((value) => value.trim().length > 0, {
+                        message: 'A condition value cannot be blank',
+                    }),
+            )
+            .min(1)
+            .max(CUSTOM_AGENT_LIMITS.maxPrConditionValues),
+    })
+    .superRefine((condition, ctx) => {
+        const problem = customAgentPrConditionProblem(condition);
+        if (problem) {
+            ctx.addIssue({ code: 'custom', path: ['operator'], message: problem });
+        }
+    });
+
+/** Why a field/operator pair is invalid, or undefined when it is valid. */
+export function customAgentPrConditionProblem(condition: {
+    field: string;
+    operator: string;
+}): string | undefined {
+    if (condition.field === 'label') {
+        return condition.operator === 'is-one-of'
+            ? undefined
+            : 'A label condition uses "is-one-of"';
+    }
+    return condition.operator === 'is-one-of'
+        ? `A ${condition.field} condition uses "contains" or "starts-with"`
+        : undefined;
+}
+
+export type CustomAgentPrCondition = z.infer<
+    typeof customAgentPrConditionSchema
+>;
+
 export const customAgentConfigSchema = z.object({
     id: z.string().min(1),
     name: z.string().min(1),
     enabled: z.boolean(),
     /** Explicit commands bypass this automatic execution condition. */
     runWhen: z.enum(['always', 'risk-found']).optional(),
+    /** Pull-request metadata the agent requires (#2974): every condition
+     *  must match, on top of the file scope and `runWhen`. Explicit commands
+     *  bypass it too. */
+    prConditions: z
+        .array(customAgentPrConditionSchema)
+        .max(CUSTOM_AGENT_LIMITS.maxPrConditions)
+        .optional(),
     instructions: z.string().max(CUSTOM_AGENT_LIMITS.maxInstructionsLength),
     /** Globs over the changed files; the agent runs only when one matches. */
     scope: z.object({

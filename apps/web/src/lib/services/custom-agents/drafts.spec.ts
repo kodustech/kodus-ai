@@ -18,6 +18,7 @@ import {
     nameCollisionHint,
     nextTagColor,
     normalizeKnowledgePath,
+    prConditionsError,
     prepareAgentsForSave,
     prepareKnowledgeForSave,
     reviewerName,
@@ -27,6 +28,7 @@ import {
     TAG_COLORS,
     withoutAgent,
     withoutSecretValues,
+    withPrConditionField,
 } from "./drafts";
 import type { CliToolConfig, CustomAgent, KnowledgeItem } from "./types";
 
@@ -868,5 +870,39 @@ describe("agentsUsingSkill", () => {
                 agents,
             ),
         ).toEqual([]);
+    });
+});
+
+describe("pull-request condition helpers", () => {
+    it("keeps the operator when the new field allows it, and picks one when not", () => {
+        const condition = {
+            field: "branch" as const,
+            operator: "starts-with" as const,
+            values: ["fix/"],
+        };
+        expect(withPrConditionField(condition, "title").operator).toBe(
+            "starts-with",
+        );
+        expect(withPrConditionField(condition, "label").operator).toBe(
+            "is-one-of",
+        );
+        expect(
+            withPrConditionField(
+                { ...condition, field: "label", operator: "is-one-of" },
+                "branch",
+            ).operator,
+        ).toBe("contains");
+    });
+
+    it("names the first condition with no value", () => {
+        expect(prConditionsError({})).toBeNull();
+        expect(
+            prConditionsError({
+                prConditions: [
+                    { field: "title", operator: "contains", values: ["PF-"] },
+                    { field: "label", operator: "is-one-of", values: [" "] },
+                ],
+            }),
+        ).toBe("Condition 2 needs at least one value, or remove it.");
     });
 });

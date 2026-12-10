@@ -69,6 +69,35 @@ describe('CreateOrUpdateCodeReviewParameterDto — custom agents', () => {
         ).toContain('astGrepConfig');
     });
 
+    it('accepts pull-request conditions and refuses ones that cannot match (#2974)', async () => {
+        const ok = [
+            {
+                field: 'title-or-description',
+                operator: 'contains',
+                values: ['PF-'],
+            },
+            { field: 'label', operator: 'is-one-of', values: ['bug'] },
+        ];
+        expect(
+            await validateConfig({
+                customAgents: [agent({ prConditions: ok })],
+            }),
+        ).toBe('[]');
+        for (const bad of [
+            { field: 'label', operator: 'contains', values: ['bug'] },
+            { field: 'branch', operator: 'is-one-of', values: ['fix/'] },
+            { field: 'title', operator: 'contains', values: [] },
+            { field: 'title', operator: 'contains', values: ['  '] },
+            { field: 'author', operator: 'contains', values: ['x'] },
+        ]) {
+            expect(
+                await validateConfig({
+                    customAgents: [agent({ prConditions: [bad] })],
+                }),
+            ).toContain('prConditions');
+        }
+    });
+
     it('refuses the retired shadow mode', async () => {
         const legacy = agent();
         expect(

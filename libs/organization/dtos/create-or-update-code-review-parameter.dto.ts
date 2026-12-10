@@ -46,6 +46,8 @@ import {
     CLI_SECRET_ENV_PATTERN,
     CodeReviewVersion,
     CUSTOM_AGENT_LIMITS,
+    CustomAgentPrCondition,
+    customAgentPrConditionSchema,
     GroupingModeSuggestions,
     KNOWLEDGE_MAIN_REVIEW_TARGET,
     KNOWLEDGE_REF_PATTERN,
@@ -761,6 +763,26 @@ class CustomAgentConfigDto {
     @IsOptional()
     @IsIn(['always', 'risk-found'])
     runWhen?: 'always' | 'risk-found';
+
+    @ValidateIf((_, value) => value !== undefined)
+    @IsArray()
+    @ArrayMaxSize(CUSTOM_AGENT_LIMITS.maxPrConditions)
+    @Type(() => Object)
+    @ValidateBy({
+        name: 'customAgentPrConditions',
+        validator: {
+            validate: (value: unknown) =>
+                Array.isArray(value) &&
+                value.every(
+                    (condition) =>
+                        customAgentPrConditionSchema.safeParse(condition)
+                            .success,
+                ),
+            defaultMessage: () =>
+                'Each pull-request condition needs a field, a matching operator (label: is-one-of; title, description, branch: contains or starts-with) and 1 to 20 non-blank values of at most 200 characters.',
+        },
+    })
+    prConditions?: CustomAgentPrCondition[];
 
     @IsString()
     @MaxLength(CUSTOM_AGENT_LIMITS.maxInstructionsLength)

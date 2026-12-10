@@ -1072,6 +1072,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 customAgents,
                 context.onlyCustomAgent,
                 context.riskAssessment,
+                context.pullRequest,
             ),
             changedFiles,
             baseBranch:
@@ -1428,6 +1429,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     agentScope: scope,
                     customAgents,
                     onlyCustomAgent: context.onlyCustomAgent,
+                    pullRequest: context.pullRequest,
                     ignoredChangedFiles,
                     knowledgeByTarget: reviewKnowledge.byTarget,
                     knowledgeReader: reviewKnowledge.reader,

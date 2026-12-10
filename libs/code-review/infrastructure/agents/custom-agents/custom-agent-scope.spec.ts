@@ -8,6 +8,8 @@ import {
     parseCustomAgentCommand,
     selectCustomAgents,
     customAgentRiskSkipReason,
+    customAgentSkipReason,
+    customAgentPrConditionSkipReason,
     ignoredFilesForCustomAgents,
 } from './custom-agent-scope';
 
@@ -26,6 +28,174 @@ const agent = (over: Partial<CustomAgentConfig> = {}) =>
         },
         ...over,
     }) as CustomAgentConfig;
+
+describe('pull-request conditions (#2974)', () => {
+    const ticketAgent = agent({
+        prConditions: [
+            {
+                field: 'title-or-description',
+                operator: 'contains',
+                values: ['PF-', 'PF '],
+            },
+        ],
+    });
+    const pr = (over: Record<string, unknown> = {}) => ({
+        title: 'Refactor ledger',
+        body: '',
+        head: { ref: 'feature/ledger' },
+        tags: [],
+        ...over,
+    });
+
+    it('starts only on a PR whose title or description carries a ticket', () => {
+        expect(
+            selectCustomAgents([ticketAgent], undefined, undefined, pr()),
+        ).toEqual([]);
+        expect(
+            selectCustomAgents(
+                [ticketAgent],
+                undefined,
+                undefined,
+                pr({ title: 'fix: rounding (pf-123)' }),
+            ),
+        ).toEqual([ticketAgent]);
+        expect(
+            selectCustomAgents(
+                [ticketAgent],
+                undefined,
+                undefined,
+                pr({ body: 'Long template...\n\nFixes PF 88' }),
+            ),
+        ).toEqual([ticketAgent]);
+    });
+
+    it('matches a term where a word starts, not inside another word', () => {
+        const pf = agent({
+            prConditions: [
+                { field: 'title', operator: 'contains', values: ['PF'] },
+            ],
+        });
+        for (const title of ['PF-12 fix', 'fix pf 12', 'Fix (pf12)']) {
+            expect(
+                customAgentPrConditionSkipReason(pf, pr({ title })),
+            ).toBeUndefined();
+        }
+        expect(
+            customAgentPrConditionSkipReason(pf, pr({ title: 'Upfront PDF' })),
+        ).toBeDefined();
+    });
+
+    it('says which condition was not met, without the PR text', () => {
+        expect(customAgentPrConditionSkipReason(ticketAgent, pr())).toBe(
+            'condition 1: title-or-description contains',
+        );
+        expect(customAgentSkipReason(ticketAgent, undefined, pr())).toEqual({
+            status: 'pr-condition-not-met',
+            reason: 'condition 1: title-or-description contains',
+        });
+    });
+
+    it('requires every condition, and composes with the risk condition', () => {
+        const both = agent({
+            runWhen: 'risk-found',
+            prConditions: [
+                ...ticketAgent.prConditions!,
+                { field: 'label', operator: 'is-one-of', values: ['Bug'] },
+            ],
+        });
+        const ticket = pr({ title: 'PF-1 fix' });
+        expect(
+            customAgentSkipReason(both, { status: 'disabled' }, ticket),
+        ).toEqual({ status: 'risk-condition-not-met', reason: 'risk-disabled' });
+        const risky = {
+            status: 'assessed' as const,
+            riskIdentified: true,
+            reason: 'Evidence.',
+            snapshot: {
+                organizationId: 'org',
+                repositoryId: 'repo',
+                prNumber: 1,
+                baseSha: 'base',
+                headSha: 'head',
+                assessmentKey: 'key',
+            },
+        };
+        expect(customAgentSkipReason(both, risky, ticket)?.reason).toBe(
+            'condition 2: label is-one-of',
+        );
+        expect(
+            customAgentSkipReason(both, risky, { ...ticket, tags: [' bug '] }),
+        ).toBeUndefined();
+    });
+
+    it('reads labels from a fetched PR as well as from webhook tags', () => {
+        const labelled = agent({
+            prConditions: [
+                { field: 'label', operator: 'is-one-of', values: ['hotfix'] },
+            ],
+        });
+        expect(
+            customAgentPrConditionSkipReason(labelled, {
+                ...pr(),
+                tags: undefined,
+                labels: [{ name: 'HotFix' }],
+            }),
+        ).toBeUndefined();
+        expect(
+            customAgentPrConditionSkipReason(labelled, { labels: [] }),
+        ).toBeDefined();
+    });
+
+    it('matches a branch prefix with or without refs/heads/', () => {
+        const fixes = agent({
+            prConditions: [
+                {
+                    field: 'branch',
+                    operator: 'starts-with',
+                    values: ['fix/', 'bugfix/'],
+                },
+            ],
+        });
+        for (const ref of ['fix/rounding', 'refs/heads/bugfix/x']) {
+            expect(
+                customAgentPrConditionSkipReason(fixes, pr({ head: { ref } })),
+            ).toBeUndefined();
+        }
+        expect(
+            customAgentPrConditionSkipReason(
+                fixes,
+                pr({ head: { ref: 'feature/fix/x' } }),
+            ),
+        ).toBeDefined();
+    });
+
+    it('leaves agents without conditions, and explicit commands, as before', () => {
+        const plain = agent();
+        expect(selectCustomAgents([plain], undefined, undefined, pr())).toEqual(
+            [plain],
+        );
+        expect(selectCustomAgents([plain])).toEqual([plain]);
+        expect(
+            selectCustomAgents([ticketAgent], 'ledger-rules', undefined, pr()),
+        ).toEqual([ticketAgent]);
+    });
+
+    it('does not hand ignored files to an agent whose conditions fail', () => {
+        const scoped = {
+            ...ticketAgent,
+            scope: { include: ['package.json'] },
+        };
+        const ignored = [{ filename: 'package.json', status: 'modified' }];
+        const review = (pullRequest: ReturnType<typeof pr>) => ({
+            codeReviewConfig: { customAgents: [scoped] },
+            pullRequest,
+        });
+        expect(ignoredFilesForCustomAgents(review(pr()), ignored)).toEqual([]);
+        expect(
+            ignoredFilesForCustomAgents(review(pr({ title: 'PF-9' })), ignored),
+        ).toEqual(ignored);
+    });
+});
 
 describe('risk-conditioned custom agent selection', () => {
     const conditional = agent({ runWhen: 'risk-found' });
