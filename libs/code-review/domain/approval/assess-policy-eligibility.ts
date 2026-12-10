@@ -68,7 +68,7 @@ export function policyEligibilityKey(input: PolicyEligibilityInput): string {
     return createHash('sha256')
         .update(
             JSON.stringify({
-                version: 1,
+                version: 2,
                 organizationId: input.organizationId,
                 repositoryId: input.repositoryId,
                 prNumber: input.prNumber,

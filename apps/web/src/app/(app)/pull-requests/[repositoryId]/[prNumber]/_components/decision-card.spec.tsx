@@ -158,3 +158,34 @@ it("does not claim policy approval for a decision that was held after the policy
         screen.getByText(/Automatic approval could not be confirmed/),
     ).toBeInTheDocument();
 });
+
+it("says when a mismatched instruction has no stored justification", () => {
+    renderCard({
+        ...base,
+        decision: { kind: "out-of-scope", reason: "No approval policy matched." },
+        policies: [
+            {
+                id: "p1",
+                name: "Docs",
+                status: "not-matched",
+                reason: "instruction-mismatch",
+                reasonText: "The eligibility instruction did not match.",
+            },
+        ],
+    });
+    expect(
+        screen.getByText("No justification was stored for this review."),
+    ).toBeInTheDocument();
+});
+
+it("flags a decision that comes from an earlier review", () => {
+    renderCard({
+        ...base,
+        isLatestRun: false,
+        decision: { kind: "hold", reason: "Risk rule: `Billing`." },
+    });
+    expect(
+        screen.getByText(/From an earlier review\. The latest review stored no decision\./),
+    ).toBeInTheDocument();
+    renderCard({ ...base, isLatestRun: true, decision: { kind: "hold", reason: "x" } });
+});

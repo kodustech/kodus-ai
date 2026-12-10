@@ -132,6 +132,13 @@ export function DecisionCard({
                 </div>
             </div>
 
+            {view.isLatestRun === false && (
+                <p className="text-text-tertiary mt-2">
+                    From an earlier review. The latest review stored no
+                    decision.
+                </p>
+            )}
+
             {open && (
                 <div className="mt-3 space-y-3">
                     {policies.length > 0 && (
@@ -168,10 +175,18 @@ export function DecisionCard({
                                                 {detailText(policy.detail)}
                                             </p>
                                         )}
-                                        {policy.rationale && (
+                                        {policy.rationale ? (
                                             <p className="text-text-secondary mt-1 pl-3">
                                                 {policy.rationale}
                                             </p>
+                                        ) : (
+                                            policy.reason ===
+                                                "instruction-mismatch" && (
+                                                <p className="text-text-tertiary mt-1 pl-3">
+                                                    No justification was
+                                                    stored for this review.
+                                                </p>
+                                            )
                                         )}
                                     </li>
                                 );

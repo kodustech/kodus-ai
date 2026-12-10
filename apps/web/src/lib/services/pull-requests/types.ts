@@ -343,6 +343,7 @@ export interface PullRequestFilesResponse {
 export interface PullRequestDecision {
     executionId: string;
     reviewedAt?: string;
+    isLatestRun?: boolean;
     decision?: {
         kind: "approve" | "hold" | "out-of-scope" | "disabled";
         reason: string;

@@ -45,6 +45,11 @@ export class GetPrDecisionUseCase {
         const latest = recent.find(
             (run) => run.dataExecution?.approvalDecision,
         );
-        return latest ? projectPrDecision(latest) : null;
+        return latest
+            ? {
+                  ...projectPrDecision(latest),
+                  isLatestRun: latest.uuid === recent[0].uuid,
+              }
+            : null;
     }
 }

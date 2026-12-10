@@ -19,6 +19,8 @@ import type { RiskAssessmentResult } from '../risk/risk-assessment';
 export interface PrDecisionView {
     executionId: string;
     reviewedAt?: string;
+    /** False when a newer run stored no decision, so this one is the last known. */
+    isLatestRun?: boolean;
     decision?: {
         kind: ApprovalDecision['kind'];
         reason: string;

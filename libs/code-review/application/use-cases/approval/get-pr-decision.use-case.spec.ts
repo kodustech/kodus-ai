@@ -34,6 +34,7 @@ describe('GetPrDecisionUseCase', () => {
 
         expect(view?.executionId).toBe('held');
         expect(view?.decision?.kind).toBe('hold');
+        expect(view?.isLatestRun).toBe(false);
     });
 
     it('keeps the newest decision when a later run approved', async () => {
@@ -42,7 +43,10 @@ describe('GetPrDecisionUseCase', () => {
             run('held', { kind: 'hold', reason: 'Risk.' }),
         ]);
 
-        expect((await useCase.execute(params))?.executionId).toBe('approved');
+        const view = await useCase.execute(params);
+
+        expect(view?.executionId).toBe('approved');
+        expect(view?.isLatestRun).toBe(true);
     });
 
     it('returns null when no run stored a decision', async () => {
