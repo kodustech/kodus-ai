@@ -3552,7 +3552,13 @@ export class GithubService
         sha: string;
         signal?: AbortSignal;
     }): Promise<
-        | { status: 200; body: ReadableStream<Uint8Array>; contentLength?: number }
+        | {
+              status: 200;
+              body: ReadableStream<Uint8Array>;
+              contentLength?: number;
+              /** The API host the tarball came from (repositorySourceApiHost). */
+              apiHost: string;
+          }
         | { status: number; body?: undefined }
     > {
         const { organizationAndTeamData, sha } = params;
@@ -3566,22 +3572,19 @@ export class GithubService
         const githubAuthDetail = await this.getGithubAuthDetails(
             organizationAndTeamData,
         );
+        const { apiBase, apiHost, ghes } = this.sourceApiOf(githubAuthDetail);
         let credential: string;
-        let apiBase = GITHUB_COM_API_BASE;
-        let send: typeof fetch = fetch;
+        // A GHES PAT goes to its own server only, dialed through the guard
+        // every org-typed Git server goes through (gateway-address-guard.ts).
+        const send: typeof fetch = ghes
+            ? integrationGuardedFetch(undefined, 'Git server')
+            : fetch;
         let minted = false;
         if (
             githubAuthDetail?.authMode === AuthMode.TOKEN &&
             githubAuthDetail.authToken
         ) {
             credential = decrypt(githubAuthDetail.authToken);
-            // A GHES PAT goes to its own server only, dialed through the guard
-            // every org-typed Git server goes through (gateway-address-guard.ts).
-            const ghes = this.getGithubApiBaseUrl(githubAuthDetail.host);
-            if (ghes) {
-                apiBase = ghes;
-                send = integrationGuardedFetch(undefined, 'Git server');
-            }
         } else if (githubAuthDetail?.authMode === AuthMode.OAUTH) {
             // The Kodus GitHub App lives on github.com (createOctokitInstance).
             credential = (
@@ -3622,12 +3625,57 @@ export class GithubService
                 status: 200,
                 body: response.body,
                 contentLength: Number.isSafeInteger(length) && length > 0 ? length : undefined,
+                apiHost,
             };
         } finally {
             // The signed codeload URL already carries the download; the minted
             // token has no further use, so it does not live out its hour.
             if (minted) await this.revokeInstallationToken(credential);
         }
+    }
+
+    /**
+     * The API host streamRepositoryTarball downloads from for this connection,
+     * read from the stored connection only (GitHub is not called):
+     * `api.github.com` for the Kodus GitHub App and a PAT without a GHES host,
+     * else the GHES host. Part of the Runtime source scope, so a source staged
+     * from one host is never served for another. A connection with neither an
+     * App nor a PAT throws RepositoryDownloadTokenError `unsupported_auth`.
+     */
+    async repositorySourceApiHost(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string> {
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            organizationAndTeamData,
+        );
+        const pat =
+            githubAuthDetail?.authMode === AuthMode.TOKEN &&
+            !!githubAuthDetail.authToken;
+        if (!pat && githubAuthDetail?.authMode !== AuthMode.OAUTH) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'A source tarball needs a GitHub App installation or a GitHub personal access token',
+            );
+        }
+        return this.sourceApiOf(githubAuthDetail).apiHost;
+    }
+
+    /** The REST base and host of a source download: the GHES server of a PAT that names one, else github.com (the App lives there). */
+    private sourceApiOf(githubAuthDetail: GithubAuthDetail | undefined): {
+        apiBase: string;
+        apiHost: string;
+        ghes: boolean;
+    } {
+        const ghesBase =
+            githubAuthDetail?.authMode === AuthMode.TOKEN
+                ? this.getGithubApiBaseUrl(githubAuthDetail.host)
+                : undefined;
+        const apiBase = ghesBase ?? GITHUB_COM_API_BASE;
+        return {
+            apiBase,
+            apiHost: new URL(apiBase).host.toLowerCase(),
+            ghes: !!ghesBase,
+        };
     }
 
     /** Best effort: a revoked token is dead even if the caller dropped it. */

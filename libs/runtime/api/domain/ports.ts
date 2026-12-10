@@ -457,15 +457,32 @@ export interface RuntimeRepoTokenIssuer {
     issue(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<string>;
 }
 
-/** What the forge answered for a commit's tarball: the stream, or why there is none. */
+/** The Git connection a source comes from: with the ticket's org, team and repository, the parts of its source scope (`sourceScope`). */
+export interface SourceConnection {
+    integrationId: string;
+    /** 'github' for now. */
+    platform: string;
+    /** The connection's API host: api.github.com or the GHES host. */
+    apiHost: string;
+}
+
+/** What the forge answered for a commit's tarball: the stream and the connection it came from, or why there is none. */
 export type SourceTarballAnswer =
-    | { kind: 'ok'; body: ReadableStream<Uint8Array>; contentLength?: number }
+    | { kind: 'ok'; body: ReadableStream<Uint8Array>; contentLength?: number; connection: SourceConnection }
     | { kind: 'not_found' }
+    | { kind: 'refused' }
+    | { kind: 'failed' };
+
+/** Whether the connection would serve the repository, read from the product only (the forge is not called). */
+export type SourceAuthorizeAnswer =
+    | { kind: 'ok'; connection: SourceConnection }
     | { kind: 'refused' }
     | { kind: 'failed' };
 
 /** The forge's tarball of one commit, downloaded with the org's credential, which stays in the product. */
 export interface RuntimeSourceTarballPort {
+    /** The same checks as `open` (GitHub connection of that org and team, repository listed by id), without calling the forge. */
+    authorize(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<SourceAuthorizeAnswer>;
     open(input: OrgTeam & { repositoryId: string; repositoryName: string; sha: string; signal?: AbortSignal }): Promise<SourceTarballAnswer>;
 }
 

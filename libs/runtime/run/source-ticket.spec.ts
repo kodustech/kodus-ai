@@ -5,8 +5,13 @@ import {
     isSourceTicket,
     mintSourceTicket,
     openSourceTicket,
+    SOURCE_AUTHORIZE_PATH,
+    SOURCE_REDEEM_PATH,
+    SOURCE_SCOPE_HEADER,
     SOURCE_TICKET_PREFIX,
     SourceTicketError,
+    sourceIdentityMismatch,
+    sourceScope,
     sourceTicketKey,
 } from './source-ticket';
 
@@ -74,5 +79,64 @@ describe('source ticket', () => {
 
     it('does not mint a ticket with a missing field', () => {
         expect(() => mintSourceTicket({ ...fields, repositoryName: '' }, key)).toThrow();
+    });
+});
+
+describe('source scope', () => {
+    const parts = {
+        organizationId: 'org-1',
+        teamId: 'team-1',
+        integrationId: 'integration-1',
+        platform: 'github',
+        apiHost: 'api.github.com',
+        repositoryId: '123456',
+    };
+
+    it('is 32 lowercase hex, stable for the same parts and key, and carries no id', () => {
+        const scope = sourceScope(key, parts);
+        expect(scope).toMatch(/^[0-9a-f]{32}$/);
+        expect(sourceScope(key, { ...parts })).toBe(scope);
+        for (const value of Object.values(parts)) expect(scope).not.toContain(value);
+    });
+
+    it.each([
+        ['organization', { organizationId: 'org-2' }],
+        ['team', { teamId: 'team-2' }],
+        ['integration', { integrationId: 'integration-2' }],
+        ['GHES host instead of github.com', { apiHost: 'ghes.example.test' }],
+        ['repository', { repositoryId: '654321' }],
+        ['platform', { platform: 'gitlab' }],
+    ])('differs for another %s', (_label, change) => {
+        expect(sourceScope(key, { ...parts, ...change })).not.toBe(sourceScope(key, parts));
+    });
+
+    it('differs under another seal key and is not keyed with the ticket subkey', () => {
+        expect(sourceScope(randomBytes(32), parts)).not.toBe(sourceScope(key, parts));
+        expect(sourceScope(sourceTicketKey(key), parts)).not.toBe(sourceScope(key, parts));
+    });
+
+    it('the parts are separated, so shifting text between two parts changes the scope', () => {
+        expect(sourceScope(key, { ...parts, organizationId: 'org-1x', teamId: 'team-1' }))
+            .not.toBe(sourceScope(key, { ...parts, organizationId: 'org-1', teamId: 'xteam-1' }));
+    });
+
+    it('the authorize route sits under the redeem route; the header is lowercase', () => {
+        expect(SOURCE_AUTHORIZE_PATH).toBe(`${SOURCE_REDEEM_PATH}/authorize`);
+        expect(SOURCE_SCOPE_HEADER).toBe('x-kodus-source-scope');
+    });
+});
+
+describe('source identity', () => {
+    const opened = { v: 1 as const, ...fields };
+
+    it('matches the org and the repository id and name it was minted for (name case-insensitive)', () => {
+        expect(sourceIdentityMismatch(opened, { organizationId: 'org-1', repositoryId: '123456', repositoryName: 'ACME/Widgets' })).toBeNull();
+        expect(sourceIdentityMismatch(opened, { organizationId: 'org-1', repositoryName: 'acme/widgets' })).toBeNull();
+    });
+
+    it('names the first part that differs', () => {
+        expect(sourceIdentityMismatch(opened, { organizationId: 'org-2', repositoryId: '123456' })).toBe('organization');
+        expect(sourceIdentityMismatch(opened, { organizationId: 'org-1', repositoryId: '999' })).toBe('repository_id');
+        expect(sourceIdentityMismatch(opened, { organizationId: 'org-1', repositoryName: 'acme/other' })).toBe('repository_name');
     });
 });

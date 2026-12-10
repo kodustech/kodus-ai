@@ -3,6 +3,7 @@ import { ApiExcludeController } from '@nestjs/swagger';
 
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import { RuntimeSourceTarballUseCase, SourceTarballBusyException } from '@libs/runtime/api/application/use-cases/source-tarball.use-case';
+import { SOURCE_SCOPE_HEADER } from '@libs/runtime/run/source-ticket';
 
 type RedeemResponse = {
     once(event: 'close', listener: () => void): unknown;
@@ -13,8 +14,11 @@ type RedeemResponse = {
 /**
  * POST /internal/runtime/source-tarball — the Runtime worker redeems the
  * source ticket of an org connected with a PAT for one commit's tarball, so
- * the PAT never leaves the product. Not a user route: the only credential is
- * the ticket the product sealed, checked by the use case, hence @Public.
+ * the PAT never leaves the product; the answer carries the source scope in
+ * SOURCE_SCOPE_HEADER. POST /internal/runtime/source-tarball/authorize
+ * (SOURCE_AUTHORIZE_PATH) answers that scope without downloading. Not user
+ * routes: the only credential is the ticket the product sealed, checked by the
+ * use case, hence @Public.
  */
 @ApiExcludeController()
 @Public()
@@ -35,12 +39,32 @@ export class RuntimeSourceTarballController {
             if (!res.writableEnded) gone.abort();
         });
         try {
-            const { stream, contentLength } = await this.sourceTarball.execute({ body, signal: gone.signal });
+            const { stream, contentLength, scope } = await this.sourceTarball.execute({ body, signal: gone.signal });
+            res.setHeader(SOURCE_SCOPE_HEADER, scope);
             return new StreamableFile(stream, { type: 'application/gzip', length: contentLength });
         } catch (error) {
-            // 503 busy: the worker waits this long before it redeems again.
-            if (error instanceof SourceTarballBusyException) res.setHeader('Retry-After', String(error.retryAfterSeconds));
+            retryAfterOnBusy(error, res);
             throw error;
         }
     }
+
+    @Post('source-tarball/authorize')
+    @HttpCode(200)
+    // Body: SourceTarballBodySchema (strict), validated by the use case. GitHub is not called.
+    async authorizeSource(
+        @Body() body: unknown,
+        @Res({ passthrough: true }) res: RedeemResponse,
+    ): Promise<{ scope: string }> {
+        try {
+            return await this.sourceTarball.authorize({ body });
+        } catch (error) {
+            retryAfterOnBusy(error, res);
+            throw error;
+        }
+    }
+}
+
+/** 503 busy: the worker waits this long before it asks again. */
+function retryAfterOnBusy(error: unknown, res: RedeemResponse): void {
+    if (error instanceof SourceTarballBusyException) res.setHeader('Retry-After', String(error.retryAfterSeconds));
 }

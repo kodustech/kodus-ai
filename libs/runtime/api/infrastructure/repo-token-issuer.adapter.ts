@@ -19,6 +19,7 @@ import {
     type RuntimeApiConfig,
     type RuntimeRepoTokenIssuer,
     type RuntimeSourceTarballPort,
+    type SourceAuthorizeAnswer,
     type SourceTarballAnswer,
 } from '../domain/ports';
 
@@ -31,6 +32,9 @@ type GitConnection = Pick<CodeManagementService, 'connectionIdFor' | 'getTypeInt
 type RepositoryListings = Pick<IIntegrationConfigService, 'findRepositoryListings'>;
 
 const logger = createLogger('RuntimeSourceTarball');
+
+/** The source scope's platform part: GitHub is the only forge with source tickets. */
+const SOURCE_PLATFORM = 'github';
 
 /**
  * The org's GitHub connection of this repository; 503 when there is none or it
@@ -139,24 +143,33 @@ export class CodeManagementSourceTarballAdapter implements RuntimeSourceTarballP
         @Inject(CodeManagementService)
         private readonly codeManagement: GitConnection,
         @Inject(GithubService)
-        private readonly github: Pick<GithubService, 'streamRepositoryTarball'>,
+        private readonly github: Pick<GithubService, 'streamRepositoryTarball' | 'repositorySourceApiHost'>,
         @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
         private readonly listings: RepositoryListings,
     ) {}
 
-    async open(input: RepoInput & { sha: string; signal?: AbortSignal }): Promise<SourceTarballAnswer> {
-        let organizationAndTeamData: Awaited<ReturnType<typeof githubConnectionOf>>;
+    /** The checks of `open` and the connection's API host, from the product's records only: GitHub is not called. */
+    async authorize(input: RepoInput): Promise<SourceAuthorizeAnswer> {
+        const connection = await this.connectionOf(input);
+        if (connection.kind !== 'ok') return connection;
         try {
-            organizationAndTeamData = await githubConnectionOf(this.codeManagement, this.listings, input);
+            const apiHost = await this.github.repositorySourceApiHost(connection.organizationAndTeamData);
+            return { kind: 'ok', connection: { integrationId: connection.organizationAndTeamData.integrationId, platform: SOURCE_PLATFORM, apiHost } };
         } catch (error) {
-            if (error instanceof ServiceUnavailableException) return { kind: 'refused' };
+            if (error instanceof RepositoryDownloadTokenError) return { kind: 'refused' };
             logger.warn({
-                message: 'Could not check the Git connection of the source tarball',
+                message: 'Could not read the Git connection host of the source tarball',
                 context: CodeManagementSourceTarballAdapter.name,
                 metadata: { organizationId: input.organizationId, repositoryId: input.repositoryId, error: (error as Error)?.name },
             });
             return { kind: 'failed' };
         }
+    }
+
+    async open(input: RepoInput & { sha: string; signal?: AbortSignal }): Promise<SourceTarballAnswer> {
+        const connection = await this.connectionOf(input);
+        if (connection.kind !== 'ok') return connection;
+        const { organizationAndTeamData } = connection;
         try {
             const answer = await this.github.streamRepositoryTarball({
                 organizationAndTeamData,
@@ -164,8 +177,13 @@ export class CodeManagementSourceTarballAdapter implements RuntimeSourceTarballP
                 sha: input.sha,
                 signal: input.signal,
             });
-            if (answer.status === 200 && answer.body) {
-                return { kind: 'ok', body: answer.body, contentLength: 'contentLength' in answer ? answer.contentLength : undefined };
+            if (answer.status === 200 && answer.body && 'apiHost' in answer) {
+                return {
+                    kind: 'ok',
+                    body: answer.body,
+                    contentLength: answer.contentLength,
+                    connection: { integrationId: organizationAndTeamData.integrationId, platform: SOURCE_PLATFORM, apiHost: answer.apiHost },
+                };
             }
             if (answer.status === 404) return { kind: 'not_found' };
             logger.warn({
@@ -179,6 +197,22 @@ export class CodeManagementSourceTarballAdapter implements RuntimeSourceTarballP
             if (error instanceof RepositoryDownloadTokenError && error.reason !== 'unexpected_scope') return { kind: 'refused' };
             logger.warn({
                 message: 'Could not download the source tarball',
+                context: CodeManagementSourceTarballAdapter.name,
+                metadata: { organizationId: input.organizationId, repositoryId: input.repositoryId, error: (error as Error)?.name },
+            });
+            return { kind: 'failed' };
+        }
+    }
+
+    private async connectionOf(input: RepoInput): Promise<
+        { kind: 'ok'; organizationAndTeamData: Awaited<ReturnType<typeof githubConnectionOf>> } | { kind: 'refused' } | { kind: 'failed' }
+    > {
+        try {
+            return { kind: 'ok', organizationAndTeamData: await githubConnectionOf(this.codeManagement, this.listings, input) };
+        } catch (error) {
+            if (error instanceof ServiceUnavailableException) return { kind: 'refused' };
+            logger.warn({
+                message: 'Could not check the Git connection of the source tarball',
                 context: CodeManagementSourceTarballAdapter.name,
                 metadata: { organizationId: input.organizationId, repositoryId: input.repositoryId, error: (error as Error)?.name },
             });

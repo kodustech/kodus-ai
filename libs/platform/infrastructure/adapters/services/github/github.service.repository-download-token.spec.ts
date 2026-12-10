@@ -338,6 +338,7 @@ describe('GithubService.streamRepositoryTarball', () => {
         const out = await t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '123456', sha });
 
         expect(out.status).toBe(200);
+        expect(out).toMatchObject({ apiHost: 'api.github.com' });
         expect(await new Response(out.body).text()).toBe('tarball-bytes');
         const [url, init] = fetchMock.mock.calls[0];
         expect(url).toBe(`https://api.github.com/repositories/123456/tarball/${sha}`);
@@ -354,6 +355,7 @@ describe('GithubService.streamRepositoryTarball', () => {
         const out = await t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '42', sha });
 
         expect(out.status).toBe(200);
+        expect(out).toMatchObject({ apiHost: 'ghes.example.test' });
         expect(fetchMock).not.toHaveBeenCalled();
         expect(mockGuardLabels).toEqual(['Git server']);
         const [url, init] = mockGuardedFetch.mock.calls[0];
@@ -406,5 +408,37 @@ describe('GithubService.streamRepositoryTarball', () => {
         }
         expect(fetchMock).not.toHaveBeenCalled();
         expect(mockGuardedFetch).not.toHaveBeenCalled();
+    });
+});
+
+describe('GithubService.repositorySourceApiHost (part of the Runtime source scope)', () => {
+    let fetchMock: jest.SpyInstance;
+    beforeEach(() => {
+        fetchMock = jest.spyOn(globalThis, 'fetch');
+        mockGuardedFetch.mockReset();
+    });
+    afterEach(() => fetchMock.mockRestore());
+
+    it('is the host the tarball would come from, read from the stored connection without calling GitHub', async () => {
+        const app = makeService({});
+        const pat = makeService({ authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: encrypt('ghp_x') } });
+        const ghes = makeService({ authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: encrypt('ghp_x'), host: 'https://GHES.example.test/' } });
+
+        await expect(app.service.repositorySourceApiHost(org)).resolves.toBe('api.github.com');
+        await expect(pat.service.repositorySourceApiHost(org)).resolves.toBe('api.github.com');
+        await expect(ghes.service.repositorySourceApiHost(org)).resolves.toBe('ghes.example.test');
+
+        for (const t of [app, pat, ghes]) {
+            expect(t.request).not.toHaveBeenCalled();
+            expect(t.createOctokit).not.toHaveBeenCalled();
+            expect(t.revoke).not.toHaveBeenCalled();
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(mockGuardedFetch).not.toHaveBeenCalled();
+    });
+
+    it('refuses a token connection with no PAT stored', async () => {
+        const t = makeService({ authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: '' } });
+        await expect(t.service.repositorySourceApiHost(org)).rejects.toMatchObject({ reason: 'unsupported_auth' });
     });
 });

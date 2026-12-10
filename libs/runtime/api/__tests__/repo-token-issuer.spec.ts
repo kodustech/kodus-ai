@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 
 import { sealingKeyFrom, sealSecret } from '@libs/runtime/run/sealed-secret';
-import { isSourceTicket, mintSourceTicket, openSourceTicket, SOURCE_TICKET_PREFIX } from '@libs/runtime/run/source-ticket';
+import { isSourceTicket, mintSourceTicket, openSourceTicket, SOURCE_TICKET_PREFIX, sourceScope } from '@libs/runtime/run/source-ticket';
 
 import { RuntimeSourceTarballUseCase, SOURCE_REDEEM_MAX_IN_FLIGHT, SourceTarballBusyException } from '../application/use-cases/source-tarball.use-case';
 import { repositoryAccessProblemOf } from '../domain/ports';
@@ -120,6 +120,9 @@ describe('CodeManagementRepoTokenIssuer', () => {
     });
 });
 
+/** The identity the worker expects: the ticket's org and repository. */
+const expected = { organizationId: input.organizationId, repositoryId: input.repositoryId, repositoryName: input.repositoryName };
+
 describe('source ticket redeemed for the commit tarball', () => {
     const sha = 'b'.repeat(40);
     const now = new Date();
@@ -131,11 +134,11 @@ describe('source ticket redeemed for the commit tarball', () => {
 
     function redeem(stream: jest.Mock, opts: { clock?: () => Date; codeManagement?: object; listings?: jest.Mock } = {}) {
         const codeManagement = opts.codeManagement ?? { connectionIdFor: jest.fn().mockResolvedValue('connection-b'), getTypeIntegration: jest.fn().mockResolvedValue(PlatformType.GITHUB) };
-        const adapter = new CodeManagementSourceTarballAdapter(codeManagement as any, { streamRepositoryTarball: stream }, { findRepositoryListings: opts.listings ?? connectedListings() });
+        const adapter = new CodeManagementSourceTarballAdapter(codeManagement as any, { streamRepositoryTarball: stream, repositorySourceApiHost: jest.fn().mockResolvedValue('api.github.com') }, { findRepositoryListings: opts.listings ?? connectedListings() });
         return new RuntimeSourceTarballUseCase({ secretSealKey: SEAL_KEY }, adapter, opts.clock ?? (() => now));
     }
 
-    const okStream = () => jest.fn().mockResolvedValue({ status: 200, body: Readable.toWeb(Readable.from([Buffer.from('tar-gz-bytes')])), contentLength: 12 });
+    const okStream = () => jest.fn().mockResolvedValue({ status: 200, body: Readable.toWeb(Readable.from([Buffer.from('tar-gz-bytes')])), contentLength: 12, apiHost: 'api.github.com' });
 
     async function text(stream: NodeJS.ReadableStream) {
         const chunks: Buffer[] = [];
@@ -145,7 +148,7 @@ describe('source ticket redeemed for the commit tarball', () => {
 
     it('streams the tarball of that commit of the repository the ticket names, with the org connection', async () => {
         const stream = okStream();
-        const out = await redeem(stream).execute({ body: { ticket: await ticket(), sha } });
+        const out = await redeem(stream).execute({ body: { ticket: await ticket(), sha, ...expected } });
         expect(await text(out.stream)).toBe('tar-gz-bytes');
         expect(stream).toHaveBeenCalledWith(expect.objectContaining({
             organizationAndTeamData: { organizationId: 'org-a', teamId: 'team-a', integrationId: 'connection-b' },
@@ -156,12 +159,12 @@ describe('source ticket redeemed for the commit tarball', () => {
     it('400 on a bad body, 401 on a forged or foreign ticket, 410 on an expired one, before any download', async () => {
         const stream = okStream();
         const good = await ticket();
-        await expect(redeem(stream).execute({ body: { ticket: good, sha: 'main' } })).rejects.toMatchObject({ status: 400 });
-        await expect(redeem(stream).execute({ body: { ticket: good, sha, extra: 1 } })).rejects.toMatchObject({ status: 400 });
-        await expect(redeem(stream).execute({ body: { ticket: PAT, sha } })).rejects.toMatchObject({ status: 401 });
-        await expect(redeem(stream).execute({ body: { ticket: good.slice(0, -4) + 'AAAA', sha } })).rejects.toMatchObject({ status: 401 });
+        await expect(redeem(stream).execute({ body: { ticket: good, sha: 'main', ...expected } })).rejects.toMatchObject({ status: 400 });
+        await expect(redeem(stream).execute({ body: { ticket: good, sha, ...expected, extra: 1 } })).rejects.toMatchObject({ status: 400 });
+        await expect(redeem(stream).execute({ body: { ticket: PAT, sha, ...expected } })).rejects.toMatchObject({ status: 401 });
+        await expect(redeem(stream).execute({ body: { ticket: good.slice(0, -4) + 'AAAA', sha, ...expected } })).rejects.toMatchObject({ status: 401 });
         const later = () => new Date(Date.now() + 2 * 3_600_000);
-        await expect(redeem(stream, { clock: later }).execute({ body: { ticket: good, sha } })).rejects.toMatchObject({ status: 410 });
+        await expect(redeem(stream, { clock: later }).execute({ body: { ticket: good, sha, ...expected } })).rejects.toMatchObject({ status: 410 });
         expect(stream).not.toHaveBeenCalled();
     });
 
@@ -169,20 +172,20 @@ describe('source ticket redeemed for the commit tarball', () => {
         const stream = okStream();
         const fields = { v: 1, ...input, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
         const raw = SOURCE_TICKET_PREFIX + sealSecret(JSON.stringify(fields), sealingKeyFrom(SEAL_KEY), 'runtime-source-ticket');
-        await expect(redeem(stream).execute({ body: { ticket: raw, sha } })).rejects.toMatchObject({ status: 401 });
+        await expect(redeem(stream).execute({ body: { ticket: raw, sha, ...expected } })).rejects.toMatchObject({ status: 401 });
         const sub = mintSourceTicket({ ...input, expiresAt: fields.expiresAt }, sealingKeyFrom(SEAL_KEY));
-        await expect(redeem(stream).execute({ body: { ticket: sub, sha } })).resolves.toBeDefined();
+        await expect(redeem(stream).execute({ body: { ticket: sub, sha, ...expected } })).resolves.toBeDefined();
     });
 
     it('403 when the repository the ticket names left the team\'s connected repositories, with one connection too', async () => {
         const stream = okStream();
-        await expect(redeem(stream, { listings: jest.fn().mockResolvedValue([]) }).execute({ body: { ticket: await ticket(), sha } })).rejects.toMatchObject({ status: 403 });
+        await expect(redeem(stream, { listings: jest.fn().mockResolvedValue([]) }).execute({ body: { ticket: await ticket(), sha, ...expected } })).rejects.toMatchObject({ status: 403 });
         expect(stream).not.toHaveBeenCalled();
     });
 
     it('502 when the connected-repositories check itself fails, without the error', async () => {
         const stream = okStream();
-        await expect(redeem(stream, { listings: jest.fn().mockRejectedValue(new Error('db down')) }).execute({ body: { ticket: await ticket(), sha } })).rejects.toMatchObject({ status: 502 });
+        await expect(redeem(stream, { listings: jest.fn().mockRejectedValue(new Error('db down')) }).execute({ body: { ticket: await ticket(), sha, ...expected } })).rejects.toMatchObject({ status: 502 });
         expect(stream).not.toHaveBeenCalled();
     });
 
@@ -192,13 +195,13 @@ describe('source ticket redeemed for the commit tarball', () => {
         const stream = jest.fn(async () => {
             const body = new Readable({ read() {} });
             pending.push(body);
-            return { status: 200, body: Readable.toWeb(body) };
+            return { status: 200, body: Readable.toWeb(body), apiHost: 'api.github.com' };
         });
         const useCase = redeem(stream);
         const good = await ticket();
         const outs = [];
-        for (let i = 0; i < SOURCE_REDEEM_MAX_IN_FLIGHT; i++) outs.push(await useCase.execute({ body: { ticket: good, sha } }));
-        const busy = await useCase.execute({ body: { ticket: good, sha } }).catch((e: unknown) => e);
+        for (let i = 0; i < SOURCE_REDEEM_MAX_IN_FLIGHT; i++) outs.push(await useCase.execute({ body: { ticket: good, sha, ...expected } }));
+        const busy = await useCase.execute({ body: { ticket: good, sha, ...expected } }).catch((e: unknown) => e);
         expect(busy).toBeInstanceOf(SourceTarballBusyException);
         expect(busy).toMatchObject({ status: 503, retryAfterSeconds: 5 });
         expect(stream).toHaveBeenCalledTimes(SOURCE_REDEEM_MAX_IN_FLIGHT);
@@ -206,7 +209,7 @@ describe('source ticket redeemed for the commit tarball', () => {
         pending[0].push(null);
         await text(outs[0].stream);
         await new Promise((r) => setImmediate(r));
-        await expect(useCase.execute({ body: { ticket: good, sha } })).resolves.toBeDefined();
+        await expect(useCase.execute({ body: { ticket: good, sha, ...expected } })).resolves.toBeDefined();
         for (const out of outs) out.stream.destroy();
     });
 
@@ -214,22 +217,180 @@ describe('source ticket redeemed for the commit tarball', () => {
         const useCase = redeem(jest.fn().mockResolvedValue({ status: 404 }));
         const good = await ticket();
         for (let i = 0; i < SOURCE_REDEEM_MAX_IN_FLIGHT + 2; i++) {
-            await expect(useCase.execute({ body: { ticket: good, sha } })).rejects.toMatchObject({ status: 404 });
+            await expect(useCase.execute({ body: { ticket: good, sha, ...expected } })).rejects.toMatchObject({ status: 404 });
         }
     });
 
     it('404 when GitHub has no such commit, 502 otherwise, 403 when the repository is no longer connected', async () => {
-        await expect(redeem(jest.fn().mockResolvedValue({ status: 404 })).execute({ body: { ticket: await ticket(), sha } })).rejects.toMatchObject({ status: 404 });
-        await expect(redeem(jest.fn().mockResolvedValue({ status: 500 })).execute({ body: { ticket: await ticket(), sha } })).rejects.toMatchObject({ status: 502 });
-        await expect(redeem(jest.fn().mockRejectedValue(new Error('net'))).execute({ body: { ticket: await ticket(), sha } })).rejects.toMatchObject({ status: 502 });
+        await expect(redeem(jest.fn().mockResolvedValue({ status: 404 })).execute({ body: { ticket: await ticket(), sha, ...expected } })).rejects.toMatchObject({ status: 404 });
+        await expect(redeem(jest.fn().mockResolvedValue({ status: 500 })).execute({ body: { ticket: await ticket(), sha, ...expected } })).rejects.toMatchObject({ status: 502 });
+        await expect(redeem(jest.fn().mockRejectedValue(new Error('net'))).execute({ body: { ticket: await ticket(), sha, ...expected } })).rejects.toMatchObject({ status: 502 });
         const gone = { connectionIdFor: jest.fn().mockResolvedValue(undefined), getTypeIntegration: jest.fn() };
         const stream = okStream();
-        await expect(redeem(stream, { codeManagement: gone }).execute({ body: { ticket: await ticket(), sha } })).rejects.toMatchObject({ status: 403 });
+        await expect(redeem(stream, { codeManagement: gone }).execute({ body: { ticket: await ticket(), sha, ...expected } })).rejects.toMatchObject({ status: 403 });
         expect(stream).not.toHaveBeenCalled();
     });
 
     it('refuses a tarball announced above 2 GiB without streaming it', async () => {
-        const stream = jest.fn().mockResolvedValue({ status: 200, body: Readable.toWeb(Readable.from([Buffer.from('x')])), contentLength: 2 * 1024 ** 3 + 1 });
-        await expect(redeem(stream).execute({ body: { ticket: await ticket(), sha } })).rejects.toMatchObject({ status: 502 });
+        const stream = jest.fn().mockResolvedValue({ status: 200, body: Readable.toWeb(Readable.from([Buffer.from('x')])), contentLength: 2 * 1024 ** 3 + 1, apiHost: 'api.github.com' });
+        await expect(redeem(stream).execute({ body: { ticket: await ticket(), sha, ...expected } })).rejects.toMatchObject({ status: 502 });
+    });
+});
+
+describe('source ticket: expected identity and source scope', () => {
+    const sha = 'c'.repeat(40);
+    const now = new Date();
+    const orgB = { organizationId: 'org-b', teamId: 'team-b', repositoryId: '777', repositoryName: 'other/shop' };
+
+    function mint(fields: typeof input = input, expiresAt = new Date(now.getTime() + 3_600_000)) {
+        return mintSourceTicket({ ...fields, expiresAt: expiresAt.toISOString() }, sealingKeyFrom(SEAL_KEY));
+    }
+
+    function world(opts: { integrationId?: string; apiHost?: string; stream?: jest.Mock } = {}) {
+        const integrationId = opts.integrationId ?? 'connection-b';
+        const codeManagement = { connectionIdFor: jest.fn().mockResolvedValue(integrationId), getTypeIntegration: jest.fn().mockResolvedValue(PlatformType.GITHUB) };
+        const listings = jest.fn(async () => [{ integrationId, repository: { id: 'any' } }]);
+        const apiHost = opts.apiHost ?? 'api.github.com';
+        const stream = opts.stream ?? jest.fn(async () => ({ status: 200, body: Readable.toWeb(Readable.from([Buffer.from('tar')])), contentLength: 3, apiHost }));
+        const repositorySourceApiHost = jest.fn().mockResolvedValue(apiHost);
+        const adapter = new CodeManagementSourceTarballAdapter(codeManagement as any, { streamRepositoryTarball: stream, repositorySourceApiHost }, { findRepositoryListings: listings });
+        const useCase = new RuntimeSourceTarballUseCase({ secretSealKey: SEAL_KEY }, adapter, () => now);
+        return { useCase, codeManagement, listings, stream, repositorySourceApiHost };
+    }
+
+    const body = (ticket: string, identity: Record<string, unknown> = expected) => ({ body: { ticket, sha, ...identity } });
+
+    it('a ticket of org B redeemed or authorized as org A is 403 source_mismatch, before any lookup or GitHub call', async () => {
+        const w = world();
+        const asA = { organizationId: input.organizationId, repositoryId: orgB.repositoryId, repositoryName: orgB.repositoryName };
+        for (const call of [() => w.useCase.execute(body(mint(orgB), asA)), () => w.useCase.authorize(body(mint(orgB), asA))]) {
+            const error = await call().catch((e: unknown) => e);
+            expect(error).toMatchObject({ status: 403, response: { error: 'source_mismatch' } });
+        }
+        expect(w.stream).not.toHaveBeenCalled();
+        expect(w.repositorySourceApiHost).not.toHaveBeenCalled();
+        expect(w.codeManagement.connectionIdFor).not.toHaveBeenCalled();
+        expect(w.listings).not.toHaveBeenCalled();
+    });
+
+    it('403 source_mismatch when the repository id or name differs; the name compares case-insensitively', async () => {
+        const w = world();
+        const ticket = mint();
+        for (const identity of [
+            { organizationId: input.organizationId, repositoryId: '999' },
+            { organizationId: input.organizationId, repositoryName: 'acme/other' },
+            { organizationId: input.organizationId, repositoryId: '999', repositoryName: input.repositoryName },
+        ]) {
+            await expect(w.useCase.execute(body(ticket, identity))).rejects.toMatchObject({ status: 403, response: { error: 'source_mismatch' } });
+            await expect(w.useCase.authorize(body(ticket, identity))).rejects.toMatchObject({ status: 403, response: { error: 'source_mismatch' } });
+        }
+        expect(w.stream).not.toHaveBeenCalled();
+        await expect(w.useCase.authorize(body(ticket, { organizationId: input.organizationId, repositoryName: 'ACME/Shop' }))).resolves.toBeDefined();
+        await expect(w.useCase.authorize(body(ticket, { organizationId: input.organizationId, repositoryId: input.repositoryId }))).resolves.toBeDefined();
+    });
+
+    it('400 without organizationId, or without both repositoryId and repositoryName', async () => {
+        const w = world();
+        const ticket = mint();
+        for (const identity of [{ repositoryId: input.repositoryId }, { organizationId: input.organizationId }]) {
+            await expect(w.useCase.execute(body(ticket, identity))).rejects.toMatchObject({ status: 400 });
+            await expect(w.useCase.authorize(body(ticket, identity))).rejects.toMatchObject({ status: 400 });
+        }
+    });
+
+    it('logs a mismatch with ids only, never the ticket', async () => {
+        const w = world();
+        const warn = jest.spyOn((w.useCase as any).logger, 'warn').mockImplementation(() => undefined);
+        const ticket = mint(orgB);
+        await w.useCase.execute(body(ticket)).catch(() => undefined);
+        expect(warn).toHaveBeenCalledTimes(1);
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).not.toContain(ticket);
+        expect(logged).not.toContain(ticket.slice(SOURCE_TICKET_PREFIX.length, SOURCE_TICKET_PREFIX.length + 24));
+        expect(warn.mock.calls[0][0]).toMatchObject({ metadata: { organizationId: 'org-b', expectedOrganizationId: 'org-a', mismatch: 'organization' } });
+    });
+
+    it('authorize answers the scope the redeem carries, without calling GitHub', async () => {
+        const w = world();
+        const ticket = mint();
+        const { scope } = await w.useCase.authorize(body(ticket));
+        expect(scope).toMatch(/^[0-9a-f]{32}$/);
+        expect(w.stream).not.toHaveBeenCalled();
+        expect(w.listings).toHaveBeenCalledWith(expect.objectContaining({ teamId: 'team-a', integrationIds: ['connection-b'], repository: { id: '123' } }));
+
+        const out = await w.useCase.execute(body(ticket));
+        out.stream.destroy();
+        expect(out.scope).toBe(scope);
+        expect(scope).toBe(sourceScope(sealingKeyFrom(SEAL_KEY), {
+            organizationId: 'org-a', teamId: 'team-a', integrationId: 'connection-b', platform: 'github', apiHost: 'api.github.com', repositoryId: '123',
+        }));
+    });
+
+    it('the scope differs for another org, team, connection, GHES host instead of github.com, or repository id', async () => {
+        const base = (await world().useCase.authorize(body(mint()))).scope;
+        const other = async (fields: typeof input, opts: Parameters<typeof world>[0] = {}) => {
+            const identity = { organizationId: fields.organizationId, repositoryId: fields.repositoryId };
+            const viaAuthorize = (await world(opts).useCase.authorize(body(mint(fields), identity))).scope;
+            const redeemed = await world(opts).useCase.execute(body(mint(fields), identity));
+            redeemed.stream.destroy();
+            expect(redeemed.scope).toBe(viaAuthorize);
+            return viaAuthorize;
+        };
+        const scopes = [
+            await other({ ...input, organizationId: 'org-c' }),
+            await other({ ...input, teamId: 'team-c' }),
+            await other(input, { integrationId: 'connection-c' }),
+            await other(input, { apiHost: 'ghes.example.test' }),
+            await other({ ...input, repositoryId: '124' }),
+        ];
+        expect(new Set([base, ...scopes]).size).toBe(6);
+    });
+
+    it('an expired ticket is 410 on the redeem and on the authorize', async () => {
+        const w = world();
+        const old = mint(input, new Date(now.getTime() - 1));
+        await expect(w.useCase.execute(body(old))).rejects.toMatchObject({ status: 410 });
+        await expect(w.useCase.authorize(body(old))).rejects.toMatchObject({ status: 410 });
+        expect(w.codeManagement.connectionIdFor).not.toHaveBeenCalled();
+    });
+
+    it('authorize is 403 when the repository left the team, 502 when the check fails', async () => {
+        const w = world();
+        w.listings.mockResolvedValueOnce([]);
+        await expect(w.useCase.authorize(body(mint()))).rejects.toMatchObject({ status: 403 });
+        w.repositorySourceApiHost.mockRejectedValueOnce(new Error('db down'));
+        await expect(w.useCase.authorize(body(mint()))).rejects.toMatchObject({ status: 502 });
+        w.repositorySourceApiHost.mockRejectedValueOnce(new RepositoryDownloadTokenError('unsupported_auth', 'none'));
+        await expect(w.useCase.authorize(body(mint()))).rejects.toMatchObject({ status: 403 });
+    });
+
+    it(`redeems and authorizes share the ${SOURCE_REDEEM_MAX_IN_FLIGHT} in-flight slots`, async () => {
+        const pending: Readable[] = [];
+        const stream = jest.fn(async () => {
+            const b = new Readable({ read() {} });
+            pending.push(b);
+            return { status: 200, body: Readable.toWeb(b), apiHost: 'api.github.com' };
+        });
+        const w = world({ stream });
+        const ticket = mint();
+        const outs = [];
+        for (let i = 0; i < SOURCE_REDEEM_MAX_IN_FLIGHT; i++) outs.push(await w.useCase.execute(body(ticket)));
+        await expect(w.useCase.authorize(body(ticket))).rejects.toBeInstanceOf(SourceTarballBusyException);
+        expect(w.repositorySourceApiHost).not.toHaveBeenCalled();
+        for (const out of outs) out.stream.destroy();
+        await new Promise((r) => setImmediate(r));
+
+        // An authorize in flight holds a slot too, and frees it once answered.
+        let answer!: (host: string) => void;
+        w.repositorySourceApiHost.mockImplementation(() => new Promise<string>((r) => { answer = r; }));
+        for (let i = 0; i < SOURCE_REDEEM_MAX_IN_FLIGHT - 1; i++) outs.push(await w.useCase.execute(body(ticket)));
+        const authorizing = w.useCase.authorize(body(ticket));
+        await new Promise((r) => setImmediate(r));
+        await expect(w.useCase.execute(body(ticket))).rejects.toBeInstanceOf(SourceTarballBusyException);
+        answer('api.github.com');
+        await expect(authorizing).resolves.toMatchObject({ scope: expect.any(String) });
+        const last = await w.useCase.execute(body(ticket));
+        last.stream.destroy();
+        for (const out of outs) out.stream.destroy();
     });
 });

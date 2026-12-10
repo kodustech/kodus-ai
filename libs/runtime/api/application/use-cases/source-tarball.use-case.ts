@@ -16,7 +16,14 @@ import { z } from 'zod';
 
 import { createLogger } from '@libs/core/log/logger';
 import { sealingKeyFrom } from '@libs/runtime/run/sealed-secret';
-import { openSourceTicket, SOURCE_TARBALL_MAX_BYTES, SourceTicketError, type SourceTicketFields } from '@libs/runtime/run/source-ticket';
+import {
+    openSourceTicket,
+    SOURCE_TARBALL_MAX_BYTES,
+    sourceIdentityMismatch,
+    sourceScope,
+    SourceTicketError,
+    type SourceTicketFields,
+} from '@libs/runtime/run/source-ticket';
 
 import {
     RUNTIME_API_CONFIG,
@@ -25,14 +32,37 @@ import {
     type Clock,
     type RuntimeApiConfig,
     type RuntimeSourceTarballPort,
+    type SourceConnection,
 } from '../../domain/ports';
 
+/**
+ * The body of the redeem and of the authorize: the ticket, the commit, and the
+ * identity the worker expects the ticket to carry (the org, and the repository
+ * by id, name or both).
+ */
 export const SourceTarballBodySchema = z
     .object({
         ticket: z.string().min(1).max(8192),
         sha: z.string().regex(/^[0-9a-f]{40}$/),
+        organizationId: z.string().min(1).max(256),
+        repositoryId: z.string().min(1).max(256).optional(),
+        repositoryName: z.string().min(1).max(512).optional(),
     })
-    .strict();
+    .strict()
+    .refine((body) => body.repositoryId !== undefined || body.repositoryName !== undefined, {
+        message: 'repositoryId or repositoryName is required',
+    });
+
+type SourceTarballBody = z.infer<typeof SourceTarballBodySchema>;
+
+const BAD_BODY = 'The body is { ticket, sha, organizationId, repositoryId?, repositoryName? } with a full commit SHA and the repository id or name';
+
+/** 403 `source_mismatch`: the ticket names another org or repository than the worker expects. */
+export class SourceMismatchException extends ForbiddenException {
+    constructor() {
+        super({ statusCode: 403, error: 'source_mismatch', message: 'The source ticket is not for this organization and repository' });
+    }
+}
 
 /** Redemptions one API process serves at once; the next answers 503 with Retry-After. */
 export const SOURCE_REDEEM_MAX_IN_FLIGHT = 8;
@@ -69,16 +99,20 @@ export function cappedStream(max: number): Transform {
  * ticket (`run/source-ticket.ts`) for the tarball of one commit, so a PAT
  * never leaves the product. The ticket is the credential: only the product's
  * seal key mints one. The answer is GitHub's archive as is, capped at
- * SOURCE_TARBALL_MAX_BYTES. Answers: 400 bad body, 401 forged, 410 expired,
- * 403 repository no longer connected, 404 no such commit, 502 other GitHub
- * failure, 503 (SourceTarballBusyException) past SOURCE_REDEEM_MAX_IN_FLIGHT
- * redemptions in flight in this process. The ticket, the PAT and GitHub's
- * answer text are never logged or echoed.
+ * SOURCE_TARBALL_MAX_BYTES, with the source scope (`sourceScope`) of the
+ * connection it came from. POST .../authorize runs the same checks without
+ * calling GitHub and answers that scope. Answers: 400 bad body, 401 forged,
+ * 410 expired, 403 `source_mismatch` (the ticket names another org or
+ * repository than the body), 403 repository no longer connected, 404 no such
+ * commit, 502 other GitHub failure, 503 (SourceTarballBusyException) past
+ * SOURCE_REDEEM_MAX_IN_FLIGHT requests in flight in this process (redeems and
+ * authorizes together). The ticket, the PAT and GitHub's answer text are never
+ * logged or echoed.
  */
 @Injectable()
 export class RuntimeSourceTarballUseCase {
     private readonly logger = createLogger(RuntimeSourceTarballUseCase.name);
-    /** Redemptions from the ticket check until their stream closes (one provider per process). */
+    /** Redeems from the ticket check until their stream closes, and authorizes until they answer (one provider per process). */
     private inFlight = 0;
 
     constructor(
@@ -87,22 +121,11 @@ export class RuntimeSourceTarballUseCase {
         @Inject(RUNTIME_CLOCK) private readonly clock: Clock,
     ) {}
 
-    async execute(input: { body: unknown; signal?: AbortSignal }): Promise<{ stream: Readable; contentLength?: number }> {
-        const body = SourceTarballBodySchema.safeParse(input.body);
-        if (!body.success) throw new BadRequestException('The body is { ticket, sha } with a full commit SHA');
-        if (!this.config.secretSealKey) throw new ServiceUnavailableException('Runtime source tarball unavailable');
-
-        const fields = this.ticketFields(body.data.ticket);
-        if (this.inFlight >= SOURCE_REDEEM_MAX_IN_FLIGHT) throw new SourceTarballBusyException();
-        this.inFlight++;
-        let released = false;
-        const release = () => {
-            if (released) return;
-            released = true;
-            this.inFlight--;
-        };
+    async execute(input: { body: unknown; signal?: AbortSignal }): Promise<{ stream: Readable; contentLength?: number; scope: string }> {
+        const { body, fields } = this.checked(input.body);
+        const release = this.claimSlot();
         try {
-            const out = await this.serve(fields, body.data.sha, input.signal);
+            const out = await this.serve(fields, body.sha, input.signal);
             out.stream.once('close', release);
             return out;
         } catch (error) {
@@ -111,7 +134,80 @@ export class RuntimeSourceTarballUseCase {
         }
     }
 
-    private async serve(fields: SourceTicketFields, sha: string, signal?: AbortSignal): Promise<{ stream: Readable; contentLength?: number }> {
+    /** POST .../authorize: the scope the redeem of this ticket would carry, from the product's records only (GitHub is not called). */
+    async authorize(input: { body: unknown }): Promise<{ scope: string }> {
+        const { fields } = this.checked(input.body);
+        const release = this.claimSlot();
+        try {
+            const answer = await this.source.authorize({
+                organizationId: fields.organizationId,
+                teamId: fields.teamId,
+                repositoryId: fields.repositoryId,
+                repositoryName: fields.repositoryName,
+            });
+            if (answer.kind !== 'ok') {
+                this.logger.warn({ message: 'Runtime source not authorized', context: RuntimeSourceTarballUseCase.name, metadata: { ...this.idsOf(fields), outcome: answer.kind } });
+                if (answer.kind === 'refused') throw new ForbiddenException('The Git connection of this repository no longer serves it');
+                throw new BadGatewayException('Could not check the Git connection of this repository');
+            }
+            return { scope: this.scopeOf(fields, answer.connection) };
+        } finally {
+            release();
+        }
+    }
+
+    /** Body (400), seal key (503), ticket (401/410), expected identity (403 source_mismatch), in this order; nothing reaches the port before. */
+    private checked(raw: unknown): { body: SourceTarballBody; fields: SourceTicketFields } {
+        const body = SourceTarballBodySchema.safeParse(raw);
+        if (!body.success) throw new BadRequestException(BAD_BODY);
+        if (!this.config.secretSealKey) throw new ServiceUnavailableException('Runtime source tarball unavailable');
+        const fields = this.ticketFields(body.data.ticket);
+        const mismatch = sourceIdentityMismatch(fields, body.data);
+        if (mismatch) {
+            // Ids only: the ticket org and repository, what was expected, and which part differs.
+            this.logger.warn({
+                message: 'Runtime source ticket does not match the expected identity',
+                context: RuntimeSourceTarballUseCase.name,
+                metadata: {
+                    ...this.idsOf(fields),
+                    expectedOrganizationId: body.data.organizationId,
+                    expectedRepositoryId: body.data.repositoryId,
+                    mismatch,
+                },
+            });
+            throw new SourceMismatchException();
+        }
+        return { body: body.data, fields };
+    }
+
+    /** One slot of SOURCE_REDEEM_MAX_IN_FLIGHT, or 503; the release is idempotent. */
+    private claimSlot(): () => void {
+        if (this.inFlight >= SOURCE_REDEEM_MAX_IN_FLIGHT) throw new SourceTarballBusyException();
+        this.inFlight++;
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            this.inFlight--;
+        };
+    }
+
+    private idsOf(fields: SourceTicketFields) {
+        return { organizationId: fields.organizationId, teamId: fields.teamId, repositoryId: fields.repositoryId };
+    }
+
+    private scopeOf(fields: SourceTicketFields, connection: SourceConnection): string {
+        return sourceScope(sealingKeyFrom(this.config.secretSealKey), {
+            organizationId: fields.organizationId,
+            teamId: fields.teamId,
+            integrationId: connection.integrationId,
+            platform: connection.platform,
+            apiHost: connection.apiHost,
+            repositoryId: fields.repositoryId,
+        });
+    }
+
+    private async serve(fields: SourceTicketFields, sha: string, signal?: AbortSignal): Promise<{ stream: Readable; contentLength?: number; scope: string }> {
         const meta = { organizationId: fields.organizationId, repositoryId: fields.repositoryId };
         const answer = await this.source.open({
             organizationId: fields.organizationId,
@@ -139,7 +235,7 @@ export class RuntimeSourceTarballUseCase {
         pipeline(Readable.fromWeb(answer.body as unknown as WebReadableStream<Uint8Array>), stream, (error) => {
             if (error) this.logger.warn({ message: 'Runtime source tarball cut', context: RuntimeSourceTarballUseCase.name, metadata: { ...meta, error: error.name } });
         });
-        return { stream, contentLength: answer.contentLength };
+        return { stream, contentLength: answer.contentLength, scope: this.scopeOf(fields, answer.connection) };
     }
 
     private ticketFields(ticket: string): SourceTicketFields {
