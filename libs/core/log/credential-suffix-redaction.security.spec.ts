@@ -102,6 +102,27 @@ describe('log redaction — tokens with a known format in free text', () => {
         expect(sanitizeString(input)).toBe(expected);
     });
 
+    // GitHub App installation tokens moved to a stateless format: ghs_ + a
+    // JWT, with dots, dashes and underscores. The old pattern stopped at the
+    // first dot and left the payload and signature in the log line.
+    it('redacts a whole stateless installation token, keeping the sentence', () => {
+        const token = [
+            'gh',
+            's_',
+            'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9',
+            '.eyJpc3MiOiIxMjM0NSIsImV4cCI6MTc2NTMxMjAwMH0',
+            '.aB-c_dEfGhIjKlMnOpQrStUvWxYz0123456789',
+        ].join('');
+
+        expect(
+            sanitizeString(
+                `fatal: https://x-access-token:${token}@github.com/o/r.git failed with ${token}.`,
+            ),
+        ).toBe(
+            'fatal: https://x-access-token:[REDACTED]@github.com/o/r.git failed with [REDACTED].',
+        );
+    });
+
     it('leaves ordinary text alone', () => {
         const text = 'review finished in 12s, 3 suggestions, bearer of news';
 
