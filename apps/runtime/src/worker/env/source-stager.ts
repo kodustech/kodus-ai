@@ -50,7 +50,7 @@ type ExpectedIdentity = { ticket: string; sha: string; organizationId: string; r
 export type SourceFailureSignature = 'source_unavailable' | 'source_expired';
 
 /** The object and its digest, or why there is none (short, no ticket, no URL, no key). */
-export type SourceStageOutcome = { source: HubSource } | { failed: string; signature: SourceFailureSignature };
+export type SourceStageOutcome = { source: HubSource; reused?: boolean } | { failed: string; signature: SourceFailureSignature };
 
 export interface SourceStager {
     /** Never throws: every failure is a `failed` outcome. */
@@ -118,6 +118,14 @@ export class ProductSourceStager implements SourceStager {
     }
 
     async stage(input: SourceStageInput): Promise<SourceStageOutcome> {
+        const started = this.now();
+        const out = await this.stageOnce(input);
+        // One line per staged repository: how long the stage took, whether the product-authorized object was reused, its size.
+        if ('source' in out) this.opts.log?.({ msg: 'source.staged', organizationId: input.organizationId, repositoryId: input.repositoryId, repo: input.repo, reused: out.reused === true, bytes: out.source.size, ms: this.now() - started });
+        return out;
+    }
+
+    private async stageOnce(input: SourceStageInput): Promise<SourceStageOutcome> {
         const ids = { organizationId: input.organizationId, repositoryId: input.repositoryId, repo: input.repo };
         const failed = (f: Pick<Failure, 'failed' | 'signature'>): SourceStageOutcome => {
             this.opts.log?.({ msg: 'source.stage_failed', ...ids, signature: f.signature, why: f.failed });
@@ -144,7 +152,7 @@ export class ProductSourceStager implements SourceStager {
         // (b) Another claim of the commit in the same scope (another round, the other side, a later Run) reuses the object.
         try {
             const reuse = reusableSource(await this.opts.s3.head(key), this.now());
-            if (reuse) return { source: { kind: 'hub', key, ...reuse } };
+            if (reuse) return { source: { kind: 'hub', key, ...reuse }, reused: true };
         } catch (e) {
             // Unreadable: stage again, the upload tells whether the store is there.
             this.opts.log?.({ msg: 'source.stage_head_failed', ...ids, error: failureName(e) });

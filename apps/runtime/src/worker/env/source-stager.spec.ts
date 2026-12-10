@@ -121,11 +121,16 @@ describe('ProductSourceStager', () => {
     });
 
     it('another claim of the commit in the same scope reuses an object younger than 12 h with its digest, after the product authorized it, without redeeming', async () => {
-        const { s3, calls, auths, stager } = setup(async () => ok());
+        const { s3, calls, auths, stager, logs } = setup(async () => ok());
         s3.objects.set(KEY, { body: Buffer.from('gz'), meta: { sha256: sha256('gz'), size: '2' }, lastModified: new Date(NOW - 60_000), etag: '"x"' });
-        expect(await stager.stage(input)).toEqual({ source: { kind: 'hub', key: KEY, sha256: sha256('gz'), size: 2 } });
+        expect(await stager.stage(input)).toEqual({ source: { kind: 'hub', key: KEY, sha256: sha256('gz'), size: 2 }, reused: true });
         expect(auths).toEqual([{ url: `https://api.example/${SOURCE_AUTHORIZE_PATH}`, body: IDENTITY }]);
         expect(calls).toHaveLength(0);
+        // One success line per staged repository, with the reuse, the size and the time; never the ticket or the key.
+        const staged = logs.filter((l) => l.msg === 'source.staged');
+        expect(staged).toEqual([expect.objectContaining({ reused: true, bytes: 2, ms: expect.any(Number) })]);
+        expect(JSON.stringify(staged)).not.toContain(TICKET);
+        expect(JSON.stringify(staged)).not.toContain(KEY);
     });
 
     it.each([
