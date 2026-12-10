@@ -25,8 +25,9 @@ export const CUSTOM_AGENTS_BETA_REQUIRED =
  * Whether this install runs custom agents at their release stage. A
  * self-hosted install runs a beta feature only with BETA_FEATURES=true or
  * ALPHA_FEATURES=true (#2425); the stage is read from the catalog, so the
- * answer follows the feature when it leaves beta. On Cloud the plan alone decides: no release
- * flag is read for custom agents there, on the screen or here.
+ * answer follows the feature when it leaves beta. On Cloud the plan alone
+ * decides: no release flag is read for custom agents there, on the screen or
+ * here.
  */
 export function isCustomAgentsReleaseAllowed(): boolean {
     if (environment.API_CLOUD_MODE) return true;
