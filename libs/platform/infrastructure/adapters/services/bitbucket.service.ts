@@ -41,6 +41,12 @@ import {
     PULL_REQUESTS_SERVICE_TOKEN,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 
+import { RepositoryDownloadTokenError } from './github/repository-download-token';
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+
 const PULL_REQUEST_AUTHORS_WINDOW_DAYS = 60;
 
 @Injectable()
@@ -491,12 +497,66 @@ export class BitbucketService implements Omit<
         return impl.getListMembers(params);
     }
 
-    /** Data Center reads the permission; Cloud cannot say. */
+    /** Data Center reads the permission; Cloud asks the workspace permissions (undefined when it cannot). */
     async userCanWrite(params: any): Promise<boolean | undefined> {
         const impl = await this.getImplementation(
             params.organizationAndTeamData,
         );
         return impl.userCanWrite?.(params);
+    }
+
+    // Kody Runtime source and reads: each forwards to the connection's
+    // implementation (codeManagement.service.ts checks the method here).
+
+    async streamRepositoryArchive(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer> {
+        const impl = await this.getImplementation(
+            params.organizationAndTeamData,
+        );
+        if (!impl.streamRepositoryArchive) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'This Bitbucket connection cannot download a source archive',
+            );
+        }
+        return impl.streamRepositoryArchive(params);
+    }
+
+    async repositorySourceApiHost(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string> {
+        const impl = await this.getImplementation(organizationAndTeamData);
+        if (!impl.repositorySourceApiHost) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'This Bitbucket connection cannot download a source archive',
+            );
+        }
+        return impl.repositorySourceApiHost(organizationAndTeamData);
+    }
+
+    async getDefaultBranchHead(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+    }): Promise<{ branch: string; sha: string } | null> {
+        const impl = await this.getImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.getDefaultBranchHead?.(params);
+    }
+
+    async getFileContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        maxBytes: number;
+    }): Promise<string | null> {
+        const impl = await this.getImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.getFileContentAtRef?.(params);
     }
 
     async verifyConnection(params: any) {
