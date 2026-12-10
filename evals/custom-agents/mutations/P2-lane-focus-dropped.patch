@@ -1,8 +1,8 @@
 diff --git a/libs/code-review/infrastructure/agents/providers/custom-agent.provider.ts b/libs/code-review/infrastructure/agents/providers/custom-agent.provider.ts
-index 098a0f7ea..1f5818aaa 100644
+index 0ecb72387..c7a5a91f1 100644
 --- a/libs/code-review/infrastructure/agents/providers/custom-agent.provider.ts
 +++ b/libs/code-review/infrastructure/agents/providers/custom-agent.provider.ts
-@@ -223,11 +223,8 @@ export class CustomAgentProvider extends BaseCodeReviewAgentProvider {
+@@ -257,12 +257,8 @@ export class CustomAgentProvider extends BaseCodeReviewAgentProvider {
          return this.agent.instructions || undefined;
      }
  
@@ -10,6 +10,7 @@ index 098a0f7ea..1f5818aaa 100644
 -        return buildCustomAgentLaneFocus(
 -            this.agent,
 -            this.getConventionGuides(input),
+-            this.getConventionSpecs(input),
 -        );
 +    protected getLaneFocus(_input: ReviewAgentInput): string | undefined {
 +        return undefined;
