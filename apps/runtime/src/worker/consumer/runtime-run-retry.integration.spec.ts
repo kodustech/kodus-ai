@@ -359,6 +359,12 @@ describe('Runtime retry source permission boundary', () => {
             };
             const connection = {
                 setupQueue: (AmqpConnection.prototype as any).setupQueue,
+                consumeWithRecovery: (AmqpConnection.prototype as any)
+                    .consumeWithRecovery,
+                recoveringConsumers: new Map(),
+                _consumers: new Map(),
+                manualConsumerOperations: new Map(),
+                outstandingMessageProcessing: new Set(),
                 wrapConsumer: (fn: any) => fn,
                 deserializeMessage: (AmqpConnection.prototype as any)
                     .deserializeMessage,
