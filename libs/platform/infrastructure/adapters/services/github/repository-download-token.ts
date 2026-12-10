@@ -36,9 +36,6 @@ export class RepositoryDownloadTokenError extends Error {
 /** A full commit SHA, the only ref the source tarball route takes. */
 export const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 
-/** An `owner/name` GitHub repository name, safe to put in a URL path (no `.` or `..` segment). */
-export const GITHUB_REPOSITORY_NAME_PATTERN = /^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
-
 export interface RepositoryDownloadToken {
     token: string;
     /** ISO time GitHub gave; 1 h after minting. */

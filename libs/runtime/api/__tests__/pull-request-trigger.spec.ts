@@ -632,7 +632,7 @@ describe('Runtime PR trigger (PR 2)', () => {
                 issueRepositoryDownloadToken: async () => {
                     throw new RepositoryDownloadTokenError('unsupported_auth', 'No credential is stored for this connection');
                 },
-            });
+            }, { findRepositoryListings: async () => [{ integrationId: 'conn', repository: {} }] });
 
         it('a repository Kodus can no longer read (the GitHub App removed) answers that an admin must reconnect it', async () => {
             const s = await setup({ head: null, readAccess: 'denied', canWrite: true });

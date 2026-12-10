@@ -5,6 +5,8 @@
 // product's seal key can mint one, so the ticket itself is the credential of
 // that route. It carries no secret.
 
+import { hkdfSync } from 'node:crypto';
+
 import { z } from 'zod';
 
 import { openSecret, sealSecret, SealedSecretError } from './sealed-secret';
@@ -22,6 +24,18 @@ export const SOURCE_TARBALL_MAX_BYTES = 2 * 1024 ** 3;
 
 /** The seal's associated data: a ticket opens only as a ticket, never as another sealed token. */
 const TICKET_BINDING = 'runtime-source-ticket';
+
+/** HKDF info of the ticket subkey: tickets never share a key with the other secrets sealed under the seal key. */
+export const SOURCE_TICKET_KEY_INFO = 'runtime-source-ticket/v1';
+
+/**
+ * The key tickets are sealed with: HKDF-SHA256 of the product's seal key, info
+ * SOURCE_TICKET_KEY_INFO, no salt. A ticket sealed with the seal key itself
+ * does not open.
+ */
+export function sourceTicketKey(sealKey: Buffer): Buffer {
+    return Buffer.from(hkdfSync('sha256', sealKey, Buffer.alloc(0), SOURCE_TICKET_KEY_INFO, 32));
+}
 
 export const SourceTicketFieldsSchema = z
     .object({
@@ -49,17 +63,18 @@ export function isSourceTicket(value: unknown): value is string {
     return typeof value === 'string' && value.startsWith(SOURCE_TICKET_PREFIX);
 }
 
-export function mintSourceTicket(fields: Omit<SourceTicketFields, 'v'>, key: Buffer): string {
+/** A ticket sealed with the ticket subkey of `sealKey` (sourceTicketKey). */
+export function mintSourceTicket(fields: Omit<SourceTicketFields, 'v'>, sealKey: Buffer): string {
     const payload = SourceTicketFieldsSchema.parse({ v: 1, ...fields });
-    return SOURCE_TICKET_PREFIX + sealSecret(JSON.stringify(payload), key, TICKET_BINDING);
+    return SOURCE_TICKET_PREFIX + sealSecret(JSON.stringify(payload), sourceTicketKey(sealKey), TICKET_BINDING);
 }
 
-/** The fields of a ticket this key sealed and that has not expired at `now`; anything else throws SourceTicketError. */
-export function openSourceTicket(ticket: string, key: Buffer, now: Date): SourceTicketFields {
+/** The fields of a ticket the subkey of `sealKey` sealed and that has not expired at `now`; anything else throws SourceTicketError. */
+export function openSourceTicket(ticket: string, sealKey: Buffer, now: Date): SourceTicketFields {
     if (!isSourceTicket(ticket)) throw new SourceTicketError('malformed', 'not a source ticket');
     let plain: string;
     try {
-        plain = openSecret(ticket.slice(SOURCE_TICKET_PREFIX.length), key, TICKET_BINDING);
+        plain = openSecret(ticket.slice(SOURCE_TICKET_PREFIX.length), sourceTicketKey(sealKey), TICKET_BINDING);
     } catch (error) {
         if (error instanceof SealedSecretError) throw new SourceTicketError('malformed', 'does not open with this key');
         throw error;

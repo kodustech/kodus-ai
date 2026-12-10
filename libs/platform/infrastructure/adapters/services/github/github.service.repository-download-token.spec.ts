@@ -5,6 +5,17 @@ jest.mock(
     { virtual: true },
 );
 
+// A GHES host is dialed through the integration guard; the spec sees what goes through it.
+const mockGuardedFetch = jest.fn();
+const mockGuardLabels: string[] = [];
+jest.mock('@libs/llm/gateway-address-guard', () => ({
+    ...jest.requireActual('@libs/llm/gateway-address-guard'),
+    integrationGuardedFetch: (_inner: unknown, label: string) => {
+        mockGuardLabels.push(label);
+        return mockGuardedFetch;
+    },
+}));
+
 import { ConfigService } from '@nestjs/config';
 
 import { encrypt } from '@libs/common/utils/crypto';
@@ -301,6 +312,9 @@ describe('devPatDownloadAllowed (dev stacks connected with a PAT)', () => {
 describe('GithubService.streamRepositoryTarball', () => {
     const sha = 'a'.repeat(40);
     let fetchMock: jest.SpyInstance;
+    const pat = (extra: Record<string, unknown> = {}) => ({
+        authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: encrypt('ghp_runtime_pat_example'), ...extra },
+    });
 
     function tarballResponse(status: number, bytes = 'tarball-bytes') {
         return new Response(status === 200 ? bytes : 'not found body', {
@@ -311,63 +325,86 @@ describe('GithubService.streamRepositoryTarball', () => {
 
     beforeEach(() => {
         fetchMock = jest.spyOn(globalThis, 'fetch');
+        mockGuardedFetch.mockReset();
+        mockGuardLabels.length = 0;
     });
     afterEach(() => fetchMock.mockRestore());
 
-    it('downloads with the PAT of a token-auth org, from the commit archive of that repository', async () => {
+    // By id: a renamed or transferred repository is still the one the ticket names.
+    it('downloads with the PAT of a token-auth org, from the commit archive of that repository id on github.com', async () => {
         fetchMock.mockResolvedValue(tarballResponse(200));
-        const t = makeService({
-            authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: encrypt('ghp_runtime_pat_example') },
-        });
+        const t = makeService(pat());
 
-        const out = await t.service.streamRepositoryTarball({
-            organizationAndTeamData: org,
-            repositoryId: '123456',
-            repositoryName: 'acme/widgets',
-            sha,
-        });
+        const out = await t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '123456', sha });
 
         expect(out.status).toBe(200);
         expect(await new Response(out.body).text()).toBe('tarball-bytes');
         const [url, init] = fetchMock.mock.calls[0];
-        expect(url).toBe(`https://api.github.com/repos/acme/widgets/tarball/${sha}`);
+        expect(url).toBe(`https://api.github.com/repositories/123456/tarball/${sha}`);
         expect(init.headers.Authorization).toBe('Bearer ghp_runtime_pat_example');
         expect(t.createOctokit).not.toHaveBeenCalled();
+        expect(mockGuardedFetch).not.toHaveBeenCalled();
+        expect(t.revoke).not.toHaveBeenCalled();
     });
 
-    it('an App installation downloads with a one-repo contents:read token it mints itself', async () => {
+    it('a GHES PAT goes to its own server through the guarded fetch, never to api.github.com', async () => {
+        mockGuardedFetch.mockResolvedValue(tarballResponse(200));
+        const t = makeService(pat({ host: 'ghes.example.test/' }));
+
+        const out = await t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '42', sha });
+
+        expect(out.status).toBe(200);
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(mockGuardLabels).toEqual(['Git server']);
+        const [url, init] = mockGuardedFetch.mock.calls[0];
+        expect(url).toBe(`https://ghes.example.test/api/v3/repositories/42/tarball/${sha}`);
+        expect(init.headers.Authorization).toBe('Bearer ghp_runtime_pat_example');
+    });
+
+    it('an App installation downloads with a one-repo contents:read token it mints, and revokes it once GitHub answered', async () => {
         fetchMock.mockResolvedValue(tarballResponse(200));
         const t = makeService({});
 
-        await t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '123456', repositoryName: 'acme/widgets', sha });
+        await t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '123456', sha });
 
         expect(t.request.mock.calls[0][1]).toEqual({ installation_id: 987, repository_ids: [123456], permissions: { contents: 'read' } });
         expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${TOKEN}`);
+        expect(t.revoke).toHaveBeenCalledWith(TOKEN);
+    });
+
+    it('revokes the minted token when GitHub refuses or the download fails', async () => {
+        for (const answer of [() => Promise.resolve(tarballResponse(404)), () => Promise.reject(new Error('socket hang up'))]) {
+            fetchMock.mockImplementationOnce(answer);
+            const t = makeService({});
+            await t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '123456', sha }).catch(() => undefined);
+            expect(t.revoke).toHaveBeenCalledWith(TOKEN);
+        }
     });
 
     it('answers GitHub\'s status without a body when it is not 200', async () => {
         fetchMock.mockResolvedValue(tarballResponse(404));
-        const t = makeService({ authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: encrypt('ghp_x') } });
+        const t = makeService(pat());
 
         await expect(
-            t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '1', repositoryName: 'acme/widgets', sha }),
+            t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '1', sha }),
         ).resolves.toEqual({ status: 404 });
     });
 
-    it('refuses a ref that is not a full SHA or a name that is not owner/name, before any call', async () => {
-        const t = makeService({ authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: encrypt('ghp_x') } });
-        for (const [repositoryName, ref] of [
-            ['acme/widgets', 'main'],
-            ['acme/widgets', `${sha}/../x`],
-            ['acme/../widgets', sha],
-            ['widgets', sha],
-            ['../..', sha],
-            ['acme/..', sha],
+    it('refuses a ref that is not a full SHA or an id that is not numeric, before any call', async () => {
+        const t = makeService(pat());
+        for (const [repositoryId, ref] of [
+            ['123', 'main'],
+            ['123', `${sha}/../x`],
+            ['acme/widgets', sha],
+            ['../1', sha],
+            ['0', sha],
+            ['12a', sha],
         ]) {
             await expect(
-                t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '1', repositoryName, sha: ref }),
+                t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId, sha: ref }),
             ).rejects.toBeInstanceOf(RepositoryDownloadTokenError);
         }
         expect(fetchMock).not.toHaveBeenCalled();
+        expect(mockGuardedFetch).not.toHaveBeenCalled();
     });
 });

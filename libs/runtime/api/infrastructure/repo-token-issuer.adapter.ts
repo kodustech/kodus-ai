@@ -1,6 +1,10 @@
 import { BadGatewayException, Inject, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
+import {
+    INTEGRATION_CONFIG_SERVICE_TOKEN,
+    type IIntegrationConfigService,
+} from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { GithubService } from '@libs/platform/infrastructure/adapters/services/github/github.service';
@@ -24,11 +28,18 @@ const ACCESS_PROBLEM = { unsupported_auth: 'repository_unreachable', no_installa
 
 type RepoInput = OrgTeam & { repositoryId: string; repositoryName: string };
 type GitConnection = Pick<CodeManagementService, 'connectionIdFor' | 'getTypeIntegration'>;
+type RepositoryListings = Pick<IIntegrationConfigService, 'findRepositoryListings'>;
 
 const logger = createLogger('RuntimeSourceTarball');
 
-/** The org's GitHub connection of this repository; 503 when there is none or it is another platform. */
-async function githubConnectionOf(codeManagement: GitConnection, input: RepoInput) {
+/**
+ * The org's GitHub connection of this repository; 503 when there is none or it
+ * is another platform, and 503 naming `repository_unreachable` when the
+ * repository is not in that connection's list of the team's repositories (by
+ * id, whatever the number of connections): a token or ticket is only for a
+ * repository the team still connects.
+ */
+async function githubConnectionOf(codeManagement: GitConnection, listings: RepositoryListings, input: RepoInput) {
     const workspace = { organizationId: input.organizationId, teamId: input.teamId };
     const integrationId = await codeManagement.connectionIdFor(workspace, {
         id: input.repositoryId, fullName: input.repositoryName,
@@ -40,6 +51,15 @@ async function githubConnectionOf(codeManagement: GitConnection, input: RepoInpu
         throw new ServiceUnavailableException(
             `The repository download token is not available for ${platform ?? 'an organization without a Git integration'} yet`,
         );
+    }
+    const listed = await listings.findRepositoryListings({
+        teamId: input.teamId,
+        integrationIds: [integrationId],
+        repository: { id: input.repositoryId },
+    });
+    if (!listed?.length) {
+        const message = 'The repository is not among the repositories this team connects';
+        throw new ServiceUnavailableException(message, { cause: new RepositoryAccessRefusedError('repository_unreachable', message) });
     }
     return organizationAndTeamData;
 }
@@ -60,12 +80,14 @@ export class CodeManagementRepoTokenIssuer implements RuntimeRepoTokenIssuer {
         private readonly codeManagement: GitConnection,
         @Inject(GithubService)
         private readonly github: Pick<GithubService, 'issueRepositoryDownloadToken'>,
+        @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
+        private readonly listings: RepositoryListings,
         @Optional() @Inject(RUNTIME_API_CONFIG)
         private readonly config: Pick<RuntimeApiConfig, 'secretSealKey'> = {},
     ) {}
 
     async issue(input: RepoInput): Promise<string> {
-        const organizationAndTeamData = await githubConnectionOf(this.codeManagement, input);
+        const organizationAndTeamData = await githubConnectionOf(this.codeManagement, this.listings, input);
         try {
             const { token } = await this.github.issueRepositoryDownloadToken({
                 organizationAndTeamData,
@@ -106,9 +128,10 @@ export class CodeManagementRepoTokenIssuer implements RuntimeRepoTokenIssuer {
 
 /**
  * The commit tarball a source ticket redeems, from GitHub with the org's
- * credential (its PAT, or a one-repo installation token minted here). The
- * repository must still be connected to that org and team. GitHub's answer
- * text and the credential are never logged.
+ * credential (its PAT, or a one-repo installation token minted and revoked
+ * there). The repository must still be in the team's connected repositories,
+ * checked by id on every redemption (`githubConnectionOf`), else `refused`.
+ * GitHub's answer text and the credential are never logged.
  */
 @Injectable()
 export class CodeManagementSourceTarballAdapter implements RuntimeSourceTarballPort {
@@ -117,21 +140,27 @@ export class CodeManagementSourceTarballAdapter implements RuntimeSourceTarballP
         private readonly codeManagement: GitConnection,
         @Inject(GithubService)
         private readonly github: Pick<GithubService, 'streamRepositoryTarball'>,
+        @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
+        private readonly listings: RepositoryListings,
     ) {}
 
     async open(input: RepoInput & { sha: string; signal?: AbortSignal }): Promise<SourceTarballAnswer> {
         let organizationAndTeamData: Awaited<ReturnType<typeof githubConnectionOf>>;
         try {
-            organizationAndTeamData = await githubConnectionOf(this.codeManagement, input);
+            organizationAndTeamData = await githubConnectionOf(this.codeManagement, this.listings, input);
         } catch (error) {
             if (error instanceof ServiceUnavailableException) return { kind: 'refused' };
-            throw error;
+            logger.warn({
+                message: 'Could not check the Git connection of the source tarball',
+                context: CodeManagementSourceTarballAdapter.name,
+                metadata: { organizationId: input.organizationId, repositoryId: input.repositoryId, error: (error as Error)?.name },
+            });
+            return { kind: 'failed' };
         }
         try {
             const answer = await this.github.streamRepositoryTarball({
                 organizationAndTeamData,
                 repositoryId: input.repositoryId,
-                repositoryName: input.repositoryName,
                 sha: input.sha,
                 signal: input.signal,
             });

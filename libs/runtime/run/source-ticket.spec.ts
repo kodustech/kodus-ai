@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto';
 
-import { sealSecret } from './sealed-secret';
+import { openSecret, sealSecret } from './sealed-secret';
 import {
     isSourceTicket,
     mintSourceTicket,
     openSourceTicket,
     SOURCE_TICKET_PREFIX,
     SourceTicketError,
+    sourceTicketKey,
 } from './source-ticket';
 
 const key = randomBytes(32);
@@ -52,6 +53,17 @@ describe('source ticket', () => {
         expect(reasonOf(() => openSourceTicket(runToken, key, now))).toBe('malformed');
         expect(reasonOf(() => openSourceTicket('ghp_example', key, now))).toBe('malformed');
         expect(isSourceTicket('ghs_example')).toBe(false);
+    });
+
+    // The ticket key is an HKDF subkey: a seal under the raw key (another secret
+    // sealed by the product, or a ticket from before the subkey) never opens.
+    it('seals with the HKDF subkey and refuses a ticket sealed with the raw seal key', () => {
+        expect(sourceTicketKey(key)).toHaveLength(32);
+        expect(sourceTicketKey(key).equals(key)).toBe(false);
+        const ticket = mintSourceTicket(fields, key);
+        expect(openSecret(ticket.slice(SOURCE_TICKET_PREFIX.length), sourceTicketKey(key), 'runtime-source-ticket')).toBe(JSON.stringify({ v: 1, ...fields }));
+        const raw = SOURCE_TICKET_PREFIX + sealSecret(JSON.stringify({ v: 1, ...fields }), key, 'runtime-source-ticket');
+        expect(reasonOf(() => openSourceTicket(raw, key, now))).toBe('malformed');
     });
 
     it('refuses a ticket at or after its expiry', () => {

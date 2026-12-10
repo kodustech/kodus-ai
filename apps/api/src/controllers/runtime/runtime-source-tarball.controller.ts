@@ -2,7 +2,13 @@ import { Body, Controller, HttpCode, Post, Res, StreamableFile } from '@nestjs/c
 import { ApiExcludeController } from '@nestjs/swagger';
 
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
-import { RuntimeSourceTarballUseCase } from '@libs/runtime/api/application/use-cases/source-tarball.use-case';
+import { RuntimeSourceTarballUseCase, SourceTarballBusyException } from '@libs/runtime/api/application/use-cases/source-tarball.use-case';
+
+type RedeemResponse = {
+    once(event: 'close', listener: () => void): unknown;
+    setHeader(name: string, value: string): unknown;
+    readonly writableEnded: boolean;
+};
 
 /**
  * POST /internal/runtime/source-tarball — the Runtime worker redeems the
@@ -21,14 +27,20 @@ export class RuntimeSourceTarballController {
     // Body: SourceTarballBodySchema (strict), validated by the use case.
     async downloadSource(
         @Body() body: unknown,
-        @Res({ passthrough: true }) res: { once(event: 'close', listener: () => void): unknown; readonly writableEnded: boolean },
+        @Res({ passthrough: true }) res: RedeemResponse,
     ): Promise<StreamableFile> {
         // When the worker's request closes before the end, the download from GitHub stops with it.
         const gone = new AbortController();
         res.once('close', () => {
             if (!res.writableEnded) gone.abort();
         });
-        const { stream, contentLength } = await this.sourceTarball.execute({ body, signal: gone.signal });
-        return new StreamableFile(stream, { type: 'application/gzip', length: contentLength });
+        try {
+            const { stream, contentLength } = await this.sourceTarball.execute({ body, signal: gone.signal });
+            return new StreamableFile(stream, { type: 'application/gzip', length: contentLength });
+        } catch (error) {
+            // 503 busy: the worker waits this long before it redeems again.
+            if (error instanceof SourceTarballBusyException) res.setHeader('Retry-After', String(error.retryAfterSeconds));
+            throw error;
+        }
     }
 }

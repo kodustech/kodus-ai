@@ -32,7 +32,6 @@ import {
     type RepositoryDownloadToken,
     devPatDownloadAllowed,
     COMMIT_SHA_PATTERN,
-    GITHUB_REPOSITORY_NAME_PATTERN,
 } from './repository-download-token';
 import { ConfigService } from '@nestjs/config';
 import { createAppAuth } from '@octokit/auth-app';
@@ -281,6 +280,9 @@ function isInstallationRefusal(error: unknown): boolean {
 
 /** Blobs one GraphQL query asks for (one point of the GraphQL rate limit, however many are read). */
 const GITHUB_BLOB_BATCH = 50;
+
+/** The github.com REST API (the Kodus GitHub App and a PAT without a GHES host). */
+const GITHUB_COM_API_BASE = 'https://api.github.com';
 
 @Injectable()
 @IntegrationServiceDecorator(PlatformType.GITHUB, 'codeManagement')
@@ -3535,44 +3537,60 @@ export class GithubService
     /**
      * The tarball of one commit of one repository, for the Kody Runtime source
      * ticket: GitHub's own archive, with its single top-level
-     * `owner-repo-sha/` directory. The credential stays here: the org's PAT
-     * (token auth) or a one-repo contents:read installation token. A status
+     * `owner-repo-sha/` directory, fetched by repository id
+     * (`/repositories/{id}/tarball/{sha}`), so a renamed or transferred
+     * repository is still the one the ticket names. The credential stays here:
+     * the org's PAT (token auth), sent only to the connection's own API (a
+     * GHES host through the guarded fetch, never api.github.com), or a one-repo
+     * contents:read installation token, revoked once GitHub answered. A status
      * other than 200 comes back without a body. Neither the credential nor
      * GitHub's answer text is logged or returned.
      */
     async streamRepositoryTarball(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repositoryId: string;
-        repositoryName: string;
         sha: string;
         signal?: AbortSignal;
     }): Promise<
         | { status: 200; body: ReadableStream<Uint8Array>; contentLength?: number }
         | { status: number; body?: undefined }
     > {
-        const { organizationAndTeamData, repositoryName, sha } = params;
-        if (!GITHUB_REPOSITORY_NAME_PATTERN.test(repositoryName) || !COMMIT_SHA_PATTERN.test(sha)) {
+        const { organizationAndTeamData, sha } = params;
+        const repositoryId = numericRepositoryId(params.repositoryId);
+        if (repositoryId === null || !COMMIT_SHA_PATTERN.test(sha)) {
             throw new RepositoryDownloadTokenError(
                 'invalid_repository_id',
-                'A source tarball needs an owner/name repository and a full commit SHA',
+                'A source tarball needs the numeric GitHub repository id and a full commit SHA',
             );
         }
         const githubAuthDetail = await this.getGithubAuthDetails(
             organizationAndTeamData,
         );
         let credential: string;
+        let apiBase = GITHUB_COM_API_BASE;
+        let send: typeof fetch = fetch;
+        let minted = false;
         if (
             githubAuthDetail?.authMode === AuthMode.TOKEN &&
             githubAuthDetail.authToken
         ) {
             credential = decrypt(githubAuthDetail.authToken);
+            // A GHES PAT goes to its own server only, dialed through the guard
+            // every org-typed Git server goes through (gateway-address-guard.ts).
+            const ghes = this.getGithubApiBaseUrl(githubAuthDetail.host);
+            if (ghes) {
+                apiBase = ghes;
+                send = integrationGuardedFetch(undefined, 'Git server');
+            }
         } else if (githubAuthDetail?.authMode === AuthMode.OAUTH) {
+            // The Kodus GitHub App lives on github.com (createOctokitInstance).
             credential = (
                 await this.issueRepositoryDownloadToken({
                     organizationAndTeamData,
-                    repositoryId: params.repositoryId,
+                    repositoryId: String(repositoryId),
                 })
             ).token;
+            minted = true;
         } else {
             throw new RepositoryDownloadTokenError(
                 'unsupported_auth',
@@ -3580,30 +3598,36 @@ export class GithubService
             );
         }
 
-        // GitHub answers 302 to codeload with a short-lived signed URL; the
-        // Authorization header is not sent across that redirect.
-        const response = await fetch(
-            `https://api.github.com/repos/${repositoryName}/tarball/${sha}`,
-            {
-                headers: {
-                    'Authorization': `Bearer ${credential}`,
-                    'Accept': 'application/vnd.github+json',
-                    'X-GitHub-Api-Version': '2022-11-28',
+        try {
+            // GitHub answers 302 to codeload with a short-lived signed URL; the
+            // Authorization header is not sent across that redirect.
+            const response = await send(
+                `${apiBase}/repositories/${repositoryId}/tarball/${sha}`,
+                {
+                    headers: {
+                        'Authorization': `Bearer ${credential}`,
+                        'Accept': 'application/vnd.github+json',
+                        'X-GitHub-Api-Version': '2022-11-28',
+                    },
+                    redirect: 'follow',
+                    signal: params.signal,
                 },
-                redirect: 'follow',
-                signal: params.signal,
-            },
-        );
-        if (response.status !== 200 || !response.body) {
-            await response.body?.cancel().catch(() => undefined);
-            return { status: response.status === 200 ? 502 : response.status };
+            );
+            if (response.status !== 200 || !response.body) {
+                await response.body?.cancel().catch(() => undefined);
+                return { status: response.status === 200 ? 502 : response.status };
+            }
+            const length = Number(response.headers.get('content-length'));
+            return {
+                status: 200,
+                body: response.body,
+                contentLength: Number.isSafeInteger(length) && length > 0 ? length : undefined,
+            };
+        } finally {
+            // The signed codeload URL already carries the download; the minted
+            // token has no further use, so it does not live out its hour.
+            if (minted) await this.revokeInstallationToken(credential);
         }
-        const length = Number(response.headers.get('content-length'));
-        return {
-            status: 200,
-            body: response.body,
-            contentLength: Number.isSafeInteger(length) && length > 0 ? length : undefined,
-        };
     }
 
     /** Best effort: a revoked token is dead even if the caller dropped it. */

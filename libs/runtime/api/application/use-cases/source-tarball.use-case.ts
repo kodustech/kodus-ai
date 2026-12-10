@@ -5,6 +5,7 @@ import {
     BadGatewayException,
     BadRequestException,
     ForbiddenException,
+    GoneException,
     Inject,
     Injectable,
     NotFoundException,
@@ -33,6 +34,21 @@ export const SourceTarballBodySchema = z
     })
     .strict();
 
+/** Redemptions one API process serves at once; the next answers 503 with Retry-After. */
+export const SOURCE_REDEEM_MAX_IN_FLIGHT = 8;
+
+/** Seconds the worker waits before it asks again when the product is busy. */
+export const SOURCE_REDEEM_RETRY_AFTER_SECONDS = 5;
+
+/** 503: this process already serves SOURCE_REDEEM_MAX_IN_FLIGHT tarballs; the controller sets Retry-After. */
+export class SourceTarballBusyException extends ServiceUnavailableException {
+    readonly retryAfterSeconds = SOURCE_REDEEM_RETRY_AFTER_SECONDS;
+
+    constructor() {
+        super('The product is serving too many source tarballs; retry later');
+    }
+}
+
 /** Errors the stream once more than `max` bytes went through: the response is cut, never a truncated archive served whole. */
 export function cappedStream(max: number): Transform {
     let seen = 0;
@@ -53,12 +69,17 @@ export function cappedStream(max: number): Transform {
  * ticket (`run/source-ticket.ts`) for the tarball of one commit, so a PAT
  * never leaves the product. The ticket is the credential: only the product's
  * seal key mints one. The answer is GitHub's archive as is, capped at
- * SOURCE_TARBALL_MAX_BYTES. The ticket, the PAT and GitHub's answer text are
- * never logged or echoed.
+ * SOURCE_TARBALL_MAX_BYTES. Answers: 400 bad body, 401 forged, 410 expired,
+ * 403 repository no longer connected, 404 no such commit, 502 other GitHub
+ * failure, 503 (SourceTarballBusyException) past SOURCE_REDEEM_MAX_IN_FLIGHT
+ * redemptions in flight in this process. The ticket, the PAT and GitHub's
+ * answer text are never logged or echoed.
  */
 @Injectable()
 export class RuntimeSourceTarballUseCase {
     private readonly logger = createLogger(RuntimeSourceTarballUseCase.name);
+    /** Redemptions from the ticket check until their stream closes (one provider per process). */
+    private inFlight = 0;
 
     constructor(
         @Inject(RUNTIME_API_CONFIG) private readonly config: Pick<RuntimeApiConfig, 'secretSealKey'>,
@@ -72,14 +93,33 @@ export class RuntimeSourceTarballUseCase {
         if (!this.config.secretSealKey) throw new ServiceUnavailableException('Runtime source tarball unavailable');
 
         const fields = this.ticketFields(body.data.ticket);
+        if (this.inFlight >= SOURCE_REDEEM_MAX_IN_FLIGHT) throw new SourceTarballBusyException();
+        this.inFlight++;
+        let released = false;
+        const release = () => {
+            if (released) return;
+            released = true;
+            this.inFlight--;
+        };
+        try {
+            const out = await this.serve(fields, body.data.sha, input.signal);
+            out.stream.once('close', release);
+            return out;
+        } catch (error) {
+            release();
+            throw error;
+        }
+    }
+
+    private async serve(fields: SourceTicketFields, sha: string, signal?: AbortSignal): Promise<{ stream: Readable; contentLength?: number }> {
         const meta = { organizationId: fields.organizationId, repositoryId: fields.repositoryId };
         const answer = await this.source.open({
             organizationId: fields.organizationId,
             teamId: fields.teamId,
             repositoryId: fields.repositoryId,
             repositoryName: fields.repositoryName,
-            sha: body.data.sha,
-            signal: input.signal,
+            sha,
+            signal,
         });
         if (answer.kind !== 'ok') {
             this.logger.warn({ message: 'Runtime source tarball not served', context: RuntimeSourceTarballUseCase.name, metadata: { ...meta, outcome: answer.kind } });
@@ -107,7 +147,7 @@ export class RuntimeSourceTarballUseCase {
             return openSourceTicket(ticket, sealingKeyFrom(this.config.secretSealKey), this.clock());
         } catch (error) {
             if (error instanceof SourceTicketError) {
-                if (error.reason === 'expired') throw new ForbiddenException('The source ticket expired');
+                if (error.reason === 'expired') throw new GoneException('The source ticket expired');
                 throw new UnauthorizedException('Not a source ticket of this product');
             }
             throw error;
