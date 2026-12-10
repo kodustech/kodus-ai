@@ -1,0 +1,227 @@
+import {
+    partlyTestedRun,
+    partlyTestedView,
+    regressionRun,
+    regressionView,
+} from "./__fixtures__/run-detail";
+import { coverageRows, untestedReason } from "./coverage";
+import { plainText } from "./rich-text";
+import { buildRunPaths } from "./run-paths";
+
+const rowsOf = (
+    run: ReturnType<typeof regressionRun>,
+    steps = regressionView().steps,
+) => coverageRows(buildRunPaths(run, steps), run);
+
+describe("coverageRows", () => {
+    it("explains a recorded pre-existing-only cause without claiming no request ran", () => {
+        const reason = untestedReason(
+            { entryPoint: "GET /cart", reason: "pre_existing" },
+            "env-1",
+        );
+        expect(plainText(reason.detail)).toContain(
+            "The same failure was observed on both versions",
+        );
+        expect(plainText(reason.detail)).not.toContain("No check reached");
+    });
+
+    it("labels every path plainly, regressions first", () => {
+        const rows = rowsOf(regressionRun());
+        expect(rows.map((r) => [r.entryPoint, r.label])).toEqual([
+            ["POST /orders", "Regression"],
+            ["GET /orders/:id", "Changed, as the PR intends"],
+            ["GET /cart", "Same on both versions"],
+            ["POST /payments", "Not tested"],
+        ]);
+        expect(plainText(rows[2].detail)).toBe("200 on main · 200 on this PR");
+        expect(plainText(rows[1].detail)).toBe(
+            "Differs in json.total_before_tax",
+        );
+    });
+
+    it("a member the recipe does not boot says so, and how to boot it", () => {
+        const { detail, action } = untestedReason(
+            {
+                entryPoint: "POST /invoices/preview",
+                reason: "blocker",
+                blocker: { kind: "other_repo", alias: "billing" },
+            },
+            "env-1",
+        );
+        expect(plainText(detail)).toBe(
+            "The setup file does not boot billing. Add it to services.needs in .kodus/workspace.yaml on the default branch.",
+        );
+        expect(action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Open the environment",
+        });
+    });
+
+    it("names the missing variable and links to where it is added", () => {
+        const payments = rowsOf(regressionRun()).at(-1)!;
+        expect(plainText(payments.detail)).toBe(
+            "Needs STRIPE_TEST_KEY, which this environment does not have.",
+        );
+        expect(payments.action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Add STRIPE_TEST_KEY",
+        });
+        expect(payments.path).toBeUndefined();
+    });
+
+    it("a path that failed the same way on main reads as the same, not as 'already on main'", () => {
+        const run = partlyTestedRun({
+            probes: [
+                { ...partlyTestedRun().probes![0], verdict: "pre_existing" },
+            ],
+        });
+        const [row] = coverageRows(
+            buildRunPaths(run, partlyTestedView().steps),
+            run,
+        );
+        expect(row.label).toBe("Same on both versions, not as expected");
+        expect(row.mark).toBe("same");
+        expect(plainText(row.detail)).toContain("fails the same way on main");
+    });
+
+    it("without the report's reasons, an untested entry point says no probe reached it", () => {
+        const run = partlyTestedRun();
+        const rows = coverageRows(
+            buildRunPaths(run, partlyTestedView().steps),
+            run,
+        );
+        expect(rows.at(-1)).toMatchObject({
+            entryPoint: "pkg/main.go",
+            label: "Not tested",
+        });
+        expect(plainText(rows.at(-1)!.detail)).toBe("No check reached it.");
+    });
+
+    it("an undecided probe says why by its verdict", () => {
+        const run = partlyTestedRun({
+            probes: [
+                { ...partlyTestedRun().probes![0], verdict: "inconclusive" },
+            ],
+        });
+        const [row] = coverageRows(buildRunPaths(run, []), run);
+        expect(row.mark).toBe("untested");
+        expect(plainText(row.detail)).toMatch(/differently between attempts/);
+    });
+
+    it("another blocker kind links to the environment", () => {
+        expect(
+            untestedReason(
+                {
+                    entryPoint: "x",
+                    reason: "blocker",
+                    blocker: { kind: "external_service" },
+                },
+                "env 1",
+            ),
+        ).toEqual({
+            detail: ["Blocked: external service."],
+            action: {
+                href: "/runtime/environments/env%201",
+                label: "Open the environment",
+            },
+        });
+    });
+});
+
+describe("report facts in plain words", () => {
+    it("says why the planner left an entry point without a probe", () => {
+        const reason = untestedReason(
+            { entryPoint: "pkg/main.go", reason: "no_probe", noProbeCause: "explored_no_probe" },
+            "env-1",
+        );
+        expect(plainText(reason.detail)).toBe(
+            "No test for this file: Kody explored the app but found no request that reaches it.",
+        );
+    });
+
+    it("says why a browser probe could not play and what to do, from the category the cell named", () => {
+        const reason = untestedReason(
+            {
+                entryPoint: "GET /orders",
+                reason: "inconclusive",
+                inconclusiveCause: "browser_not_played",
+                browserRefusal: "foreign_host",
+            },
+            "env-1",
+        );
+        const text = plainText(reason.detail);
+        expect(text).toContain(
+            "The page called a service that is not part of this environment",
+        );
+        expect(text).toContain("Add that service to the recipe");
+        expect(text).not.toContain("answered differently between attempts");
+        expect(reason.action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Open the environment",
+        });
+    });
+
+    it("says what the worker could not prepare when the probe was never sent, and links to the environment", () => {
+        const why =
+            "login password (E2E_PASSWORD of web) is shorter than 8 characters: too short to mask in an answer without damaging it";
+        const reason = untestedReason(
+            {
+                entryPoint: "GET /profile",
+                reason: "inconclusive",
+                inconclusiveCause: "probe_not_sent",
+                probeNotSent: why,
+            },
+            "env-1",
+        );
+        const text = plainText(reason.detail);
+        expect(text).toBe(`Not tested: Kody could not prepare the probe, so it never sent it: ${why}`);
+        expect(text).not.toContain("answered differently between attempts");
+        expect(reason.action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Open the environment",
+        });
+    });
+
+    it("says which service and port to expose, with the exact recipe line, and links to the environment", () => {
+        const { detail, action } = untestedReason(
+            {
+                entryPoint: "unmapped:src/views/Card.vue",
+                reason: "no_probe",
+                noProbeCause: "target_not_exposed",
+                unreachableTarget: { service: "cypress", port: 8080 },
+            },
+            "env-1",
+        );
+        expect(plainText(detail)).toBe(
+            "Kody needs service cypress port 8080 exposed; add - { service: cypress, port: 8080, kind: http } to services.expose of the recipe.",
+        );
+        expect(action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Expose cypress:8080",
+        });
+    });
+
+    it("falls back to a plain line when the cause carries no checked service and port", () => {
+        const reason = untestedReason(
+            { entryPoint: "pkg/main.go", reason: "no_probe", noProbeCause: "target_not_exposed" },
+            "env-1",
+        );
+        expect(plainText(reason.detail)).toBe(
+            "No test for this file: the service that serves it is not exposed in the recipe.",
+        );
+    });
+
+    it("keeps the generic line for a no_probe with no recorded cause", () => {
+        const reason = untestedReason({ entryPoint: "pkg/main.go", reason: "no_probe" }, "env-1");
+        expect(plainText(reason.detail)).toBe("No check reached it.");
+    });
+
+    it("says a first try set aside as cold was ignored, on the side it happened", () => {
+        const run = regressionRun();
+        run.probes = run.probes?.map((p, i) => (i === 0 ? { ...p, coldStart: [{ side: "pr" as const, round: 1 }] } : p));
+        const rows = rowsOf(run);
+        const cold = rows.filter((r) => plainText(r.detail).includes("hit a cold app"));
+        expect(cold).toHaveLength(1);
+        expect(plainText(cold[0].detail)).toContain("The first try after the reset hit a cold app on this PR and was ignored.");
+    });
+});

@@ -1,0 +1,38 @@
+import type { RuntimeRun } from "../contracts";
+import { partlyTestedRun } from "./__fixtures__/run-detail";
+import { runDiagnosisOf } from "./run-diagnosis";
+
+const run = (over: Partial<RuntimeRun>): RuntimeRun => ({
+    ...partlyTestedRun(),
+    ...over,
+});
+
+describe("runDiagnosisOf", () => {
+    it("has none while the Run is under way", () => {
+        expect(runDiagnosisOf(run({ state: "testing" }))).toBeUndefined();
+    });
+
+    it("tells a timed out Run it waited for capacity", () => {
+        const d = runDiagnosisOf(
+            run({
+                state: "timed_out",
+                timeoutCause: "capacity",
+                capacityWaitMs: 1_800_000,
+            }),
+        );
+        expect(d?.cause).toBe("capacity_timeout");
+        expect(d?.phases.queueMs).toBe(1_800_000);
+    });
+
+    it("names the cache import error behind a slow build", () => {
+        const d = runDiagnosisOf(
+            run({
+                state: "no_regressions",
+                buildCache: [
+                    { side: "pr", imported: "error", exported: "landed" },
+                ],
+            }),
+        );
+        expect(d?.notes.map((n) => n.code)).toContain("cache_import_error");
+    });
+});

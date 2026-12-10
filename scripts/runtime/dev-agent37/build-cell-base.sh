@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Builds the Kody Runtime cell base on agent37 from this tree, and nothing else: a VM (agent37-ubuntu, type vm) with
+# Docker, gVisor, the cell's binaries and hostinit built here from HEAD, the builder image built on the VM from
+# apps/runtime-cell/builder-image, and the cell installed by kodus-installer's cell-host.sh (a git ref of it) as a fleet
+# host that enrolls at first boot (base-setup.sh). Sealed, it is saved as a workspace template; the VM it was built on
+# is deleted.
+#
+#   build-cell-base.sh --name NAME [--dev] [--installer DIR] [--installer-ref REF] [--disk-gb N] [--keep] [--dry-run]
+#
+#   --name NAME        the template (a name used before gets its next revision)
+#   --dev              the cell runs with -dev (the dev mirror's personal token, images by tag); never for production
+#   --installer DIR    a kodus-installer checkout (default: ../kodus-installer next to this repository)
+#   --installer-ref    the installer's commit, branch or tag to pack (default: HEAD of DIR); a clean archive, never
+#                      the working tree
+#   --disk-gb N        the data disk (default 100, agent37's largest for a VM): images, build state, the mirror
+#   --keep             keep the build VM (its id is printed) instead of deleting it
+#   --dry-run          build and pack, print what it would do, create nothing
+#
+# The agent37 key is read from AGENT37_KEY_FILE (default ~/.agent37/key) into curl through a file descriptor: it is
+# never on a command line, in the environment of a child, or printed. Needs go, git, curl, python3, tar, shasum.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../../.." && pwd)
+API=https://api.agent37.com
+SANDBOX=https://sandbox.agent37.app
+KEY_FILE=${AGENT37_KEY_FILE:-$HOME/.agent37/key}
+RECV_PORT=8090
+NAME='' DEV=0 KEEP=0 DRY=0 DISK=100
+INSTALLER="$ROOT/../kodus-installer" INSTALLER_REF=HEAD
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --name) NAME=${2:-}; shift 2 ;;
+    --dev) DEV=1; shift ;;
+    --installer) INSTALLER=${2:-}; shift 2 ;;
+    --installer-ref) INSTALLER_REF=${2:-}; shift 2 ;;
+    --disk-gb) DISK=${2:-}; shift 2 ;;
+    --keep) KEEP=1; shift ;;
+    --dry-run) DRY=1; shift ;;
+    *) echo "unknown argument $1 (see the header of $0)" >&2; exit 2 ;;
+  esac
+done
+
+log() { printf '[build-cell-base] %s\n' "$*"; }
+die() {
+  printf '[build-cell-base] FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+[[ $NAME =~ ^[a-z][a-z0-9-]{1,62}$ ]] || die "--name: 2 to 63 lowercase letters, digits and hyphens, starting with a letter"
+[[ $DISK =~ ^[0-9]+$ ]] && [ "$DISK" -ge 20 ] && [ "$DISK" -le 100 ] || die "--disk-gb: 20 to 100"
+for c in go git curl python3 tar shasum; do command -v "$c" >/dev/null || die "$c is not installed"; done
+[ "$DRY" = 1 ] || [ -r "$KEY_FILE" ] || die "no agent37 key at $KEY_FILE"
+git -C "$INSTALLER" rev-parse --verify -q "$INSTALLER_REF^{commit}" >/dev/null || die "$INSTALLER has no commit $INSTALLER_REF"
+
+SHA=$(git -C "$ROOT" rev-parse --short=9 HEAD)
+[ -z "$(git -C "$ROOT" status --porcelain -- apps/runtime-cell scripts/runtime/dev-agent37)" ] || SHA="$SHA-dirty" # new files count
+INSTALLER_SHA=$(git -C "$INSTALLER" rev-parse --short=9 "$INSTALLER_REF^{commit}")
+VERSION="dev-a37-$SHA"
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/kodus-cell-base.XXXXXX")
+ID=''
+
+# a37 and sbx: the control plane (Bearer) and the sandbox plane (X-Agent37-Key), the key through a descriptor.
+a37() { curl -sS --fail-with-body -m 120 -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$KEY_FILE")") -H 'Content-Type: application/json' "$@"; }
+sbx() { curl -sS --fail-with-body -H @<(printf 'X-Agent37-Key: %s\n' "$(cat "$KEY_FILE")") "$@"; }
+json() { python3 -I -c 'import json,sys; d=json.load(sys.stdin)
+for k in sys.argv[1].split("."): d = d[k] if d is not None else None
+print("" if d is None else d)' "$1"; }
+
+# vm_exec TIMEOUT COMMAND: runs COMMAND (sh) on the VM; prints its output, returns its exit code.
+vm_exec() {
+  local out code
+  out=$(python3 -I -c 'import json,sys; print(json.dumps({"command": sys.argv[1], "timeout": int(sys.argv[2])}))' "$2" "$1" |
+    sbx -m $(($1 + 60)) -H 'Content-Type: application/json' -X POST "$SANDBOX/v1/instances/$ID/exec" --data-binary @-) || return 1
+  printf '%s' "$out" | json stdout
+  printf '%s' "$out" | json stderr >&2
+  code=$(printf '%s' "$out" | json exit_code)
+  return "${code:-1}"
+}
+
+# vm_bg COMMAND: starts COMMAND (sh) on the VM in the background (agent37 exec `background`) and returns at once.
+vm_bg() {
+  python3 -I -c 'import json,sys; print(json.dumps({"command": sys.argv[1], "background": True}))' "$1" |
+    sbx -m 60 -H 'Content-Type: application/json' -X POST "$SANDBOX/v1/instances/$ID/exec" --data-binary @- >/dev/null
+}
+
+cleanup() {
+  local rc=$?
+  rm -rf "$STAGE"
+  if [ -n "$ID" ] && [ "$KEEP" = 0 ]; then
+    log "deleting the build VM $ID"
+    a37 -X DELETE "$API/v1/instances/$ID" >/dev/null || log "could not delete $ID: delete it by hand (it deletes itself after an hour stopped)"
+  elif [ -n "$ID" ]; then
+    log "kept the build VM $ID"
+  fi
+  exit $rc
+}
+trap cleanup EXIT
+
+log "1/7 binaries from $SHA (linux/amd64, release flags), version $VERSION"
+MOD=github.com/kodustech/kodus-ai/apps/runtime-cell
+mkdir -p "$STAGE/pkg/bin"
+for b in cell egress injector observer reaper hostinit; do
+  (cd "$ROOT/apps/runtime-cell" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly GOMAXPROCS=2 go build -p 2 -trimpath \
+    -buildvcs=true -ldflags "-s -w -buildid= -X $MOD/internal/version.Version=$VERSION -X $MOD/internal/version.Commit=$SHA" \
+    -o "$STAGE/pkg/bin/$b" "./cmd/$b")
+done
+
+log "2/7 the package: installer $INSTALLER_SHA (git archive), builder and browser image contexts, entrypoint, base-setup"
+mkdir -p "$STAGE/pkg/installer"
+# scripts/runtime/lib.sh sources scripts/license-lib.sh where the installer has one: packed with it, or cell-host.sh
+# stops at its first line. An installer from before it (the last one with the fleet-host path, --fleet-bootstrap) has none.
+INSTALLER_PATHS=(scripts/runtime runtime)
+git -C "$INSTALLER" cat-file -e "$INSTALLER_REF:scripts/license-lib.sh" 2>/dev/null && INSTALLER_PATHS+=(scripts/license-lib.sh)
+git -C "$INSTALLER" archive --format=tar "$INSTALLER_REF" "${INSTALLER_PATHS[@]}" | tar -x -C "$STAGE/pkg/installer"
+cp -R "$ROOT/apps/runtime-cell/builder-image" "$STAGE/pkg/builder-image"
+# The browser runner (ADR-071): without it the cell runs no browser probe, so a Run records no screen and no video.
+rsync -a --exclude node_modules "$ROOT/apps/runtime-cell/browser-runner/" "$STAGE/pkg/browser-runner/"
+cp "$HERE/entrypoint.sh" "$HERE/base-setup.sh" "$STAGE/pkg/"
+# No macOS metadata in the package (bsdtar would add xattr headers GNU tar warns about).
+COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$STAGE" -czf "$STAGE/pkg.tgz" pkg
+SUM=$(shasum -a 256 "$STAGE/pkg.tgz" | cut -d' ' -f1)
+log "   pkg.tgz $(du -h "$STAGE/pkg.tgz" | cut -f1) sha256 $SUM"
+
+if [ "$DRY" = 1 ]; then
+  log "dry run: would create a VM (agent37-ubuntu, vm, 4 vCPU, 16 GB, ${DISK} GB), push pkg.tgz, run base-setup.sh$([ "$DEV" = 1 ] && echo ' --dev'), snapshot it as $NAME, delete the VM"
+  exit 0
+fi
+
+log "3/7 the build VM (agent37-ubuntu, vm, 4 vCPU / 16 GB / ${DISK} GB)"
+# Asleep after an hour without traffic, deleted after an hour asleep: a build that died does not leave a VM billing.
+body=$(python3 -I -c 'import json,sys; print(json.dumps({"template": "agent37-ubuntu", "type": "vm",
+  "resources": {"cpu": 4, "memory": 16, "disk": int(sys.argv[1])}, "name": "kodus-base-build-" + sys.argv[2][:20],
+  "metadata": {"kodus": "cell-base-build", "base": sys.argv[2]}, "auto_sleep": True, "idle_timeout_seconds": 3600,
+  "auto_delete_seconds": 3600}))' "$DISK" "$NAME")
+ID=$(printf '%s' "$body" | a37 -X POST "$API/v1/instances" --data-binary @- | json id)
+[ -n "$ID" ] || die "agent37 returned no instance id"
+log "   $ID"
+
+log "4/7 push pkg.tgz (a receiver on :$RECV_PORT behind agent37's key, only for this push)"
+vm_exec 60 "mkdir -p /root/in && cat > /root/recv.py <<'PY'
+import http.server, os, sys
+DEST = '/root/in'
+class H(http.server.BaseHTTPRequestHandler):
+    def do_PUT(self):
+        name = os.path.basename(self.path)
+        if name != 'pkg.tgz':
+            self.send_response(400); self.end_headers(); return
+        n = int(self.headers.get('Content-Length', '0'))
+        tmp = os.path.join(DEST, '.' + name)
+        with open(tmp, 'wb') as f:
+            left = n
+            while left > 0:
+                b = self.rfile.read(min(1 << 20, left))
+                if not b: break
+                f.write(b); left -= len(b)
+        if left:
+            self.send_response(400); self.end_headers(); return
+        os.replace(tmp, os.path.join(DEST, name))
+        self.send_response(201); self.end_headers()
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer(('0.0.0.0', int(sys.argv[1])), H).serve_forever()
+PY
+(setsid python3 /root/recv.py $RECV_PORT >/dev/null 2>&1 </dev/null &); sleep 1; echo receiver up" >/dev/null
+for i in 1 2 3 4 5; do
+  sbx -m 600 -o /dev/null -T "$STAGE/pkg.tgz" "https://$ID-$RECV_PORT.agent37.app/pkg.tgz" && break
+  [ "$i" -lt 5 ] || die "could not push pkg.tgz"
+  sleep 3
+done
+vm_exec 120 "pkill -f '^python3 /root/recv.py' || true; rm -f /root/recv.py
+echo '$SUM  /root/in/pkg.tgz' | sha256sum -c --quiet - && rm -rf /root/stage && mkdir -p /root/stage && tar -xzf /root/in/pkg.tgz -C /root/stage && rm -f /root/in/pkg.tgz && echo pushed" ||
+  die "pkg.tgz did not arrive whole (sha256 $SUM)"
+
+log "5/7 base-setup.sh on the VM (the builder image compiles BuildKit: several minutes)"
+vm_bg "bash /root/stage/pkg/base-setup.sh /root/stage/pkg $([ "$DEV" = 1 ] && echo --dev) >/root/base-setup.log 2>&1 </dev/null; echo \"exit=\$?\" >>/root/base-setup.log" ||
+  die "could not start base-setup.sh"
+for _ in $(seq 1 12); do
+  vm_exec 590 'for i in $(seq 1 110); do grep -q "^exit=" /root/base-setup.log && break; sleep 5; done; grep -q "^exit=" /root/base-setup.log && echo done' | grep -q done && break
+done
+vm_exec 60 'cat /root/base-setup.log' | sed 's/^/   /'
+vm_exec 30 'tail -1 /root/base-setup.log' | grep -qx 'exit=0' || die "base-setup.sh failed (its log is above)"
+vm_exec 60 'rm -rf /root/stage /root/in /root/base-setup.log; sync' >/dev/null
+
+log "6/7 snapshot as $NAME"
+desc="kodus cell base $VERSION, installer $INSTALLER_SHA$([ "$DEV" = 1 ] && echo ', -dev')"
+printf '{"name": "%s", "description": "%s"}' "$NAME" "$desc" | a37 -X POST "$API/v1/instances/$ID/snapshot" --data-binary @- >/dev/null
+for _ in $(seq 1 120); do
+  st=$(a37 "$API/v1/templates/$NAME" | json status)
+  [ "$st" = ready ] && break
+  sleep 10
+done
+[ "$st" = ready ] || die "template $NAME is $st after 20 minutes"
+
+log "7/7 done: template $NAME ($desc) is ready"

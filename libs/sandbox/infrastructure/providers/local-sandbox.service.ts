@@ -128,15 +128,84 @@ function escapesRoot(rel: string): boolean {
     return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 }
 
-/** `process.env` plus `extra`, without the variables that relocate git. */
-export function sandboxEnv(
+/**
+ * What any program needs to run: where programs are, a home, the locale and
+ * the time zone. The worker's environment also holds the database password,
+ * the crypto key and the LLM keys; a child process started on a pull
+ * request's checkout gets none of it, only the names listed here.
+ */
+const RUN_ENV = [
+    'PATH',
+    'HOME',
+    'USER',
+    'LOGNAME',
+    'LANG',
+    'LANGUAGE',
+    'LC_ALL',
+    'LC_CTYPE',
+    'TZ',
+    'TMPDIR',
+];
+
+/**
+ * What git also needs to reach the git server from a customer's network: the
+ * proxy (curl's names, both cases; the URL can carry the proxy's password, so
+ * only git gets it) and the CA bundle a self-managed server's certificate is
+ * signed by.
+ */
+const GIT_NETWORK_ENV = [
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'ALL_PROXY',
+    'NO_PROXY',
+    'http_proxy',
+    'https_proxy',
+    'all_proxy',
+    'no_proxy',
+    'GIT_SSL_CAINFO',
+    'GIT_SSL_CAPATH',
+    'GIT_SSL_NO_VERIFY',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+    'CURL_CA_BUNDLE',
+];
+
+function inheritedEnv(
+    names: readonly string[],
     extra?: Record<string, string | undefined>,
 ): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+    const env: NodeJS.ProcessEnv = {};
+    for (const name of names) {
+        if (process.env[name] !== undefined) env[name] = process.env[name];
+    }
+    Object.assign(env, extra);
     for (const key of GIT_REPOSITORY_ENV) {
         delete env[key];
     }
     return env;
+}
+
+/**
+ * The environment of git and of the product's own shell commands (`run`,
+ * which also fetches linked repositories and history over the network): what
+ * a program needs to run plus the proxy and CA settings, then `extra`, never
+ * a variable that relocates git.
+ */
+export function sandboxEnv(
+    extra?: Record<string, string | undefined>,
+): NodeJS.ProcessEnv {
+    return inheritedEnv([...RUN_ENV, ...GIT_NETWORK_ENV], extra);
+}
+
+/**
+ * The environment of a command the agent runs on the checkout (readers such
+ * as grep, find, ast-grep): what a program needs to run, then `extra`. No
+ * proxy: these commands have no reason to reach the network.
+ */
+export function sandboxCommandEnv(
+    extra?: Record<string, string | undefined>,
+): NodeJS.ProcessEnv {
+    return inheritedEnv(RUN_ENV, extra);
 }
 
 @Injectable()
@@ -453,7 +522,7 @@ export class LocalSandboxService implements ISandboxProvider {
             git: (args, opts) =>
                 execFileAsync('git', ['-C', repoDir, ...args], {
                     timeout: opts?.timeoutMs ?? CMD_TIMEOUT_MS,
-                    // process.env first so the scoped header wins, and note the
+                    // the inherited variables first so the scoped header wins, and note the
                     // header travels as GIT_CONFIG_VALUE_0 — never as a process
                     // argument, same as the clone above.
                     env: sandboxEnv(opts?.env),
@@ -859,7 +928,7 @@ export class LocalSandboxService implements ISandboxProvider {
                                 cwd: repoDir,
                                 timeout: CMD_TIMEOUT_MS,
                                 maxBuffer: MAX_BUFFER,
-                                env: sandboxEnv(),
+                                env: sandboxCommandEnv(),
                             },
                         );
                         // No input, as for the first stage of a pipeline: a
@@ -886,7 +955,7 @@ export class LocalSandboxService implements ISandboxProvider {
                     const children = validated.map(({ program, args }, idx) =>
                         spawn(program, args, {
                             cwd: repoDir,
-                            env: sandboxEnv(),
+                            env: sandboxCommandEnv(),
                             stdio: [
                                 idx === 0 ? 'ignore' : 'pipe',
                                 'pipe',

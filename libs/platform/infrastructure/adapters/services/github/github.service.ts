@@ -24,6 +24,14 @@ import {
 } from '../integration-link-error';
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
 import { extractDiffHunks } from './extract-diff-hunks';
+import {
+    DOWNLOAD_TOKEN_PERMISSIONS,
+    downloadTokenProblem,
+    numericRepositoryId,
+    RepositoryDownloadTokenError,
+    type RepositoryDownloadToken,
+    devPatDownloadAllowed,
+} from './repository-download-token';
 import { ConfigService } from '@nestjs/config';
 import { createAppAuth } from '@octokit/auth-app';
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
@@ -135,6 +143,7 @@ import {
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 import {
     isDeniedStatus,
+    providerErrorStatus,
     RepositoryAccessDiagnosis,
     summarizeProviderError,
     UNKNOWN_REPOSITORY_ACCESS,
@@ -242,6 +251,34 @@ const PULL_REQUEST_AUTHORS_REPO_CONCURRENCY = 10;
 
 /** GitHub said the App installation is uninstalled or suspended. */
 export class InstallationUnavailableError extends Error {}
+
+/** Whether the error is that answer, itself or as the response of the HTTP error that wraps it. */
+function isInstallationUnavailable(error: unknown): boolean {
+    if (error instanceof InstallationUnavailableError) return true;
+    const wrapped = error as { getResponse?: () => unknown } | undefined;
+    return wrapped?.getResponse?.() instanceof InstallationUnavailableError;
+}
+
+/**
+ * Whether GitHub's answer to minting an installation token refuses the
+ * installation itself: 404 (uninstalled) or 403 (suspended, or a permission
+ * the App was not granted), never a 403 that is a rate limit.
+ */
+function isInstallationRefusal(error: unknown): boolean {
+    const status = providerErrorStatus(error);
+    if (status === 404) return true;
+    if (status !== 403) return false;
+    const e = error as { message?: unknown; response?: { headers?: Record<string, unknown> } };
+    const headers = e?.response?.headers ?? {};
+    const rateLimited =
+        String(headers['x-ratelimit-remaining']) === '0' ||
+        headers['retry-after'] !== undefined ||
+        /rate limit/i.test(String(e?.message ?? ''));
+    return !rateLimited;
+}
+
+/** Blobs one GraphQL query asks for (one point of the GraphQL rate limit, however many are read). */
+const GITHUB_BLOB_BATCH = 50;
 
 @Injectable()
 @IntegrationServiceDecorator(PlatformType.GITHUB, 'codeManagement')
@@ -3372,6 +3409,132 @@ export class GithubService
             );
 
         return installationAuthentication.token;
+    }
+
+    /**
+     * Download token of the Kody Runtime cell (ADR-002, ADR-052): an
+     * installation token for this one repository with contents:read only.
+     * GitHub fixes an installation token's lifetime at 1 h, the shortest
+     * there is. Minted outside the installation-token cache on purpose: that
+     * cache holds the whole-installation token, which must never reach the
+     * cell, and this narrow token must never be served from it.
+     *
+     * GitHub App installations only: a PAT cannot be narrowed to one
+     * repository, so token auth is refused. An answer wider than asked is
+     * revoked and refused. The token is never logged.
+     */
+    async issueRepositoryDownloadToken(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repositoryId: string;
+    }): Promise<RepositoryDownloadToken> {
+        const { organizationAndTeamData } = params;
+        const repositoryId = numericRepositoryId(params.repositoryId);
+        if (repositoryId === null) {
+            throw new RepositoryDownloadTokenError(
+                'invalid_repository_id',
+                'A repository download token needs the numeric GitHub repository id',
+            );
+        }
+
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            organizationAndTeamData,
+        );
+        if (githubAuthDetail?.authMode !== AuthMode.OAUTH) {
+            if (
+                (githubAuthDetail?.authMode === AuthMode.TOKEN ||
+                    devPatDownloadAllowed(process.env)) &&
+                githubAuthDetail?.authToken
+            ) {
+                this.logger.warn({
+                    message:
+                        'Runtime download token is the organization PAT (not scoped to a single repository)',
+                    context: GithubService.name,
+                    metadata: {
+                        organizationId: organizationAndTeamData.organizationId,
+                        repositoryId,
+                    },
+                });
+                return {
+                    token: decrypt(githubAuthDetail.authToken),
+                    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+                };
+            }
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'A repository download token needs a GitHub App installation or a GitHub personal access token',
+            );
+        }
+        const installationId = Number(githubAuthDetail.installationId);
+        if (!Number.isSafeInteger(installationId) || installationId <= 0) {
+            throw new RepositoryDownloadTokenError(
+                'no_installation',
+                'No GitHub App installation for this organization',
+            );
+        }
+
+        const appOctokit = this.createOctokitInstance();
+        const response = await appOctokit
+            .request('POST /app/installations/{installation_id}/access_tokens', {
+                installation_id: installationId,
+                repository_ids: [repositoryId],
+                permissions: { ...DOWNLOAD_TOKEN_PERMISSIONS },
+            })
+            .catch((error: unknown) => {
+                // GitHub refused this installation (removed, suspended, or not
+                // granted what is asked): no retry changes it, an admin does.
+                // Anything else (5xx, network, a rate limit, the App's own
+                // credentials) stays the error it is, and is retried.
+                if (isInstallationRefusal(error)) {
+                    throw new RepositoryDownloadTokenError(
+                        'no_installation',
+                        'GitHub refused the App installation of this organization (removed, suspended or without contents:read)',
+                    );
+                }
+                throw error;
+            });
+
+        const problem = downloadTokenProblem(response?.data, repositoryId);
+        if (problem) {
+            const token = (response?.data as { token?: unknown })?.token;
+            if (typeof token === 'string' && token) {
+                await this.revokeInstallationToken(token);
+            }
+            this.logger.error({
+                message:
+                    'GitHub answered the repository download token wider than asked; refused',
+                context: GithubService.name,
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                    repositoryId,
+                    problem,
+                },
+            });
+            throw new RepositoryDownloadTokenError(
+                'unexpected_scope',
+                `Refused the repository download token: ${problem}`,
+            );
+        }
+
+        return {
+            token: response.data.token,
+            expiresAt: response.data.expires_at,
+        };
+    }
+
+    /** Best effort: a revoked token is dead even if the caller dropped it. */
+    private async revokeInstallationToken(token: string): Promise<void> {
+        try {
+            await new Octokit({
+                auth: token,
+                request: { timeout: INTEGRATION_REQUEST_TIMEOUT_MS },
+            }).request('DELETE /installation/token');
+        } catch (error) {
+            this.logger.warn({
+                message: 'Could not revoke a refused installation token',
+                context: GithubService.name,
+                metadata: { status: (error as { status?: number })?.status },
+            });
+        }
     }
 
     private async getInstallationAuthentication(
@@ -7212,7 +7375,10 @@ This is an experimental feature that generates committable changes. Review the d
         prNumber: number;
         commentId: string;
         body: string;
-    }) {
+    }): Promise<
+        | RestEndpointMethodTypes['pulls']['updateReviewComment']['response']
+        | null
+    > {
         const {
             organizationAndTeamData,
             repository,
@@ -9366,6 +9532,247 @@ This is an experimental feature that generates committable changes. Review the d
         }
     }
 
+    /**
+     * The default branch and the SHA at its head, straight from the API (no
+     * cache: the Runtime setup boots exactly this commit). Null on 404.
+     */
+    async getDefaultBranchHead(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+    }): Promise<{ branch: string; sha: string } | null> {
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            params.organizationAndTeamData,
+        );
+        const octokit = await this.instanceOctokit(
+            params.organizationAndTeamData,
+            githubAuthDetail,
+        );
+        const owner = await this.ownerFor(
+            params.repository,
+            githubAuthDetail,
+            octokit,
+        );
+        const repo = params.repository.name;
+        try {
+            const { data: info } = await octokit.rest.repos.get({
+                owner,
+                repo,
+            });
+            const branch = info?.default_branch;
+            if (!branch) return null;
+            const { data } = await octokit.rest.repos.getBranch({
+                owner,
+                repo,
+                branch,
+            });
+            const sha = data?.commit?.sha;
+            return sha ? { branch, sha } : null;
+        } catch (error) {
+            if ((error as { status?: number })?.status === 404) return null;
+            throw error;
+        }
+    }
+
+    /**
+     * How `head` stands against `base` by the compare API (`base...head`): the true merge base of the two, and how many commits
+     * `base` has that `head` does not (`behind_by`). One call, one commit listed: the count and the merge base are the answer, the
+     * commit list is never read. Null when the commits are not there or the answer names no merge base.
+     */
+    async compareCommits(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        base: string;
+        head: string;
+    }): Promise<{ mergeBase: string; behindBy: number } | null> {
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            params.organizationAndTeamData,
+        );
+        const octokit = await this.instanceOctokit(
+            params.organizationAndTeamData,
+            githubAuthDetail,
+        );
+        const owner = await this.ownerFor(
+            params.repository,
+            githubAuthDetail,
+            octokit,
+        );
+        try {
+            const { data } = await octokit.rest.repos.compareCommitsWithBasehead(
+                {
+                    owner,
+                    repo: params.repository.name,
+                    basehead: `${params.base}...${params.head}`,
+                    per_page: 1,
+                },
+            );
+            const mergeBase = data?.merge_base_commit?.sha;
+            if (!mergeBase) return null;
+            const behind = Number(data.behind_by);
+            return {
+                mergeBase,
+                behindBy: Number.isFinite(behind) && behind > 0 ? behind : 0,
+            };
+        } catch (error) {
+            if ((error as { status?: number })?.status === 404) return null;
+            throw error;
+        }
+    }
+
+    /** One file at an exact commit (no fallback to another ref). Null on 404 or a directory. */
+    async getFileContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        maxBytes: number;
+    }): Promise<string | null> {
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            params.organizationAndTeamData,
+        );
+        const octokit = await this.instanceOctokit(
+            params.organizationAndTeamData,
+            githubAuthDetail,
+        );
+        const owner = await this.ownerFor(
+            params.repository,
+            githubAuthDetail,
+            octokit,
+        );
+        let data: any;
+        try {
+            ({ data } = await octokit.rest.repos.getContent({
+                owner,
+                repo: params.repository.name,
+                path: params.path,
+                ref: params.ref,
+            }));
+        } catch (error) {
+            if ((error as { status?: number })?.status === 404) return null;
+            throw error;
+        }
+        if (!data || Array.isArray(data) || data.type !== 'file') return null;
+        if (typeof data.size === 'number' && data.size > params.maxBytes) {
+            throw new Error(
+                `${params.path} is ${data.size} bytes, more than ${params.maxBytes}`,
+            );
+        }
+        const text = Buffer.from(
+            String(data.content ?? ''),
+            data.encoding === 'base64' ? 'base64' : 'utf8',
+        ).toString('utf8');
+        if (Buffer.byteLength(text) > params.maxBytes) {
+            throw new Error(
+                `${params.path} is larger than ${params.maxBytes} bytes`,
+            );
+        }
+        return text;
+    }
+
+    /**
+     * Several files at an exact commit in GraphQL queries (up to
+     * `GITHUB_BLOB_BATCH` blobs each) instead of one REST `getContent` per
+     * file. A path is answered only when the batch settles it exactly as
+     * `getFileContentAtRef` would: its text, or null for a missing path or a
+     * directory. A binary, truncated or over-`maxBytes` blob, and every path
+     * of a query that failed, is left out of the result, so the caller reads it
+     * through `getFileContentAtRef` (same error, same size rule).
+     */
+    async getFilesContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        paths: string[];
+        ref: string;
+        maxBytes: number;
+    }): Promise<Map<string, string | null>> {
+        const settled = new Map<string, string | null>();
+        const paths = [...new Set(params.paths)];
+        if (paths.length === 0) return settled;
+        try {
+            const githubAuthDetail = await this.getGithubAuthDetails(
+                params.organizationAndTeamData,
+            );
+            const octokit = await this.instanceOctokit(
+                params.organizationAndTeamData,
+                githubAuthDetail,
+            );
+            const owner = await this.ownerFor(
+                params.repository,
+                githubAuthDetail,
+                octokit,
+            );
+            const graphql = await this.instanceGraphQL(
+                params.organizationAndTeamData,
+                githubAuthDetail,
+            );
+            for (let i = 0; i < paths.length; i += GITHUB_BLOB_BATCH) {
+                const chunk = paths.slice(i, i + GITHUB_BLOB_BATCH);
+                const declared = chunk
+                    .map((_, j) => `, $e${j}: String!`)
+                    .join('');
+                const fields = chunk
+                    .map(
+                        (_, j) =>
+                            `f${j}: object(expression: $e${j}) { ... on Blob { byteSize isTruncated isBinary text } }`,
+                    )
+                    .join('\n');
+                const query = `query ($owner: String!, $name: String!${declared}) { repository(owner: $owner, name: $name) { ${fields} } }`;
+                const variables: Record<string, string> = {
+                    owner,
+                    name: params.repository.name,
+                };
+                chunk.forEach((path, j) => {
+                    variables[`e${j}`] = `${params.ref}:${path}`;
+                });
+                let response: any;
+                try {
+                    response = await graphql(query, variables);
+                } catch (error) {
+                    this.logger.warn({
+                        message:
+                            'Batched blob read failed; the files are read one by one',
+                        context: GithubService.name,
+                        error,
+                        metadata: { files: chunk.length },
+                    });
+                    continue;
+                }
+                const repo = response?.repository;
+                if (!repo) continue;
+                chunk.forEach((path, j) => {
+                    const blob = repo[`f${j}`];
+                    if (blob === null) {
+                        settled.set(path, null);
+                        return;
+                    }
+                    // Not a blob (a directory, a submodule): REST answers null too.
+                    if (blob && typeof blob === 'object' && !('byteSize' in blob)) {
+                        settled.set(path, null);
+                        return;
+                    }
+                    if (
+                        !blob ||
+                        blob.isBinary ||
+                        blob.isTruncated ||
+                        typeof blob.text !== 'string' ||
+                        typeof blob.byteSize !== 'number' ||
+                        blob.byteSize > params.maxBytes ||
+                        Buffer.byteLength(blob.text) > params.maxBytes
+                    )
+                        return;
+                    settled.set(path, blob.text);
+                });
+            }
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Batched blob read unavailable; the files are read one by one',
+                context: GithubService.name,
+                error,
+            });
+        }
+        return settled;
+    }
+
     async diagnoseRepositoryAccess(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; fullName?: string };
@@ -9479,8 +9886,10 @@ This is an experimental feature that generates committable changes. Review the d
             }
         } catch (error) {
             // A 401/403/404 before any repository call (resolving the owner,
-            // building the client) still means the token cannot read.
-            if (isDeniedStatus(error)) {
+            // building the client) still means the token cannot read. So does
+            // an App GitHub said is uninstalled or suspended (instanceOctokit
+            // wraps that answer in a BadRequestException).
+            if (isDeniedStatus(error) || isInstallationUnavailable(error)) {
                 result.read = 'denied';
             }
             result.error = summarizeProviderError(error);

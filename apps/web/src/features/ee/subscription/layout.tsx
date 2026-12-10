@@ -15,7 +15,10 @@ import { PlusIcon, SearchIcon } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { isSelfHosted } from "src/core/utils/self-hosted";
 
+import { CreditsWalletStrip } from "src/features/ee/byok/_components/credits-wallet";
+
 import { BillingConnectionPicker } from "./_components/billing-connection-picker";
+import { RuntimeBillingCard } from "./_components/runtime-billing-card";
 import { InviteModal } from "./_components/invite-modal";
 import { LicenseKeySettings } from "./_components/license-key-settings";
 import { useSubscriptionStatus } from "./_hooks/use-subscription-status";
@@ -83,9 +86,9 @@ export default function SubscriptionLayout({
         <Page.Root>
             <Page.Header>
                 <Page.TitleContainer>
-                    <Page.Title>Subscription</Page.Title>
+                    <Page.Title>Billing</Page.Title>
                     <Page.Description>
-                        Your plan, and who holds a review seat.
+                        Your plan, compute allowance, credits, and review seats.
                     </Page.Description>
                 </Page.TitleContainer>
             </Page.Header>
@@ -105,6 +108,19 @@ export default function SubscriptionLayout({
                     <Suspense>
                         <BillingConnectionPicker />
                     </Suspense>
+                )}
+
+                <RuntimeBillingCard />
+
+                {!isUnlicensedSelfHosted && (
+                    <Card
+                        id="balance"
+                        color="lv1"
+                        className="mt-4 w-full p-5">
+                        <Suspense>
+                            <CreditsWalletStrip />
+                        </Suspense>
+                    </Card>
                 )}
 
                 {/* Seats only exist once a plan has them: an unlicensed

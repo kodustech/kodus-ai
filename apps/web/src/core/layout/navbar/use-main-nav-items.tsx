@@ -6,6 +6,7 @@ import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import {
     BlocksIcon,
+    ContainerIcon,
     FolderGit2Icon,
     GaugeIcon,
     GitPullRequestIcon,
@@ -15,6 +16,7 @@ import {
     type LucideIcon,
 } from "lucide-react";
 import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
+import { isListedTo, isLockedFor } from "src/core/config/feature-flags";
 import { useKodusCreditBalance } from "src/features/ee/byok/_hooks/use-kodus-credit-balance";
 import { isCockpitTierAllowed } from "src/features/ee/cockpit/_helpers/tier-policy";
 import { useSubscriptionContext } from "src/features/ee/subscription/_providers/subscription-context";
@@ -38,6 +40,8 @@ export type MainNavItem = {
         | "cockpit"
         | "deep-scan"
         | "repositories"
+        | "proof"
+        | "environments"
         | "ai-providers"
         | "plugins";
     label: string;
@@ -74,10 +78,20 @@ export const useMainNavItems = () => {
         Action.Read,
         ResourceType.SecurityScan,
     );
-    const { deepScan } = useFeatureFlags();
+    const featureFlags = useFeatureFlags();
+    const { deepScan } = featureFlags;
+    // Like the Cockpit: an org the Runtime is released to sees its entries
+    // whether or not it holds the license; without one they carry a padlock
+    // and the /runtime layout renders the locked preview.
+    const runtimeListed = isListedTo("kodyRuntime", featureFlags);
+    const runtimeLocked = isLockedFor("kodyRuntime", featureFlags);
     const canReadRepositories = usePermission(
         Action.Read,
         ResourceType.GitSettings,
+    );
+    const canReadRuntimeEnvironments = usePermission(
+        Action.Read,
+        ResourceType.RuntimeEnvironment,
     );
     const canEditOrg = usePermission(
         Action.Update,
@@ -90,6 +104,16 @@ export const useMainNavItems = () => {
     // the page); Issues lives inside the Cockpit; Library is reached from
     // Kody Rules.
     const items = useMemo(() => {
+        // The Runtime is an alpha whether or not the org holds the license,
+        // so the Alpha tag stays; the padlock sits beside it when locked.
+        const runtimeBadge = runtimeLocked ? (
+            <span className="flex items-center gap-1.5">
+                {ALPHA_BADGE}
+                <LockIcon className="size-3.5" />
+            </span>
+        ) : (
+            ALPHA_BADGE
+        );
         const items: Array<MainNavItem> = [
             {
                 id: "reviews",
@@ -138,6 +162,30 @@ export const useMainNavItems = () => {
                 href: "/settings/git",
                 visible: canReadRepositories,
                 matcher: (path) => path.startsWith("/settings/git"),
+            },
+            {
+                id: "proof",
+                label: "Proof",
+                icon: ShieldCheckIcon,
+                href: "/runtime/flows",
+                visible: canReadRuntimeEnvironments && runtimeListed,
+                badge: runtimeBadge,
+                matcher: (path) =>
+                    path.startsWith("/runtime/flows") ||
+                    path.startsWith("/runtime/runs"),
+            },
+            {
+                // Shared execution environments powering Proof, Deep scan and
+                // custom agents — a first-order platform resource next to Repositories.
+                id: "environments",
+                label: "Environments",
+                icon: ContainerIcon,
+                href: "/runtime/environments",
+                visible: canReadRuntimeEnvironments && runtimeListed,
+                badge: runtimeBadge,
+                matcher: (path) =>
+                    path.startsWith("/runtime/environments") ||
+                    path.startsWith("/runtime/settings"),
             },
             {
                 // Which model reviews the code and whose key pays for it —
@@ -196,7 +244,10 @@ export const useMainNavItems = () => {
         canReadPlugins,
         canReadSecurityScans,
         deepScan,
+        runtimeListed,
+        runtimeLocked,
         canReadRepositories,
+        canReadRuntimeEnvironments,
         canEditOrg,
         isMCPAvailable,
         canReadPullRequests,

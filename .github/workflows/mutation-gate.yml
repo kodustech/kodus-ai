@@ -3,7 +3,7 @@ name: "Backend: Mutation Gate"
 # Incremental mutation testing on the lines a PR changes. Coverage says a line
 # ran; the mutation score says an assertion actually caught a change to it. This
 # runs `pnpm mutation:diff`, which mutates changed lines in production .ts files
-# and scopes the test run to nearby specs. Four shards keep the advisory score
+# and scopes the test run to nearby specs. Sixteen shards keep the advisory score
 # within a PR's time budget without dropping changed production code.
 #
 # ADVISORY ROLLOUT: the job is `continue-on-error`, and stryker.config.json sets
@@ -51,7 +51,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                shard: [0, 1, 2, 3]
+                shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         steps:
             - name: Checkout code
               uses: actions/checkout@v4.1.7
@@ -105,7 +105,14 @@ jobs:
               id: run
               env:
                   MUTATION_SHARD_INDEX: ${{ matrix.shard }}
-                  MUTATION_SHARD_COUNT: 4
+                  MUTATION_SHARD_COUNT: 16
+                  # Stryker's dry run executes every scoped spec in ONE jest
+                  # process whose module registry grows with each spec. A PR
+                  # that scopes ~570 specs outgrows node's default heap
+                  # ("Child process ran out of memory", twice, then "Something
+                  # went wrong in the initial test run"). 6144 is the heap the
+                  # repo's `test` script already gives a whole in-band suite.
+                  NODE_OPTIONS: --max-old-space-size=6144
               run: pnpm run mutation:diff "origin/${{ github.base_ref }}"
 
             - name: Record shard outcome
@@ -146,7 +153,7 @@ jobs:
 
             - name: Aggregate mutation score
               id: score
-              run: node scripts/dev/aggregate-mutation-reports.cjs mutation-artifacts 4
+              run: node scripts/dev/aggregate-mutation-reports.cjs mutation-artifacts 16
 
             - name: Report quality signal
               if: always()

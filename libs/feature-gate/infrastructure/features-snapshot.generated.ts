@@ -5,7 +5,7 @@ import type { FeaturesSnapshot } from '../domain/snapshot.types';
 
 export const FEATURES_SNAPSHOT: FeaturesSnapshot = {
     "schema_version": 1,
-    "generated_at": "2026-12-09T21:57:53.962Z",
+    "generated_at": "2026-12-10T00:30:33.961Z",
     "source": "manual",
     "features": {
         "conditional-pr-approval": {
@@ -77,6 +77,15 @@ export const FEATURES_SNAPSHOT: FeaturesSnapshot = {
             "description": "Use sanitized decisions distilled from local coding-agent sessions as repository-scoped context for Kody code reviews.",
             "audience": [
                 "cloud"
+            ]
+        },
+        "kody-runtime": {
+            "name": "Kody Runtime",
+            "stage": "alpha",
+            "description": "Kody boots your app for a pull request, runs the changed entry points against the base and the head, and reports what it saw break on the PR instead of guessing from the diff.",
+            "audience": [
+                "cloud",
+                "self-hosted"
             ]
         },
         "ultra-review": {

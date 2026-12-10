@@ -216,10 +216,49 @@ export function BusinessLogicCard({
                           "bg-[var(--bg-3)] text-[var(--text-muted)]",
                   };
 
+    if (result.status === "not_checked") {
+        const message = result.timeout
+            ? timeoutAdvice(result.timeout)
+            : (labelOf(NOT_CHECKED_BY_REASON, result.notCheckedReason) ??
+              notChecked?.text ??
+              "This PR wasn't checked against its task.");
+        return (
+            <section
+                aria-labelledby="business-logic-title"
+                className="border-card-lv3/55 bg-card-lv1/80 mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl border px-4 py-2.5 text-xs">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+                    <h2
+                        id="business-logic-title"
+                        className="text-text-tertiary text-[11px] font-semibold tracking-wider uppercase">
+                        Delivered as asked
+                    </h2>
+                    <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${status.className}`}>
+                        {status.label}
+                    </span>
+                    <span className="text-text-secondary truncate">
+                        {message}
+                    </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                    {result.headSha && (
+                        <span className="text-text-tertiary hidden font-mono text-[11px] sm:inline">
+                            {result.headSha.slice(0, 7)}
+                        </span>
+                    )}
+                    <CopyButton
+                        getText={() => RECHECK}
+                        label="Copy re-check command"
+                    />
+                </div>
+            </section>
+        );
+    }
+
     return (
         <section
             aria-labelledby="business-logic-title"
-            className="mb-4 flex flex-col gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-2)] p-4">
+            className="border-card-lv3/60 bg-card-lv1 mb-4 flex flex-col gap-3 rounded-xl border p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2
                     id="business-logic-title"

@@ -45,6 +45,16 @@ env:
     INFRA_BASE_BRANCH: ${{ vars.INFRA_BASE_BRANCH }}
     INFRA_TFVARS_PATH: ${{ vars.INFRA_TFVARS_PATH }}
 
+    # Kody Runtime control plane (runtime-hub/-worker/-fleet). Off unless the
+    # repo variable RUNTIME_RELEASE_ENABLED is 'true', so the product release
+    # does not depend on the runtime ECR repos existing. Defaults match the
+    # kodus-infra stack stacks/aws/runtime-control-plane (ecr.tf).
+    RUNTIME_RELEASE_ENABLED: ${{ vars.RUNTIME_RELEASE_ENABLED }}
+    RUNTIME_HUB_ECR_REPOSITORY: ${{ vars.RUNTIME_HUB_ECR_REPOSITORY || 'kodus-runtime/hub-prod' }}
+    RUNTIME_WORKER_ECR_REPOSITORY: ${{ vars.RUNTIME_WORKER_ECR_REPOSITORY || 'kodus-runtime/worker-prod' }}
+    RUNTIME_FLEET_ECR_REPOSITORY: ${{ vars.RUNTIME_FLEET_ECR_REPOSITORY || 'kodus-runtime/fleet-prod' }}
+    RUNTIME_INFRA_TFVARS_PATH: ${{ vars.RUNTIME_INFRA_TFVARS_PATH || 'envs/aws/prod/runtime-control-plane.tfvars' }}
+
 jobs:
     build_push_and_deploy:
         name: Build/push backend images and open deploy PR
@@ -192,6 +202,46 @@ jobs:
                     --push \
                     api webhooks worker
 
+            - name: Build, tag, and push (runtime-hub/runtime-worker/runtime-fleet)
+              id: runtime_build
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  CACHE_TYPE: registry
+                  CACHE_REF: ghcr.io/${{ github.repository_owner }}/kodus-ai-buildcache:prod-arm64
+                  ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+                  RUNTIME_HUB_TAGS: ${{ steps.login-ecr.outputs.registry }}/${{
+                      env.RUNTIME_HUB_ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
+                  RUNTIME_WORKER_TAGS: ${{ steps.login-ecr.outputs.registry }}/${{
+                      env.RUNTIME_WORKER_ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
+                  RUNTIME_FLEET_TAGS: ${{ steps.login-ecr.outputs.registry }}/${{
+                      env.RUNTIME_FLEET_ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
+              run: |
+                  set -euo pipefail
+
+                  docker buildx bake -f docker-bake.hcl \
+                    --set base.args.RELEASE_VERSION=${{ env.IMAGE_TAG }} \
+                    --set base.args.API_CLOUD_MODE=true \
+                    --set *.platform=${{ env.BUILDX_PLATFORMS }} \
+                    --push \
+                    runtime-hub runtime-worker runtime-fleet
+
+                  # The stack only accepts images pinned by digest
+                  # (<repo>@sha256:<digest>): resolve what was just pushed.
+                  for c in hub worker fleet; do
+                    case "$c" in
+                      hub) tags="$RUNTIME_HUB_TAGS"; repo="${{ env.RUNTIME_HUB_ECR_REPOSITORY }}" ;;
+                      worker) tags="$RUNTIME_WORKER_TAGS"; repo="${{ env.RUNTIME_WORKER_ECR_REPOSITORY }}" ;;
+                      fleet) tags="$RUNTIME_FLEET_TAGS"; repo="${{ env.RUNTIME_FLEET_ECR_REPOSITORY }}" ;;
+                    esac
+                    digest="$(docker buildx imagetools inspect "$tags" --format '{{json .Manifest}}' | jq -r '.digest')"
+                    if ! echo "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+                      echo "Could not resolve the digest of $c ($digest)"
+                      exit 1
+                    fi
+                    echo "${c}_image=$ECR_REGISTRY/$repo@$digest" >> "$GITHUB_OUTPUT"
+                  done
+
             # ---- CVE scan -----------------------------------------------------
             # See selfhosted-build-push.yml for the rationale behind the
             # Trivy flags. `exit-code: 0` keeps findings advisory — flip
@@ -232,6 +282,42 @@ jobs:
                   limit-severities-for-sarif: true
                   exit-code: "0"
 
+            - name: Trivy scan — kodus-runtime-hub
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  image-ref: ${{ steps.runtime_build.outputs.hub_image }}
+                  format: "sarif"
+                  output: "trivy-runtime-hub.sarif"
+                  severity: "CRITICAL,HIGH"
+                  ignore-unfixed: true
+                  limit-severities-for-sarif: true
+                  exit-code: "0"
+
+            - name: Trivy scan — kodus-runtime-worker
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  image-ref: ${{ steps.runtime_build.outputs.worker_image }}
+                  format: "sarif"
+                  output: "trivy-runtime-worker.sarif"
+                  severity: "CRITICAL,HIGH"
+                  ignore-unfixed: true
+                  limit-severities-for-sarif: true
+                  exit-code: "0"
+
+            - name: Trivy scan — kodus-runtime-fleet
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  image-ref: ${{ steps.runtime_build.outputs.fleet_image }}
+                  format: "sarif"
+                  output: "trivy-runtime-fleet.sarif"
+                  severity: "CRITICAL,HIGH"
+                  ignore-unfixed: true
+                  limit-severities-for-sarif: true
+                  exit-code: "0"
+
             # CodeQL Action v4 rejects multiple SARIF runs sharing a
             # category, so each image gets its own upload step with a
             # distinct category. (v3 silently combined them; v4 requires
@@ -253,6 +339,27 @@ jobs:
               with:
                   sarif_file: trivy-worker.sarif
                   category: trivy-prod-worker
+
+            - name: Upload Trivy SARIF — runtime-hub
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: github/codeql-action/upload-sarif@v4
+              with:
+                  sarif_file: trivy-runtime-hub.sarif
+                  category: trivy-prod-runtime-hub
+
+            - name: Upload Trivy SARIF — runtime-worker
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: github/codeql-action/upload-sarif@v4
+              with:
+                  sarif_file: trivy-runtime-worker.sarif
+                  category: trivy-prod-runtime-worker
+
+            - name: Upload Trivy SARIF — runtime-fleet
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: github/codeql-action/upload-sarif@v4
+              with:
+                  sarif_file: trivy-runtime-fleet.sarif
+                  category: trivy-prod-runtime-fleet
 
             - name: Checkout infra repo
               uses: actions/checkout@v6.0.2
@@ -321,6 +428,83 @@ jobs:
 
                       ## 🔙 Rollback
                       Reverter este PR e aplicar via Atlantis.
+
+                      ---
+                      *Triggered by: @${{ github.actor }}*
+
+            # Kody Runtime: its own infra PR (Atlantis project
+            # aws-prod-runtime-control-plane, autoplan off), so it is applied
+            # after the product deploy above (rollout order: the product
+            # worker first, kodus-infra runtime-control-plane README step 5).
+            - name: Checkout infra repo (runtime)
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: actions/checkout@v6.0.2
+              with:
+                  repository: ${{ env.INFRA_REPO }}
+                  ref: ${{ env.INFRA_BASE_BRANCH }}
+                  token: ${{ steps.infra_token.outputs.token }}
+                  path: infra-runtime
+
+            - name: Update runtime tfvars (Deploy new images)
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              run: |
+                  set -euo pipefail
+
+                  FILE="infra-runtime/${{ env.RUNTIME_INFRA_TFVARS_PATH }}"
+
+                  ./scripts/gitops/update-runtime-tfvars-deploy.sh \
+                    "$FILE" \
+                    "${{ steps.runtime_build.outputs.hub_image }}" \
+                    "${{ steps.runtime_build.outputs.worker_image }}" \
+                    "${{ steps.runtime_build.outputs.fleet_image }}" \
+                    "${{ env.IMAGE_TAG }}"
+
+                  echo "Updated $FILE"
+
+            - name: Verify runtime infra changes scope
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              run: |
+                  set -euo pipefail
+                  cd infra-runtime
+                  changed="$(git diff --name-only)"
+                  if [ "$(echo "$changed" | wc -l | tr -d ' ')" -ne 1 ]; then
+                    echo "Expected exactly 1 changed file in infra repo."
+                    exit 1
+                  fi
+                  if [ "$changed" != "${{ env.RUNTIME_INFRA_TFVARS_PATH }}" ]; then
+                    echo "Unexpected changed file: $changed"
+                    exit 1
+                  fi
+
+            - name: Create PR (Runtime deploy)
+              id: create_runtime_pr
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: peter-evans/create-pull-request@v8.1.1
+              with:
+                  token: ${{ steps.infra_token.outputs.token }}
+                  path: infra-runtime
+                  branch: deploy/prod-runtime-${{ env.IMAGE_TAG }}
+                  base: ${{ env.INFRA_BASE_BRANCH }}
+                  title: "PROD Runtime Deploy: New version ${{ env.IMAGE_TAG }}"
+                  commit-message: "prod: deploy runtime v${{ env.IMAGE_TAG }}"
+                  body: |
+                      ## Kody Runtime control plane deploy
+                      Pins `hub_image`, `worker_image`, `fleet_image` by digest and sets
+                      `release_version` to `${{ env.IMAGE_TAG }}`.
+
+                      Apply after the product deploy PR for the same version
+                      (the product worker must already accept this Runtime's Run report).
+
+                      ## Atlantis Commands
+                      ```bash
+                      atlantis plan -p aws-prod-runtime-control-plane
+                      ```
+                      ```bash
+                      atlantis apply -p aws-prod-runtime-control-plane
+                      ```
+
+                      ## Rollback
+                      Revert this PR and apply via Atlantis.
 
                       ---
                       *Triggered by: @${{ github.actor }}*

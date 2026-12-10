@@ -1,0 +1,914 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": ".kodus/workspace.yaml",
+  "description": "The environment recipe Runo and the Kody Runtime read. Secrets never go here; a cell also refuses files.copy.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "setup": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "services": {
+      "type": "object",
+      "properties": {
+        "compose": {
+          "type": "object",
+          "properties": {
+            "files": {
+              "description": "Compose files, merged in order like docker compose -f a -f b.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "file": {
+              "description": "Runo's one-file form of files.",
+              "type": "string"
+            },
+            "profiles": {
+              "description": "Compose profiles whose services start beside the ones with no profile.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "public": {
+              "description": "The service whose health path says the app is up; a list puts the primary first.",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "public_port": {
+              "description": "Runo's: which published port of the primary its VM serves. One public service only.",
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "health": {
+              "description": "HTTP path asked on the public service, over its http entry in services.expose.",
+              "type": "string"
+            },
+            "health_timeout": {
+              "description": "How long the boot waits for health: seconds, or 120s, 10m. Unset or 0 waits 2 minutes; more than 15 minutes waits 15.",
+              "type": [
+                "number",
+                "string"
+              ]
+            },
+            "env": {
+              "description": "Variables every service gets, over the compose file. Never secrets.",
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null"
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "expose": {
+          "description": "The ports the probes reach, by service.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "service": {
+                "type": "string"
+              },
+              "port": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "http",
+                  "postgres",
+                  "mysql",
+                  "grpc"
+                ]
+              },
+              "readonly_user_from_seed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "service",
+              "port",
+              "kind"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "needs": {
+          "description": "Other repositories booted beside this one, each in its own directory next to it.",
+          "maxItems": 9,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repo": {
+                "type": "string",
+                "description": "The repository, as owner/name (or group/subgroup/name) on the same Git provider."
+              },
+              "alias": {
+                "description": "Its directory beside this one (../<alias> in a compose file): lower case letters, digits, '.', '_' and '-'. Default: the repository's short name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "repo"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "migrate": {
+          "type": "string"
+        },
+        "seed": {
+          "description": "A host command, or a command or SQL file run in a service.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "service": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "command": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "sql": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "user": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "database": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "service"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "reset": {
+          "description": "data-only: a round restores only the data services from a copy taken after the first migrated and seeded boot and keeps the app running; any failure falls back to a restart of the app, then to recreate.",
+          "type": "string",
+          "enum": [
+            "recreate",
+            "reseed",
+            "snapshot",
+            "data-only"
+          ]
+        },
+        "services": {
+          "description": "data-only: the compose services whose volumes are copied; default, every image-only non-public service with a named volume.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "after_reset": {
+          "description": "data-only: a command run in the primary service after every reset that kept the app, to clear the state the app holds itself (an emulator inside it, a cache); a failure falls back to recreate.",
+          "type": "string"
+        },
+        "in_place": {
+          "description": "data-only: faster resets in place (a Postgres template copy, a Firebase emulator import) tried before the volume restore.",
+          "type": "object",
+          "properties": {
+            "off": {
+              "description": "true: a data-only reset stays on the volume restore.",
+              "type": "boolean"
+            },
+            "postgres": {
+              "description": "Postgres services (and the databases the app uses) when the image or the compose environment does not say; the cell finds Postgres by image.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "service": {
+                    "type": "string"
+                  },
+                  "databases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "service"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "firebase": {
+              "description": "The Firebase emulators: the service that runs them and the directory its command passes to --import. Exported after the first seeded boot, imported again on a reset.",
+              "type": "object",
+              "properties": {
+                "service": {
+                  "type": "string"
+                },
+                "import_dir": {
+                  "type": "string"
+                },
+                "project": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "service",
+                "import_dir"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "files": {
+      "description": "Runo only: a cell refuses files.copy.",
+      "type": "object",
+      "properties": {
+        "copy": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "validate": {
+      "maxItems": 32,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192
+          }
+        },
+        "required": [
+          "name",
+          "run"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "limits": {
+      "description": "Version 1 alias for size; legacy instance and idle settings remain unapplied.",
+      "type": "object",
+      "properties": {
+        "cpu": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "memory": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "disk": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "instance": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "idle_suspend": {
+          "type": [
+            "number",
+            "string"
+          ]
+        },
+        "idle_activity": {
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "size": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "cpu": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "memory": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "disk": {
+              "type": "string",
+              "maxLength": 32
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "string",
+          "enum": [
+            "small",
+            "medium",
+            "large"
+          ]
+        }
+      ]
+    },
+    "fakes": {
+      "type": "object",
+      "properties": {
+        "stripe": {
+          "anyOf": [
+            {
+              "type": "boolean",
+              "const": true
+            },
+            {
+              "type": "object",
+              "properties": {
+                "image": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "stripe-mock"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^stripe\\/stripe-mock@sha256:[a-f0-9]{64}$"
+                    }
+                  ]
+                },
+                "env": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "maxLength": 2048
+                  }
+                }
+              },
+              "required": [
+                "image"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "email": {
+          "anyOf": [
+            {
+              "type": "boolean",
+              "const": true
+            },
+            {
+              "type": "object",
+              "properties": {
+                "image": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "mailpit"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^axllent\\/mailpit@sha256:[a-f0-9]{64}$"
+                    }
+                  ]
+                },
+                "env": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "maxLength": 2048
+                  }
+                }
+              },
+              "required": [
+                "image"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "flags": {},
+    "llm": {},
+    "egress": {
+      "type": "object",
+      "properties": {
+        "allow": {
+          "maxItems": 256,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 253
+          }
+        }
+      },
+      "required": [
+        "allow"
+      ],
+      "additionalProperties": false
+    },
+    "ui": {},
+    "suite": {
+      "type": "object",
+      "properties": {
+        "runner": {
+          "type": "string",
+          "enum": [
+            "cypress",
+            "playwright",
+            "custom"
+          ],
+          "description": "The runner the repository uses for its e2e tests."
+        },
+        "command": {
+          "type": "string",
+          "description": "The shard command. {specs} expands to comma-separated paths for Cypress and space-separated paths for Playwright and custom runners."
+        },
+        "cwd": {
+          "description": "Where the command runs, relative to the repository root.",
+          "type": "string",
+          "maxLength": 512
+        },
+        "specs": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Glob of the spec files, relative to cwd."
+        },
+        "shards": {
+          "description": "A ceiling on the hosts the suite is spread over.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24
+        },
+        "service": {
+          "description": "The compose service of the environment the command runs in (its container has the repository, node and the browser).",
+          "type": "string",
+          "maxLength": 128
+        },
+        "image": {
+          "description": "Not supported yet: refused. Add the image as a service of the compose file and name it with service.",
+          "type": "string",
+          "maxLength": 256
+        },
+        "timeout": {
+          "type": "object",
+          "properties": {
+            "shard": {
+              "type": [
+                "number",
+                "string"
+              ]
+            },
+            "spec": {
+              "type": [
+                "number",
+                "string"
+              ]
+            },
+            "total": {
+              "type": [
+                "number",
+                "string"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "env": {
+          "description": "Plain values only; secrets stay in the environment sealed secrets.",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "results": {
+          "description": "Where the runner writes its JUnit files, and the artifact paths to keep for failed specs.",
+          "type": "object",
+          "properties": {
+            "junit": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "artifacts": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 512
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "baseline": {
+          "description": "False: no run on main (a repository whose suite only runs in CI mode).",
+          "type": "boolean"
+        },
+        "ignore": {
+          "description": "Globs of files that never select specs (docs, assets).",
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 512
+          }
+        },
+        "unskippable": {
+          "description": "Specs that always run, whatever a change reaches: globs of spec paths, or @tag for a whole part of the path (login.smoke.cy.ts is @smoke).",
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "full_run_files": {
+          "description": "A pull request that changes more files than this runs the whole suite (default 300; ignored files do not count).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "pr_selection": {
+          "description": "Pull request selection by spec header tags: a pull request runs the specs that always run plus the specs of the areas its changed files touch. Main baselines and shadow runs run the whole suite. Anything that cannot be read runs as if this were absent.",
+          "type": "object",
+          "properties": {
+            "header_lines": {
+              "description": "How many lines at the top of a spec file hold its tags (default 12).",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "always": {
+              "description": "A spec whose first `// @<tag> <value>` line has this value always runs on a pull request.",
+              "type": "object",
+              "properties": {
+                "tag": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$"
+                },
+                "value": {
+                  "type": "string",
+                  "pattern": "^\\S{1,128}$"
+                }
+              },
+              "required": [
+                "tag",
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            "areas": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "description": "A JSON file at the pull request head, relative to the repository root: { \"<area>\": [\"<glob>\", ...] }. A changed file that matches a glob touches its area."
+                },
+                "tag": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$",
+                  "description": "The spec header tag that names its areas: `// @<tag> a b`, split on whitespace."
+                },
+                "when": {
+                  "description": "Only a spec whose first `// @<tag>` value is this one runs for its areas.",
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$"
+                    },
+                    "value": {
+                      "type": "string",
+                      "pattern": "^\\S{1,128}$"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "file",
+                "tag"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "retries": {
+          "type": "object",
+          "properties": {
+            "main": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2
+            }
+          },
+          "additionalProperties": false
+        },
+        "gate": {
+          "description": "strict: any unclassified failure fails the check.",
+          "type": "string",
+          "enum": [
+            "default",
+            "strict"
+          ]
+        },
+        "fail_fast": {
+          "description": "false: the first pass never stops on a share of red specs in its first batch (default true; it also needs a main baseline). A dead local service still stops it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "runner",
+        "command",
+        "specs"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "runner": {
+            "const": "custom"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "command": {
+            "pattern": "\\{specs\\}"
+          },
+          "results": {
+            "required": [
+              "junit"
+            ],
+            "properties": {
+              "junit": {
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "roles": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "header": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9-]{1,64}$",
+            "description": "The HTTP header the route reads its credential from, e.g. X-Admin-Token or Authorization."
+          },
+          "scheme": {
+            "description": "A word put before the value with one space, e.g. Bearer. Omit when the header carries the bare value.",
+            "type": "string",
+            "pattern": "^[A-Za-z]{1,16}$"
+          },
+          "service": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The compose service whose environment holds the credential, as the app reads it."
+          },
+          "env": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+            "description": "The name of that service's environment variable that holds the value. Only the name goes here, never the value."
+          }
+        },
+        "required": [
+          "header",
+          "service",
+          "env"
+        ],
+        "additionalProperties": false
+      },
+      "description": "The credentials the routes under test need, by role name (e.g. admin). A route that answers 401 without an admin header compared with an environment variable of a service is a role: the header, the service and the variable name. The value is never written in the recipe; the worker reads it from the running service when a probe asks for the role. At most 8."
+    },
+    "login": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^\\/([^/\\\\][^\\\\]*)?$",
+          "description": "The path of the login page on the app, e.g. /login."
+        },
+        "email": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "service": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The compose service whose environment holds the value."
+                },
+                "env": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+                  "description": "The name of that service's environment variable. Only the name goes here, never the value."
+                }
+              },
+              "required": [
+                "service",
+                "env"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 512,
+                  "pattern": "^[^\\r\\n]*$"
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          ],
+          "description": "The test user's email: a service variable, or a literal value that is only ever a test account (e.g. qa@example.test)."
+        },
+        "password": {
+          "type": "object",
+          "properties": {
+            "service": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The compose service whose environment holds the value."
+            },
+            "env": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+              "description": "The name of that service's environment variable. Only the name goes here, never the value."
+            }
+          },
+          "required": [
+            "service",
+            "env"
+          ],
+          "additionalProperties": false,
+          "description": "The test user's password: always a service variable, never a literal."
+        },
+        "email_selector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "The selector of the email field."
+        },
+        "password_selector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "The selector of the password field."
+        },
+        "submit_selector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "The selector of the submit button."
+        },
+        "signed_in_selector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "A selector that is visible only once signed in (a user menu, a sign-out button). The login failed when it never shows."
+        }
+      },
+      "required": [
+        "path",
+        "email",
+        "password",
+        "email_selector",
+        "password_selector",
+        "submit_selector",
+        "signed_in_selector"
+      ],
+      "additionalProperties": false,
+      "description": "How a browser probe signs in as the environment's test user before it opens the changed screen, on the base and on the PR. The email and the password are read from the environment of a running service when a probe runs and are never written in the recipe, the planner prompt, a log or the evidence."
+    },
+    "expose": {
+      "description": "Runo's: how its VM is reached from outside; a cell ignores it."
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "additionalProperties": false
+}
