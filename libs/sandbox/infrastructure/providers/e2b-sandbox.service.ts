@@ -30,6 +30,12 @@ import {
 } from '@libs/sandbox/infrastructure/providers/review-user-privileges';
 import { RemoteCommands } from '@libs/code-review/infrastructure/adapters/services/collectCrossFileContexts.service';
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
+import {
+    commitIdObjectFormat,
+    objectFormatInitArgs,
+    refusedObjectFormat,
+    type GitObjectFormat,
+} from './git-object-format';
 import { hasParentDirSegment } from './path-segments';
 import {
     FirewallReason,
@@ -1422,6 +1428,19 @@ export class E2BSandboxService implements ISandboxProvider {
         );
     }
 
+    private cloneAgainIn<T>(
+        attempt: (format: GitObjectFormat, startOver: boolean) => Promise<T>,
+        format: GitObjectFormat,
+        prNumber?: number,
+    ): Promise<T> {
+        this.logger.warn({
+            message: `[SANDBOX] Remote uses ${format} objects; checking out again in that format`,
+            context: E2BSandboxService.name,
+            metadata: { prNumber, format },
+        });
+        return attempt(format, true);
+    }
+
     private async cloneRepository(
         sandbox: Sandbox,
         params: CreateSandboxParams,
@@ -1484,36 +1503,92 @@ export class E2BSandboxService implements ISandboxProvider {
         const safeLocalRef = shSingleQuote(localRef);
 
         const depth = params.includeParentCommit ? 2 : 1;
-        const fetchCmd = `git fetch --depth=${depth} ${safeCloneUrl} ${safeRefspec}:${safeLocalRef}`;
+        // Git's messages pinned to English so a refusal of the remote's object
+        // format can be told apart (git-object-format.ts).
+        const fetchCmd = `LC_ALL=C git fetch --depth=${depth} ${safeCloneUrl} ${safeRefspec}:${safeLocalRef}`;
 
-        const cloneResult = await sandbox.commands
-            .run(
-                [
-                    `git init ${REPO_DIR}`,
-                    `cd ${REPO_DIR}`,
-                    // Fetch using token from env var via git credential header (never touches disk/process args)
-                    fetchCmd,
-                    `git checkout ${safeLocalRef}`,
-                    // Set a dummy remote for any tools that expect "origin" to exist
-                    `git remote add origin ${safeCloneUrl}`,
-                    // Block any push from the sandbox
-                    `git remote set-url --push origin no-push-allowed`,
-                ].join(' && '),
-                {
-                    timeoutMs: TIMEOUTS.CLONE_MS,
-                    ...gitAuthEnvironment(cloneUrl, authHeader),
-                },
-            )
-            .catch((error) => {
-                if (error instanceof CommandExitError)
-                    // The egress policy needs the native SDK error; the setup
-                    // metadata contains only the command category and exit code.
-                    Object.assign(
-                        error,
-                        sandboxSetupDetails('git-fetch', error.exitCode),
-                    );
-                throw error;
-            });
+        const attempt = (format?: GitObjectFormat, startOver = false) =>
+            sandbox.commands
+                .run(
+                    [
+                        // A retry starts over: git cannot re-init a repository
+                        // in another object format.
+                        ...(startOver ? [`rm -rf ${REPO_DIR}`] : []),
+                        `git init ${format ? `${objectFormatInitArgs(format).join(' ')} ` : ''}${REPO_DIR}`,
+                        `cd ${REPO_DIR}`,
+                        // Fetch using token from env var via git credential header (never touches disk/process args)
+                        fetchCmd,
+                        `git checkout ${safeLocalRef}`,
+                        // Set a dummy remote for any tools that expect "origin" to exist
+                        `git remote add origin ${safeCloneUrl}`,
+                        // Block any push from the sandbox
+                        `git remote set-url --push origin no-push-allowed`,
+                    ].join(' && '),
+                    {
+                        timeoutMs: TIMEOUTS.CLONE_MS,
+                        ...gitAuthEnvironment(cloneUrl, authHeader),
+                    },
+                )
+                .catch((error) => {
+                    if (error instanceof CommandExitError)
+                        // The egress policy needs the native SDK error; the setup
+                        // metadata contains only the command category and exit code.
+                        Object.assign(
+                            error,
+                            sandboxSetupDetails('git-fetch', error.exitCode),
+                        );
+                    throw error;
+                });
+
+        // The checkout starts in git's default object format; a remote in the
+        // other one (SHA-256 vs SHA-1) is refused, so it starts over in the
+        // format the server named (#2960). Any other failure is not retried.
+        // E2B throws a CommandExitError on a non-zero exit; a result that is
+        // returned instead is read the same way.
+        let cloneResult: { stdout?: string; stderr?: string; exitCode: number };
+        // A full commit id says its format already (git-object-format.ts).
+        const startedIn = commitIdObjectFormat(checkoutSha);
+        let startedOver = false;
+        // Asked only for the refusal that names no format, after a failure.
+        const readClientFormat = async () =>
+            (
+                await sandbox.commands.run(
+                    `git -C ${REPO_DIR} rev-parse --show-object-format`,
+                    { timeoutMs: TIMEOUTS.VERIFY_MS },
+                )
+            ).stdout;
+        try {
+            cloneResult = await attempt(startedIn);
+        } catch (error) {
+            const refused =
+                error instanceof CommandExitError
+                    ? await refusedObjectFormat(
+                          `${error.stderr}\n${error.stdout}`,
+                          startedIn,
+                          readClientFormat,
+                      )
+                    : undefined;
+            if (!refused || refused === startedIn) throw error;
+            startedOver = true;
+            cloneResult = await this.cloneAgainIn(attempt, refused, prNumber);
+        }
+        // Once, never twice: a result that is still refused after starting over
+        // is the failure.
+        const returnedRefusal =
+            !startedOver && cloneResult.exitCode !== 0
+                ? await refusedObjectFormat(
+                      `${cloneResult.stderr}\n${cloneResult.stdout}`,
+                      startedIn,
+                      readClientFormat,
+                  )
+                : undefined;
+        if (returnedRefusal && returnedRefusal !== startedIn) {
+            cloneResult = await this.cloneAgainIn(
+                attempt,
+                returnedRefusal,
+                prNumber,
+            );
+        }
         this.logger.log({
             message: `[DEBUG] Git clone finished: exitCode=${cloneResult.exitCode} stdout=${(cloneResult.stdout || '').length}chars stderr=${(cloneResult.stderr || '').length}chars`,
             context: E2BSandboxService.name,

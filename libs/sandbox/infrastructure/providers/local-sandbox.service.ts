@@ -3,6 +3,13 @@ import {
     type RepositoryGrepOptions,
 } from '@libs/common/utils/repository-grep';
 import { buildGitAuthHeader } from './git-auth-header';
+import {
+    GIT_MESSAGES_ENV,
+    commitIdObjectFormat,
+    objectFormatInitArgs,
+    refusedObjectFormat,
+    type GitObjectFormat,
+} from './git-object-format';
 import { withJudgedGitRedirects } from '@libs/llm/gateway-address-guard';
 import { createLogger } from '@libs/core/log/logger';
 import { PlatformType } from '@libs/core/domain/enums';
@@ -266,19 +273,6 @@ export class LocalSandboxService implements ISandboxProvider {
                       ? 'pr-head'
                       : 'cli-head';
 
-            await execFileAsync('git', ['init', tempDir], {
-                timeout: CLONE_TIMEOUT_MS,
-                env: sandboxEnv(),
-            });
-
-            // Disable all git hooks to prevent arbitrary code execution
-            // from untrusted repos (post-checkout, post-merge, etc.)
-            await execFileAsync(
-                'git',
-                ['-C', tempDir, 'config', 'core.hooksPath', '/dev/null'],
-                { timeout: 5_000, env: sandboxEnv() },
-            );
-
             // Pass auth header via env vars instead of -c args
             // to keep the token out of ps/proc/cmdline.
             // The git host can be the org's (a self-managed server): resolved
@@ -287,7 +281,9 @@ export class LocalSandboxService implements ISandboxProvider {
             // fetch runs again where it led, with the auth header only when
             // that is the same origin (gateway-address-guard.ts).
             const envFor = (gitConfig: Array<[string, string]>) => {
-                const env: Record<string, string> = sandboxEnv() as any;
+                const env: Record<string, string> = sandboxEnv(
+                    GIT_MESSAGES_ENV,
+                ) as any;
                 if (gitConfig.length) {
                     env.GIT_CONFIG_COUNT = String(gitConfig.length);
                     gitConfig.forEach(([key, value], i) => {
@@ -298,28 +294,93 @@ export class LocalSandboxService implements ISandboxProvider {
                 return env;
             };
 
-            const fetched = await withJudgedGitRedirects(
-                cloneUrl,
-                authToken ? authHeader : undefined,
-                (url, pin) =>
-                    execFileAsync(
-                        'git',
-                        [
-                            '-C',
-                            tempDir,
-                            'fetch',
-                            params.includeParentCommit
-                                ? '--depth=2'
-                                : '--depth=1',
-                            url,
-                            `${refspec}:${localRef}`,
-                        ],
-                        {
-                            timeout: CLONE_TIMEOUT_MS,
-                            env: envFor(pin),
-                        } as ExecFileOptions,
-                    ),
-            );
+            const initAndFetch = async (format?: GitObjectFormat) => {
+                await execFileAsync(
+                    'git',
+                    [
+                        'init',
+                        ...(format ? objectFormatInitArgs(format) : []),
+                        tempDir,
+                    ],
+                    {
+                        timeout: CLONE_TIMEOUT_MS,
+                        env: sandboxEnv(),
+                    },
+                );
+
+                // Disable all git hooks to prevent arbitrary code execution
+                // from untrusted repos (post-checkout, post-merge, etc.)
+                await execFileAsync(
+                    'git',
+                    ['-C', tempDir, 'config', 'core.hooksPath', '/dev/null'],
+                    { timeout: 5_000, env: sandboxEnv() },
+                );
+
+                return withJudgedGitRedirects(
+                    cloneUrl,
+                    authToken ? authHeader : undefined,
+                    (url, pin) =>
+                        execFileAsync(
+                            'git',
+                            [
+                                '-C',
+                                tempDir,
+                                'fetch',
+                                params.includeParentCommit
+                                    ? '--depth=2'
+                                    : '--depth=1',
+                                url,
+                                `${refspec}:${localRef}`,
+                            ],
+                            {
+                                timeout: CLONE_TIMEOUT_MS,
+                                env: envFor(pin),
+                            } as ExecFileOptions,
+                        ),
+                );
+            };
+
+            // The repository starts in git's default object format; a remote
+            // in the other one (SHA-256 vs SHA-1) is refused, so the checkout
+            // starts over in the format the server named (#2960). Same url,
+            // same judged hops, same token scope: nothing new reaches the
+            // network, and any other failure is not retried.
+            // A full commit id says its format already; starting there avoids
+            // a fetch git answers with `couldn't find remote ref`.
+            const startedIn = commitIdObjectFormat(checkoutSha);
+            let fetched: Awaited<ReturnType<typeof initAndFetch>>;
+            try {
+                fetched = await initAndFetch(startedIn);
+            } catch (error: any) {
+                const format = await refusedObjectFormat(
+                    typeof error?.stderr === 'string' ? error.stderr : '',
+                    startedIn,
+                    async () =>
+                        (
+                            await execFileAsync(
+                                'git',
+                                [
+                                    '-C',
+                                    tempDir,
+                                    'rev-parse',
+                                    '--show-object-format',
+                                ],
+                                { timeout: 5_000, env: sandboxEnv() },
+                            )
+                        ).stdout,
+                );
+                if (!format || format === startedIn) throw error;
+                this.logger.warn({
+                    message: `[SANDBOX] Remote uses ${format} objects; checking out again in that format`,
+                    context: LocalSandboxService.name,
+                    metadata: { prNumber, format },
+                });
+                await rm(join(tempDir, '.git'), {
+                    recursive: true,
+                    force: true,
+                });
+                fetched = await initAndFetch(format);
+            }
             const fetchUrl = fetched.url;
             const fetchEnv = envFor(fetched.pin);
 

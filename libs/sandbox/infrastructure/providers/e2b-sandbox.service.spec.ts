@@ -1115,6 +1115,108 @@ describe('E2B repository provisioning', () => {
         }
     });
     it.each(['returned', 'thrown'])(
+        'checks out again in the format a remote names when git refuses its object format (%s)',
+        async (mode) => {
+            const refusal = {
+                stdout: '',
+                stderr: 'fatal: mismatched algorithms: client sha1; server sha256',
+                exitCode: 128,
+                error: '',
+            };
+            const ok = { stdout: '', stderr: '', exitCode: 0 };
+            const run = jest.fn();
+            if (mode === 'returned') run.mockResolvedValueOnce(refusal);
+            else run.mockRejectedValueOnce(new CommandExitError(refusal));
+            run.mockResolvedValue(ok);
+            await service['cloneRepository'](
+                { commands: { run } } as never,
+                params,
+            );
+            const clones = run.mock.calls.filter(([cmd]) =>
+                cmd.includes('git init'),
+            );
+            expect(clones).toHaveLength(2);
+            expect(clones[0][0]).not.toMatch(/object-format|rm -rf/);
+            expect(clones[1][0]).toMatch(
+                /^rm -rf \S+ && git init --object-format=sha256 \S+ && /,
+            );
+            for (const [cmd] of clones)
+                expect(cmd).toContain('LC_ALL=C git fetch');
+        },
+    );
+    it('starts in SHA-256 for a 64-digit commit id, with no restart', async () => {
+        const run = jest
+            .fn()
+            .mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+        await service['cloneRepository']({ commands: { run } } as never, {
+            ...params,
+            checkoutSha: 'a'.repeat(64),
+        });
+        const inits = run.mock.calls.filter(([cmd]) =>
+            cmd.includes('git init'),
+        );
+        expect(inits).toHaveLength(1);
+        expect(inits[0][0]).toMatch(/^git init --object-format=sha256 \S+ && /);
+        expect(inits[0][0]).not.toContain('rm -rf');
+    });
+    it('starts over for the protocol v0 refusal that names no format', async () => {
+        const run = jest
+            .fn()
+            .mockRejectedValueOnce(
+                new CommandExitError({
+                    stdout: '',
+                    stderr: "fatal: Server does not support this repository's object format",
+                    exitCode: 128,
+                    error: '',
+                }),
+            )
+            .mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+        await service['cloneRepository'](
+            { commands: { run } } as never,
+            params,
+        );
+        const inits = run.mock.calls.filter(([cmd]) =>
+            cmd.includes('git init'),
+        );
+        expect(inits).toHaveLength(2);
+        expect(inits[1][0]).toMatch(
+            /^rm -rf \S+ && git init --object-format=sha256 /,
+        );
+    });
+    it('starts over once, not twice, when the second attempt is refused too', async () => {
+        const refusal = {
+            stdout: '',
+            stderr: 'fatal: mismatched algorithms: client sha1; server sha256',
+            exitCode: 128,
+            error: '',
+        };
+        const run = jest
+            .fn()
+            .mockRejectedValueOnce(new CommandExitError(refusal))
+            .mockResolvedValue(refusal);
+        await service['cloneRepository'](
+            { commands: { run } } as never,
+            params,
+        ).catch(() => undefined);
+        expect(
+            run.mock.calls.filter(([cmd]) => cmd.includes('git init')),
+        ).toHaveLength(2);
+    });
+    it('does not check out again when the failure is not about the object format', async () => {
+        const run = jest.fn().mockRejectedValue(
+            new CommandExitError({
+                stdout: '',
+                stderr: 'fatal: Authentication failed',
+                exitCode: 128,
+                error: '',
+            }),
+        );
+        await expect(
+            service['cloneRepository']({ commands: { run } } as never, params),
+        ).rejects.toBeDefined();
+        expect(run).toHaveBeenCalledTimes(1);
+    });
+    it.each(['returned', 'thrown'])(
         'keeps %s clone exit status retryable for graph jobs',
         async (mode) => {
             const setup = jest

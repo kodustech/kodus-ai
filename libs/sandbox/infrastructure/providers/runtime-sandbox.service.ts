@@ -32,6 +32,12 @@ import {
     parseToolLayerHit,
 } from '@libs/sandbox/infrastructure/providers/cli-prefix-install';
 import { buildGitAuthHeader } from '@libs/sandbox/infrastructure/providers/git-auth-header';
+import {
+    commitIdObjectFormat,
+    objectFormatInitArgs,
+    refusedObjectFormat,
+    type GitObjectFormat,
+} from '@libs/sandbox/infrastructure/providers/git-object-format';
 import { sedLineRange } from '@libs/sandbox/infrastructure/providers/read-within-root';
 import {
     fetchSubmodules,
@@ -693,25 +699,53 @@ export class RuntimeSandboxService implements ISandboxProvider {
                   ? 'pr-head'
                   : 'cli-head';
         const url = shSingleQuote(cloneUrl);
+        // Git's messages pinned to English so a refusal of the remote's object
+        // format can be told apart (git-object-format.ts).
         const fetch = authHeader
-            ? `git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 ${url} ${shSingleQuote(refspec)}:${shSingleQuote(localRef)}`
-            : `git fetch --depth=1 ${url} ${shSingleQuote(refspec)}:${shSingleQuote(localRef)}`;
-        const r = await sandbox.run(
-            [
-                `git init -q ${REPO}`,
-                `cd ${REPO}`,
-                fetch,
-                `git checkout -q ${shSingleQuote(localRef)}`,
-                `git remote add origin ${url}`,
-                'git remote set-url --push origin no-push-allowed',
-            ].join(' && '),
-            {
-                timeoutMs: TIMEOUTS.CLONE_MS,
-                ...(authHeader
-                    ? { envs: { GIT_AUTH_HEADER: authHeader } }
-                    : {}),
-            },
-        );
+            ? `LC_ALL=C git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 ${url} ${shSingleQuote(refspec)}:${shSingleQuote(localRef)}`
+            : `LC_ALL=C git fetch --depth=1 ${url} ${shSingleQuote(refspec)}:${shSingleQuote(localRef)}`;
+        const attempt = (format?: GitObjectFormat, startOver = false) =>
+            sandbox.run(
+                [
+                    // A retry starts over: git cannot re-init a repository in
+                    // another object format.
+                    ...(startOver ? [`rm -rf ${REPO}`] : []),
+                    `git init -q ${format ? `${objectFormatInitArgs(format).join(' ')} ` : ''}${REPO}`,
+                    `cd ${REPO}`,
+                    fetch,
+                    `git checkout -q ${shSingleQuote(localRef)}`,
+                    `git remote add origin ${url}`,
+                    'git remote set-url --push origin no-push-allowed',
+                ].join(' && '),
+                {
+                    timeoutMs: TIMEOUTS.CLONE_MS,
+                    ...(authHeader
+                        ? { envs: { GIT_AUTH_HEADER: authHeader } }
+                        : {}),
+                },
+            );
+        // The checkout starts in git's default object format; a remote in the
+        // other one (SHA-256 vs SHA-1) is refused, so it starts over in the
+        // format the server named (#2960). Any other failure is not retried.
+        // A full commit id says its format already (git-object-format.ts).
+        const startedIn = commitIdObjectFormat(checkoutSha);
+        let r = await attempt(startedIn);
+        const format =
+            r.exitCode !== 0
+                ? await refusedObjectFormat(
+                      `${r.stderr}\n${r.stdout}`,
+                      startedIn,
+                      // Asked only for the refusal that names no format.
+                      async () =>
+                          (
+                              await sandbox.run(
+                                  `git -C ${REPO} rev-parse --show-object-format`,
+                                  { timeoutMs: TIMEOUTS.PRIVILEGES_MS },
+                              )
+                          ).stdout,
+                  )
+                : undefined;
+        if (format && format !== startedIn) r = await attempt(format, true);
         if (r.exitCode !== 0) {
             throw new Error(
                 `Git clone failed in the runtime sandbox (exit code ${r.exitCode}): ${r.stderr || r.stdout}`.slice(

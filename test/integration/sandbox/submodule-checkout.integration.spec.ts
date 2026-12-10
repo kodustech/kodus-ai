@@ -118,6 +118,14 @@ describe('sandbox checkout of a repository with submodules', () => {
                             QUERY_STRING: query,
                             REQUEST_METHOD: req.method || 'GET',
                             CONTENT_TYPE: req.headers['content-type'] || '',
+                            // Without it the server answers protocol v0 to a v2 client.
+                            ...(req.headers['git-protocol']
+                                ? {
+                                      HTTP_GIT_PROTOCOL: String(
+                                          req.headers['git-protocol'],
+                                      ),
+                                  }
+                                : {}),
                         }),
                     },
                 );
@@ -761,5 +769,96 @@ describe('sandbox checkout of a repository with submodules', () => {
         } finally {
             await sandbox.cleanup?.();
         }
+    });
+
+    /**
+     * #2960: a repository can use SHA-256 objects, and so can its submodule.
+     * The parent is fetched by the provider (which starts over in the format
+     * the server names); the submodule is cloned by git itself. Only same-format
+     * pairs: git refuses to add a submodule of another object format (the CI
+     * runner's git does), so a mixed pair is not a checkout to support.
+     */
+    describe.each([
+        ['sha1', 'sha1'],
+        ['sha256', 'sha256'],
+    ])('a %s repository with a %s submodule', (parentFormat, childFormat) => {
+        const name = `fmt-${parentFormat}-${childFormat}`;
+        let headSha = '';
+
+        beforeAll(async () => {
+            const child = join(scratch, `${name}-child`);
+            await git(['init', '-b', 'main', `--object-format=${childFormat}`, child]);
+            await writeFile(
+                join(child, 'date.ts'),
+                'export const coerceToDate = (v: unknown) => new Date(String(v));\n',
+                'utf8',
+            );
+            await git(['-C', child, 'add', '.']);
+            await git(['-C', child, 'commit', '-m', 'child']);
+            await publish(child, `${name}-child`);
+
+            const dir = join(scratch, name);
+            await git(['init', '-b', 'main', `--object-format=${parentFormat}`, dir]);
+            // The gitlink is authored by git itself (a local path), then the
+            // declared url is pointed at the HTTP server the provider reads.
+            await git([
+                '-c',
+                'protocol.file.allow=always',
+                '-C',
+                dir,
+                'submodule',
+                'add',
+                child,
+                'packages/commons',
+            ]);
+            await writeFile(
+                join(dir, '.gitmodules'),
+                `[submodule "packages/commons"]\n\tpath = packages/commons\n\turl = http://127.0.0.1:${port}/${name}-child.git\n`,
+                'utf8',
+            );
+            await git(['-C', dir, 'add', '.gitmodules']);
+            await git(['-C', dir, 'commit', '-m', name]);
+            headSha = (await git(['-C', dir, 'rev-parse', 'HEAD'])).stdout.trim();
+            await publish(dir, name);
+        });
+
+        it('checks out a full commit id, the way the CLI and security scans ask for it', async () => {
+            expect(headSha).toHaveLength(parentFormat === 'sha256' ? 64 : 40);
+            const sandbox = await sandboxService.createSandboxWithRepo({
+                cloneUrl: `http://127.0.0.1:${port}/${name}.git`,
+                authToken: 'test-token',
+                branch: 'main',
+                checkoutSha: headSha,
+                platform: PlatformType.GITHUB,
+            } as any);
+            try {
+                const out = await sandbox.run(
+                    'git rev-parse HEAD && git rev-parse --show-object-format',
+                );
+                expect(out.exitCode).toBe(0);
+                expect(out.stdout.trim().split('\n')).toEqual([
+                    headSha,
+                    parentFormat,
+                ]);
+            } finally {
+                await sandbox.cleanup?.();
+            }
+        });
+
+        it('checks out the repository and populates the submodule', async () => {
+            const sandbox = await checkout(name);
+            try {
+                const out = await sandbox.run(
+                    'git rev-parse --show-object-format && git -C packages/commons rev-parse --show-object-format && cat packages/commons/date.ts',
+                );
+                expect(out.exitCode).toBe(0);
+                const [parent, sub, ...rest] = out.stdout.trim().split('\n');
+                expect(parent).toBe(parentFormat);
+                expect(sub).toBe(childFormat);
+                expect(rest.join('\n')).toContain('coerceToDate');
+            } finally {
+                await sandbox.cleanup?.();
+            }
+        });
     });
 });
