@@ -94,7 +94,13 @@ async function observations(params, max = Infinity) {
             limit: 1000,
             ...(cursor ? { cursor } : {}),
         });
-        for (const o of r.data || [])
+        // A malformed page fails the capture: read as empty, it would turn
+        // into a run with zero verifier rows that looks like a result.
+        if (!Array.isArray(r.data))
+            throw new Error(
+                'langfuse: /api/public/v2/observations answered without a data array',
+            );
+        for (const o of r.data)
             rows.push({
                 ...o,
                 input: asJson(o.input),
@@ -108,14 +114,20 @@ async function observations(params, max = Infinity) {
 /** The v3 trace shape rowsFromTrace reads, rebuilt from the trace's rows: the
  *  root observation carries what the trace recorded as its output. */
 async function fetchTrace(id, window) {
+    // Only the lower bound: every span of a trace starts at or after its root,
+    // which is inside the window, and a span still running when the capture
+    // started would be cut by an upper bound.
     const obs = await observations({
         traceId: id,
-        ...window,
+        fromStartTime: window.fromStartTime,
         fields: 'core,basic,io,model',
     });
     if (!obs.length)
         throw new Error(`langfuse: no observations for trace ${id}`);
-    const root = obs.find((o) => !o.parentObservationId);
+    // Langfuse can mark a root that still carries a parent id.
+    const root =
+        obs.find((o) => o.isRootObservation) ??
+        obs.find((o) => !o.parentObservationId);
     const timestamp = obs.map((o) => o.startTime).sort()[0];
     return { id, timestamp, output: root?.output, observations: obs };
 }

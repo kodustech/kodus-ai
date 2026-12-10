@@ -272,7 +272,10 @@ describe('ConversationAgentProvider (harness wiring)', () => {
             name: 'conversationAgent',
             arg: { input: 'hi' },
         });
-        expect(rootUpdates[1]?.arg).toHaveProperty('output');
+        expect(rootUpdates[1]).toEqual({
+            name: 'conversationAgent',
+            arg: { output: 'answer' },
+        });
         expect(propagated.params).toHaveLength(1);
         expect(propagated.params[0]).toMatchObject({
             traceName: 'conversationAgent',
