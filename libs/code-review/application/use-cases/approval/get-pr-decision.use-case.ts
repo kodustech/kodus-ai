@@ -9,6 +9,8 @@ import {
     type PrDecisionView,
 } from '@libs/code-review/domain/approval/pr-decision-view';
 
+const RECENT_RUNS = 10;
+
 @Injectable()
 export class GetPrDecisionUseCase {
     constructor(
@@ -16,16 +18,17 @@ export class GetPrDecisionUseCase {
         private readonly executions: IAutomationExecutionService,
     ) {}
 
-    /** The latest code review run's decision for one PR, or null when it has none. */
+    /**
+     * The decision of the latest run that stored one, or null. A newer run that
+     * stored none (skipped, failed early) must not hide the decision before it.
+     */
     async execute(params: {
         organizationId: string;
         teamId: string;
         repositoryId: string;
         prNumber: number;
     }): Promise<PrDecisionView | null> {
-        const {
-            data: [latest],
-        } =
+        const { data: recent } =
             await this.executions.findPullRequestExecutionsByOrganizationAndTeam(
                 {
                     organizationAndTeamData: {
@@ -36,9 +39,12 @@ export class GetPrDecisionUseCase {
                     automationType: AutomationType.AUTOMATION_CODE_REVIEW,
                     pullRequestNumber: params.prNumber,
                     order: 'DESC',
-                    take: 1,
+                    take: RECENT_RUNS,
                 },
             );
+        const latest = recent.find(
+            (run) => run.dataExecution?.approvalDecision,
+        );
         return latest ? projectPrDecision(latest) : null;
     }
 }
