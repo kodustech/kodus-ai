@@ -3,7 +3,6 @@ import { DEFAULT_RESET_TIMEOUT_MS } from './ready-check';
 import { BROWSER_ROUND_GRACE_MS } from '@libs/runtime/contracts/evidence';
 import { BROWSER_EXPLORE_LIMITS, BrowserExploreRequestSchema, BrowserExploreResultSchema, type BrowserExploreRequest, type BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
 import { z } from 'zod';
-import { createHash } from 'crypto';
 import { request as httpRequest } from 'http';
 import { Agent as HttpsAgent, request as httpsRequest } from 'https';
 
@@ -245,7 +244,7 @@ export interface HubRunContext {
     /** The Run of every claim this client touches; undefined for a setup (its claims have no Run). */
     runId?: string;
     repo: RepoRef;
-    /** The repository's id (a source object's key); absent (a preview, a session): an id of its name (repositoryIdOfName). */
+    /** The repository's id, sent with a source ticket for the product to check; absent (a preview, a session): only the name is sent. */
     repositoryId?: string;
     /** Sealed; opened only inside acquire. */
     sealedRepoToken: string;
@@ -447,12 +446,6 @@ export function sourceUnavailable(repo: string, why: string, member = repo !== S
     };
     return { status: 'blocked', blockers: [blocker] };
 }
-
-/**
- * A repository the worker knows by name only (a preview, a session): a stable id of its name for the source object's
- * key, in the key's alphabet. A Run, a setup and a suite pass the repository's own id.
- */
-export const repositoryIdOfName = (fullName: string) => `name-${createHash('sha256').update(fullName.toLowerCase()).digest('hex').slice(0, 40)}`;
 
 /** The cell feature a claim needs when any of its repositories is fetched from the hub (repoSource). */
 export const HUB_SOURCE_FEATURE = 'hubSource' satisfies CellFeature;
@@ -658,18 +651,26 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
      */
     private async fetchOf(req: AcquireRequest): Promise<ClaimFetch | Blocked> {
         const ws = this.run.workspace;
-        const via = async (token: string, sha: string, repositoryIdOf: () => string, repo: string, member = false): Promise<RepoFetch | Blocked> => {
+        // The product checks the ticket against the org and the repository the worker expects (its id when known, its name always).
+        const via = async (token: string, sha: string, targetOf: () => { repositoryId?: string; repositoryName: string }, repo: string, member = false): Promise<RepoFetch | Blocked> => {
             if (!isSourceTicket(token)) return { repoToken: token };
-            const repositoryId = repositoryIdOf();
             if (!this.run.sources) return sourceUnavailable(repo, 'no source store', member);
             // The hub keeps a claim's objects by `primary` and by alias: a member may not take the primary's name.
             if (repo === SOURCE_PRIMARY && member) return sourceUnavailable(repo, `the alias ${SOURCE_PRIMARY} is the claim's own repository's`, member);
-            const staged = await this.run.sources.stage({ ticket: token, sha, organizationId: req.organizationId, repositoryId, repo });
+            const target = targetOf();
+            const staged = await this.run.sources.stage({
+                ticket: token,
+                sha,
+                organizationId: req.organizationId,
+                ...(target.repositoryId ? { repositoryId: target.repositoryId } : {}),
+                repositoryName: target.repositoryName,
+                repo,
+            });
             return 'failed' in staged ? sourceUnavailable(repo, staged.failed, member, staged.signature) : { repoSource: staged.source };
         };
         if (!ws) {
             const sealed = req.ref?.side === 'pr' && this.run.sealedPrRepoToken ? this.run.sealedPrRepoToken : this.run.sealedRepoToken;
-            const primary = await via(this.secrets.open(sealed, this.run.tokenBinding), req.ref?.sha, () => this.run.repositoryId ?? repositoryIdOfName(this.run.repo.fullName), SOURCE_PRIMARY);
+            const primary = await via(this.secrets.open(sealed, this.run.tokenBinding), req.ref?.sha, () => ({ repositoryId: this.run.repositoryId, repositoryName: this.run.repo.fullName }), SOURCE_PRIMARY);
             return 'status' in primary ? primary : { repo: this.run.repo, ...primary };
         }
         const side = workspaceSideOf(req.ref.side);
@@ -678,8 +679,8 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         for (const r of [ws.primary, ...ws.members]) if (!r[side].sealedToken) return workspaceTokenMissing(r.alias, side);
         const open = (sealed: string | undefined) => this.secrets.open(sealed!, this.run.tokenBinding);
         const [primary, ...members] = await Promise.all([
-            via(open(ws.primary[side].sealedToken), ws.primary[side].sha, () => ws.primary.repositoryId, SOURCE_PRIMARY),
-            ...ws.members.map((m) => via(open(m[side].sealedToken), m[side].sha, () => m.repositoryId, m.alias, true)),
+            via(open(ws.primary[side].sealedToken), ws.primary[side].sha, () => ({ repositoryId: ws.primary.repositoryId, repositoryName: ws.primary.fullName }), SOURCE_PRIMARY),
+            ...ws.members.map((m) => via(open(m[side].sealedToken), m[side].sha, () => ({ repositoryId: m.repositoryId, repositoryName: m.fullName }), m.alias, true)),
         ]);
         // The first that failed, in the workspace's order (the primary first).
         const blocked = [primary, ...members].find((f): f is Blocked => 'status' in f);

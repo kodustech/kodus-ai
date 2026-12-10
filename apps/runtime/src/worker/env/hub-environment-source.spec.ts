@@ -35,7 +35,11 @@ const hub = (calls: Call[], wants: any[] = [], order: string[] = []) =>
     });
 const repo = { provider: 'github' as const, fullName: 'acme/app', apiBase: 'https://api.github.com' };
 
-const keyOf = (i: { organizationId: string; repositoryId: string; sha: string }) => `sources/${i.organizationId}/${i.repositoryId}/${i.sha}.tar.gz`;
+// The product's scope of the repository (opaque): the fake derives one per repository name.
+const scopeOf = (name: string) => (name === 'acme/app' ? '1'.repeat(32) : '2'.repeat(32));
+const keyOf = (i: SourceStageInput) => `sources/${i.organizationId}/${scopeOf(i.repositoryName ?? '')}/${i.sha}.tar.gz`;
+const S_APP = '1'.repeat(32);
+const S_BILL = '2'.repeat(32);
 
 class FakeStager implements SourceStager {
     readonly staged: SourceStageInput[] = [];
@@ -80,11 +84,11 @@ describe('HubEnvironmentClient with a source ticket', () => {
         const order: string[] = [];
         const sources = new FakeStager(undefined, order);
         await client(calls, { sources, wants, order }).acquire(acquire);
-        expect(sources.staged).toEqual([{ ticket: TICKET, sha: A, organizationId: 'org-a', repositoryId: 'r-app', repo: 'primary' }]);
+        expect(sources.staged).toEqual([{ ticket: TICKET, sha: A, organizationId: 'org-a', repositoryId: 'r-app', repositoryName: 'acme/app', repo: 'primary' }]);
         expect(order).toEqual(['stage:primary', 'reserve']);
         expect(wants[0]).toMatchObject({ requiredFeatures: ['hubSource'] });
         expect(calls).toHaveLength(1);
-        expect(calls[0].body).toMatchObject({ repo, repoSource: { kind: 'hub', key: `sources/org-a/r-app/${A}.tar.gz`, sha256: DIGEST, size: 42 } });
+        expect(calls[0].body).toMatchObject({ repo, repoSource: { kind: 'hub', key: `sources/org-a/${S_APP}/${A}.tar.gz`, sha256: DIGEST, size: 42 } });
         expect(calls[0].body.repoToken).toBeUndefined();
         expect(JSON.stringify(calls[0].body)).not.toContain(TICKET);
     });
@@ -105,12 +109,12 @@ describe('HubEnvironmentClient with a source ticket', () => {
         expect(calls).toHaveLength(0);
     });
 
-    it('a repository known by name only is keyed by an id of its name', async () => {
+    it('a repository known by name only (a preview, a session) sends its name and no invented id', async () => {
         const calls: Call[] = [];
         const sources = new FakeStager();
         const c = new HubEnvironmentClient(hub(calls), secrets, { correlationId: 'corr', organizationId: 'org-a', runId: 'run-1', repo, sealedRepoToken: seal(TICKET), tokenBinding: 'run-1', imageId: 'img', expose: [], sources });
         await c.acquire(acquire);
-        expect(sources.staged[0].repositoryId).toMatch(/^name-[0-9a-f]{40}$/);
+        expect(sources.staged).toEqual([{ ticket: TICKET, sha: A, organizationId: 'org-a', repositoryName: 'acme/app', repo: 'primary' }]);
     });
 
     it('an expired ticket blocks the claim source_expired, nothing reserved or sent', async () => {
@@ -161,15 +165,15 @@ describe('HubEnvironmentClient with a source ticket', () => {
             ],
         };
         await client(calls, { sources, workspace: ws }).acquire(acquire);
-        expect(sources.staged.map((s) => [s.repo, s.repositoryId, s.sha])).toEqual([
-            ['primary', 'r-app', A],
-            ['billing', 'r-bill', C],
+        expect(sources.staged.map((s) => [s.repo, s.organizationId, s.repositoryId, s.repositoryName, s.sha])).toEqual([
+            ['primary', 'org-a', 'r-app', 'acme/app', A],
+            ['billing', 'org-a', 'r-bill', 'acme/billing', C],
         ]);
         expect(sources.maxInFlight).toBe(2);
         expect(calls[0].body).toMatchObject({
-            repoSource: { kind: 'hub', key: `sources/org-a/r-app/${A}.tar.gz`, sha256: DIGEST, size: 42 },
+            repoSource: { kind: 'hub', key: `sources/org-a/${S_APP}/${A}.tar.gz`, sha256: DIGEST, size: 42 },
             repos: [
-                { alias: 'billing', sha: C, repoSource: { kind: 'hub', key: `sources/org-a/r-bill/${C}.tar.gz`, sha256: DIGEST, size: 42 } },
+                { alias: 'billing', sha: C, repoSource: { kind: 'hub', key: `sources/org-a/${S_BILL}/${C}.tar.gz`, sha256: DIGEST, size: 42 } },
                 { alias: 'ui', sha: C, repoToken: 'ghs_ui' },
             ],
         });

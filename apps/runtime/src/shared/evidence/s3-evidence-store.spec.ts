@@ -256,11 +256,11 @@ describe('S3EvidenceStore', () => {
             const { s3, store } = setup();
             s3.pageSize = 2;
             const sha = (c: string) => c.repeat(40);
-            for (const c of ['a', 'b', 'c']) s3.set(`${cfg.prefix}sources/org-1/repo-1/${sha(c)}.tar.gz`, 'gz', 'application/gzip');
-            s3.set(`${cfg.prefix}sources/org-10/repo-1/${sha('a')}.tar.gz`, 'gz', 'application/gzip');
+            for (const c of ['a', 'b', 'c']) s3.set(`${cfg.prefix}sources/org-1/${'1'.repeat(32)}/${sha(c)}.tar.gz`, 'gz', 'application/gzip');
+            s3.set(`${cfg.prefix}sources/org-10/${'1'.repeat(32)}/${sha('a')}.tar.gz`, 'gz', 'application/gzip');
             put(s3, 'org-1', 'run-1');
             expect(await store.deleteSources('org-1')).toBe(3);
-            expect([...s3.objects.keys()].filter((k) => k.includes('sources/'))).toEqual([`${cfg.prefix}sources/org-10/repo-1/${sha('a')}.tar.gz`]);
+            expect([...s3.objects.keys()].filter((k) => k.includes('sources/'))).toEqual([`${cfg.prefix}sources/org-10/${'1'.repeat(32)}/${sha('a')}.tar.gz`]);
             expect(s3.objects.size).toBe(2);
             expect(await store.deleteSources('org-1')).toBe(0);
             await expect(store.deleteSources('../x')).rejects.toThrow();

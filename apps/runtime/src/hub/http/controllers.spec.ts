@@ -173,9 +173,9 @@ describe('hub HTTP', () => {
             repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
         };
         const digest = { sha256: 'e'.repeat(64), size: 1234 };
-        const source = { kind: 'hub', key: `sources/org-a/repo-1/${'a'.repeat(40)}.tar.gz`, ...digest };
+        const source = { kind: 'hub', key: `sources/org-a/${'1'.repeat(32)}/${'a'.repeat(40)}.tar.gz`, ...digest };
         const member = { alias: 'billing', repo: { provider: 'github', fullName: 'acme/billing', apiBase: 'https://api.github.com' }, sha: 'c'.repeat(40) };
-        await c.acquire('cell-a', { ...base, repoSource: source, repos: [{ ...member, repoSource: { kind: 'hub', key: `sources/org-a/repo-2/${'c'.repeat(40)}.tar.gz`, ...digest } }] });
+        await c.acquire('cell-a', { ...base, repoSource: source, repos: [{ ...member, repoSource: { kind: 'hub', key: `sources/org-a/${'2'.repeat(32)}/${'c'.repeat(40)}.tar.gz`, ...digest } }] });
         await c.acquire('cell-a', { ...base, repoToken: 'tok', repos: [{ ...member, repoToken: 'tok2' }] });
         expect(seen[0]).toMatchObject({ repoSource: source, repos: [{ alias: 'billing', repoSource: { kind: 'hub', ...digest } }] });
         expect(seen[1]).toMatchObject({ repoToken: 'tok' });

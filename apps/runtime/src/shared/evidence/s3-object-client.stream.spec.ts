@@ -145,22 +145,39 @@ describe('S3ObjectClient streams', () => {
 
 describe('source object keys', () => {
     const SHA = 'a'.repeat(40);
-    it("are the commit's under the org's folder, and refuse a part that could leave it", () => {
-        expect(sourceObjectKey({ prefix: 'rt/' }, { orgId: 'org-a', repositoryId: 'repo-1', sha: SHA })).toBe(`rt/sources/org-a/repo-1/${SHA}.tar.gz`);
+    const SCOPE = '0123456789abcdef'.repeat(2);
+    it("are the commit's under the org's folder and the product's scope, and refuse a part that could leave it", () => {
+        expect(sourceObjectKey({ prefix: 'rt/' }, { orgId: 'org-a', scope: SCOPE, sha: SHA })).toBe(`rt/sources/org-a/${SCOPE}/${SHA}.tar.gz`);
         expect(sourcesPrefixOf({ prefix: 'rt/' }, 'org-a')).toBe('rt/sources/org-a/');
-        expect(() => sourceObjectKey({ prefix: '' }, { orgId: 'org/../b', repositoryId: 'r', sha: SHA })).toThrow();
-        expect(() => sourceObjectKey({ prefix: '' }, { orgId: 'org-a', repositoryId: '../x', sha: SHA })).toThrow();
-        expect(() => sourceObjectKey({ prefix: '' }, { orgId: 'org-a', repositoryId: 'r', sha: 'HEAD' })).toThrow();
+        expect(() => sourceObjectKey({ prefix: '' }, { orgId: 'org/../b', scope: SCOPE, sha: SHA })).toThrow();
+        expect(() => sourceObjectKey({ prefix: '' }, { orgId: 'org-a', scope: '../x', sha: SHA })).toThrow();
+        expect(() => sourceObjectKey({ prefix: '' }, { orgId: 'org-a', scope: 'repo-1', sha: SHA })).toThrow();
+        expect(() => sourceObjectKey({ prefix: '' }, { orgId: 'org-a', scope: SCOPE.toUpperCase(), sha: SHA })).toThrow();
+        expect(() => sourceObjectKey({ prefix: '' }, { orgId: 'org-a', scope: SCOPE, sha: 'HEAD' })).toThrow();
     });
 
-    it("a key is the org's only under its folder and that prefix, with a repository id and a 40-hex commit", () => {
+    it('two orgs, or two scopes, never name the same object', () => {
         const p = { prefix: 'rt/' };
-        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/repo-1/${SHA}.tar.gz`)).toBe(true);
-        expect(isSourceKeyOf({ prefix: '' }, 'org-a', `sources/org-a/repo-1/${SHA}.tar.gz`)).toBe(true);
-        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-b/repo-1/${SHA}.tar.gz`)).toBe(false);
-        expect(isSourceKeyOf(p, 'org-a', `other/sources/org-a/repo-1/${SHA}.tar.gz`)).toBe(false);
+        const keys = new Set([
+            sourceObjectKey(p, { orgId: 'org-a', scope: SCOPE, sha: SHA }),
+            sourceObjectKey(p, { orgId: 'org-b', scope: SCOPE, sha: SHA }),
+            sourceObjectKey(p, { orgId: 'org-a', scope: 'f'.repeat(32), sha: SHA }),
+        ]);
+        expect(keys.size).toBe(3);
+    });
+
+    it("a key is the org's only under its folder and that prefix, with a 32-hex scope and a 40-hex commit", () => {
+        const p = { prefix: 'rt/' };
+        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/${SCOPE}/${SHA}.tar.gz`)).toBe(true);
+        expect(isSourceKeyOf({ prefix: '' }, 'org-a', `sources/org-a/${SCOPE}/${SHA}.tar.gz`)).toBe(true);
+        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-b/${SCOPE}/${SHA}.tar.gz`)).toBe(false);
+        expect(isSourceKeyOf(p, 'org-a', `other/sources/org-a/${SCOPE}/${SHA}.tar.gz`)).toBe(false);
         expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/../x/${SHA}.tar.gz`)).toBe(false);
-        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/repo-1/claim/${SHA}.tar.gz`)).toBe(false);
-        expect(isSourceKeyOf(p, 'org-a', 'rt/sources/org-a/repo-1/primary.tar.gz')).toBe(false);
+        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/${SCOPE}/claim/${SHA}.tar.gz`)).toBe(false);
+        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/${SCOPE}/primary.tar.gz`)).toBe(false);
+        // A scope segment that is not the product's 32 lowercase hex: a repository id, too short, upper case.
+        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/repo-1/${SHA}.tar.gz`)).toBe(false);
+        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/${SCOPE.slice(1)}/${SHA}.tar.gz`)).toBe(false);
+        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/${SCOPE.toUpperCase()}/${SHA}.tar.gz`)).toBe(false);
     });
 });

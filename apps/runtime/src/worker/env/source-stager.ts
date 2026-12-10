@@ -1,4 +1,4 @@
-import { SOURCE_REDEEM_PATH } from '@libs/runtime/run/source-ticket';
+import { SOURCE_AUTHORIZE_PATH, SOURCE_REDEEM_PATH, SOURCE_SCOPE_HEADER } from '@libs/runtime/run/source-ticket';
 
 import {
     type HubSource,
@@ -6,20 +6,28 @@ import {
     SOURCE_META_SHA256,
     SOURCE_META_SIZE,
     SOURCE_REUSE_MAX_AGE_MS,
+    isSourceScope,
+    isSourceKeyable,
     sourceObjectKey,
 } from '../../shared/evidence/source-objects';
 import { S3RequestError, type S3ObjectClient, type S3ObjectHead, UploadBodyError } from '../../shared/evidence/s3-object-client';
 import { failureName } from '../agent/product-call';
 
 // A repository whose download token is a source ticket (an org connected to
-// GitHub with a personal token, which never leaves the product): the worker
-// redeems the ticket at the product for the commit's tarball and streams it
-// into the Runtime bucket (a multipart upload, no file on the worker) under
-// the commit's key, hashing it on the way; the hub serves that object to the
-// claim's cell (/cells/source) with the digest, which the cell checks. An
-// object of the commit staged in the last 12 h, with its digest, is reused.
-// The ticket is opened only by the product; here it is sent once per
-// redemption and never logged, stored or returned.
+// GitHub with a personal token, which never leaves the product). Per
+// repository: (a) the product authorizes the ticket for the identity the
+// worker expects (org, repository id and/or name) and answers the source
+// scope, an opaque digest of org, team, connection, host and repository that
+// only the product computes; (b) an object under
+// `sources/<org>/<scope>/<sha>.tar.gz` staged in the last 12 h, with its
+// digest, is reused (only after (a) succeeded: the ticket of this claim is
+// what authorizes the reuse); (c) otherwise the worker redeems the ticket for
+// the commit's tarball and streams it into the Runtime bucket (a multipart
+// upload, no file on the worker), hashing it on the way, after checking the
+// answer carries the same scope (x-kodus-source-scope). The hub serves the
+// object to the claim's cell (/cells/source) with the digest, which the cell
+// checks. The ticket is opened only by the product; here it is sent in the
+// authorize and the redeem and never logged, stored or returned.
 
 export interface SourceStageInput {
     /** The opened download token, a source ticket (isSourceTicket). */
@@ -27,10 +35,16 @@ export interface SourceStageInput {
     /** The commit, 40 hex. */
     sha: string;
     organizationId: string;
-    repositoryId: string;
+    /** The repository's id, when the worker has it (a Run, a setup, a suite); the product checks it against the ticket's. */
+    repositoryId?: string;
+    /** The repository's full name (owner/name); the product checks it, case-insensitive. At least one of the two. */
+    repositoryName?: string;
     /** `primary` or the member's alias: only for what a failure says and logs. */
     repo: string;
 }
+
+/** What the worker expects the ticket to be for, sent with it in the authorize and the redeem (the product answers 403 on a mismatch). */
+type ExpectedIdentity = { ticket: string; sha: string; organizationId: string; repositoryId?: string; repositoryName?: string };
 
 /** The two blockers a stage that failed is (platform kind): the ticket expired, or anything else on the way. */
 export type SourceFailureSignature = 'source_unavailable' | 'source_expired';
@@ -62,7 +76,7 @@ export interface ProductSourceStagerOptions {
     timeoutMs?: number;
     /** The multipart part size (tests); the client's default otherwise. */
     partBytes?: number;
-    /** Warnings: why a stage failed or a try is retried (ids and reasons, never the ticket or the key). */
+    /** Warnings: why a stage failed or a try is retried (ids and reasons, never the ticket, the scope or the key). */
     log?: (fields: Record<string, unknown>) => void;
 }
 
@@ -90,10 +104,13 @@ export function reusableSource(head: S3ObjectHead | null, nowMs: number): { sha2
 }
 
 export class ProductSourceStager implements SourceStager {
-    private readonly url: string;
+    private readonly redeemUrl: string;
+    private readonly authorizeUrl: string;
 
     constructor(private readonly opts: ProductSourceStagerOptions) {
-        this.url = `${opts.productBaseUrl.replace(/\/+$/, '')}/${SOURCE_REDEEM_PATH}`;
+        const base = opts.productBaseUrl.replace(/\/+$/, '');
+        this.redeemUrl = `${base}/${SOURCE_REDEEM_PATH}`;
+        this.authorizeUrl = `${base}/${SOURCE_AUTHORIZE_PATH}`;
     }
 
     private now() {
@@ -106,14 +123,25 @@ export class ProductSourceStager implements SourceStager {
             this.opts.log?.({ msg: 'source.stage_failed', ...ids, signature: f.signature, why: f.failed });
             return { failed: f.failed, signature: f.signature };
         };
-        let key: string;
-        try {
-            key = sourceObjectKey({ prefix: this.opts.prefix }, { orgId: input.organizationId, repositoryId: input.repositoryId, sha: input.sha });
-        } catch (e) {
-            const why = unavailable(`the source object has no valid key (${failureName(e)})`);
-            return failed(why);
-        }
-        // Another claim of the commit (another round, the other side, a later Run) reuses the object: the ticket may have expired since.
+        if (!input.repositoryId && !input.repositoryName) return failed(unavailable('the repository has neither an id nor a name to check the ticket against'));
+        // A part that could not make a key (an org id outside the key alphabet, a sha that is not 40 hex) fails before any request.
+        if (!isSourceKeyable(input.organizationId, input.sha)) return failed(unavailable('the source object has no valid key (an org id or a commit outside the key alphabet)'));
+        const identity: ExpectedIdentity = {
+            ticket: input.ticket,
+            sha: input.sha,
+            organizationId: input.organizationId,
+            ...(input.repositoryId ? { repositoryId: input.repositoryId } : {}),
+            ...(input.repositoryName ? { repositoryName: input.repositoryName } : {}),
+        };
+        const timeoutMs = this.opts.timeoutMs ?? SOURCE_STAGE_TIMEOUT_MS;
+        const deadlineAt = this.now() + timeoutMs;
+        const deadline = AbortSignal.timeout(timeoutMs);
+        // (a) Every stage, a reuse included, is authorized by the product first: the scope comes only from there.
+        const auth = await this.retrying(ids, () => this.authorize(identity, deadline), deadline, deadlineAt);
+        if ('failed' in auth) return failed(auth);
+        // Every part is checked: the org and the commit above, the scope by authorize (isSourceScope).
+        const key = sourceObjectKey({ prefix: this.opts.prefix }, { orgId: input.organizationId, scope: auth.scope, sha: input.sha });
+        // (b) Another claim of the commit in the same scope (another round, the other side, a later Run) reuses the object.
         try {
             const reuse = reusableSource(await this.opts.s3.head(key), this.now());
             if (reuse) return { source: { kind: 'hub', key, ...reuse } };
@@ -121,24 +149,47 @@ export class ProductSourceStager implements SourceStager {
             // Unreadable: stage again, the upload tells whether the store is there.
             this.opts.log?.({ msg: 'source.stage_head_failed', ...ids, error: failureName(e) });
         }
-        const timeoutMs = this.opts.timeoutMs ?? SOURCE_STAGE_TIMEOUT_MS;
-        const deadlineAt = this.now() + timeoutMs;
-        const deadline = AbortSignal.timeout(timeoutMs);
+        // (c) Redeem and stream, refusing an answer of another scope.
+        const out = await this.retrying(ids, () => this.once(identity, input, key, auth.scope, deadline, deadlineAt), deadline, deadlineAt);
+        return 'failed' in out ? failed(out) : out;
+    }
+
+    /** Up to 3 tries of a step that failed on the way, within the stage's deadline. */
+    private async retrying<T extends object>(ids: Record<string, unknown>, step: () => Promise<T | Failure>, deadline: AbortSignal, deadlineAt: number): Promise<T | Failure> {
         const delays = this.opts.retryDelaysMs ?? SOURCE_STAGE_RETRY_MS;
         const sleep = this.opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
         for (let attempt = 0; ; attempt++) {
-            const out = await this.once(input, key, deadline, deadlineAt);
-            if ('source' in out) return out;
+            const out = await step();
+            if (!('failed' in out)) return out;
             const pause = Math.max(delays[attempt] ?? 0, out.retryAfterMs ?? 0);
-            if (!out.retry || attempt >= delays.length || deadline.aborted || this.now() + pause >= deadlineAt) return failed(out);
+            if (!out.retry || attempt >= delays.length || deadline.aborted || this.now() + pause >= deadlineAt) return out;
             this.opts.log?.({ msg: 'source.stage_retry', ...ids, attempt: attempt + 1, why: out.failed });
             await sleep(pause);
         }
     }
 
+    /** The product's source scope for the ticket and the expected identity, without any call to the forge. */
+    private async authorize(identity: ExpectedIdentity, signal: AbortSignal): Promise<{ scope: string } | Failure> {
+        const res = await this.post(this.authorizeUrl, identity, 'application/json', signal);
+        if ('failed' in res) return res;
+        if (res.status !== 200) {
+            await this.drop(res, identity);
+            return refusalOf(res, 'authorize');
+        }
+        let body: unknown;
+        try {
+            body = await res.json();
+        } catch (e) {
+            this.opts.log?.({ msg: 'source.authorize_unreadable', organizationId: identity.organizationId, repositoryId: identity.repositoryId, error: failureName(e) });
+            body = null;
+        }
+        const scope = (body as { scope?: unknown } | null)?.scope;
+        return isSourceScope(scope) ? { scope } : unavailable('the product answered no valid source scope');
+    }
+
     /** One redemption streamed into the store. */
-    private async once(input: SourceStageInput, key: string, signal: AbortSignal, deadlineAt: number): Promise<{ source: HubSource } | Failure> {
-        const res = await this.redeem(input, signal);
+    private async once(identity: ExpectedIdentity, input: SourceStageInput, key: string, scope: string, signal: AbortSignal, deadlineAt: number): Promise<{ source: HubSource } | Failure> {
+        const res = await this.redeem(identity, scope, signal);
         if ('failed' in res) return res;
         let up: { size: number; sha256: string; etag: string };
         try {
@@ -177,37 +228,45 @@ export class ProductSourceStager implements SourceStager {
         return unavailable('the source object changed while it was staged', true);
     }
 
-    /** The product's answer body, or why there is none. */
-    private async redeem(input: SourceStageInput, signal: AbortSignal): Promise<{ body: ReadableStream<Uint8Array> } | Failure> {
+    /** The product's answer body, of the authorized scope, or why there is none. */
+    private async redeem(identity: ExpectedIdentity, scope: string, signal: AbortSignal): Promise<{ body: ReadableStream<Uint8Array> } | Failure> {
+        const res = await this.post(this.redeemUrl, identity, 'application/gzip', signal);
+        if ('failed' in res) return res;
+        if (!res.ok || !res.body) {
+            await this.drop(res, identity);
+            return refusalOf(res, 'redeem');
+        }
+        // A tarball of another scope (another org, connection, host or repository) is never stored: no upload starts.
+        if (res.headers.get(SOURCE_SCOPE_HEADER) !== scope) {
+            await this.drop(res, identity);
+            return unavailable('the product answered a source of another scope than the one it authorized');
+        }
+        return { body: res.body };
+    }
+
+    private async post(url: string, identity: ExpectedIdentity, accept: string, signal: AbortSignal): Promise<Response | Failure> {
         const doFetch = this.opts.fetch ?? fetch;
-        let res: Response;
         try {
-            res = await doFetch(this.url, {
-                method: 'POST',
-                headers: { 'content-type': 'application/json', accept: 'application/gzip' },
-                body: JSON.stringify({ ticket: input.ticket, sha: input.sha }),
-                redirect: 'manual',
-                signal,
-            });
+            return await doFetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept }, body: JSON.stringify(identity), redirect: 'manual', signal });
         } catch (e) {
             const why = unavailable(`the product did not answer (${failureName(e)})`, !signal.aborted);
             return why;
         }
-        if (!res.ok || !res.body) {
-            await res.body?.cancel().catch((e) => this.opts.log?.({ msg: 'source.stage_cleanup_failed', organizationId: input.organizationId, repositoryId: input.repositoryId, repo: input.repo, error: failureName(e) }));
-            return refusalOf(res);
-        }
-        return { body: res.body };
+    }
+
+    /** Releases an answer that is not used (its body may echo the request: never read). */
+    private async drop(res: Response, identity: ExpectedIdentity): Promise<void> {
+        await res.body?.cancel().catch((e) => this.opts.log?.({ msg: 'source.stage_cleanup_failed', organizationId: identity.organizationId, repositoryId: identity.repositoryId, error: failureName(e) }));
     }
 }
 
 /** What a refusal of the product says, by its status only (the body may echo the request). */
-function refusalOf(res: Response): Failure {
+function refusalOf(res: Response, step: 'authorize' | 'redeem'): Failure {
     const status = res.status;
     if (status === 410) return { failed: 'the source ticket expired before it was redeemed', signature: 'source_expired', retry: false };
     if (status === 401) return unavailable('the product refused the source ticket (not valid)');
-    if (status === 403) return unavailable('the repository is no longer connected to the organization');
-    if (status === 404) return unavailable('the forge has no such repository or commit for this organization');
+    if (status === 403) return unavailable('the ticket is not of this repository, or the repository is no longer connected to the organization');
+    if (status === 404) return unavailable(step === 'authorize' ? 'the connection has no such repository for this organization' : 'the forge has no such repository or commit for this organization');
     if (status === 400) return unavailable('the product refused the source request');
     if (status >= 500) {
         const after = Number(res.headers.get('retry-after'));

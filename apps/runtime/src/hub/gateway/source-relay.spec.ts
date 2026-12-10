@@ -8,7 +8,7 @@ import { SOURCE_RELAY_FRAME_BYTES, SOURCE_RELAY_PATH, SourceRelay, type SourceOb
 // /cells/source: the object of a claim's repository goes only to the cell that holds the claim live, as binary frames
 // of at most 64 KiB, then a close 1000. A refusal is an HTTP status before any upgrade; the key never reaches a log.
 
-const KEY = 'rt/sources/org-a/claim-1/primary.tar.gz';
+const KEY = `rt/sources/org-a/${'1'.repeat(32)}/${'a'.repeat(40)}.tar.gz`;
 
 const streamOf = (chunks: Buffer[]) =>
     new ReadableStream<Uint8Array>({

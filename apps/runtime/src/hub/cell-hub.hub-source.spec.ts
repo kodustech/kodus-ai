@@ -33,9 +33,12 @@ const CA = createCa('hub source spec CA');
 const manifest = { services: [{ name: 'web', health: 'ok' }], expose: [{ service: 'web', port: 3000, kind: 'http' }], imageId: 'img-1', seedSha: 'seed-1' };
 const tick = () => new Promise((r) => setImmediate(r));
 const FEATURES = ['seedsCache', 'claimSize', 'egressAllow', 'poolMachineSize', 'authoredFiles', 'workspace'];
-const keyOf = (repositoryId: string, sha: string, org = 'org-a') => `rt/sources/${org}/${repositoryId}/${sha}.tar.gz`;
-const PRIMARY = { kind: 'hub' as const, key: keyOf('repo-1', SHA), sha256: '1'.repeat(64), size: 4096 };
-const MEMBER = { kind: 'hub' as const, key: keyOf('repo-2', MEMBER_SHA), sha256: '2'.repeat(64), size: 512 };
+// The product's source scopes (32 hex, opaque) of the two repositories.
+const S1 = '1'.repeat(32);
+const S2 = '2'.repeat(32);
+const keyOf = (scope: string, sha: string, org = 'org-a') => `rt/sources/${org}/${scope}/${sha}.tar.gz`;
+const PRIMARY = { kind: 'hub' as const, key: keyOf(S1, SHA), sha256: '1'.repeat(64), size: 4096 };
+const MEMBER = { kind: 'hub' as const, key: keyOf(S2, MEMBER_SHA), sha256: '2'.repeat(64), size: 512 };
 
 function setup(opts: { sourceStore?: { prefix: string } | null } = {}) {
     const store = new InMemoryHubStore();
@@ -111,18 +114,23 @@ describe('claim.acquire repoSource hub', () => {
         refusedBeforeSending(ctx, await ctx.acquire(c, 'setup:old', () => ({ repoSource: PRIMARY })), 'the cell is too old to download from the hub');
     });
 
-    it("a key of another org, outside the hub's prefix, or of another commit is refused before anything is sent", async () => {
+    it("a key of another org, outside the hub's prefix, of another commit, or with a malformed scope segment is refused before anything is sent", async () => {
         const ctx = setup();
         const c = await ctx.connect([...FEATURES, 'hubSource']);
         const bad = [
-            { ...PRIMARY, key: keyOf('repo-1', SHA, 'org-b') },
-            { ...PRIMARY, key: `other/sources/org-a/repo-1/${SHA}.tar.gz` },
-            { ...PRIMARY, key: keyOf('repo-1', 'b'.repeat(40)) },
+            { ...PRIMARY, key: keyOf(S1, SHA, 'org-b') },
+            { ...PRIMARY, key: `other/sources/org-a/${S1}/${SHA}.tar.gz` },
+            { ...PRIMARY, key: keyOf(S1, 'b'.repeat(40)) },
             { ...PRIMARY, key: `rt/sources/org-a/claim-1/primary.tar.gz` },
+            // The scope segment is the product's 32 lowercase hex: a repository id (the old key), short, upper case, a path.
+            { ...PRIMARY, key: keyOf('repo-1', SHA) },
+            { ...PRIMARY, key: keyOf(S1.slice(1), SHA) },
+            { ...PRIMARY, key: keyOf('A'.repeat(32), SHA) },
+            { ...PRIMARY, key: `rt/sources/org-a/${S1}/../${S2}/${SHA}.tar.gz` },
         ];
         for (const [i, source] of bad.entries()) refusedBeforeSending(ctx, await ctx.acquire(c, `setup:bad-${i}`, () => ({ repoSource: source })), "the source object is not this claim's");
         // A member's key must be of the member's commit, not the claim's.
-        refusedBeforeSending(ctx, await ctx.acquire(c, 'setup:bad-member', () => ({ repoToken: 'ghs_primary_token_app', repos: [member({ ...MEMBER, key: keyOf('repo-2', SHA) })] })));
+        refusedBeforeSending(ctx, await ctx.acquire(c, 'setup:bad-member', () => ({ repoToken: 'ghs_primary_token_app', repos: [member({ ...MEMBER, key: keyOf(S2, SHA) })] })));
     });
 
     it('a source ticket sent as a token (a worker older than repoSource) is refused; it never reaches the cell', async () => {

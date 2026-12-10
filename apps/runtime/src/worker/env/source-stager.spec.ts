@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 
-import { SOURCE_REDEEM_PATH } from '@libs/runtime/run/source-ticket';
+import { SOURCE_AUTHORIZE_PATH, SOURCE_REDEEM_PATH, SOURCE_SCOPE_HEADER } from '@libs/runtime/run/source-ticket';
 
 import { S3RequestError, UploadBodyError } from '../../shared/evidence/s3-object-client';
 import { SOURCE_REUSE_MAX_AGE_MS } from '../../shared/evidence/source-objects';
@@ -8,8 +8,12 @@ import { ProductSourceStager } from './source-stager';
 
 const TICKET = 'kodus-source:v1:sealed';
 const SHA = 'a'.repeat(40);
-const input = { ticket: TICKET, sha: SHA, organizationId: 'org-a', repositoryId: 'repo-1', repo: 'primary' };
-const KEY = `rt/sources/org-a/repo-1/${SHA}.tar.gz`;
+const input = { ticket: TICKET, sha: SHA, organizationId: 'org-a', repositoryId: 'repo-1', repositoryName: 'acme/app', repo: 'primary' };
+const IDENTITY = { ticket: TICKET, sha: SHA, organizationId: 'org-a', repositoryId: 'repo-1', repositoryName: 'acme/app' };
+/** The product's source scope of the repository (opaque, 32 hex). */
+const SCOPE = '0123456789abcdef'.repeat(2);
+const OTHER_SCOPE = 'f'.repeat(32);
+const KEY = `rt/sources/org-a/${SCOPE}/${SHA}.tar.gz`;
 const NOW = Date.parse('2026-12-10T12:00:00Z');
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
@@ -62,9 +66,13 @@ class FakeS3 {
     }
 }
 
-const setup = (answer: (n: number) => Promise<Response>, opts: { maxBytes?: number } = {}) => {
-    const s3 = new FakeS3();
+const authorized = (scope: unknown = SCOPE) => new Response(JSON.stringify(scope === null ? {} : { scope }), { status: 200, headers: { 'content-type': 'application/json' } });
+
+/** `calls`: the redemptions; `auths`: the authorizations (the product's answer of each: `answer`, `authorize`). */
+const setup = (answer: (n: number) => Promise<Response>, opts: { maxBytes?: number; authorize?: (n: number) => Promise<Response>; s3?: FakeS3 } = {}) => {
+    const { authorize = async () => authorized(), s3 = new FakeS3(), ...rest } = opts;
     const calls: Array<{ url: string; body: any }> = [];
+    const auths: Array<{ url: string; body: any }> = [];
     const sleeps: number[] = [];
     const logs: Array<Record<string, unknown>> = [];
     const stager = new ProductSourceStager({
@@ -72,6 +80,10 @@ const setup = (answer: (n: number) => Promise<Response>, opts: { maxBytes?: numb
         s3: s3 as any,
         prefix: 'rt/',
         fetch: (async (url: string, init: RequestInit) => {
+            if (url.endsWith(`/${SOURCE_AUTHORIZE_PATH}`)) {
+                auths.push({ url, body: JSON.parse(String(init.body)) });
+                return authorize(auths.length);
+            }
             calls.push({ url, body: JSON.parse(String(init.body)) });
             return answer(calls.length);
         }) as any,
@@ -80,28 +92,102 @@ const setup = (answer: (n: number) => Promise<Response>, opts: { maxBytes?: numb
         },
         now: () => NOW,
         log: (f) => logs.push(f),
-        ...opts,
+        ...rest,
     });
-    return { s3, calls, stager, sleeps, logs };
+    return { s3, calls, auths, stager, sleeps, logs };
 };
 
-const ok = (s = 'gz-1gz-2') => new Response(streamOf([Buffer.from(s.slice(0, 4)), Buffer.from(s.slice(4))]), { status: 200 });
+const ok = (s = 'gz-1gz-2', scope: string | null = SCOPE) =>
+    new Response(streamOf([Buffer.from(s.slice(0, 4)), Buffer.from(s.slice(4))]), { status: 200, headers: scope === null ? {} : { [SOURCE_SCOPE_HEADER]: scope } });
 
 describe('ProductSourceStager', () => {
-    it("redeems the ticket and streams the tarball under the commit's key, with its digest and size as metadata", async () => {
-        const { s3, calls, stager } = setup(async () => ok());
+    it("authorizes, redeems the ticket with the expected identity and streams the tarball under the org's, scope's and commit's key", async () => {
+        const { s3, calls, auths, stager } = setup(async () => ok());
         const out = await stager.stage(input);
         expect(out).toEqual({ source: { kind: 'hub', key: KEY, sha256: sha256('gz-1gz-2'), size: 8 } });
-        expect(calls).toEqual([{ url: `https://api.example/${SOURCE_REDEEM_PATH}`, body: { ticket: TICKET, sha: SHA } }]);
+        expect(auths).toEqual([{ url: `https://api.example/${SOURCE_AUTHORIZE_PATH}`, body: IDENTITY }]);
+        expect(calls).toEqual([{ url: `https://api.example/${SOURCE_REDEEM_PATH}`, body: IDENTITY }]);
         expect(s3.objects.get(KEY)?.body.toString()).toBe('gz-1gz-2');
         expect(s3.objects.get(KEY)?.meta).toEqual({ sha256: sha256('gz-1gz-2'), size: '8' });
     });
 
-    it('another claim of the commit reuses an object younger than 12 h that carries its digest, without redeeming', async () => {
-        const { s3, calls, stager } = setup(async () => ok());
+    it('a repository known by name only is authorized and redeemed by its name, with no id', async () => {
+        const { calls, auths, stager } = setup(async () => ok());
+        const { repositoryId: _id, ...byName } = input;
+        expect(await stager.stage(byName)).toEqual({ source: expect.objectContaining({ key: KEY }) });
+        const { repositoryId: _i, ...expected } = IDENTITY;
+        expect(auths[0].body).toEqual(expected);
+        expect(calls[0].body).toEqual(expected);
+    });
+
+    it('another claim of the commit in the same scope reuses an object younger than 12 h with its digest, after the product authorized it, without redeeming', async () => {
+        const { s3, calls, auths, stager } = setup(async () => ok());
         s3.objects.set(KEY, { body: Buffer.from('gz'), meta: { sha256: sha256('gz'), size: '2' }, lastModified: new Date(NOW - 60_000), etag: '"x"' });
         expect(await stager.stage(input)).toEqual({ source: { kind: 'hub', key: KEY, sha256: sha256('gz'), size: 2 } });
+        expect(auths).toEqual([{ url: `https://api.example/${SOURCE_AUTHORIZE_PATH}`, body: IDENTITY }]);
         expect(calls).toHaveLength(0);
+    });
+
+    it.each([
+        [403, 'source_unavailable'],
+        [401, 'source_unavailable'],
+        [404, 'source_unavailable'],
+        [400, 'source_unavailable'],
+        [410, 'source_expired'],
+    ])('an authorize refused %s never reuses the object the key holds, never redeems, and is not retried', async (status, signature) => {
+        const { s3, calls, auths, stager } = setup(async () => ok(), { authorize: async () => new Response(`{"echo":"${TICKET}"}`, { status }) });
+        s3.objects.set(KEY, { body: Buffer.from('gz'), meta: { sha256: sha256('gz'), size: '2' }, lastModified: new Date(NOW - 60_000), etag: '"x"' });
+        const out = await stager.stage(input);
+        expect(out).toEqual({ failed: expect.any(String), signature });
+        expect(JSON.stringify(out)).not.toContain(TICKET);
+        expect(auths).toHaveLength(1);
+        expect(calls).toHaveLength(0);
+        expect(s3.uploads).toBe(0);
+    });
+
+    it('an authorize that fails on the way (5xx, network) is tried 3 times in all, then source_unavailable', async () => {
+        const { calls, auths, stager, sleeps } = setup(async () => ok(), {
+            authorize: async (n) => {
+                if (n === 1) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
+                return new Response('', { status: 502 });
+            },
+        });
+        expect(await stager.stage(input)).toEqual({ failed: expect.stringContaining('answered 502'), signature: 'source_unavailable' });
+        expect(auths).toHaveLength(3);
+        expect(sleeps).toEqual([2_000, 8_000]);
+        expect(calls).toHaveLength(0);
+    });
+
+    it.each([['not hex', 'z'.repeat(32)], ['too short', 'a'.repeat(31)], ['missing', null], ['a path', '../org-b']])('an authorize whose scope is %s is source_unavailable, nothing redeemed', async (_why, scope) => {
+        const { s3, calls, stager } = setup(async () => ok(), { authorize: async () => authorized(scope) });
+        expect(await stager.stage(input)).toEqual({ failed: expect.stringContaining('no valid source scope'), signature: 'source_unavailable' });
+        expect(calls).toHaveLength(0);
+        expect(s3.objects.size).toBe(0);
+    });
+
+    it.each([
+        ['without the scope header', null],
+        ['of another scope', OTHER_SCOPE],
+    ])('a redeem answer %s is source_unavailable: no upload starts, nothing is stored, not retried', async (_why, scope) => {
+        const { s3, calls, stager } = setup(async () => ok('gz-1gz-2', scope));
+        expect(await stager.stage(input)).toEqual({ failed: expect.stringContaining('another scope'), signature: 'source_unavailable' });
+        expect(s3.uploads).toBe(0);
+        expect(s3.objects.size).toBe(0);
+        expect(calls).toHaveLength(1);
+    });
+
+    it('two orgs, or two scopes of one org, never share an object', async () => {
+        const s3 = new FakeS3();
+        let scope = SCOPE;
+        const run = setup(async () => ok('gz-1gz-2', scope), { s3, authorize: async () => authorized(scope) });
+        await run.stager.stage(input);
+        // Another connection of the same org (another team, host or repository): another scope, its own object.
+        scope = OTHER_SCOPE;
+        expect(await run.stager.stage(input)).toEqual({ source: expect.objectContaining({ key: `rt/sources/org-a/${OTHER_SCOPE}/${SHA}.tar.gz` }) });
+        // Another org whose product answers the same scope: under its own org.
+        expect(await run.stager.stage({ ...input, organizationId: 'org-b' })).toEqual({ source: expect.objectContaining({ key: `rt/sources/org-b/${OTHER_SCOPE}/${SHA}.tar.gz` }) });
+        expect(run.calls).toHaveLength(3);
+        expect([...s3.objects.keys()].sort()).toEqual([KEY, `rt/sources/org-a/${OTHER_SCOPE}/${SHA}.tar.gz`, `rt/sources/org-b/${OTHER_SCOPE}/${SHA}.tar.gz`].sort());
     });
 
     it.each([
@@ -125,7 +211,7 @@ describe('ProductSourceStager', () => {
 
     it.each([
         [401, 'not valid'],
-        [403, 'no longer connected'],
+        [403, 'not of this repository'],
         [404, 'no such repository or commit'],
         [400, 'refused the source request'],
     ])('a %s from the product is source_unavailable, not retried, and names no ticket', async (status, words) => {
@@ -137,7 +223,7 @@ describe('ProductSourceStager', () => {
         expect(s3.objects.size).toBe(0);
     });
 
-    it('a 5xx is tried 3 times in all, then source_unavailable', async () => {
+    it('a 5xx of the redeem is tried 3 times in all, then source_unavailable', async () => {
         const { calls, stager, sleeps } = setup(async () => new Response('', { status: 502 }));
         expect(await stager.stage(input)).toEqual({ failed: expect.stringContaining('answered 502'), signature: 'source_unavailable' });
         expect(calls).toHaveLength(3);
@@ -159,7 +245,7 @@ describe('ProductSourceStager', () => {
                         c.error(new Error('socket hang up'));
                     },
                 }),
-                { status: 200 },
+                { status: 200, headers: { [SOURCE_SCOPE_HEADER]: SCOPE } },
             );
         const { calls, stager } = setup(async (n) => {
             if (n === 1) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
@@ -190,7 +276,7 @@ describe('ProductSourceStager', () => {
     });
 
     it('a tarball past the ceiling is refused, not retried, and nothing is stored', async () => {
-        const { s3, calls, stager } = setup(async () => new Response(streamOf([Buffer.alloc(600), Buffer.alloc(600)]), { status: 200 }), { maxBytes: 1000 });
+        const { s3, calls, stager } = setup(async () => new Response(streamOf([Buffer.alloc(600), Buffer.alloc(600)]), { status: 200, headers: { [SOURCE_SCOPE_HEADER]: SCOPE } }), { maxBytes: 1000 });
         expect(await stager.stage(input)).toEqual({ failed: expect.stringContaining('2 GiB'), signature: 'source_unavailable' });
         expect(s3.objects.size).toBe(0);
         expect(calls).toHaveLength(1);
@@ -224,17 +310,27 @@ describe('ProductSourceStager', () => {
         expect(await stager.stage(input)).toEqual({ source: { kind: 'hub', key: KEY, sha256: sha256('other'), size: 5 } });
     });
 
-    it('no log line carries the ticket or the key', async () => {
-        const { stager, logs } = setup(async () => new Response('', { status: 502 }));
-        await stager.stage(input);
-        expect(logs.length).toBeGreaterThan(0);
-        expect(JSON.stringify(logs)).not.toContain(TICKET);
-        expect(JSON.stringify(logs)).not.toContain(KEY);
+    it('no log line or outcome carries the ticket, the scope or the key', async () => {
+        for (const failing of [{ authorize: async () => new Response('', { status: 502 }) }, {}]) {
+            const { stager, logs } = setup(async () => (failing.authorize ? ok() : new Response('', { status: 502 })), failing);
+            const out = await stager.stage(input);
+            expect(logs.length).toBeGreaterThan(0);
+            for (const text of [JSON.stringify(logs), JSON.stringify(out)]) {
+                expect(text).not.toContain(TICKET);
+                expect(text).not.toContain(SCOPE);
+                expect(text).not.toContain(KEY);
+            }
+        }
     });
 
-    it('a repository id outside the key alphabet is source_unavailable before any request', async () => {
-        const { calls, stager } = setup(async () => ok());
-        expect(await stager.stage({ ...input, repositoryId: '../x' })).toMatchObject({ signature: 'source_unavailable', failed: expect.stringContaining('no valid key') });
+    it.each([
+        ['an org id outside the key alphabet', { organizationId: '../x' }, 'no valid key'],
+        ['a sha that is not 40 hex', { sha: 'HEAD' }, 'no valid key'],
+        ['no repository id nor name', { repositoryId: undefined, repositoryName: undefined }, 'neither an id nor a name'],
+    ])('%s is source_unavailable before any request', async (_why, patch, words) => {
+        const { calls, auths, stager } = setup(async () => ok());
+        expect(await stager.stage({ ...input, ...patch })).toMatchObject({ signature: 'source_unavailable', failed: expect.stringContaining(words) });
+        expect(auths).toHaveLength(0);
         expect(calls).toHaveLength(0);
     });
 });

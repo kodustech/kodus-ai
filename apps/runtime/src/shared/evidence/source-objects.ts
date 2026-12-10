@@ -2,9 +2,12 @@ import { z } from 'zod';
 
 // The source of a repository when the forge credential stays in the product
 // (an org's personal token): the worker redeems the source ticket for the
-// commit's tarball, puts it in the Runtime bucket under a key of the
-// commit (content-addressed: every claim of that commit shares it), and the
-// hub serves it to the claim's cell over /cells/source. The key is not a
+// commit's tarball, puts it in the Runtime bucket under a key of the org, the
+// source scope and the commit (every claim of that commit in that scope
+// shares it), and the hub serves it to the claim's cell over /cells/source.
+// The scope is computed only by the product (POST .../source-tarball/authorize):
+// an opaque 32-hex digest of org, team, connection, platform, API host and
+// repository, so two orgs, two connections or two hosts never share an object. The key is not a
 // secret, but it names the org: never in a warning or an info line with org
 // data. Objects are never deleted on a claim's release: the bucket lifecycle
 // (1 day on `${prefix}sources/`) and the org purge (`sourcesPrefixOf`) end them.
@@ -33,7 +36,15 @@ export type HubSource = z.infer<typeof HubSourceSchema>;
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SHA = /^[0-9a-f]{40}$/;
-const TAIL = /^([A-Za-z0-9_-]{1,128})\/([0-9a-f]{40})\.tar\.gz$/;
+/** A source scope: 32 lowercase hex, opaque (the product's HMAC of the repository's identity). */
+const SCOPE = /^[0-9a-f]{32}$/;
+const TAIL = /^[0-9a-f]{32}\/[0-9a-f]{40}\.tar\.gz$/;
+
+/** Whether an org id and a commit can make a source object's key (the org's folder, a 40-hex sha). */
+export const isSourceKeyable = (orgId: string, sha: string): boolean => ID.test(orgId) && SHA.test(sha);
+
+/** Whether a value is a source scope as the product answers it (32 lowercase hex). */
+export const isSourceScope = (v: unknown): v is string => typeof v === 'string' && SCOPE.test(v);
 
 type Prefixed = { prefix: string };
 
@@ -43,13 +54,13 @@ export function sourcesPrefixOf(cfg: Prefixed, orgId: string): string {
     return `${cfg.prefix}sources/${orgId}/`;
 }
 
-/** `${prefix}sources/<orgId>/<repositoryId>/<sha>.tar.gz`; throws on a part that could leave the org's folder. */
-export function sourceObjectKey(cfg: Prefixed, parts: { orgId: string; repositoryId: string; sha: string }): string {
-    if (!ID.test(parts.repositoryId) || !SHA.test(parts.sha)) throw new Error('invalid source object key part');
-    return `${sourcesPrefixOf(cfg, parts.orgId)}${parts.repositoryId}/${parts.sha}.tar.gz`;
+/** `${prefix}sources/<orgId>/<scope>/<sha>.tar.gz`; throws on an invalid org id, a scope that is not 32 hex or a sha that is not 40 hex. */
+export function sourceObjectKey(cfg: Prefixed, parts: { orgId: string; scope: string; sha: string }): string {
+    if (!SCOPE.test(parts.scope) || !SHA.test(parts.sha)) throw new Error('invalid source object key part');
+    return `${sourcesPrefixOf(cfg, parts.orgId)}${parts.scope}/${parts.sha}.tar.gz`;
 }
 
-/** Whether a key the worker sent is a source object of this org under this bucket prefix. */
+/** Whether a key the worker sent is a source object of this org under this bucket prefix: `<32 hex scope>/<40 hex sha>.tar.gz` under `sources/<orgId>/`. */
 export function isSourceKeyOf(cfg: Prefixed, orgId: string, key: string): boolean {
     if (!ID.test(orgId)) return false;
     const folder = sourcesPrefixOf(cfg, orgId);

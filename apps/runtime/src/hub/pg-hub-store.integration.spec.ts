@@ -243,8 +243,8 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         const c = claim('bound');
         await store.insertClaim(c);
         expect(await store.claimSourceKey('cell-a', c.claimId, 'primary')).toBeNull();
-        const primary = { key: `sources/org-a/repo-1/${'a'.repeat(40)}.tar.gz`, sha256: 'e'.repeat(64), size: 1234 };
-        const billing = { key: `sources/org-a/repo-2/${'c'.repeat(40)}.tar.gz`, sha256: 'f'.repeat(64), size: 99 };
+        const primary = { key: `sources/org-a/${'1'.repeat(32)}/${'a'.repeat(40)}.tar.gz`, sha256: 'e'.repeat(64), size: 1234 };
+        const billing = { key: `sources/org-a/${'2'.repeat(32)}/${'c'.repeat(40)}.tar.gz`, sha256: 'f'.repeat(64), size: 99 };
         await store.markClaimSourceKeys(c.claimId, { primary, billing });
         // The row keeps each repository's digest beside its key; the relay reads the key.
         expect((await pool.query('SELECT source_keys FROM runtime.runtime_claims WHERE claim_id = $1', [c.claimId])).rows[0].source_keys).toEqual({ primary, billing });
