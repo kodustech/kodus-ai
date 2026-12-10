@@ -31,6 +31,7 @@ export const RUNTIME_CELL_TOKEN_READER = Symbol.for('RuntimeApi.CellTokenReader'
 export const RUNTIME_ENVIRONMENT_READER = Symbol.for('RuntimeApi.EnvironmentReader');
 export const RUNTIME_GIT_PORT = Symbol.for('RuntimeApi.GitPort');
 export const RUNTIME_REPO_TOKEN_ISSUER = Symbol.for('RuntimeApi.RepoTokenIssuer');
+export const RUNTIME_SOURCE_TARBALL_PORT = Symbol.for('RuntimeApi.SourceTarballPort');
 export const RUNTIME_LLM_PROVIDER = Symbol.for('RuntimeApi.LlmProvider');
 export const RUNTIME_LLM_USAGE_STORE = Symbol.for('RuntimeApi.LlmUsageStore');
 export const RUNTIME_TEAM_REPOSITORIES = Symbol.for('RuntimeApi.TeamRepositories');
@@ -411,8 +412,9 @@ export interface RuntimeGitPort {
  * Why the product's Git connection cannot serve the Runtime a repository. No
  * retry changes it; an admin does. `repository_unreachable`: the connection
  * cannot reach the repository (on GitHub, the App was removed, suspended or
- * never installed). `pat_connection`: the organization connects with a
- * personal access token, which cannot be narrowed to one repository (ADR-052).
+ * never installed, or no credential is stored for the connection).
+ * `pat_connection`: no longer issued (a PAT connection now gets a source
+ * ticket); kept so recorded skips still render.
  */
 export type RepositoryAccessProblem = 'repository_unreachable' | 'pat_connection';
 
@@ -447,7 +449,24 @@ export type DefaultBranchHead =
 
 /** Download token for one repo, contents:read, 1 h (ADR-002, ADR-052); never the cached installation token. */
 export interface RuntimeRepoTokenIssuer {
+    /**
+     * The token the cell downloads with: a one-repo installation token, or for
+     * an org connected with a PAT a source ticket (`run/source-ticket.ts`),
+     * never the PAT.
+     */
     issue(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<string>;
+}
+
+/** What the forge answered for a commit's tarball: the stream, or why there is none. */
+export type SourceTarballAnswer =
+    | { kind: 'ok'; body: ReadableStream<Uint8Array>; contentLength?: number }
+    | { kind: 'not_found' }
+    | { kind: 'refused' }
+    | { kind: 'failed' };
+
+/** The forge's tarball of one commit, downloaded with the org's credential, which stays in the product. */
+export interface RuntimeSourceTarballPort {
+    open(input: OrgTeam & { repositoryId: string; repositoryName: string; sha: string; signal?: AbortSignal }): Promise<SourceTarballAnswer>;
 }
 
 export interface RuntimeLlmMessage {

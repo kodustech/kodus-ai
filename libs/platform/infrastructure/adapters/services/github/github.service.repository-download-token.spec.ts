@@ -113,7 +113,9 @@ describe('GithubService.issueRepositoryDownloadToken', () => {
         expect(t.revoke).not.toHaveBeenCalled();
     });
 
-    it('returns the decrypted PAT when the organization connects via token auth', async () => {
+    // The PAT is not narrowed to one repository: it never leaves the product,
+    // the Runtime issuer answers a source ticket in its place.
+    it('never returns the PAT of an organization connected via token auth: it answers personal_token', async () => {
         const t = makeService({
             authDetail: {
                 authMode: AuthMode.TOKEN,
@@ -122,15 +124,44 @@ describe('GithubService.issueRepositoryDownloadToken', () => {
             },
         });
 
-        const out = await t.service.issueRepositoryDownloadToken({
-            organizationAndTeamData: org,
-            repositoryId: '123456',
-        });
+        const error = await t.service
+            .issueRepositoryDownloadToken({
+                organizationAndTeamData: org,
+                repositoryId: '123456',
+            })
+            .then(
+                (out) => out,
+                (e: unknown) => e,
+            );
 
-        expect(out.token).toBe('ghp_runtime_pat_example');
-        expect(Date.parse(out.expiresAt)).toBeGreaterThan(Date.now());
+        expect(error).toBeInstanceOf(RepositoryDownloadTokenError);
+        expect((error as RepositoryDownloadTokenError).reason).toBe('personal_token');
+        expect(JSON.stringify(error)).not.toContain('ghp_runtime_pat_example');
+        expect((error as Error).message).not.toContain('ghp_runtime_pat_example');
         expect(t.createOctokit).not.toHaveBeenCalled();
         expectCacheUntouched(t);
+    });
+
+    it('a dev stack allowed to hand out the PAT still gets it raw (refused in production)', async () => {
+        const saved = { ...process.env };
+        process.env.API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD = 'true';
+        for (const k of ['NODE_ENV', 'API_RUNTIME_PRODUCTION_IMAGE', 'API_CLOUD_MODE']) delete process.env[k];
+        try {
+            const t = makeService({
+                authDetail: {
+                    authMode: AuthMode.TOKEN,
+                    installationId: undefined,
+                    authToken: encrypt('ghp_runtime_pat_example'),
+                },
+            });
+            const out = await t.service.issueRepositoryDownloadToken({
+                organizationAndTeamData: org,
+                repositoryId: '123456',
+            });
+            expect(out.token).toBe('ghp_runtime_pat_example');
+        } finally {
+            process.env = saved;
+        }
     });
 
     it('refuses token auth when no PAT is stored', async () => {
@@ -264,5 +295,79 @@ describe('devPatDownloadAllowed (dev stacks connected with a PAT)', () => {
     it('without the flag a PAT stays refused (the default)', async () => {
         delete process.env.API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD;
         expect(devPatDownloadAllowed(process.env)).toBe(false);
+    });
+});
+
+describe('GithubService.streamRepositoryTarball', () => {
+    const sha = 'a'.repeat(40);
+    let fetchMock: jest.SpyInstance;
+
+    function tarballResponse(status: number, bytes = 'tarball-bytes') {
+        return new Response(status === 200 ? bytes : 'not found body', {
+            status,
+            headers: { 'content-length': String(bytes.length) },
+        });
+    }
+
+    beforeEach(() => {
+        fetchMock = jest.spyOn(globalThis, 'fetch');
+    });
+    afterEach(() => fetchMock.mockRestore());
+
+    it('downloads with the PAT of a token-auth org, from the commit archive of that repository', async () => {
+        fetchMock.mockResolvedValue(tarballResponse(200));
+        const t = makeService({
+            authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: encrypt('ghp_runtime_pat_example') },
+        });
+
+        const out = await t.service.streamRepositoryTarball({
+            organizationAndTeamData: org,
+            repositoryId: '123456',
+            repositoryName: 'acme/widgets',
+            sha,
+        });
+
+        expect(out.status).toBe(200);
+        expect(await new Response(out.body).text()).toBe('tarball-bytes');
+        const [url, init] = fetchMock.mock.calls[0];
+        expect(url).toBe(`https://api.github.com/repos/acme/widgets/tarball/${sha}`);
+        expect(init.headers.Authorization).toBe('Bearer ghp_runtime_pat_example');
+        expect(t.createOctokit).not.toHaveBeenCalled();
+    });
+
+    it('an App installation downloads with a one-repo contents:read token it mints itself', async () => {
+        fetchMock.mockResolvedValue(tarballResponse(200));
+        const t = makeService({});
+
+        await t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '123456', repositoryName: 'acme/widgets', sha });
+
+        expect(t.request.mock.calls[0][1]).toEqual({ installation_id: 987, repository_ids: [123456], permissions: { contents: 'read' } });
+        expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${TOKEN}`);
+    });
+
+    it('answers GitHub\'s status without a body when it is not 200', async () => {
+        fetchMock.mockResolvedValue(tarballResponse(404));
+        const t = makeService({ authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: encrypt('ghp_x') } });
+
+        await expect(
+            t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '1', repositoryName: 'acme/widgets', sha }),
+        ).resolves.toEqual({ status: 404 });
+    });
+
+    it('refuses a ref that is not a full SHA or a name that is not owner/name, before any call', async () => {
+        const t = makeService({ authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: encrypt('ghp_x') } });
+        for (const [repositoryName, ref] of [
+            ['acme/widgets', 'main'],
+            ['acme/widgets', `${sha}/../x`],
+            ['acme/../widgets', sha],
+            ['widgets', sha],
+            ['../..', sha],
+            ['acme/..', sha],
+        ]) {
+            await expect(
+                t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '1', repositoryName, sha: ref }),
+            ).rejects.toBeInstanceOf(RepositoryDownloadTokenError);
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 });

@@ -86,6 +86,7 @@ import { PgPullRequestRunsReader } from './infrastructure/pg-pull-request-runs.r
 import { RuntimeLlmGatewayUseCase } from './application/use-cases/llm-gateway.use-case';
 import { RuntimeRecipeAuthorUseCase } from './application/use-cases/recipe-author.use-case';
 import { RuntimeSetupRepoTokensUseCase } from './application/use-cases/setup-repo-tokens.use-case';
+import { RuntimeSourceTarballUseCase } from './application/use-cases/source-tarball.use-case';
 import { RUNTIME_RECIPE_AUTHOR_RECEIPTS, RUNTIME_SETUP_CALL_COUNTER } from './domain/setup-calls';
 import { TypeOrmRecipeAuthorReceipts, TypeOrmSetupCallCounter } from './infrastructure/typeorm-setup-calls.store';
 import { RuntimeTestPlannerUseCase } from './application/use-cases/test-planner.use-case';
@@ -129,6 +130,7 @@ import {
     RUNTIME_LLM_PROVIDER,
     RUNTIME_LLM_USAGE_STORE,
     RUNTIME_REPO_TOKEN_ISSUER,
+    RUNTIME_SOURCE_TARBALL_PORT,
     RUNTIME_LINKED_TASKS,
     RUNTIME_RUN_PROJECTION_STORE,
     RUNTIME_RUN_STREAM_STORE,
@@ -199,7 +201,7 @@ import { TypeOrmSql } from './infrastructure/typeorm-sql';
 import { RuntimeReaderAuthGuard } from './infrastructure/runtime-reader.guard';
 import { RuntimeCliOrJwtGuard } from './infrastructure/runtime-cli-auth.guard';
 import { ByokRuntimeAgentRunnerFactory, ByokRuntimeLlmProvider, permissionSlotResolver } from './infrastructure/byok-runtime-llm.provider';
-import { CodeManagementRepoTokenIssuer } from './infrastructure/repo-token-issuer.adapter';
+import { CodeManagementRepoTokenIssuer, CodeManagementSourceTarballAdapter } from './infrastructure/repo-token-issuer.adapter';
 import { DevStubRepoTokenIssuer, DevStubRuntimeGit, devGitStubFile } from './infrastructure/dev-stub-git.adapter';
 import { RUNTIME_PLATFORM_RESOLVER, RuntimeRunEnqueuer } from './application/runtime-run-enqueuer.service';
 import { RuntimeDefaultBranchPushSetup } from './application/default-branch-push-setup.service';
@@ -314,6 +316,7 @@ const useCases = [
     RuntimeLlmGatewayUseCase,
     RuntimeRecipeAuthorUseCase,
     RuntimeSetupRepoTokensUseCase,
+    RuntimeSourceTarballUseCase,
     RuntimeTestPlannerUseCase,
     RuntimeModelTurnGatewayUseCase,
     RuntimePlannerSourceUseCase,
@@ -518,6 +521,8 @@ const useCases = [
         },
         CodeManagementRuntimeGitAdapter,
         CodeManagementRepoTokenIssuer,
+        // A PAT org's source ticket redeemed for the commit tarball; the PAT stays here.
+        { provide: RUNTIME_SOURCE_TARBALL_PORT, useClass: CodeManagementSourceTarballAdapter },
         // API_RUNTIME_DEV_GIT_STUB_FILE (dev and e2e only, refused in production): Git answered from a file.
         {
             provide: RUNTIME_GIT_PORT,

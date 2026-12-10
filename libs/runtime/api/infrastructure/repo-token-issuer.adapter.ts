@@ -1,18 +1,55 @@
-import { BadGatewayException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadGatewayException, Inject, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 
+import { createLogger } from '@libs/core/log/logger';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { GithubService } from '@libs/platform/infrastructure/adapters/services/github/github.service';
 import { RepositoryDownloadTokenError } from '@libs/platform/infrastructure/adapters/services/github/repository-download-token';
+import { sealingKeyFrom } from '@libs/runtime/run/sealed-secret';
+import { mintSourceTicket, SOURCE_TICKET_TTL_MS } from '@libs/runtime/run/source-ticket';
 
-import { RepositoryAccessRefusedError, type OrgTeam, type RuntimeRepoTokenIssuer } from '../domain/ports';
+import {
+    RUNTIME_API_CONFIG,
+    RepositoryAccessRefusedError,
+    type OrgTeam,
+    type RuntimeApiConfig,
+    type RuntimeRepoTokenIssuer,
+    type RuntimeSourceTarballPort,
+    type SourceTarballAnswer,
+} from '../domain/ports';
 
 /** The refusals an admin fixes on the Git connection, and the problem each names. */
-const ACCESS_PROBLEM = { unsupported_auth: 'pat_connection', no_installation: 'repository_unreachable' } as const;
+// unsupported_auth: no credential stored for the connection (a PAT org gets a source ticket instead); an admin reconnects it.
+const ACCESS_PROBLEM = { unsupported_auth: 'repository_unreachable', no_installation: 'repository_unreachable' } as const;
+
+type RepoInput = OrgTeam & { repositoryId: string; repositoryName: string };
+type GitConnection = Pick<CodeManagementService, 'connectionIdFor' | 'getTypeIntegration'>;
+
+const logger = createLogger('RuntimeSourceTarball');
+
+/** The org's GitHub connection of this repository; 503 when there is none or it is another platform. */
+async function githubConnectionOf(codeManagement: GitConnection, input: RepoInput) {
+    const workspace = { organizationId: input.organizationId, teamId: input.teamId };
+    const integrationId = await codeManagement.connectionIdFor(workspace, {
+        id: input.repositoryId, fullName: input.repositoryName,
+    });
+    if (!integrationId) throw new ServiceUnavailableException('No unambiguous Git connection for this repository');
+    const organizationAndTeamData = { ...workspace, integrationId };
+    const platform = await codeManagement.getTypeIntegration(organizationAndTeamData);
+    if (platform !== PlatformType.GITHUB) {
+        throw new ServiceUnavailableException(
+            `The repository download token is not available for ${platform ?? 'an organization without a Git integration'} yet`,
+        );
+    }
+    return organizationAndTeamData;
+}
 
 /**
  * The cell's download token (ADR-002, ADR-052): one repo, contents:read, 1 h,
  * minted by the product for each Run and never the cached installation token.
+ * An org connected with a PAT gets a source ticket instead (`run/source-ticket.ts`):
+ * the PAT is not narrowed to one repository, so it never leaves the product,
+ * and the worker redeems the ticket at POST /internal/runtime/source-tarball.
  * GitHub only for now; the other platforms answer 503 until each has its own
  * one-repo read-only token.
  */
@@ -20,24 +57,15 @@ const ACCESS_PROBLEM = { unsupported_auth: 'pat_connection', no_installation: 'r
 export class CodeManagementRepoTokenIssuer implements RuntimeRepoTokenIssuer {
     constructor(
         @Inject(CodeManagementService)
-        private readonly codeManagement: Pick<CodeManagementService, 'connectionIdFor' | 'getTypeIntegration'>,
+        private readonly codeManagement: GitConnection,
         @Inject(GithubService)
         private readonly github: Pick<GithubService, 'issueRepositoryDownloadToken'>,
+        @Optional() @Inject(RUNTIME_API_CONFIG)
+        private readonly config: Pick<RuntimeApiConfig, 'secretSealKey'> = {},
     ) {}
 
-    async issue(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<string> {
-        const workspace = { organizationId: input.organizationId, teamId: input.teamId };
-        const integrationId = await this.codeManagement.connectionIdFor(workspace, {
-            id: input.repositoryId, fullName: input.repositoryName,
-        });
-        if (!integrationId) throw new ServiceUnavailableException('No unambiguous Git connection for this repository');
-        const organizationAndTeamData = { ...workspace, integrationId };
-        const platform = await this.codeManagement.getTypeIntegration(organizationAndTeamData);
-        if (platform !== PlatformType.GITHUB) {
-            throw new ServiceUnavailableException(
-                `The repository download token is not available for ${platform ?? 'an organization without a Git integration'} yet`,
-            );
-        }
+    async issue(input: RepoInput): Promise<string> {
+        const organizationAndTeamData = await githubConnectionOf(this.codeManagement, input);
         try {
             const { token } = await this.github.issueRepositoryDownloadToken({
                 organizationAndTeamData,
@@ -46,6 +74,7 @@ export class CodeManagementRepoTokenIssuer implements RuntimeRepoTokenIssuer {
             return token;
         } catch (error) {
             if (error instanceof RepositoryDownloadTokenError) {
+                if (error.reason === 'personal_token') return this.sourceTicketFor(input);
                 if (error.reason === 'unexpected_scope') {
                     throw new BadGatewayException('GitHub answered a repository download token wider than asked');
                 }
@@ -55,6 +84,76 @@ export class CodeManagementRepoTokenIssuer implements RuntimeRepoTokenIssuer {
             }
             // Never forward the platform error: it may carry request details.
             throw new BadGatewayException('GitHub did not issue the repository download token');
+        }
+    }
+
+    private sourceTicketFor(input: RepoInput): string {
+        if (!this.config.secretSealKey) {
+            throw new ServiceUnavailableException('API_RUNTIME_SECRET_SEAL_KEY is not configured; no source ticket for a PAT connection');
+        }
+        return mintSourceTicket(
+            {
+                organizationId: input.organizationId,
+                teamId: input.teamId,
+                repositoryId: input.repositoryId,
+                repositoryName: input.repositoryName,
+                expiresAt: new Date(Date.now() + SOURCE_TICKET_TTL_MS).toISOString(),
+            },
+            sealingKeyFrom(this.config.secretSealKey),
+        );
+    }
+}
+
+/**
+ * The commit tarball a source ticket redeems, from GitHub with the org's
+ * credential (its PAT, or a one-repo installation token minted here). The
+ * repository must still be connected to that org and team. GitHub's answer
+ * text and the credential are never logged.
+ */
+@Injectable()
+export class CodeManagementSourceTarballAdapter implements RuntimeSourceTarballPort {
+    constructor(
+        @Inject(CodeManagementService)
+        private readonly codeManagement: GitConnection,
+        @Inject(GithubService)
+        private readonly github: Pick<GithubService, 'streamRepositoryTarball'>,
+    ) {}
+
+    async open(input: RepoInput & { sha: string; signal?: AbortSignal }): Promise<SourceTarballAnswer> {
+        let organizationAndTeamData: Awaited<ReturnType<typeof githubConnectionOf>>;
+        try {
+            organizationAndTeamData = await githubConnectionOf(this.codeManagement, input);
+        } catch (error) {
+            if (error instanceof ServiceUnavailableException) return { kind: 'refused' };
+            throw error;
+        }
+        try {
+            const answer = await this.github.streamRepositoryTarball({
+                organizationAndTeamData,
+                repositoryId: input.repositoryId,
+                repositoryName: input.repositoryName,
+                sha: input.sha,
+                signal: input.signal,
+            });
+            if (answer.status === 200 && answer.body) {
+                return { kind: 'ok', body: answer.body, contentLength: 'contentLength' in answer ? answer.contentLength : undefined };
+            }
+            if (answer.status === 404) return { kind: 'not_found' };
+            logger.warn({
+                message: 'GitHub did not serve the source tarball',
+                context: CodeManagementSourceTarballAdapter.name,
+                metadata: { organizationId: input.organizationId, repositoryId: input.repositoryId, status: answer.status },
+            });
+            return { kind: 'failed' };
+        } catch (error) {
+            // The connection changed (PAT removed, App uninstalled): an admin fixes it, no retry does.
+            if (error instanceof RepositoryDownloadTokenError && error.reason !== 'unexpected_scope') return { kind: 'refused' };
+            logger.warn({
+                message: 'Could not download the source tarball',
+                context: CodeManagementSourceTarballAdapter.name,
+                metadata: { organizationId: input.organizationId, repositoryId: input.repositoryId, error: (error as Error)?.name },
+            });
+            return { kind: 'failed' };
         }
     }
 }

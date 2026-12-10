@@ -1,0 +1,66 @@
+import { randomBytes } from 'node:crypto';
+
+import { sealSecret } from './sealed-secret';
+import {
+    isSourceTicket,
+    mintSourceTicket,
+    openSourceTicket,
+    SOURCE_TICKET_PREFIX,
+    SourceTicketError,
+} from './source-ticket';
+
+const key = randomBytes(32);
+const now = new Date('2026-12-10T12:00:00Z');
+const fields = {
+    organizationId: 'org-1',
+    teamId: 'team-1',
+    repositoryId: '123456',
+    repositoryName: 'acme/widgets',
+    expiresAt: '2026-12-10T13:00:00.000Z',
+};
+
+function reasonOf(fn: () => unknown): string | undefined {
+    try {
+        fn();
+    } catch (error) {
+        return error instanceof SourceTicketError ? error.reason : `other: ${String(error)}`;
+    }
+    return undefined;
+}
+
+describe('source ticket', () => {
+    it('opens with the key that minted it and gives back its fields', () => {
+        const ticket = mintSourceTicket(fields, key);
+        expect(ticket.startsWith(SOURCE_TICKET_PREFIX)).toBe(true);
+        expect(isSourceTicket(ticket)).toBe(true);
+        expect(openSourceTicket(ticket, key, now)).toEqual({ v: 1, ...fields });
+    });
+
+    it('carries none of its fields in clear', () => {
+        const ticket = mintSourceTicket(fields, key);
+        expect(ticket).not.toContain('acme/widgets');
+        expect(ticket).not.toContain('org-1');
+    });
+
+    it('refuses another key, a changed byte, a plain sealed token and a non-ticket', () => {
+        const ticket = mintSourceTicket(fields, key);
+        expect(reasonOf(() => openSourceTicket(ticket, randomBytes(32), now))).toBe('malformed');
+        const flipped = ticket.slice(0, -2) + (ticket.endsWith('A') ? 'B' : 'A') + ticket.slice(-1);
+        expect(reasonOf(() => openSourceTicket(flipped, key, now))).toBe('malformed');
+        // A token sealed for a Run is not a ticket, even under the same key and prefix.
+        const runToken = SOURCE_TICKET_PREFIX + sealSecret(JSON.stringify({ v: 1, ...fields }), key, 'run-1');
+        expect(reasonOf(() => openSourceTicket(runToken, key, now))).toBe('malformed');
+        expect(reasonOf(() => openSourceTicket('ghp_example', key, now))).toBe('malformed');
+        expect(isSourceTicket('ghs_example')).toBe(false);
+    });
+
+    it('refuses a ticket at or after its expiry', () => {
+        const ticket = mintSourceTicket(fields, key);
+        expect(reasonOf(() => openSourceTicket(ticket, key, new Date(fields.expiresAt)))).toBe('expired');
+        expect(reasonOf(() => openSourceTicket(ticket, key, new Date('2026-12-10T12:59:59Z')))).toBeUndefined();
+    });
+
+    it('does not mint a ticket with a missing field', () => {
+        expect(() => mintSourceTicket({ ...fields, repositoryName: '' }, key)).toThrow();
+    });
+});

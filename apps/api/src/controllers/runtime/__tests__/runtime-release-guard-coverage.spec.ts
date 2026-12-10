@@ -28,6 +28,8 @@ const UNGATED: Record<string, string> = {
     'RuntimeOpsController.*': 'on-call stop/revoke',
     // Called by a cell for a Run already accepted, authenticated by its run token; a Run in flight finishes.
     'RuntimeLlmGatewayController.*': 'run-token LLM gateway',
+    // Called by the worker for a Run or setup already accepted, authenticated by the source ticket the product sealed.
+    'RuntimeSourceTarballController.*': 'source-ticket tarball for a PAT connection',
     // Public discovery document: names the endpoint, serves no organization's data.
     'RuntimeA2AController.card': 'A2A discovery card',
     // Answers the web whether to show the Runtime: the gate's own yes or no, never Runtime data. Gated, it would 404.

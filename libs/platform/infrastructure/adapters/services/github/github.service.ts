@@ -31,6 +31,8 @@ import {
     RepositoryDownloadTokenError,
     type RepositoryDownloadToken,
     devPatDownloadAllowed,
+    COMMIT_SHA_PATTERN,
+    GITHUB_REPOSITORY_NAME_PATTERN,
 } from './repository-download-token';
 import { ConfigService } from '@nestjs/config';
 import { createAppAuth } from '@octokit/auth-app';
@@ -3420,8 +3422,10 @@ export class GithubService
      * cell, and this narrow token must never be served from it.
      *
      * GitHub App installations only: a PAT cannot be narrowed to one
-     * repository, so token auth is refused. An answer wider than asked is
-     * revoked and refused. The token is never logged.
+     * repository and never leaves the product, so token auth answers
+     * `personal_token` (the Runtime then gets a source ticket and the product
+     * streams the tarball, see streamRepositoryTarball). An answer wider than
+     * asked is revoked and refused. The token is never logged.
      */
     async issueRepositoryDownloadToken(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -3440,14 +3444,11 @@ export class GithubService
             organizationAndTeamData,
         );
         if (githubAuthDetail?.authMode !== AuthMode.OAUTH) {
-            if (
-                (githubAuthDetail?.authMode === AuthMode.TOKEN ||
-                    devPatDownloadAllowed(process.env)) &&
-                githubAuthDetail?.authToken
-            ) {
+            // Dev stacks only (refused in production): the raw PAT, for a cell run with -dev.
+            if (devPatDownloadAllowed(process.env) && githubAuthDetail?.authToken) {
                 this.logger.warn({
                     message:
-                        'Runtime download token is the organization PAT (not scoped to a single repository)',
+                        'Runtime download token is the organization PAT (dev stack, not scoped to a single repository)',
                     context: GithubService.name,
                     metadata: {
                         organizationId: organizationAndTeamData.organizationId,
@@ -3458,6 +3459,16 @@ export class GithubService
                     token: decrypt(githubAuthDetail.authToken),
                     expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
                 };
+            }
+            // A PAT never leaves the product: the caller downloads the source through streamRepositoryTarball.
+            if (
+                githubAuthDetail?.authMode === AuthMode.TOKEN &&
+                githubAuthDetail.authToken
+            ) {
+                throw new RepositoryDownloadTokenError(
+                    'personal_token',
+                    'The organization connects with a personal access token, which is not handed out',
+                );
             }
             throw new RepositoryDownloadTokenError(
                 'unsupported_auth',
@@ -3518,6 +3529,80 @@ export class GithubService
         return {
             token: response.data.token,
             expiresAt: response.data.expires_at,
+        };
+    }
+
+    /**
+     * The tarball of one commit of one repository, for the Kody Runtime source
+     * ticket: GitHub's own archive, with its single top-level
+     * `owner-repo-sha/` directory. The credential stays here: the org's PAT
+     * (token auth) or a one-repo contents:read installation token. A status
+     * other than 200 comes back without a body. Neither the credential nor
+     * GitHub's answer text is logged or returned.
+     */
+    async streamRepositoryTarball(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repositoryId: string;
+        repositoryName: string;
+        sha: string;
+        signal?: AbortSignal;
+    }): Promise<
+        | { status: 200; body: ReadableStream<Uint8Array>; contentLength?: number }
+        | { status: number; body?: undefined }
+    > {
+        const { organizationAndTeamData, repositoryName, sha } = params;
+        if (!GITHUB_REPOSITORY_NAME_PATTERN.test(repositoryName) || !COMMIT_SHA_PATTERN.test(sha)) {
+            throw new RepositoryDownloadTokenError(
+                'invalid_repository_id',
+                'A source tarball needs an owner/name repository and a full commit SHA',
+            );
+        }
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            organizationAndTeamData,
+        );
+        let credential: string;
+        if (
+            githubAuthDetail?.authMode === AuthMode.TOKEN &&
+            githubAuthDetail.authToken
+        ) {
+            credential = decrypt(githubAuthDetail.authToken);
+        } else if (githubAuthDetail?.authMode === AuthMode.OAUTH) {
+            credential = (
+                await this.issueRepositoryDownloadToken({
+                    organizationAndTeamData,
+                    repositoryId: params.repositoryId,
+                })
+            ).token;
+        } else {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'A source tarball needs a GitHub App installation or a GitHub personal access token',
+            );
+        }
+
+        // GitHub answers 302 to codeload with a short-lived signed URL; the
+        // Authorization header is not sent across that redirect.
+        const response = await fetch(
+            `https://api.github.com/repos/${repositoryName}/tarball/${sha}`,
+            {
+                headers: {
+                    'Authorization': `Bearer ${credential}`,
+                    'Accept': 'application/vnd.github+json',
+                    'X-GitHub-Api-Version': '2022-11-28',
+                },
+                redirect: 'follow',
+                signal: params.signal,
+            },
+        );
+        if (response.status !== 200 || !response.body) {
+            await response.body?.cancel().catch(() => undefined);
+            return { status: response.status === 200 ? 502 : response.status };
+        }
+        const length = Number(response.headers.get('content-length'));
+        return {
+            status: 200,
+            body: response.body,
+            contentLength: Number.isSafeInteger(length) && length > 0 ? length : undefined,
         };
     }
 
