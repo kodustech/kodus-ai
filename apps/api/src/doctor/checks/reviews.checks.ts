@@ -393,8 +393,8 @@ export const SKIP_REASONS: Array<{ prefix: string } & SkipReason> = [
     {
         prefix: 'Custom agents are in beta',
         kind: 'command',
-        label: 'custom agents need BETA_FEATURES=true',
-        fix: 'Set BETA_FEATURES=true on api and worker and restart them.',
+        label: 'custom agents need BETA_FEATURES=true or ALPHA_FEATURES=true',
+        fix: 'Set BETA_FEATURES=true (or ALPHA_FEATURES=true) on api and worker and restart them.',
     },
     {
         prefix: "Custom agents are not on this organization's plan",

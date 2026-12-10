@@ -5,6 +5,7 @@ import type { ILicenseService } from '@libs/ee/license/interfaces/license.interf
 import { isTeamsOrEnterpriseTierAllowed } from '@libs/ee/license/tier/teams-or-enterprise-tier-policy';
 import {
     evaluateCatalogGate,
+    isAlphaFeaturesEnabled,
     isBetaFeaturesEnabled,
 } from '@libs/feature-gate/domain/decision';
 import { FEATURE_KEYS } from '@libs/feature-gate/domain/feature-keys';
@@ -18,14 +19,15 @@ export const CUSTOM_AGENTS_PLAN_REQUIRED =
 
 /** Why a custom agent did not run on a self-hosted install with beta off. */
 export const CUSTOM_AGENTS_BETA_REQUIRED =
-    'Custom agents are a beta feature: a self-hosted install runs them with BETA_FEATURES=true. Your saved agents are kept and run once it is set.';
+    'Custom agents are a beta feature: a self-hosted install runs them with BETA_FEATURES=true or ALPHA_FEATURES=true. Your saved agents are kept and run once it is set.';
 
 /**
  * Whether this install runs custom agents at their release stage. A
- * self-hosted install runs a beta feature only with BETA_FEATURES=true
- * (#2425); the stage is read from the catalog, so the answer follows the
- * feature when it leaves beta. On Cloud the plan alone decides: no release
- * flag is read for custom agents there, on the screen or here.
+ * self-hosted install runs a beta feature only with BETA_FEATURES=true or
+ * ALPHA_FEATURES=true (#2425); the stage is read from the catalog, so the
+ * answer follows the feature when it leaves beta. On Cloud the plan alone
+ * decides: no release flag is read for custom agents there, on the screen or
+ * here.
  */
 export function isCustomAgentsReleaseAllowed(): boolean {
     if (environment.API_CLOUD_MODE) return true;
@@ -35,6 +37,9 @@ export function isCustomAgentsReleaseAllowed(): boolean {
             audience: 'self-hosted',
             selfHostedBetaEnabled: isBetaFeaturesEnabled(
                 process.env.BETA_FEATURES,
+            ),
+            selfHostedAlphaEnabled: isAlphaFeaturesEnabled(
+                process.env.ALPHA_FEATURES,
             ),
         }) !== 'deny'
     );

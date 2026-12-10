@@ -12,6 +12,7 @@ import {
 import {
     cloudFallbackOnPosthogError,
     evaluateCatalogGate,
+    isAlphaFeaturesEnabled,
     isBetaFeaturesEnabled,
 } from '../domain/decision';
 import {
@@ -54,7 +55,7 @@ export interface IFeatureGateService {
  * `libs/feature-gate/domain/decision.ts`. Loads the snapshot, decides
  * cloud vs self-hosted from `environment.API_CLOUD_MODE`, then either
  * uses the release track for cloud beta, PostHog for cloud alpha/GA/legacy,
- * and the catalog plus BETA_FEATURES for self-hosted.
+ * and the catalog plus BETA_FEATURES / ALPHA_FEATURES for self-hosted.
  *
  * The web mirror at `apps/web/src/core/feature-gate/resolver.ts` calls
  * the same `evaluateCatalogGate` — there's exactly one source of gate
@@ -95,6 +96,9 @@ export class FeatureGateService implements IFeatureGateService {
             // construction while the resolver sees the live one.
             selfHostedBetaEnabled: isBetaFeaturesEnabled(
                 process.env.BETA_FEATURES,
+            ),
+            selfHostedAlphaEnabled: isAlphaFeaturesEnabled(
+                process.env.ALPHA_FEATURES,
             ),
         });
 

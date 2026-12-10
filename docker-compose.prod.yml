@@ -72,6 +72,35 @@ services:
         networks:
             - kodus-backend-services
 
+    # Deep scan worker (alpha): consumes only the deep scan queue. Needs
+    # ALPHA_FEATURES=true; start it with --profile security-scan.
+    worker-security-scan:
+        image: ghcr.io/kodustech/kodus-ai-worker:${KODUS_VERSION:-latest}
+        container_name: kodus_security_scan_worker_prod
+        profiles:
+            - security-scan
+        restart: unless-stopped
+        command: node dist/apps/worker/main.js
+        env_file:
+            - ${ENV_FILE:-.env.prod}
+        environment:
+            - API_CLOUD_MODE=false
+            - COMPONENT_TYPE=worker
+            - WORKER_ROLE=security-scan
+        deploy:
+            resources:
+                limits:
+                    # The consumer and each slice child are separate Node
+                    # heaps (#2601): at 2G the first slice was OOM-killed.
+                    memory: 4G
+        depends_on:
+            db_postgres:
+                condition: service_healthy
+            db_mongodb:
+                condition: service_healthy
+        networks:
+            - kodus-backend-services
+
     webhooks:
         image: ghcr.io/kodustech/kodus-ai-webhook:${KODUS_VERSION:-latest}
         container_name: kodus_webhooks_prod
