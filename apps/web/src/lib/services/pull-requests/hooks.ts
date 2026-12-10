@@ -22,6 +22,7 @@ import {
 import type {
     AwaitingPullRequestsResponse,
     PullRequestAuthorsResponse,
+    PullRequestDecisionResponse,
     PullRequestExecution,
     PullRequestExecutionsPayload,
     PullRequestExecutionsResponse,
@@ -405,6 +406,30 @@ export const usePullRequestFiles = (
         staleTime: 5 * 60 * 1000,
     });
 };
+
+/** The approval decision, policy results and risk of the PR's latest run. */
+export const usePullRequestDecision = (
+    repositoryId: string | undefined,
+    prNumber: number | undefined,
+    teamId: string | undefined,
+) =>
+    useQuery({
+        queryKey: ["pull-request-decision", repositoryId, prNumber, teamId],
+        queryFn: () =>
+            axiosAuthorized.fetcher<PullRequestDecisionResponse>(
+                PULL_REQUEST_API.GET_DECISION({
+                    repositoryId: repositoryId!,
+                    prNumber: prNumber!,
+                    teamId: teamId!,
+                }),
+            ),
+        // A review that finishes while the page is open changes the decision;
+        // poll while the tab is visible (react-query pauses it in background).
+        enabled: !!repositoryId && !!prNumber && !!teamId,
+        retry: 1,
+        staleTime: 15 * 1000,
+        refetchInterval: 30 * 1000,
+    });
 
 export const usePullRequestExecutionSSE = (enabled = true) => {
     const queryClient = useQueryClient();

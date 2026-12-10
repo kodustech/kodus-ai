@@ -52,6 +52,28 @@ describe('GitlabController', () => {
             });
         });
 
+        it('should enqueue "Push Hook" event (a default-branch push sets a Runtime environment up again)', async () => {
+            mockRequest = {
+                headers: { 'x-gitlab-event': 'Push Hook' },
+                body: { object_kind: 'push', ref: 'refs/heads/main' },
+            };
+
+            controller.handleWebhook(
+                mockRequest as Request,
+                mockResponse as Response,
+            );
+
+            expect(mockResponse.send).toHaveBeenCalledWith('Webhook received');
+
+            await new Promise((resolve) => setImmediate(resolve));
+
+            expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
+                platformType: 'GITLAB',
+                event: 'Push Hook',
+                payload: { object_kind: 'push', ref: 'refs/heads/main' },
+            });
+        });
+
         it('should enqueue "Note Hook" event', async () => {
             mockRequest = {
                 headers: { 'x-gitlab-event': 'Note Hook' },
@@ -83,10 +105,10 @@ describe('GitlabController', () => {
     });
 
     describe('unsupported events - should NOT enqueue', () => {
-        it('should ignore "Push Hook" event', async () => {
+        it('should ignore "Pipeline Hook" event', async () => {
             mockRequest = {
-                headers: { 'x-gitlab-event': 'Push Hook' },
-                body: { object_kind: 'push', ref: 'refs/heads/main' },
+                headers: { 'x-gitlab-event': 'Pipeline Hook' },
+                body: { object_kind: 'pipeline' },
             };
 
             controller.handleWebhook(

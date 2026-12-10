@@ -28,7 +28,7 @@ export interface EnrichedPullRequestResponse {
     reviewRoutingReason?: ReviewRoutingReason;
     approvalDecision?: Pick<
         ApprovalDecision,
-        'kind' | 'reason' | 'matchedPolicy'
+        'kind' | 'reason' | 'matchedPolicy' | 'heldBy'
     >;
     url: string;
     baseBranchRef: string;

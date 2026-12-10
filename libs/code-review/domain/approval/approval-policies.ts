@@ -15,6 +15,7 @@ import { publicName } from '../public-name';
 import {
     evaluateApprovalFileConditions,
     type ApprovalChangedFile,
+    type ApprovalConditionDetail,
 } from './approval-file-conditions';
 
 export type PolicyReason =
@@ -44,12 +45,25 @@ export interface ApprovalPolicyResult {
         | 'disabled'
         | 'not-evaluated';
     reason: PolicyReason;
+    /**
+     * The model's short justification for an eligibility verdict. For the app
+     * only: it never enters the decision comment (#2400). Absent on results
+     * computed before it existed.
+     */
+    rationale?: string;
+    /**
+     * What a failed file condition found (paths, line counts). For the app
+     * only: the comment keeps the fixed wording (#2400).
+     */
+    detail?: ApprovalConditionDetail;
 }
 
 export interface PolicyEligibility {
     status: 'eligible' | 'ineligible' | 'unavailable';
     /** Persisted identity for reuse on this exact PR/configuration. */
     key?: string;
+    /** Short model justification, app-only. */
+    rationale?: string;
 }
 
 export type TeamMembership = 'member' | 'not-member' | 'unavailable';
@@ -124,21 +138,30 @@ async function fixedConditions(
     policy: NamedApprovalPolicy,
     input: ApprovalPolicyInput,
     membership: (team: string, author: string) => Promise<TeamMembership>,
-): Promise<PolicyReason | undefined> {
-    if (policy.labels?.length) {
+): Promise<
+    { reason: PolicyReason; detail?: ApprovalConditionDetail } | undefined
+> {
+    // A policy for other authors never applied to this PR, whatever else it would
+    // also fail, so that verdict goes first and the comment can leave it out
+    // (#2949). A membership we could not read is only unknown: a label that is
+    // missing for certain still decides, so the team is sent to add the label.
+    const labelsReason = (): PolicyReason | undefined => {
+        if (!policy.labels?.length) return undefined;
         if (
             input.platformType === PlatformType.BITBUCKET ||
             !Array.isArray(input.labels)
         )
             return 'labels-unavailable';
         const labels = new Set(input.labels.map(normalize));
-        if (!policy.labels.some((label) => labels.has(normalize(label))))
-            return 'labels-mismatch';
-    }
+        return policy.labels.some((label) => labels.has(normalize(label)))
+            ? undefined
+            : 'labels-mismatch';
+    };
     if (policy.authors?.length || policy.authorTeams?.length) {
         const author = normalize(input.author ?? '');
-        if (!author) return 'author-unavailable';
-        if (
+        let authorReason: PolicyReason | undefined;
+        if (!author) authorReason = 'author-unavailable';
+        else if (
             !policy.authors?.some(
                 (candidate) => normalize(candidate) === author,
             )
@@ -154,11 +177,24 @@ async function fixedConditions(
                 unknown ||= result === 'unavailable';
             }
             if (!matched)
-                return unknown ? 'author-unavailable' : 'author-mismatch';
+                authorReason = unknown
+                    ? 'author-unavailable'
+                    : 'author-mismatch';
         }
+        if (authorReason === 'author-unavailable') {
+            const labels = labelsReason();
+            return {
+                reason: labels === 'labels-mismatch' ? labels : authorReason,
+            };
+        }
+        if (authorReason) return { reason: authorReason };
     }
+    const labels = labelsReason();
+    if (labels) return { reason: labels };
     const fileResult = evaluateApprovalFileConditions(policy, input.files);
-    return 'code' in fileResult ? fileResult.code : undefined;
+    return 'code' in fileResult
+        ? { reason: fileResult.code, detail: fileResult.detail }
+        : undefined;
 }
 
 export async function evaluateApprovalPolicies(
@@ -247,9 +283,11 @@ export async function evaluateApprovalPolicies(
     // Check every policy's cheap conditions before any eligibility instruction.
     for (const [index, policy] of policies.entries()) {
         if (!policy.enabled) continue;
-        const reason = await fixedConditions(policy, input, membership);
-        if (reason) {
+        const failed = await fixedConditions(policy, input, membership);
+        if (failed) {
+            const { reason } = failed;
             results[index].reason = reason;
+            if (failed.detail) results[index].detail = failed.detail;
             results[index].status = reason.endsWith('unavailable')
                 ? 'unavailable'
                 : 'not-matched';
@@ -264,6 +302,8 @@ export async function evaluateApprovalPolicies(
             } catch {
                 /* No instruction result can authorize. */
             }
+            if (judgment.rationale)
+                results[index].rationale = judgment.rationale;
             if (judgment.status !== 'eligible') {
                 results[index].status =
                     judgment.status === 'ineligible'
@@ -288,18 +328,30 @@ export async function evaluateApprovalPolicies(
             policies: results,
         };
     }
+    // A policy that targets other authors never applied to this PR, so the
+    // comment does not list it; the count says something was left out, and
+    // `policies` keeps every result for the audit trail (#2949).
+    const evaluated = results.filter((result) => result.status !== 'disabled');
+    const listed = evaluated.filter(
+        (result) => result.reason !== 'author-mismatch',
+    );
+    const hidden = evaluated.length - listed.length;
+    const lines = listed.map(
+        (result) =>
+            `- ${publicName(result.policyName)}: ${policyReasonText[result.reason]}`,
+    );
+    if (hidden > 0)
+        lines.push(
+            listed.length
+                ? `${hidden === 1 ? '1 other policy applies' : `${hidden} other policies apply`} only to different PR authors.`
+                : `No approval policy applies to this PR's author.`,
+        );
     return {
         kind: 'out-of-scope',
         ...(results.every((result) => result.status !== 'unavailable') && {
             requiresHumanApproval: true as const,
         }),
-        reason: `No approval policy matched.\n${results
-            .filter((result) => result.status !== 'disabled')
-            .map(
-                (result) =>
-                    `- ${publicName(result.policyName)}: ${policyReasonText[result.reason]}`,
-            )
-            .join('\n')}`,
+        reason: `No approval policy matched.\n${lines.join('\n')}`,
         policies: results,
     };
 }

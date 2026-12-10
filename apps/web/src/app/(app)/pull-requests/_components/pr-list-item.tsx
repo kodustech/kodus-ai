@@ -724,6 +724,30 @@ export const PrListItem = ({ group, runtime }: PrListItemProps) => {
                             </TooltipContent>
                         </Tooltip>
                     )}
+                    {(latest.approvalDecision?.kind === "approve" ||
+                        latest.approvalDecision?.kind === "hold") && (
+                        <Tooltip>
+                            <TooltipTrigger asChild>
+                                <Badge
+                                    tabIndex={0}
+                                    variant="helper"
+                                    className="whitespace-nowrap">
+                                    {latest.approvalDecision.kind === "approve"
+                                        ? "Auto-approved"
+                                        : latest.approvalDecision.heldBy ===
+                                            "risk"
+                                          ? "Held by risk"
+                                          : "Approval held"}
+                                </Badge>
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-sm text-xs break-words normal-case">
+                                {latest.approvalDecision.kind === "approve" &&
+                                latest.approvalDecision.matchedPolicy
+                                    ? `Approved by policy ${latest.approvalDecision.matchedPolicy.name}.`
+                                    : latest.approvalDecision.reason}
+                            </TooltipContent>
+                        </Tooltip>
+                    )}
                     {latest.merged ? (
                         <Badge variant="primary" className="whitespace-nowrap">
                             Merged

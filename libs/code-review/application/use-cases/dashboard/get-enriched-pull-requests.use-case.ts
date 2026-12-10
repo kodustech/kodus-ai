@@ -63,6 +63,7 @@ import {
     ORGANIZATION_PARAMETERS_SERVICE_TOKEN,
 } from '@libs/organization/domain/organizationParameters/contracts/organizationParameters.service.contract';
 import { OrganizationParametersAutoAssignConfig } from '@libs/organization/domain/organizationParameters/types/organizationParameters.types';
+import { currentApprovalDecision } from '@libs/code-review/domain/approval/pr-decision-view';
 import { PullRequestAuthorPolicy } from '@libs/code-review/dtos/dashboard/pull-request-author-policy.constants';
 import {
     CompiledAuthorPolicyConfig,
@@ -653,9 +654,7 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                         }
 
                         const executionData = execution.dataExecution;
-                        const approval = executionData?.approvalReviewSummary
-                            ? executionData.approvalDecision
-                            : undefined;
+                        const approval = currentApprovalDecision(executionData);
                         const enrichedPR: EnrichedPullRequestResponse = {
                             prId: pullRequest.uuid!,
                             prNumber: pullRequest.number,
@@ -670,6 +669,7 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                                     kind: approval.kind,
                                     reason: approval.reason,
                                     matchedPolicy: approval.matchedPolicy,
+                                    heldBy: approval.heldBy,
                                 },
                             }),
                             url: pullRequest.url,

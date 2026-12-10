@@ -317,6 +317,110 @@ it('publishes a reason per enabled non-matching policy without exposing instruct
     expect(result.reason).not.toContain('private strategy');
 });
 
+it('records the eligibility rationale per policy and keeps it out of the comment', async () => {
+    const result = await run({
+        policies: [policy('Instruction', { instruction: 'Docs only.' })],
+        judgeEligibility: async () => ({
+            status: 'ineligible',
+            rationale: 'Touches src/payments/charge.ts.',
+        }),
+    });
+    expect(result.policies?.[0]).toMatchObject({
+        reason: 'instruction-mismatch',
+        rationale: 'Touches src/payments/charge.ts.',
+    });
+    expect(result.reason).not.toContain('payments');
+});
+
+it('keeps the offending paths and line counts on the policy result, never in the comment', async () => {
+    const result = await run({
+        policies: [
+            policy('Docs', { includedFiles: ['docs/**'] }),
+            policy('Small', { maxChangedLines: 1 }),
+        ],
+        files: [file('src/payments/charge.ts'), file('docs/readme.md')],
+    });
+    expect(result.policies?.[0]).toMatchObject({
+        reason: 'outside-included-files',
+        detail: { files: ['src/payments/charge.ts'] },
+    });
+    expect(result.policies?.[1]).toMatchObject({
+        reason: 'line-limit-exceeded',
+        detail: { changedLines: 2, maxChangedLines: 1 },
+    });
+    expect(result.reason).not.toContain('payments');
+});
+
+describe('policies for other authors in the decision comment', () => {
+    const forTeam = (id: string) => policy(id, { authors: ['someone-else'] });
+
+    it('omits them from the comment, counts them, and keeps every result', async () => {
+        const result = await run({
+            author: 'alice',
+            policies: [
+                forTeam('Bots'),
+                forTeam('Interns'),
+                policy('Labels', { labels: ['ready'] }),
+            ],
+            labels: [],
+        });
+        expect(result.kind).toBe('out-of-scope');
+        expect(result.reason).toContain(
+            '`Labels`: Required labels did not match.',
+        );
+        expect(result.reason).toContain(
+            '2 other policies apply only to different PR authors.',
+        );
+        expect(result.reason).not.toContain('Bots');
+        expect(result.reason).not.toContain('The PR author did not match');
+        expect(result.policies?.map((row) => row.reason)).toEqual([
+            'author-mismatch',
+            'author-mismatch',
+            'labels-mismatch',
+        ]);
+    });
+
+    it('also omits a policy for other authors that would fail on labels first', async () => {
+        const result = await run({
+            author: 'alice',
+            policies: [
+                policy('Bots', {
+                    authors: ['someone-else'],
+                    labels: ['ready'],
+                }),
+                policy('Labels', { labels: ['ready'] }),
+            ],
+            labels: [],
+        });
+        expect(result.policies?.[0].reason).toBe('author-mismatch');
+        expect(result.reason).not.toContain('Bots');
+        expect(result.reason).toContain(
+            '1 other policy applies only to different PR authors.',
+        );
+    });
+
+    it('says so when no policy applies to the author', async () => {
+        const result = await run({
+            author: 'alice',
+            policies: [forTeam('Bots')],
+        });
+        expect(result.reason).toBe(
+            "No approval policy matched.\nNo approval policy applies to this PR's author.",
+        );
+    });
+
+    it('uses the singular for one hidden policy', async () => {
+        const result = await run({
+            author: 'alice',
+            policies: [forTeam('Bots'), policy('Labels', { labels: ['x'] })],
+            labels: [],
+        });
+        expect(result.reason).toContain(
+            '1 other policy applies only to different PR authors.',
+        );
+    });
+});
+
 it('refuses unsupported provider labels instead of silently widening a new policy', async () => {
     expect(
         (
@@ -343,4 +447,37 @@ it('migrates the legacy single scope and preserves an explicitly empty policy li
         }),
     ]);
     expect(approvalPoliciesFromConfig({ approvalPolicies: [] })).toEqual([]);
+});
+
+it('lets a label that is certainly missing decide when the author team could not be read', async () => {
+    const result = await run({
+        policies: [
+            policy('Team and label', {
+                authorTeams: ['acme/backend'],
+                labels: ['safe'],
+            }),
+        ],
+        author: 'alice',
+        labels: ['bug'],
+        resolveTeamMembership: jest.fn().mockRejectedValue(new Error('403')),
+    });
+    expect(result.kind).toBe('out-of-scope');
+    expect(result.policies?.[0].reason).toBe('labels-mismatch');
+    expect(result).toMatchObject({ requiresHumanApproval: true });
+});
+
+it('keeps author-unavailable when the label matches or is unknown', async () => {
+    const resolveTeamMembership = jest.fn().mockRejectedValue(new Error('403'));
+    const withLabel = await run({
+        policies: [
+            policy('Team and label', {
+                authorTeams: ['acme/backend'],
+                labels: ['safe'],
+            }),
+        ],
+        author: 'alice',
+        labels: ['safe'],
+        resolveTeamMembership,
+    });
+    expect(withLabel.policies?.[0].reason).toBe('author-unavailable');
 });

@@ -1793,6 +1793,17 @@
     }
   },
   {
+    "key": "pullRequest.controller.ts#getPullRequestDecision",
+    "httpMethod": "GET",
+    "urlPath": "/pull-requests/decision",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "key": "pullRequest.controller.ts#getPullRequestExecutions",
     "httpMethod": "GET",
     "urlPath": "/pull-requests/executions",

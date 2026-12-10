@@ -25,6 +25,7 @@ import {
     GetAwaitingPullRequestsUseCase,
     AwaitingPullRequest,
 } from '@libs/code-review/application/use-cases/dashboard/get-awaiting-pull-requests.use-case';
+import { GetPrDecisionUseCase } from '@libs/code-review/application/use-cases/approval/get-pr-decision.use-case';
 import { GetPullRequestFilesUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-files.use-case';
 import { GetPullRequestSuggestionsUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-suggestions.use-case';
 import {
@@ -127,6 +128,7 @@ export class PullRequestController implements OnApplicationShutdown {
         private readonly getPullRequestAuthorsUseCase: GetPullRequestAuthorsUseCase,
         private readonly getPullRequestSuggestionsUseCase: GetPullRequestSuggestionsUseCase,
         private readonly getPullRequestFilesUseCase: GetPullRequestFilesUseCase,
+        private readonly getPrDecisionUseCase: GetPrDecisionUseCase,
         private readonly codeManagementService: CodeManagementService,
         private readonly backfillHistoricalPRsUseCase: BackfillHistoricalPRsUseCase,
         @Inject(REQUEST)
@@ -804,6 +806,47 @@ export class PullRequestController implements OnApplicationShutdown {
             repositoryId,
             repositoryName,
             prNumber: parseInt(prNumber, 10),
+        });
+    }
+
+    @Get('/decision')
+    @ApiBearerAuth('jwt')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(
+        checkRepoPermissions({
+            action: Action.Read,
+            resource: ResourceType.PullRequests,
+            repo: { key: { query: 'repositoryId' } },
+        }),
+    )
+    @ApiOperation({
+        summary: 'Get the approval decision of the latest review run',
+        description:
+            'Returns what the latest code review run stored for this PR: the approval decision, the result of each approval policy and the risk assessment. It reads the stored result and never runs a new assessment.',
+    })
+    public async getPullRequestDecision(
+        @Query('repositoryId') repositoryId: string,
+        @Query('prNumber') prNumber: string,
+        @Query('teamId') teamId: string,
+    ) {
+        const organizationId = this.request.user?.organization?.uuid;
+        const number = Number.parseInt(prNumber, 10);
+        // The execution lookup resolves the team's automations first; without
+        // a team it finds none and would answer "no decision" for a PR that has one.
+        if (
+            !organizationId ||
+            !repositoryId ||
+            !teamId ||
+            !Number.isInteger(number)
+        ) {
+            throw new NotFoundException('Missing required parameters');
+        }
+
+        return this.getPrDecisionUseCase.execute({
+            organizationId,
+            teamId,
+            repositoryId,
+            prNumber: number,
         });
     }
 
