@@ -7,6 +7,11 @@ import {
 import { Commit } from '@libs/core/infrastructure/config/types/general/commit.type';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { WebhookSetupResult } from '../types/codeManagement/webhook-setup.type';
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveLinkAnswer,
+    RepositoryArchiveRequest,
+} from '../types/codeManagement/repository-archive.type';
 import { TreeItem } from '@libs/core/infrastructure/config/types/general/tree.type';
 import { IntegrationConfigEntity } from '@libs/integrations/domain/integrationConfigs/entities/integration-config.entity';
 
@@ -506,6 +511,36 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         ref: string;
         maxBytes: number;
     }): Promise<Map<string, string | null>>;
+
+    /**
+     * One commit's archive for the Kody Runtime source ticket, downloaded with
+     * the connection's stored credential (never returned, never logged). A
+     * connection the platform cannot download with throws
+     * RepositoryDownloadTokenError('unsupported_auth'). Optional: a provider
+     * without it cannot serve the Runtime a repository.
+     */
+    streamRepositoryArchive?(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer>;
+
+    /**
+     * The connection's API host (lowercase, no scheme), read from the product's
+     * own records without calling the platform: the source scope binds a staged
+     * archive to it, so a reconnection to another server never reuses one.
+     */
+    repositorySourceApiHost?(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string>;
+
+    /**
+     * The forge's own short-lived signed URL for one commit's archive, which
+     * carries no credential of the connection (RepositoryArchiveLinkAnswer).
+     * Optional: a provider without it always serves the archive through
+     * streamRepositoryArchive.
+     */
+    repositoryArchiveLink?(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveLinkAnswer>;
 
     diagnoseRepositoryAccess?(params: {
         organizationAndTeamData: OrganizationAndTeamData;

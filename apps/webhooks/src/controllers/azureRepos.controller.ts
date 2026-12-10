@@ -49,6 +49,7 @@ export class AzureReposController {
             'git.pullrequest.created',
             'git.pullrequest.updated',
             'git.pullrequest.merge.attempted',
+            'git.push',
             'ms.vss-code.git-pullrequest-comment-event',
         ];
         if (!supportedEvents.includes(eventType)) {

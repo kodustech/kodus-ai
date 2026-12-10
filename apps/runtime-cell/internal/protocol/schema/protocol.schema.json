@@ -554,6 +554,27 @@
           "minLength": 1,
           "maxLength": 8192
         },
+        "repoSource": {
+          "type": "string",
+          "enum": [
+            "hub",
+            "link"
+          ]
+        },
+        "repoSourceSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "repoSourceSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483648
+        },
+        "repoSourceUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^https:\\/\\/codeload\\.github\\.com\\/[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}\\/legacy\\.tar\\.gz\\/[0-9a-f]{40}(\\?token=[A-Za-z0-9_-]{1,512})?$"
+        },
         "expose": {
           "maxItems": 64,
           "type": "array",
@@ -832,13 +853,33 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 8192
+              },
+              "repoSource": {
+                "type": "string",
+                "enum": [
+                  "hub",
+                  "link"
+                ]
+              },
+              "repoSourceSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "repoSourceSize": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483648
+              },
+              "repoSourceUrl": {
+                "type": "string",
+                "maxLength": 2048,
+                "pattern": "^https:\\/\\/codeload\\.github\\.com\\/[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}\\/legacy\\.tar\\.gz\\/[0-9a-f]{40}(\\?token=[A-Za-z0-9_-]{1,512})?$"
               }
             },
             "required": [
               "alias",
               "repo",
-              "sha",
-              "repoToken"
+              "sha"
             ],
             "additionalProperties": false
           }
@@ -1071,7 +1112,6 @@
         "sha",
         "consumer",
         "repo",
-        "repoToken",
         "expose",
         "hardExpiresAt"
       ],

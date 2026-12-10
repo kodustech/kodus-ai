@@ -13,6 +13,8 @@ import { RUNTIME_CONFIG, RuntimeConfig } from '../shared/config';
 import { CellHub } from './cell-hub';
 import { peerCert } from './gateway/peer-cert';
 import { VAULT_RELAY_MAX_BYTES, VAULT_RELAY_MAX_MS, VAULT_RELAY_PATH, VaultRelay } from './gateway/vault-relay';
+import { SOURCE_RELAY_PATH, SourceRelay } from './gateway/source-relay';
+import { S3ObjectClient } from '../shared/evidence/s3-object-client';
 import type { CellCredential } from './hub-types';
 
 export { peerCert } from './gateway/peer-cert';
@@ -38,6 +40,7 @@ export class CellGatewayService implements OnModuleInit, OnApplicationShutdown {
     private silence?: NodeJS.Timeout;
     private prImages?: NodeJS.Timeout;
     private vaultRelay?: VaultRelay;
+    private sourceRelay?: SourceRelay;
 
     constructor(
         private readonly adapterHost: HttpAdapterHost,
@@ -77,10 +80,18 @@ export class CellGatewayService implements OnModuleInit, OnApplicationShutdown {
                 (level, msg, fields) => this.logger[level === 'warn' ? 'warn' : 'log']({ msg, ...fields }),
             );
         }
+        // Always routed: without a store (no RUNTIME_EVIDENCE_STORE=s3) the relay refuses every request. A worker may still
+        // send repoSource (its own store is configured apart): the hub's acquire refuses it source_unavailable before
+        // recording or sending anything (ClaimService.sourceRefusal), so no cell is told to fetch what this relay cannot serve.
+        this.sourceRelay = new SourceRelay(
+            (cellId, claimId, repo) => this.hub.claimSourceKey(cellId, claimId, repo),
+            this.config.sourceStore ? new S3ObjectClient(this.config.sourceStore) : undefined,
+            (level, msg, fields) => this.logger[level === 'warn' ? 'warn' : 'log']({ msg, ...fields }),
+        );
         server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
             const url = new URL(req.url ?? '/', 'http://hub');
-            if (url.pathname === VAULT_RELAY_PATH && this.vaultRelay) {
-                const relay = this.vaultRelay;
+            const relay = url.pathname === VAULT_RELAY_PATH ? this.vaultRelay : url.pathname === SOURCE_RELAY_PATH ? this.sourceRelay : undefined;
+            if (relay) {
                 void this.authenticate(req)
                     .then((cred) => {
                         if (!cred) {
@@ -157,5 +168,6 @@ export class CellGatewayService implements OnModuleInit, OnApplicationShutdown {
         for (const c of this.wss?.clients ?? []) c.close(1012, 'hub restarting');
         this.wss?.close();
         this.vaultRelay?.close();
+        this.sourceRelay?.close();
     }
 }

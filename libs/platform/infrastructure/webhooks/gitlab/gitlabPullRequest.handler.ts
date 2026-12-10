@@ -17,6 +17,8 @@ import {
     hasReviewMarker,
     isForceReviewCommand,
     isKodyMentionNonReview,
+    isRuntimeAllCommand,
+    isRuntimeCommand,
     isReviewCommand,
     parseReviewDirective,
     requestedReviewModeOf,
@@ -41,6 +43,73 @@ import {
 } from '@libs/platform/domain/platformIntegrations/interfaces/webhook-event-handler.interface';
 import { SavePullRequestUseCase } from '@libs/platformData/application/use-cases/pullRequests/save.use-case';
 import { CodeManagementService } from '../../adapters/services/codeManagement.service';
+import {
+    RUNTIME_PULL_REQUEST_GATE_TOKEN,
+    type RuntimePullRequestGate,
+} from '@libs/runtime-publish/domain/pull-request-observation-gate';
+import {
+    RuntimeWebhookEvents,
+    type RuntimePullRequestEvent,
+} from '../runtime-webhook-events';
+
+/** GitLab's project and group access token users (`project_<id>_bot_<hex>`), the bot accounts a webhook names. */
+const GITLAB_BOT_USERNAME = /^(?:project|group)_\d+_bot(?:_[0-9a-f]+)?$/i;
+const FULL_SHA = /^[0-9a-f]{40}$/;
+const ZERO_SHA = /^0{40}$/;
+
+/**
+ * The Runtime event of a `Merge Request Hook`, or none: open, reopen, close,
+ * merge (a closed PR to the Runtime), an update with a new head commit
+ * (`synchronize`), and draft to ready (`ready_for_review`).
+ */
+export function gitlabRuntimeEventOf(payload: any): RuntimePullRequestEvent | undefined {
+    const attributes = payload?.object_attributes ?? {};
+    switch (attributes.action) {
+        case 'open':
+            return 'opened';
+        case 'reopen':
+            return 'reopened';
+        case 'close':
+        case 'merge':
+            return 'closed';
+        case 'update': {
+            const head = attributes.last_commit?.id;
+            if (head && attributes.oldrev && head !== attributes.oldrev) {
+                return 'synchronize';
+            }
+            return isGitlabDraftToReadyChange(payload?.changes ?? {})
+                ? 'ready_for_review'
+                : undefined;
+        }
+        default:
+            return undefined;
+    }
+}
+
+/** The branch of a push to the project's default branch, with its new head; null for any other push or a deleted branch. */
+export function gitlabDefaultBranchPushOf(
+    event: string,
+    payload: any,
+): { branch: string; after: string } | null {
+    if (event !== 'Push Hook') return null;
+    const defaultBranch = payload?.project?.default_branch;
+    const after = String(payload?.after ?? '').toLowerCase();
+    if (
+        typeof defaultBranch !== 'string' ||
+        !defaultBranch ||
+        payload?.ref !== `refs/heads/${defaultBranch}` ||
+        !FULL_SHA.test(after) ||
+        ZERO_SHA.test(after)
+    ) {
+        return null;
+    }
+    return { branch: defaultBranch, after };
+}
+
+const labelTitles = (labels: unknown): string[] =>
+    (Array.isArray(labels) ? labels : [])
+        .map((l: any) => (typeof l === 'string' ? l : l?.title))
+        .filter((t): t is string => typeof t === 'string');
 
 type GitlabCodeReviewTriggerPayload = {
     readonly object_attributes?: {
@@ -127,6 +196,11 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         private readonly outboxRepository: IOutboxMessageRepository,
         @Optional()
         private readonly enqueueAstGraphUpdateOnMergedUseCase?: EnqueueAstGraphUpdateOnMergedUseCase,
+        // Provided only where Kody Runtime is on (RuntimePullRequestGateModule);
+        // without it nothing is written for the Runtime.
+        @Optional()
+        @Inject(RUNTIME_PULL_REQUEST_GATE_TOKEN)
+        private readonly runtimeGate?: RuntimePullRequestGate,
     ) {}
 
     /**
@@ -135,10 +209,18 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
      * @returns True if this handler can process the event, false otherwise.
      */
     public canHandle(params: IWebhookEventParams): boolean {
-        return (
-            params.platformType === PlatformType.GITLAB &&
-            ['Merge Request Hook', 'Note Hook'].includes(params.event)
-        );
+        if (params.platformType !== PlatformType.GITLAB) {
+            return false;
+        }
+        // A push matters only to the Runtime, and only on the default branch
+        // (an environment's setup, R6).
+        if (params.event === 'Push Hook') {
+            return (
+                !!this.runtimeGate &&
+                gitlabDefaultBranchPushOf(params.event, params.payload) !== null
+            );
+        }
+        return ['Merge Request Hook', 'Note Hook'].includes(params.event);
     }
 
     /**
@@ -155,6 +237,9 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
                 break;
             case 'Note Hook':
                 await this.handleComment(params);
+                break;
+            case 'Push Hook':
+                await this.recordDefaultBranchPushForRuntime(params);
                 break;
             default:
                 this.logger.warn({
@@ -217,6 +302,11 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         }
 
         try {
+            await this.recordMergeRequestEventForRuntime(
+                params,
+                context.organizationAndTeamData,
+            );
+
             // Check if we should trigger code review based on the MR action
             if (this.shouldTriggerCodeReviewForGitLab(payload)) {
                 await this.savePullRequestUseCase.execute({
@@ -600,6 +690,26 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
                 }
 
                 const botUsername = context.botUsername;
+
+                // `@kody runtime` goes to the Runtime trigger, not to a review
+                // or the chat, on a project in a Runtime environment. Only a
+                // new note gets here (an edit does not run it again).
+                const runtimeCtx = isRuntimeCommand(comment.body)
+                    ? await this.runtime.commandContext(
+                          String(payload?.project?.id ?? ''),
+                          gitlabWebhookSource(payload),
+                      )
+                    : undefined;
+                if (runtimeCtx) {
+                    await this.recordRuntimeCommand(
+                        params,
+                        runtimeCtx,
+                        comment.body,
+                        botUsername,
+                    );
+                    return;
+                }
+
                 // `@kody -v <agent>` reviews the PR again with that custom agent only.
                 const customAgentSlug = parseCustomAgentCommand(
                     comment.body,
@@ -695,6 +805,129 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
             });
             throw error;
         }
+    }
+
+    /** The Runtime's outbox writes (runtime-webhook-events.ts), shared by every platform's handler. */
+    private get runtime(): RuntimeWebhookEvents {
+        this.runtimeEvents ??= new RuntimeWebhookEvents({
+            gate: this.runtimeGate,
+            outbox: this.outboxRepository,
+            context: this.webhookContextService,
+            platform: PlatformType.GITLAB,
+        });
+        return this.runtimeEvents;
+    }
+
+    private runtimeEvents?: RuntimeWebhookEvents;
+
+    /** The project as the team's repository listing holds it: numeric id, path_with_namespace as name. */
+    private runtimeRepositoryOf(payload: any) {
+        const project = payload?.project ?? {};
+        const name = project.path_with_namespace;
+        return {
+            id: String(project.id ?? ''),
+            name,
+            ...(name ? { fullName: name } : {}),
+        };
+    }
+
+    private isBotUser(user: any, botUsername?: string): boolean {
+        const username = typeof user?.username === 'string' ? user.username : '';
+        return (
+            user?.bot === true ||
+            GITLAB_BOT_USERNAME.test(username) ||
+            (!!botUsername && username.toLowerCase() === botUsername.toLowerCase())
+        );
+    }
+
+    private async recordMergeRequestEventForRuntime(
+        params: IWebhookEventParams,
+        organizationAndTeamData: { organizationId?: string; teamId?: string },
+    ): Promise<void> {
+        if (!this.runtime.enabled) return;
+        const payload = params.payload;
+        const event = gitlabRuntimeEventOf(payload);
+        if (!event) return;
+        const attributes = payload?.object_attributes ?? {};
+        // The hook's `user` is whoever acted; it is the author only when the ids match.
+        const actorIsAuthor =
+            payload?.user?.id !== undefined &&
+            String(payload.user.id) === String(attributes.author_id);
+        await this.runtime.recordPullRequestEvent({
+            organizationAndTeamData,
+            repository: this.runtimeRepositoryOf(payload),
+            prNumber: Number(attributes.iid),
+            event,
+            headSha: attributes.last_commit?.id,
+            ...(typeof attributes.draft === 'boolean'
+                ? { draft: attributes.draft }
+                : {}),
+            labels: labelTitles(payload?.labels ?? attributes.labels),
+            ...(actorIsAuthor
+                ? {
+                      author: {
+                          login: payload.user.username,
+                          isBot: this.isBotUser(payload.user),
+                      },
+                  }
+                : {}),
+            correlationId: params.correlationId,
+        });
+    }
+
+    /** A new `@kody runtime` note on a merge request; a bot's note asks nothing. */
+    private async recordRuntimeCommand(
+        params: IWebhookEventParams,
+        organizationAndTeamData: { organizationId?: string; teamId?: string },
+        body: string,
+        botUsername?: string,
+    ): Promise<void> {
+        const payload = params.payload;
+        const mergeRequest = payload?.merge_request;
+        if (!mergeRequest?.iid || this.isBotUser(payload?.user, botUsername)) {
+            return;
+        }
+        await this.runtime.recordPullRequestEvent({
+            organizationAndTeamData,
+            repository: this.runtimeRepositoryOf(payload),
+            prNumber: Number(mergeRequest.iid),
+            event: 'comment',
+            headSha: mergeRequest.last_commit?.id,
+            ...(typeof mergeRequest.draft === 'boolean'
+                ? { draft: mergeRequest.draft }
+                : {}),
+            labels: labelTitles(mergeRequest.labels),
+            commenter: {
+                ...(payload?.user?.id !== undefined
+                    ? { id: String(payload.user.id) }
+                    : {}),
+                ...(payload?.user?.username
+                    ? { login: payload.user.username }
+                    : {}),
+            },
+            commentId: payload?.object_attributes?.id,
+            ...(isRuntimeAllCommand(body) ? { flows: true as const } : {}),
+            correlationId: params.correlationId,
+        });
+    }
+
+    /** A push to the project's default branch, for the Runtime (R6). */
+    private async recordDefaultBranchPushForRuntime(
+        params: IWebhookEventParams,
+    ): Promise<void> {
+        const push = gitlabDefaultBranchPushOf(params.event, params.payload);
+        const repository = this.runtimeRepositoryOf(params.payload);
+        if (!this.runtime.enabled || !push || !repository.id || !repository.name) {
+            return;
+        }
+        await this.runtime.recordDefaultBranchPush({
+            platform: PlatformType.GITLAB,
+            repository,
+            branch: push.branch,
+            headSha: push.after,
+            correlationId: params.correlationId,
+            source: gitlabWebhookSource(params.payload),
+        });
     }
 
     private shouldTriggerCodeReviewForGitLab(

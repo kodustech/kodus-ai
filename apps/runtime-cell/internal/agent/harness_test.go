@@ -250,7 +250,7 @@ func (h *harness) acquireBody() *protocol.ClaimAcquireBody {
 	return &protocol.ClaimAcquireBody{
 		Repo:  protocol.RepoRef{Provider: protocol.GitProviderGithub, FullName: "o/r", APIBase: "https://api.github.com"},
 		OrgID: "org-a", EnvironmentID: "env-1", ImageID: "img-1", Side: protocol.SideBase, Sha: testSHA,
-		Consumer: protocol.ConsumerRuntime, RepoToken: "ghs_download", Expose: []protocol.Expose{},
+		Consumer: protocol.ConsumerRuntime, RepoToken: ptr("ghs_download"), Expose: []protocol.Expose{},
 		HardExpiresAt: protocol.FormatTime(h.clk.Now().Add(50 * time.Minute)),
 	}
 }

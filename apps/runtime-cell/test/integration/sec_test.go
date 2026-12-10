@@ -53,7 +53,7 @@ func TestS51RedactionBeforeTheResultLeavesTheCell(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	token := "ghs_dl+Tok/en=42Zq7"
-	w.acquire(ctx, t, "claim-s51", "org-a", func(b *protocol.ClaimAcquireBody) { b.RepoToken = token })
+	w.acquire(ctx, t, "claim-s51", "org-a", func(b *protocol.ClaimAcquireBody) { b.RepoToken = &token })
 
 	lines := []string{
 		"plain " + token,
@@ -184,7 +184,7 @@ func TestSetupFailureBundleAndDiagnosticHold(t *testing.T) {
 	setup := func(claim string, hold bool) *protocol.ClaimFailedBody {
 		t.Helper()
 		body := w.acquireBody("org-a")
-		body.Consumer, body.RepoToken = protocol.ConsumerSetup, token
+		body.Consumer, body.RepoToken = protocol.ConsumerSetup, &token
 		body.Sha = strings.Repeat("f", 40) // no tarball for this commit: the fetch fails after the machines exist
 		body.HardExpiresAt = time.Now().Add(40 * time.Minute).UTC().Format(time.RFC3339)
 		body.DiagnosticHold = &hold

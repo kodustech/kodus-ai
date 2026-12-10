@@ -9,6 +9,8 @@ The runtime-hub's live connections: one WebSocket per cell on this replica, and 
 - `CELL_INBOUND_LIMITS` (`admitInbound`, `inboundHandled`): frames read and not handled yet. Reading pauses at 64 frames or 4 MiB and resumes at 16; past 256 frames or 16 MiB the connection is closed (`reason=inbound`).
 - `org-data-purges.ts` `OrgDataPurges`: the cell leg of the org purge (`org.purge` to every connected cell naming `toolLayers` that may hold the org's data, `org.purged` back, acknowledgements kept in memory per org and cell, so a repeat asks only the pending ones).
 - `peer-cert.ts` `peerCert`: the verified client certificate of a TLS socket as the hub reads it.
+- `vault-relay.ts` `VaultRelay` (`/cells/vault`): a cell's TCP stream to OpenBao, only while it holds a live claim with secrets.
+- `source-relay.ts` `SourceRelay` (`/cells/source?claim=<id>&repo=<primary|alias>`, feature `hubSource`): a claim's repository tarball from the Runtime bucket (`RuntimeConfig.sourceStore`), only to the cell that holds the claim live with that key (`HubStore.claimSourceKey`, any replica). Binary frames of at most 64 KiB, then close 1000; 2 GiB and 10 min per request. A refusal is an HTTP status before the upgrade (403 not the cell's claim or a bad query, 404 no store or no object, 413 past the bound, 502 store error). Logs `source.relay.served|refused` with the cell, claim and bytes, never the key.
 - The `traceparent` on claim frames to a cell that named `traceContext`.
 
 ## Does not own
@@ -32,11 +34,12 @@ The runtime-hub's live connections: one WebSocket per cell on this replica, and 
 
 ## Module map
 
-Files (4, tests apart): `cell-connections.ts`, `org-data-purges.ts`, `peer-cert.ts`, `vault-relay.ts`
+Files (5, tests apart): `cell-connections.ts`, `org-data-purges.ts`, `peer-cert.ts`, `source-relay.ts`, `vault-relay.ts`
 
 Imports these Runtime modules:
 
 - [`apps/runtime/src/hub`](../AGENTS.md)
+- [`apps/runtime/src/shared/evidence`](../../shared/evidence/AGENTS.md)
 - [`apps/runtime/src/shared/identity`](../../shared/identity/AGENTS.md)
 - [`libs/runtime/protocol`](../../../../../libs/runtime/protocol/AGENTS.md)
 - [`libs/runtime/telemetry`](../../../../../libs/runtime/telemetry/AGENTS.md)

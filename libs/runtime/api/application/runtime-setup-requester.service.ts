@@ -170,7 +170,7 @@ export class RuntimeSetupRequester {
         if (head.status === 'unsupported_platform') {
             return blocked(
                 'unsupported_platform',
-                `Environment setup reads the default branch from ${head.platform ?? 'the Git platform'}, which is not supported yet (GitHub only).`,
+                `Environment setup reads the default branch from ${head.platform ?? 'the Git platform'}, whose integration cannot read it.`,
                 base,
             );
         }
@@ -281,7 +281,7 @@ export class RuntimeSetupRequester {
                 return stop('git_unavailable', `The Git API did not answer the default branch head of ${m.fullName}; ask for the setup again.`);
             }
             if (head.status === 'unsupported_platform') {
-                return stop('unsupported_platform', `Environment setup reads the default branch of ${m.fullName} from ${head.platform ?? 'the Git platform'}, which is not supported yet (GitHub only).`);
+                return stop('unsupported_platform', `Environment setup reads the default branch of ${m.fullName} from ${head.platform ?? 'the Git platform'}, whose integration cannot read it.`);
             }
             if (head.status === 'not_found') return stop('no_ref', `${m.fullName} has no default branch head to build (empty repository or no access).`);
             let token: string;

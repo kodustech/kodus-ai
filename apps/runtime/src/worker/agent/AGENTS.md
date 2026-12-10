@@ -60,6 +60,7 @@ Imported by:
 - [`apps/runtime/src/worker`](../AGENTS.md)
 - [`apps/runtime/src/worker/canary`](../canary/AGENTS.md)
 - [`apps/runtime/src/worker/dbos`](../dbos/AGENTS.md)
+- [`apps/runtime/src/worker/env`](../env/AGENTS.md)
 - [`apps/runtime/src/worker/intent`](../intent/AGENTS.md)
 - [`apps/runtime/src/worker/run`](../run/AGENTS.md)
 - [`apps/runtime/src/worker/setup`](../setup/AGENTS.md)

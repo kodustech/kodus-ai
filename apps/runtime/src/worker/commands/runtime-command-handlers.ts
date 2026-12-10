@@ -84,7 +84,7 @@ export interface CommandHandlerDeps {
     publisher?: PublishRequester;
     prSessions?: Pick<PullRequestSessions, 'forget'>;
     /** The organization purge: without its store and releaser that command is not handled (the consumer dead-letters it). */
-    organizationPurge?: { store: OrganizationPurgeStore; releaser: ClaimReleaser; evidence: Pick<EvidenceStore, 'deletePrefix'> | null; cells?: CellDataPurger | null };
+    organizationPurge?: { store: OrganizationPurgeStore; releaser: ClaimReleaser; evidence: Pick<EvidenceStore, 'deletePrefix' | 'deleteSources'> | null; cells?: CellDataPurger | null };
     /** The suite engine: without it `runtime.suite.requested` is not handled (the consumer dead-letters it). */
     suites?: SuiteStarter;
     /** The suite runs a retry reads: with it and `suites`, `runtime.suite.retried` is handled too. */

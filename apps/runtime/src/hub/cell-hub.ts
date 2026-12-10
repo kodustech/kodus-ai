@@ -70,6 +70,11 @@ export interface CellHubOptions {
     /** What a sandbox that asks no size is admitted at on a cell whose hello names no sandboxSize (RUNTIME_SANDBOX_MEMORY_MB; default DEFAULT_SANDBOX_MEMORY_MB). */
     sandboxMemoryMb?: number;
     /**
+     * The Runtime bucket the source relay reads staged repository tarballs from (RUNTIME_EVIDENCE_STORE=s3, its prefix
+     * scopes a staged key). Absent: a claim whose repository comes from the hub (repoSource) is refused source_unavailable.
+     */
+    sourceStore?: { prefix: string };
+    /**
      * The shared image store (docs/runtime/shared-image-store.md): the grants and PR image rows, where a pool's store is
      * configured, and the provider for a config (undefined: this hub cannot serve it, so its pool's claims build as before).
      * Absent: no claim gets a grant.
@@ -113,6 +118,10 @@ export class CellHub {
     cellHoldsSecretClaim(cellId: string): Promise<boolean> {
         return this.store.cellHoldsSecretClaim(cellId);
     }
+    /** The source relay's admission: the object key of a repository of a claim this cell holds live, or null. */
+    claimSourceKey(cellId: string, claimId: string, repo: string): Promise<string | null> {
+        return this.store.claimSourceKey(cellId, claimId, repo);
+    }
 
     constructor(
         private readonly store: HubStore,
@@ -134,7 +143,7 @@ export class CellHub {
         this.imageStore = opts.imageStore
             ? new ImageStoreService({ ...opts.imageStore, claimState: async (id) => (await store.claim(id))?.state ?? null, claimOf: (id) => store.claim(id), sessionOf: (cellId) => store.session(cellId), metrics: this.hubMetrics, log: this.log, now })
             : undefined;
-        this.claims = new ClaimService(store, this.connections, metrics, this.hubMetrics, this.log, { readyTimeoutMs: opts.readyTimeoutMs, now, machineMinutes: opts.machineMinutes, secrets: opts.secrets, secretTokens: opts.secretTokens, sandboxMemoryMb: opts.sandboxMemoryMb, imageStore: this.imageStore, bootPhasesOf: (claimId, orgId) => this.progress.get(claimId, orgId)?.bootPhases });
+        this.claims = new ClaimService(store, this.connections, metrics, this.hubMetrics, this.log, { readyTimeoutMs: opts.readyTimeoutMs, now, machineMinutes: opts.machineMinutes, secrets: opts.secrets, secretTokens: opts.secretTokens, sandboxMemoryMb: opts.sandboxMemoryMb, imageStore: this.imageStore, bootPhasesOf: (claimId, orgId) => this.progress.get(claimId, orgId)?.bootPhases, ...(opts.sourceStore ? { sourceStore: opts.sourceStore } : {}) });
         this.images = new ClaimImageService(store, this.connections, metrics, now);
         if (opts.admission) {
             this.tickets = new TicketService(

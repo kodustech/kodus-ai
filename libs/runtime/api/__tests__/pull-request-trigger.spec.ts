@@ -630,9 +630,9 @@ describe('Runtime PR trigger (PR 2)', () => {
         const patIssuer = () =>
             new CodeManagementRepoTokenIssuer({ connectionIdFor: async () => 'conn', getTypeIntegration: async () => PlatformType.GITHUB } as any, {
                 issueRepositoryDownloadToken: async () => {
-                    throw new RepositoryDownloadTokenError('unsupported_auth', 'A repository download token needs a GitHub App installation');
+                    throw new RepositoryDownloadTokenError('unsupported_auth', 'No credential is stored for this connection');
                 },
-            });
+            }, { findRepositoryListings: async () => [{ integrationId: 'conn', repository: {} }] });
 
         it('a repository Kodus can no longer read (the GitHub App removed) answers that an admin must reconnect it', async () => {
             const s = await setup({ head: null, readAccess: 'denied', canWrite: true });
@@ -649,16 +649,16 @@ describe('Runtime PR trigger (PR 2)', () => {
             expect(await s.useCase.execute(comment())).toEqual({ action: 'skipped', reason: 'pr_not_found' });
         });
 
-        it('an organization connected with a personal access token is told Kody Proof cannot use it, and its PR pushes stop retrying', async () => {
+        it('a connection with no stored credential is told an admin must reconnect it, and its PR pushes stop retrying', async () => {
             const s = await setup({ canWrite: true, issuer: patIssuer(), settings: [rules({ mode: 'on_request' })] });
-            expect(await s.useCase.execute(comment())).toEqual({ action: 'skipped', reason: 'pat_connection' });
+            expect(await s.useCase.execute(comment())).toEqual({ action: 'skipped', reason: 'repository_unreachable' });
             expect(s.platform.comments).toHaveLength(1);
-            expect(s.platform.comments[0].body.split('\n')[0]).toContain('personal access token, which Kody Proof cannot use');
+            expect(s.platform.comments[0].body.split('\n')[0]).toContain('Kodus cannot reach this repository');
             expect(s.requested()).toEqual([]);
 
             // A push on the same connection decides the same refusal: dropped, never failed into the broker's retries.
             const push = await setup({ issuer: patIssuer() });
-            await expect(push.useCase.execute(event())).resolves.toEqual({ action: 'skipped', reason: 'pat_connection' });
+            await expect(push.useCase.execute(event())).resolves.toEqual({ action: 'skipped', reason: 'repository_unreachable' });
             expect(push.platform.comments).toEqual([]);
         });
 

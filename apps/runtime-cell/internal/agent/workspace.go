@@ -1,11 +1,15 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/checkout"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/hubsource"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/tarball"
 )
@@ -49,11 +53,17 @@ func (a *Agent) workspaceRoot(c *claims.Claim) string {
 }
 
 // claimTokens are every download token c was given: its own repository's
-// and each of claim.acquire repos'.
+// and each of claim.acquire repos'. A repository from the hub (repoSource)
+// has none.
 func claimTokens(acq protocol.ClaimAcquireBody) []string {
-	out := []string{acq.RepoToken}
+	var out []string
+	if acq.RepoToken != nil {
+		out = append(out, *acq.RepoToken)
+	}
 	for _, r := range acq.Repos {
-		out = append(out, r.RepoToken)
+		if r.RepoToken != nil {
+			out = append(out, *r.RepoToken)
+		}
 	}
 	return out
 }
@@ -68,16 +78,28 @@ func (p *preparation) fetchWorkspace(workDir, url string) error {
 		return blockerErr(protocol.BlockerKindPlatform, "workdir", err)
 	}
 	p.c.Log.Info("claim.workspace", "primary", p.ws.Primary, "repositories", len(p.ws.Members))
-	for _, m := range p.ws.Members {
+	for i := range p.ws.Members {
+		m := &p.ws.Members[i]
 		src := url
-		if !m.Primary {
+		if !m.Primary && !m.HubSource && m.LinkURL == "" {
 			var err error
-			if src, err = a.cfg.Repo(memberAcquire(p.acq, m)); err != nil {
+			if src, err = a.cfg.Repo(memberAcquire(p.acq, *m)); err != nil {
 				return blockerErr(protocol.BlockerKindPlatform, "repo_source", inRepository(m.Alias, err))
 			}
 		}
-		p.markFetched(m.Token)
-		st, err := tarball.FetchExtractRevoke(p.ctx, tarball.FetchOptions{URL: src, Token: m.Token, Dest: m.Dir, WorkDir: workDir, Extractor: a.cfg.Extractor, Revoker: a.cfg.Revoker})
+		var hub *hubRepo
+		if m.LinkURL != "" {
+			hub = &hubRepo{name: m.Alias, link: true}
+			if m.Primary {
+				hub.name = hubsource.PrimaryRepo
+			}
+		} else if m.HubSource {
+			hub = &hubRepo{name: m.Alias, sha256: m.SourceSHA256, size: m.SourceSize}
+			if m.Primary {
+				hub.name = hubsource.PrimaryRepo
+			}
+		}
+		st, err := p.fetchRepo(src, m.Token, hub, m.Dir, workDir)
 		if err != nil {
 			if refusedArchive(err) {
 				return blockerErr(protocol.BlockerKindToolchain, "repo_refused", inRepository(m.Alias, err))
@@ -97,6 +119,48 @@ func (p *preparation) logSkippedLinks(st tarball.Stats, alias string) {
 		return
 	}
 	p.c.Log.Warn("repo.links_skipped", "reason", "absolute_target", "repository", alias, "links", st.SkippedLinks)
+}
+
+// hubRepo is a repository whose code comes from the hub: its name there
+// (hubsource.PrimaryRepo or its alias) and the staged tarball's digest.
+type hubRepo struct {
+	name   string
+	sha256 string
+	size   int64
+	// link: the code comes from the forge's signed URL instead (repoSource
+	// "link"), downloaded since the preparation started (linksource.go).
+	link bool
+}
+
+// fetchRepo brings one repository into dest: from the hub when hub is set,
+// with no token, accept or revoke, the download checked against hub's digest
+// and tried once more on a transient failure; else from url with token,
+// which is revoked whatever happens. Both write the same temp file and
+// extract with the same extractor and limits.
+func (p *preparation) fetchRepo(url, token string, hub *hubRepo, dest, workDir string) (tarball.Stats, error) {
+	a := p.a
+	if hub != nil && hub.link {
+		return p.fetchLink(hub.name, dest)
+	}
+	if hub != nil {
+		if a.cfg.HubSource == nil {
+			return tarball.Stats{}, errors.New("hubsource: this cell does not download from the hub")
+		}
+		claimID := p.c.ID
+		return tarball.FetchExtract(p.ctx, tarball.HubFetchOptions{
+			Open:      func(ctx context.Context) (io.ReadCloser, error) { return a.cfg.HubSource.Open(ctx, claimID, hub.name) },
+			SHA256:    hub.sha256,
+			Size:      hub.size,
+			Dest:      dest,
+			WorkDir:   workDir,
+			Extractor: a.cfg.Extractor,
+			Retryable: hubsource.Retryable,
+			Cache:     a.cfg.SourceCache,
+			Log:       p.c.Log,
+		})
+	}
+	p.markFetched(token)
+	return tarball.FetchExtractRevoke(p.ctx, tarball.FetchOptions{URL: url, Token: token, Dest: dest, WorkDir: workDir, Extractor: a.cfg.Extractor, Revoker: a.cfg.Revoker})
 }
 
 func (p *preparation) markFetched(token string) {
@@ -129,7 +193,7 @@ func (p *preparation) revokeUnfetched() {
 // memberAcquire is the acquire RepoSource reads for one member: its
 // repository at its commit, everything else the claim's.
 func memberAcquire(acq protocol.ClaimAcquireBody, m checkout.Member) protocol.ClaimAcquireBody {
-	acq.Repo, acq.Sha, acq.RepoToken, acq.Repos = m.Repo, m.SHA, "", nil
+	acq.Repo, acq.Sha, acq.RepoToken, acq.RepoSource, acq.Repos = m.Repo, m.SHA, nil, nil, nil
 	return acq
 }
 

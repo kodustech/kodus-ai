@@ -293,7 +293,7 @@ func TestFirecrackerKodusAIRunThroughTheHubProtocol(t *testing.T) {
 		t.Helper()
 		body := &protocol.ClaimAcquireBody{
 			Repo:  protocol.RepoRef{Provider: protocol.GitProviderGithub, FullName: "o/demo-kodus-ai", APIBase: git.URL},
-			OrgID: orgID, EnvironmentID: envID, ImageID: "latest", Side: side, Sha: sha, Consumer: consumer, RepoToken: "ghs_e2e",
+			OrgID: orgID, EnvironmentID: envID, ImageID: "latest", Side: side, Sha: sha, Consumer: consumer, RepoToken: ptr("ghs_e2e"),
 			Expose: []protocol.Expose{
 				{Service: "api", Port: 3001, Kind: protocol.ExposeKindHTTP},
 				{Service: "webhooks", Port: 3332, Kind: protocol.ExposeKindHTTP},

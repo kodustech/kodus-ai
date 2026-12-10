@@ -10,11 +10,17 @@ export const RUNTIME_RECONCILED_HEAD_STORE = Symbol.for('RuntimeApi.ReconciledHe
 
 /**
  * The platforms whose webhook handler writes Runtime pull request events
- * (githubPullRequest.handler.ts only). On any other platform no webhook ever
+ * (each platform's pull request handler, through runtime-webhook-events.ts). On any other platform no webhook ever
  * starts a Run, so there is no lost webhook to make up for: reconciling there
  * would turn the reconciler into the trigger itself.
  */
-export const RECONCILED_PLATFORMS: readonly PlatformType[] = [PlatformType.GITHUB];
+export const RECONCILED_PLATFORMS: readonly PlatformType[] = [
+    PlatformType.GITHUB,
+    PlatformType.GITLAB,
+    PlatformType.AZURE_REPOS,
+    PlatformType.BITBUCKET,
+    PlatformType.FORGEJO,
+];
 
 export interface WebhookReconcilerConfig {
     /** Off unless API_RUNTIME_WEBHOOK_RECONCILER_ENABLED=true. */

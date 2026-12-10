@@ -52,6 +52,24 @@ describe('OrganizationPurgeRequestedHandler', () => {
         expect(purge.cordoned).toEqual(['org-a']);
     });
 
+    it("deletes the organization's staged source tarballs after its evidence, and a failure retries before any row goes", async () => {
+        const { projection, purge, engine, releaser } = setup();
+        const order: string[] = [];
+        const evidence = {
+            deletePrefix: jest.fn(async (p: string) => (order.push(`evidence:${p}`), 0)),
+            deleteSources: jest.fn(async (org: string) => (order.push(`sources:${org}`), 3)),
+        };
+        purge.rows.set('org-a', { runtime_runs: 1 });
+        await new OrganizationPurgeRequestedHandler(engine, projection, purge, releaser, evidence).handle(command());
+        expect(order).toEqual(['evidence:org-a/', 'sources:org-a']);
+        expect(purge.rows.get('org-a')).toBeUndefined();
+
+        purge.rows.set('org-a', { runtime_runs: 1 });
+        evidence.deleteSources.mockRejectedValueOnce(new Error('s3 delete_objects failed: 503'));
+        await expect(new OrganizationPurgeRequestedHandler(engine, projection, purge, releaser, evidence).handle(command())).rejects.toThrow('503');
+        expect(purge.rows.get('org-a')).toEqual({ runtime_runs: 1 });
+    });
+
     it('cancels the live Runs of the organization only and releases its claims, then deletes in the same delivery once they ended', async () => {
         const { projection, purge, handler, released, stopped } = setup();
         await projection.upsert('run-a', live('run-a', 'org-a'));
@@ -177,7 +195,7 @@ describe('OrganizationPurgeRequestedHandler', () => {
         purge.rows.set('org-a', { runtime_runs: 2, runtime_run_events: 7 });
         await handler.handle(command());
         expect(logs).toEqual([
-            { msg: 'organization_purge.done', organizationId: 'org-a', reason: 'organization_deleted', rows: 9, tables: { runtime_runs: 2, runtime_run_events: 7 }, evidenceObjects: 1, poolsCordoned: 1, hostsKept: 0, cellsPurged: 0 },
+            { msg: 'organization_purge.done', organizationId: 'org-a', reason: 'organization_deleted', rows: 9, tables: { runtime_runs: 2, runtime_run_events: 7 }, evidenceObjects: 1, sourceObjects: 0, poolsCordoned: 1, hostsKept: 0, cellsPurged: 0 },
         ]);
     });
 

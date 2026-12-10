@@ -85,10 +85,24 @@ func plainSegment(s string) bool {
 // that does not keep them: the token stays valid, so the claim fails (S-05).
 var ErrPersonalToken = errors.New("gitsource: the download token is a personal access token: it cannot be revoked, and only a dev cell accepts one")
 
+// ErrSourceTicket is Accepts' answer for a product source ticket
+// (kodus-source:...) handed to the cell as a download token, which only a
+// worker older than the hub source path does: the ticket is the product's,
+// never a forge credential, so it is never sent to the forge.
+var ErrSourceTicket = errors.New("gitsource: the download token is a product source ticket, not a forge token: the code of this claim comes from the hub")
+
+// sourceTicket is a product source ticket (the worker turns it into
+// repoSource "hub"; it must never reach a forge).
+func sourceTicket(token string) bool { return strings.HasPrefix(token, "kodus-source:") }
+
 // Accepts refuses, before the download, a token this cell must not hold: a
-// personal access or user OAuth token on a cell that does not keep them
-// (ErrPersonalToken). It is never sent anywhere.
+// product source ticket on any cell (ErrSourceTicket), and a personal access
+// or user OAuth token on a cell that does not keep them (ErrPersonalToken).
+// It is never sent anywhere.
 func (g GitHub) Accepts(token string) error {
+	if sourceTicket(token) {
+		return ErrSourceTicket
+	}
 	if personalToken(token) && !g.KeepPersonalTokens {
 		return ErrPersonalToken
 	}
@@ -99,8 +113,13 @@ func (g GitHub) Accepts(token string) error {
 // (the token revokes itself; a 401 means it is already gone). Personal access
 // and user OAuth tokens cannot be revoked via /installation/token and are
 // never sent: a dev cell (KeepPersonalTokens) leaves them alone, any other
-// cell answers ErrPersonalToken, so the claim fails.
+// cell answers ErrPersonalToken, so the claim fails. A product source ticket
+// is not the forge's to revoke and is never sent either (Accepts already
+// failed its download).
 func (g GitHub) Revoke(ctx context.Context, token string) error {
+	if sourceTicket(token) {
+		return nil
+	}
 	if personalToken(token) {
 		return g.Accepts(token)
 	}

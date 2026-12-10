@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -75,6 +76,13 @@ type ObserverFactory func(ctx context.Context, c ClaimInfo, targets []observer.T
 // RepoSource gives the tarball URL of the claim's environment at its SHA.
 type RepoSource func(acq protocol.ClaimAcquireBody) (string, error)
 
+// HubSource streams the commit's tarball the hub holds for a claim's
+// repository (hubsource.PrimaryRepo or the alias), for claim.acquire
+// repoSource "hub": no token reaches the cell for it.
+type HubSource interface {
+	Open(ctx context.Context, claimID, repo string) (io.ReadCloser, error)
+}
+
 // ClaimKeyer is a transport that needs per-claim keys (SSH): it returns the
 // user-data that gives the workload its keys, and forgets them on release.
 type ClaimKeyer interface {
@@ -124,7 +132,13 @@ type Config struct {
 	// VaultRelay: this cell reaches OpenBao through the hub (RUNTIME_OPENBAO_VIA_HUB, the injector's
 	// -openbao-via-hub); its hello names vaultRelay.
 	VaultRelay bool
-	CellID     string
+	// SourceCache keeps hub archives on the host by the digest the hub sent,
+	// so one commit is downloaded once per host (internal/sourcecache); nil:
+	// every hub fetch downloads.
+	SourceCache tarball.SourceCache
+	// HubSource downloads a claim's code from the hub (feature hubSource); nil: the hello does not name it.
+	HubSource HubSource
+	CellID    string
 	// Host is what a microVM cell found of its KVM host (SMT, KSM, swap,
 	// CPU mitigations, microcode, policy), sent in heartbeats to a hub that
 	// accepts hostHardening; nil: no such report.

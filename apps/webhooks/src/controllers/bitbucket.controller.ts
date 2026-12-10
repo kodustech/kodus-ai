@@ -36,6 +36,12 @@ export class BitbucketController {
             'pr:comment:added',
             'pr:merged',
             'pr:declined',
+
+            // Kody Runtime only (the handler drops them where it is off):
+            // new commits on a Data Center PR, and pushes on either.
+            'pr:from_ref_updated',
+            'repo:push',
+            'repo:refs_changed',
         ];
         if (!supportedEvents.includes(event)) {
             return res
@@ -46,7 +52,9 @@ export class BitbucketController {
         res.status(HttpStatus.OK).send('Webhook received');
 
         setImmediate(() => {
-            const isDataCenterEvent = event.startsWith('pr:');
+            // `repo:refs_changed` is Data Center's push; Cloud's is `repo:push`.
+            const isDataCenterEvent =
+                event.startsWith('pr:') || event === 'repo:refs_changed';
 
             void this.enqueueWebhookUseCase
                 .execute({
