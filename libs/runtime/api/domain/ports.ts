@@ -444,7 +444,7 @@ export type DefaultBranchHead =
     | { status: 'ok'; branch: string; sha: string }
     /** The repository or its default branch is not there (an empty repo). */
     | { status: 'not_found' }
-    /** The platform integration has no way to read it yet (GitHub only today). */
+    /** The platform integration has no way to read it (no getDefaultBranchHead). */
     | { status: 'unsupported_platform'; platform: string | null };
 
 /** Download token for one repo, contents:read, 1 h (ADR-002, ADR-052); never the cached installation token. */

@@ -84,8 +84,8 @@ async function connectionOf(codeManagement: GitConnection, listings: RepositoryL
  * An org connected with a PAT gets a source ticket instead (`run/source-ticket.ts`):
  * the PAT is not narrowed to one repository, so it never leaves the product,
  * and the worker redeems the ticket at POST /internal/runtime/source-tarball.
- * GitHub only for now; the other platforms answer 503 until each has its own
- * one-repo read-only token.
+ * GitLab, Azure Repos, Bitbucket and Forgejo always get a ticket: none of
+ * them mints a one-repository read-only token from the stored credential.
  */
 @Injectable()
 export class CodeManagementRepoTokenIssuer implements RuntimeRepoTokenIssuer {
