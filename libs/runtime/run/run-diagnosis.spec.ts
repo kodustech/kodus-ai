@@ -1,0 +1,94 @@
+import { diagnoseRun, DIAGNOSIS_HOST_FAILURES, type RunDiagnosisInput } from './run-diagnosis';
+import { ReportDiagnosisSchema } from './run-report';
+
+const base = (over: Partial<RunDiagnosisInput>): RunDiagnosisInput => ({ state: 'no_regressions', requestedAt: '2026-01-01T00:00:00.000Z', ...over });
+const host = (reason: string): RunDiagnosisInput =>
+    base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: 'The host for this Run could not be started', errorLine: `the host of pool p for this Run could not be started (${reason}); run it again` } });
+
+describe('diagnoseRun', () => {
+    it('says a tested Run was tested, with its phases', () => {
+        const d = diagnoseRun(base({ capacityWaitMs: 60_000, bootMs: 300_000, bootingAt: '2026-01-01T00:01:00.000Z', phaseMs: { boot: 100_000, apply: 200_000 }, bootTiming: { base: { buildMs: 40_000 }, pr: { buildMs: 150_000 } }, endedAt: '2026-01-01T00:10:00.000Z' }));
+        expect(d.cause).toBe('tested');
+        expect(d.verdict).toMatch(/no regression/i);
+        expect(d.phases).toEqual({ queueMs: 60_000, hostBootMs: 110_000, buildMs: 190_000, proofMs: 240_000 });
+    });
+
+    it('explains a partly tested Run that lacked a login and says how to fix it', () => {
+        const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }] }));
+        expect(d.cause).toBe('not_authenticated');
+        expect(d.fix).toContain('roles:');
+        expect(d.fix).toContain('probe-roles');
+    });
+
+    it('explains a partly tested Run whose browser probes could not play, with the cause the cell named and its fix', () => {
+        const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'browser_not_played', browserRefusal: 'foreign_host' }] }));
+        expect(d.cause).toBe('browser_not_played');
+        expect(d.causeText).toContain('not part of this environment');
+        expect(d.fix).toContain('recipe');
+        expect(ReportDiagnosisSchema.safeParse(d).success).toBe(true);
+        // A login wall and a browser cause together: the login wall (the developer's own fix) stays first.
+        const both = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'browser_not_played', browserRefusal: 'redirect' }, { reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }] }));
+        expect(both.cause).toBe('not_authenticated');
+    });
+
+    it('explains a partly tested Run whose probe Kody could not prepare and never sent, with what it could not prepare', () => {
+        const why = 'login password (E2E_PASSWORD of web) is shorter than 8 characters: too short to mask in an answer without damaging it';
+        const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'probe_not_sent', probeNotSent: why }] }));
+        expect(d.cause).toBe('probe_not_sent');
+        expect(d.causeText).toBe(`Kody could not prepare a check, so it never sent it: ${why}`);
+        expect(d.fix).toContain('recipe');
+        expect(ReportDiagnosisSchema.safeParse(d).success).toBe(true);
+        // The longest text the report carries still fits the diagnosis.
+        expect(ReportDiagnosisSchema.safeParse(diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'probe_not_sent', probeNotSent: 'x'.repeat(300) }] }))).success).toBe(true);
+    });
+
+    it('explains a partly tested Run with no named cause', () => {
+        expect(diagnoseRun(base({ state: 'partly_tested' })).cause).toBe('partly_tested');
+    });
+
+    it('explains a capacity timeout', () => {
+        const d = diagnoseRun(base({ state: 'timed_out', timeoutCause: 'capacity', capacityWaitMs: 1_800_000 }));
+        expect(d.cause).toBe('capacity_timeout');
+        expect(d.causeText).toMatch(/30 minutes/);
+    });
+
+    it.each(DIAGNOSIS_HOST_FAILURES)('names the host failure %s with its own cause and fix', (reason) => {
+        const d = diagnoseRun(host(reason));
+        expect(d.cause).toBe(`host_${reason}`);
+        expect(d.fix.length).toBeGreaterThan(10);
+    });
+
+    it('treats an unknown host reason as a generic host failure', () => {
+        expect(diagnoseRun(host('something_new')).cause).toBe('host_unavailable');
+    });
+
+    it('explains a failed setup', () => {
+        const d = diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: 'x', errorLine: "the environment's setup failed: the template ended failed" } }));
+        expect(d.cause).toBe('setup_failed');
+    });
+
+    it('explains a build that failed to boot with the blocker title', () => {
+        const d = diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'build:x', title: 'A build step failed' } }));
+        expect(d.cause).toBe('boot_failed');
+        expect(d.causeText).toContain('A build step failed');
+    });
+
+    it('flags a slow build whose cache import errored', () => {
+        const d = diagnoseRun(base({ phaseMs: { boot: 60_000, apply: 660_000 }, bootTiming: { pr: { buildMs: 650_000 } }, buildCache: [{ side: 'pr', imported: 'error', exported: 'landed' }] }));
+        expect(d.cause).toBe('tested');
+        expect(d.notes.map((n) => n.code)).toEqual(expect.arrayContaining(['cache_import_error']));
+        expect(d.notes[0].cause).toMatch(/11 minutes/);
+    });
+
+    it('explains a cancelled Run', () => {
+        expect(diagnoseRun(base({ state: 'cancelled' })).cause).toBe('cancelled');
+    });
+    it.each([
+        ['a boot error line far past the report bound', base({ state: 'could_not_boot', bootFailure: { signature: 'build_failed', title: 'A build step failed', errorLine: 'x'.repeat(5000) } })],
+        ['five long denied egress hosts', base({ state: 'partly_tested', prEgressDenied: { hosts: Array.from({ length: 5 }, (_, n) => `${'h'.repeat(240)}${n}.example`) } })],
+        ['a long internal error cause', base({ state: 'errored', errorCause: 'e'.repeat(2000) })],
+        ['a fractional wait past a day', base({ state: 'timed_out', timeoutCause: 'capacity', capacityWaitMs: 90_000_000.5, bootingAt: '2026-01-01T00:00:00.000Z', bootMs: 0.5, endedAt: '2026-01-03T00:00:00.000Z' })],
+    ])('always fits the report schema: %s', (_name, input) => {
+        expect(ReportDiagnosisSchema.safeParse(diagnoseRun(input)).success).toBe(true);
+    });
+});

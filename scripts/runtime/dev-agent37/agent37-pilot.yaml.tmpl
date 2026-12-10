@@ -1,0 +1,66 @@
+# Pilot pool: Runs on agent37 hosts whose cell base was built WITHOUT -dev (docs/runtime/pilot-runbook.md "Pilot cells (no -dev)"):
+# scripts/runtime/dev-agent37/build-cell-base.sh --name <base> without --dev. Not rendered by dev-up.sh: render by hand,
+# replacing @@PILOT_CELL_BASE@@, @@ORGS@@ (uuids, comma and space separated) and @@HUB_HOST@@ (the host of the hub's
+# RUNTIME_FLEET_HUB_PUBLIC_URL: a public name or IPv4, lowercase, no port), then `runtime-fleet apply -f` it.
+# Same sizes, limits and network allow list as agent37-dev (each entry's reason is there; change both); only the class
+# base and the names differ. The pilot has no image store: add its host to the list when it gets one.
+kind: HostClass
+name: agent37-4x32-cell-pilot
+provider: agent37
+agent37:
+  size: 4x32
+  diskGb: 100
+  region: us
+  ttlSeconds: 7200
+  deleteAfterSleepSeconds: 3600
+  base: @@PILOT_CELL_BASE@@
+  network:
+    allow:
+      - @@HUB_HOST@@
+      - 1.1.1.1
+      - registry-1.docker.io
+      - auth.docker.io
+      - production.cloudfront.docker.com
+      - production.cloudflare.docker.com
+      - docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com
+      - docker-images-prod.s3.amazonaws.com
+      - docker-images-prod.s3.dualstack.us-east-1.amazonaws.com
+      - api.github.com
+      - codeload.github.com
+      - github.com
+      - objects.githubusercontent.com
+      - release-assets.githubusercontent.com
+      - registry.npmjs.org
+      - pypi.org
+      - files.pythonhosted.org
+      - proxy.golang.org
+      - sum.golang.org
+      - storage.googleapis.com
+      - binaries.prisma.sh
+      - cdn.cypress.io
+      - fastdl.mongodb.org
+      - deb.debian.org
+      - security.debian.org
+      - archive.ubuntu.com
+      - security.ubuntu.com
+      - ports.ubuntu.com
+      - dl-cdn.alpinelinux.org
+---
+kind: HostPool
+name: agent37-pilot
+scope: kodus
+provider: agent37
+hostClass: agent37-4x32-cell-pilot
+lifecycle: perRun
+labels:
+  backend: docker-gvisor
+  isolation: sandboxed-container
+  arch: x86_64
+  tenancy: run
+weight: 100
+admission: { allowOrgs: [@@ORGS@@] }
+# As the dev pool: an agent37 host that has not registered after 3 min is replaced (dev 2026-12-04).
+perRun: { registrationTimeoutSeconds: 180, maxRunMinutes: 120, warm: { perEnvironment: 1, idleMinutes: 30, maxHosts: 1 } }
+health: { maxConsecutiveFailures: 3 }
+# 4 vCPU / 32 GB ($0.0877/h) + 100 GB disk ($0.09/GB/month)
+price: { usdPerHostHour: 0.10, source: list }

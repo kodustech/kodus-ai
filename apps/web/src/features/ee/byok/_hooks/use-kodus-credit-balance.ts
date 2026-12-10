@@ -129,4 +129,4 @@ export const useKodusCreditBalance = (): KodusCreditBalanceView => {
 };
 
 /** The wallet's home: the Kodus provider card on the BYOK page. */
-export const KODUS_CREDITS_PATH = "/byok#kodus";
+export const KODUS_CREDITS_PATH = "/settings/subscription#balance";

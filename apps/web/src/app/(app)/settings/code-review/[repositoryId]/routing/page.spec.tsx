@@ -23,6 +23,9 @@ let mockUltraReview = true;
 let mockTeam: string | undefined = "team";
 let mockDirectory: string | undefined;
 let mockCanEdit = true;
+let mockCanRead = true;
+let mockRuntimeReleased = false;
+let mockRuntimePreview = false;
 let mockOrgEdit = true;
 let mockOrgRead = true;
 let mockOrgUpdate = false;
@@ -99,6 +102,8 @@ const mockReadStatus = jest.fn();
 const mockReadModels = jest.fn();
 const mockPush = jest.fn();
 const mockRefresh = jest.fn();
+const mockRuntimeEnvironments = jest.fn();
+const mockRuntimeSettings = jest.fn();
 const originalStatus = JSON.parse(JSON.stringify(mockStatus));
 let mockByok: BYOKConfig;
 jest.mock("src/core/utils/reactQuery", () => ({
@@ -132,7 +137,11 @@ jest.mock("src/app/(app)/settings/_components/context", () => ({
     useCodeReviewConfig: () => mockConfig,
     useInitialTeamId: () => "team",
     // The deep scan's routing row shows only inside its alpha.
-    useFeatureFlags: () => ({ deepScan: false, ultraReview: mockUltraReview }),
+    useFeatureFlags: () => ({
+        deepScan: false,
+        kodyRuntime: mockRuntimeReleased,
+        ultraReview: mockUltraReview,
+    }),
     useCodeReviewModelData: () => ({
         llmConfigStatus: mockStatus,
         hasConnectedProvider: mockStatus.byok.configured,
@@ -140,6 +149,16 @@ jest.mock("src/app/(app)/settings/_components/context", () => ({
         isCheckingProvider: mockProviderChecking,
         byokModels: [],
     }),
+}));
+jest.mock("@components/runtime/repository-runtime-settings", () => ({
+    RuntimeRoutingSection: ({ repositoryId }: { repositoryId: string }) => (
+        <div>scope {repositoryId}</div>
+    ),
+}));
+jest.mock("@services/runtime/queries", () => ({
+    runtimeKeys: { all: ["runtime"] },
+    useRuntimeEnvironments: () => mockRuntimeEnvironments(),
+    useRuntimeSettings: () => mockRuntimeSettings(),
 }));
 jest.mock("@services/permissions/hooks", () => ({
     usePermission: (action: string, resource: string) =>
@@ -149,7 +168,9 @@ jest.mock("@services/permissions/hooks", () => ({
                 : action === "create"
                   ? mockOrgEdit
                   : mockOrgUpdate
-            : mockCanEdit,
+            : action === "read"
+              ? mockCanRead
+              : mockCanEdit,
 }));
 jest.mock(
     "src/features/ee/subscription/_providers/subscription-context",
@@ -171,6 +192,8 @@ jest.mock("../../_components/centralized-config-readonly-alert", () => ({
 }));
 jest.mock("next/navigation", () => ({
     useRouter: () => ({ push: mockPush, refresh: mockRefresh }),
+    useSearchParams: () =>
+        new URLSearchParams(mockRuntimePreview ? "previewRuntimePolicy=b" : ""),
     redirect: (href: string) => {
         throw new Error(`REDIRECT:${href}`);
     },
@@ -233,6 +256,14 @@ beforeEach(() => {
     mockUltraReview = true;
     mockDirectory = undefined;
     mockCanEdit = true;
+    mockCanRead = true;
+    mockRuntimeReleased = false;
+    mockRuntimePreview = false;
+    sessionStorage.clear();
+    mockRuntimeEnvironments.mockReset().mockReturnValue({ data: [] });
+    mockRuntimeSettings
+        .mockReset()
+        .mockReturnValue({ data: { repositories: [] } });
     mockOrgEdit = true;
     mockOrgRead = true;
     mockOrgUpdate = false;
@@ -272,9 +303,15 @@ beforeAll(() => {
     HTMLElement.prototype.scrollIntoView = jest.fn();
 });
 
-it("shows one configured mode for all PRs when risk is off, with organization defaults above it", async () => {
+it("shows one configured mode for all PRs when risk is off, before organization models", async () => {
     mount(false);
     await screen.findByRole("combobox", { name: "Default model" });
+    const models = screen.getByRole("region", { name: "Models" });
+    const review = screen.getByRole("region", { name: "Review mode" });
+    expect(
+        review.compareDocumentPosition(models) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "All PRs" })).toHaveTextContent(
         "Balanced",
     );
@@ -781,13 +818,16 @@ it("shows the environment fallback when risk resolution has no BYOK slot", async
     mockStatus.env = { configured: true, model: "environment-risk-model" };
     mount(true);
     const organization = screen.getByRole("region", {
-        name: "Organization models",
+        name: "Models",
     });
+    const riskModelRow = within(organization)
+        .getByText("Risk assessment")
+        .closest("div")!;
     expect(
-        await within(organization).findByText("Environment Risk Model"),
+        within(riskModelRow).getByText("Environment Risk Model"),
     ).toBeVisible();
     expect(
-        within(organization).queryByText("Uses default model"),
+        within(riskModelRow).queryByText("Uses default model"),
     ).not.toBeInTheDocument();
 });
 
@@ -823,6 +863,75 @@ it.each([
         ).toHaveTextContent("Heavy");
     },
 );
+
+describe("the Proof section", () => {
+    it("is kept out of Code Review Routing (managed under Proof Settings)", async () => {
+        mockRuntimeReleased = true;
+        mount(false);
+        await screen.findByRole("combobox", { name: "Default model" });
+        expect(
+            screen.queryByRole("region", { name: "Proof" }),
+        ).not.toBeInTheDocument();
+    });
+
+    it("shows the destination's primary repository policy in General", () => {
+        mockRuntimeReleased = true;
+        mockRepo = "repo-1";
+        mockRuntimeEnvironments.mockReturnValue({
+            data: [
+                {
+                    environmentId: "shared",
+                    managed: true,
+                    repositoryId: "repo-2",
+                    repositoryName: "acme/shop",
+                    repositories: [
+                        {
+                            repositoryId: "repo-1",
+                            role: "member",
+                            triggers: true,
+                        },
+                    ],
+                },
+                {
+                    environmentId: "disabled",
+                    managed: true,
+                    repositoryId: "repo-3",
+                    repositoryName: "acme/disabled",
+                    repositories: [
+                        {
+                            repositoryId: "repo-1",
+                            role: "member",
+                            triggers: false,
+                        },
+                    ],
+                },
+            ],
+        });
+        mockRuntimeSettings.mockReturnValue({
+            data: {
+                repositories: [
+                    { repositoryId: "repo-1", mode: "off" },
+                    { repositoryId: "repo-2", mode: "on_request" },
+                    { repositoryId: "repo-3", mode: "rules" },
+                ],
+            },
+        });
+        mount(false, true);
+        expect(screen.getByText("Proof").parentElement).toHaveTextContent(
+            "On request shop",
+        );
+        expect(screen.queryByText("disabled")).not.toBeInTheDocument();
+    });
+
+    it("shows Off in General when no environment accepts the repository's PRs", () => {
+        mockRuntimeReleased = true;
+        mockRepo = "repo-1";
+        mount(false, true);
+        expect(screen.getByText("Proof").parentElement).toHaveTextContent(
+            "Off No environments enabled",
+        );
+    });
+});
 
 describe("Ultra review mode", () => {
     it("is offered only once the three Ultra models are set", async () => {

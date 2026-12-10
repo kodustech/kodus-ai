@@ -1,6 +1,7 @@
 #!/usr/bin/env -S node --experimental-strip-types
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { matrixJUnit, scenarioIds } from "../lib/matrix-junit.js";
+import { mkdirSync, existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { resolveScenarios } from "../scenarios/index.js";
 import { llmPreflight, describeLlmPreflight } from "../lib/llm-preflight.js";
@@ -34,12 +35,15 @@ interface MatrixFile {
 
 function parseArgs(): {
     matrixPath: string;
+    junit?: string;
+    selected?: string[];
     targetFilter?: Target;
     dryRun: boolean;
     skipMissingTokens: boolean;
     validate: boolean;
 } {
     const args = process.argv.slice(2);
+    const selected: string[] = [];
     const positional: string[] = [];
     const flags: Record<string, string | boolean> = {};
     // Flags that take no value — treat them as booleans even if a positional
@@ -50,6 +54,13 @@ function parseArgs(): {
         const a = args[i];
         if (a.startsWith("--")) {
             const key = a.slice(2);
+            if (key === 'scenarios') {
+                const start = i;
+                while (args[i+1] && !args[i+1].startsWith('--')) selected.push(args[++i]);
+                if (i === start) throw new Error('--scenarios requires scenario IDs or paths');
+                continue;
+            }
+            if (key === 'junit' && (!args[i+1] || args[i+1].startsWith('--'))) throw new Error('--junit requires a path');
             const next = args[i + 1];
             if (!booleanFlags.has(key) && next && !next.startsWith("--")) {
                 flags[key] = next;
@@ -64,11 +75,13 @@ function parseArgs(): {
     const matrixPath = (flags.matrix as string) ?? positional[0];
     if (!matrixPath) {
         console.error(
-            "usage: run-matrix <matrix.yml> [--target cloud|self-hosted] [--dry-run] [--skip-missing-tokens] [--validate]",
+            "usage: run-matrix <matrix.yml> [--target cloud|self-hosted] [--scenarios <ids or paths>] [--junit <path>] [--dry-run] [--skip-missing-tokens] [--validate]",
         );
         process.exit(2);
     }
     return {
+        selected: selected.length ? scenarioIds(selected) : undefined,
+        junit: flags.junit as string | undefined,
         matrixPath: resolve(matrixPath),
         targetFilter: flags.target as Target | undefined,
         dryRun: Boolean(flags["dry-run"]),
@@ -176,7 +189,7 @@ function missingScenarioRequirements(scenarioId: string): string[] {
 }
 
 async function main() {
-    const { matrixPath, targetFilter, dryRun, skipMissingTokens, validate } =
+    const { matrixPath, selected, junit, targetFilter, dryRun, skipMissingTokens, validate } =
         parseArgs();
     const raw = readFileSync(matrixPath, "utf8");
     const matrix = parseYaml(raw) as MatrixFile;
@@ -186,6 +199,12 @@ async function main() {
         ? matrix.cells.filter((c) => c.target === targetFilter)
         : matrix.cells;
 
+    if (selected) {
+        for (const id of selected) if (!scenarios.some(s => s.id === id)) throw new Error(`Scenario outside matrix: ${id}`);
+        scenarios = scenarios.filter(s => selected.includes(s.id));
+        cells = cells.filter(c => scenarios.some(s => appliesToCell(s, c)));
+        if (!cells.length) throw new Error('No matrix cells apply to the selected scenarios');
+    }
     // ---- Config validation (cheap, no provisioning) ----------------------
     // A cell whose appliesTo excludes every scenario has nothing to run. That
     // is a matrix CONFIG error, not a test result — but until now the only way
@@ -420,6 +439,10 @@ async function main() {
 
     const artifactDir = `${process.cwd()}/evidence/${runId}`;
     writeAll(artifactDir, bundle);
+    if (junit) {
+        mkdirSync(dirname(junit), { recursive: true });
+        writeFileSync(junit, matrixJUnit(allResults));
+    }
 
     const summary = summarize(bundle);
     const preSkippedNote =

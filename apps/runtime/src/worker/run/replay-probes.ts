@@ -1,0 +1,445 @@
+import { coveredEntryPoint, diffRefOf } from '@libs/runtime/entry-points';
+import { exercisedOf } from '@libs/runtime/probe/exercised';
+import {
+    baseUnstableFields,
+    browserStepKindsOf,
+    decideIntendedChange,
+    leafSpelledByDiff,
+    decideNewEndpoint,
+    decideNewQueryParam,
+    decideDescribedAdditions,
+    decideDescribedRefusal,
+    browserIntentChecksFor,
+    decideBrowserIntent,
+    decideStatedIntent,
+    leavesOfFinding,
+    sameHttpRequest,
+    statedIntentChecksFor,
+    NORMALIZER_VERSION,
+    probeKeyOf,
+    StabilityRecord,
+    stabilityPolicyFor,
+    type StatedIntentCheck,
+    type StatedIntentResult,
+} from '@libs/runtime/gate';
+import type { IntentProbe } from '@libs/runtime/contracts/run-plan';
+import type { Probe } from '@libs/runtime/probe';
+import { ProbeVerdict } from '@libs/runtime/run';
+import type { LeafChangeSet } from '@libs/runtime/run/leaf-changes';
+import { redactPatterns } from '@libs/runtime/redaction';
+
+import { redactCanaries } from '../canary/canary';
+import type { StabilityOutcome } from './ports';
+import { browserRefusalOf } from './probe-fields';
+import { probeProofOf } from './probe-proof';
+import { exitedNoteOf } from './unreachable';
+import { replayProbe, type RoundOut } from './replay';
+import {
+    givenWithRunIdentity,
+    skewedByIdentity,
+    usesRunIdentity,
+    withRunIdentity,
+} from './run-identity';
+import { playKeptChecks } from './kept-checks';
+import { entryPointsWithRoutes } from './report';
+import { phase, routeFilesOf, runEvidence } from './run-helpers';
+import type { ReadySides, RunScope, TestedRun } from './run-orchestrator';
+
+// The replay of a Run's probes, moved out of run-orchestrator.ts without a change: the planned probes, the repository's
+// kept checks and the intent probes. Step names and their order are the replay's identity (DBOS). The unreachable cutoff adds the step
+// `uncovered:unreachable` (run-orchestrator.ts) and makes a Run's later steps depend on it, so this release needs a new RUNTIME_RELEASE_VERSION
+// (docs/runtime/run-path.md, section 5).
+
+/** An undecided probe says which side's service exited after its reset, with its code (unreachable.ts); a decided one says what it decided. */
+const reasonNamingExit = (reason: string, verdict: string, steps: Parameters<typeof exitedNoteOf>[0], clean: (text: string) => string): string => {
+    const note = verdict === 'inconclusive' ? exitedNoteOf(steps, clean) : undefined;
+    return note ? `${note}; ${reason}` : reason;
+};
+
+const withFirstBaseRound = (out: RoundOut | undefined) => (out ? { firstBaseRound: out } : {});
+
+/** A probe's first base round played ahead, when it ran on the claim, image and snapshot the replay uses. */
+function firstBaseRoundOf(run: RunScope, ready: ReadySides, index: number): RoundOut | undefined {
+    const ahead = run.firstBaseRounds;
+    if (!ahead || ahead.claimId !== ready.base.claimId || ahead.imageId !== ready.pinnedImageId || ahead.roundSnapshotId !== ready.rounds.base) return undefined;
+    return ahead.rounds[index];
+}
+
+/** Each planned probe on both sides, in plan order: its gate decision, and what it covered from the observer's request log. */
+export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRun, behavior: TestedRun['entryPoints'], securityOf: (claimId: string) => Promise<string | undefined>): Promise<void> {
+    const { deps, req, canaries, ctx } = run;
+    const { plan } = t;
+    await phase(deps, req, 'replay', {
+        probes: plan.probes.length,
+        explored: plan.explored,
+        exploreFailed: run.tally.exploreFailed,
+        viaRoutes: plan.probes.filter((p) => p.via).length,
+        cannotProve: plan.cannotProve.length,
+    });
+    ctx.steps = t.allSteps;
+    // A changed file with no route of its own is tested through the route the agent says reaches it.
+    t.verdictEntryPoints = entryPointsWithRoutes(behavior.map((e) => e.id), plan.probes);
+    const diffRefFor = (entryPoint: string, via: string | undefined): Pick<ProbeVerdict, 'diffRef'> => {
+        const diffRef = diffRefOf({ entryPoint, via, entryPoints: t.entryPoints, files: req.diff });
+        return diffRef ? { diffRef } : {};
+    };
+    // The probes' stability history (ADR-050): read once, in one step, before the first replay.
+    const scope = { orgId: req.organizationId, environmentId: req.environment.environmentId };
+    const keys = plan.probes.map((p) => probeKeyOf(p.probe.spec, p.given));
+    const wanted = [...new Set(keys.filter((k): k is string => !!k))].sort();
+    const stability = deps.stability;
+    const history: Record<string, StabilityRecord[]> = stability && wanted.length ? await deps.step('stability:read', () => stability.read(scope, wanted)) : {};
+    const outcomes: StabilityOutcome[] = [];
+    for (const [index, planned] of plan.probes.entries()) {
+        const key = keys[index];
+        const policy = stabilityPolicyFor(key ? (history[key] ?? []) : []);
+        const replayed = await run.span('runtime.run.replay')(() =>
+            replayProbe({
+                run: { runId: req.runId, attempt: req.attempt },
+                index,
+                // As the first base round played it: the base claim's identity, the same probe on both sides (S-36).
+                probe: withRunIdentity(planned.probe, ready.base.identity),
+                assertions: planned.assertions,
+                ...(planned.given ? { given: givenWithRunIdentity(planned.given, ready.base.identity) } : {}),
+                securityOf,
+                claims: { base: ready.base.claimId, pr: ready.pr.claimId },
+                pinnedImageId: ready.pinnedImageId,
+                rounds: ready.rounds,
+                env: deps.env,
+                step: deps.step,
+                ...(deps.cancellationSignal ? { cancellation: deps.cancellationSignal } : {}),
+                ...(deps.sleep ? { sleep: deps.sleep } : {}),
+                ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt, now: () => deps.now().getTime() } : {}),
+                canaries,
+                ...(run.roles ? { roles: run.roles } : {}),
+                ...(req.environment.ready ? { ready: req.environment.ready } : {}),
+                ...(deps.evidence ? { evidence: runEvidence(deps, req, 'probe') } : {}),
+                ...withFirstBaseRound(firstBaseRoundOf(run, ready, index)),
+                prior: [...t.allSteps],
+                stability: policy,
+            }),
+        );
+        const { steps, lanes, responseDiff, statusChange, sameClientError } = replayed;
+        // A side that never answered after its resets: no verdict of this probe, none of the next ones; the Run says which side.
+        if (replayed.unreachable) {
+            t.allSteps.push(...steps);
+            t.unreachable = replayed.unreachable;
+            break;
+        }
+        // A probe sent the base's drawn identity on a Run whose sides do not share one: its result never enters the history.
+        const skewed = !!ready.identityMismatch && usesRunIdentity(planned.probe);
+        if (key && !skewed) {
+            outcomes.push({
+                probeKey: key,
+                probeIndex: index,
+                normalizerVersion: NORMALIZER_VERSION,
+                unstableFields: baseUnstableFields(steps),
+                verdict: replayed.decision.verdict,
+                baseRounds: steps.filter((x) => x.side === 'base').length,
+                prRounds: steps.filter((x) => x.side === 'pr').length,
+            });
+        }
+        t.allSteps.push(...steps);
+        // What the probe covered comes from the observer's request log on both
+        // sides, never from the label the agent wrote.
+        const requestsOf = (side: 'base' | 'pr') => steps.filter((x) => x.side === side).flatMap((x) => x.requests ?? []);
+        const entryPoint = coveredEntryPoint(planned.entryPoint, t.verdictEntryPoints, { base: requestsOf('base'), pr: requestsOf('pr') });
+        // A route the diff adds that main answers as absent is new behavior, not a regression (decideNewEndpoint).
+        const addedByDiff = t.entryPoints.some((e) => e.id === entryPoint && e.added === true);
+        const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff });
+        // A difference the diff's own lines spell out is the PR's intended change, never a regression (decideIntendedChange):
+        // only lines of the file the covered route is declared in, never the agent's mapping (via) nor any other file.
+        const spelled = decideIntendedChange(added, steps, {
+            diff: req.diff,
+            reachableFiles: routeFilesOf(t.entryPoints, entryPoint),
+            ...(planned.probe.spec.kind === 'browser' ? { browserStepKinds: browserStepKindsOf(planned.probe.spec.steps) } : {}),
+        });
+        // Rules that need the PR's description beside its diff (they never lean on the intent author's turn, which may fail):
+        // a query parameter main never read (decideNewQueryParam), a refusal the diff spells and the text states
+        // (decideDescribedRefusal), an answer that only gains what the diff adds and the text names (decideDescribedAdditions).
+        const description = [req.pullRequest.title, req.pullRequest.description].filter(Boolean).join('\n');
+        const reachableFiles = routeFilesOf(t.entryPoints, entryPoint);
+        const intended =
+            planned.probe.spec.kind === 'http'
+                ? decideDescribedAdditions(
+                      decideDescribedRefusal(
+                          decideNewQueryParam(spelled, steps, { diff: req.diff, reachableFiles, request: planned.probe.spec.path, description }),
+                          steps,
+                          { diff: req.diff, reachableFiles, description },
+                      ),
+                      steps,
+                      { diff: req.diff, description },
+                  )
+                : spelled;
+        const decision = skewedByIdentity(intended, planned.probe, ready.identityMismatch);
+        const intendedChange = decision.intendedChange?.map((c) => ({ ...c, base: redactPatterns(c.base).text, pr: redactPatterns(c.pr).text }));
+        // What was sent, from the typed spec: shown on the comment and the page, never coverage.
+        const exercised = exercisedOf(planned.probe.spec);
+        t.verdicts.push({
+            probeId: planned.probe.id,
+            entryPoint,
+            ...(exercised ? { exercised } : {}),
+            ...(planned.via && entryPoint === planned.entryPoint ? { via: planned.via } : {}),
+            verdict: decision.verdict,
+            findingKind: decision.findingKind,
+            // Every finding starts unintended; only the diff (above) or the intent classifier below can downgrade it.
+            intent: decision.verdict === 'finding' ? (intendedChange ? 'intended' : 'unintended') : undefined,
+            reason: reasonNamingExit(intendedChange ? redactPatterns(decision.reason).text : decision.reason, decision.verdict, steps, (text) => redactCanaries(redactPatterns(text).text, canaries)),
+            ...(intendedChange ? { intendedChange } : {}),
+            differingFields: decision.differingFields,
+            ...(decision.coldStart?.length ? { coldStart: decision.coldStart } : {}),
+            ...(browserRefusalOf(steps) ? { browserRefusal: browserRefusalOf(steps) } : {}),
+            normalizerVersion: NORMALIZER_VERSION,
+            stabilityPolicy: policy.snapshot,
+            baseStepIds: steps.filter((x) => x.side === 'base').map((x) => x.stepId),
+            prStepIds: steps.filter((x) => x.side === 'pr').map((x) => x.stepId),
+            proof: probeProofOf(steps, planned.probe.id, ready),
+            ...(lanes ? { lanes } : {}),
+            ...(responseDiff ? { responseDiff } : {}),
+            ...(statusChange ? { statusChange } : {}),
+            ...(sameClientError ? { sameClientError } : {}),
+            ...leafChangesOf(
+                leavesOfFinding(decision, steps, (text) => redactCanaries(redactPatterns(text).text, canaries), leafSpelledByDiff({ diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) })),
+            ),
+            ...diffRefFor(entryPoint, planned.via && entryPoint === planned.entryPoint ? planned.via : undefined),
+        });
+        deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
+    }
+    if (stability && outcomes.length) await deps.step('stability:record', () => stability.record({ ...scope, runId: req.runId }, outcomes));
+}
+
+/**
+ * The repository's kept checks (docs/runtime/kept-checks.md), after the plan's
+ * probes and before intent: the same replay as a planned probe, at the indexes
+ * after the plan's, so their rounds have step ids of their own. Their findings
+ * go through intent like any other.
+ */
+export async function replayKeptChecks(run: RunScope, ready: ReadySides, t: TestedRun, securityOf: (claimId: string) => Promise<string | undefined>): Promise<void> {
+    const { deps, req, canaries } = run;
+    await playKeptChecks({
+        req,
+        deps,
+        base: ready.base,
+        ...(ready.identityMismatch ? { identityMismatch: ready.identityMismatch } : {}),
+        firstIndex: t.plan.probes.length,
+        verdictEntryPoints: t.verdictEntryPoints,
+        reachableFilesOf: (entryPoint: string) => routeFilesOf(t.entryPoints, entryPoint),
+        proofOf: (steps, probeId) => probeProofOf(steps, probeId, ready),
+        played: t.kept,
+        replay: (probe, index, o) =>
+            run.span('runtime.run.replay')(() =>
+                replayProbe({
+                    run: { runId: req.runId, attempt: req.attempt },
+                    index,
+                    probe,
+                    ...(o.assertions ? { assertions: o.assertions } : {}),
+                    ...(o.given ? { given: o.given } : {}),
+                    securityOf,
+                    claims: { base: ready.base.claimId, pr: ready.pr.claimId },
+                    pinnedImageId: ready.pinnedImageId,
+                    rounds: ready.rounds,
+                    env: deps.env,
+                    step: deps.step,
+                    ...(deps.cancellationSignal ? { cancellation: deps.cancellationSignal } : {}),
+                ...(deps.sleep ? { sleep: deps.sleep } : {}),
+                ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt, now: () => deps.now().getTime() } : {}),
+                    canaries,
+                    ...(run.roles ? { roles: run.roles } : {}),
+                    ...(req.environment.ready ? { ready: req.environment.ready } : {}),
+                    ...(deps.evidence ? { evidence: runEvidence(deps, req, 'probe') } : {}),
+                    prior: [...t.allSteps],
+                    stability: o.stability,
+                }),
+            ),
+        onUnreachable: (u, steps) => {
+            t.allSteps.push(...steps);
+            t.unreachable = u;
+        },
+        onVerdict: (verdict, steps) => {
+            t.allSteps.push(...steps);
+            t.verdicts.push(verdict);
+            deps.metrics.recordVerdict(verdict.verdict, { orgId: req.organizationId });
+        },
+    });
+}
+
+/** The request an intent probe sent, as the comment names it: method, path and body, redacted and cut. */
+function intentRequestOf(p: Probe): string {
+    if (p.spec.kind === 'browser') {
+        const first = p.spec.steps[0];
+        return first && 'goto' in first ? `page ${redactPatterns(first.goto.split(/[?#]/)[0]).text.slice(0, 250)}` : p.id;
+    }
+    if (p.spec.kind !== 'http') return p.id;
+    const text = `${p.spec.method} ${p.spec.path}${p.spec.body ? ` ${p.spec.body}` : ''}`;
+    const clean = redactPatterns(text).text.replace(/\s+/g, ' ');
+    return clean.length > 256 ? `${clean.slice(0, 255)}…` : clean;
+}
+
+const cleanStatedIntents = (results: StatedIntentResult[], request: string) =>
+    results.map(({ rounds: _rounds, ...r }) => ({
+        ...r,
+        quote: redactPatterns(r.quote).text,
+        request,
+        failures: r.failures.map((f) => ({ assertion: redactPatterns(f.assertion).text, expected: redactPatterns(f.expected).text, received: redactPatterns(f.received).text })),
+    }));
+
+const checkOf = (p: IntentProbe): StatedIntentCheck => ({ probeId: p.probe.id, intent: p.intent, assertions: p.intentAssertions });
+
+/**
+ * The intent probes (docs/runtime/intent-oracle.md), after the plan's probes
+ * and the kept checks. One whose request a planned probe already sent is not
+ * played again: its assertions are read on that probe's PR rounds and may
+ * only explain its difference (a `described_change`), never hide its
+ * regression. Every other one is replayed like a planned probe, at the indexes
+ * after the plan's and the kept checks', with the default stability policy
+ * and never written to the history; a failed assertion makes it an
+ * `intent_mismatch`, which never fails the check. A rule-only intent (its
+ * request needs data made first) is never played: it only lends its
+ * assertions to the planned probes of its route, below.
+ */
+export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: TestedRun, securityOf: (claimId: string) => Promise<string | undefined>): Promise<void> {
+    const { deps, req, canaries } = run;
+    if (!t.intentProbes.length && !t.intentRules.length && !t.browserIntents.length) return;
+    if (t.intentProbes.length) await phase(deps, req, 'intent_probes', { probes: t.intentProbes.length });
+    const firstIndex = t.plan.probes.length + (req.keptChecks?.length ?? 0);
+    const policy = stabilityPolicyFor([]);
+    for (const [i, ip] of t.intentProbes.entries()) {
+        // A request the plan already sent is read on that probe's rounds (below), not played again.
+        if (t.plan.probes.some((p) => sameHttpRequest(p.probe, ip.probe))) continue;
+        const check = checkOf(ip);
+        const probe = withRunIdentity(ip.probe, ready.base.identity);
+        const replayed = await run.span('runtime.run.replay')(() =>
+            replayProbe({
+                run: { runId: req.runId, attempt: req.attempt },
+                index: firstIndex + i,
+                probe,
+                intent: [check],
+                securityOf,
+                claims: { base: ready.base.claimId, pr: ready.pr.claimId },
+                pinnedImageId: ready.pinnedImageId,
+                rounds: ready.rounds,
+                env: deps.env,
+                step: deps.step,
+                ...(deps.cancellationSignal ? { cancellation: deps.cancellationSignal } : {}),
+                ...(deps.sleep ? { sleep: deps.sleep } : {}),
+                ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt, now: () => deps.now().getTime() } : {}),
+                canaries,
+                ...(run.roles ? { roles: run.roles } : {}),
+                ...(req.environment.ready ? { ready: req.environment.ready } : {}),
+                ...(deps.evidence ? { evidence: runEvidence(deps, req, 'probe') } : {}),
+                prior: [...t.allSteps],
+                stability: policy,
+            }),
+        );
+        const { steps, lanes, responseDiff, statusChange } = replayed;
+        t.allSteps.push(...steps);
+        // A side that never answered after its resets: no verdict of this probe, none of the next ones.
+        if (replayed.unreachable) {
+            t.unreachable = replayed.unreachable;
+            break;
+        }
+        const requestsOf = (side: 'base' | 'pr') => steps.filter((x) => x.side === side).flatMap((x) => x.requests ?? []);
+        const entryPoint = coveredEntryPoint(ip.entryPoint, t.verdictEntryPoints, { base: requestsOf('base'), pr: requestsOf('pr') });
+        const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff: t.entryPoints.some((e) => e.id === entryPoint && e.added === true) });
+        const intended = decideIntendedChange(added, steps, { diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) });
+        const skewed = skewedByIdentity(intended, ip.probe, ready.identityMismatch);
+        const cleanLeaf = (text: string) => redactCanaries(redactPatterns(text).text, canaries);
+        const { decision, statedIntents, leaves } = decideStatedIntent(skewed, steps, [check], {
+            mismatch: true,
+            pinnedImageId: ready.pinnedImageId,
+            clean: cleanLeaf,
+            spelled: leafSpelledByDiff({ diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) }),
+            ...(probe.spec.kind === 'http' && probe.spec.body ? { requestBody: probe.spec.body } : {}),
+        });
+        const intendedChange = decision.intendedChange?.map((c) => ({ ...c, base: redactPatterns(c.base).text, pr: redactPatterns(c.pr).text }));
+        const exercised = exercisedOf(ip.probe.spec);
+        t.verdicts.push({
+            probeId: ip.probe.id,
+            entryPoint,
+            ...(exercised ? { exercised } : {}),
+            verdict: decision.verdict,
+            findingKind: decision.findingKind,
+            intent: decision.verdict === 'finding' ? (intendedChange ? 'intended' : 'unintended') : undefined,
+            reason: intendedChange ? redactPatterns(decision.reason).text : decision.reason,
+            ...(intendedChange ? { intendedChange } : {}),
+            differingFields: decision.differingFields,
+            ...(decision.coldStart?.length ? { coldStart: decision.coldStart } : {}),
+            ...(browserRefusalOf(steps) ? { browserRefusal: browserRefusalOf(steps) } : {}),
+            normalizerVersion: NORMALIZER_VERSION,
+            stabilityPolicy: policy.snapshot,
+            baseStepIds: steps.filter((x) => x.side === 'base').map((x) => x.stepId),
+            prStepIds: steps.filter((x) => x.side === 'pr').map((x) => x.stepId),
+            proof: probeProofOf(steps, ip.probe.id, ready),
+            ...(lanes ? { lanes } : {}),
+            ...(responseDiff ? { responseDiff } : {}),
+            ...(statusChange ? { statusChange } : {}),
+            ...leafChangesOf(leaves ?? leavesOfFinding(decision, steps, cleanLeaf, leafSpelledByDiff({ diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) }))),
+            source: 'intent',
+            ...(statedIntents.length ? { statedIntents: cleanStatedIntents(statedIntents, intentRequestOf(ip.probe)) } : {}),
+        });
+        deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
+    }
+    // The planned probes: the plan's verdicts come first, in plan order. Each gets the checks of an intent probe of
+    // its request, else the rules over response fields of those of its route, which only ever explain (kr-shop #12).
+    // An intent probe whose assertions failed on its own request: its route lends no value-dependent refusal (kr-shop #44).
+    const failedIntents = new Set(t.verdicts.filter((v) => v.source === 'intent' && v.statedIntents?.some((r) => r.failures.length > 0)).map((v) => v.probeId));
+    for (const [index, planned] of t.plan.probes.entries()) {
+        const v = t.verdicts[index];
+        if (!v || v.probeId !== planned.probe.id) continue;
+        if (planned.probe.spec.kind === 'browser') {
+            readBrowserIntents(run, ready, t, index, planned.probe);
+            continue;
+        }
+        const { checks, explainOnly } = statedIntentChecksFor({ probe: planned.probe, entryPoint: v.entryPoint }, t.intentProbes, failedIntents, t.intentRules);
+        if (!checks.length) continue;
+        const ids = new Set([...(v.baseStepIds ?? []), ...(v.prStepIds ?? [])]);
+        const steps = t.allSteps.filter((s) => ids.has(s.stepId));
+        const { decision, statedIntents, leaves } = decideStatedIntent(v, steps, checks, {
+            mismatch: false,
+            pinnedImageId: ready.pinnedImageId,
+            clean: (text) => redactCanaries(redactPatterns(text).text, canaries),
+            spelled: leafSpelledByDiff({ diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, v.entryPoint) }),
+            ...(planned.probe.spec.kind === 'http' && planned.probe.spec.body ? { requestBody: planned.probe.spec.body } : {}),
+        });
+        const explained = decision.verdict === 'described_change';
+        if (explainOnly && !explained) continue;
+        const { intendedChange: _ic, findingKind: _fk, intent: _in, leafChanges: _lc, ...rest } = v;
+        t.verdicts[index] = {
+            ...(explained ? rest : v),
+            verdict: decision.verdict,
+            reason: decision.reason,
+            ...(leaves ? { leafChanges: leaves } : {}),
+            ...(statedIntents.length ? { statedIntents: cleanStatedIntents(statedIntents, intentRequestOf(planned.probe)) } : {}),
+        };
+        if (explained) deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
+    }
+}
+
+/**
+ * The browser intent checks of a planned browser probe's page, read on its PR
+ * rounds (docs/runtime/intent-oracle.md "Browser intent checks"). A failed
+ * assertion is recorded beside the verdict, which keeps its regression; a
+ * difference every differing step of which the sentence covers becomes a
+ * described change.
+ */
+function readBrowserIntents(run: RunScope, ready: ReadySides, t: TestedRun, index: number, probe: Probe): void {
+    const checks = browserIntentChecksFor(probe, t.browserIntents);
+    const v = t.verdicts[index];
+    if (!checks.length || !v) return;
+    const ids = new Set([...(v.baseStepIds ?? []), ...(v.prStepIds ?? [])]);
+    const steps = t.allSteps.filter((s) => ids.has(s.stepId));
+    const { decision, statedIntents } = decideBrowserIntent(v, steps, probe, checks, { pinnedImageId: ready.pinnedImageId });
+    if (!statedIntents.length) return;
+    const explained = decision.verdict === 'described_change';
+    const { intendedChange: _ic, findingKind: _fk, intent: _in, leafChanges: _lc, ...rest } = v;
+    t.verdicts[index] = {
+        ...(explained ? rest : v),
+        verdict: decision.verdict,
+        reason: decision.reason,
+        statedIntents: cleanStatedIntents(statedIntents, intentRequestOf(probe)),
+    };
+    if (explained) run.deps.metrics.recordVerdict(decision.verdict, { orgId: run.req.organizationId });
+}
+
+/** A verdict's leaves, when it has any (values were redacted by the gate's `clean`, the Run's canaries included). */
+const leafChangesOf = (set: LeafChangeSet | undefined) => (set ? { leafChanges: set } : {});

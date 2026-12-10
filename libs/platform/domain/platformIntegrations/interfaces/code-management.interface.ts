@@ -461,6 +461,52 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         login?: string;
     }): Promise<boolean | undefined>;
 
+    /**
+     * The default branch and the commit at its head, read from the Git API.
+     * Null when the repository or the branch is not there (empty repo).
+     * Optional: a provider without it cannot set up a Kody Runtime environment.
+     */
+    getDefaultBranchHead?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+    }): Promise<{ branch: string; sha: string } | null>;
+
+    /**
+     * How `head` stands against `base` (the compare API, `base...head`): the true merge base of the two and how many commits `base`
+     * has that `head` does not. Null when the commits are not there. Optional: a provider without it gives the Runtime no drift.
+     */
+    compareCommits?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        base: string;
+        head: string;
+    }): Promise<{ mergeBase: string; behindBy: number } | null>;
+
+    /**
+     * One file's text at an exact commit (no branch fallback), or null when the
+     * file is not there. Larger than maxBytes is an error, never a truncation.
+     */
+    getFileContentAtRef?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        maxBytes: number;
+    }): Promise<string | null>;
+
+    /**
+     * Several files at an exact commit in one platform call per batch. Answers
+     * only the paths it settled exactly as getFileContentAtRef would (text, or
+     * null when not there); the rest are read with getFileContentAtRef.
+     */
+    getFilesContentAtRef?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        paths: string[];
+        ref: string;
+        maxBytes: number;
+    }): Promise<Map<string, string | null>>;
+
     diagnoseRepositoryAccess?(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; fullName?: string };
