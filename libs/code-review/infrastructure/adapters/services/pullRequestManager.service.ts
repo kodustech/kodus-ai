@@ -16,6 +16,7 @@ import { CacheService } from '@libs/core/cache/cache.service';
 import { isFileMatchingGlob } from '@libs/common/utils/glob-utils';
 import { PullRequestAuthor } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import { RebaseInterdiffResult, rebaseInterdiff } from './rebase-interdiff';
+import { patchBetween } from './implementation-check-patches';
 import { PullRequestChangesUnreadableError } from '@libs/code-review/domain/errors/pull-request-changes-unreadable.error';
 
 @Injectable()
@@ -63,6 +64,87 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
             });
             throw error;
         }
+    }
+
+    /** A file read for a diff here is no larger than this. */
+    private readonly MAX_FILE_BYTES_FOR_PATCH = 1_000_000;
+
+    async getFilePatchesBetweenCommits(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; fullName?: string };
+        filenames: string[];
+        fromSha: string;
+        toSha: string;
+    }): Promise<
+        | { files: Pick<FileChange, 'filename' | 'patch'>[]; removed: string[] }
+        | undefined
+    > {
+        const { organizationAndTeamData, repository, fromSha, toSha } = params;
+        const filenames = [...new Set(params.filenames)];
+        if (!filenames.length || fromSha === toSha) {
+            return { files: [], removed: [] };
+        }
+        const read = (path: string, ref: string) =>
+            this.codeManagementService.getFileContentAtRef({
+                organizationAndTeamData,
+                repository: { id: repository.id, name: repository.name },
+                path,
+                ref,
+                maxBytes: this.MAX_FILE_BYTES_FOR_PATCH,
+            });
+
+        const limit = pLimit(8);
+        const pairs = await Promise.all(
+            filenames.map((filename) =>
+                limit(async () => {
+                    try {
+                        const [before, after] = await Promise.all([
+                            read(filename, fromSha),
+                            read(filename, toSha),
+                        ]);
+                        return { filename, before, after };
+                    } catch (error) {
+                        // Too big or unreadable: this file stays as the
+                        // provider's diff left it.
+                        this.logger.warn({
+                            message: `Could not read ${filename} at both commits for a diff`,
+                            context: PullRequestHandlerService.name,
+                            error,
+                            metadata: {
+                                organizationId:
+                                    organizationAndTeamData?.organizationId,
+                                repositoryId: repository?.id,
+                                fromSha,
+                                toSha,
+                            },
+                        });
+                        return null;
+                    }
+                }),
+            ),
+        );
+        // The platform has no read at an exact commit.
+        if (
+            pairs.some(
+                (p) => p && (p.before === undefined || p.after === undefined),
+            )
+        ) {
+            return undefined;
+        }
+
+        const files: Pick<FileChange, 'filename' | 'patch'>[] = [];
+        const removed: string[] = [];
+        for (const pair of pairs) {
+            if (!pair) continue;
+            const { filename, before, after } = pair;
+            if (after === null) {
+                if (before !== null) removed.push(filename);
+                continue;
+            }
+            const patch = patchBetween(before ?? '', after);
+            if (patch) files.push({ filename, patch });
+        }
+        return { files, removed };
     }
 
     async getChangedFiles(

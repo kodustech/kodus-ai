@@ -39,6 +39,8 @@ import { countByReason } from '@libs/platformData/domain/pullRequests/implementa
 import { PR_EXECUTION_UPDATED_EVENT } from '@libs/automation/infrastructure/adapters/services/automationExecution.service';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 import { reviewedBaseOf } from '@libs/code-review/utils/reviewed-commit';
+import { suggestionLocations } from '@libs/code-review/infrastructure/agents/engine/suggestion-locations';
+import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
 @Injectable()
 export class ImplementationVerificationProcessor implements IJobProcessorService {
@@ -222,12 +224,76 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
                     },
                 );
 
+            // 3b. A diff that cannot say what changed in a suggestion's file
+            // (the whole PR after a base-branch merge past the provider's
+            // compare cap, a file the provider sent without its patch): read
+            // that file at the reviewed commit and at the head instead.
+            let filesToCheck: Pick<FileChange, 'filename' | 'patch'>[] =
+                changedFiles;
+            const fromSha =
+                typeof lastAnalyzedCommit === 'string'
+                    ? lastAnalyzedCommit
+                    : (lastAnalyzedCommit as { sha?: string } | undefined)
+                          ?.sha;
+            const toSha = platformPr?.head?.sha || payload.commitSha;
+            const anchorFiles = [
+                ...new Set(
+                    suggestionsToCheck.flatMap((s) =>
+                        s.relevantFile
+                            ? suggestionLocations(s).map((l) => l.file)
+                            : [],
+                    ),
+                ),
+            ];
+            const withoutPatch = new Set(
+                changedFiles.filter((f) => !f.patch).map((f) => f.filename),
+            );
+            const unreadable =
+                diffSource === 'full'
+                    ? anchorFiles
+                    : anchorFiles.filter((f) => withoutPatch.has(f));
+            let readAtCommits = 0;
+            if (fromSha && toSha && fromSha !== toSha && unreadable.length) {
+                const read =
+                    await this.pullRequestManagerService.getFilePatchesBetweenCommits(
+                        {
+                            organizationAndTeamData:
+                                payload.organizationAndTeamData,
+                            repository: {
+                                id: payload.repository.id,
+                                name: payload.repository.name,
+                                fullName: payload.repository.fullName,
+                            },
+                            filenames: unreadable,
+                            fromSha,
+                            toSha,
+                        },
+                    );
+                if (read) {
+                    readAtCommits = unreadable.length;
+                    removedFiles = [...new Set([...removedFiles, ...read.removed])];
+                    if (diffSource === 'full') {
+                        filesToCheck = read.files;
+                        diffSource = 'contents';
+                    } else {
+                        const patched = new Map(
+                            read.files.map((f) => [f.filename, f.patch]),
+                        );
+                        filesToCheck = changedFiles.map((f) =>
+                            patched.has(f.filename)
+                                ? { ...f, patch: patched.get(f.filename) }
+                                : f,
+                        );
+                    }
+                }
+            }
+
             // 4. Verify Implementation
             const check =
                 await this.suggestionService.checkImplementedSuggestions({
                     organizationAndTeamData: payload.organizationAndTeamData,
                     prNumber: payload.pullRequestNumber,
-                    changedFiles,
+                    changedFiles: filesToCheck,
                     savedSuggestions,
                     diffSource,
                     removedFiles,
@@ -294,6 +360,7 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
                 raised: check.persisted.length,
                 unmeasured: countByReason(check.unmeasured),
                 diffSource,
+                readAtCommits,
             });
             })(), signal);
         } catch (error) {
@@ -321,11 +388,17 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
         });
     }
 
+    /**
+     * The result goes in `metadata.result`, next to what the consumer keeps
+     * there: the job row has no `result` column, so a top-level `result` was
+     * dropped by the repository and no check's outcome could be read back.
+     */
     async markCompleted(jobId: string, result?: unknown): Promise<void> {
+        const job = await this.jobRepository.findOne(jobId);
         await this.jobRepository.update(jobId, {
             status: JobStatus.COMPLETED,
             completedAt: new Date(),
-            result: result,
+            metadata: { ...(job?.metadata || {}), result },
         });
     }
 }

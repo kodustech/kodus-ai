@@ -65,6 +65,10 @@ describe('ImplementationVerificationProcessor', () => {
                 .mockResolvedValue([
                     { filename: 'app/a.rb', patch: '@@ -1 +1 @@' },
                 ]),
+            // A platform with no read at an exact commit.
+            getFilePatchesBetweenCommits: jest
+                .fn()
+                .mockResolvedValue(undefined),
         };
         automationExecutionService = {
             findLatestExecutionByFilters: jest.fn().mockResolvedValue({
@@ -114,7 +118,7 @@ describe('ImplementationVerificationProcessor', () => {
         expect(jobRepository.update).toHaveBeenCalledWith('job-1', {
             status: JobStatus.COMPLETED,
             completedAt: expect.any(Date),
-            result,
+            metadata: { result },
         });
 
     const savedSuggestions = (...suggestions: unknown[]) =>
@@ -215,6 +219,7 @@ describe('ImplementationVerificationProcessor', () => {
             raised: 0,
             unmeasured: { diff_unavailable: 2 },
             diffSource: 'full',
+            readAtCommits: 0,
         });
     });
 
@@ -265,6 +270,7 @@ describe('ImplementationVerificationProcessor', () => {
             raised: 1,
             unmeasured: {},
             diffSource: undefined,
+            readAtCommits: 0,
         });
         // Tells the dashboard's "Needs attention" card to refetch.
         expect(eventEmitter.emit).toHaveBeenCalledWith(
@@ -296,6 +302,7 @@ describe('ImplementationVerificationProcessor', () => {
             raised: 0,
             unmeasured: {},
             diffSource: undefined,
+            readAtCommits: 0,
         });
     });
 
@@ -310,6 +317,103 @@ describe('ImplementationVerificationProcessor', () => {
             raised: 0,
             unmeasured: {},
             diffSource: undefined,
+            readAtCommits: 0,
+        });
+    });
+
+    describe('when the diff cannot say what changed in a suggestion\'s file (#2964)', () => {
+        const fullDiff = () =>
+            pullRequestManagerService.getChangedFiles.mockImplementation(
+                async (...args: any[]) => {
+                    args[6].onDiffSource('full');
+                    return [
+                        { filename: 'app/a.rb', patch: '@@ whole PR @@' },
+                        { filename: 'app/merged-from-base.rb', patch: '@@' },
+                    ];
+                },
+            );
+
+        it('reads the anchor files at the reviewed commit and at the head, and checks that diff', async () => {
+            fullDiff();
+            savedSuggestions(sentSuggestion('s-1'), sentSuggestion('s-2', 'app/b.rb'));
+            pullRequestManagerService.getFilePatchesBetweenCommits.mockResolvedValue({
+                files: [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@\n-a\n+b' }],
+                removed: ['app/b.rb'],
+            });
+
+            await processor.process('job-1');
+
+            expect(
+                pullRequestManagerService.getFilePatchesBetweenCommits,
+            ).toHaveBeenCalledWith({
+                organizationAndTeamData: job.payload.organizationAndTeamData,
+                repository: { id: 'repo-1', name: 'repo-name', fullName: undefined },
+                filenames: ['app/a.rb', 'app/b.rb'],
+                fromSha: 'reviewed-sha',
+                toSha: 'fix-sha',
+            });
+            const args = suggestionService.checkImplementedSuggestions.mock.calls[0][0];
+            expect(args.diffSource).toBe('contents');
+            expect(args.changedFiles).toEqual([
+                { filename: 'app/a.rb', patch: '@@ -1 +1 @@\n-a\n+b' },
+            ]);
+            expect(args.removedFiles).toEqual(['app/b.rb']);
+            expect(jobRepository.update.mock.calls.at(-1)[1].metadata.result).toMatchObject({
+                diffSource: 'contents',
+                readAtCommits: 2,
+            });
+        });
+
+        it('keeps the whole-PR diff when the platform cannot read a file at a commit', async () => {
+            fullDiff();
+
+            await processor.process('job-1');
+
+            expect(
+                suggestionService.checkImplementedSuggestions.mock.calls[0][0].diffSource,
+            ).toBe('full');
+        });
+
+        it('fills in only the patch the provider left out of an incremental diff', async () => {
+            savedSuggestions(sentSuggestion('s-1'), sentSuggestion('s-2', 'app/big.json'));
+            pullRequestManagerService.getChangedFiles.mockImplementation(
+                async (...args: any[]) => {
+                    args[6].onDiffSource('incremental');
+                    return [
+                        { filename: 'app/a.rb', patch: '@@ -1 +1 @@' },
+                        { filename: 'app/big.json' },
+                    ];
+                },
+            );
+            pullRequestManagerService.getFilePatchesBetweenCommits.mockResolvedValue({
+                files: [{ filename: 'app/big.json', patch: '@@ -9 +9 @@\n-x\n+y' }],
+                removed: [],
+            });
+
+            await processor.process('job-1');
+
+            expect(
+                pullRequestManagerService.getFilePatchesBetweenCommits.mock.calls[0][0].filenames,
+            ).toEqual(['app/big.json']);
+            const args = suggestionService.checkImplementedSuggestions.mock.calls[0][0];
+            expect(args.diffSource).toBe('incremental');
+            expect(args.changedFiles).toEqual([
+                { filename: 'app/a.rb', patch: '@@ -1 +1 @@' },
+                { filename: 'app/big.json', patch: '@@ -9 +9 @@\n-x\n+y' },
+            ]);
+        });
+
+        it('reads nothing when the head is the reviewed commit', async () => {
+            fullDiff();
+            pullRequestManagerService.getPullRequestDetails.mockResolvedValue({
+                head: { sha: 'reviewed-sha' },
+            });
+
+            await processor.process('job-1');
+
+            expect(
+                pullRequestManagerService.getFilePatchesBetweenCommits,
+            ).not.toHaveBeenCalled();
         });
     });
 
