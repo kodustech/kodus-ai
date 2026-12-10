@@ -200,6 +200,10 @@ services:
             - API_RUNTIME_ENV_SESSION_URL=${API_RUNTIME_ENV_SESSION_URL:-http://kodus_runtime_worker:3430}
             # Dev and e2e only: the product's Git calls for the Runtime answered from this file (refused in production).
             - API_RUNTIME_DEV_GIT_STUB_FILE=${API_RUNTIME_DEV_GIT_STUB_FILE:-}
+            # Dev only: a PAT-connected org hands the cell its raw PAT (a -dev cell takes it) instead of a
+            # source ticket. Refused in production and cloud mode (repository-download-token.ts devPatDownloadAllowed).
+            # Set false to exercise the source-ticket path locally.
+            - API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=${API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD:-true}
             # GET /runtime/runs/:id/evidence/:stepId signs a 5-minute URL for the
             # evidence server of runtime-worker (its own origin, port 3420).
             - API_RUNTIME_EVIDENCE_BASE_URL=${API_RUNTIME_EVIDENCE_BASE_URL:-http://127.0.0.1:3420}
@@ -304,6 +308,8 @@ services:
             - API_RUNTIME_ENABLED=${API_RUNTIME_ENABLED:-true}
             - API_RUNTIME_RUN_TOKEN_SECRET=${API_RUNTIME_RUN_TOKEN_SECRET:-dev-only-runtime-run-token-secret-0000}
             - API_RUNTIME_SECRET_SEAL_KEY=${API_RUNTIME_SECRET_SEAL_KEY:-de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de70}
+            # Dev only, as kodus-api: a PAT org's raw PAT to a -dev cell (refused in production and cloud mode).
+            - API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=${API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD:-true}
             # The PR trigger and the external-findings maintenance read the Run projection
             # (runtime.runtime_runs) read-only, as kodus-api does.
             - API_RUNTIME_DATABASE_READ_URL=${API_RUNTIME_DATABASE_READ_URL:-postgres://${API_PG_DB_USERNAME}:${API_PG_DB_PASSWORD}@db_postgres:5432/kodus_runtime}

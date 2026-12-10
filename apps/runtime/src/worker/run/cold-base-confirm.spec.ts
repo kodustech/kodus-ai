@@ -76,6 +76,8 @@ describe('a PR boot failure confirmed against a base built cold', () => {
     it.each([
         ['a cell that cannot build without its bake', 'skip_bake_unsupported'],
         ['a cell lost while it built', 'cell_lost'],
+        ["the cold base's source could not be staged", 'source_unavailable'],
+        ["the cold base's source ticket expired", 'source_expired'],
     ])('is not attributed to the PR when the cold base could not be tried: %s', async (_label, signature) => {
         const h = fixture(() => ({ status: 'blocked', blockers: [{ kind: 'platform', signature, message: 'x' }] }));
         const req = shopRunRequest();

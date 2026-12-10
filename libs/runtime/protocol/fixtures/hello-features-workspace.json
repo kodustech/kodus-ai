@@ -69,7 +69,9 @@
         "browserRefusal",
         "claimMemoryPeak",
         "vaultRelay",
-        "uploadForm"
+        "uploadForm",
+        "hubSource",
+        "linkSource"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

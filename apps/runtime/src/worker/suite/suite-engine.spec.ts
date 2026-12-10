@@ -293,6 +293,14 @@ describe('the first pass of a suite run', () => {
         expect(out.firstPass.some((s) => s.shard === 0)).toBe(true);
     });
 
+    it('a shard whose source could not be staged (source_unavailable) asks again once under a new key', async () => {
+        const specs = Object.fromEntries(['a', 'b', 'c'].map((n) => [`${n}.cy.ts`, { ms: 4 * MIN }]));
+        const w = world({ specs, bootFailed: (r) => (r.shard === 0 && r.idempotencyKey === 'suite:sr-1:0' ? 'source_unavailable' : undefined) }, { maxShards: 3 });
+        const out = await w.engine.run(request(), w.inputs(Object.keys(specs)));
+        expect(Object.values(statusOf(out))).toEqual(['passed', 'passed', 'passed']);
+        expect(w.cell.acquires.filter((a) => a.shard === 0).map((a) => a.idempotencyKey)).toEqual(['suite:sr-1:0', 'suite:sr-1:0:1']);
+    });
+
     it('a shard that fails its boot twice gives up: its specs go to the siblings and its demand stops being refreshed', async () => {
         const specs = Object.fromEntries(['a', 'b', 'c'].map((n) => [`${n}.cy.ts`, { ms: 20 * MIN }]));
         const w = world({ specs, bootFailed: (r) => (r.shard === 1 && r.idempotencyKey.startsWith('suite:sr-1:1') ? 'create_workload' : undefined) }, { maxShards: 3 });

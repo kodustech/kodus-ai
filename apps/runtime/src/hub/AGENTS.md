@@ -58,6 +58,7 @@ Imports these Runtime modules:
 - [`apps/runtime/src/hub/http`](http/AGENTS.md)
 - [`apps/runtime/src/shared`](../shared/AGENTS.md)
 - [`apps/runtime/src/shared/admission`](../shared/admission/AGENTS.md)
+- [`apps/runtime/src/shared/evidence`](../shared/evidence/AGENTS.md)
 - [`apps/runtime/src/shared/identity`](../shared/identity/AGENTS.md)
 - [`apps/runtime/src/shared/observability`](../shared/observability/AGENTS.md)
 - [`apps/runtime/src/shared/persistence`](../shared/persistence/AGENTS.md)

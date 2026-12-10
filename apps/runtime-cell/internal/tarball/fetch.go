@@ -3,11 +3,14 @@ package tarball
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -25,7 +28,8 @@ type Revoker interface {
 	Revoke(ctx context.Context, token string) error
 }
 
-// Extractor turns a downloaded tarball into a directory.
+// Extractor turns a downloaded archive (a gzip tarball or a zip, ExtractFile)
+// into a directory.
 type Extractor interface {
 	Extract(ctx context.Context, tarPath, dest string) (Stats, error)
 }
@@ -35,12 +39,7 @@ type Extractor interface {
 type InProcessExtractor struct{ Limits Limits }
 
 func (p InProcessExtractor) Extract(_ context.Context, tarPath, dest string) (Stats, error) {
-	f, err := os.Open(tarPath) //nolint:gosec // G304: tarPath is the cell's own download in its work dir
-	if err != nil {
-		return Stats{}, err
-	}
-	defer func() { _ = f.Close() }()
-	return Extract(f, dest, p.Limits)
+	return ExtractFile(tarPath, dest, p.Limits)
 }
 
 // NetNSExtractor runs the extraction in a child process with no network: on
@@ -178,24 +177,163 @@ func FetchExtractRevoke(ctx context.Context, o FetchOptions) (st Stats, err erro
 	if resp.StatusCode != http.StatusOK {
 		return st, fmt.Errorf("tarball: download status %d", resp.StatusCode)
 	}
-	tmp, err := os.CreateTemp(o.WorkDir, "repo-*.tar.gz")
+	return saveExtract(ctx, resp.Body, o.Dest, o.WorkDir, o.MaxBytes, o.Extractor)
+}
+
+// HubFetchOptions is a download from the hub (claim.acquire repoSource "hub",
+// feature hubSource): Open streams the commit's tarball the hub holds for
+// the claim. There is no token, so nothing to accept or revoke.
+type HubFetchOptions struct {
+	Open func(ctx context.Context) (io.ReadCloser, error)
+	// SHA256 (lower-case hex) and Size are the staged tarball's digest
+	// (claim.acquire repoSourceSha256 and repoSourceSize): a download that
+	// does not match both is never extracted.
+	SHA256    string
+	Size      int64
+	Dest      string
+	WorkDir   string
+	MaxBytes  int64 // compressed download cap
+	Extractor Extractor
+	// Retryable says whether a failed download is worth one more try (a
+	// dial that never reached the hub, a hub going away mid-stream); nil:
+	// never. The retry waits RetryBackoff (default two seconds).
+	Retryable    func(error) bool
+	RetryBackoff time.Duration
+	// Cache keeps the downloaded archive on the host by its digest, so the
+	// same commit is downloaded from the hub once per host; nil: every fetch
+	// downloads into WorkDir and removes the file after extracting.
+	Cache SourceCache
+	// Log is the claim's logger, for the cache's line about this fetch.
+	Log *slog.Logger
+}
+
+// SourceCache is a host's archives by digest (internal/sourcecache.Cache).
+// Fetch returns a file of exactly size bytes with SHA-256 sha, the one kept
+// or the one download writes into dir (checked against both); release is
+// called once the file was extracted.
+type SourceCache interface {
+	Fetch(ctx context.Context, log *slog.Logger, sha string, size int64, download func(ctx context.Context, dir string) (string, error)) (path string, release func(), err error)
+}
+
+// ErrDigestMismatch means the hub's download is not the tarball the worker staged
+// (its size or SHA-256 differ). Nothing was extracted.
+var ErrDigestMismatch = errors.New("tarball: the hub source does not match its digest")
+
+// hubDownloadAttempts: a hub download is tried at most twice (one retry).
+const hubDownloadAttempts = 2
+
+// FetchExtract downloads a tarball from the hub and extracts it the way
+// FetchExtractRevoke does a forge's: the same temp file, cap, extractor and
+// limits, within the same ten minutes. The file's size and SHA-256 are
+// checked against the claim's digest before anything is extracted.
+func FetchExtract(ctx context.Context, o HubFetchOptions) (Stats, error) {
+	if o.MaxBytes == 0 {
+		o.MaxBytes = 2 << 30
+	}
+	if o.RetryBackoff == 0 {
+		o.RetryBackoff = 2 * time.Second
+	}
+	want, err := hex.DecodeString(o.SHA256)
+	if err != nil || len(want) != sha256.Size || o.Size <= 0 {
+		return Stats{}, errors.New("tarball: the hub source has no digest")
+	}
+	if o.Size > o.MaxBytes {
+		return Stats{}, fmt.Errorf("tarball: download larger than %d bytes", o.MaxBytes)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	download := func(ctx context.Context, dir string) (string, error) { return downloadHubRetrying(ctx, o, want, dir) }
+	if o.Cache != nil {
+		path, release, err := o.Cache.Fetch(ctx, o.Log, o.SHA256, o.Size, download)
+		if err != nil {
+			return Stats{}, err
+		}
+		defer release()
+		return extractInto(ctx, path, o.Dest, o.Extractor)
+	}
+	path, err := download(ctx, o.WorkDir)
+	if err != nil {
+		return Stats{}, err
+	}
+	defer func() { _ = os.Remove(path) }()
+	return extractInto(ctx, path, o.Dest, o.Extractor)
+}
+
+// downloadHubRetrying is downloadHub into dir, tried once more when
+// o.Retryable says the failure is worth it.
+func downloadHubRetrying(ctx context.Context, o HubFetchOptions, want []byte, dir string) (path string, err error) {
+	for attempt := 1; ; attempt++ {
+		path, err = downloadHub(ctx, o, want, dir)
+		if err == nil || attempt == hubDownloadAttempts || o.Retryable == nil || !o.Retryable(err) {
+			return path, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", errors.Join(err, ctx.Err())
+		case <-time.After(o.RetryBackoff):
+		}
+	}
+}
+
+// downloadHub writes one hub download to a temp file in dir, hashing it as
+// it is written, and returns the file only when it is exactly o.Size bytes
+// with SHA-256 want; on any error the file is gone.
+func downloadHub(ctx context.Context, o HubFetchOptions, want []byte, dir string) (path string, err error) {
+	body, err := o.Open(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = body.Close() }()
+	tmp, err := os.CreateTemp(dir, "repo-*.tar.gz")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	h := sha256.New()
+	// One byte past the digest's size is enough to tell a longer download.
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(body, o.Size+1))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", err
+	}
+	if n != o.Size || !bytes.Equal(h.Sum(nil), want) {
+		return "", ErrDigestMismatch
+	}
+	return tmp.Name(), nil
+}
+
+// saveExtract writes at most maxBytes of body to a temp file in workDir and
+// extracts it into dest with ex; a body past maxBytes extracts nothing.
+func saveExtract(ctx context.Context, body io.Reader, dest, workDir string, maxBytes int64, ex Extractor) (st Stats, err error) {
+	tmp, err := os.CreateTemp(workDir, "repo-*.tar.gz")
 	if err != nil {
 		return st, err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	n, err := io.Copy(tmp, io.LimitReader(resp.Body, o.MaxBytes+1))
+	n, err := io.Copy(tmp, io.LimitReader(body, maxBytes+1))
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return st, err
 	}
-	if n > o.MaxBytes {
-		return st, fmt.Errorf("tarball: download larger than %d bytes", o.MaxBytes)
+	if n > maxBytes {
+		return st, fmt.Errorf("tarball: download larger than %d bytes", maxBytes)
 	}
-	if err := os.MkdirAll(o.Dest, 0o755); err != nil { //nolint:gosec // G301: keeps today's mode; the checkout is read by the build and service users, not only the cell's
-		return st, err
+	return extractInto(ctx, tmp.Name(), dest, ex)
+}
+
+// extractInto extracts the tarball at path into dest (created) with ex.
+func extractInto(ctx context.Context, path, dest string, ex Extractor) (Stats, error) {
+	if err := os.MkdirAll(dest, 0o755); err != nil { //nolint:gosec // G301: keeps today's mode; the checkout is read by the build and service users, not only the cell's
+		return Stats{}, err
 	}
-	dest, _ := filepath.Abs(o.Dest)
-	return o.Extractor.Extract(ctx, tmp.Name(), dest)
+	abs, _ := filepath.Abs(dest)
+	return ex.Extract(ctx, path, abs)
 }

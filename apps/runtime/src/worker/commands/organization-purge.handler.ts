@@ -23,7 +23,7 @@ export class OrganizationPurgeNotReadyError extends Error {
 /**
  * Every Runtime datum of one organization (docs/runtime/architecture.md "Data lifecycle"): it cancels the live Runs,
  * releases the live claims through the hub, and only when no Run or claim is live deletes the evidence under
- * `{orgId}/` and every row of the organization.
+ * `{orgId}/`, the staged source tarballs under `sources/{orgId}/` and every row of the organization.
  *
  * - A Run is stopped with `engine.stop`, which starts its finalization and returns; the handler never waits on it.
  *   The finalization (and the hub's release) ends the claims within seconds, so the first delivery usually finds
@@ -47,7 +47,7 @@ export class OrganizationPurgeRequestedHandler implements CommandHandler {
         private readonly purge: OrganizationPurgeStore,
         private readonly releaser: ClaimReleaser,
         /** Null when no evidence store is configured: there is no object to delete. */
-        private readonly evidence: Pick<EvidenceStore, 'deletePrefix'> | null,
+        private readonly evidence: Pick<EvidenceStore, 'deletePrefix' | 'deleteSources'> | null,
         /** Null when the worker has no hub to ask (no cell holds anything). */
         private readonly cells: CellDataPurger | null = null,
     ) {}
@@ -88,9 +88,11 @@ export class OrganizationPurgeRequestedHandler implements CommandHandler {
 
         // The evidence first: a failure retries the command with every row still in place.
         const evidenceObjects = this.evidence ? await this.evidence.deletePrefix(`${organizationId}/`) : 0;
+        // The staged source tarballs (`sources/<org>/`): shared by the org's claims, so no release ever deleted them.
+        const sourceObjects = (await this.evidence?.deleteSources?.(organizationId)) ?? 0;
         const { deleted, hostsKept } = await this.purge.deleteOrganization(organizationId);
         const rows = Object.values(deleted).reduce((a, b) => a + b, 0);
-        this.logger.log({ msg: 'organization_purge.done', organizationId, reason: p.data.reason, rows, tables: deleted, evidenceObjects, poolsCordoned: cordoned, hostsKept, cellsPurged: cellData.cellsPurged });
+        this.logger.log({ msg: 'organization_purge.done', organizationId, reason: p.data.reason, rows, tables: deleted, evidenceObjects, sourceObjects, poolsCordoned: cordoned, hostsKept, cellsPurged: cellData.cellsPurged });
         if (hostsKept) this.logger.warn({ msg: 'organization_purge.hosts_kept', organizationId, hostsKept });
     }
 }

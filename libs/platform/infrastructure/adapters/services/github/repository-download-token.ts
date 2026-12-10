@@ -9,8 +9,14 @@ export const DOWNLOAD_TOKEN_PERMISSIONS = { contents: 'read' } as const;
 const TOLERATED_IMPLICIT = { metadata: 'read' } as const;
 
 export type RepositoryDownloadTokenErrorReason =
-    /** PAT / token auth: a personal token cannot be narrowed to one repository. */
+    /** Neither a GitHub App installation nor a stored personal access token. */
     | 'unsupported_auth'
+    /**
+     * Connected with a personal access token: it cannot be narrowed to one
+     * repository, so it never leaves the product. The Runtime hands the cell a
+     * source ticket instead and the product downloads the tarball itself.
+     */
+    | 'personal_token'
     /** No GitHub App installation for the org and team. */
     | 'no_installation'
     | 'invalid_repository_id'
@@ -26,6 +32,9 @@ export class RepositoryDownloadTokenError extends Error {
         this.name = 'RepositoryDownloadTokenError';
     }
 }
+
+/** A full commit SHA, the only ref the source tarball route takes. */
+export const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 
 export interface RepositoryDownloadToken {
     token: string;

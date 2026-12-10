@@ -16,9 +16,12 @@ func (a *Agent) claimRedactor(c *claims.Claim) *redact.Redactor {
 // claimKnown is the claim redactor's list: every exact value the cell knows
 // of the claim.
 func (a *Agent) claimKnown(c *claims.Claim) []redact.Known {
-	known := []redact.Known{{Label: "download-token", Value: c.Acquire.RepoToken}}
-	for _, r := range c.Acquire.Repos {
-		known = append(known, redact.Known{Label: "download-token", Value: r.RepoToken})
+	var known []redact.Known
+	for _, token := range claimTokens(c.Acquire) {
+		known = append(known, redact.Known{Label: "download-token", Value: token})
+	}
+	for _, link := range claimLinkSecrets(c.Acquire) {
+		known = append(known, redact.Known{Label: "source-link", Value: link})
 	}
 	for _, s := range a.cfg.Secrets {
 		known = append(known, s.ClaimSecrets(c.ID)...)

@@ -20,12 +20,22 @@ const WorkspaceDir = "ws"
 const MaxWorkspaceRepositories = recipe.MaxNeeds + 1
 
 // Member is one repository of a workspace: what the cell fetches into
-// Dir, at SHA, with Token, a download token for that repository alone.
+// Dir, at SHA, with Token, a download token for that repository alone, or
+// from the hub (HubSource, no token: feature hubSource).
 type Member struct {
-	Alias   string
-	Repo    protocol.RepoRef
-	SHA     string
-	Token   string
+	Alias     string
+	Repo      protocol.RepoRef
+	SHA       string
+	Token     string
+	HubSource bool
+	// SourceSHA256 and SourceSize are the hub source's digest
+	// (repoSourceSha256, repoSourceSize), with HubSource only.
+	SourceSHA256 string
+	SourceSize   int64
+	// LinkURL is the forge's signed archive URL (repoSource "link",
+	// repoSourceUrl, feature linkSource): fetched with no token. A secret
+	// for its few minutes: never logged.
+	LinkURL string
 	Primary bool
 	// Dir is ws/<alias> under the claim's directory.
 	Dir string
@@ -49,8 +59,8 @@ func (w *Workspace) PrimaryDir() string { return filepath.Join(w.Root, w.Primary
 // Has reports whether the workspace holds repo (owner/name, any case) in
 // the directory alias.
 func (w *Workspace) Has(alias, repo string) bool {
-	for _, m := range w.Members {
-		if m.Alias == alias && strings.EqualFold(m.Repo.FullName, repo) {
+	for i := range w.Members {
+		if m := &w.Members[i]; m.Alias == alias && strings.EqualFold(m.Repo.FullName, repo) {
 			return true
 		}
 	}
@@ -77,7 +87,7 @@ func PlanWorkspace(claimDir string, acq protocol.ClaimAcquireBody) (*Workspace, 
 	// A name that leaves no alias is laid out as "repo", the alias the product gives it too.
 	primary := recipe.AliasOf(acq.Repo.FullName)
 	w := &Workspace{Root: filepath.Join(claimDir, WorkspaceDir), Primary: primary}
-	w.Members = append(w.Members, Member{Alias: primary, Repo: acq.Repo, SHA: acq.Sha, Token: acq.RepoToken, Primary: true, Dir: filepath.Join(w.Root, primary)})
+	w.Members = append(w.Members, Member{Alias: primary, Repo: acq.Repo, SHA: acq.Sha, Token: deref(acq.RepoToken), HubSource: FromHub(acq.RepoSource), SourceSHA256: deref(acq.RepoSourceSha256), SourceSize: derefInt(acq.RepoSourceSize), LinkURL: LinkOf(acq.RepoSource, acq.RepoSourceURL), Primary: true, Dir: filepath.Join(w.Root, primary)})
 	aliases := map[string]bool{primary: true}
 	repos := map[string]bool{repoKey(acq.Repo): true}
 	for _, r := range acq.Repos {
@@ -94,11 +104,40 @@ func PlanWorkspace(claimDir string, acq protocol.ClaimAcquireBody) (*Workspace, 
 			return nil, fmt.Errorf("workspace: repository %s twice", r.Repo.FullName)
 		}
 		aliases[r.Alias], repos[repoKey(r.Repo)] = true, true
-		w.Members = append(w.Members, Member{Alias: r.Alias, Repo: r.Repo, SHA: r.Sha, Token: r.RepoToken, Dir: filepath.Join(w.Root, r.Alias)})
+		w.Members = append(w.Members, Member{Alias: r.Alias, Repo: r.Repo, SHA: r.Sha, Token: deref(r.RepoToken), HubSource: FromHub(r.RepoSource), SourceSHA256: deref(r.RepoSourceSha256), SourceSize: derefInt(r.RepoSourceSize), LinkURL: LinkOf(r.RepoSource, r.RepoSourceURL), Dir: filepath.Join(w.Root, r.Alias)})
 	}
 	return w, nil
 }
 
 func repoKey(r protocol.RepoRef) string {
 	return string(r.Provider) + "\x00" + strings.TrimRight(r.APIBase, "/") + "\x00" + strings.ToLower(r.FullName)
+}
+
+// FromHub reports whether a repository's code comes from the hub
+// (repoSource "hub", feature hubSource) rather than from its forge.
+func FromHub(source *protocol.ClaimAcquireBodyRepoSource) bool {
+	return source != nil && *source == protocol.ClaimAcquireBodyRepoSourceHub
+}
+
+// LinkOf is a repository's signed archive URL when its code comes from the
+// forge's own link (repoSource "link", feature linkSource), else "".
+func LinkOf(source *protocol.ClaimAcquireBodyRepoSource, url *string) string {
+	if source == nil || *source != protocol.ClaimAcquireBodyRepoSourceLink || url == nil {
+		return ""
+	}
+	return *url
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func derefInt(n *int64) int64 {
+	if n == nil {
+		return 0
+	}
+	return *n
 }

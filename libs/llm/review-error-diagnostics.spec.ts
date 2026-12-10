@@ -14,6 +14,26 @@ import {
  */
 
 describe('redactSecrets', () => {
+    // GitHub App installation tokens in the stateless format: ghs_ + a JWT.
+    // The old pattern stopped at the first dot and published the rest.
+    it('removes a whole stateless GitHub installation token', () => {
+        const payload = 'eyJpc3MiOiIxMjM0NSIsImV4cCI6MTc2NTMxMjAwMH0';
+        const signature = 'aB-c_dEfGhIjKlMnOpQrStUvWxYz0123456789';
+        const token = [
+            'gh',
+            's_',
+            'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9',
+            `.${payload}`,
+            `.${signature}`,
+        ].join('');
+
+        const out = redactSecrets(`clone failed with ${token}.`);
+
+        expect(out).not.toContain(payload);
+        expect(out).not.toContain(signature);
+        expect(out).toBe('clone failed with [redacted].');
+    });
+
     it.each([
         ['OpenAI / OpenRouter', 'key sk-or-v1-abcdef0123456789abcdef expired'],
         ['Anthropic', 'using sk-ant-api03-AAAAbbbbCCCCddddEEEE now'],

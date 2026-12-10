@@ -1402,6 +1402,9 @@ const INCONCLUSIVE_COLD_SIGNATURES = new Set([
     'memory_unavailable',
     'pair_unavailable',
     'no_cell',
+    // The repository's source could not be staged for the hub (the product, the forge, the store, the ticket expired): nothing was sent to a cell.
+    'source_unavailable',
+    'source_expired',
 ]);
 
 /**

@@ -2,8 +2,8 @@ import type { DiffRef } from "../contracts";
 
 // "Changed in pkg/api/health.go:23": where the diff changes the code a
 // finding reaches (ProbeVerdict.diffRef). Linked to the file at the PR's head
-// commit on GitHub when the page knows the PR's GitHub URL; plain text
-// otherwise (another platform, or a PR Kodus never reviewed).
+// commit when the page knows the PR's URL on GitHub, GitLab, Bitbucket, Azure
+// Repos or Forgejo; plain text otherwise (a PR Kodus never reviewed).
 
 export type CodeRef = {
     /** "pkg/api/health.go:23". */
@@ -11,8 +11,38 @@ export type CodeRef = {
     href?: string;
 };
 
-const GITHUB_PR =
-    /^https:\/\/github\.com\/([^/?#]+)\/([^/?#]+)\/pull\/\d+(?:[/?#].*)?$/;
+/** A PR URL and how to link a file at a commit on that platform; the host comes from the PR's own URL. */
+const PLATFORMS: Array<{
+    pr: RegExp;
+    file: (m: RegExpExecArray, sha: string, path: string, line?: number) => string;
+}> = [
+    // GitHub (and GHES): /owner/repo/pull/N
+    {
+        pr: /^(https:\/\/[^/?#]+)\/([^/?#]+)\/([^/?#]+)\/pull\/\d+(?:[/?#].*)?$/,
+        file: (m, sha, path, line) => `${m[1]}/${m[2]}/${m[3]}/blob/${sha}/${path}${line ? `#L${line}` : ""}`,
+    },
+    // GitLab: /group[/subgroup]/project/-/merge_requests/N
+    {
+        pr: /^(https:\/\/[^/?#]+)\/((?:[^/?#]+\/)+?[^/?#]+)\/-\/merge_requests\/\d+(?:[/?#].*)?$/,
+        file: (m, sha, path, line) => `${m[1]}/${m[2]}/-/blob/${sha}/${path}${line ? `#L${line}` : ""}`,
+    },
+    // Bitbucket Cloud: /workspace/repo/pull-requests/N
+    {
+        pr: /^(https:\/\/bitbucket\.org)\/([^/?#]+)\/([^/?#]+)\/pull-requests\/\d+(?:[/?#].*)?$/,
+        file: (m, sha, path, line) => `${m[1]}/${m[2]}/${m[3]}/src/${sha}/${path}${line ? `#lines-${line}` : ""}`,
+    },
+    // Azure Repos: /org/project/_git/repo/pullrequest/N
+    {
+        pr: /^(https:\/\/[^/?#]+\/(?:[^/?#]+\/)*?[^/?#]+\/_git\/[^/?#]+)\/pullrequest\/\d+(?:[/?#].*)?$/,
+        file: (m, sha, path, line) =>
+            `${m[1]}?path=/${path}&version=GC${sha}${line ? `&line=${line}&lineEnd=${line}&lineStartColumn=1&lineEndColumn=1` : ""}`,
+    },
+    // Forgejo: /owner/repo/pulls/N
+    {
+        pr: /^(https:\/\/[^/?#]+)\/([^/?#]+)\/([^/?#]+)\/pulls\/\d+(?:[/?#].*)?$/,
+        file: (m, sha, path, line) => `${m[1]}/${m[2]}/${m[3]}/src/commit/${sha}/${path}${line ? `#L${line}` : ""}`,
+    },
+];
 const SHA = /^[0-9a-f]{7,40}$/i;
 
 /** A repository-relative path the link may carry: no scheme, no `..`, no leading slash. */
@@ -36,12 +66,12 @@ export const codeRefOf = (
             ? ref.line
             : undefined;
     const label = line ? `${file}:${line}` : file;
-    const repo = pr?.url ? GITHUB_PR.exec(pr.url) : null;
-    if (!repo || !pr?.headSha || !SHA.test(pr.headSha) || !safePath(file))
+    if (!pr?.url || !pr?.headSha || !SHA.test(pr.headSha) || !safePath(file))
         return { label };
     const path = file.split("/").map(encodeURIComponent).join("/");
-    return {
-        label,
-        href: `https://github.com/${repo[1]}/${repo[2]}/blob/${pr.headSha}/${path}${line ? `#L${line}` : ""}`,
-    };
+    for (const platform of PLATFORMS) {
+        const m = platform.pr.exec(pr.url);
+        if (m) return { label, href: platform.file(m, pr.headSha, path, line) };
+    }
+    return { label };
 };

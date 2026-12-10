@@ -425,6 +425,9 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 		if feature == protocol.FeatureVaultRelay && !a.cfg.VaultRelay {
 			continue
 		}
+		if feature == protocol.FeatureHubSource && a.cfg.HubSource == nil {
+			continue
+		}
 		if feature == protocol.FeatureExecService && !caps.ExecService {
 			continue
 		}

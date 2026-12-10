@@ -18,7 +18,7 @@ The cell agent: the application of the cell process ([architecture.md](../../../
 - `exec.service` reaches the driver as `kodyexec.Request.Service` (refused together with `exec.repository`); the cell names `execService` only where `Capabilities.ExecService` is true (docker-gvisor). microvm and the local transport (local-docker, fake) refuse it with `kodyexec.ErrServiceUnsupported`.
 - `claim.acquire skipBake` (a base built cold, to confirm a PR's boot failure): `skipsBake` keeps `latest` unresolved, takes no pool machine and no shared image; refused (`skip_bake_refused`) on a PR or setup claim. The cell names `skipBake` always, the newest feature.
 - Suite claims: consumer `suite` (one shard of the repository's own e2e suite, docs/runtime/e2e-suites.md section 4) is a Run-like claim with the ceiling `hardCeiling` gives it (105 min: the PR build plus the suite total, `HARD_EXPIRY_MINUTES.suite`); the cell always names the `suite` feature, the newest, so a hello trimmed for an older hub drops it first. The suite's command runs through `exec`, detached and polled by the worker (`apps/runtime/src/worker/suite/detached-exec.ts`); the cell needs nothing else.
-- Previews: `preview.go` (tunnel, routes, `previewTargetExposed`). Multi-repository claims: `workspace.go`.
+- Previews: `preview.go` (tunnel, routes, `previewTargetExposed`). Multi-repository claims: `workspace.go`. Link sources (repoSource `link`, feature linkSource): `linksource.go`, every link of a claim downloaded from the start of `prepare` (GitHub's URL lives five minutes), extracted by the code step, its archive's top directory checked against the commit; the URLs and their tokens are in the claim's redactor (`claimLinkSecrets`).
 - Construction: `config.go` `Config`, `Config.complete` (required ports, memory admission, isolation check); `agent.go` `New`, `recoverBakes`.
 
 ## Does not own
@@ -42,7 +42,7 @@ The cell agent: the application of the cell process ([architecture.md](../../../
 
 ## Module map
 
-Files (51, tests apart): `acquire.go`, `agent.go`, `alerts.go`, `blocker.go`, `browser.go`, `browser_explore.go`, `bundle.go`, `canaries.go`, `compose_boot.go`, `config.go`, `data_reset.go`, `disk_watch.go`, `egress_policy.go`, `egress_sync.go`, `environment_bindings.go`, `evidence_claim.go`, `exercised.go`, `handle.go`, `hold.go`, `host_seal.go`, `image_policy.go`, `image_store.go`, `layer_build.go`, `manifest.go`, `memory.go`, `metrics.go`, `observer_sql.go`, `org_purge.go`, `org_secrets.go`, `pending_cleanup.go`, `pool_claims.go`, `prepare.go`, `preview.go`, `progress.go`, `recipe_fakes.go`, `recipe_requirements.go`, `redaction.go`, `release.go`, `run_identity.go`, `sandbox.go`, … and 11 more
+Files (52, tests apart): `acquire.go`, `agent.go`, `alerts.go`, `blocker.go`, `browser.go`, `browser_explore.go`, `bundle.go`, `canaries.go`, `compose_boot.go`, `config.go`, `data_reset.go`, `disk_watch.go`, `egress_policy.go`, `egress_sync.go`, `environment_bindings.go`, `evidence_claim.go`, `exercised.go`, `handle.go`, `hold.go`, `host_seal.go`, `image_policy.go`, `image_store.go`, `layer_build.go`, `linksource.go`, `manifest.go`, `memory.go`, `metrics.go`, `observer_sql.go`, `org_purge.go`, `org_secrets.go`, `pending_cleanup.go`, `pool_claims.go`, `prepare.go`, `preview.go`, `progress.go`, `recipe_fakes.go`, `recipe_requirements.go`, `redaction.go`, `release.go`, `run_identity.go`, … and 12 more
 
 Imports these Runtime modules:
 
@@ -66,6 +66,7 @@ Imports these Runtime modules:
 - [`apps/runtime-cell/internal/guest`](../guest/AGENTS.md)
 - [`apps/runtime-cell/internal/hubclient`](../hubclient/AGENTS.md)
 - [`apps/runtime-cell/internal/hubprotocol`](../hubprotocol/AGENTS.md)
+- [`apps/runtime-cell/internal/hubsource`](../hubsource/AGENTS.md)
 - [`apps/runtime-cell/internal/isolation`](../isolation/AGENTS.md)
 - [`apps/runtime-cell/internal/isolation/vmsnap`](../isolation/vmsnap/AGENTS.md)
 - [`apps/runtime-cell/internal/kodyexec`](../kodyexec/AGENTS.md)

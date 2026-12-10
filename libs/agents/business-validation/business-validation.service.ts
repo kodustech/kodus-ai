@@ -266,8 +266,22 @@ export class BusinessValidationService {
                             : undefined,
                     door: request.door,
                 },
+                input: {
+                    door: request.door,
+                    pullRequestId,
+                    taskInput: request.taskInput,
+                },
             },
             () => this.run(request),
+            (result) => ({
+                outcome: result.outcome.kind,
+                passed:
+                    result.outcome.kind === 'validated'
+                        ? result.outcome.passed
+                        : undefined,
+                references: result.references.length,
+                trackers: result.trackers,
+            }),
         );
     }
 

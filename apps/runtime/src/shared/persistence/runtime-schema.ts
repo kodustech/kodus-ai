@@ -1603,6 +1603,15 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
         // class. Every statement is IF NOT EXISTS: a database that ran them is unchanged.
         sql: RENUMBERED.map((v) => MIGRATIONS_THROUGH_80.find((m) => m.version === v)!.sql).join('\n'),
     },
+    {
+        version: 82,
+        name: 'the source objects a claim downloads from the hub',
+        // repoSource 'hub' (feature hubSource): each repository's staged tarball, by `primary` or member alias:
+        // { "primary": { "key": "<prefix>sources/<org>/<repositoryId>/<sha>.tar.gz", "sha256": "<hex>", "size": <bytes> }, "<alias>": {...} }.
+        // The source relay (/cells/source) serves `key` only to the cell that holds the claim live, on any replica; sha256 and
+        // size are what the cell was told to check. Null: the claim's cell downloads from the forge with a token.
+        sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS source_keys jsonb;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

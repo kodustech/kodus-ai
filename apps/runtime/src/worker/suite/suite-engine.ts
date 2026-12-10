@@ -277,7 +277,7 @@ const intervalTicker: SuiteTicker = (ms, fn) => {
  * The platform's own boot steps (the blocker catalog's platformStepRule): a claim that ends on one of them failed on Kodus's side
  * (a transient tarball stream cancel, a cell race), so asking again plausibly fixes it. cell_lost is not here: the acquire's own wait covers it.
  */
-const RETRIABLE_BOOT_STEPS: ReadonlySet<string> = new Set(['org_key', 'claim_keys', 'claim_network', 'create_workload', 'create_observer', 'repo_source', 'repo_fetch', 'repo_upload', 'workdir']);
+const RETRIABLE_BOOT_STEPS: ReadonlySet<string> = new Set(['org_key', 'claim_keys', 'claim_network', 'create_workload', 'create_observer', 'repo_source', 'repo_fetch', 'repo_upload', 'workdir', 'source_unavailable']);
 /** A shard whose claim failed on a boot step asks again this many times, each with its own idempotency key (`:${attempt}`), before it gives up. */
 export const SHARD_BOOT_RETRIES = 1;
 /** The claim ended on the platform's own boot step and nothing else: a retry on the shard's host plausibly fixes it. */

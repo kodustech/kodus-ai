@@ -223,7 +223,7 @@ func TestFirecrackerKrShopRunThroughTheHubProtocol(t *testing.T) {
 		t.Helper()
 		body := &protocol.ClaimAcquireBody{
 			Repo:  protocol.RepoRef{Provider: protocol.GitProviderGithub, FullName: "o/demo-shop", APIBase: git.URL},
-			OrgID: orgID, EnvironmentID: envID, ImageID: "latest", Side: side, Sha: sha, Consumer: consumer, RepoToken: "ghs_e2e",
+			OrgID: orgID, EnvironmentID: envID, ImageID: "latest", Side: side, Sha: sha, Consumer: consumer, RepoToken: ptr("ghs_e2e"),
 			Expose:        []protocol.Expose{{Service: "app", Port: 3000, Kind: protocol.ExposeKindHTTP}},
 			HardExpiresAt: protocol.FormatTime(time.Now().Add(40 * time.Minute)), EgressAllow: krShopHosts,
 			Size: &protocol.MachineSize{MemoryMb: 4096, Cpus: 2},
@@ -372,3 +372,5 @@ func TestFirecrackerKrShopRunThroughTheHubProtocol(t *testing.T) {
 		lap("base memory reset to the round, to the probe's answer through the observer", start)
 	}
 }
+
+func ptr[T any](v T) *T { return &v }

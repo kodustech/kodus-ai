@@ -200,11 +200,14 @@ async function acquireBoot(run: SetupRun, b: BootAttempt, again: boolean): Promi
  * The cell's download refused with tokens that had expired by then (the wait for room, the hub's queue):
  * new ones and one more boot on its own claim, never a second time, and never under a diagnostic hold
  * (its machines are kept to be looked at). A 401 of tokens still in their life (revoked, an
- * installation removed) stays the platform failure it reads as.
+ * installation removed) stays the platform failure it reads as. A source ticket the product answered
+ * expired while the worker staged it (source_expired) is the same case.
  */
 async function bootAgainAfterExpiredDownload(run: SetupRun, b: BootAttempt, acquired: Claim | Blocked): Promise<Claim | Blocked> {
     const { cmd, rec, journal } = run;
-    if (!isBlocked(acquired) || !run.tokens.needsFresh || cmd.diagnosticHold || acquired.blockers[0]?.signature !== 'repo_fetch') return acquired;
+    const refused = isBlocked(acquired) ? acquired.blockers[0]?.signature : undefined;
+    // repo_fetch: the cell's download got a 401; source_expired: the worker's staging of a source ticket got the product's 410.
+    if (!isBlocked(acquired) || !run.tokens.needsFresh || cmd.diagnosticHold || (refused !== 'repo_fetch' && refused !== 'source_expired')) return acquired;
     const refusedAt = await journal.clock();
     if (!isExpiredTokenDownload(acquired.blockers[0], run.tokens.issuedAt, refusedAt)) return acquired;
     const tokensIssuedAt = run.tokens.issuedAt;
@@ -217,7 +220,7 @@ async function bootAgainAfterExpiredDownload(run: SetupRun, b: BootAttempt, acqu
     useTokens(run, fresh, refusedAt);
     b.env = envFor(run);
     await journal.finish(b.step, 'failed', 'the repository download was refused: its token had expired; booting again with new tokens');
-    rec.boots = withSetupBoot(rec.boots, b.step, 'failed', 'repo_fetch');
+    rec.boots = withSetupBoot(rec.boots, b.step, 'failed', refused);
     delete rec.progress;
     b.step = await journal.start('boot');
     b.key = `${b.key}:refetch`;

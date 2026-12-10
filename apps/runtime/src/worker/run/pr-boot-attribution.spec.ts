@@ -38,6 +38,8 @@ describe('infraBootBlocker: a PR boot failure is excused only by what the cell o
         ['the cell disk watchdog', blocked('resources', 'cell_disk_full', 'the cell disk is under its floor')],
         ['no room on any cell', blocked('resources', 'no_capacity', 'every cell is full')],
         ['the machine size the cell cannot grant', blocked('resources', 'size_unavailable', 'above what this cell grants')],
+        ["the PR's source could not be staged for the hub", blocked('platform', 'source_unavailable', 'the product answered 502 for the source')],
+        ["the PR's source ticket expired before it was staged", blocked('platform', 'source_expired', 'the source ticket expired before it was redeemed')],
     ])('is the cell\'s: %s', (_label, b) => {
         expect(infraBootBlocker(b)).toBe(true);
     });

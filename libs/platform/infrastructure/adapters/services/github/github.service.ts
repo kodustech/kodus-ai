@@ -1,3 +1,8 @@
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveLinkAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
@@ -31,6 +36,7 @@ import {
     RepositoryDownloadTokenError,
     type RepositoryDownloadToken,
     devPatDownloadAllowed,
+    COMMIT_SHA_PATTERN,
 } from './repository-download-token';
 import { ConfigService } from '@nestjs/config';
 import { createAppAuth } from '@octokit/auth-app';
@@ -279,6 +285,9 @@ function isInstallationRefusal(error: unknown): boolean {
 
 /** Blobs one GraphQL query asks for (one point of the GraphQL rate limit, however many are read). */
 const GITHUB_BLOB_BATCH = 50;
+
+/** The github.com REST API (the Kodus GitHub App and a PAT without a GHES host). */
+const GITHUB_COM_API_BASE = 'https://api.github.com';
 
 @Injectable()
 @IntegrationServiceDecorator(PlatformType.GITHUB, 'codeManagement')
@@ -3420,8 +3429,10 @@ export class GithubService
      * cell, and this narrow token must never be served from it.
      *
      * GitHub App installations only: a PAT cannot be narrowed to one
-     * repository, so token auth is refused. An answer wider than asked is
-     * revoked and refused. The token is never logged.
+     * repository and never leaves the product, so token auth answers
+     * `personal_token` (the Runtime then gets a source ticket and the product
+     * streams the tarball, see streamRepositoryTarball). An answer wider than
+     * asked is revoked and refused. The token is never logged.
      */
     async issueRepositoryDownloadToken(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -3440,14 +3451,11 @@ export class GithubService
             organizationAndTeamData,
         );
         if (githubAuthDetail?.authMode !== AuthMode.OAUTH) {
-            if (
-                (githubAuthDetail?.authMode === AuthMode.TOKEN ||
-                    devPatDownloadAllowed(process.env)) &&
-                githubAuthDetail?.authToken
-            ) {
+            // Dev stacks only (refused in production): the raw PAT, for a cell run with -dev.
+            if (devPatDownloadAllowed(process.env) && githubAuthDetail?.authToken) {
                 this.logger.warn({
                     message:
-                        'Runtime download token is the organization PAT (not scoped to a single repository)',
+                        'Runtime download token is the organization PAT (dev stack, not scoped to a single repository)',
                     context: GithubService.name,
                     metadata: {
                         organizationId: organizationAndTeamData.organizationId,
@@ -3458,6 +3466,16 @@ export class GithubService
                     token: decrypt(githubAuthDetail.authToken),
                     expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
                 };
+            }
+            // A PAT never leaves the product: the caller downloads the source through streamRepositoryTarball.
+            if (
+                githubAuthDetail?.authMode === AuthMode.TOKEN &&
+                githubAuthDetail.authToken
+            ) {
+                throw new RepositoryDownloadTokenError(
+                    'personal_token',
+                    'The organization connects with a personal access token, which is not handed out',
+                );
             }
             throw new RepositoryDownloadTokenError(
                 'unsupported_auth',
@@ -3518,6 +3536,226 @@ export class GithubService
         return {
             token: response.data.token,
             expiresAt: response.data.expires_at,
+        };
+    }
+
+    /**
+     * The tarball of one commit of one repository, for the Kody Runtime source
+     * ticket: GitHub's own archive, with its single top-level
+     * `owner-repo-sha/` directory, fetched by repository id
+     * (`/repositories/{id}/tarball/{sha}`), so a renamed or transferred
+     * repository is still the one the ticket names. The credential stays here:
+     * the org's PAT (token auth), sent only to the connection's own API (a
+     * GHES host through the guarded fetch, never api.github.com), or a one-repo
+     * contents:read installation token, revoked once GitHub answered. A status
+     * other than 200 comes back without a body. Neither the credential nor
+     * GitHub's answer text is logged or returned.
+     */
+    async streamRepositoryTarball(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repositoryId: string;
+        sha: string;
+        signal?: AbortSignal;
+    }): Promise<
+        | {
+              status: 200;
+              body: ReadableStream<Uint8Array>;
+              contentLength?: number;
+              /** The API host the tarball came from (repositorySourceApiHost). */
+              apiHost: string;
+          }
+        | { status: number; body?: undefined }
+    > {
+        const { organizationAndTeamData, sha } = params;
+        const repositoryId = numericRepositoryId(params.repositoryId);
+        if (repositoryId === null || !COMMIT_SHA_PATTERN.test(sha)) {
+            throw new RepositoryDownloadTokenError(
+                'invalid_repository_id',
+                'A source tarball needs the numeric GitHub repository id and a full commit SHA',
+            );
+        }
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            organizationAndTeamData,
+        );
+        const { apiBase, apiHost, ghes } = this.sourceApiOf(githubAuthDetail);
+        let credential: string;
+        // A GHES PAT goes to its own server only, dialed through the guard
+        // every org-typed Git server goes through (gateway-address-guard.ts).
+        const send: typeof fetch = ghes
+            ? integrationGuardedFetch(undefined, 'Git server')
+            : fetch;
+        let minted = false;
+        if (
+            githubAuthDetail?.authMode === AuthMode.TOKEN &&
+            githubAuthDetail.authToken
+        ) {
+            credential = decrypt(githubAuthDetail.authToken);
+        } else if (githubAuthDetail?.authMode === AuthMode.OAUTH) {
+            // The Kodus GitHub App lives on github.com (createOctokitInstance).
+            credential = (
+                await this.issueRepositoryDownloadToken({
+                    organizationAndTeamData,
+                    repositoryId: String(repositoryId),
+                })
+            ).token;
+            minted = true;
+        } else {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'A source tarball needs a GitHub App installation or a GitHub personal access token',
+            );
+        }
+
+        try {
+            // GitHub answers 302 to codeload with a short-lived signed URL; the
+            // Authorization header is not sent across that redirect.
+            const response = await send(
+                `${apiBase}/repositories/${repositoryId}/tarball/${sha}`,
+                {
+                    headers: {
+                        'Authorization': `Bearer ${credential}`,
+                        'Accept': 'application/vnd.github+json',
+                        'X-GitHub-Api-Version': '2022-11-28',
+                    },
+                    redirect: 'follow',
+                    signal: params.signal,
+                },
+            );
+            if (response.status !== 200 || !response.body) {
+                await response.body?.cancel().catch(() => undefined);
+                return { status: response.status === 200 ? 502 : response.status };
+            }
+            const length = Number(response.headers.get('content-length'));
+            return {
+                status: 200,
+                body: response.body,
+                contentLength: Number.isSafeInteger(length) && length > 0 ? length : undefined,
+                apiHost,
+            };
+        } finally {
+            // The signed codeload URL already carries the download; the minted
+            // token has no further use, so it does not live out its hour.
+            if (minted) await this.revokeInstallationToken(credential);
+        }
+    }
+
+    /** The Runtime archive (code-management.interface.ts): GitHub's tarball of the commit. */
+    async streamRepositoryArchive(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer> {
+        const answer = await this.streamRepositoryTarball({
+            organizationAndTeamData: params.organizationAndTeamData,
+            repositoryId: params.repository.id,
+            sha: params.sha,
+            signal: params.signal,
+        });
+        return answer.status === 200 && answer.body && 'apiHost' in answer
+            ? { ...answer, format: 'tar.gz' }
+            : { status: answer.status === 200 ? 502 : answer.status };
+    }
+
+    /**
+     * GitHub's own signed archive URL of one commit, for the Kody Runtime cell
+     * to download from GitHub directly (no bytes through Kodus). Only for a
+     * PAT connection on github.com: GET /repositories/{id}/tarball/{sha} with
+     * the PAT, redirect not followed, answers 302 with a codeload URL whose
+     * `token` expires after five minutes (GitHub REST docs, "Download a
+     * repository archive (tar)") and reads that one repository only. The PAT
+     * goes to api.github.com and nowhere else; the Location is returned as
+     * is, for the caller to check, and is never logged. A GHES server is never
+     * a link (cells must not reach a private host), nor an App installation
+     * (its cell gets a one-repository token already). Every other outcome is
+     * `none` with a reason that carries nothing of the request.
+     */
+    async repositoryArchiveLink(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveLinkAnswer> {
+        const repositoryId = numericRepositoryId(params.repository.id);
+        if (repositoryId === null || !COMMIT_SHA_PATTERN.test(params.sha)) {
+            return { kind: 'none', reason: 'invalid_repository_or_commit' };
+        }
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            params.organizationAndTeamData,
+        );
+        if (
+            githubAuthDetail?.authMode !== AuthMode.TOKEN ||
+            !githubAuthDetail.authToken
+        ) {
+            return { kind: 'none', reason: 'not_a_personal_token' };
+        }
+        const { apiBase, apiHost, ghes } = this.sourceApiOf(githubAuthDetail);
+        if (ghes || apiBase !== GITHUB_COM_API_BASE) {
+            return { kind: 'none', reason: 'self_hosted_server' };
+        }
+        const signal = params.signal
+            ? AbortSignal.any([params.signal, AbortSignal.timeout(INTEGRATION_REQUEST_TIMEOUT_MS)])
+            : AbortSignal.timeout(INTEGRATION_REQUEST_TIMEOUT_MS);
+        let response: Response;
+        try {
+            response = await fetch(
+                `${apiBase}/repositories/${repositoryId}/tarball/${params.sha}`,
+                {
+                    headers: {
+                        'Authorization': `Bearer ${decrypt(githubAuthDetail.authToken)}`,
+                        'Accept': 'application/vnd.github+json',
+                        'X-GitHub-Api-Version': '2022-11-28',
+                    },
+                    redirect: 'manual',
+                    signal,
+                },
+            );
+        } catch (error) {
+            return { kind: 'none', reason: `request_failed:${(error as Error)?.name ?? 'Error'}` };
+        }
+        await response.body?.cancel().catch(() => undefined);
+        const location = response.headers.get('location');
+        if (response.status !== 302 || !location) {
+            return { kind: 'none', reason: `status_${response.status}` };
+        }
+        return { kind: 'link', location, apiHost };
+    }
+
+    /**
+     * The API host streamRepositoryTarball downloads from for this connection,
+     * read from the stored connection only (GitHub is not called):
+     * `api.github.com` for the Kodus GitHub App and a PAT without a GHES host,
+     * else the GHES host. Part of the Runtime source scope, so a source staged
+     * from one host is never served for another. A connection with neither an
+     * App nor a PAT throws RepositoryDownloadTokenError `unsupported_auth`.
+     */
+    async repositorySourceApiHost(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string> {
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            organizationAndTeamData,
+        );
+        const pat =
+            githubAuthDetail?.authMode === AuthMode.TOKEN &&
+            !!githubAuthDetail.authToken;
+        if (!pat && githubAuthDetail?.authMode !== AuthMode.OAUTH) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'A source tarball needs a GitHub App installation or a GitHub personal access token',
+            );
+        }
+        return this.sourceApiOf(githubAuthDetail).apiHost;
+    }
+
+    /** The REST base and host of a source download: the GHES server of a PAT that names one, else github.com (the App lives there). */
+    private sourceApiOf(githubAuthDetail: GithubAuthDetail | undefined): {
+        apiBase: string;
+        apiHost: string;
+        ghes: boolean;
+    } {
+        const ghesBase =
+            githubAuthDetail?.authMode === AuthMode.TOKEN
+                ? this.getGithubApiBaseUrl(githubAuthDetail.host)
+                : undefined;
+        const apiBase = ghesBase ?? GITHUB_COM_API_BASE;
+        return {
+            apiBase,
+            apiHost: new URL(apiBase).host.toLowerCase(),
+            ghes: !!ghesBase,
         };
     }
 

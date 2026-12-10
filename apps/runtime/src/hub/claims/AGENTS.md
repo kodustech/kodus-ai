@@ -42,6 +42,7 @@ Everything the runtime-hub does with a claim: acquire, the cell's outcome, relea
 - A new step kind: `StepDispatcher` (its `StepKind`, refusal codes), the protocol first.
 - A new refusal before admission: `ClaimService.refusalBeforeAdmission`, with a blocker card in `libs/runtime/blockers/catalog.ts` when users see it.
 
+- `claim.acquire repoSource 'hub'` (feature `hubSource`): the worker sends `repoSource { kind: 'hub', key, sha256, size }` (and per member in `repos`) in place of a token, for an org whose forge token stays in the product. `sourceRefusal`, first in `refusalBeforeAdmission`, refuses with `source_unavailable` before anything is recorded or sent: a `repoToken` starting `kodus-source:` ("the worker is too old for a source ticket"), a staged source on a hub without `sourceStore`, a cell without the feature ("the cell is too old to download from the hub"), a key outside this org's sources under the hub's prefix, or whose scope segment is not 32 lowercase hex (`isSourceKeyOf`: `sources/<org>/<32 hex>/<40 hex>.tar.gz`), or not of that repository's commit. `sendAndAwaitReady` records `{key, sha256, size}` per repository (`markClaimSourceKeys`) before the frame, which carries `repoSource: 'hub'`, `repoSourceSha256`, `repoSourceSize` and neither the token nor the key (`cell-hub.hub-source.spec.ts`).
 - `claim.acquire skipBake` (a base built cold, `claim.service.ts`): sent only to a cell that names `skipBake`, with no shared images; any other cell gets the blocker `skip_bake_unsupported` before anything is recorded or sent.
 
 ## Tests
@@ -60,6 +61,7 @@ Imports these Runtime modules:
 - [`apps/runtime/src/hub/gateway`](../gateway/AGENTS.md)
 - [`apps/runtime/src/shared`](../../shared/AGENTS.md)
 - [`apps/runtime/src/shared/admission`](../../shared/admission/AGENTS.md)
+- [`apps/runtime/src/shared/evidence`](../../shared/evidence/AGENTS.md)
 - [`apps/runtime/src/shared/observability`](../../shared/observability/AGENTS.md)
 - [`libs/runtime/api/domain`](../../../../../libs/runtime/api/domain/AGENTS.md)
 - [`libs/runtime/contracts`](../../../../../libs/runtime/contracts/AGENTS.md)

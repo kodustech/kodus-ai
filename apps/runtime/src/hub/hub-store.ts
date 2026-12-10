@@ -14,6 +14,7 @@ import { reserveCellRow } from '../shared/persistence/cell-directory';
 import { PgCommandStore } from '../shared/persistence/pg-command-store';
 import { PgFleetTokenStore } from './enrollment/pg-fleet-token.store';
 import type { CellCapabilities } from './cell-capabilities';
+import type { ClaimSourceObject } from './claims/claim.service';
 
 // What the hub keeps in the Runtime Postgres: which replica
 // holds each cell, the claims, the stepId → cell, claim, org index and the
@@ -233,6 +234,16 @@ export interface ClaimRepository {
     markClaimSecrets(claimId: string): Promise<void>;
     /** Whether the cell holds a live claim the hub minted an OpenBao token for: the vault relay's admission. */
     cellHoldsSecretClaim(cellId: string): Promise<boolean>;
+    /**
+     * The source objects of a claim's repositories (repoSource 'hub'), by `primary` or member alias, each with the
+     * digest the worker staged it with; replaces any earlier round's.
+     */
+    markClaimSourceKeys(claimId: string, keys: Record<string, ClaimSourceObject>): Promise<void>;
+    /**
+     * The object key of one repository of a claim the cell holds live, or null (not its claim, not live, no such
+     * repository): the source relay's admission, on any replica.
+     */
+    claimSourceKey(cellId: string, claimId: string, repo: string): Promise<string | null>;
 }
 
 /**
@@ -653,6 +664,18 @@ export class PgHubStore implements HubStore {
             [cellId, [...LIVE_CLAIM_STATES]],
         );
         return (r.rowCount ?? 0) > 0;
+    }
+    async markClaimSourceKeys(claimId: string, keys: Record<string, ClaimSourceObject>) {
+        await this.pool.query(`UPDATE runtime.runtime_claims SET source_keys = $2::jsonb WHERE claim_id = $1`, [claimId, JSON.stringify(keys)]);
+    }
+    async claimSourceKey(cellId: string, claimId: string, repo: string) {
+        const r = await this.pool.query(
+            `SELECT source_keys -> $3 ->> 'key' AS key FROM runtime.runtime_claims
+              WHERE claim_id = $1 AND cell_id = $2 AND released_at IS NULL AND state = ANY($4::text[]) AND source_keys ? $3`,
+            [claimId, cellId, repo, [...LIVE_CLAIM_STATES]],
+        );
+        const key = r.rows[0]?.key;
+        return typeof key === 'string' && key.length ? key : null;
     }
     async approvedHosts(orgId: string, environmentId: string) {
         return (await this.approvedEgress(orgId, environmentId)).allow;

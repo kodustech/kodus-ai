@@ -458,6 +458,9 @@ const CELL_FAULT_SIGNATURES: ReadonlySet<string> = new Set([
     'repo_source',
     'repo_fetch',
     'repo_upload',
+    // The worker's staging of a repository the hub serves (an org's personal token stays in the product): its ticket expired, or the product, the forge or the store failed.
+    'source_unavailable',
+    'source_expired',
     'workdir',
     'egress_policy',
     'guest_agent',

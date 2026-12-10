@@ -13,6 +13,7 @@ The Run and the setup as both sides of the queue see them: the outbox messages b
 - The projection and stream contracts: `run-projection.ts` (`RunProjectionReader`, `RunProjectionStore`, `LIVE_RUN_STATES`), `run-stream.ts` (`RunStreamStore`, opaque offsets).
 - The PR title a Run keeps for display: `pr-title.ts` `displayPrTitle` (one line, no control or bidi characters, at most 256 characters; the projection's `prTitle`, in `report`).
 - Sealed tokens: `sealed-secret.ts` `sealSecret`, `openSecret`, `isSealedSecret`, `sealingKeyFrom` (AES-256-GCM, bound by AAD to the Run id or the setup command key).
+- Source tickets: `source-ticket.ts` `mintSourceTicket`, `openSourceTicket`, `isSourceTicket`, `SOURCE_REDEEM_PATH`, `SOURCE_TARBALL_MAX_BYTES`. A PAT-connected org's "download token": org, team and repository sealed under the product key (1 h, no secret inside), redeemed by the worker at the product for the commit's tarball so the PAT never leaves the product.
 - The setup and its recipe: `environment-setup.ts`, `recipe.ts` `parseRecipeSummary`, `recipe-inference.ts` `inferRecipe` (a recipe from root files, no LLM), `recipe-resources.ts`, `recipe-author-version.ts` `RECIPE_AUTHOR_VERSION`, `run-workspace.ts` (the repositories of a multi-repo claim), `setup-repo-tokens.ts`.
 - Postgres stores and the file stream: `adapters/` ([its AGENTS.md](adapters/AGENTS.md)); in-memory doubles: `testing/`.
 
@@ -24,6 +25,7 @@ The Run and the setup as both sides of the queue see them: the outbox messages b
 - A halted Run never maps to `success`; success needs a `not_reproduced` or `new_endpoint` on every entry point and an untruncated diff ([`AGENTS.md`](../AGENTS.md) "The gate fails closed"). Every change to `decideRunVerdict` or `checkConclusionFor` comes with a case in `run.spec.ts`.
 - A Run can publish `regression` or `no_regressions` only when records, not text, show both sides were observed: `side-outcome.ts` `sealProbeVerdict` (called first by `decideRunVerdict` and by `buildReport`) turns a finding or a pass whose pair `SIDE_PAIR_RULES` does not allow (or that has no proof) into `inconclusive` with a closed `unproven: <side> <why>` reason; proofs are built from `GateStep` fields and settleBoot's computed facts, never from a reason, PR text, blocker message or log line. A new kind needs its row in the one table the publisher also reads (`isProvedFinding`). A consistency check, not authentication (ADR-052): do not say a regression cannot be forged. A stored report with no `proof` on its paths is legacy and renders as stored; suite findings (`e2e_regression`) are not sealed here.
 - `repoToken` and `runToken` are refused unless sealed; a token is opened only inside the step that uses it.
+- A source ticket travels where a `repoToken` does and is sealed again per Run like one; it opens only as a ticket (its own AAD and its own HKDF-SHA256 subkey of the seal key, info `runtime-source-ticket/v1`), never as a Run's token.
 - No agent or app prose reaches the PR through the report; values in lanes, diffs and boot failures are redacted and cut.
 - The diff is capped at 16 MiB and carries `diffTruncated`.
 - `pullRequest.title` is the author's untrusted text: the intent classifier reads it as data, and the projection keeps only `displayPrTitle` of it, shown as text and never interpreted.
@@ -43,7 +45,7 @@ The Run and the setup as both sides of the queue see them: the outbox messages b
 
 ## Module map
 
-Files (27, tests apart): `boot-failure.ts`, `browser-refusal-words.ts`, `build-inputs.ts`, `environment-setup.ts`, `exercised-lines.ts`, `index.ts`, `leaf-changes.ts`, `pr-title.ts`, `recipe-author-version.ts`, `recipe-inference.ts`, `recipe-resources.ts`, `recipe.ts`, `replay-lanes.ts`, `reproduction.ts`, `response-diff.ts`, `run-diagnosis.ts`, `run-messages.ts`, `run-projection.ts`, `run-report.ts`, `run-state.ts`, `run-stream.ts`, `run-workspace.ts`, `sealed-secret.ts`, `setup-repo-tokens.ts`, `side-outcome.ts`, `suite-publish.ts`, `suite-verdict.ts`
+Files (28, tests apart): `boot-failure.ts`, `browser-refusal-words.ts`, `build-inputs.ts`, `environment-setup.ts`, `exercised-lines.ts`, `index.ts`, `leaf-changes.ts`, `pr-title.ts`, `recipe-author-version.ts`, `recipe-inference.ts`, `recipe-resources.ts`, `recipe.ts`, `replay-lanes.ts`, `reproduction.ts`, `response-diff.ts`, `run-diagnosis.ts`, `run-messages.ts`, `run-projection.ts`, `run-report.ts`, `run-state.ts`, `run-stream.ts`, `run-workspace.ts`, `sealed-secret.ts`, `setup-repo-tokens.ts`, `side-outcome.ts`, `source-ticket.ts`, `suite-publish.ts`, `suite-verdict.ts`
 
 Imports these Runtime modules:
 

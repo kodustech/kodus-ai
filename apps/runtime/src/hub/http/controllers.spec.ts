@@ -160,6 +160,40 @@ describe('hub HTTP', () => {
         expect(seen).toHaveLength(2);
     });
 
+    it('the acquire takes a source object in place of the token, exactly one of them, per repository too', async () => {
+        const seen: any[] = [];
+        const c = new InternalController({ acquire: async (_cell: string, req: unknown) => (seen.push(req), { status: 'blocked', blockers: [] }) } as any);
+        const base = {
+            organizationId: 'org-a',
+            environmentId: 'env-1',
+            ref: { side: 'setup', sha: 'a'.repeat(40) },
+            consumer: 'setup',
+            idempotencyKey: 'setup:1',
+            expose: [],
+            repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
+        };
+        const digest = { sha256: 'e'.repeat(64), size: 1234 };
+        const source = { kind: 'hub', key: `sources/org-a/${'1'.repeat(32)}/${'a'.repeat(40)}.tar.gz`, ...digest };
+        const member = { alias: 'billing', repo: { provider: 'github', fullName: 'acme/billing', apiBase: 'https://api.github.com' }, sha: 'c'.repeat(40) };
+        await c.acquire('cell-a', { ...base, repoSource: source, repos: [{ ...member, repoSource: { kind: 'hub', key: `sources/org-a/${'2'.repeat(32)}/${'c'.repeat(40)}.tar.gz`, ...digest } }] });
+        await c.acquire('cell-a', { ...base, repoToken: 'tok', repos: [{ ...member, repoToken: 'tok2' }] });
+        expect(seen[0]).toMatchObject({ repoSource: source, repos: [{ alias: 'billing', repoSource: { kind: 'hub', ...digest } }] });
+        expect(seen[1]).toMatchObject({ repoToken: 'tok' });
+        expect(await status(c.acquire('cell-a', base))).toBe(400);
+        expect(await status(c.acquire('cell-a', { ...base, repoToken: 'tok', repoSource: source }))).toBe(400);
+        expect(await status(c.acquire('cell-a', { ...base, repoSource: { kind: 'forge', key: 'x', ...digest } }))).toBe(400);
+        // The digest is required, well formed, and the size a positive integer within the relay's ceiling.
+        const { sha256: _s, ...noDigest } = source;
+        for (const bad of [noDigest, { ...source, sha256: 'E'.repeat(64) }, { ...source, sha256: 'e'.repeat(63) }, { ...source, size: 0 }, { ...source, size: 1.5 }, { ...source, size: 3 * 1024 ** 3 }, { kind: 'hub', key: source.key }]) {
+            expect(await status(c.acquire('cell-a', { ...base, repoSource: bad }))).toBe(400);
+            expect(await status(c.acquire('cell-a', { ...base, repoToken: 'tok', repos: [{ ...member, repoSource: bad }] }))).toBe(400);
+        }
+        expect(await status(c.acquire('cell-a', { ...base, repoToken: 'tok', repos: [member] }))).toBe(400);
+        expect(await status(c.acquire('cell-a', { ...base, repoToken: 'tok', repos: [{ ...member, repoToken: 't', repoSource: source }] }))).toBe(400);
+        expect(await status(c.acquire('cell-a', { ...base, repoToken: 'tok', repos: [{ ...member, alias: 'primary', repoSource: source }] }))).toBe(400);
+        expect(seen).toHaveLength(2);
+    });
+
     it('a claim of another tenant is 404 and a cell out of reach is 503', async () => {
         const c = new InternalController({
             probe: async () => Promise.reject(new ClaimScopeError('x')),

@@ -18,11 +18,11 @@ func repoRef(name string) protocol.RepoRef {
 }
 
 func acquireWith(repos ...protocol.ClaimAcquireBodyReposItem) protocol.ClaimAcquireBody {
-	return protocol.ClaimAcquireBody{Repo: repoRef("acme/Shop_API"), Sha: strings.Repeat("0", 40), RepoToken: "own", Repos: repos}
+	return protocol.ClaimAcquireBody{Repo: repoRef("acme/Shop_API"), Sha: strings.Repeat("0", 40), RepoToken: ptr("own"), Repos: repos}
 }
 
 func member(alias, name string) protocol.ClaimAcquireBodyReposItem {
-	return protocol.ClaimAcquireBodyReposItem{Alias: alias, Repo: repoRef(name), Sha: strings.Repeat("1", 40), RepoToken: "tok-" + alias}
+	return protocol.ClaimAcquireBodyReposItem{Alias: alias, Repo: repoRef(name), Sha: strings.Repeat("1", 40), RepoToken: ptr("tok-" + alias)}
 }
 
 // No repos, no workspace: the claim keeps its repo directory.
@@ -98,3 +98,5 @@ func TestAWorkspaceRefusesWhatIsNotOneDirectoryEach(t *testing.T) {
 		})
 	}
 }
+
+func ptr[T any](v T) *T { return &v }
