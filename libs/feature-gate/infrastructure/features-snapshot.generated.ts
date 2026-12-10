@@ -5,7 +5,7 @@ import type { FeaturesSnapshot } from '../domain/snapshot.types';
 
 export const FEATURES_SNAPSHOT: FeaturesSnapshot = {
     "schema_version": 1,
-    "generated_at": "2026-11-27T16:48:56.652Z",
+    "generated_at": "2026-12-10T12:12:00.353Z",
     "source": "manual",
     "features": {
         "conditional-pr-approval": {
@@ -29,9 +29,10 @@ export const FEATURES_SNAPSHOT: FeaturesSnapshot = {
         "deep-scan": {
             "name": "Deep scan",
             "stage": "alpha",
-            "description": "Scan a whole repository for exploitable vulnerabilities on demand, with findings, attack paths and reproduction tests in Kody Issues.",
+            "description": "Scan a whole repository for exploitable vulnerabilities on demand, with findings, attack paths and reproduction tests in Kody Issues. Reproduction tests run only on an E2B sandbox (SANDBOX_PROVIDER=e2b); on another sandbox they are written, not run.",
             "audience": [
-                "cloud"
+                "cloud",
+                "self-hosted"
             ]
         },
         "deterministic-evidence": {

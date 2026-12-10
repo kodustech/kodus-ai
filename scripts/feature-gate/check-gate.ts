@@ -35,6 +35,7 @@ if (process.env.API_PG_DB_HOST === 'db_postgres') {
 import { environment } from '../../libs/ee/configs/environment/environment';
 import {
     evaluateCatalogGate,
+    isAlphaFeaturesEnabled,
     isBetaFeaturesEnabled,
 } from '../../libs/feature-gate/domain/decision';
 import { loadSnapshot } from '../../libs/feature-gate/infrastructure/feature-snapshot.loader';
@@ -105,12 +106,15 @@ async function main(): Promise<void> {
     const selfHostedBetaEnabled = isBetaFeaturesEnabled(
         process.env.BETA_FEATURES,
     );
+    const selfHostedAlphaEnabled = isAlphaFeaturesEnabled(
+        process.env.ALPHA_FEATURES,
+    );
 
     console.log('');
     console.log(
         `Backend mode: ${audience}` +
             (audience === 'self-hosted'
-                ? ` (BETA_FEATURES=${selfHostedBetaEnabled ? 'on' : 'off'})`
+                ? ` (BETA_FEATURES=${selfHostedBetaEnabled ? 'on' : 'off'}, ALPHA_FEATURES=${selfHostedAlphaEnabled ? 'on' : 'off'})`
                 : ''),
     );
     console.log(
@@ -134,6 +138,7 @@ async function main(): Promise<void> {
                 audience,
                 track: org.track,
                 selfHostedBetaEnabled,
+                selfHostedAlphaEnabled,
             });
             const orgLabel = org.name.padEnd(36).slice(0, 36);
             const trackLabel = org.track.padEnd(8);

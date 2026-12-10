@@ -32,7 +32,7 @@ FeatureGateService.isEnabled(...) at runtime
    │
    ├─ Cloud beta: stage gate -> audience gate -> release track
    ├─ Cloud alpha/GA/legacy: stage gate -> audience gate -> PostHog flag
-   └─ Self-hosted: stage gate -> audience gate -> BETA_FEATURES env
+   └─ Self-hosted: stage gate -> audience gate -> BETA_FEATURES / ALPHA_FEATURES env
 ```
 
 PostHog flags remain available for alpha, GA and legacy rollout controls.
@@ -41,11 +41,11 @@ The catalog handles lifecycle and customer-facing communication.
 
 ## Stage semantics
 
-| Stage                  | Public-changelog visible? | Default audience (cloud)                 | Self-hosted                       |
-| ---------------------- | ------------------------- | ---------------------------------------- | --------------------------------- |
-| `alpha`                | no                        | orgs on `release_track = alpha`          | nobody                            |
-| `beta`                 | yes (with `[Beta]` badge) | orgs on `release_track in (beta, alpha)` | only when `BETA_FEATURES=true`    |
-| `general-availability` | yes                       | everyone                                 | everyone                          |
+| Stage                  | Public-changelog visible? | Default audience (cloud)                 | Self-hosted                                        |
+| ---------------------- | ------------------------- | ---------------------------------------- | -------------------------------------------------- |
+| `alpha`                | no                        | orgs on `release_track = alpha`          | only when `ALPHA_FEATURES=true`                    |
+| `beta`                 | yes (with `[Beta]` badge) | orgs on `release_track in (beta, alpha)` | when `BETA_FEATURES` or `ALPHA_FEATURES` is `true` |
+| `general-availability` | yes                       | everyone                                 | everyone                                           |
 
 ## Promoting a feature
 

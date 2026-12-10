@@ -166,7 +166,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                 }
                 this.logger.log({
                     message: byBeta
-                        ? 'customAgents configured but BETA_FEATURES is off on this self-hosted install — custom agents disabled'
+                        ? 'customAgents configured but BETA_FEATURES and ALPHA_FEATURES are off on this self-hosted install — custom agents disabled'
                         : 'customAgents configured but plan is not Teams/Enterprise — custom agents disabled',
                     context: this.stageName,
                     metadata: {

@@ -1,5 +1,6 @@
 import {
     evaluateCatalogGate,
+    isAlphaFeaturesEnabled,
     isBetaFeaturesEnabled,
 } from "@libs/feature-gate/domain/decision";
 import { isReleaseTrackOnlyFeature } from "@libs/feature-gate/domain/feature-keys";
@@ -48,8 +49,9 @@ function getPostHog(): PostHog | null {
 
 /**
  * Next.js adapter around the pure `evaluateCatalogGate` decision in
- * `libs/feature-gate/domain/decision.ts`. Self-hosted uses BETA_FEATURES;
- * cloud beta uses the org's release track; other cloud stages use PostHog.
+ * `libs/feature-gate/domain/decision.ts`. Self-hosted uses BETA_FEATURES and
+ * ALPHA_FEATURES; cloud beta uses the org's release track; other cloud
+ * stages use PostHog.
  *
  * The lib mirror at `libs/feature-gate/application/feature-gate.service.ts`
  * calls the same `evaluateCatalogGate` — there's exactly one source of
@@ -78,6 +80,9 @@ export const isFeatureEnabled = async ({
             // takes effect here and in the lib adapter at the same moment.
             selfHostedBetaEnabled: isBetaFeaturesEnabled(
                 process.env.BETA_FEATURES,
+            ),
+            selfHostedAlphaEnabled: isAlphaFeaturesEnabled(
+                process.env.ALPHA_FEATURES,
             ),
         });
 
