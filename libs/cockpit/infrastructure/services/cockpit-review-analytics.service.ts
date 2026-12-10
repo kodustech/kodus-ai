@@ -286,6 +286,7 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
             `SELECT
                 to_char(MIN(${checkedAt}) FILTER (
                     WHERE s."suggestionImplementationCheckOutcome" IS NOT NULL
+                      AND s."suggestionImplementationCheckVersion" IS NULL
                 ) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS v1,
                 to_char(MIN(${checkedAt}) FILTER (
                     WHERE s."suggestionImplementationCheckVersion" >= 2
