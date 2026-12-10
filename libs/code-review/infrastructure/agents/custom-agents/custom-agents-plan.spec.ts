@@ -18,6 +18,7 @@ describe('isCustomAgentsReleaseAllowed', () => {
 
     afterEach(() => {
         environment.API_CLOUD_MODE = true;
+        delete process.env.ALPHA_FEATURES;
         if (betaFeatures === undefined) {
             delete process.env.BETA_FEATURES;
         } else {
@@ -46,6 +47,14 @@ describe('isCustomAgentsReleaseAllowed', () => {
             expect(isCustomAgentsReleaseAllowed()).toBe(allowed);
         },
     );
+
+    it('runs them on a self-hosted install with only ALPHA_FEATURES=true', () => {
+        environment.API_CLOUD_MODE = false;
+        delete process.env.BETA_FEATURES;
+        process.env.ALPHA_FEATURES = 'true';
+
+        expect(isCustomAgentsReleaseAllowed()).toBe(true);
+    });
 
     // On Cloud the plan alone decides, as before.
     it.each([undefined, 'false', 'true'])(
