@@ -75,7 +75,6 @@ export function resolvePoolDocuments(docs: PoolDocument[], opts: { allowFake: bo
         const refuse = (why: string) => errors.push(`${source}: ${poolId}: ${why}`);
         if (!ADAPTED.has(pool.provider)) refuse(`no adapter for ${pool.provider} yet`);
         else if (pool.provider === 'fake' && !opts.allowFake) refuse('a fake pool is for dev only (RUNTIME_FLEET_FAKE_PROVIDER=1 outside the production image)');
-        else if (IMAGE_PROVIDERS.has(pool.provider) && !pool.admission) refuse(`a ${pool.provider} pool needs admission.allowOrgs: customer data at rest in ${pool.provider} waits for legal sign-off`);
         else if (IMAGE_PROVIDERS.has(pool.provider) && !cellBaseOf(pool.hostClass)) refuse(`a ${pool.provider} class needs ${pool.provider}.base, the cell base its Run hosts start from`);
         else if (pools.some((p) => p.poolId === poolId)) refuse('the pool is defined more than once');
         else pools.push({ poolId, pool, specHash: poolSpecHash(pool) });

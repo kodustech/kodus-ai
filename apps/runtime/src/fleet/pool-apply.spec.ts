@@ -79,9 +79,12 @@ describe('resolving pool files', () => {
         expect(errors.join('\n')).not.toContain('sk_should-never-be-here');
     });
 
-    it('a agent37 pool names the orgs it admits (customer data at rest in agent37 waits for legal) and the cell base its hosts start from', () => {
+    it('a agent37 pool needs no org list: which orgs run is decided by their setup in the product (track and plan), not by the pool', () => {
         const noAdmission = resolvePoolDocuments(docs(agent37Class, perRunPool({ admission: undefined })), { allowFake: false });
-        expect(noAdmission.ok === false && noAdmission.errors.join()).toMatch(/admission\.allowOrgs/);
+        expect(noAdmission.ok).toBe(true);
+    });
+
+    it('a agent37 class names the cell base its hosts start from', () => {
         const noBase = resolvePoolDocuments(docs({ ...agent37Class, agent37: { size: '4x16' } }, perRunPool()), { allowFake: false });
         expect(noBase.ok === false && noBase.errors.join()).toMatch(/base/);
     });

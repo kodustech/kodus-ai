@@ -212,9 +212,8 @@ Rules:
   specs per shard), never waits for a missing shard.
 - **Caps.** `perRun.maxRunMinutes` is 120 and the dead-man `ttlSeconds` 7200, extended every 5 min while demand lives
   (`host-providers.md` §7.0); the suite's own caps are below 120 (section 12).
-- **Admission.** An agent37 pool admits only Kodus's org until legal accepts customer data at rest at the provider
-  (`host-providers.md` `admission.allowOrgs`, 8.2). A customer suite cannot run on agent37 until that changes; see
-  section 15.1, contradiction 1.
+- **Admission.** An agent37 pool admits every org the product admits (release track and plan); `admission.allowOrgs`
+  (`host-providers.md` 8.2) optionally restricts it to named orgs.
 
 ## 6. Spec distribution
 
@@ -873,10 +872,8 @@ reason, like `MachineMinutesChanged`.
 
 ### 15.1 Contradictions with the decided shape (found in the code)
 
-1. **agent37 admits only Kodus's org** (`host-providers.md` 8.2, `admission.allowOrgs`; the template step refuses other
-   orgs). A customer's suite cannot run on agent37 hosts until legal accepts customer data at rest there. Until then
-   the decided shape runs only for Kodus's own org; the cost model does not change when an AWS `perRun` pool
-   exists (documented, not built: `host-providers.md` 9.3).
+1. **Resolved: agent37 admission.** A pool no longer needs `admission.allowOrgs`; the product's release track and plan
+   decide which orgs run, and a pool that names orgs still makes the template step refuse the others.
 2. **The PR side must be built on every shard host.** The template is main's build; a PR needs its own. The cell's
    PR build measures 17 to 31 min on this repository family (`incremental-pr-side.md` table) against 7.1 min on CI,
    and with 3 shards the build is paid 3 times (no cross-host image sharing while pools have no registry: the dev stack runs with none for now, `shared-image-store.md`). The target of about 40 host-min is **not reachable without the incremental PR side** (on hold) or a
@@ -1008,7 +1005,7 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
 | D4 | Check conclusion for `unclassified` without regression, and `strict` gate | `neutral` by default; `suite.gate: strict` per repo |
 | D5 | PR build cost on N hosts | do the incremental PR side first, or cap shards to 2 on large-build repositories until it ships; do not build a registry just for this |
 | D6 | Baseline lag after a main push | have the baseline wait for the template; show "baseline pending" and use the nearest ancestor baseline; a push-driven setup request if the 24 h pass is too slow |
-| D7 | Customer orgs on agent37 | wait for legal; meanwhile run for Kodus's org and build the AWS `perRun` adapter if a customer is first |
+| D7 | Customer orgs on agent37 | decided: admitted by the product's release track and plan, no per-org list in the pool |
 | D8 | Videos | off by default, failed specs only when enabled |
 | D9 | Suite in Run mode in parallel with probes, or after | in parallel, from the start of the Run: the suite runs on its own hosts, not the PR claim (decided with the parallel start) |
 | D10 | Server coverage method per spec | `v8.takeCoverage()` flushed through a small hook the baseline injects (`NODE_OPTIONS` preload) at spec boundaries; fall back to timestamps against periodic dumps; no APM agent |

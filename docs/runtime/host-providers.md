@@ -62,7 +62,7 @@ flowchart LR
 - One enrollment everywhere: a single-use, short-lived `kcf_` token per host, bound to pool, host and the Run, delivered
   by the provider's own channel (agent37's instance `env`). Provider credentials never reach a host.
 - The cell, its isolation driver, the reset in under a second inside the host, and the product are unchanged.
-- Customer data at rest in agent37 (the template) needs legal sign-off; until then an agent37 pool admits only Kodus's org.
+- Which orgs run is decided in the product (release track and plan); an agent37 pool admits every org its scope admits unless it names orgs in `admission.allowOrgs`.
 
 ## 2. What exists
 
@@ -229,7 +229,7 @@ labels:
   arch: x86_64
   tenancy: run               # perRun hosts serve one Run of one org
 weight: 100                  # higher first, when several pools may take a Run
-admission: { allowOrgs: [<kodus org id>] }   # until legal accepts customer data at rest in agent37
+# admission: { allowOrgs: [<org id>] }   # optional: restrict the pool to named orgs
 perRun:
   bootTimeoutSeconds: 900    # create to the provider reporting the host running (agent37 boots measured 6 s to 11 min)
   roomWaitSeconds: 2100      # a create waits this long for room (full account, no machine) before the host fails; the Run queues meanwhile
@@ -815,8 +815,8 @@ Rules:
   hosts only when the repository's setup changed.
 - **Customer data at rest in agent37.** A template holds the environment's seeded data and images (a snapshot of the
   VM's whole data disk). The class's `region` (`us` or `eu`) is a field of the host; where agent37 keeps a template's bytes beyond
-  it is not stated here, so until legal signs off an agent37 pool admits only Kodus's org (`admission.allowOrgs`), and the
-  template step refuses any other org.
+  it is not stated here. Which orgs get a template is decided by their setup in the product (release track and plan);
+  a pool that names orgs in `admission.allowOrgs` makes the template step refuse any other org.
 - **CPU.** The agent37 profile runs the cell on `docker-gvisor` and takes no microVM memory snapshot: the template holds
   the disk only, so the host's CPU model does not matter to a restore. (On the previous provider, boat, a Firecracker memory
   snapshot restored only on the CPU it was taken on and no model was promised; measured 2026-12-02, section 13.1.) The cell
@@ -1229,7 +1229,7 @@ utilization under 20% for a day.
 | Who is root on the host | Our cell, and agent37 (its exec runs commands as the image's default user) and any holder of our agent37 API key | Our cell; AWS as hypervisor | Our cell; whoever has the room | The customer |
 | PR code boundary | The cell's isolation driver (gVisor on the agent37 profile) + nftables + egress on the host; agent37's VM is only the floor | microVM, or gVisor; security group to the egress | microVM or gVisor | As today |
 | Egress | Open at agent37 unless the class sets `agent37.network`: then agent37 enforces an allow list from outside the VM (the class's entries plus the environment's claim hosts, at most 100 in all; domains, `*.domain`, IPv4 and IPv4 CIDR, no IPv6; private ranges always closed), a second fence behind the cell's. Over the limit the create is refused, never sent open or cut | Ours + security groups + DNS firewall (`aws-cell`) | Ours + the site's firewall | Ours + theirs |
-| Data that leaves to the provider | Checkout, build, service data and injected secrets in the Run host's memory and disk while the Run lives, nothing kept after the destroy; the environment template (default branch build, images, seeded data, no secrets, no identity) at rest in agent37's templates, which needs legal sign-off | Same, in our account | Same, on owned hardware | Never leaves the customer |
+| Data that leaves to the provider | Checkout, build, service data and injected secrets in the Run host's memory and disk while the Run lives, nothing kept after the destroy; the environment template (default branch build, images, seeded data, no secrets, no identity) at rest in agent37's templates | Same, in our account | Same, on owned hardware | Never leaves the customer |
 | Provider credential | agent37 key in runtime-fleet only; it can exec on every host, so it is as sensitive as a root key to the fleet: its own agent37 workspace, rotated on a schedule, never logged | runtime-fleet's IAM role, scoped by tag; hosts hold ECR pull only | Provider API key or PXE server, in runtime-fleet only | None |
 | Co-tenancy | Not verified for agent37: the design treats the VM as shared hardware, so the cell's isolation is the boundary | Our instances; one thread per core on shared cells | Ours | Theirs |
 | Blast radius of one host | Every claim on it; with `tenancy: org`, one org | Every claim on it (many orgs on a shared cell) | Same | One org |
@@ -1243,8 +1243,8 @@ Consequences written into the defaults:
 - An agent37 host's instance env carries `KODUS_ENROLL` and nothing else of ours: a single-use token, never an account secret. The
   base's entrypoint unsets it before dockerd and hostinit start, and agent37 never returns env; its exec still inherits it, which is
   why only a single-use token goes there.
-- A pool admits orgs by `admission.allowOrgs` until legal accepts the provider (agent37: DPA and the subprocessor list);
-  Kodus's own org first.
+- A pool admits every org its scope admits; `admission.allowOrgs` optionally restricts it to named orgs. Which orgs run
+  at all is the product's release track and plan.
 
 ### 12.2 The S-cases this touches, and new ones
 
@@ -1325,8 +1325,8 @@ environment template as a provider snapshot), now agent37's (boat was removed 20
 Open, each built with the safe default:
 
 1. **agent37 host size.** `4x32` (4 vCPU, 32 GB, $0.0877/h plus the disk). `4x16` and `8x64` are the other shapes, if a Run needs them.
-2. **Legal for customer data at rest in agent37.** Until signed off, agent37 pools admit only Kodus's org and the template
-   step refuses other orgs.
+2. **Customer data at rest in agent37.** Decided: no per-org list in infra; the product's release track and plan admit
+   an org, and a pool may still name orgs in `admission.allowOrgs`.
 3. **Memory snapshot in the template.** None: the agent37 profile runs `docker-gvisor` and the template holds the disk.
 4. **Which Runs go to agent37.** Only `runtime` Runs (consumer `runtime` with a Run id). Setups, sandboxes and the
    template's own setup run where they run today, or on the template host. On a pool that builds templates, a default-branch
