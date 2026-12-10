@@ -810,7 +810,7 @@ function registerReviewExtrasCommands(command: Command): void {
     )
         .option(
             '--kind <kind>',
-            'skill or doc (inferred from the path when omitted)',
+            'skill, doc or spec (skill or doc is inferred from the path when omitted; a spec is a folder or pattern like openspec/changes/**)',
         )
         .option(
             '--link <target>',

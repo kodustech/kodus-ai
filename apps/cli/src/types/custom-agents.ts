@@ -62,8 +62,14 @@ export type KnowledgeLinkTarget =
     typeof KNOWLEDGE_MAIN_REVIEW_TARGET | { agentId: string };
 
 export type KnowledgeItem = {
+    /** A spec's path is a pattern (`openspec/changes/**`): nothing under it
+     *  is loaded; the agent quotes the spec of each pull request it reads. */
     path: string;
-    kind: 'skill' | 'doc';
+    kind: 'skill' | 'doc' | 'spec';
+    /** Another connected repository (`owner/repo`); unset for the reviewed one. */
+    repository?: string;
+    /** Branch or tag of `repository`; unset reads its default branch. */
+    ref?: string;
     linkedTo: KnowledgeLinkTarget[];
 };
 

@@ -163,6 +163,7 @@ export type AgentSummary = CustomAgent & {
     origin: 'own' | 'inherited';
     skills: string[];
     docs: string[];
+    specs: string[];
     status?: CustomAgentStatus;
 };
 
@@ -206,6 +207,7 @@ export type AgentInput = {
     runWhen?: string;
     linkSkills?: string[];
     linkDocs?: string[];
+    linkSpecs?: string[];
     unlink?: string[];
 };
 
@@ -488,6 +490,15 @@ export function knowledgeItemFromPath(
         : { path, kind: 'skill' };
 }
 
+/** The same entry: a path of one kind in one repository. */
+const sameItem = (
+    a: Pick<KnowledgeItem, 'path' | 'kind' | 'repository'>,
+    b: Pick<KnowledgeItem, 'path' | 'kind' | 'repository'>,
+) =>
+    a.path === b.path &&
+    a.kind === b.kind &&
+    (a.repository ?? '').toLowerCase() === (b.repository ?? '').toLowerCase();
+
 const sameTarget = (a: KnowledgeLinkTarget, b: KnowledgeLinkTarget) =>
     typeof a === 'string' || typeof b === 'string'
         ? a === b
@@ -496,14 +507,12 @@ const sameTarget = (a: KnowledgeLinkTarget, b: KnowledgeLinkTarget) =>
 /** Links or unlinks one item for one agent; an item nothing follows any more is dropped. */
 export function setAgentKnowledge(
     knowledge: KnowledgeItem[],
-    item: Pick<KnowledgeItem, 'path' | 'kind'>,
+    item: Pick<KnowledgeItem, 'path' | 'kind' | 'repository'>,
     agentId: string,
     on: boolean,
 ): KnowledgeItem[] {
     const target = { agentId };
-    const index = knowledge.findIndex(
-        (entry) => entry.path === item.path && entry.kind === item.kind,
-    );
+    const index = knowledge.findIndex((entry) => sameItem(entry, item));
     const current: KnowledgeItem =
         index >= 0 ? knowledge[index] : { ...item, linkedTo: [] };
     const others = current.linkedTo.filter(
@@ -523,10 +532,7 @@ export function setAgentKnowledge(
         return updated;
     }
     return updated.filter(
-        (entry) =>
-            entry.linkedTo.length > 0 ||
-            entry.path !== item.path ||
-            entry.kind !== item.kind,
+        (entry) => entry.linkedTo.length > 0 || !sameItem(entry, item),
     );
 }
 
@@ -543,6 +549,9 @@ function followedBy(knowledge: KnowledgeItem[], agentId: string) {
             .map((item) => item.path),
         docs: linked
             .filter((item) => item.kind === 'doc')
+            .map((item) => item.path),
+        specs: linked
+            .filter((item) => item.kind === 'spec')
             .map((item) => item.path),
     };
 }
@@ -647,8 +656,15 @@ export function prepareAgentForSave(agent: CustomAgent): CustomAgent {
     };
 }
 
+// An item of another repository keeps its source: without it, a save would
+// turn it into a path of the reviewed repository.
 const prepareKnowledgeForSave = (knowledge: KnowledgeItem[]): KnowledgeItem[] =>
-    knowledge.map(({ path, kind, linkedTo }) => ({ path, kind, linkedTo }));
+    knowledge.map(({ path, kind, repository, ref, linkedTo }) => ({
+        path,
+        kind,
+        ...(repository && { repository, ...(ref && { ref }) }),
+        linkedTo,
+    }));
 
 function oneOf<T extends string>(
     value: string | undefined,
@@ -842,6 +858,7 @@ function applyKnowledgeLinks(
     };
     link(input.linkSkills, 'skill');
     link(input.linkDocs, 'doc');
+    link(input.linkSpecs, 'spec');
     for (const path of input.unlink ?? []) {
         const item = knowledgeItemFromPath(path);
         const existing = next.find((entry) => entry.path === item?.path);
@@ -910,13 +927,11 @@ const MAIN_REVIEW_LABEL = 'Main review';
 /** Links or unlinks one item; an item left with no links stays registered, as on the page. */
 export function setKnowledgeLink(
     knowledge: KnowledgeItem[],
-    item: Pick<KnowledgeItem, 'path' | 'kind'>,
+    item: Pick<KnowledgeItem, 'path' | 'kind' | 'repository'>,
     target: KnowledgeLinkTarget,
     linked: boolean,
 ): KnowledgeItem[] {
-    const index = knowledge.findIndex(
-        (entry) => entry.path === item.path && entry.kind === item.kind,
-    );
+    const index = knowledge.findIndex((entry) => sameItem(entry, item));
     const current: KnowledgeItem =
         index >= 0 ? knowledge[index] : { ...item, linkedTo: [] };
     const others = current.linkedTo.filter(
@@ -964,10 +979,15 @@ function requireKnowledgeItem(
     path: string,
     kind?: string,
 ): Pick<KnowledgeItem, 'path' | 'kind'> {
-    if (kind !== undefined && kind !== 'skill' && kind !== 'doc') {
+    if (
+        kind !== undefined &&
+        kind !== 'skill' &&
+        kind !== 'doc' &&
+        kind !== 'spec'
+    ) {
         throw new CommandError(
             'INVALID_INPUT',
-            `--kind takes skill or doc, got '${kind}'.`,
+            `--kind takes skill, doc or spec, got '${kind}'.`,
         );
     }
     const item = knowledgeItemFromPath(path, kind as KnowledgeItem['kind']);
@@ -1586,8 +1606,13 @@ class CustomAgentsService {
             const requested = requireKnowledgeItem(path, options.kind);
             // A path is one item: an existing entry keeps its kind, so the
             // links land on it instead of on a second entry of another kind.
+            // A spec loads nothing, so it is never the same item as a skill
+            // or doc of that path; nor is an item of another repository.
             const existing = next.find(
-                (entry) => entry.path === requested.path,
+                (entry) =>
+                    entry.path === requested.path &&
+                    !entry.repository &&
+                    (entry.kind === 'spec') === (requested.kind === 'spec'),
             );
             const item = existing ?? { ...requested, linkedTo: [] };
             if (!existing) {

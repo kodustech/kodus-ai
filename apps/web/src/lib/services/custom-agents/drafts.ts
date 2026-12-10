@@ -16,6 +16,7 @@ export const CUSTOM_AGENT_LIMITS = {
     maxCliTools: 3,
     maxSkills: 20,
     maxDocs: 10,
+    maxSpecs: 10,
     maxDocTokens: 20000,
     maxInstructionsLength: 8000,
     maxWritingLength: 2000,
@@ -599,6 +600,27 @@ export const knowledgeItemFromPath = (
         : { path, kind: "skill" };
 };
 
+/**
+ * Mirrors the backend's spec path check: a spec pattern stays inside the
+ * repository and starts with a folder name, so `**` never makes every file
+ * the agent reads quotable. Null when it can be saved.
+ */
+export const specPatternProblem = (input: string): string | null => {
+    const path = normalizeKnowledgePath(input).replace(/\/+$/, "");
+    if (!path) return null;
+    const segments = path.replace(/^(\.\/)+/, "").split("/");
+    if (
+        /\\/.test(path) ||
+        segments.some((segment) => segment === ".." || segment === ".git")
+    ) {
+        return "A spec is a folder or pattern inside this repository.";
+    }
+    if (!segments[0] || /[*?[\]{}]|[!+@]\(|^!/.test(segments[0])) {
+        return "Start with a folder name, e.g. openspec/changes/**.";
+    }
+    return null;
+};
+
 type NamedKnowledge = KnowledgeIdentity & { name?: string };
 
 /** What one agent follows, skills first, each with the name it shows. */
@@ -625,6 +647,9 @@ export const followedBy = (
         docs: linked
             .filter((item) => item.kind === "doc")
             .map((item) => ({ ...item, name: nameOf(item) })),
+        specs: linked
+            .filter((item) => item.kind === "spec")
+            .map((item) => ({ ...item, name: item.path })),
     };
 };
 
@@ -839,13 +864,14 @@ export const agentChips = (
     names: { pluginName?: (integrationId: string) => string | undefined } = {},
 ): string[] => {
     const include = agent.scope.include?.filter(Boolean) ?? [];
-    const { skills, docs } = followedBy(knowledge, agent.id);
+    const { skills, docs, specs } = followedBy(knowledge, agent.id);
     return [
         include.length
             ? `${include[0]}${include.length > 1 ? ` +${include.length - 1}` : ""}`
             : "All files",
         skills.length ? plural(skills.length, "skill") : "",
         docs.length ? plural(docs.length, "doc") : "",
+        specs.length ? "specs" : "",
         ...(agent.tools.mcp ?? []).map(
             (plugin) =>
                 names.pluginName?.(plugin.integrationId) ??

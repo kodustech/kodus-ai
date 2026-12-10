@@ -49,6 +49,7 @@ kodus agents create --repo <repository> --name "Data contracts" \
 - Every other field (MCP tools, CLI tools with secrets, presentation) can come from a JSON file with agent fields: `--from-file agent.json`. Flags override the file.
 - `--template architecture|e2e-coverage|regression-hallucination|security|blank` starts from the same templates as the web app.
 - Link repository knowledge: `--skill <skill folder>` and `--doc <file>` (repeatable); `--unlink <path>` removes a link.
+- Spec-driven repositories (OpenSpec, spec-kit, Kiro): `--spec <folder or pattern>` (e.g. `openspec/changes/**`, repeatable). Nothing under it is loaded; the agent reads the spec the pull request adds, edits or names in its description, and quotes it. A spec of another change is never a source. Custom agents only, reviewed repository only; the pattern must start with a folder name.
 - To see every skill and doc of a scope, what the repository has that is not added yet, or to link one to the main review, use `kodus config remote skills list|discover|add|link` (skill `kodus-review-settings`).
 - `--enable` turns it on right away; only do it when the user asked for that.
 

@@ -15,6 +15,7 @@ import {
     sameKnowledge,
     setAgentKnowledge,
     skillFolderName,
+    specPatternProblem,
 } from "@services/custom-agents/drafts";
 import { useResolveCustomAgent } from "@services/custom-agents/hooks";
 import {
@@ -31,6 +32,7 @@ import type {
 import {
     BookMarkedIcon,
     BookOpenIcon,
+    ListChecksIcon,
     LockIcon,
     PlusIcon,
     SparklesIcon,
@@ -78,6 +80,13 @@ export const KnowledgeStatusChips = ({
             )}
             {typeof report.tokens === "number" && (
                 <Chip>{report.tokens.toLocaleString()} tokens</Chip>
+            )}
+            {typeof report.documents === "number" && (
+                <Chip>
+                    {report.documents.toLocaleString()}{" "}
+                    {report.documents === 1 ? "document" : "documents"} on the
+                    default branch
+                </Chip>
             )}
             {report.kodyRuleSource && (
                 <Chip tone="warning">Also a Kody Rules source</Chip>
@@ -571,7 +580,7 @@ export const AgentKnowledgeField = ({
         item: Pick<KnowledgeItem, "path" | "kind" | "repository">,
     ) => candidates.find((entry) => sameKnowledge(entry, item));
     const named = [...(resolved?.items ?? []), ...candidates];
-    const { skills, docs } = followedBy(knowledge, agentId, named);
+    const { skills, docs, specs } = followedBy(knowledge, agentId, named);
     const fromSource = (choice: { repository?: string }) =>
         repositoryKey(choice) === repositoryKey(source);
     const followsFromSource = [...skills, ...docs].some(fromSource);
@@ -718,9 +727,9 @@ export const AgentKnowledgeField = ({
                         </Button>
                     </div>
                 ))}
-            {skills.length === 0 && docs.length === 0 ? (
+            {skills.length === 0 && docs.length === 0 && specs.length === 0 ? (
                 <p className="text-text-secondary text-xs">
-                    Not following any skill or doc yet.
+                    Not following any skill, doc or spec yet.
                 </p>
             ) : (
                 <ul className="flex flex-col gap-1.5">
@@ -795,6 +804,34 @@ export const AgentKnowledgeField = ({
                                 }
                                 disabled={!canEdit}
                                 onClick={() => follow(doc, false)}
+                            />
+                        </li>
+                    ))}
+                    {specs.map((spec) => (
+                        <li
+                            key={knowledgeKey(spec)}
+                            className="flex items-center gap-2 px-3 py-1">
+                            <ListChecksIcon
+                                aria-hidden
+                                className="text-text-tertiary size-4 shrink-0"
+                            />
+                            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                <span className="text-text-primary truncate font-mono text-xs">
+                                    {spec.path}
+                                </span>
+                                <span className="text-text-secondary text-xs">
+                                    Spec: the one this pull request changes or
+                                    names is quoted once read.
+                                </span>
+                                <KnowledgeIssues report={reportOf(spec)} />
+                            </span>
+                            <span className="flex shrink-0 flex-wrap gap-1">
+                                <KnowledgeStatusChips report={reportOf(spec)} />
+                            </span>
+                            <StopFollowing
+                                name={spec.path}
+                                disabled={!canEdit}
+                                onClick={() => follow(spec, false)}
                             />
                         </li>
                     ))}
@@ -941,7 +978,7 @@ export const AgentKnowledgeField = ({
                         className="w-fit"
                         leftIcon={<PlusIcon />}
                         onClick={() => setAdding(true)}>
-                        Add skill or doc
+                        Add skill, doc or spec
                     </Button>
                 )
             )}
@@ -970,7 +1007,8 @@ const StopFollowing = ({
 );
 
 /** A path typed by hand; its kind comes from the path itself, and it lives
- *  in the repository the picker is on. */
+ *  in the repository the picker is on. A spec is chosen instead: a folder or
+ *  pattern of the reviewed repository, of which nothing is loaded. */
 const AddByPath = ({
     agentId,
     disabled,
@@ -987,12 +1025,24 @@ const AddByPath = ({
     sourceLabel?: string;
 }) => {
     const [path, setPath] = useState("");
-    const parsed = knowledgeItemFromPath(path);
+    const [kind, setKind] = useState<"file" | "spec">("file");
+    // A spec is read from the pull request: never another repository.
+    const asSpec = kind === "spec" && !source?.repository;
+    const specPath = normalizeSpecPath(path);
+    const specProblem = asSpec ? specPatternProblem(path) : null;
+    const parsed = asSpec
+        ? specPath && !specProblem
+            ? { path: specPath, kind: "spec" as const }
+            : null
+        : knowledgeItemFromPath(path);
     const item = parsed
         ? {
               ...parsed,
-              ...(source?.repository && { repository: source.repository }),
-              ...(source?.repository && source.ref && { ref: source.ref }),
+              ...(!asSpec &&
+                  source?.repository && { repository: source.repository }),
+              ...(!asSpec &&
+                  source?.repository &&
+                  source.ref && { ref: source.ref }),
           }
         : null;
     const add = () => {
@@ -1001,23 +1051,44 @@ const AddByPath = ({
         setPath("");
     };
     const id = `agent-${agentId}-knowledge-path`;
+    const hint = item
+        ? item.kind === "spec"
+            ? `Adds the spec ${item.path}: nothing under it is loaded; the agent reads the spec this pull request changes or names in its description, and quotes it.`
+            : `Adds the ${item.kind} ${item.repository ? `${item.repository}:` : ""}${item.path}`
+        : (specProblem ??
+          (asSpec
+              ? "A folder or pattern of this repository where each change keeps its spec, e.g. openspec/changes/** or specs."
+              : source?.repository
+                ? `A doc file, or a skill folder with a SKILL.md, in ${sourceLabel}.`
+                : "A doc file (e.g. docs/payments.md), or a skill folder with a SKILL.md, on the target branch."));
     return (
-        <Field
-            label="Add by path"
-            htmlFor={id}
-            hint={
-                item
-                    ? `Adds the ${item.kind} ${item.repository ? `${item.repository}:` : ""}${item.path}`
-                    : source?.repository
-                      ? `A doc file, or a skill folder with a SKILL.md, in ${sourceLabel}.`
-                      : "A doc file (e.g. docs/payments.md), or a skill folder with a SKILL.md, on the target branch."
-            }>
+        <Field label="Add by path" htmlFor={id} hint={hint}>
             <div className="flex flex-wrap items-center gap-2">
+                {!source?.repository && (
+                    <Choice
+                        size="sm"
+                        label="What the path is"
+                        value={kind}
+                        disabled={disabled}
+                        onChange={setKind}
+                        options={[
+                            { value: "file", label: "Skill or doc" },
+                            {
+                                value: "spec",
+                                label: "Spec (one per pull request)",
+                            },
+                        ]}
+                    />
+                )}
                 <div className="min-w-[12rem] flex-1">
                     <Input
                         id={id}
                         size="md"
-                        placeholder="e.g. docs/payments.md or .claude/skills/ledger"
+                        placeholder={
+                            asSpec
+                                ? "e.g. openspec/changes/**"
+                                : "e.g. docs/payments.md or .claude/skills/ledger"
+                        }
                         value={path}
                         disabled={disabled}
                         onChange={(e) => setPath(e.target.value)}
@@ -1041,3 +1112,11 @@ const AddByPath = ({
         </Field>
     );
 };
+
+/** A spec path as stored: trimmed, relative, without a trailing slash. */
+const normalizeSpecPath = (input: string) =>
+    input
+        .trim()
+        .replace(/^(\.\/)+/, "")
+        .replace(/^\/+/, "")
+        .replace(/\/+$/, "");
