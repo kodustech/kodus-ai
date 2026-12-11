@@ -1,3 +1,4 @@
+import { withoutKodySummary } from '@libs/common/utils/codeManagement/kody-pr-summary';
 import { matchAllWithin } from '@libs/common/utils/match-within';
 
 import type {
@@ -29,32 +30,6 @@ const PART_OF = /\b(?:part\s+of|partially|partial|parte\s+de)\b[\s:]*$/i;
  */
 const MENTIONS =
     /\b(?:refs?|references?|related\s+to|relates\s+to|towards?|see|relacionad[oa]\s+a)\b[\s:]*$/i;
-
-const SUMMARY_START = '<!-- kody-pr-summary:start -->';
-const SUMMARY_END = '<!-- kody-pr-summary:end -->';
-
-/**
- * The description without the PR summary Kody writes into it: generated
- * text, so an id in it (a team's summary template, a task the model mentions)
- * is not a task the author named. One pass over the text; a start with no end
- * is left as it is.
- */
-function withoutKodySummary(body: string): string {
-    let out = '';
-    let at = 0;
-    for (;;) {
-        const start = body.indexOf(SUMMARY_START, at);
-        if (start < 0) {
-            return out + body.slice(at);
-        }
-        const end = body.indexOf(SUMMARY_END, start + SUMMARY_START.length);
-        if (end < 0) {
-            return out + body.slice(at);
-        }
-        out += body.slice(at, start);
-        at = end + SUMMARY_END.length;
-    }
-}
 
 /**
  * Every task a PR could be pointing at, in the order a person would read

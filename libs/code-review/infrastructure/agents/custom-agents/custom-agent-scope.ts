@@ -12,6 +12,7 @@ import {
     hasConfirmedRisk,
     type RiskAssessmentResult,
 } from '@libs/code-review/domain/risk/risk-assessment';
+import { withoutKodySummary } from '@libs/common/utils/codeManagement/kody-pr-summary';
 
 export { customAgentSlug };
 
@@ -407,13 +408,18 @@ function containsAtWordStart(text: string, value: string): boolean {
 const isWordChar = (char: string | undefined) =>
     !!char && /[\p{L}\p{N}_]/u.test(char);
 
-/** The PR's texts a field names, lower-cased; a branch without `refs/heads/`. */
+/**
+ * The PR's texts a field names, lower-cased; a branch without `refs/heads/`.
+ * The description is the author's: the summary Kody writes into it is
+ * dropped, or a condition could be met by generated text and flip with each
+ * review.
+ */
 function prConditionTexts(
     field: CustomAgentPrCondition['field'],
     pullRequest: CustomAgentPullRequest | undefined,
 ): string[] {
     const title = pullRequest?.title ?? '';
-    const description = pullRequest?.body ?? '';
+    const description = withoutKodySummary(pullRequest?.body ?? '');
     const branch = (pullRequest?.head?.ref ?? '').replace(/^refs\/heads\//, '');
     const byField: Record<string, string[]> = {
         'title': [title],

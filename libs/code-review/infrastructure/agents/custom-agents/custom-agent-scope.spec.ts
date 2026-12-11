@@ -69,6 +69,28 @@ describe('pull-request conditions (#2974)', () => {
         ).toEqual([ticketAgent]);
     });
 
+    it('reads the description without the summary Kody writes into it', () => {
+        const fixes = agent({
+            prConditions: [
+                { field: 'description', operator: 'contains', values: ['fix'] },
+            ],
+        });
+        const summary =
+            '<!-- kody-pr-summary:start -->\nFix rounding in totals.\n<!-- kody-pr-summary:end -->';
+        expect(
+            customAgentPrConditionSkipReason(
+                fixes,
+                pr({ body: `Adds a rounding helper.\n\n${summary}` }),
+            ),
+        ).toBe('condition 1: description contains');
+        expect(
+            customAgentPrConditionSkipReason(
+                fixes,
+                pr({ body: `Fix the rounding.\n\n${summary}` }),
+            ),
+        ).toBeUndefined();
+    });
+
     it('treats a condition with only blank values as not met, never as met', () => {
         const blank = agent({
             prConditions: [
