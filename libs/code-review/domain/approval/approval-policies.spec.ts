@@ -3,8 +3,11 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { prRiskDescriptionKey } from '../risk/risk-configuration';
 import {
     approvalPoliciesFromConfig,
+    eligibilityReusable,
     evaluateApprovalPolicies,
+    policyReasonText,
     type ApprovalPolicyInput,
+    type PolicyEligibility,
 } from './approval-policies';
 
 const policy = (
@@ -189,7 +192,140 @@ it('allows a later policy when an earlier instruction is unavailable, without tr
     expect(result.matchedPolicy?.name).toBe('Docs');
     expect(result.policies[0]).toMatchObject({
         status: 'unavailable',
-        reason: 'instruction-unavailable',
+        reason: 'instruction-check-failed',
+    });
+});
+
+describe('an eligibility instruction with no verdict (#2946)', () => {
+    const judged = (judgment: PolicyEligibility) =>
+        run({
+            policies: [policy('Instruction', { instruction: 'Docs only.' })],
+            judgeEligibility: async () => judgment,
+        });
+
+    it.each([
+        [
+            'insufficient-context',
+            'not-matched',
+            'instruction-insufficient-context',
+            'The PR does not show enough to confirm the eligibility instruction. Kody checks again when the PR or the policy changes.',
+        ],
+        [
+            'evidence-too-large',
+            'not-matched',
+            'instruction-diff-unreadable',
+            'The PR diff is too large or not fully readable, so the eligibility instruction was not checked.',
+        ],
+        [
+            'evidence-incomplete',
+            'not-matched',
+            'instruction-diff-unreadable',
+            'The PR diff is too large or not fully readable, so the eligibility instruction was not checked.',
+        ],
+        [
+            'model-unavailable',
+            'unavailable',
+            'instruction-check-failed',
+            'Kody could not check the eligibility instruction. It will try again.',
+        ],
+        [
+            'credits',
+            'unavailable',
+            'instruction-check-failed',
+            'Kody could not check the eligibility instruction. It will try again.',
+        ],
+        [
+            'error',
+            'unavailable',
+            'instruction-check-failed',
+            'Kody could not check the eligibility instruction. It will try again.',
+        ],
+    ] as const)(
+        'publishes %s as its own category',
+        async (cause, status, reason, line) => {
+            const result = await judged({ status: 'unavailable', cause });
+            expect(result.policies[0]).toMatchObject({ status, reason });
+            expect(result.reason).toContain(`\`Instruction\`: ${line}`);
+        },
+    );
+
+    it('treats a result without a cause as a failed check', async () => {
+        const result = await judged({ status: 'unavailable' });
+        expect(result.policies[0]).toMatchObject({
+            status: 'unavailable',
+            reason: 'instruction-check-failed',
+        });
+    });
+
+    it('hands a PR held only by settled verdicts to a human', async () => {
+        const result = await judged({
+            status: 'unavailable',
+            cause: 'insufficient-context',
+            rationale: 'Nothing shows it was load-tested.',
+        });
+        expect(result.kind).toBe('out-of-scope');
+        expect(result.requiresHumanApproval).toBe(true);
+        expect(result.policies[0].rationale).toBe(
+            'Nothing shows it was load-tested.',
+        );
+        expect(result.reason).not.toContain('load-tested');
+    });
+
+    it('keeps waiting on a check that failed, even beside a settled verdict', async () => {
+        const result = await run({
+            policies: [
+                policy('Evidence', { instruction: 'Docs only.' }),
+                policy('Failed', { instruction: 'Docs only.' }),
+            ],
+            judgeEligibility: async (judgedPolicy) => ({
+                status: 'unavailable',
+                cause:
+                    judgedPolicy.id === 'Evidence'
+                        ? 'insufficient-context'
+                        : 'error',
+            }),
+        });
+        expect(result.kind).toBe('out-of-scope');
+        expect(result.requiresHumanApproval).toBeUndefined();
+    });
+
+    it('still renders the old category stored before causes existed', () => {
+        expect(policyReasonText['instruction-unavailable']).toBe(
+            'The eligibility instruction could not be evaluated.',
+        );
+    });
+});
+
+describe('eligibilityReusable', () => {
+    it.each([
+        [{ status: 'eligible', key: 'k' }, true],
+        [{ status: 'ineligible', key: 'k' }, true],
+        [
+            {
+                status: 'unavailable',
+                key: 'k',
+                cause: 'insufficient-context',
+            },
+            true,
+        ],
+        [{ status: 'eligible', key: 'other' }, false],
+        [{ status: 'unavailable', key: 'k', cause: 'error' }, false],
+        [{ status: 'unavailable', key: 'k', cause: 'credits' }, false],
+        [
+            { status: 'unavailable', key: 'k', cause: 'model-unavailable' },
+            false,
+        ],
+        [
+            { status: 'unavailable', key: 'k', cause: 'evidence-too-large' },
+            false,
+        ],
+        // Stored before causes existed: one more call, then it carries one.
+        [{ status: 'unavailable', key: 'k', rationale: 'Unclear.' }, false],
+        [undefined, false],
+    ] as const)('%j → %s', (cached, expected) => {
+        expect(eligibilityReusable(cached as PolicyEligibility, 'k')).toBe(
+            expected,
+        );
     });
 });
 
