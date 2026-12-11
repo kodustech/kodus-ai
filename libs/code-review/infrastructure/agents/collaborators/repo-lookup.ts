@@ -71,6 +71,22 @@ export interface RepoLookupStats {
     failures: number;
 }
 
+/**
+ * Why the repository could not be looked at, in the categories a team acts on
+ * (issue #2947):
+ *
+ *   - `git_host_blocked`: the Git host refused Kodus's network;
+ *   - `repository_access`: the host refused the integration's credentials, or
+ *     says the repository does not exist for them;
+ *   - `sandbox_unavailable`: no checkout could be prepared for this review;
+ *   - `lookup_failed`: the checkout existed but reading it failed.
+ */
+export type RepoLookupCause =
+    | 'git_host_blocked'
+    | 'repository_access'
+    | 'sandbox_unavailable'
+    | 'lookup_failed';
+
 export interface RepoLookup {
     /** Call counts for this review. Read it when the run ends. */
     readonly stats: RepoLookupStats;
@@ -79,6 +95,9 @@ export interface RepoLookup {
     readonly available: boolean;
     /** Why the lookup is unavailable, for logs. Empty while available. */
     readonly unavailableReason: string;
+    /** The category of `unavailableReason`. Undefined while available; a
+     *  lookup built before it existed also leaves it undefined. */
+    readonly unavailableCause?: RepoLookupCause;
     grep(pattern: string, path?: string, glob?: string): Promise<string>;
     read(path: string, start: number, end: number): Promise<string>;
     /**
