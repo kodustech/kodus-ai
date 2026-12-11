@@ -78,6 +78,11 @@ describe('#1844 flow: summary generation failure -> auto-approve decision', () =
                 postApprovalReason: jest.fn().mockResolvedValue(undefined),
             } as any,
             { record: jest.fn().mockResolvedValue(undefined) } as any,
+            {
+                findPullRequestsWithDeliveredSuggestions: jest
+                    .fn()
+                    .mockResolvedValue([]),
+            } as any,
         );
         return { stage, codeManagement, notificationService };
     };

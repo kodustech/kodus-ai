@@ -2014,6 +2014,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                             'files.suggestions.id': 1,
                             'files.suggestions.deliveryStatus': 1,
                             'files.suggestions.comment': 1,
+                            'files.suggestions.implementationStatus': 1,
                             'approvalReasonDeliveryFailure': 1,
                         },
                     },
@@ -2053,6 +2054,8 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                                     deliveryStatus:
                                         '$files.suggestions.deliveryStatus',
                                     comment: '$files.suggestions.comment',
+                                    implementationStatus:
+                                        '$files.suggestions.implementationStatus',
                                 },
                             },
                         },

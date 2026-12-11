@@ -9,6 +9,7 @@ import { CodeManagementService } from '@libs/platform/infrastructure/adapters/se
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import { PullRequestMessageStatus } from '@libs/core/infrastructure/config/types/general/pullRequestMessages.type';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import { COMMENT_MANAGER_SERVICE_TOKEN } from '@libs/code-review/domain/contracts/CommentManagerService.contract';
 
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
@@ -35,8 +36,14 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             | 'createIssueComment'
             | 'dismissOwnPullRequestApprovals'
             | 'getPullRequest'
+            | 'getPullRequestReviewThreads'
+            | 'getPullRequestReviewComments'
         >
     >;
+    let pullRequests: {
+        findByNumberAndRepositoryId: jest.Mock;
+        findPullRequestsWithDeliveredSuggestions: jest.Mock;
+    };
     let notificationService: jest.Mocked<Pick<NotificationService, 'emit'>>;
     let prAuthorResolver: jest.Mocked<
         Pick<PrAuthorRecipientResolver, 'resolve'>
@@ -91,6 +98,14 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             requestChangesPullRequest: jest.fn().mockResolvedValue(undefined),
             createIssueComment: jest.fn().mockResolvedValue(undefined),
             dismissOwnPullRequestApprovals: jest.fn().mockResolvedValue(1),
+            getPullRequestReviewThreads: jest.fn().mockResolvedValue([]),
+            getPullRequestReviewComments: jest.fn().mockResolvedValue([]),
+        };
+        pullRequests = {
+            findByNumberAndRepositoryId: jest.fn(),
+            findPullRequestsWithDeliveredSuggestions: jest
+                .fn()
+                .mockResolvedValue([]),
         };
         notificationService = { emit: jest.fn().mockResolvedValue(undefined) };
         prAuthorResolver = { resolve: jest.fn() };
@@ -107,7 +122,7 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
                 RequestChangesOrApproveStage,
                 {
                     provide: PULL_REQUESTS_SERVICE_TOKEN,
-                    useValue: { findByNumberAndRepositoryId: jest.fn() },
+                    useValue: pullRequests,
                 },
                 { provide: CodeManagementService, useValue: codeManagement },
                 {
@@ -146,6 +161,316 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             },
             ...over,
         });
+
+    describe('findings from earlier reviews of the PR', () => {
+        const UNRESOLVED = 'Review findings remain unresolved.';
+        const UNVERIFIED = 'Review findings could not be verified.';
+        const plainContext = (over: Record<string, unknown> = {}) =>
+            makeContext({ platformType: PlatformType.GITHUB, ...over });
+        const delivered = (
+            ...suggestions: Array<{
+                comment: { id: string | number };
+                implementationStatus?: string;
+            }>
+        ) =>
+            pullRequests.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+                [{ number: 42, repository: { id: 'repo-1' }, suggestions }],
+            );
+        const threads = (...items: Array<Record<string, unknown>>) =>
+            codeManagement.getPullRequestReviewThreads.mockResolvedValue(
+                items as any,
+            );
+
+        it('reads every delivered finding of this PR, whatever its stored state', async () => {
+            await (stage as any).executeStage(
+                namedContext({ platformType: PlatformType.GITHUB }),
+            );
+            expect(
+                pullRequests.findPullRequestsWithDeliveredSuggestions,
+            ).toHaveBeenCalledWith(
+                'org-1',
+                [42],
+                [
+                    PullRequestState.OPENED,
+                    PullRequestState.CLOSED,
+                    PullRequestState.MERGED,
+                ],
+                [{ repositoryId: 'repo-1', number: 42 }],
+            );
+        });
+
+        it('holds a policy approval while an earlier thread is open, dismissing Kody and saying why', async () => {
+            delivered({ comment: { id: 100 } });
+            threads({ fullDatabaseId: '100', isResolved: false });
+
+            const result = await (stage as any).executeStage(
+                namedContext({ platformType: PlatformType.GITHUB }),
+            );
+
+            expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+            expect(result.approvalDecision).toMatchObject({
+                kind: 'hold',
+                reason: UNRESOLVED,
+                reviewedHeadSha: 'head',
+                reviewedBaseSha: 'base',
+            });
+            expect(
+                codeManagement.dismissOwnPullRequestApprovals,
+            ).toHaveBeenCalledWith(
+                expect.objectContaining({ prNumber: 42, reason: UNRESOLVED }),
+            );
+            expect(commentManager.postApprovalReason).toHaveBeenCalledWith(
+                expect.anything(),
+                42,
+                expect.anything(),
+                UNRESOLVED,
+                'hold',
+            );
+            expect(notificationService.emit).not.toHaveBeenCalled();
+        });
+
+        it('approves once every earlier thread is resolved', async () => {
+            delivered({ comment: { id: 100 } }, { comment: { id: 101 } });
+            threads(
+                { fullDatabaseId: '100', isResolved: true },
+                { fullDatabaseId: '101', isResolved: true },
+            );
+
+            const result = await (stage as any).executeStage(
+                namedContext({ platformType: PlatformType.GITHUB }),
+            );
+
+            expect(codeManagement.approvePullRequest).toHaveBeenCalledTimes(1);
+            expect(result.approvalDecision.kind).toBe('approve');
+        });
+
+        it('approves when the open thread is a finding the implementation check marked implemented', async () => {
+            delivered({
+                comment: { id: 100 },
+                implementationStatus: 'implemented',
+            });
+            threads({ fullDatabaseId: '100', isResolved: false });
+
+            await (stage as any).executeStage(
+                namedContext({ platformType: PlatformType.GITHUB }),
+            );
+
+            expect(codeManagement.approvePullRequest).toHaveBeenCalledTimes(1);
+            expect(
+                codeManagement.getPullRequestReviewThreads,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('withdraws an approval already on the PR instead of keeping it', async () => {
+            codeManagement.getReviewStatusByPullRequest.mockResolvedValue(
+                PullRequestReviewState.APPROVED,
+            );
+            delivered({ comment: { id: 100 } });
+            threads({ fullDatabaseId: '100', isResolved: false });
+
+            const result = await (stage as any).executeStage(
+                namedContext({ platformType: PlatformType.GITHUB }),
+            );
+
+            expect(result.approvalDecision.reason).toBe(UNRESOLVED);
+            expect(
+                codeManagement.dismissOwnPullRequestApprovals,
+            ).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not approve a plain-approval PR with an open earlier thread, and posts nothing', async () => {
+            delivered({ comment: { id: 100 } });
+            threads({ fullDatabaseId: '100', isResolved: false });
+
+            const result = await (stage as any).executeStage(plainContext());
+
+            expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+            expect(commentManager.postApprovalReason).not.toHaveBeenCalled();
+            expect(
+                codeManagement.dismissOwnPullRequestApprovals,
+            ).not.toHaveBeenCalled();
+            expect(result.approvalDecision).toBeUndefined();
+            expect(notificationService.emit).not.toHaveBeenCalled();
+        });
+
+        it('approves a plain-approval PR with nothing delivered without reading the host', async () => {
+            await (stage as any).executeStage(plainContext());
+
+            expect(codeManagement.approvePullRequest).toHaveBeenCalledTimes(1);
+            expect(
+                codeManagement.getPullRequestReviewThreads,
+            ).not.toHaveBeenCalled();
+            expect(
+                codeManagement.getPullRequestReviewComments,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('holds when the stored findings cannot be read', async () => {
+            pullRequests.findPullRequestsWithDeliveredSuggestions.mockRejectedValue(
+                new Error('mongo down'),
+            );
+
+            const named = await (stage as any).executeStage(
+                namedContext({ platformType: PlatformType.GITHUB }),
+            );
+            expect(named.approvalDecision.reason).toBe(UNVERIFIED);
+
+            await (stage as any).executeStage(plainContext());
+            expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['null', null],
+            ['undefined', undefined],
+            [
+                'a PR without its findings list',
+                [
+                    {
+                        number: 42,
+                        repository: { id: 'repo-1' },
+                        suggestions: null,
+                    },
+                ],
+            ],
+        ])(
+            'holds when the stored findings read returns %s',
+            async (_label, stored) => {
+                pullRequests.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+                    stored as any,
+                );
+
+                const named = await (stage as any).executeStage(
+                    namedContext({ platformType: PlatformType.GITHUB }),
+                );
+                expect(named.approvalDecision.reason).toBe(UNVERIFIED);
+
+                await (stage as any).executeStage(plainContext());
+                expect(
+                    codeManagement.approvePullRequest,
+                ).not.toHaveBeenCalled();
+            },
+        );
+
+        it('holds when the host threads cannot be read', async () => {
+            delivered({ comment: { id: 100 } });
+            codeManagement.getPullRequestReviewThreads.mockResolvedValue(
+                null as any,
+            );
+
+            const result = await (stage as any).executeStage(
+                namedContext({ platformType: PlatformType.GITHUB }),
+            );
+
+            expect(result.approvalDecision.reason).toBe(UNVERIFIED);
+            expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+        });
+
+        it('leaves a hold it did not make alone, and reads nothing', async () => {
+            const result = await (stage as any).executeStage(
+                namedContext({
+                    platformType: PlatformType.GITHUB,
+                    approvalDecision: {
+                        kind: 'hold',
+                        requiresHumanApproval: true,
+                        heldBy: 'risk',
+                        reason: 'The PR needs a human risk review.',
+                    },
+                }),
+            );
+
+            expect(
+                pullRequests.findPullRequestsWithDeliveredSuggestions,
+            ).not.toHaveBeenCalled();
+            expect(result.approvalDecision).toMatchObject({
+                reason: 'The PR needs a human risk review.',
+                requiresHumanApproval: true,
+                heldBy: 'risk',
+            });
+        });
+
+        it.each([
+            ['with findings of its own', { lineComments: [{}] }],
+            ['by one custom agent', { onlyCustomAgent: true }],
+            [
+                'with a failure',
+                {
+                    errors: [
+                        {
+                            stage: 'Review',
+                            severity: 'partial',
+                            error: new Error('x'),
+                        },
+                    ],
+                },
+            ],
+        ])(
+            'does not read earlier findings for a run that would not approve: %s',
+            async (_name, over) => {
+                await (stage as any).executeStage(plainContext(over));
+                expect(
+                    pullRequests.findPullRequestsWithDeliveredSuggestions,
+                ).not.toHaveBeenCalled();
+            },
+        );
+
+        it.each([
+            {
+                platform: PlatformType.GITHUB,
+                read: 'getPullRequestReviewThreads' as const,
+                open: { fullDatabaseId: '100', isResolved: false },
+                resolved: { fullDatabaseId: '100', isResolved: true },
+            },
+            {
+                platform: PlatformType.GITLAB,
+                read: 'getPullRequestReviewComments' as const,
+                open: { id: 100, isResolved: false },
+                resolved: { id: 100, isResolved: true },
+            },
+            {
+                platform: PlatformType.BITBUCKET,
+                read: 'getPullRequestReviewComments' as const,
+                open: { id: 100, isResolved: false },
+                resolved: { id: 100, isResolved: true },
+            },
+            {
+                platform: PlatformType.AZURE_REPOS,
+                read: 'getPullRequestReviewComments' as const,
+                open: { id: 7, threadId: '100', isResolved: false },
+                resolved: { id: 7, threadId: '100', isResolved: true },
+            },
+            {
+                platform: PlatformType.FORGEJO,
+                read: 'getPullRequestReviewComments' as const,
+                open: { id: 100, isResolved: false },
+                resolved: { id: 100, isResolved: true },
+            },
+        ])(
+            'on $platform, holds on an open earlier finding and approves once it is resolved',
+            async ({ platform, read, open, resolved }) => {
+                delivered({ comment: { id: 100 } });
+                codeManagement[read].mockResolvedValue([open] as any);
+                const held = await (stage as any).executeStage(
+                    plainContext({ platformType: platform }),
+                );
+                expect(codeManagement[read]).toHaveBeenCalledWith(
+                    expect.objectContaining({ prNumber: 42 }),
+                    platform,
+                );
+                expect(
+                    codeManagement.approvePullRequest,
+                ).not.toHaveBeenCalled();
+                expect(held.approvalDecision).toBeUndefined();
+
+                codeManagement[read].mockResolvedValue([resolved] as any);
+                await (stage as any).executeStage(
+                    plainContext({ platformType: platform }),
+                );
+                expect(codeManagement.approvePullRequest).toHaveBeenCalledTimes(
+                    1,
+                );
+            },
+        );
+    });
 
     it('always explains a named policy no-match without withdrawing a prior approval for a policy edit', async () => {
         await (stage as any).executeStage(

@@ -26,6 +26,10 @@ import { ApprovalPoliciesService } from '@libs/code-review/pipeline/services/app
 import { PrRiskAssessmentService } from '@libs/code-review/pipeline/services/pr-risk-assessment.service';
 import { OwnChangeRequestService } from '@libs/code-review/pipeline/services/own-change-request.service';
 import { hostCommentKey } from '@libs/code-review/domain/approval/own-change-request';
+import {
+    normalizeImplementationStatus,
+    resolvesSuggestionThread,
+} from '@libs/platformData/domain/pullRequests/implementation-status';
 import { deliveredReviewFindingsHoldReason } from '@libs/code-review/domain/approval/verify-delivered-review-findings';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
 import { isByokConfig, LLM_TASK } from '@libs/llm/byok-config';
@@ -2237,21 +2241,38 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 );
             }
 
+            // A finding the implementation check marked implemented is
+            // closed, thread open or not (as in the named-policy hold).
+            const delivered = (pr?.suggestions ?? []).filter(
+                (s) => s?.comment?.id,
+            );
+            const deliveredCommentIds = new Set(
+                delivered
+                    .filter(
+                        (s) =>
+                            !resolvesSuggestionThread(
+                                normalizeImplementationStatus(
+                                    s.implementationStatus,
+                                ),
+                            ),
+                    )
+                    .map((s) => String(s.comment.id)),
+            );
+            // Every delivered finding was implemented: none is left to resolve,
+            // so what the host lists does not matter.
+            const everyFindingImplemented =
+                delivered.length > 0 && deliveredCommentIds.size === 0;
+
             if (
                 (!reviewComments || reviewComments.length < 1) &&
-                !allowNoComments
+                !allowNoComments &&
+                !everyFindingImplemented
             ) {
                 return false;
             }
             reviewComments ??= [];
 
             if (pr?.suggestions && pr?.suggestions?.length > 0) {
-                const deliveredCommentIds = new Set(
-                    pr.suggestions
-                        .filter((s) => s?.comment?.id)
-                        .map((s) => String(s.comment.id)),
-                );
-
                 reviewComments = reviewComments.filter((comment) => {
                     const commentId = comment
                         ? hostCommentKey(comment, platformType)
@@ -2265,6 +2286,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     context: CheckIfPRCanBeApprovedCronProvider.name,
                     metadata: {
                         totalDeliveredSuggestions: pr?.suggestions?.length,
+                        implementedFindings:
+                            delivered.length - deliveredCommentIds.size,
                         filteredReviewComments: reviewComments.length,
                         organizationAndTeamData,
                         prNumber,
@@ -2275,7 +2298,40 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     },
                 });
 
-                if (!reviewComments || reviewComments?.length < 1) {
+                // A finding the host does not list counts as open, as in the
+                // named-policy hold: a short page must not read as resolved.
+                const listedCommentIds = new Set(
+                    reviewComments.map((comment) =>
+                        hostCommentKey(comment, platformType),
+                    ),
+                );
+                const unlistedFindings = [...deliveredCommentIds].filter(
+                    (id) => !listedCommentIds.has(id),
+                );
+                if (unlistedFindings.length > 0) {
+                    this.logger.log({
+                        message: `Open findings missing from the host's review comments for PR#${prNumber}; not approving`,
+                        context: CheckIfPRCanBeApprovedCronProvider.name,
+                        metadata: {
+                            unlistedFindings: unlistedFindings.length,
+                            openFindings: deliveredCommentIds.size,
+                            listedFindings: reviewComments.length,
+                            platformType,
+                            organizationAndTeamData,
+                            prNumber,
+                            repository: {
+                                name: repository?.name,
+                                id: repository?.id,
+                            },
+                        },
+                    });
+                    return false;
+                }
+
+                if (
+                    (!reviewComments || reviewComments?.length < 1) &&
+                    !everyFindingImplemented
+                ) {
                     return false;
                 }
             }
@@ -2311,7 +2367,11 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 }
             }
 
-            if (reviewComments.length < 1 && !allowNoComments) {
+            if (
+                reviewComments.length < 1 &&
+                !allowNoComments &&
+                !everyFindingImplemented
+            ) {
                 return false;
             }
 
