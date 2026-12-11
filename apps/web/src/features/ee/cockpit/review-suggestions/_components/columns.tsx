@@ -56,12 +56,22 @@ export const columns: DataTableColumnDef<SuggestionsExplorerItem>[] = [
         header: ({ column }) => (
             <DataTableColumnHeader column={column} title="Category" />
         ),
-        cell: ({ row }) =>
-            row.original.category ? (
-                <Badge className="bg-card-lv3 text-text-secondary pointer-events-none rounded-lg px-2 text-[11px]">
-                    {row.original.category}
-                </Badge>
-            ) : null,
+        cell: ({ row }) => (
+            <span className="flex flex-col items-start gap-1">
+                {row.original.category && (
+                    <Badge className="bg-card-lv3 text-text-secondary pointer-events-none rounded-lg px-2 text-[11px]">
+                        {row.original.category}
+                    </Badge>
+                )}
+                {row.original.customAgentName && (
+                    <span
+                        title="Custom agent"
+                        className="text-text-tertiary max-w-[150px] truncate text-[11px]">
+                        {row.original.customAgentName}
+                    </span>
+                )}
+            </span>
+        ),
         size: 150,
     },
     {

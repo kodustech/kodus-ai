@@ -613,7 +613,15 @@ export class KodyIssuesManagementService implements IKodyIssuesManagementService
                         suggestion.priorityStatus,
                     );
 
-                    return isNotImplemented && isNotDiscarded;
+                    // A single-comment agent's finding is stored only to be
+                    // measured; it never became an issue before (#2964).
+                    const isSingleCommentFinding = !!suggestion.singleCommentId;
+
+                    return (
+                        isNotImplemented &&
+                        isNotDiscarded &&
+                        !isSingleCommentFinding
+                    );
                 })
                 .map((suggestion) => ({
                     ...suggestion,

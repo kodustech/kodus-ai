@@ -493,7 +493,12 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
      */
     getFileContentAtRef?(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id: string; name: string; owner?: string };
+        repository: {
+            id: string;
+            name: string;
+            owner?: string;
+            fullName?: string;
+        };
         path: string;
         ref: string;
         maxBytes: number;

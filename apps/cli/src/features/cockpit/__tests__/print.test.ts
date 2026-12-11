@@ -21,6 +21,12 @@ function output(spy: ReturnType<typeof vi.spyOn>): string {
     return spy.mock.calls.map((call) => call.join(' ')).join('\n');
 }
 
+function suggestionsLine(spy: ReturnType<typeof vi.spyOn>): string | undefined {
+    return output(spy)
+        .split('\n')
+        .find((line) => line.startsWith('Suggestions:'));
+}
+
 describe('cockpit terminal output', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -39,6 +45,142 @@ describe('cockpit terminal output', () => {
 
         expect(output(log)).toContain('Suggestions: unavailable');
         expect(output(log)).not.toContain('0 sent');
+    });
+
+    it('prints how many not-implemented suggestions got a 👎', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.mocked(cockpitService.getTab).mockResolvedValue({
+            ...base,
+            tab: 'kodus-review' as const,
+            metrics: {
+                implementationRateWeekly: [
+                    { sent: 10, implemented: 6, notImplementedThumbsDown: 1 },
+                    { sent: 9, implemented: 6, notImplementedThumbsDown: 1 },
+                ],
+            },
+            errors: {},
+        });
+
+        await cockpitTabAction('kodus-review', {});
+
+        expect(suggestionsLine(log)).toBe(
+            'Suggestions: 19 sent, 12 implemented (63.2%), 7 not implemented, of which 2 with 👎',
+        );
+    });
+
+    it('leaves the 👎 clause out when the API did not compute it', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.mocked(cockpitService.getTab).mockResolvedValue({
+            ...base,
+            tab: 'kodus-review' as const,
+            metrics: {
+                implementationRateWeekly: [{ sent: 10, implemented: 6 }],
+            },
+            errors: {},
+        });
+
+        await cockpitTabAction('kodus-review', {});
+
+        expect(suggestionsLine(log)).toBe(
+            'Suggestions: 10 sent, 6 implemented (60.0%), 4 not implemented',
+        );
+    });
+
+    it('prints the custom agents and the change markers of kodus-review', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const result = {
+            ...base,
+            tab: 'kodus-review' as const,
+            metrics: {
+                implementationRateWeekly: [],
+                implementationRateByCustomAgent: [
+                    {
+                        agentId: 'a-1',
+                        agentName: 'Security reviewer',
+                        sent: 10,
+                        implemented: 4,
+                        notMeasured: 2,
+                        thumbsUp: 3,
+                        thumbsDown: 1,
+                        implementationRate: 0.4,
+                    },
+                ],
+                timelineMarkers: [
+                    {
+                        date: '2026-10-20T12:00:00.000Z',
+                        kind: 'config',
+                        title: 'Custom agent added',
+                        details: ['Security reviewer'],
+                    },
+                    {
+                        date: '2026-10-05T09:00:00.000Z',
+                        kind: 'method',
+                        title: 'Implementation check v2',
+                        details: [],
+                    },
+                ],
+            },
+            errors: {},
+        };
+        vi.mocked(cockpitService.getTab).mockResolvedValue(result);
+
+        await cockpitTabAction('kodus-review', {});
+
+        const text = output(log);
+        expect(text).toContain('Custom agents:');
+        expect(text).toContain(
+            'Security reviewer: 40.0% — 4/10 implemented, 2 not measured, 3 👍 1 👎',
+        );
+        expect(text).toContain('Changes in this period:');
+        // Oldest first.
+        expect(
+            text.indexOf('2026-10-05 [method] Implementation check v2'),
+        ).toBeLessThan(text.indexOf('2026-10-20 [config] Custom agent added'));
+        expect(text).toContain('      Security reviewer');
+
+        log.mockClear();
+        await cockpitTabAction('kodus-review', { json: true });
+        const json = JSON.parse(output(log));
+        expect(json.metrics.implementationRateByCustomAgent).toEqual(
+            result.metrics.implementationRateByCustomAgent,
+        );
+        expect(json.metrics.timelineMarkers).toEqual(
+            result.metrics.timelineMarkers,
+        );
+    });
+
+    it('says when no custom agent sent a suggestion, or when the read failed', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.mocked(cockpitService.getTab).mockResolvedValueOnce({
+            ...base,
+            tab: 'kodus-review',
+            metrics: {
+                implementationRateByCustomAgent: [],
+                timelineMarkers: [],
+            },
+            errors: {},
+        });
+        vi.mocked(cockpitService.getTab).mockResolvedValueOnce({
+            ...base,
+            tab: 'kodus-review',
+            metrics: {
+                implementationRateByCustomAgent: null,
+                timelineMarkers: null,
+            },
+            errors: {
+                implementationRateByCustomAgent: 'Bad gateway',
+                timelineMarkers: 'Bad gateway',
+            },
+        });
+
+        await cockpitTabAction('kodus-review', {});
+        await cockpitTabAction('kodus-review', {});
+
+        const text = output(log);
+        expect(text).toContain('Custom agents: no suggestions in this period');
+        expect(text).toContain('Custom agents: unavailable');
+        expect(text).toContain('Changes: unavailable');
+        expect(text).not.toContain('Changes in this period');
     });
 
     it('does not report a failed intent or area read as empty data', async () => {

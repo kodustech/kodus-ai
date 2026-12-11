@@ -130,7 +130,12 @@ describe('cockpitService.getTab', () => {
 
         const result = await cockpitService.getTab('kodus-review', {});
 
-        expect(mockApi.get).toHaveBeenCalledTimes(11);
+        expect(mockApi.get).toHaveBeenCalledTimes(13);
+        const paths = mockApi.get.mock.calls.map((call) => call[1]);
+        expect(paths).toContain(
+            '/review-analytics/charts/implementation-rate-by-custom-agent',
+        );
+        expect(paths).toContain('/review-analytics/charts/timeline-markers');
         expect(result.metrics.kodyRulesHealth).toBeNull();
         expect(result.errors).toEqual({ kodyRulesHealth: 'boom' });
         expect(result.metrics.implementationRateWeekly).toEqual([]);
