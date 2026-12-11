@@ -129,6 +129,20 @@ interface PullRequestFinishSummaryMarkdown {
      * en-US when missing.
      */
     skippedRulesNotice?: string;
+    /**
+     * One sentence per cause of a skipped Kody Rule (issue #2947), rendered
+     * above the rules skipped for it inside `skippedRulesNotice`'s
+     * `{{ruleTitles}}`. A cause without a sentence lists its rules plainly.
+     */
+    skippedRulesCauses?: Partial<
+        Record<
+            | 'repository_access'
+            | 'git_host_blocked'
+            | 'sandbox_unavailable'
+            | 'lookup_failed',
+            string
+        >
+    >;
 }
 
 interface PullRequestSummaryMarkdown {

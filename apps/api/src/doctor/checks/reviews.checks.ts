@@ -128,7 +128,7 @@ const LOSSES: Record<string, Loss> = {
             run.warningKinds.includes('RULE_CONTEXT_UNAVAILABLE'),
         title: (n, t) => `${n} of ${t} reviews did not apply every Kody Rule.`,
         impact: 'The rules that were skipped could not flag anything on those pull requests.',
-        fix: 'Rules that need the repository fail without it (see the sandbox line); otherwise check the worker logs for "PARTIAL judge-shard failure".',
+        fix: 'The review\'s details name why each rule was skipped: the Git host refused Kodus\'s credentials (reconnect the Git integration) or its network (see the sandbox line), or the repository could not be read. Otherwise check the worker logs for "PARTIAL judge-shard failure".',
     },
     'reviews.path_mismatch': {
         matches: kind('SUGGESTIONS_DROPPED_PATH_MISMATCH'),

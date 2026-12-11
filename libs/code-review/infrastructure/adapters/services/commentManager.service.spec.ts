@@ -1243,6 +1243,71 @@ describe('CommentManagerService — pure helpers', () => {
             expect(out).toContain('2 Kody Rule(s)');
             expect(out.match(/- Same/g)).toHaveLength(1);
         });
+
+        const causedWarning = (reason: string, titles: string[]) => ({
+            ...skipWarning(titles),
+            reason: reason as any,
+        });
+
+        it('groups the rules under why they were skipped, so the team knows whose move it is (#2947)', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    causedWarning('lookup_failed', ['Hooks stay pure']),
+                    causedWarning('repository_access', [
+                        'No god objects',
+                        'Repository per aggregate',
+                    ]),
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('3 Kody Rule(s)');
+            const access = out.indexOf("refused Kodus's credentials");
+            const failed = out.indexOf('Reading the repository failed');
+            expect(access).toBeGreaterThan(-1);
+            expect(failed).toBeGreaterThan(access);
+            expect(out.slice(access, failed)).toContain('- No god objects');
+            expect(out.slice(access, failed)).toContain(
+                '- Repository per aggregate',
+            );
+            expect(out.slice(failed)).toContain('- Hooks stay pure');
+        });
+
+        it.each([
+            ['git_host_blocked', "refused connections from Kodus's network"],
+            ['repository_access', "refused Kodus's credentials"],
+            ['sandbox_unavailable', 'could not prepare a copy of the repository'],
+            ['lookup_failed', 'Reading the repository failed'],
+        ])('says in words what %s means', (reason, words) => {
+            const out = svc().resolveSkippedRulesNotice(
+                [causedWarning(reason, ['Only rule'])],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(words);
+            expect(out).toContain('- Only rule');
+        });
+
+        it('lists a rule once, under the cause the team can act on', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    causedWarning('lookup_failed', ['Same']),
+                    causedWarning('repository_access', ['Same']),
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('1 Kody Rule(s)');
+            expect(out.match(/- Same/g)).toHaveLength(1);
+            expect(out).not.toContain('Reading the repository failed');
+        });
+
+        it('renders a warning stored before causes were recorded as it always did', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [skipWarning(['No god objects'])],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('could not retrieve it');
+            expect(out).toContain('\n- No god objects');
+            expect(out).not.toContain('**');
+        });
     });
 
     describe('generatePullRequestFinishSummaryMarkdown — a single custom agent run (#2172)', () => {
