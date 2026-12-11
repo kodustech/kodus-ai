@@ -240,7 +240,7 @@ const PrConditionsField = ({
                         }>
                         <SelectTrigger
                             size="md"
-                            className="w-32"
+                            className="w-36"
                             aria-label={`Condition ${index + 1} operator`}>
                             <SelectValue />
                         </SelectTrigger>
