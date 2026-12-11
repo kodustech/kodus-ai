@@ -19,8 +19,8 @@ import {
  * or reports that the comment cannot be anchored on added code.
  *
  * Model (in-range only — no distance cap, no cross-hunk jump):
- * - The anchor GitLab actually uses as `new_line` is `startLine ?? line`
- *   (see gitlab.service.ts createReviewComment). The covered span is
+ * - The anchor GitLab actually uses as `new_line` is `line`, the last line of
+ *   the range (see gitlab.service.ts createReviewComment). The covered span is
  *   `[startLine ?? line, line]`.
  * - If the anchor is already an added line → keep it (`snapped: false`),
  *   preserving the original multi-line range.
@@ -44,9 +44,9 @@ export function resolveAddedLineAnchor(
     filename: string,
     target: { startLine?: number; line: number },
 ): AddedLineAnchor | null {
-    const anchor = target.startLine ?? target.line;
-    const spanStart = Math.min(anchor, target.line);
-    const spanEnd = Math.max(anchor, target.line);
+    const anchor = target.line;
+    const spanStart = Math.min(target.startLine ?? target.line, target.line);
+    const spanEnd = Math.max(target.startLine ?? target.line, target.line);
 
     const addedRanges = extractLinesFromUnifiedDiff(
         convertToUnifiedDiffWithLineNumbers(patch, { filename }),

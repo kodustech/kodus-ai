@@ -60,7 +60,7 @@ const TWO_HUNKS_PATCH = `@@ -10,4 +10,5 @@ function alpha()
 describe('resolve-added-line-anchor', () => {
     /**
      * BEHAVIOR — the spec of the fix (in-range only, no distance cap).
-     * The anchor GitLab uses is `startLine ?? line`; the covered span is
+     * The anchor GitLab uses is `line` (the range's last line); the covered span is
      * `[startLine ?? line, line]`. Snap only ever lands inside that span;
      * otherwise the comment is discarded.
      */
@@ -79,9 +79,9 @@ describe('resolve-added-line-anchor', () => {
             });
         });
 
-        it('preserves a multi-line anchor whose start is already an added line', () => {
-            // anchor = startLine = 1032 (added) → kept, range preserved,
-            // even though the end line 1035 is a context line.
+        it('snaps a range whose start is added but whose end is a context line', () => {
+            // GitLab anchors on `line` (1035, context), not on the start, so
+            // the note would lose its Resolve control. Snap onto the added 1032.
             const result = resolveAddedLineAnchor(
                 DOCBLOCK_PATCH,
                 'InvoiceRenderer.php',
@@ -89,9 +89,9 @@ describe('resolve-added-line-anchor', () => {
             );
 
             expect(result).toEqual<AddedLineAnchor>({
-                line: 1035,
-                startLine: 1032,
-                snapped: false,
+                line: 1032,
+                startLine: undefined,
+                snapped: true,
             });
         });
 
@@ -125,13 +125,13 @@ describe('resolve-added-line-anchor', () => {
         });
 
         it('snaps to the added line nearest the anchor when several sit in the span', () => {
-            // span [10,15] covers added lines 11 and 14; anchor 10 → nearest is 11.
+            // span [10,15] covers added lines 11 and 14; anchor 15 → nearest is 14.
             expect(
                 resolveAddedLineAnchor(TWO_ADDS_PATCH, 'build.ts', {
                     startLine: 10,
                     line: 15,
                 })?.line,
-            ).toBe(11);
+            ).toBe(14);
 
             // anchor 13 (context), span [13,15] covers only 14 → snaps to 14.
             expect(
