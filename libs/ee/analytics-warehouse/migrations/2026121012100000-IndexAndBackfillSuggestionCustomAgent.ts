@@ -12,6 +12,24 @@ export class IndexAndBackfillSuggestionCustomAgent2026121012100000 implements Mi
     transaction = false as const;
 
     public async up(queryRunner: QueryRunner): Promise<void> {
+        // A concurrent build on a large table can outlast a statement timeout,
+        // and a build killed midway leaves an INVALID index that `IF NOT
+        // EXISTS` then skips forever: no timeout here, and an invalid one is
+        // dropped first so the build below runs again.
+        await queryRunner.query(`SET statement_timeout = 0`);
+        await queryRunner.query(`SET lock_timeout = '30s'`);
+        const invalid = (await queryRunner.query(
+            `SELECT 1
+               FROM pg_class c
+               JOIN pg_index i ON i.indexrelid = c.oid
+              WHERE c.relname = 'idx_sugg_mv_org_custom_agent'
+                AND NOT i.indisvalid`,
+        )) as unknown[];
+        if (invalid.length) {
+            await queryRunner.query(
+                `DROP INDEX CONCURRENTLY IF EXISTS "analytics"."idx_sugg_mv_org_custom_agent"`,
+            );
+        }
         await queryRunner.query(`
             CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_sugg_mv_org_custom_agent"
                 ON "analytics"."suggestions_mv" ("organizationId", "customAgentId")

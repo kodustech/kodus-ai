@@ -366,7 +366,7 @@ describe('ImplementationVerificationProcessor', () => {
             });
         });
 
-        it('hands a file it could not read to the check without a patch, so its suggestions are not measured', async () => {
+        it('hands a file it could not read to the check without a patch', async () => {
             fullDiff();
             savedSuggestions(sentSuggestion('s-1'), sentSuggestion('s-2', 'app/b.rb'));
             pullRequestManagerService.getFilePatchesBetweenCommits.mockResolvedValue({

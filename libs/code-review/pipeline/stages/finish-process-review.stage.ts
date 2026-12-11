@@ -339,6 +339,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     'files.suggestions.comment': 1,
                     'files.suggestions.deliveryStatus': 1,
                     'files.suggestions.implementationStatus': 1,
+                    'files.suggestions.singleCommentId': 1,
                 },
             );
             if (!stored) return context;
