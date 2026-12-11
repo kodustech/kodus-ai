@@ -31,7 +31,7 @@ jobs:
 
         steps:
             - name: Checkout Repository
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
             - name: Capture Release Version
               run: |
@@ -46,7 +46,7 @@ jobs:
                   echo "RELEASE_VERSION=$TAG" >> $GITHUB_ENV
 
             - name: Configure AWS Credentials
-              uses: aws-actions/configure-aws-credentials@v6.1.0
+              uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
               with:
                   aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
                   aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -54,10 +54,10 @@ jobs:
 
             - name: Login to Amazon ECR
               id: login-ecr
-              uses: aws-actions/amazon-ecr-login@v2.1.4
+              uses: aws-actions/amazon-ecr-login@19d944daaa35f0fa1d3f7f8af1d3f2e5de25c5b7 # v2.1.4
 
             - name: Set up Docker Buildx
-              uses: docker/setup-buildx-action@v4.0.0
+              uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
 
             # Unlike the web image there's no SSM .env step: the demo's only
             # config is NEXT_PUBLIC_* values, which are inlined into the
@@ -85,7 +85,7 @@ jobs:
             # See selfhosted-build-push.yml for flag rationale. Advisory-only
             # (`exit-code: 0`) until backlog triage — flip to `1` to block.
             - name: Trivy scan — kodus-try
-              uses: aquasecurity/trivy-action@v0.36.0
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
               with:
                   image-ref: ${{ steps.login-ecr.outputs.registry }}/kodus-try-web-prod:${{
                       env.RELEASE_VERSION }}
@@ -96,7 +96,7 @@ jobs:
                   exit-code: "0"
 
             - name: Upload Trivy SARIF reports
-              uses: github/codeql-action/upload-sarif@v4
+              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
               with:
                   sarif_file: "trivy-try.sarif"
                   category: "trivy-prod-try"
@@ -110,7 +110,7 @@ jobs:
 
             - name: Notify Discord
               if: always()
-              uses: sarisia/actions-status-discord@v1.16.0
+              uses: sarisia/actions-status-discord@eb045afee445dc055c18d3d90bd0f244fd062708 # v1.16.0
               with:
                   webhook: ${{ secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK }}
                   status: ${{ job.status }}

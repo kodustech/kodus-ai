@@ -107,11 +107,11 @@ jobs:
         steps:
             # The whole history: which steps the PR touches is measured from its
             # head against where it left its base (the smoke runs the merge).
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
               with:
                   fetch-depth: 0
-            - uses: pnpm/action-setup@v4
-            - uses: actions/setup-node@v4
+            - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
               with:
                   node-version: '24'
                   cache: 'pnpm'
@@ -192,7 +192,7 @@ jobs:
 
             - name: Upload approval and history evidence
               if: always() && steps.approval-evidence.outputs.needed == 'true'
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
               with:
                   name: approval-and-history-regressions
                   path: |
@@ -229,9 +229,9 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 120
         steps:
-            - uses: actions/checkout@v6.0.2
-            - uses: pnpm/action-setup@v4
-            - uses: actions/setup-node@v4
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
               with:
                   node-version: '24'
                   cache: 'pnpm'
@@ -276,7 +276,7 @@ jobs:
               if: always() && hashFiles('eval-results/approval-risk-full.json') != ''
               run: |
                   node -e 'const r=require("./eval-results/approval-risk-full.json"); console.log(JSON.stringify({metric:r.metric,comparisons:r.comparisons,infra:r.infra,tokens:r.tokens},null,2))' >> "$GITHUB_STEP_SUMMARY"
-            - uses: actions/upload-artifact@v4
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
               if: always()
               with:
                   name: approval-risk-full
@@ -301,12 +301,12 @@ jobs:
         steps:
             # The candidate is the branch's head, and the base where it left main
             # (evals/README.md, "What it compares"), not GitHub's synthetic merge.
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
               with:
                   ref: ${{ github.event.pull_request.head.sha }}
                   fetch-depth: 0
-            - uses: pnpm/action-setup@v4
-            - uses: actions/setup-node@v4
+            - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
               with:
                   node-version: '24'
                   cache: 'pnpm'
@@ -323,7 +323,7 @@ jobs:
                   export const environment = devEnvironment;
                   EOF
             # Base-side runs another experiment on the same base code already paid for (evals/README.md).
-            - uses: actions/cache/restore@v4
+            - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
               with:
                   path: ~/.cache/kodus-evals/experiment-base
                   key: experiment-base-${{ matrix.step }}-${{ github.run_id }}
@@ -355,7 +355,7 @@ jobs:
                   echo "code=$code" >> "$GITHUB_OUTPUT"
                   [ "$code" = "2" ] && echo "::warning::the experiment did not measure (a key, a quota or a crash); not a quality result"
                   exit 0
-            - uses: actions/cache/save@v4
+            - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
               if: always()
               with:
                   path: ~/.cache/kodus-evals/experiment-base
@@ -387,7 +387,7 @@ jobs:
                   } > comment.md
                   id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -1)
                   if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@comment.md > /dev/null; else gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@comment.md > /dev/null; fi
-            - uses: actions/upload-artifact@v4
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
               if: always()
               with:
                   name: experiment-${{ matrix.step }}
