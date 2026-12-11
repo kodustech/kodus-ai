@@ -88,7 +88,7 @@ Abre **Code review → Routing** en el alcance **Global** (o **Configure routing
 - **Default model**: el único modelo que usa cada tarea a menos que se anule.
 - **Fallback model**: un modelo *distinto* en el que Kody vuelve a ejecutar una llamada, una vez, cuando falla el modelo de la tarea: una clave mala o vencida, sin crédito, acceso denegado o el proveedor caído (después de sus propios reintentos). Sin uno, la revisión falla.
 - **Risk assessment model**, **Balanced model** y **Heavy model**: los modelos para la [evaluación de riesgo](/es/how_to_use/code_review/configs/risk) y para cada modo de revisión. **Heavy model** está disponible en Teams y Enterprise. Cada uno usa el modelo por defecto hasta que eliges uno.
-- **Other task models** (expándelo): **Kody Rules**, **PR Summary**, **Conversation**, **Business Rules** y **Custom Agents** pueden ejecutar cada uno un modelo distinto, por ejemplo uno más barato para los resúmenes. Un modelo que no puede realizar una tarea dada aparece deshabilitado en esa fila con un tooltip.
+- **Other task models** (expándelo): **Kody Rules**, **Rule Generation**, **PR Summary**, **Conversation**, **Business Rules** y **Custom Agents** pueden ejecutar cada uno un modelo distinto, por ejemplo uno más barato para los resúmenes. Un modelo que no puede realizar una tarea dada aparece deshabilitado en esa fila con un tooltip.
 
 Haz clic en **Save settings** para guardar, o en **Reset** para descartar tus ediciones. Un panel **Repository overrides** lista los modelos definidos para repositorios individuales, directorios y agentes personalizados. Defines el modelo de un repositorio o directorio con el selector de alcance en **Routing**; consulta [Enrutamiento](/es/how_to_use/code_review/configs/routing).
 

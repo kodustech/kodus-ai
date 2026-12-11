@@ -52,6 +52,7 @@ const primaryTasks: {
 
 const otherTasks: LlmTask[] = [
     "kodyRulesReview",
+    "ruleGeneration",
     "prSummary",
     "conversation",
     "businessValidation",

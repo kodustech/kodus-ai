@@ -46,6 +46,6 @@ Owner、Billing Manager 和 Repo Admin 可以打开面板，或登录后运行 `
 
 ## Token 去向
 
-**Where tokens go** 按任务(例如 Code Review、Kody Rules Review、PR Summary、Conversation 和 Custom Agents)拆分支出,并用一个条形显示输入、缓存、输出和推理的构成。展开某个任务可查看它运行的步骤,以及哪些模型在何时运行了它。无法关联到任务的支出会列为 **Unrouted**。
+**Where tokens go** 按任务(例如 Code Review、Kody Rules Review、Rule Generation、PR Summary、Conversation 和 Custom Agents)拆分支出,并用一个条形显示输入、缓存、输出和推理的构成。展开某个任务可查看它运行的步骤,以及哪些模型在何时运行了它。Rule Generation 指 Kody 从过去的审查中学习规则,并在规则创建、同步或记忆时准备每条规则。无法关联到任务的支出会列为 **Unrouted**。
 
 其下每个模型都有自己的一行及其成本。展开某一行可查看其 token 和按 token 类型划分的成本,将鼠标悬停在价格图标上可查看该模型的费率。

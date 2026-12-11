@@ -32,6 +32,7 @@ import {
     MessageSquareIcon,
     ShieldAlertIcon,
     ShieldCheckIcon,
+    SparklesIcon,
     type LucideIcon,
 } from "lucide-react";
 import { cn } from "src/core/utils/components";
@@ -398,14 +399,17 @@ const AGENT_CARDS: AgentCard[] = [
         ],
     },
     {
-        // Kody Rules routes ONE user-configurable task (kodyRulesReview) — rule
-        // generation always inherits the default (TASK_ROUTING_FALLBACK →
-        // codeReview). So it's a plain card, not a group with a lone "Review"
-        // sub-row that read as redundant.
+        // Enforcing the rules during a review. Learning and upkeep of the
+        // rules route separately, on the Rule Generation card below.
         task: "kodyRulesReview",
         Icon: ListChecksIcon,
         title: "Kody Rules",
         desc: "Applies your curated code-style rule packs.",
+    },
+    {
+        task: "ruleGeneration",
+        Icon: SparklesIcon,
+        title: "Rule Generation",
     },
     {
         task: "prSummary",

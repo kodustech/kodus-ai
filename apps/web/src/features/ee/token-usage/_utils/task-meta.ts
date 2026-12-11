@@ -22,7 +22,7 @@ export const TASK_META: Record<string, { label: string; description: string }> =
         "kodyRulesReview": {
             label: "Kody Rules Review",
             description:
-                "Enforcing your Kody Rules on the diff — the model set for Kody Rules Review (inherits Code Review's when unset).",
+                "Enforcing your Kody Rules on the diff — the model set for Kody Rules Review, or the organization default when unset.",
         },
         "prSummary": {
             label: "PR Summary",
@@ -35,9 +35,9 @@ export const TASK_META: Record<string, { label: string; description: string }> =
                 "The business-rules validation agent — the model set for Business Validation.",
         },
         "ruleGeneration": {
-            label: "Rule Generation",
+            label: TASK_LABELS.ruleGeneration,
             description:
-                "Generating and learning Kody Rules from PR history and feedback.",
+                "Learning Kody Rules from PR history and feedback, and preparing each rule when it is created, synced or remembered: references, detectors, atoms, memories — the model set for Rule Generation, or the organization default when unset.",
         },
         "conversation": {
             label: "Conversation",

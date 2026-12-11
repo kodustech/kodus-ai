@@ -228,6 +228,40 @@ export function routeFromCustomAgentRun(runName: unknown): string {
 }
 
 /**
+ * Run names of Kody Rules work outside a review (#2890): learning rules from
+ * PR history and feedback, and the upkeep of a rule when it is created,
+ * synced or remembered. These calls resolve `ruleGeneration`, but on the
+ * managed model there is no routed slot, so nothing stamps `route`, and the
+ * run name would land in Kody Rules Review (the `kody_rules` area) or in no
+ * task. Review-time Kody Rules runs stay out of this list. Mirrored in the
+ * backfill.
+ */
+export const RULE_GENERATION_RUN_NAMES: ReadonlySet<string> = new Set([
+    'commentIrrelevanceFilter',
+    'commentCategorizer',
+    'generateKodyRules.generate',
+    'generateKodyRules.dedupe',
+    'generateKodyRules.quality',
+    'kody-rules.summary-generation',
+    'kody-rules.atom-decomposition',
+    'kody-rules.atom-verify',
+    'kody-rules.atom-detector-compiler',
+    'kody-rules.detector-compiler',
+    'kody-rules.reference-detection',
+    'KodyRulesSyncService::kodyRulesFileToRules',
+    'kodyRulesFileToRulesRaw',
+    'kodyMemoryResolution',
+    'KodyRulesService::kodyRulesRecommendationFromSuggestions',
+]);
+
+/** `ruleGeneration` for a learning or upkeep run name, '' for any other. */
+export function routeFromRuleGenerationRun(runName: unknown): string {
+    return typeof runName === 'string' && RULE_GENERATION_RUN_NAMES.has(runName)
+        ? 'ruleGeneration'
+        : '';
+}
+
+/**
  * Derives `tu` from a span's flat dotted-key attribute object. Returns `null`
  * for spans with no LLM usage (wrapper/parent spans) so callers can no-op.
  */
@@ -276,11 +310,13 @@ export function deriveTu(
         // resolveTaskSlot). A VALID task wins; otherwise (absent, or a stale
         // tier string from a pre-realignment span) fall back to the area→task
         // de-para — so old/garbage never shows as a bogus task bucket.
-        // A custom agent's run name decides first (see routeFromCustomAgentRun).
+        // A custom agent's run name decides first (see routeFromCustomAgentRun);
+        // an unstamped learning or upkeep run is Rule Generation before the
+        // area de-para (see routeFromRuleGenerationRun).
         route:
             routeFromCustomAgentRun(runName) ||
             (ROUTING_TASKS.has(attrs['route'])
                 ? attrs['route']
-                : routeFromArea(area)),
+                : routeFromRuleGenerationRun(runName) || routeFromArea(area)),
     };
 }

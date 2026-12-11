@@ -1992,12 +1992,12 @@ export class KodyRulesService implements IKodyRulesService {
                     severity: rule.severity,
                 }));
 
-            // native: resolve the codeReview task to a carrier for
-            // runStructuredReviewCall; non-v2/managed/BLOCKED → env default.
+            // Recommending rules is rule work: the ruleGeneration task;
+            // non-v2/managed/BLOCKED → env default.
             const byokConfigValue =
                 await this.permissionValidationService.resolveTaskSlot(
                     organizationAndTeamData,
-                    LLM_TASK.codeReview,
+                    LLM_TASK.ruleGeneration,
                 );
 
             const mainRun = 'kodyRulesRecommendationFromSuggestions';
@@ -2511,12 +2511,12 @@ Analyze the suggestions and recommend the most relevant rules.`;
         memory: IKodyRuleMemory,
         existingMemories: Partial<IKodyRule>[],
     ) {
-        // native: resolve the codeReview task to a carrier for
-        // runStructuredReviewCall; non-v2/managed/BLOCKED → env default.
+        // A memory is a Kody Rule: resolving it is rule upkeep, the
+        // ruleGeneration task; non-v2/managed/BLOCKED → env default.
         const byokConfigValue =
             await this.permissionValidationService.resolveTaskSlot(
                 organizationAndTeamData,
-                LLM_TASK.codeReview,
+                LLM_TASK.ruleGeneration,
             );
         const runName = 'kodyMemoryResolution';
 

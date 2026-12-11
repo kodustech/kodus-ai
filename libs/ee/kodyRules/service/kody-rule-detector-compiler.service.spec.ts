@@ -184,6 +184,19 @@ describe('KodyRuleDetectorCompilerService.compileAndSave — executor input', ()
         expect(mockRun.mock.calls[0][0].byokConfig).toBeUndefined();
     });
 
+    it('resolves the ruleGeneration task, not codeReview', async () => {
+        const resolveTaskSlot = jest.fn(async () => SLOT);
+        mockRun.mockReset();
+        mockRun.mockResolvedValue({ mechanical: false });
+        const svc = new KodyRuleDetectorCompilerService(
+            { resolveTaskSlot } as any,
+            {} as any,
+            { updateRuleDetector: jest.fn(async () => ({})) } as any,
+        );
+        await svc.compileAndSave(org, 'r1', mechanicalRule);
+        expect(resolveTaskSlot).toHaveBeenCalledWith(org, 'ruleGeneration');
+    });
+
     it('declares its system prompt shared, so a burst of rule saves reads it from cache', async () => {
         const svc = buildWithSlot(null);
         await svc.compileAndSave(org, 'r1', mechanicalRule);
