@@ -51,6 +51,7 @@ type AgentFieldOptions = {
     astGrepFile?: string;
     skill?: string[];
     doc?: string[];
+    spec?: string[];
     unlink?: string[];
     enable?: boolean;
 };
@@ -142,6 +143,7 @@ export async function toAgentInput(
         enabled: options.enable ? true : undefined,
         linkSkills: options.skill,
         linkDocs: options.doc,
+        linkSpecs: options.spec,
         unlink: options.unlink,
     };
 }
@@ -224,8 +226,13 @@ function withAgentFieldOptions(command: Command): Command {
             collect,
         )
         .option(
+            '--spec <pattern>',
+            'Link a spec folder or pattern (openspec/changes/**): the agent quotes the spec each pull request changes or names (repeatable)',
+            collect,
+        )
+        .option(
             '--unlink <path>',
-            'Unlink a skill or doc (repeatable)',
+            'Unlink a skill, doc or spec (repeatable)',
             collect,
         );
 }
@@ -253,6 +260,9 @@ function printAgent(
     }
     if (agent.docs.length) {
         cliInfo(`  Docs: ${agent.docs.join(', ')}`);
+    }
+    if (agent.specs?.length) {
+        cliInfo(`  Specs: ${agent.specs.join(', ')}`);
     }
     const tools = [
         ...(agent.tools.mcp ?? []).map((entry) => `MCP ${entry.integrationId}`),

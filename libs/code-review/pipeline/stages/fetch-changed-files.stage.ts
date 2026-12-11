@@ -10,6 +10,7 @@ import {
     PULL_REQUEST_MANAGER_SERVICE_TOKEN,
 } from '@libs/code-review/domain/contracts/PullRequestManagerService.contract';
 import { ignoredFilesForCustomAgents } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
+import { customAgentsLinkASpec } from '@libs/code-review/infrastructure/agents/knowledge/spec-pattern';
 import { createGlobMatcher } from '@libs/common/utils/glob-utils';
 import { buildPatchLineLimitWarning } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import {
@@ -186,16 +187,17 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
 
         const stats = this.getStatsForPR(filesWithLineNumbers);
 
-        // PR-level rules can need a file changed in an earlier round. Fetch
-        // names from the platform's full PR listing, inside its existing cache.
-        // Only the selected round's patches and file contents are analyzed.
-        let prFilePaths: string[] | undefined;
-        if (
-            baseCommit &&
-            context.codeReviewConfig.kodyRules?.some(
-                (rule) => rule.scope === KodyRulesScope.PULL_REQUEST,
-            )
-        ) {
+        // PR-level rules can need a file changed in an earlier round, and a
+        // custom agent's spec counts only when the PR changes it (#2921), in
+        // any round. Fetch names from the platform's full PR listing, inside
+        // its existing cache. Only the selected round's patches and file
+        // contents are analyzed. A first round's files are the full listing.
+        const forPrRules = !!context.codeReviewConfig.kodyRules?.some(
+            (rule) => rule.scope === KodyRulesScope.PULL_REQUEST,
+        );
+        const forSpecs = customAgentsLinkASpec(context.codeReviewConfig);
+        let fullListing: string[] | undefined;
+        if (baseCommit && (forPrRules || forSpecs)) {
             try {
                 const full =
                     await this.pullRequestHandlerService.getChangedFilesMetadata(
@@ -203,19 +205,28 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
                         context.repository,
                         context.pullRequest,
                     );
-                prFilePaths = full.map((file) => file.filename);
+                fullListing = full.map((file) => file.filename);
             } catch (error) {
                 this.logger.warn({
-                    message: 'Could not list the full PR for PR-level rules',
+                    message: forSpecs
+                        ? "Could not list the full PR; specs are matched against this round's files"
+                        : 'Could not list the full PR for PR-level rules',
                     context: this.stageName,
                     error,
                     metadata: {
                         ...context.organizationAndTeamData,
                         prNumber: context.pullRequest.number,
+                        forPrRules,
+                        forSpecs,
                     },
                 });
             }
         }
+        const prFilePaths = forPrRules ? fullListing : undefined;
+        const specPullRequestFiles = forSpecs
+            ? (fullListing ??
+              (filesToProcess ?? []).map((file) => file.filename))
+            : undefined;
 
         const ignoredFileChanges = await this.withContentForCustomAgents(
             context,
@@ -239,6 +250,7 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
         return this.updateContext(context, (draft) => {
             draft.changedFiles = filesWithLineNumbers;
             draft.prFilePaths = prFilePaths;
+            draft.specPullRequestFiles = specPullRequestFiles;
             draft.pullRequest.stats = stats;
             if (cutAtLineLimit.length > 0) {
                 draft.reviewWarnings = [

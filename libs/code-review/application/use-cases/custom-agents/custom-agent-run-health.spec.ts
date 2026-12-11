@@ -132,6 +132,25 @@ describe('summarizeUnfollowedCitations', () => {
         ).toBeUndefined();
     });
 
+    it('does not offer a spec the agent dropped: its folder is linked already', () => {
+        const spec = 'openspec/changes/add-valve-timer/specs/valves/spec.md';
+        expect(
+            summarizeUnfollowedCitations([
+                row(
+                    `${spec} matches a linked spec but is not part of this pull request`,
+                    2,
+                    [1],
+                ),
+                row(
+                    `${spec} matches a linked spec but was not read in this run`,
+                    1,
+                    [2],
+                ),
+                row(`quote not found in what was read of ${spec}`, 1, [3]),
+            ]).get('valves'),
+        ).toBeUndefined();
+    });
+
     it('offers a skill by its SKILL.md and keeps the twenty most cited', () => {
         const cited = summarizeUnfollowedCitations([
             // The most cited, so the cap keeps it: it must be offered.

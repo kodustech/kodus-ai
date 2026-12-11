@@ -70,8 +70,10 @@ export type KnowledgeLinkTarget =
     typeof KNOWLEDGE_MAIN_REVIEW_TARGET | { agentId: string };
 
 export type KnowledgeItem = {
+    /** A spec's path is a pattern (`openspec/changes/**`): nothing under it
+     *  is loaded; the agent quotes the spec each pull request brings. */
     path: string;
-    kind: "skill" | "doc";
+    kind: "skill" | "doc" | "spec";
     /** Another connected repository (`owner/repo`); unset for the reviewed one. */
     repository?: string;
     /** Branch or tag of `repository`; unset reads its default branch. */
@@ -101,6 +103,8 @@ export type KnowledgeItemReport = {
     description?: string;
     issues: KnowledgeValidationIssue[];
     tokens?: number;
+    /** Specs: documents under the pattern on the branch. */
+    documents?: number;
     linkedTo: KnowledgeLinkTarget[];
     /** The same file also feeds Kody Rules. */
     kodyRuleSource: boolean;

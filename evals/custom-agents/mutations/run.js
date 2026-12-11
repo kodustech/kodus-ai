@@ -59,6 +59,10 @@ const SPEC = {
         'libs/code-review/infrastructure/agents/core/convention-check.repo-instructions.spec.ts',
     secondPass:
         'libs/code-review/infrastructure/agents/core/convention-second-pass.spec.ts',
+    specQuote:
+        'libs/code-review/infrastructure/agents/core/convention-check.specs.spec.ts',
+    specPattern:
+        'libs/code-review/infrastructure/agents/knowledge/spec-pattern.spec.ts',
 };
 
 // The cases whose checks a model-judged property owns, so its run pays only for them.
@@ -69,6 +73,7 @@ const MODEL_CASES = {
     P12: 'instructions-rule-violated,instructions-rule-followed',
     P13: 'architecture-domain-imports-http,architecture-controller-maps-input,architecture-logic-in-controller,architecture-controller-delegates,architecture-shared-imports-controller,architecture-shared-component-uses-ui-primitive',
     P14: 'code-pattern-departed,code-pattern-followed',
+    P15: 'spec-violated,spec-followed,spec-named-not-changed,spec-other-change,spec-archived,spec-unlinked-doc',
 };
 
 const MUTATIONS = [
@@ -192,6 +197,27 @@ const MUTATIONS = [
         break: 'a convention citing a code file as the pattern goes to the quote gate again, which drops it as not a linked guide',
         checks: [{ jest: [SPEC.secondPass] }, { model: MODEL_CASES.P14 }],
     },
+    {
+        property: 'P15',
+        patch: 'P15-spec-unread-citable.patch',
+        break: 'a spec the agent never opened in the run is quotable, so a requirement it guessed passes the quote gate',
+        checks: [{ jest: [SPEC.specQuote, SPEC.secondPass] }],
+    },
+    {
+        property: 'P15',
+        patch: 'P15-spec-pattern-ignored.patch',
+        break: 'every document is read as a spec, whatever the linked pattern, so any doc the pull request changes and the agent read becomes quotable',
+        checks: [{ jest: [SPEC.specQuote] }],
+    },
+    {
+        property: 'P15',
+        patch: 'P15-spec-membership-ignored.patch',
+        break: "a spec need not belong to the pull request, so another change's spec or an archived one is quotable",
+        checks: [
+            { jest: [SPEC.specQuote, SPEC.specPattern] },
+            { model: MODEL_CASES.P15 },
+        ],
+    },
 ];
 
 const git = (...argv) =>
@@ -232,13 +258,26 @@ async function jest(specs) {
             '--runTestsByPath',
             ...specs,
         ],
-        { API_NODE_ENV: 'test' },
+        {
+            API_NODE_ENV: 'test',
+            // jest.config.ts loads only with it (pnpm run test sets it).
+            NODE_OPTIONS:
+                `${process.env.NODE_OPTIONS ?? ''} --experimental-vm-modules`.trim(),
+        },
     );
     const out = `${r.stdout}\n${r.stderr}`;
     const failed = [...out.matchAll(/^\s+● (.+)$/gm)].map((m) =>
         m[1].replace(/\s+/g, ' ').trim(),
     );
-    const tally = (out.match(/^Tests:.*$/m) || ['Tests: ?'])[0];
+    const tally = (out.match(/^Tests:.*$/m) || [])[0];
+    // A jest that ran no test (a config it could not load) proves nothing.
+    if (!tally) {
+        return {
+            red: false,
+            measured: false,
+            summary: `jest ran no test: ${(out.match(/^.*Error.*$/m) || ['no output'])[0].trim()}`,
+        };
+    }
     return {
         red: r.status !== 0,
         measured: true,

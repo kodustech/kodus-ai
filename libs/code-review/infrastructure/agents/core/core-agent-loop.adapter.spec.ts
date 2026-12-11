@@ -1498,6 +1498,60 @@ describe('finderRunEnvironment — instruction citations', () => {
     });
 });
 
+describe('finderRunEnvironment — specs (#2921)', () => {
+    const env = (over: Record<string, unknown>) =>
+        finderRunEnvironment(
+            makeInput(new MockLanguageModelV3({}), {
+                baseBranch: 'main',
+                conventionGuides: [],
+                ...over,
+            }),
+            secrets,
+        );
+
+    it('records what readFile shows only for an agent with specs', async () => {
+        const withSpecs = env({
+            conventionSpecs: ['openspec/changes/**'],
+            specPullRequest: {
+                files: ['openspec/changes/x/spec.md'],
+                text: '',
+            },
+        });
+        expect(withSpecs.specSources?.patterns).toEqual([
+            'openspec/changes/**',
+        ]);
+        expect(withSpecs.specSources?.pullRequest.files).toEqual([
+            'openspec/changes/x/spec.md',
+        ]);
+        expect(withSpecs.tools.get('readFile')).toBeDefined();
+        fakeRemoteCommands.read.mockResolvedValueOnce(
+            'Every drain SHALL take the zone lock.',
+        );
+        await withSpecs.tools
+            .get('readFile')!
+            .execute({ path: 'openspec/changes/x/spec.md' }, { runId: 'r' });
+        expect(
+            withSpecs.specSources?.reads.textsOf('openspec/changes/x/spec.md'),
+        ).toEqual(['Every drain SHALL take the zone lock.']);
+
+        expect(env({}).specSources).toBeUndefined();
+        expect(env({ conventionSpecs: [] }).specSources).toBeUndefined();
+        // A built-in agent takes no convention pass, so no spec either.
+        expect(
+            env({
+                conventionGuides: undefined,
+                conventionSpecs: ['openspec/changes/**'],
+            }).specSources,
+        ).toBeUndefined();
+    });
+
+    it("falls back to this round's files when no pull request listing came", () => {
+        expect(
+            env({ conventionSpecs: ['specs/**'] }).specSources?.pullRequest,
+        ).toEqual({ files: ['a.ts', 'b.ts'], text: '' });
+    });
+});
+
 describe('finderRunEnvironment — overhead', () => {
     it("counts Claude's writing policy in the fixed overhead", () => {
         const model = new MockLanguageModelV3({});

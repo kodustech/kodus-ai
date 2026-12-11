@@ -278,6 +278,27 @@ describe('customAgentsService', () => {
         });
     });
 
+    it('links a spec pattern to the agent (#2921)', async () => {
+        await customAgentsService.update(
+            'Security reviewer',
+            { linkSpecs: ['openspec/changes/**'] },
+            {},
+        );
+
+        expect(api.save.mock.calls[0][1].configValue.knowledge).toEqual([
+            {
+                path: '.agents/skills/owasp',
+                kind: 'skill',
+                linkedTo: [{ agentId: 'security' }],
+            },
+            {
+                path: 'openspec/changes/**',
+                kind: 'spec',
+                linkedTo: [{ agentId: 'security' }],
+            },
+        ]);
+    });
+
     it('turns an agent off', async () => {
         await customAgentsService.setEnabled('security', false, {});
 

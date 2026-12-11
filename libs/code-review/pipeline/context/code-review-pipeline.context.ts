@@ -146,6 +146,9 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     changedFiles?: FileChange[];
     /** Path inventory of the PR for rules that also examine prior rounds. */
     prFilePaths?: string[];
+    /** Every file of the PR, every round and ignored ones included, when a
+     *  custom agent links a spec (#2921): a spec counts only for its PR. */
+    specPullRequestFiles?: string[];
 
     /** List of files ignored by configuration patterns */
     ignoredFiles?: string[];

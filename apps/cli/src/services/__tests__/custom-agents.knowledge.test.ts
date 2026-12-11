@@ -240,6 +240,179 @@ describe('customAgentsService skills & docs', () => {
         expect(result.note).toBeUndefined();
     });
 
+    it("keeps another repository's items and their refs when it saves (#2921)", async () => {
+        const remote = {
+            path: 'docs/valves.md',
+            kind: 'doc' as const,
+            repository: 'acme/docs',
+            ref: 'v2',
+            linkedTo: [{ agentId: 'security' }],
+        };
+        const withRemote = config();
+        withRemote.configValue.repositories![0].configs.knowledge!.value = [
+            owasp,
+            remote,
+        ];
+        api.getCodeReviewConfig
+            .mockReset()
+            .mockResolvedValueOnce(withRemote)
+            .mockResolvedValue(saved(withRemote));
+
+        await customAgentsService.addKnowledge(
+            ['docs/valves.md'],
+            { repo: 'kodus-ai' },
+            { link: ['main-review'] },
+        );
+
+        // The local doc of the same path is another item: the remote one
+        // keeps its source and its links.
+        expect(api.save.mock.calls[0][1].configValue.knowledge).toEqual([
+            owasp,
+            remote,
+            {
+                path: 'docs/valves.md',
+                kind: 'doc',
+                linkedTo: ['main-review'],
+            },
+        ]);
+    });
+
+    it('adds a spec pattern for an agent, apart from a doc of the same path (#2921)', async () => {
+        const doc = {
+            path: 'openspec/changes',
+            kind: 'doc' as const,
+            linkedTo: ['main-review' as const],
+        };
+        const withDoc = config();
+        withDoc.configValue.repositories![0].configs.knowledge!.value = [
+            owasp,
+            doc,
+        ];
+        api.getCodeReviewConfig
+            .mockReset()
+            .mockResolvedValueOnce(withDoc)
+            .mockResolvedValue(saved(withDoc));
+
+        await customAgentsService.addKnowledge(
+            ['openspec/changes/'],
+            { repo: 'kodus-ai' },
+            { kind: 'spec', link: ['security'] },
+        );
+
+        expect(api.save.mock.calls[0][1].configValue.knowledge).toEqual([
+            owasp,
+            doc,
+            {
+                path: 'openspec/changes',
+                kind: 'spec',
+                linkedTo: [{ agentId: 'security' }],
+            },
+        ]);
+    });
+
+    describe('a doc and a spec of the same path (#2921)', () => {
+        const doc = {
+            path: 'openspec/changes',
+            kind: 'doc' as const,
+            linkedTo: ['main-review' as const],
+        };
+        const spec = {
+            path: 'openspec/changes',
+            kind: 'spec' as const,
+            linkedTo: [{ agentId: 'security' }],
+        };
+
+        beforeEach(() => {
+            const both = config();
+            both.configValue.repositories![0].configs.knowledge!.value = [
+                owasp,
+                doc,
+                spec,
+            ];
+            api.getCodeReviewConfig
+                .mockReset()
+                .mockResolvedValueOnce(both)
+                .mockResolvedValue(saved(both));
+        });
+
+        it('removes only the kind --kind names', async () => {
+            await customAgentsService.removeKnowledge(
+                ['openspec/changes'],
+                { repo: 'kodus-ai' },
+                { kind: 'spec' },
+            );
+
+            expect(api.save.mock.calls[0][1].configValue.knowledge).toEqual([
+                owasp,
+                doc,
+            ]);
+        });
+
+        it('links only the kind --kind names', async () => {
+            await customAgentsService.linkKnowledge(
+                'openspec/changes',
+                ['security'],
+                false,
+                { repo: 'kodus-ai' },
+                { kind: 'spec' },
+            );
+
+            expect(api.save.mock.calls[0][1].configValue.knowledge).toEqual([
+                owasp,
+                doc,
+                { ...spec, linkedTo: [] },
+            ]);
+        });
+
+        it('asks for --kind instead of picking one', async () => {
+            const ask = {
+                code: 'INVALID_INPUT',
+                message:
+                    "'openspec/changes' is a doc and a spec here: pass --kind doc or --kind spec.",
+            };
+            await expect(
+                customAgentsService.removeKnowledge(['openspec/changes'], {
+                    repo: 'kodus-ai',
+                }),
+            ).rejects.toMatchObject(ask);
+            await expect(
+                customAgentsService.linkKnowledge(
+                    'openspec/changes',
+                    ['security'],
+                    true,
+                    { repo: 'kodus-ai' },
+                ),
+            ).rejects.toMatchObject(ask);
+            expect(api.save).not.toHaveBeenCalled();
+        });
+
+        it("stops the agent following every kind of the path on the agent's --unlink", async () => {
+            await customAgentsService.update(
+                'Security reviewer',
+                { unlink: ['openspec/changes'] },
+                { repo: 'kodus-ai' },
+            );
+
+            expect(api.save.mock.calls[0][1].configValue.knowledge).toEqual([
+                owasp,
+                doc,
+            ]);
+        });
+    });
+
+    it('names every kind when --kind is wrong', async () => {
+        await expect(
+            customAgentsService.addKnowledge(
+                ['openspec/changes'],
+                {},
+                { kind: 'contract' },
+            ),
+        ).rejects.toMatchObject({
+            code: 'INVALID_INPUT',
+            message: "--kind takes skill, doc or spec, got 'contract'.",
+        });
+    });
+
     it('registers an item with no links, as the page does, and says so', async () => {
         const result = await customAgentsService.addKnowledge(
             ['docs/style.md'],
@@ -404,5 +577,25 @@ describe('setKnowledgeLink', () => {
         expect(setKnowledgeLink(added, added[0], 'main-review', false)).toEqual(
             [{ path: 'docs/a.md', kind: 'doc', linkedTo: [] }],
         );
+    });
+
+    it('toggles the item of its own repository only', () => {
+        const remote: KnowledgeItem = {
+            path: 'docs/a.md',
+            kind: 'doc',
+            repository: 'acme/docs',
+            linkedTo: [],
+        };
+        expect(
+            setKnowledgeLink(
+                [remote],
+                { path: 'docs/a.md', kind: 'doc' },
+                'main-review',
+                true,
+            ),
+        ).toEqual([
+            remote,
+            { path: 'docs/a.md', kind: 'doc', linkedTo: ['main-review'] },
+        ]);
     });
 });
