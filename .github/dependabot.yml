@@ -4,6 +4,11 @@
 # `cooldown` waits for a release to age before proposing it: a version that is
 # hours old has had no time for a yanked or hijacked release to be caught.
 #
+# Actions: a major bump changes what runs with the AWS, GHCR and release
+# credentials (configure-aws-credentials, login-action, create-github-app-token)
+# and cannot be tried from a PR, because the deploy and release workflows do not
+# run on one. Majors are reviewed and done by hand.
+#
 # Docker and Compose tags: a major jump (node 22 to 26, mongo 8 to 9, ubuntu
 # 24.04 to 26.04) is a migration, not a bump, so it is ignored here and done by
 # hand. Digest refreshes of the same tag still come through.
@@ -21,7 +26,10 @@ updates:
       open-pull-requests-limit: 5
       groups:
           actions:
-              patterns: ['*']
+              update-types: [minor, patch]
+      ignore:
+          - dependency-name: '*'
+            update-types: ['version-update:semver-major']
       commit-message:
           prefix: ci
           include: scope
