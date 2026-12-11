@@ -463,6 +463,17 @@ describe('repairs of a recipe Kody wrote, inside one setup', () => {
         expect(went.state).toBe('active');
     });
 
+    // A pino/Fastify app logs its exit as one JSON line: its time, pid and hostname change on every boot.
+    it('two boots whose cause is a structured log line compare without its time, pid and hostname', async () => {
+        const exited = (time: number, pid: number, host: string) =>
+            blockedOn('not_ready', 'setup:exited:web', `web exited with code 1 before it answered GET /\nLast log lines:\n{"level":50,"time":${time},"pid":${pid},"hostname":"${host}","msg":"Error: Cannot find module '/app/dist/main.js'"}`);
+        const { env } = fakeEnv({ first: exited(1765450000123, 17, '3f9a2c1b7d4e'), second: exited(1765450099456, 23, '8b1e0d5c2a9f'), third: 'ok' });
+        const store = new InMemoryEnvironmentSetupStore();
+        const rec = await service(store, env, { author: author(store, submitted(FIRST), submitted(SECOND), submitted(THIRD)).client }).run(cmd());
+        expect(rec.repairs?.[0].blocker.cause).toContain('Cannot find module');
+        expect(rec.repairs?.map((r) => r.outcome)).toEqual(['blocked', 'same_failure']);
+    });
+
     it('a rewrite back to a recipe that already failed in this setup stops too', async () => {
         const store = new InMemoryEnvironmentSetupStore();
         // The second boot fails another way, so it is the answer, not the failure, that stops it.

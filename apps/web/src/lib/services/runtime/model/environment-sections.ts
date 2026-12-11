@@ -96,7 +96,8 @@ const NPM_TRAILER = /^npm (?:ERR!|error)\s+(?:code|errno|syscall|path|A complete
  * The line of a failed step's log a person acts on: the line the worker's rule names as the cause (failureCauseIndex,
  * shared with the stored text), else the last line naming
  * an error that is not Docker's own wrapper ("failed to solve ... exit code: 1") nor npm's trailer, else the last line
- * naming an error, else the last line. A short one-line detail
+ * naming an error, else the first line: the worker's sentence saying what failed ("web exited with code 0 before it
+ * answered", "holds no file matching suite.specs"), never a raw log line after it. A short one-line detail
  * is returned as it is. QA, 2026-12-10: a failed setup step showed the whole docker log inline.
  */
 export const keyErrorLine = (detail: string): string => {
@@ -108,11 +109,11 @@ export const keyErrorLine = (detail: string): string => {
         return !WRAPPER_LINE.test(text) && !NPM_TRAILER.test(text);
     };
     // The cause as the worker names it; else the last error line that says more than Docker's wrapper or npm's trailer;
-    // else the last error line; else the last line.
+    // else the last error line; else the worker's own sentence, the first line.
     const at = failureCauseIndex(lines);
     const cause = at >= 0 ? lines[at] : undefined;
     const errors = lines.filter((l) => ERROR_LINE.test(l));
-    const line = cause ?? errors.filter(told).at(-1) ?? errors.at(-1) ?? lines.at(-1) ?? "";
+    const line = cause ?? errors.filter(told).at(-1) ?? errors.at(-1) ?? lines[0] ?? "";
     if (line.length <= KEY_LINE_CHARS) return line;
     // Never cut between the two halves of a surrogate pair (an emoji in the log).
     let end = KEY_LINE_CHARS - 1;

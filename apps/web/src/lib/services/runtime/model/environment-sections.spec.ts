@@ -288,9 +288,25 @@ describe("keyErrorLine", () => {
         expect(keyErrorLine(log.join("\n"))).toBe(cause);
     });
 
-    it("keeps a short one-line detail as it is, and falls back to the last line", () => {
+    it("keeps a short one-line detail as it is, and falls back to the first line", () => {
         expect(keyErrorLine("cell c-1")).toBe("cell c-1");
-        expect(keyErrorLine("step one\nstep two")).toBe("step two");
+        expect(keyErrorLine("step one\nstep two")).toBe("step one");
+    });
+
+    // Review of #2981: with no error line, the last line was a raw log line, and the sentence the user acts on was folded.
+    it.each([
+        [
+            "an app that exited 0 after its build",
+            "web exited with code 0 before it answered GET / on port 3000 (exited).\nLast log lines:\n> next build\n✓ Generating static pages (5/5)",
+            "web exited with code 0 before it answered GET / on port 3000 (exited).",
+        ],
+        [
+            "a suite with no spec file",
+            "service web holds no file matching suite.specs (e2e/**/*.cy.ts) under e2e: find e2e exited 0\n./e2e/cypress.config.ts\n./e2e/tsconfig.json",
+            "service web holds no file matching suite.specs (e2e/**/*.cy.ts) under e2e: find e2e exited 0",
+        ],
+    ])("shows the worker's sentence for %s", (_label, detail, line) => {
+        expect(keyErrorLine(detail)).toBe(line);
     });
 
     it("cuts a very long line", () => {

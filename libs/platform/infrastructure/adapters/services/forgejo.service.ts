@@ -5262,7 +5262,12 @@ export class ForgejoService implements Omit<
 
     async addReactionToComment(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id?: string; name?: string };
+        repository: {
+            id?: string;
+            name?: string;
+            owner?: string;
+            fullName?: string;
+        };
         prNumber: number;
         commentId: number;
         reaction: Reaction;
@@ -5271,10 +5276,12 @@ export class ForgejoService implements Omit<
             const authDetail = await this.getAuthDetails(
                 params.organizationAndTeamData,
             );
-            if (!authDetail || !params.repository.name) return;
+            if (!authDetail) return;
 
-            const repoInfo = this.extractRepoInfo(
-                params.repository.name,
+            // The Runtime sends { owner, name }; the chat sends the full name.
+            const repoInfo = await this.resolveRepoPath(
+                params.organizationAndTeamData,
+                params.repository,
                 'addReactionToComment',
             );
             if (!repoInfo) return;

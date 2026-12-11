@@ -120,13 +120,19 @@ const causeOf = (message: string) => {
 };
 
 /**
+ * A cause without what changes from one boot to the next: numbers and hex ids. A structured log line (pino, Fastify)
+ * carries its time, pid and hostname, so two boots failing the same way would otherwise never compare equal (review of #2981).
+ */
+const comparableCause = (cause: string | undefined) => cause?.replace(/[0-9a-f]{8,}|\d+/gi, '#');
+
+/**
  * The same failure: the same kind and signature, and the same cause line; with no cause line, the same
  * title, unless the title is the catalog's own words for any failed build, which tell two builds apart
  * by nothing. Not knowing is never the same: the cap stops it instead.
  */
 function sameFailure(a: EnvironmentSetupRepair['blocker'], b: EnvironmentSetupRepair['blocker']): boolean {
     if (a.kind !== b.kind || a.signature !== b.signature) return false;
-    if (a.cause || b.cause) return a.cause === b.cause;
+    if (a.cause || b.cause) return comparableCause(a.cause) === comparableCause(b.cause);
     return a.signature !== 'compose_up' && a.title === b.title;
 }
 

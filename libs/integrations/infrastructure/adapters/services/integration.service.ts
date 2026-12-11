@@ -389,7 +389,15 @@ export class IntegrationService implements IIntegrationService {
             };
         }
 
-        const all = (await this.find(scope)) ?? [];
+        // The repository answers undefined only from its catch (a failed
+        // query); "no connection" is []. A failed read must not pass for an
+        // absence: callers would drop the event instead of retrying it.
+        const all = await this.find(scope);
+        if (!all) {
+            throw new Error(
+                'The Git connections of the workspace could not be read',
+            );
+        }
         const candidates = hint.platform
             ? all.filter((c) => c.platform === hint.platform)
             : all;
