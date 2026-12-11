@@ -19,6 +19,13 @@ export const PROVIDER_BLOCKED_BACKOFF_HOURS = 2;
 export const SAVE_FAILED_PREFIX = 'save_failed' as const;
 export const SAVE_FAILED_BACKOFF_MINUTES = 2;
 /**
+ * A build the provider answered with a passing error (`try_again`, a host mesh not ready: ProviderError kind `transient`). It
+ * says nothing about the environment and backs off SAVE_FAILED_BACKOFF_MINUTES, not the half hour a broken bake does: on dev
+ * 2026-12-11 a rebuild for a new cell base asked before the base's snapshot was ready, got `try_again`, and held the
+ * environment's next build (the setup host it could have adopted included) for 30 minutes.
+ */
+export const PROVIDER_TRANSIENT_FAILURE = 'provider_transient' as const;
+/**
  * A build that fails this many times in a row for the same fingerprint on the same cell base is not tried again by itself
  * (dev 2026-12-04: a cell that never registered failed `bake_failed` every 65 minutes all night, each try paying a host).
  * It resumes on a new cell base (the count starts over there), a new fingerprint (a row of its own) or `releaseStopped`.
@@ -27,10 +34,10 @@ export const SAVE_FAILED_BACKOFF_MINUTES = 2;
 export const TEMPLATE_STOP_AFTER_FAILURES = 3;
 /** The start of the failure the build that reached the limit stores: `retries_stopped:<n>:<its own failure>`, what the environment screen shows. */
 export const RETRIES_STOPPED_PREFIX = 'retries_stopped' as const;
-const NOT_COUNTED = [SAVE_FAILED_PREFIX, PROVIDER_BLOCKED_FAILURE, WATCHDOG_FAILURE_PREFIX];
+const NOT_COUNTED = [SAVE_FAILED_PREFIX, PROVIDER_TRANSIENT_FAILURE, PROVIDER_BLOCKED_FAILURE, WATCHDOG_FAILURE_PREFIX];
 export const countsTowardStop = (reason: string) => !NOT_COUNTED.some((p) => reason.startsWith(p));
 /** A failed row of the pool's cell base ($6) that still backs a fingerprint off: failed after `failedAt` ($5) (a save the provider failed: in the last SAVE_FAILED_BACKOFF_MINUTES instead), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. Never a watchdog-ended build; a failure on a former base never blocks the first build on the new one. */
-const BACKS_OFF = `(state = 'failed' AND cell_base = $6 AND (consecutive_failures >= ${TEMPLATE_STOP_AFTER_FAILURES} OR failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND ((updated_at > $5 AND failure NOT LIKE '${SAVE_FAILED_PREFIX}%') OR (failure LIKE '${SAVE_FAILED_PREFIX}%' AND updated_at > now() - interval '${SAVE_FAILED_BACKOFF_MINUTES} minutes') OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours'))))`;
+const BACKS_OFF = `(state = 'failed' AND cell_base = $6 AND (consecutive_failures >= ${TEMPLATE_STOP_AFTER_FAILURES} OR failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND ((updated_at > $5 AND failure NOT LIKE '${SAVE_FAILED_PREFIX}%' AND failure NOT LIKE '${PROVIDER_TRANSIENT_FAILURE}%') OR ((failure LIKE '${SAVE_FAILED_PREFIX}%' OR failure LIKE '${PROVIDER_TRANSIENT_FAILURE}%') AND updated_at > now() - interval '${SAVE_FAILED_BACKOFF_MINUTES} minutes') OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours'))))`;
 
 // runtime_env_templates (docs/runtime/host-providers.md §8.2): which saved
 // snapshot each environment's Run hosts start from, per pool. runtime-fleet

@@ -304,6 +304,17 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect(await store.holds({ ...at, cellBase: 'v47' }, since30m())).toBe(false);
     });
 
+    it('backs a passing provider error (try_again) off for minutes, like a save the provider failed', async () => {
+        const store = new PgTemplateStore(pool);
+        const at = { organizationId: 'org-t', environmentId: 'env-t', poolId: 'p', fingerprint: 'd'.repeat(64) };
+        const since30m = () => new Date(Date.now() - 30 * 60_000);
+        await store.begin({ ...at, name: 'n', cellBase: 'v47' });
+        await store.fail(at, 'provider_transient:try_again');
+        expect(await store.holds({ ...at, cellBase: 'v47' }, since30m())).toBe(true);
+        await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '3 minutes' WHERE org_id = 'org-t'`);
+        expect(await store.holds({ ...at, cellBase: 'v47' }, since30m())).toBe(false);
+    });
+
     it("names the snapshots no template serves an hour after they stopped serving, never one a live row of another pool names, and counts what the templates hold", async () => {
         const store = new PgTemplateStore(pool);
         const base = { organizationId: 'org-g', environmentId: 'env-g', poolId: 'p', cellBase: 'v47' };
