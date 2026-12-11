@@ -40,7 +40,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags=-buildid= -o /out/target/kody-guest ./cmd/kody-guest \
  && GOOS=linux GOARCH=$BUILDARCH go build -trimpath -ldflags=-buildid= -o /out/build/kody-kit ./cmd/kody-kit
 
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS firecracker
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS firecracker
 ARG FIRECRACKER_VERSION
 ARG FIRECRACKER_SHA256_X86_64
 ARG FIRECRACKER_SHA256_AARCH64
@@ -64,7 +64,7 @@ RUN case "$TARGETARCH" in \
 # The guest kernel: kernel.org's tarball and Firecracker's own guest config
 # for that series (microvm-kernel-ci-*-6.1.config at the release's tag),
 # unmodified, cross-compiled. The source offer is in README.md.
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS kernel
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS kernel
 ARG FIRECRACKER_VERSION
 ARG KERNEL_VERSION
 ARG KERNEL_SHA256
@@ -100,7 +100,7 @@ FROM environment AS environment-image
 # The two base root file systems: each image's files as one tar (owners and
 # modes kept by --numeric-owner), turned into ext4 with the guest agent as
 # init by kody-kit (internal/rootfs).
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS rootfs
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS rootfs
 RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs libarchive13t64 tar && rm -rf /var/lib/apt/lists/*
 COPY --from=tools /out/target/kody-guest /usr/local/lib/kody/kody-guest
 COPY --from=tools /out/build/kody-kit /usr/local/bin/kody-kit
@@ -115,7 +115,7 @@ RUN --mount=type=bind,from=environment-image,target=/img \
  && SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH kody-kit rootfs -tar /tmp/environment.tar -profile environment -guest /usr/local/lib/kody/kody-guest -out /out/rootfs/environment.ext4 \
  && rm /tmp/environment.tar
 
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS assemble
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS assemble
 COPY --from=firecracker /out/ /kit/
 COPY --from=kernel /out/ /kit/
 COPY --from=rootfs /out/ /kit/
