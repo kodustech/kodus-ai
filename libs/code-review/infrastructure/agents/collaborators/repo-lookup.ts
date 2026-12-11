@@ -71,6 +71,22 @@ export interface RepoLookupStats {
     failures: number;
 }
 
+/**
+ * Why the repository could not be looked at, in the categories a team acts on
+ * (issue #2947):
+ *
+ *   - `git_host_blocked`: the Git host refused Kodus's network;
+ *   - `repository_access`: the host refused the integration's credentials, or
+ *     says the repository does not exist for them;
+ *   - `sandbox_unavailable`: no checkout could be prepared for this review;
+ *   - `lookup_failed`: the checkout existed but reading it failed.
+ */
+export type RepoLookupCause =
+    | 'git_host_blocked'
+    | 'repository_access'
+    | 'sandbox_unavailable'
+    | 'lookup_failed';
+
 export interface RepoLookup {
     /** Call counts for this review. Read it when the run ends. */
     readonly stats: RepoLookupStats;
@@ -79,6 +95,9 @@ export interface RepoLookup {
     readonly available: boolean;
     /** Why the lookup is unavailable, for logs. Empty while available. */
     readonly unavailableReason: string;
+    /** The category of `unavailableReason`. Undefined while available; a
+     *  lookup built before it existed also leaves it undefined. */
+    readonly unavailableCause?: RepoLookupCause;
     grep(pattern: string, path?: string, glob?: string): Promise<string>;
     read(path: string, start: number, end: number): Promise<string>;
     /**
@@ -125,11 +144,14 @@ export const toRepoPath = (p: string): string =>
 /**
  * Build the lookup for one review from the sandbox handle the pipeline already
  * carries. `undefined` (no sandbox at all, e.g. the trial flow) and a handle of
- * `type: 'null'` are the same thing here: unavailable.
+ * `type: 'null'` are the same thing here: unavailable. `unavailable.cause` is
+ * why the sandbox stage has no sandbox, when it knows; without it an absent
+ * sandbox is `sandbox_unavailable`.
  */
 export function buildRepoLookup(
     handle: SandboxInstance | undefined,
     logger?: RepoLookupLogger,
+    unavailable?: { cause?: RepoLookupCause },
 ): RepoLookup {
     const remote: RemoteCommands | undefined = handle?.remoteCommands;
 
@@ -143,6 +165,7 @@ export function buildRepoLookup(
     }
 
     let available = reason === '';
+    let cause: RepoLookupCause = unavailable?.cause ?? 'sandbox_unavailable';
 
     const stats: RepoLookupStats = { grep: 0, read: 0, exists: 0, failures: 0 };
     /** Count the call, and count a raise as a failure without swallowing it. */
@@ -168,10 +191,11 @@ export function buildRepoLookup(
     const disable = (why: string, metadata: Record<string, unknown>): void => {
         available = false;
         reason = why;
+        cause = 'lookup_failed';
         logger?.warn({
             message: `[repo-lookup] disabled for the rest of this review — ${why}`,
             context: 'repo-lookup',
-            metadata,
+            metadata: { ...metadata, cause },
         });
     };
 
@@ -183,6 +207,9 @@ export function buildRepoLookup(
         },
         get unavailableReason() {
             return available ? '' : reason;
+        },
+        get unavailableCause() {
+            return available ? undefined : cause;
         },
 
         async grep(pattern: string, path = '.', glob?: string) {

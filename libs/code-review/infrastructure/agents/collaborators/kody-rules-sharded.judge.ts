@@ -878,9 +878,9 @@ function fileContentLines(
     return [
         `<FileContent path="${file.filename}">`,
         `The complete file as it stands in the repository, for context only. Line numbers match the diff below.`,
-        '```',
-        text,
-        '```',
+        // Repository text: a fence it cannot close, so a ``` inside it does
+        // not end the block and turn what follows into prompt.
+        fenced(text),
         judgedAsAWhole ? WHOLE_FILE_JUDGED_AS_A_WHOLE : WHOLE_FILE_CONTEXT_ONLY,
         `</FileContent>`,
         ``,
@@ -915,9 +915,9 @@ function contextLines(
         rendered.push(
             `- ${slice.label}${slice.truncated ? ' (cut short at the context budget — there may be more)' : ''}:`,
         );
-        rendered.push('```');
-        rendered.push(slice.content);
-        rendered.push('```');
+        // Repository text, possibly from files no one on the team wrote: a
+        // fence it cannot close (#2947).
+        rendered.push(fenced(slice.content));
     }
 
     // Two kinds of slice with OPPOSITE instructions, and getting this wrong

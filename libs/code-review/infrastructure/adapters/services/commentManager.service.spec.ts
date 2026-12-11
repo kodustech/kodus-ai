@@ -1243,6 +1243,160 @@ describe('CommentManagerService — pure helpers', () => {
             expect(out).toContain('2 Kody Rule(s)');
             expect(out.match(/- Same/g)).toHaveLength(1);
         });
+
+        const causedWarning = (reason: string, titles: string[]) => ({
+            ...skipWarning(titles),
+            reason: reason as any,
+        });
+
+        it('groups the rules under why they were skipped, so the team knows whose move it is (#2947)', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    causedWarning('lookup_failed', ['Hooks stay pure']),
+                    causedWarning('repository_access', [
+                        'No god objects',
+                        'Repository per aggregate',
+                    ]),
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('3 Kody Rule(s)');
+            const access = out.indexOf("refused Kodus's credentials");
+            const failed = out.indexOf('Reading the repository failed');
+            expect(access).toBeGreaterThan(-1);
+            expect(failed).toBeGreaterThan(access);
+            expect(out.slice(access, failed)).toContain('- No god objects');
+            expect(out.slice(access, failed)).toContain(
+                '- Repository per aggregate',
+            );
+            expect(out.slice(failed)).toContain('- Hooks stay pure');
+        });
+
+        it.each([
+            ['git_host_blocked', 'Fixed outbound IP'],
+            ['repository_access', "read the repository's contents"],
+            ['sandbox_unavailable', 'could not prepare a copy of the repository'],
+            ['lookup_failed', 'Reading the repository failed'],
+        ])('says in words what %s means', (reason, words) => {
+            const out = svc().resolveSkippedRulesNotice(
+                [causedWarning(reason, ['Only rule'])],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(words);
+            expect(out).toContain('- Only rule');
+        });
+
+        it('lists a rule once, under the cause the team can act on', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    causedWarning('lookup_failed', ['Same']),
+                    causedWarning('repository_access', ['Same']),
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('1 Kody Rule(s)');
+            expect(out.match(/- Same/g)).toHaveLength(1);
+            expect(out).not.toContain('Reading the repository failed');
+        });
+
+        it('gives the file count for a rule judged on some files only, never the files', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    {
+                        ...causedWarning('lookup_failed', [
+                            'No god objects',
+                            'Hooks stay pure',
+                        ]),
+                        ruleSkippedFiles: {
+                            'Hooks stay pure': {
+                                skipped: 2,
+                                of: 10,
+                                files: ['src/secret-path.ts', 'src/b.ts'],
+                            },
+                        },
+                    },
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(
+                '- Hooks stay pure (not evaluated on 2 of 10 files)',
+            );
+            expect(out).toContain('- No god objects\n');
+            expect(out).not.toContain('secret-path');
+            // A counted rule WAS judged elsewhere; the notice must not say
+            // otherwise.
+            expect(out).toContain(
+                'a rule shown with a file count was judged on its other files',
+            );
+        });
+
+        it('lists a rule named like an Object property as not evaluated, with no count', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    {
+                        ...causedWarning('lookup_failed', ['constructor', 'B']),
+                        ruleSkippedFiles: {
+                            B: { skipped: 1, of: 3, files: ['src/b.ts'] },
+                        },
+                    },
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('- constructor\n');
+            expect(out).not.toContain('undefined');
+        });
+
+        it('prints a title with replacement patterns such as $& as written', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    {
+                        ...causedWarning('lookup_failed', [
+                            "Keep $& and $' out of templates",
+                            'Price $1 stays $$',
+                        ]),
+                        ruleSkippedFiles: {
+                            "Keep $& and $' out of templates": {
+                                skipped: 1,
+                                of: 2,
+                                files: ['src/a.ts'],
+                            },
+                        },
+                    },
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(
+                "- Keep $& and $' out of templates (not evaluated on 1 of 2 files)\n",
+            );
+            expect(out).toContain('- Price $1 stays $$\n');
+        });
+
+        it('never puts a rule judged on the diff alone on the PR', () => {
+            expect(
+                svc().resolveSkippedRulesNotice(
+                    [
+                        {
+                            kind: 'RULE_JUDGED_ON_DIFF',
+                            reason: 'no_symbol_to_search',
+                            contextWindowTokens: 0,
+                            modelName: 'gemini',
+                            ruleTitles: ['Hooks stay pure'],
+                        } as any,
+                    ],
+                    LanguageValue.ENGLISH,
+                ),
+            ).toBeUndefined();
+        });
+
+        it('renders a warning stored before causes were recorded as it always did', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [skipWarning(['No god objects'])],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('could not retrieve it');
+            expect(out).toContain('\n- No god objects');
+            expect(out).not.toContain('**');
+        });
     });
 
     describe('generatePullRequestFinishSummaryMarkdown — a single custom agent run (#2172)', () => {

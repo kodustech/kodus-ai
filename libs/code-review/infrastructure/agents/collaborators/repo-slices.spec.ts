@@ -140,6 +140,171 @@ describe('extractModifiedFunctionNames', () => {
         ]);
     });
 
+    const namesOf = (added: string, filename = 'src/a.ts') =>
+        extractModifiedFunctionNames([
+            {
+                filename,
+                patch: ['@@ -10,2 +10,3 @@', ' const a = 1;', added].join('\n'),
+            },
+        ]).map((r) => r.name);
+
+    it.each([
+        [
+            'an async function',
+            '+export async function chargeCard(amount) {',
+            'chargeCard',
+        ],
+        [
+            'a default-exported async function',
+            '+export default async function SettingsPage({ params }) {',
+            'SettingsPage',
+        ],
+        [
+            'a function with no export',
+            '+async function loadInvoices() {',
+            'loadInvoices',
+        ],
+        [
+            'an arrow function bound to a const',
+            '+const renderCard = (value: Card) => {',
+            'renderCard',
+        ],
+        [
+            'an async arrow function',
+            '+const fetchUser = async () => {',
+            'fetchUser',
+        ],
+        [
+            'an exported arrow hook',
+            '+export const useBilling = () => useContext(Billing);',
+            'useBilling',
+        ],
+        [
+            'an arrow function whose parameters continue below',
+            '+export const setupTakeaway = (',
+            'setupTakeaway',
+        ],
+        [
+            'an arrow function inside a hook wrapper',
+            '+  const handleSubmit = useCallback(async (values) => {',
+            'handleSubmit',
+        ],
+        [
+            'a function expression',
+            '+const formatInvoice = function (invoice) {',
+            'formatInvoice',
+        ],
+        [
+            'an exported interface',
+            '+export interface InvoiceLine {',
+            'InvoiceLine',
+        ],
+        ['a type alias', '+export type InvoiceId = string;', 'InvoiceId'],
+        ['an exported enum', '+export enum InvoiceState {', 'InvoiceState'],
+        [
+            'a Rust pub fn',
+            '+pub fn charge_card(amount: u64) -> u64 {',
+            'charge_card',
+        ],
+        [
+            'a Rust pub(crate) async fn',
+            '+pub(crate) async fn load_user(id: u64) {',
+            'load_user',
+        ],
+        ['a Rust struct', '+pub struct InvoiceLine {', 'InvoiceLine'],
+        [
+            'a Kotlin suspend fun',
+            '+    suspend fun loadUser(id: Long): User {',
+            'loadUser',
+        ],
+        [
+            'a Kotlin extension fun',
+            '+fun String.capitalizeFirst(): String {',
+            'capitalizeFirst',
+        ],
+        ['a Kotlin data class', '+data class Invoice(val id: Long)', 'Invoice'],
+        ['a Python async def', '+async def fetch_user(user_id):', 'fetch_user'],
+        ['a Ruby class method', '+  def self.find_active', 'find_active'],
+        [
+            'a class method with no keyword',
+            '+  async chargeCard(amount: number): Promise<void> {',
+            'chargeCard',
+        ],
+        [
+            'a Java method with no modifier',
+            '+    void recalculateTotals(Invoice invoice) {',
+            'recalculateTotals',
+        ],
+        [
+            'a C# property',
+            '+    public decimal TotalAmount { get; set; }',
+            'TotalAmount',
+        ],
+        ['a Go type', '+type InvoiceStore struct {', 'InvoiceStore'],
+    ])('names %s', (_label, added, name) => {
+        expect(namesOf(added)).toEqual([name]);
+    });
+
+    it.each([
+        ['a test callback', '+    it("charges the card", () => {'],
+        ['a call whose arguments continue below', '+        expect('],
+        ['a mock function', '+    getRuntimeEntitlement: jest.fn(),'],
+        [
+            'a callback passed to map',
+            '+    const ids = orders.map((order) => order.id);',
+        ],
+        [
+            'a call whose arguments continue below, bound to a const',
+            '+    const invoice = await loadInvoice(',
+        ],
+        ['an if block', '+    if (invoice.total > 0) {'],
+        ['an else-if block', '+    } else if (invoice.total > 0) {'],
+        ['a for-of loop', '+    for (const step of steps) {'],
+        [
+            'the word module in a string',
+            `+    "Error: Cannot find module 'express'",`,
+        ],
+        ['a CommonJS export', '+module.exports = nextConfig;'],
+        [
+            'a describe block with a function callback',
+            '+  describe("invoices", function () {',
+        ],
+        [
+            'a constructor',
+            '+  constructor(private readonly invoices: InvoiceRepository) {',
+        ],
+        [
+            'a comment that mentions a function',
+            '+  // this function recalculates the totals',
+        ],
+        [
+            'a destructured state hook',
+            '+  const [selected, setSelected] = useState(null);',
+        ],
+        [
+            'a computed value',
+            '+  const totalAmount = (subtotal + shipping) * rate;',
+        ],
+    ])('names nothing for %s', (_label, added) => {
+        expect(namesOf(added)).toEqual([]);
+    });
+
+    it('names the definition a hunk header says the change sits in', () => {
+        const result = extractModifiedFunctionNames([
+            {
+                filename: 'src/billing-card.tsx',
+                patch: [
+                    '@@ -10,3 +10,4 @@ export const BillingCard = ({ plan }: Props) => {',
+                    '     const total = plan.total;',
+                    '+    const label = formatTotal(total);',
+                    '     return null;',
+                ].join('\n'),
+            },
+        ]);
+
+        expect(result.map((r) => r.name)).toEqual(['BillingCard']);
+    });
+
     it('returns nothing when the patch carries no hunk header', () => {
         expect(
             extractModifiedFunctionNames([

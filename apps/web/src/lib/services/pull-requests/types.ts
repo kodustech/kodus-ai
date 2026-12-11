@@ -135,6 +135,7 @@ export type ReviewWarningKind =
     | "HEAVY_PASSES_SKIPPED"
     | "PROVIDER_FALLBACK"
     | "RULE_CONTEXT_UNAVAILABLE"
+    | "RULE_JUDGED_ON_DIFF"
     | "BAD_FIX_DOWNGRADED"
     | "SANDBOX_UNAVAILABLE"
     | "CALLGRAPH_FAILED"
@@ -159,6 +160,9 @@ export interface ReviewWarning {
         | "small_context_window"
         | "provider_failover"
         | "lookup_unavailable"
+        | "git_host_blocked"
+        | "repository_access"
+        | "lookup_failed"
         | "unusable_fix"
         | "sandbox_unavailable"
         | "callgraph_failed"
@@ -170,7 +174,8 @@ export interface ReviewWarning {
         | "cli_install_failed"
         | "tool_unavailable"
         | "config_file"
-        | "patch_line_limit";
+        | "patch_line_limit"
+        | "no_symbol_to_search";
     contextWindowTokens: number;
     modelName: string;
     detail?: string;

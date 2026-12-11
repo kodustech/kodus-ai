@@ -9,6 +9,7 @@
  * strategy fires. PR2/PR3 wire emission per strategy.
  */
 
+import type { RepoLookupCause } from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
 import type { ModelFailoverEvent } from '@libs/llm/model-failover';
 
 export type ReviewWarningKind =
@@ -30,6 +31,10 @@ export type ReviewWarningKind =
     /** Kody Rules were not judged because the context they declared they need
      *  could not be retrieved from the repository. */
     | 'RULE_CONTEXT_UNAVAILABLE'
+    /** Kody Rules that look up symbol references were judged on the diff
+     *  alone where the change named no definition to search for (#2947).
+     *  Informational, for the app: the rule was judged. */
+    | 'RULE_JUDGED_ON_DIFF'
     /** A finding's `improvedCode` was empty, identical to `existingCode`, or
      *  syntactically truncated, so it was published as a plain comment with
      *  no code block instead of the (unusable) fix. */
@@ -77,8 +82,15 @@ export type ReviewWarningReason =
     /** The configured main provider errored, so the review used the fallback. */
     | 'provider_failover'
     /** The repository could not be looked at, so a declared context need went
-     *  unmet. */
+     *  unmet. Kept for warnings stored before the cause was recorded; new
+     *  RULE_CONTEXT_UNAVAILABLE warnings carry their cause instead (#2947). */
     | 'lookup_unavailable'
+    /** The Git host refused Kodus's network. */
+    | 'git_host_blocked'
+    /** The Git host refused the integration's credentials for the repository. */
+    | 'repository_access'
+    /** The checkout existed, but reading it failed. */
+    | 'lookup_failed'
     /** `improvedCode` failed the publication gate (issue #1833). */
     | 'unusable_fix'
     /** The sandbox could not be created for this review. */
@@ -103,7 +115,9 @@ export type ReviewWarningReason =
     /** The repository's kodus-config.yml holds a key the review does not read. */
     | 'config_file'
     /** A file's patch was longer than the line limit the diff is built with. */
-    | 'patch_line_limit';
+    | 'patch_line_limit'
+    /** The change named no definition to search the repository for. */
+    | 'no_symbol_to_search';
 
 export interface ReviewWarning {
     kind: ReviewWarningKind;
@@ -116,8 +130,13 @@ export interface ReviewWarning {
     detail?: string;
     /** Titles of the Kody Rules this warning is about, kept structured so the
      *  end-review PR comment can render them without parsing `detail`. Only
-     *  `RULE_CONTEXT_UNAVAILABLE` populates it. */
+     *  `RULE_CONTEXT_UNAVAILABLE` and `RULE_JUDGED_ON_DIFF` populate it. */
     ruleTitles?: string[];
+    /** Rules of `ruleTitles` judged on some files and not evaluated on others,
+     *  by title: how many files they were not evaluated on, of how many, and
+     *  the first of those files (#2947). A title absent here was not evaluated
+     *  on any file. The PR shows the count; the app shows the files. */
+    ruleSkippedFiles?: Record<string, RuleSkippedFiles>;
     /** Agent that emitted the warning. Cleared on dedup when multiple agents
      *  emit the same warning, since the underlying cause is pipeline-wide. */
     agentName?: string;
@@ -386,14 +405,23 @@ export function dedupReviewWarnings(
     const detailsByKey = new Map<string, string[]>();
 
     for (const w of warnings) {
+        // Kept apart by reason: a partial review's missed deadline and failed
+        // shard, and rules skipped for different causes, each say something
+        // different to the team.
         const group =
-            w.kind === 'KODY_RULES_PARTIAL' ? `${w.kind}::${w.reason}` : w.kind;
+            w.kind === 'KODY_RULES_PARTIAL' ||
+            w.kind === 'RULE_CONTEXT_UNAVAILABLE'
+                ? `${w.kind}::${w.reason}`
+                : w.kind;
         const key = `${group}::${w.modelName}::${w.contextWindowTokens}`;
         const existing = byKey.get(key);
         if (!existing) {
             byKey.set(key, {
                 ...w,
                 ...(w.ruleTitles ? { ruleTitles: [...w.ruleTitles] } : {}),
+                ...(w.ruleSkippedFiles
+                    ? { ruleSkippedFiles: { ...w.ruleSkippedFiles } }
+                    : {}),
             });
             if (w.detail) detailsByKey.set(key, [w.detail]);
             continue;
@@ -406,6 +434,23 @@ export function dedupReviewWarnings(
                 seen.push(w.detail);
                 detailsByKey.set(key, seen);
             }
+        }
+        // A rule one emitter could not evaluate anywhere stays "not
+        // evaluated" once merged, whatever another emitter judged.
+        if (w.ruleTitles?.length || w.ruleSkippedFiles) {
+            const everywhere = (x: ReviewWarning) =>
+                (x.ruleTitles ?? []).filter(
+                    (t) => !Object.hasOwn(x.ruleSkippedFiles ?? {}, t),
+                );
+            const merged = {
+                ...w.ruleSkippedFiles,
+                ...existing.ruleSkippedFiles,
+            };
+            for (const title of [...everywhere(existing), ...everywhere(w)]) {
+                delete merged[title];
+            }
+            if (Object.keys(merged).length) existing.ruleSkippedFiles = merged;
+            else delete existing.ruleSkippedFiles;
         }
         // Titles union, not overwrite: a rule skipped by a second emitter has
         // to stay named in the PR comment.
@@ -441,20 +486,104 @@ export function dedupReviewWarnings(
  */
 export function buildRuleContextUnavailableWarning(params: {
     skippedRuleTitles: string[];
+    /** Why the repository could not be looked at (#2947). */
+    cause?: RepoLookupCause;
+    /** Rules of `skippedRuleTitles` judged on other files: the files they
+     *  were not evaluated on, of how many they applied to. */
+    partialRules?: Record<string, { files: string[]; of: number }>;
     modelName: string;
     agentName?: string;
 }): ReviewWarning {
-    const titles = params.skippedRuleTitles.join(', ');
+    const ruleSkippedFiles = Object.fromEntries(
+        Object.entries(params.partialRules ?? {}).map(([title, p]) => [
+            title,
+            {
+                skipped: p.files.length,
+                of: p.of,
+                files: p.files.slice(0, STORED_FILES_PER_RULE),
+            },
+        ]),
+    );
+    const titles = params.skippedRuleTitles
+        .map((title) => {
+            const partial = Object.hasOwn(ruleSkippedFiles, title)
+                ? ruleSkippedFiles[title]
+                : undefined;
+            return partial
+                ? `${title} (not evaluated on ${partial.skipped} of ${partial.of} files: ${fileList(partial.files, partial.skipped)})`
+                : title;
+        })
+        .join(', ');
+    const why = params.cause
+        ? RULE_CONTEXT_CAUSE_WORDS[params.cause]
+        : 'the repository context they need could not be retrieved';
     return {
         kind: 'RULE_CONTEXT_UNAVAILABLE',
-        reason: 'lookup_unavailable',
+        reason: params.cause ?? 'lookup_unavailable',
         contextWindowTokens: 0,
         modelName: params.modelName,
-        detail: `${params.skippedRuleTitles.length} Kody Rule(s) were not evaluated because the repository context they need could not be retrieved: ${titles}`,
+        detail: `${params.skippedRuleTitles.length} Kody Rule(s) were not evaluated because ${why}: ${titles}`,
         ruleTitles: [...params.skippedRuleTitles],
+        ...(Object.keys(ruleSkippedFiles).length ? { ruleSkippedFiles } : {}),
         agentName: params.agentName,
     };
 }
+
+export interface RuleSkippedFiles {
+    skipped: number;
+    of: number;
+    files: string[];
+}
+
+/** Files kept on a warning per rule; the count says how many there were. */
+const STORED_FILES_PER_RULE = 20;
+/** Files named in a warning's `detail` per rule. */
+const DETAIL_FILES_PER_RULE = 5;
+
+function fileList(files: string[], total: number): string {
+    const shown = files.slice(0, DETAIL_FILES_PER_RULE);
+    const more = total - shown.length;
+    return more > 0 ? `${shown.join(', ')} and ${more} more` : shown.join(', ');
+}
+
+/**
+ * Build the record of Kody Rules that look up symbol references and were
+ * judged on the diff alone, where the change named no definition to search
+ * the repository for (#2947). The rules were judged, so this stays off the
+ * pull request; the app shows it so "why did this rule miss that?" has an
+ * answer.
+ */
+export function buildRuleJudgedOnDiffWarning(params: {
+    rules: Array<{ title: string; files: string[]; of: number }>;
+    modelName: string;
+    agentName?: string;
+}): ReviewWarning {
+    const rules = params.rules
+        .map(
+            (r) =>
+                `${r.title} (${r.files.length} of ${r.of} files: ${fileList(r.files, r.files.length)})`,
+        )
+        .join(', ');
+    return {
+        kind: 'RULE_JUDGED_ON_DIFF',
+        reason: 'no_symbol_to_search',
+        contextWindowTokens: 0,
+        modelName: params.modelName,
+        detail: `${params.rules.length} Kody Rule(s) that look up symbol references were judged on the diff alone where the change names no definition to search for: ${rules}`,
+        ruleTitles: params.rules.map((r) => r.title),
+        agentName: params.agentName,
+    };
+}
+
+/** Why rules that needed the repository were not judged, in a team's words. */
+export const RULE_CONTEXT_CAUSE_WORDS: Record<RepoLookupCause, string> = {
+    git_host_blocked: "the Git host refused Kodus's network",
+    repository_access:
+        "the Git host refused Kodus's credentials for this repository",
+    sandbox_unavailable:
+        'no copy of the repository could be prepared for this review',
+    lookup_failed: 'reading the repository failed during this review',
+};
 
 /**
  * Build the notice for findings dropped by the `improvedCode` publication

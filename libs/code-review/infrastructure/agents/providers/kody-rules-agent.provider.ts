@@ -44,7 +44,10 @@ import {
     kodyRuleEvidenceVerifier,
     ruleForCandidate,
 } from '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence';
-import { buildRepoLookup } from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
+import {
+    buildRepoLookup,
+    type RepoLookupCause,
+} from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
 import {
     needOf,
     retrieveForShard,
@@ -55,6 +58,8 @@ import {
     buildKodyRulesPartialWarning,
     buildPathMismatchWarning,
     buildRuleContextUnavailableWarning,
+    buildRuleJudgedOnDiffWarning,
+    RULE_CONTEXT_CAUSE_WORDS,
     type ReviewWarning,
 } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import {
@@ -271,6 +276,10 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
         const contextWarnings: ReviewWarning[] = [];
         let judgeModelName = 'unknown';
         let evidenceSkippedTotal = 0;
+        // Files whose symbol-references rules were judged on the diff because
+        // the hunk names nothing to search for (#2947): not a failure, counted
+        // so the case stays visible in the run's log.
+        let symbolReferencesUnsearched = 0;
         if (judgeRules.length > 0) {
             const { byokConfig, main } = await resolveReviewAgentModel(
                 input,
@@ -620,11 +629,27 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             // skipped only where it was never judged at all.
             const metSomewhere = new Set<string>();
             const unmetSomewhere = new Map<string, Partial<IKodyRule>>();
+            // Why each unmet rule went unmet, by rule uuid (#2947).
+            const unmetCauses = new Map<string, Set<RepoLookupCause>>();
+            // Per rule uuid: the files it applied to, the files it was not
+            // evaluated on, and the files it was judged on the diff alone
+            // because the change named nothing to search for (#2947).
+            const appliedFiles = new Map<string, string[]>();
+            const unmetFiles = new Map<string, string[]>();
+            const diffOnlyFiles = new Map<string, string[]>();
+            const addFile = (
+                map: Map<string, string[]>,
+                uuid: string,
+                filename: string,
+            ) => map.set(uuid, [...(map.get(uuid) ?? []), filename]);
 
             const contextRules = rulesForJudge.filter(
                 (r) =>
                     r.scope !== KodyRulesScope.PULL_REQUEST &&
                     needOf(r) !== 'diff-only',
+            );
+            const contextRuleByUuid = new Map(
+                contextRules.map((r) => [r.uuid, r]),
             );
 
             // A PR-scope rule that declares a need is served by NOTHING: the
@@ -678,6 +703,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 if (retrieved.slices.length) {
                     contextSlices.set(file.filename, retrieved.slices);
                 }
+                if (retrieved.noSymbolToSearch) symbolReferencesUnsearched++;
                 const unmetUuids = new Set(
                     retrieved.unmet
                         .map((r) => r.uuid)
@@ -688,22 +714,81 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 }
                 for (const rule of applicable) {
                     if (!rule.uuid) continue;
+                    addFile(appliedFiles, rule.uuid, file.filename);
                     if (unmetUuids.has(rule.uuid)) {
                         unmetSomewhere.set(rule.uuid, rule);
+                        addFile(unmetFiles, rule.uuid, file.filename);
+                        const causes =
+                            unmetCauses.get(rule.uuid) ??
+                            new Set<RepoLookupCause>();
+                        causes.add(
+                            retrieved.unmetCauses?.[needOf(rule)] ??
+                                'lookup_failed',
+                        );
+                        unmetCauses.set(rule.uuid, causes);
                     } else {
                         metSomewhere.add(rule.uuid);
+                        if (
+                            retrieved.noSymbolToSearch &&
+                            needOf(rule) === 'symbol-references'
+                        ) {
+                            addFile(diffOnlyFiles, rule.uuid, file.filename);
+                        }
                     }
                 }
             }
 
+            const titleOf = (rule: Partial<IKodyRule>) =>
+                rule.title || rule.uuid || 'untitled rule';
+            // Not evaluated anywhere, and not evaluated on some files though
+            // judged on others: both are named, or a rule skipped on 8 of 10
+            // files reads as a clean pass on all 10 (#2947).
             const skippedRules = [...unmetSomewhere.entries()]
                 .filter(([uuid]) => !metSomewhere.has(uuid))
                 .map(([, rule]) => rule);
+            const partlySkippedRules = [...unmetSomewhere.entries()]
+                .filter(([uuid]) => metSomewhere.has(uuid))
+                .map(([, rule]) => rule);
 
-            if (skippedRules.length > 0) {
-                const skippedTitles = skippedRules.map(
-                    (rule) => rule.title || rule.uuid || 'untitled rule',
+            if (skippedRules.length + partlySkippedRules.length > 0) {
+                const notEvaluated = [...skippedRules, ...partlySkippedRules];
+                const skippedTitles = notEvaluated.map(titleOf);
+                // One notice per cause, so each says whose move it is (#2947).
+                const byCause = groupSkippedByCause(
+                    notEvaluated,
+                    (rule) => unmetCauses.get(rule.uuid ?? '') ?? new Set(),
                 );
+                const skipWarnings = [...byCause.entries()].map(
+                    ([cause, rules]) =>
+                        buildRuleContextUnavailableWarning({
+                            skippedRuleTitles: rules.map(titleOf),
+                            cause,
+                            partialRules: Object.fromEntries(
+                                rules
+                                    .filter((r) =>
+                                        metSomewhere.has(r.uuid ?? ''),
+                                    )
+                                    .map((r) => [
+                                        titleOf(r),
+                                        {
+                                            files:
+                                                unmetFiles.get(r.uuid ?? '') ??
+                                                [],
+                                            of: (
+                                                appliedFiles.get(
+                                                    r.uuid ?? '',
+                                                ) ?? []
+                                            ).length,
+                                        },
+                                    ]),
+                            ),
+                            modelName: main.modelName,
+                            agentName: this.getIdentity().name,
+                        }),
+                );
+                const causesInWords = [...byCause.keys()]
+                    .map((cause) => RULE_CONTEXT_CAUSE_WORDS[cause])
+                    .join('; ');
 
                 // Every rule this review had was skipped, so there is nothing
                 // left to judge. Reporting that as a completed review would
@@ -718,36 +803,51 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                     // this review is partial and the message alone would never
                     // reach the PR (Verifier round 2, gap 2).
                     throw new AgentDegradedError(
-                        `Kody Rules could not be evaluated: all ${skippedRules.length} rule(s) need repository context this review could not retrieve (${lookup.unavailableReason || 'context unavailable'}), so none was applied to this PR. Skipped: ${skippedTitles.join(', ')}.`,
-                        [
-                            buildRuleContextUnavailableWarning({
-                                skippedRuleTitles: skippedTitles,
-                                modelName: main.modelName,
-                                agentName: this.getIdentity().name,
-                            }),
-                        ],
+                        `Kody Rules could not be evaluated: all ${skippedRules.length} rule(s) need repository context this review could not retrieve (${causesInWords}), so none was applied to this PR. Skipped: ${skippedTitles.join(', ')}.`,
+                        skipWarnings,
                     );
                 }
 
-                contextWarnings.push(
-                    buildRuleContextUnavailableWarning({
-                        skippedRuleTitles: skippedTitles,
-                        modelName: main.modelName,
-                        agentName: this.getIdentity().name,
-                    }),
-                );
+                contextWarnings.push(...skipWarnings);
                 this.shardLogger.warn({
-                    message: `[kody-rules] ${skippedRules.length} rule(s) were NOT judged for PR#${input.prNumber}: the repository context they declared they need could not be retrieved. Skipped: ${skippedTitles.join(', ')}.`,
+                    message: `[kody-rules] ${notEvaluated.length} rule(s) were NOT judged on every file for PR#${input.prNumber} (${partlySkippedRules.length} of them judged on some files): the repository context they declared they need could not be retrieved (${causesInWords}). Skipped: ${skippedTitles.join(', ')}.`,
                     context: this.getIdentity().name,
                     metadata: {
                         organizationAndTeamData: input.organizationAndTeamData,
                         prNumber: input.prNumber,
                         skippedRuleUuids: skippedRules.map((r) => r.uuid),
+                        partlySkippedRuleUuids: partlySkippedRules.map(
+                            (r) => r.uuid,
+                        ),
                         skippedRuleTitles: skippedTitles,
+                        causes: Object.fromEntries(
+                            [...byCause.entries()].map(([cause, rules]) => [
+                                cause,
+                                rules.map((r) => r.uuid),
+                            ]),
+                        ),
                         lookupAvailable: lookup.available,
                         unavailableReason: lookup.unavailableReason,
                     },
                 });
+            }
+
+            if (diffOnlyFiles.size) {
+                contextWarnings.push(
+                    buildRuleJudgedOnDiffWarning({
+                        rules: [...diffOnlyFiles.entries()].map(
+                            ([uuid, files]) => ({
+                                title: titleOf(
+                                    contextRuleByUuid.get(uuid) ?? {},
+                                ),
+                                files,
+                                of: (appliedFiles.get(uuid) ?? []).length,
+                            }),
+                        ),
+                        modelName: main.modelName,
+                        agentName: this.getIdentity().name,
+                    }),
+                );
             }
 
             // Open the Langfuse root observation the sharded judge runs under.
@@ -1015,6 +1115,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 lookupRead: ls.read,
                 lookupExists: ls.exists,
                 lookupFailures: ls.failures,
+                symbolReferencesUnsearched,
             },
         });
 
@@ -1398,6 +1499,35 @@ If no violations found, respond with \`{"reasoning": "Checked all rules, no viol
     private matchesPathPattern(filePath: string, pattern: string): boolean {
         return fileMatchesRulePath(filePath, pattern);
     }
+}
+
+/**
+ * Most actionable first: a skipped rule whose files failed for different
+ * causes is reported under the one the team can do something about.
+ */
+const CAUSE_PRIORITY: RepoLookupCause[] = [
+    'repository_access',
+    'git_host_blocked',
+    'sandbox_unavailable',
+    'lookup_failed',
+];
+
+/** Skipped rules grouped by the one cause each is reported under. */
+function groupSkippedByCause<R>(
+    rules: R[],
+    causesOf: (rule: R) => Set<RepoLookupCause>,
+): Map<RepoLookupCause, R[]> {
+    const grouped = new Map<RepoLookupCause, R[]>();
+    for (const cause of CAUSE_PRIORITY) {
+        const matching = rules.filter((rule) => {
+            const causes = causesOf(rule);
+            const first =
+                CAUSE_PRIORITY.find((c) => causes.has(c)) ?? 'lookup_failed';
+            return first === cause;
+        });
+        if (matching.length) grouped.set(cause, matching);
+    }
+    return grouped;
 }
 
 /** Input sizes for a slow-sync log: what the synchronous rule passes walk. */

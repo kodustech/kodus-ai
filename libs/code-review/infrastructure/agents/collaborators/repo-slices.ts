@@ -97,6 +97,101 @@ const NAME_PATTERNS: RegExp[] = [
 export const DEFINITION_PATTERN =
     /^\s*(def |func |fun |fn |function |sub |class |public |private |protected |internal |interface |abstract |override |export (function|class|const))/;
 
+const IDENT = '[A-Za-z_$][\\w$]*';
+const TYPE_PARAMS = '(?:<[^>]*>\\s*)?';
+// What follows `=` in a binding that holds a function: an arrow, a function
+// expression, an arrow inside a wrapper (`useCallback(async (v) =>`,
+// `memo((props) =>`), or a parameter list that continues on the next line.
+const FUNCTION_VALUE = `(?:${IDENT}(?:\\.${IDENT})*${TYPE_PARAMS}\\(\\s*)?(?:async\\s+)?(?:function\\b|${TYPE_PARAMS}\\([^)]*\\)\\s*(?::[^=]+)?=>|${IDENT}\\s*=>|${TYPE_PARAMS}\\(\\s*$)`;
+
+/**
+ * Definitions named by their own shape, each anchored at the start of the line
+ * and capturing the name it defines. The keyword gate above misses all of
+ * them: an async or default-exported function, a function bound to a const,
+ * TS interfaces, types and enums, Rust `pub fn`, Kotlin `fun`, Python
+ * `async def`, and methods declared with no keyword. A hunk adding one of these
+ * named nothing, so a `symbol-references` rule never got its lookup.
+ */
+const DEFINED_NAME_PATTERNS: RegExp[] = [
+    new RegExp(
+        `^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:async\\s+)?function\\s*\\*?\\s*(${IDENT})\\s*[<(]`,
+    ),
+    new RegExp(
+        `^\\s*(?:export\\s+)?(?:const|let|var)\\s+(${IDENT})\\s*(?::[^=]+)?=\\s*${FUNCTION_VALUE}`,
+    ),
+    new RegExp(`^\\s*export\\s+(?:const|let|var)\\s+(${IDENT})`),
+    new RegExp(
+        `^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:(?:public|private|protected|internal|abstract|final|sealed|open|data|inner|static|partial|enum|annotation|value)\\s+)*(?:class|interface|enum|object|record|struct|trait)\\s+(${IDENT})`,
+    ),
+    new RegExp(
+        `^\\s*(?:export\\s+)?(?:declare\\s+)?type\\s+(${IDENT})\\s*${TYPE_PARAMS}=`,
+    ),
+    /^\s*type\s+([A-Za-z_]\w*)\s+(?:struct|interface)\b/,
+    /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]*"\s+)?fn\s+([A-Za-z_]\w*)/,
+    /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|union)\s+([A-Za-z_]\w*)/,
+    /^\s*(?:(?:public|private|protected|internal|override|open|suspend|inline|operator|infix|tailrec|abstract|final|actual|expect)\s+)*fun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?([A-Za-z_]\w*)\s*\(/,
+    /^\s*(?:async\s+)?def\s+(?:self\.)?([A-Za-z_]\w*)/,
+    // A class member with no keyword: `async charge(a: number): Promise<void> {`.
+    // The argument list holds no parentheses, so a call taking a callback
+    // (`describe("x", function () {`) is not read as one.
+    new RegExp(
+        `^\\s+(?:(?:static|async|get|set|readonly|override|abstract)\\s+)*\\*?(${IDENT})\\s*${TYPE_PARAMS}\\([^()]*\\)\\s*(?::\\s*[^{=;]+)?\\{\\s*$`,
+    ),
+    // A typed method with no modifier (Java, C#, C++): `void recalc(Invoice i) {`.
+    /^\s*(?:[\w<>[\],.?]+\s+)+([A-Za-z_$][\w$]*)\s*\([^()]*\)\s*(?:throws\s+[\w.,\s]+)?\{\s*$/,
+    // A C# property: `public decimal Total { get; set; }`.
+    /^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|readonly|required|new)\s+)+[\w<>[\],.?]+\s+([A-Za-z_]\w*)\s*\{\s*(?:get|set|init)\b/,
+];
+
+/** Words the shapes above can capture that never name a definition. */
+const NOT_A_DEFINED_NAME = new Set([
+    'if',
+    'for',
+    'while',
+    'switch',
+    'catch',
+    'with',
+    'return',
+    'else',
+    'do',
+    'try',
+    'await',
+    'new',
+    'typeof',
+    'delete',
+    'void',
+    'throw',
+    'yield',
+    'super',
+    'this',
+    'function',
+    'constructor',
+]);
+
+/** A statement that starts like a typed declaration but is not one. */
+const STATEMENT_START = /^\s*(?:new|return|throw|else|case|await|yield)\b/;
+
+/**
+ * The name `line` defines, or '' when it defines nothing nameable. The shapes
+ * that name themselves come first; the older patterns then run only behind
+ * `DEFINITION_PATTERN` unless the caller says the line is already known to sit
+ * on a definition (a hunk header's enclosing-function context).
+ */
+function definedNameOf(line: string, gated: boolean): string {
+    if (!STATEMENT_START.test(line)) {
+        for (const pattern of DEFINED_NAME_PATTERNS) {
+            const name = pattern.exec(line)?.[1];
+            if (name && !NOT_A_DEFINED_NAME.has(name)) return name;
+        }
+    }
+    if (gated && !DEFINITION_PATTERN.test(line)) return '';
+    for (const pattern of NAME_PATTERNS) {
+        const name = pattern.exec(line)?.[1];
+        if (name) return name;
+    }
+    return '';
+}
+
 export function extractContentWindow(
     content: string,
     centerLine: number,
@@ -186,14 +281,7 @@ export function extractModifiedFunctionNames(
                 currentLine = parseInt(hunkMatch[1], 10) - 1;
                 const hunkContext = hunkMatch[3] || '';
                 if (hunkContext.trim()) {
-                    let hunkName = '';
-                    for (const pattern of NAME_PATTERNS) {
-                        const match = hunkContext.match(pattern);
-                        if (match?.[1]) {
-                            hunkName = match[1];
-                            break;
-                        }
-                    }
+                    const hunkName = definedNameOf(hunkContext, false);
                     if (hunkName && hunkName.length >= 2) {
                         results.push({
                             name: hunkName,
@@ -215,17 +303,9 @@ export function extractModifiedFunctionNames(
                 ? rawLine.substring(1)
                 : rawLine;
 
-            if (!DEFINITION_PATTERN.test(content)) continue;
             if (!isInModifiedRange(currentLine, modifiedRanges)) continue;
 
-            let name = '';
-            for (const pattern of NAME_PATTERNS) {
-                const match = content.match(pattern);
-                if (match?.[1]) {
-                    name = match[1];
-                    break;
-                }
-            }
+            const name = definedNameOf(content, true);
 
             if (
                 !name ||
