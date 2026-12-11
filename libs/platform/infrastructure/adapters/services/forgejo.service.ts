@@ -351,6 +351,9 @@ export class ForgejoService implements Omit<
 
         while (page <= maxPages) {
             const items = await fetchPage(page, limit);
+            if (!Array.isArray(items)) {
+                break;
+            }
             allItems.push(...items);
 
             if (items.length < limit) {
