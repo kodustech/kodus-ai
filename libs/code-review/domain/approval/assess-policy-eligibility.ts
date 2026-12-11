@@ -13,6 +13,17 @@ import type {
 
 const logger = createLogger('ApprovalPolicyEligibility');
 
+/**
+ * An error's class name when it is a plain identifier (`AI_APICallError`),
+ * else `Unknown`: a name is set by whoever threw, and may carry text.
+ */
+export function loggableErrorName(error: unknown): string {
+    return error instanceof Error &&
+        /^[A-Za-z_][A-Za-z0-9_]{0,59}$/.test(error.name)
+        ? error.name
+        : 'Unknown';
+}
+
 export interface PolicyEligibilityInput {
     organizationId: string;
     repositoryId: string;
@@ -197,11 +208,7 @@ export async function assessPolicyEligibility(
                 ...where,
                 category,
                 httpStatus,
-                errorName:
-                    error instanceof Error &&
-                    /^[A-Za-z]{1,60}$/.test(error.name)
-                        ? error.name
-                        : 'Unknown',
+                errorName: loggableErrorName(error),
             },
         });
         return unavailable('error');
