@@ -439,7 +439,9 @@ export function dedupReviewWarnings(
         // evaluated" once merged, whatever another emitter judged.
         if (w.ruleTitles?.length || w.ruleSkippedFiles) {
             const everywhere = (x: ReviewWarning) =>
-                (x.ruleTitles ?? []).filter((t) => !x.ruleSkippedFiles?.[t]);
+                (x.ruleTitles ?? []).filter(
+                    (t) => !Object.hasOwn(x.ruleSkippedFiles ?? {}, t),
+                );
             const merged = {
                 ...w.ruleSkippedFiles,
                 ...existing.ruleSkippedFiles,
@@ -504,7 +506,9 @@ export function buildRuleContextUnavailableWarning(params: {
     );
     const titles = params.skippedRuleTitles
         .map((title) => {
-            const partial = ruleSkippedFiles[title];
+            const partial = Object.hasOwn(ruleSkippedFiles, title)
+                ? ruleSkippedFiles[title]
+                : undefined;
             return partial
                 ? `${title} (not evaluated on ${partial.skipped} of ${partial.of} files: ${fileList(partial.files, partial.skipped)})`
                 : title;

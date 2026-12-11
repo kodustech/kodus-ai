@@ -243,6 +243,41 @@ describe('buildRuleContextUnavailableWarning', () => {
         });
     });
 
+    it('lists a rule named like an Object property as skipped everywhere', () => {
+        const warning = buildRuleContextUnavailableWarning({
+            skippedRuleTitles: ['constructor', 'B'],
+            cause: 'lookup_failed',
+            partialRules: { B: { files: ['src/b.ts'], of: 3 } },
+            modelName: 'gemini',
+        });
+        expect(warning.detail).toBe(
+            '2 Kody Rule(s) were not evaluated because reading the repository failed during this review: constructor, B (not evaluated on 1 of 3 files: src/b.ts)',
+        );
+    });
+
+    it('drops the partial count of a rule named like an Object property that another emitter skipped everywhere', () => {
+        const out = dedupReviewWarnings([
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['toString', 'B'],
+                cause: 'lookup_failed',
+                partialRules: {
+                    toString: { files: ['src/a.ts'], of: 2 },
+                    B: { files: ['src/b.ts'], of: 3 },
+                },
+                modelName: 'gemini',
+            }),
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['toString', 'B'],
+                cause: 'lookup_failed',
+                partialRules: { B: { files: ['src/b.ts'], of: 3 } },
+                modelName: 'gemini',
+            }),
+        ]);
+        expect(out[0].ruleSkippedFiles).toEqual({
+            B: { skipped: 1, of: 3, files: ['src/b.ts'] },
+        });
+    });
+
     it('keeps rules skipped for different causes apart', () => {
         const out = dedupReviewWarnings([
             buildRuleContextUnavailableWarning({

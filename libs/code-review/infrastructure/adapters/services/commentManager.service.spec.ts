@@ -1323,6 +1323,52 @@ describe('CommentManagerService — pure helpers', () => {
             );
             expect(out).toContain('- No god objects\n');
             expect(out).not.toContain('secret-path');
+            // A counted rule WAS judged elsewhere; the notice must not say
+            // otherwise.
+            expect(out).toContain(
+                'a rule shown with a file count was judged on its other files',
+            );
+        });
+
+        it('lists a rule named like an Object property as not evaluated, with no count', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    {
+                        ...causedWarning('lookup_failed', ['constructor', 'B']),
+                        ruleSkippedFiles: {
+                            B: { skipped: 1, of: 3, files: ['src/b.ts'] },
+                        },
+                    },
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('- constructor\n');
+            expect(out).not.toContain('undefined');
+        });
+
+        it('prints a title with replacement patterns such as $& as written', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    {
+                        ...causedWarning('lookup_failed', [
+                            "Keep $& and $' out of templates",
+                            'Price $1 stays $$',
+                        ]),
+                        ruleSkippedFiles: {
+                            "Keep $& and $' out of templates": {
+                                skipped: 1,
+                                of: 2,
+                                files: ['src/a.ts'],
+                            },
+                        },
+                    },
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(
+                "- Keep $& and $' out of templates (not evaluated on 1 of 2 files)\n",
+            );
+            expect(out).toContain('- Price $1 stays $$\n');
         });
 
         it('never puts a rule judged on the diff alone on the PR', () => {

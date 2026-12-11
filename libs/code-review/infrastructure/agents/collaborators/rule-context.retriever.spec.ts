@@ -148,6 +148,35 @@ describe('retrieveForShard — symbol-references (KRC-14)', () => {
         ]);
     });
 
+    it.each([
+        [
+            'a trailing $',
+            '+export const orders$ = (id: string) => load(id);',
+            'orders\\$',
+        ],
+        [
+            'a leading $',
+            '+export function $charge(amount: number) {',
+            '\\$charge',
+        ],
+    ])(
+        'searches a name with %s as that literal name, not as a regex anchor',
+        async (_label, added, pattern) => {
+            const grep = jest.fn(async () => '');
+
+            await retrieveForShard({
+                file: {
+                    ...file(),
+                    patch: ['@@ -1,1 +1,2 @@', added].join('\n'),
+                },
+                rules: [rule('symbol-references')],
+                lookup: lookup({ grep }),
+            });
+
+            expect(grep).toHaveBeenCalledWith(pattern);
+        },
+    );
+
     it('records an empty grep as a real absence, not as a failure', async () => {
         const result = await retrieveForShard({
             file: symbolFile,

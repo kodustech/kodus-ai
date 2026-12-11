@@ -236,6 +236,10 @@ const isTestLikePath = (filePath: string): boolean =>
 const diffOf = (file: FileChange): string =>
     file.patch ?? (file as { patchWithLinesStr?: string }).patchWithLinesStr ?? '';
 
+/** A name searched as itself: the lookup's pattern is a regex. */
+const asLiteralPattern = (name: string): string =>
+    name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /**
  * Repository occurrences of the symbols this hunk defines (KRC-14).
  *
@@ -269,7 +273,8 @@ async function retrieveSymbolReferences(
 
     const slices: RetrievedSlice[] = [];
     for (const symbol of symbols) {
-        const raw = await lookup.grep(symbol);
+        // The lookup searches a regex: `orders$` would otherwise end at a line.
+        const raw = await lookup.grep(asLiteralPattern(symbol));
         // A provider reports a search that could not run (rg exit >= 2) as an
         // `Error: ` payload rather than by throwing. Shown as a slice, the
         // model would read the error text as the repository's answer.

@@ -648,6 +648,9 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                     r.scope !== KodyRulesScope.PULL_REQUEST &&
                     needOf(r) !== 'diff-only',
             );
+            const contextRuleByUuid = new Map(
+                contextRules.map((r) => [r.uuid, r]),
+            );
 
             // A PR-scope rule that declares a need is served by NOTHING: the
             // whole-PR pass is one call over the diff, and retrieval here is
@@ -835,8 +838,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                         rules: [...diffOnlyFiles.entries()].map(
                             ([uuid, files]) => ({
                                 title: titleOf(
-                                    contextRules.find((r) => r.uuid === uuid) ??
-                                        {},
+                                    contextRuleByUuid.get(uuid) ?? {},
                                 ),
                                 files,
                                 of: (appliedFiles.get(uuid) ?? []).length,
@@ -1499,7 +1501,6 @@ If no violations found, respond with \`{"reasoning": "Checked all rules, no viol
     }
 }
 
-/** Input sizes for a slow-sync log: what the synchronous rule passes walk. */
 /**
  * Most actionable first: a skipped rule whose files failed for different
  * causes is reported under the one the team can do something about.
@@ -1529,6 +1530,7 @@ function groupSkippedByCause<R>(
     return grouped;
 }
 
+/** Input sizes for a slow-sync log: what the synchronous rule passes walk. */
 function kodyRulesInputSize(
     rules: readonly unknown[],
     files: ReadonlyArray<{ patch?: string | null }> | undefined,

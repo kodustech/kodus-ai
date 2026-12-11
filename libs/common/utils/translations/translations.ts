@@ -130,16 +130,16 @@ interface PullRequestFinishSummaryMarkdown {
      */
     skippedRulesNotice?: string;
     /**
-     * One sentence per cause of a skipped Kody Rule (issue #2947), rendered
-     * above the rules skipped for it inside `skippedRulesNotice`'s
-     * `{{ruleTitles}}`. A cause without a sentence lists its rules plainly.
-     */
-    /**
      * A rule of the skipped-rules notice that was judged on some files and
      * not evaluated on others (#2947). Must include `{{title}}`, `{{skipped}}`
      * and `{{of}}`.
      */
     skippedRulesPartly?: string;
+    /**
+     * One sentence per cause of a skipped Kody Rule (issue #2947), rendered
+     * above the rules skipped for it inside `skippedRulesNotice`'s
+     * `{{ruleTitles}}`. A cause without a sentence lists its rules plainly.
+     */
     skippedRulesCauses?: Partial<
         Record<
             | 'repository_access'

@@ -2171,7 +2171,12 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
                 const trimmed = title?.trim();
                 if (!trimmed || seen.has(trimmed)) continue;
                 seen.add(trimmed);
-                const files = warning.ruleSkippedFiles?.[title];
+                const files = Object.hasOwn(
+                    warning.ruleSkippedFiles ?? {},
+                    title,
+                )
+                    ? warning.ruleSkippedFiles[title]
+                    : undefined;
                 if (files) partly.set(trimmed, files);
                 const group = byReason.get(warning.reason) ?? [];
                 group.push(trimmed);
@@ -2206,7 +2211,8 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
             const files = partly.get(title);
             return files && partlyTemplate
                 ? `- ${partlyTemplate
-                      .replace(/\{\{title\}\}/g, title)
+                      // A function, so `$&` in a title stays as written.
+                      .replace(/\{\{title\}\}/g, () => title)
                       .replace(/\{\{skipped\}\}/g, String(files.skipped))
                       .replace(/\{\{of\}\}/g, String(files.of))}`
                 : `- ${title}`;
@@ -2222,7 +2228,7 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
 
         return notice
             .replace(/\{\{count\}\}/g, String(seen.size))
-            .replace(/\{\{ruleTitles\}\}/g, ruleTitles);
+            .replace(/\{\{ruleTitles\}\}/g, () => ruleTitles);
     }
 
     private async generatePullRequestFinishSummaryMarkdown(

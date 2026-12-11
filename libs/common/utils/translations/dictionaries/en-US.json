@@ -12,7 +12,7 @@
         "primaryAgentDidNotRun": "The {{agentName}} review did not run: {{reason}}",
         "primaryAgentsDidNotRun": "The {{agentNames}} reviews did not run: {{reason}}",
         "withUndeliveredComments": "## Code Review Completed, but its comments could not be posted ⚠️\n\nThe review produced {{count}} comment(s), but none could be posted to this pull request (for example, the platform rejected them with a rate limit). This is not a clean review: comment `@kody review` on this PR to run it again.\n\n",
-        "skippedRulesNotice": "\n\n<details>\n<summary>⚠️ {{count}} Kody Rule(s) were not evaluated</summary>\n\nThese rules declare that they need repository context beyond this diff, and the review could not retrieve it, so they were not judged on this pull request:\n\n{{ruleTitles}}\n\n</details>\n",
+        "skippedRulesNotice": "\n\n<details>\n<summary>⚠️ {{count}} Kody Rule(s) were not evaluated</summary>\n\nThese rules declare that they need repository context beyond this diff. The review could not retrieve it, so they were not judged on this pull request; a rule shown with a file count was judged on its other files:\n\n{{ruleTitles}}\n\n</details>\n",
         "skippedRulesPartly": "{{title}} (not evaluated on {{skipped}} of {{of}} files)",
         "skippedRulesCauses": {
             "repository_access": "Your Git host refused Kodus's credentials for this repository. Check that the Git integration is still connected and that its token can read the repository's contents, then comment `@kody review`.",
