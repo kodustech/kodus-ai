@@ -298,16 +298,6 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
         );
     });
 
-
-        codeManagement.getReviewStatusByPullRequest
-            .mockResolvedValueOnce(PullRequestReviewState.PENDING)
-            .mockRejectedValue(new Error('503'));
-        const result = await (stage as any).executeStage(namedContext());
-        expect(result.approvalDecision.reason).toBe(
-            'Automatic approval could not be confirmed. Run a new review if the PR changed.',
-        );
-    });
-
     it('says the PR is already approved when an earlier approval is still on it', async () => {
         codeManagement.getReviewStatusByPullRequest.mockResolvedValue(
             PullRequestReviewState.APPROVED,
