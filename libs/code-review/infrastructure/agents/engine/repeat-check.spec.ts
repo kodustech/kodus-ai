@@ -1046,6 +1046,44 @@ describe('checkRepeats', () => {
             expect(result.kept).toEqual([finding]);
         });
 
+        // The answered comment listed the finding's file under "Also found in".
+        const listing = {
+            ...answered,
+            suggestionContent: `${answered.suggestionContent}\n\n**Also found in:**\n- \`src/gitlab-config.ts:100-104\`\n`,
+        };
+
+        it('turns a new_place into a repeat near a place the answered comment listed', async () => {
+            const finding = reraise({
+                relevantFile: 'src/gitlab-config.ts',
+                relevantLinesEnd: 112,
+            });
+            answer('new_place', 'answered');
+            const result = await checkRepeats([finding], [listing], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(result.repeats).toEqual([
+                { finding, earlier: listing, by: 'code' },
+            ]);
+        });
+
+        it('holds the answered point raised again at a listed place when the model fails', async () => {
+            const finding = reraise({
+                relevantFile: 'src/gitlab-config.ts',
+                relevantLinesEnd: 102,
+                suggestionContent: answered.suggestionContent,
+            });
+            runSpy.mockRejectedValue(
+                Object.assign(new Error('aborted'), { name: 'AbortError' }),
+            );
+            const result = await checkRepeats([finding], [listing], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(result.model).toBe('failed');
+            expect(result.withheld).toEqual([finding]);
+        });
+
         it('keeps a new_place when the thread was not answered, its suggestion was applied, more than 20 lines away, about something else, linked by the finder, or another rule', async () => {
             const notAnswered = { ...answered, answered: false };
             const appliedAnswered = {
@@ -1091,6 +1129,86 @@ describe('checkRepeats', () => {
             expect(applied.kept).toHaveLength(1);
             expect(rest.kept).toEqual([far, other, linked]);
             expect(rule.kept).toEqual([otherRule]);
+        });
+    });
+
+    describe('another rule against a change the developer applied', () => {
+        const appliedRule = earlier({
+            suggestionId: 'rule-a',
+            label: 'kody_rules',
+            brokenKodyRulesIds: ['rule-prefer-map'],
+            outcome: 'implemented',
+            existingCode: 'const order = orders.find((o) => o.id === id);',
+            improvedCode:
+                'const ordersById = new Map(orders.map((o) => [o.id, o]));',
+            suggestionContent: 'Use a Map for lookups inside the loop.',
+        });
+        const revert: RepeatCheckFinding = {
+            label: 'kody_rules',
+            brokenKodyRulesIds: ['rule-no-premature-index'],
+            relevantFile: 'src/orders.ts',
+            relevantLinesStart: 10,
+            relevantLinesEnd: 10,
+            existingCode:
+                'const ordersById = new Map(orders.map((o) => [o.id, o]));',
+            suggestionContent:
+                'Do not build `ordersById` for a single lookup; find the order directly.',
+        };
+        const answer = (verdict: string) =>
+            runSpy.mockResolvedValue({
+                verdicts: [{ finding: 0, verdict, earlierId: 'rule-a' }],
+            });
+        const run = () =>
+            checkRepeats([revert], [appliedRule], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+
+        it('is offered, and the prompt says only a reversal or a consequence applies', () => {
+            expect(
+                repeatCandidates(revert, [appliedRule]).map(
+                    (c) => c.suggestionId,
+                ),
+            ).toEqual(['rule-a']);
+            const prompt = buildRepeatCheckPrompt([
+                { finding: revert, candidates: [appliedRule] },
+            ]);
+            expect(
+                prompt
+                    .split('\n')
+                    .filter((line) => line.startsWith('  Another rule')),
+            ).toEqual([
+                '  Another rule than the finding: only reverses_earlier or caused_by_earlier can apply to it',
+            ]);
+        });
+
+        it('drops a reversal and links a consequence', async () => {
+            answer('reverses_earlier');
+            const reversed = await run();
+            answer('caused_by_earlier');
+            const caused = await run();
+            expect(reversed.reversals).toEqual([
+                { finding: revert, earlier: appliedRule, by: 'model' },
+            ]);
+            expect(reversed.kept).toEqual([]);
+            expect(caused.kept).toEqual([revert]);
+            expect(caused.revisions).toEqual([
+                { finding: revert, earlier: appliedRule },
+            ]);
+        });
+
+        it('never takes it as the same occurrence, and posts the finding when the model fails', async () => {
+            answer('same_occurrence');
+            const same = await run();
+            runSpy.mockRejectedValue(
+                Object.assign(new Error('aborted'), { name: 'AbortError' }),
+            );
+            const failed = await run();
+            expect(same.repeats).toEqual([]);
+            expect(same.kept).toEqual([revert]);
+            expect(failed.model).toBe('failed');
+            expect(failed.withheld).toEqual([]);
+            expect(failed.kept).toEqual([revert]);
         });
     });
 
