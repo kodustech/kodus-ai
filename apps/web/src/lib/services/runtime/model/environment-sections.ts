@@ -26,11 +26,14 @@ export const setupTakeaway = (
     const took = environmentSetupMs(env);
     const after = took !== undefined ? ` after ${formatDurationMs(took)}` : "";
     const failed = setup.steps.filter((s) => s.state === "failed");
-    // A setup that ended active is ready, even when an attempt failed first and Kody's repair booted it.
+    // A setup that ended active is ready, even when an attempt failed first and Kody's repair booted it. The repair is
+    // read from the setup's repairs, not its failed steps: a refused bake or pool, or a boot retried on a fresh download
+    // token, fails a step no repair touched (review of #2981).
     if (setup.state === "active") {
         const ready = took !== undefined ? `Finished ready in ${formatDurationMs(took)}` : "Finished ready";
-        return failed.length
-            ? `${ready}, after Kody repaired ${plural(failed.length, "failed step", "failed steps")}.`
+        const rewrites = setup.repairs ?? [];
+        return rewrites.some((r) => r.outcome === "booted")
+            ? `${ready}, after Kody rewrote the setup file${rewrites.length > 1 ? ` ${rewrites.length} times` : ""}.`
             : `${ready}.`;
     }
     if (failed[0]) return `Stopped at ${setupStepTitle(failed[0])}${after}.`;
@@ -81,10 +84,19 @@ export const settingsTakeaway = (
     return line.charAt(0).toUpperCase() + line.slice(1);
 };
 
-const ERROR_LINE = /\b(error|err!|failed|fatal|exception|cannot|could not|not found|denied|refused|enoent|eacces|timed? ?out)\b/i;
+const ERROR_LINE = /\b(?:error|failed|fatal|exception|cannot|could not|not found|denied|refused|enoent|eacces|timed? ?out)\b|\berr!/i;
 /** Docker's and BuildKit's own wrapper lines: they say a step failed, never why. */
 const WRAPPER_LINE = /failed to solve|did not complete successfully|exit code:?\s*\d+|^#\d+ (?:DONE|CACHED)/i;
 const KEY_LINE_CHARS = 240;
+
+/** BuildKit's "#12 2.104 " step and time prefix. */
+const stripBuildPrefix = (line: string) => line.replace(/^#\d+\s+[\d.]+\s+/, "");
+
+/** npm's own bookkeeping around an error: the code and errno lines, and where it wrote its debug log in the container. */
+const NPM_TRAILER = /^npm (?:ERR!|error)\s+(?:code|errno|syscall|path|A complete log of this run|Log files were not saved)\b|^npm (?:ERR!|error)\s*$/i;
+
+/** A line that names a failure's cause: an error code (ERR_PNPM_…), npm's error line, an `Error: …`/`…Error:`/`…Exception:` line, or a system error code. */
+const CAUSE_LINE = /\bERR_[A-Z0-9_]{3,}\b|^npm (?:ERR!|error)\s|^(?:error|fatal)\b|\w*(?:Error|Exception):|\b(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENOENT|EACCES)\b/i;
 
 /**
  * The line of a failed step's log a person acts on: the last line naming an error that is not Docker's own wrapper
@@ -94,8 +106,15 @@ const KEY_LINE_CHARS = 240;
 export const keyErrorLine = (detail: string): string => {
     const lines = detail.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (lines.length <= 1 && detail.length <= KEY_LINE_CHARS) return detail.trim();
+    const told = (l: string) => {
+        const text = stripBuildPrefix(l);
+        return !WRAPPER_LINE.test(text) && !NPM_TRAILER.test(text);
+    };
+    // The first line naming a cause, as the worker's causeLine picks it; else the last error line that says more than
+    // Docker's wrapper or npm's trailer; else the last error line; else the last line.
+    const cause = lines.find((l) => told(l) && CAUSE_LINE.test(stripBuildPrefix(l)));
     const errors = lines.filter((l) => ERROR_LINE.test(l));
-    const line = errors.filter((l) => !WRAPPER_LINE.test(l)).at(-1) ?? errors.at(-1) ?? lines.at(-1) ?? "";
+    const line = cause ?? errors.filter(told).at(-1) ?? errors.at(-1) ?? lines.at(-1) ?? "";
     if (line.length <= KEY_LINE_CHARS) return line;
     // Never cut between the two halves of a surrogate pair (an emoji in the log).
     let end = KEY_LINE_CHARS - 1;

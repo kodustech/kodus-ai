@@ -76,7 +76,11 @@ async function setup(opts: {
 } = {}) {
     const head = opts.head === undefined ? { headSha: SHA, baseSha: BASE_SHA, fork: false, state: 'open' as const } : opts.head;
     const git = {
-        getPullRequestHead: async () => head,
+        // The real adapter's routing: with no connection serving the repository, the platform factory throws.
+        getPullRequestHead: async () => {
+            if (opts.noConnection) throw new Error("Repository service for type 'null' not found.");
+            return head;
+        },
         getPullRequestDiff: async () => ({
             files: (opts.paths ?? ['src/orders/orders.controller.ts']).map((path) => ({ path, patch: '@@ -1 +1 @@\n-a\n+b' })),
             truncated: opts.truncated ?? false,
@@ -88,7 +92,7 @@ async function setup(opts: {
     } as unknown as RuntimeGitPort & { repositoryReadAccess: jest.Mock; acknowledgeComment: jest.Mock };
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
-    const platform = opts.platform ?? fakePlatform();
+    const platform = opts.platform ?? fakePlatform(opts.noConnection);
     const publications = opts.publications ?? new InMemoryPublicationStore();
     const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, {
         findTypeIntegration: async () => {
@@ -142,12 +146,12 @@ async function setup(opts: {
 const KODY_ACCOUNT = 'kody-bot';
 
 /** The PR's comments as the Git platform keeps them; `loseNextAnswer` posts the comment, then fails the call. */
-function fakePlatform() {
+function fakePlatform(noConnection = false) {
     const comments: Array<{ id: number; body: string; user: { id: string } }> = [];
     const state = { loseNextAnswer: false, refuseComments: false };
     const port: CodeManagementPort = {
         // Two connections on the team: by org and team alone none answers, the one that lists the repository does.
-        connectionIdFor: async (_team, repository) => (repository.id === REPO ? 'conn-github' : undefined),
+        connectionIdFor: async (_team, repository) => (!noConnection && repository.id === REPO ? 'conn-github' : undefined),
         getTypeIntegration: async (organizationAndTeamData) => ((organizationAndTeamData as { integrationId?: string }).integrationId === 'conn-github' ? PlatformType.GITHUB : null),
         createIssueComment: async ({ body }) => {
             if (state.refuseComments) throw new Error('Not Found');
@@ -683,11 +687,13 @@ describe('Runtime PR trigger (PR 2)', () => {
 
         // QA, 2026-12-10: no connection of the team served the repository, and the event failed five times and dead-lettered
         // with nothing on the PR.
-        it('a repository no Git connection serves is answered once, never retried in silence', async () => {
+        // Decided before any Git call: the real adapter throws on the head read when no connection serves the repository
+        // (review of #2981). No connection can post the answer either, so the event is dropped, not dead-lettered.
+        it('a repository no Git connection serves is skipped before any Git call, never retried', async () => {
             const s = await setup({ canWrite: true, noConnection: true });
             await expect(s.useCase.execute(comment())).resolves.toEqual({ action: 'skipped', reason: 'git_connection_unresolved' });
-            expect(s.platform.comments).toHaveLength(1);
-            expect(s.platform.comments[0].body.split('\n')[0]).toContain("could not tell which of the organization's Git connections serves this repository");
+            expect(s.platform.comments).toEqual([]);
+            expect(s.git.acknowledgeComment).not.toHaveBeenCalled();
             expect(s.requested()).toEqual([]);
             // A PR push decides the same skip: dropped, never thrown into the broker's retries.
             const push = await setup({ noConnection: true });

@@ -63,7 +63,8 @@ export class SetupJournal {
         s.state = state;
         s.finishedAt = end;
         s.durationMs = Date.parse(end) - Date.parse(s.startedAt);
-        if (detail) s.detail = detail.slice(0, STEP_DETAIL_MAX);
+        // Head, cause line and tail, as a blocker keeps them: a build log names its cause near the end (review of #2981).
+        if (detail) s.detail = blockerMessage(detail, STEP_DETAIL_MAX);
         await this.save(this.rec);
     }
 

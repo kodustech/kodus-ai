@@ -30,7 +30,7 @@ const LOOP = `How the loop works:
 const SANDBOX = `What the sandbox does that the repository does not show:
 - Paths in a compose file are relative to the repository root, not to the file: Kodus runs the compose project from the root. A \`context: ..\`, or a bind outside the repository, is refused when the project boots.
 - A build RUN step reaches package registries only, through the cell's read-only mirror. A download in a build (curl, wget, a script that fetches a binary) is refused: fetch it when the service starts instead.
-- Never let \`npx --yes <package>\`, \`npm exec\`, \`pnpm dlx\` or \`yarn dlx\` fetch a tool on demand, in a RUN step or a start command: a running service has no package registry. Install the tool in a build RUN step (the project's own dependencies, or \`npm install -g <package>@<version>\`) and call the installed binary.
+- A start command or boot script never fetches a package (\`npx --yes <package>\`, \`npm exec\`, \`pnpm dlx\`, \`yarn dlx\` of a tool not installed): a running service has no package registry. Install the tool in a build RUN step, which reaches the mirror (the project's own dependencies, \`npm install -g <package>@<version>\`, or a pinned \`RUN npx <package>@<version>\` such as turbo prune), and call the installed binary when the service starts.
 - The mirror reaches a build as build args, and a RUN sees one only when its stage declares it with ARG right after its FROM. Kody's own Dockerfiles get them declared for it; in the files you send, declare them yourself in every stage that installs packages:
 ${mirrorArgs()}
   An ARG with no value stays unset, so declaring one never breaks a build that has no mirror.

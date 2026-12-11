@@ -63,15 +63,19 @@ export class RuntimeRunEnqueuer {
         private readonly platforms: RuntimePlatformResolver,
     ) {}
 
+    /**
+     * The platform of the Git connection that serves this repository. Throws NoGitConnectionForRunException when none
+     * does (a retry meets the same connections), and the lookup's own error when it failed (a retry may succeed).
+     */
+    async platformOf(orgTeam: { organizationId: string; teamId: string }, repository: { id: string; name?: string; fullName?: string }): Promise<PlatformType> {
+        const platform = await this.platforms.findTypeIntegration(orgTeam, repositoryHintOf(repository));
+        if (!platform) throw new NoGitConnectionForRunException();
+        return platform;
+    }
+
     async enqueue(request: RuntimeRunRequested): Promise<void> {
         const parsed = RuntimeRunRequestedSchema.parse(request);
-        const platform = await this.platforms.findTypeIntegration(
-            { organizationId: parsed.organizationId, teamId: parsed.teamId },
-            repositoryHintOf(parsed.repository),
-        );
-        if (!platform) {
-            throw new NoGitConnectionForRunException();
-        }
+        const platform = await this.platformOf({ organizationId: parsed.organizationId, teamId: parsed.teamId }, parsed.repository);
         await this.targets.record(runTargetOf(parsed, platform));
         await this.outbox.create(runtimeRunOutboxMessage(parsed, RuntimeEventName.RunRequested, parsed.runId));
     }
