@@ -239,7 +239,7 @@ describe("pull-request conditions", () => {
         render(
             <InstructionsCard agent={withTicket} canEdit onChange={change} />,
         );
-        const input = screen.getByPlaceholderText("PF-, then Enter");
+        const input = screen.getByPlaceholderText("PROJ-, then Enter");
         fireEvent.change(input, { target: { value: "FT-" } });
         fireEvent.blur(input);
         expect(change).toHaveBeenCalledTimes(1);

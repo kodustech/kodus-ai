@@ -134,7 +134,7 @@ it('refuses conditions together with --run-when risk-found', () => {
 
 it('refuses a pull-request condition it cannot match', () => {
     const usage =
-        'Use "<field> <operator> <value>[,<value>…]", e.g. "title-or-description contains PF-" or "label is-one-of bug,hotfix".';
+        'Use "<field> <operator> <value>[,<value>…]", e.g. "title-or-description contains PROJ-" or "label is-one-of bug,hotfix".';
     const cases: [string, string][] = [
         ['title contains', `Invalid --pr-condition 'title contains'. ${usage}`],
         [

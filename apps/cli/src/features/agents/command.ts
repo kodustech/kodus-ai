@@ -181,7 +181,7 @@ function withAgentFieldOptions(command: Command): Command {
         )
         .option(
             '--pr-condition <condition>',
-            'Run only on PRs where "<field> <operator> <values>", e.g. "title-or-description contains PF-" or "label is-one-of bug,hotfix"; fields: title, description, title-or-description, branch, label (repeatable, all must match; replaces the current ones)',
+            'Run only on PRs where "<field> <operator> <values>", e.g. "title-or-description contains PROJ-" or "label is-one-of bug,hotfix"; fields: title, description, title-or-description, branch, label (repeatable, all must match; replaces the current ones)',
             collect,
         )
         .option('--clear-pr-conditions', 'Remove the pull-request conditions')

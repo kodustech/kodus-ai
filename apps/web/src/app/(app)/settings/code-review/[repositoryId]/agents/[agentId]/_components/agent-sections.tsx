@@ -231,9 +231,9 @@ const RunModeField = ({
 };
 
 const VALUE_PLACEHOLDER: Record<CustomAgentPrConditionField, string> = {
-    "title-or-description": "PF-, then Enter",
-    "title": "PF-, then Enter",
-    "description": "PF-, then Enter",
+    "title-or-description": "PROJ-, then Enter",
+    "title": "PROJ-, then Enter",
+    "description": "PROJ-, then Enter",
     "branch": "fix/, then Enter",
     "label": "bug, then Enter",
 };

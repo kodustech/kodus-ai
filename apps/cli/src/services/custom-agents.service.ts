@@ -704,14 +704,14 @@ const PR_CONDITION_FIELDS = [
 ] as const;
 
 /**
- * `--pr-condition "title-or-description contains PF-,PF"`: a field, an
+ * `--pr-condition "title-or-description contains PROJ-,PROJ"`: a field, an
  * operator and comma-separated values. A label takes `is-one-of`; the text
  * fields take `contains` or `starts-with`.
  */
 export function parsePrCondition(raw: string): CustomAgentPrCondition {
     const match = raw.trim().match(/^(\S+)\s+(\S+)\s+(.+)$/);
     const usage =
-        'Use "<field> <operator> <value>[,<value>…]", e.g. "title-or-description contains PF-" or "label is-one-of bug,hotfix".';
+        'Use "<field> <operator> <value>[,<value>…]", e.g. "title-or-description contains PROJ-" or "label is-one-of bug,hotfix".';
     if (!match) {
         throw new CommandError(
             'INVALID_INPUT',
