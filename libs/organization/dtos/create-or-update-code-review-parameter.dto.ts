@@ -46,6 +46,9 @@ import {
     CLI_SECRET_ENV_PATTERN,
     CodeReviewVersion,
     CUSTOM_AGENT_LIMITS,
+    CustomAgentPrCondition,
+    customAgentPrConditionSchema,
+    CUSTOM_AGENT_RUN_MODE_CONFLICT,
     GroupingModeSuggestions,
     KNOWLEDGE_MAIN_REVIEW_TARGET,
     KNOWLEDGE_REF_PATTERN,
@@ -760,7 +763,39 @@ class CustomAgentConfigDto {
 
     @IsOptional()
     @IsIn(['always', 'risk-found'])
+    // One run mode of three (#2974): every PR, PRs that meet conditions, or
+    // PRs with confirmed risk. Conditions and risk don't combine.
+    @ValidateBy({
+        name: 'runWhenWithoutPrConditions',
+        validator: {
+            validate: (runWhen: unknown, args) =>
+                runWhen !== 'risk-found' ||
+                !(args?.object as CustomAgentConfigDto | undefined)
+                    ?.prConditions?.length,
+            defaultMessage: () => CUSTOM_AGENT_RUN_MODE_CONFLICT,
+        },
+    })
     runWhen?: 'always' | 'risk-found';
+
+    @ValidateIf((_, value) => value !== undefined)
+    @IsArray()
+    @ArrayMaxSize(CUSTOM_AGENT_LIMITS.maxPrConditions)
+    @Type(() => Object)
+    @ValidateBy({
+        name: 'customAgentPrConditions',
+        validator: {
+            validate: (value: unknown) =>
+                Array.isArray(value) &&
+                value.every(
+                    (condition) =>
+                        customAgentPrConditionSchema.safeParse(condition)
+                            .success,
+                ),
+            defaultMessage: () =>
+                'Each pull-request condition needs a field, a matching operator (label: is-one-of; title, description, branch: contains or starts-with) and 1 to 20 non-blank values of at most 200 characters.',
+        },
+    })
+    prConditions?: CustomAgentPrCondition[];
 
     @IsString()
     @MaxLength(CUSTOM_AGENT_LIMITS.maxInstructionsLength)
@@ -877,7 +912,12 @@ class KnowledgeItemDto {
     linkedTo: KnowledgeItem['linkedTo'];
 }
 
-export const RUNTIME_POLICY_MODES = ['off', 'manual', 'risk', 'automatic'] as const;
+export const RUNTIME_POLICY_MODES = [
+    'off',
+    'manual',
+    'risk',
+    'automatic',
+] as const;
 export const RUNTIME_RISK_FALLBACKS = ['off', 'manual'] as const;
 
 export class RuntimePolicyDto {

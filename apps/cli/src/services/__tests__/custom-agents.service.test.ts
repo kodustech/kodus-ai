@@ -78,6 +78,89 @@ it('preserves a saved risk trigger when editing an unrelated field', () => {
     );
 });
 
+it('sets, keeps and clears pull-request conditions (#2974)', () => {
+    const saved = agent();
+    const withTicket = prepareAgentForSave(
+        applyAgentInput(saved, {
+            prConditions: [
+                'title-or-description contains PF-, PF',
+                'label IS-ONE-OF bug,hotfix',
+            ],
+        }),
+    );
+    expect(withTicket.prConditions).toEqual([
+        {
+            field: 'title-or-description',
+            operator: 'contains',
+            values: ['PF-', 'PF'],
+        },
+        { field: 'label', operator: 'is-one-of', values: ['bug', 'hotfix'] },
+    ]);
+    // Editing another field keeps the conditions a web save wrote.
+    expect(
+        prepareAgentForSave(
+            applyAgentInput(withTicket, { instructions: 'Updated' }),
+        ).prConditions,
+    ).toEqual(withTicket.prConditions);
+    expect(
+        prepareAgentForSave(
+            applyAgentInput(withTicket, { clearPrConditions: true }),
+        ),
+    ).not.toHaveProperty('prConditions');
+});
+
+it('refuses conditions together with --run-when risk-found', () => {
+    const message =
+        'An agent runs on pull requests that meet its conditions or when risk is found, not both. Pass --clear-pr-conditions or --run-when always.';
+    expect(() =>
+        applyAgentInput(agent(), {
+            runWhen: 'risk-found',
+            prConditions: ['title contains PF-'],
+        }),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_INPUT', message }));
+    const ticketAgent = applyAgentInput(agent(), {
+        prConditions: ['title contains PF-'],
+    });
+    expect(() =>
+        applyAgentInput(ticketAgent, { runWhen: 'risk-found' }),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_INPUT', message }));
+    expect(
+        applyAgentInput(ticketAgent, {
+            runWhen: 'risk-found',
+            clearPrConditions: true,
+        }),
+    ).toEqual(agent({ runWhen: 'risk-found' }));
+});
+
+it('refuses a pull-request condition it cannot match', () => {
+    const usage =
+        'Use "<field> <operator> <value>[,<value>…]", e.g. "title-or-description contains PROJ-" or "label is-one-of bug,hotfix".';
+    const cases: [string, string][] = [
+        ['title contains', `Invalid --pr-condition 'title contains'. ${usage}`],
+        [
+            'author contains x',
+            "Invalid --pr-condition field 'author'. Use one of: title, description, title-or-description, branch, label.",
+        ],
+        [
+            'label contains bug',
+            "Invalid --pr-condition operator for label 'contains'. Use one of: is-one-of.",
+        ],
+        [
+            'branch is-one-of fix/',
+            "Invalid --pr-condition operator for branch 'is-one-of'. Use one of: contains, starts-with.",
+        ],
+        [
+            'title contains ,',
+            `Invalid --pr-condition 'title contains ,': no value. ${usage}`,
+        ],
+    ];
+    for (const [raw, message] of cases) {
+        expect(() => applyAgentInput(agent(), { prConditions: [raw] })).toThrow(
+            expect.objectContaining({ code: 'INVALID_INPUT', message }),
+        );
+    }
+});
+
 function config(): FormattedCodeReviewParameter {
     return {
         configValue: {

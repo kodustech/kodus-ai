@@ -114,6 +114,41 @@ describe('ReviewOrchestratorService — custom agents', () => {
         },
     );
 
+    it('skips an agent whose pull-request conditions fail, and runs it on a matching PR (#2974)', async () => {
+        const ticketAgent = agentConfig({
+            prConditions: [
+                {
+                    field: 'title-or-description',
+                    operator: 'contains',
+                    values: ['PF-'],
+                },
+            ],
+        });
+        const skipped = setup();
+        const result = await skipped.service.execute(
+            inputFor({
+                customAgents: [ticketAgent],
+                pullRequest: { title: 'Refactor ledger', body: '' },
+            }),
+        );
+        expect(skipped.factory.create).not.toHaveBeenCalled();
+        expect(result.customAgentRuns).toEqual([
+            expect.objectContaining({
+                status: 'pr-condition-not-met',
+                reason: 'condition 1: title-or-description contains',
+            }),
+        ]);
+
+        const ran = setup();
+        await ran.service.execute(
+            inputFor({
+                customAgents: [ticketAgent],
+                pullRequest: { title: 'Fix rounding', body: 'Closes PF-42' },
+            }),
+        );
+        expect(ran.factory.create).toHaveBeenCalledTimes(1);
+    });
+
     it('passes the one shared risk result as context to an eligible agent', async () => {
         const { service, customCalls } = setup();
         const riskAssessment = {

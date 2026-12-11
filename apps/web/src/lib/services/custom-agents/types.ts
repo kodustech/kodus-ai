@@ -47,8 +47,23 @@ export type CustomAgentPresentation = {
     writing?: string;
 };
 
+/** Mirrors customAgentPrConditionSchema on the backend (#2974). */
+export type CustomAgentPrConditionField =
+    "title" | "description" | "title-or-description" | "branch" | "label";
+
+export type CustomAgentPrConditionOperator =
+    "contains" | "starts-with" | "is-one-of";
+
+export type CustomAgentPrCondition = {
+    field: CustomAgentPrConditionField;
+    operator: CustomAgentPrConditionOperator;
+    values: string[];
+};
+
 export type CustomAgent = {
     runWhen?: "always" | "risk-found";
+    /** Pull-request metadata the agent requires; every condition must match. */
+    prConditions?: CustomAgentPrCondition[];
     id: string;
     name: string;
     enabled: boolean;

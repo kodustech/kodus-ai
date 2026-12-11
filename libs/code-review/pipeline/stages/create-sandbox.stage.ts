@@ -380,6 +380,7 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
             agents: context.codeReviewConfig?.customAgents,
             onlyCustomAgent: context.onlyCustomAgent,
             riskAssessment: context.riskAssessment,
+            pullRequest: context.pullRequest,
             changedFiles: (context.changedFiles ?? [])
                 .map((file) => file?.filename)
                 .filter(Boolean),
@@ -406,6 +407,7 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
             context.codeReviewConfig?.customAgents,
             context.onlyCustomAgent,
             context.riskAssessment,
+            context.pullRequest,
         );
         if (
             !agents.some(
@@ -432,6 +434,7 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
                 agents,
                 onlyCustomAgent: context.onlyCustomAgent,
                 riskAssessment: context.riskAssessment,
+                pullRequest: context.pullRequest,
                 skipReason,
                 changedFiles: (context.changedFiles ?? [])
                     .map((file) => file?.filename)

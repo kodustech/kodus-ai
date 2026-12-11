@@ -11,7 +11,7 @@ import { CodeReviewPipelineContext } from '../context/code-review-pipeline.conte
 import { ValidateConfigStage } from './validate-config.stage';
 import {
     customAgentCandidates,
-    customAgentRiskSkipReason,
+    customAgentSkipReason,
 } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 
 @Injectable()
@@ -40,12 +40,13 @@ export class ResolveRiskRoutingStage extends BasePipelineStage<CodeReviewPipelin
             routed.codeReviewConfig?.customAgents,
             routed.onlyCustomAgent,
         ).flatMap((agent) => {
-            const reason = customAgentRiskSkipReason(
+            const skip = customAgentSkipReason(
                 agent,
                 routed.riskAssessment,
+                routed.pullRequest,
                 routed.onlyCustomAgent,
             );
-            return reason ? [{ id: agent.id, reason }] : [];
+            return skip ? [{ id: agent.id, reason: skip.reason }] : [];
         });
 
         await this.maybeTriggerRiskRuntime(routed);

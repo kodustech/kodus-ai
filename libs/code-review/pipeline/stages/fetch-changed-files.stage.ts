@@ -146,9 +146,10 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
             return this.updateContext(context, (draft) => {
                 draft.statusInfo = {
                     status: AutomationStatus.SKIPPED,
-                    message: context.customAgentRiskSkips?.length
-                        ? `${message} Risk-conditioned agents require confirmed PR risk.`
-                        : message,
+                    message: withConditionSkipNote(
+                        message,
+                        context.customAgentRiskSkips,
+                    ),
                 };
                 draft.ignoredFiles = ignoredList?.map((f) => f.filename) || [];
                 draft.ignoredFileChanges =
@@ -459,4 +460,18 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
             total_lines_changed: totalAdditions + totalDeletions,
         };
     }
+}
+
+/** The skip message, noting which run conditions kept custom agents out. */
+function withConditionSkipNote(
+    message: string | undefined,
+    skips: ReadonlyArray<{ reason: string }> | undefined,
+): string | undefined {
+    const notes = [
+        skips?.some((skip) => skip.reason.startsWith('risk-')) &&
+            'Risk-conditioned agents require confirmed PR risk.',
+        skips?.some((skip) => skip.reason.startsWith('condition ')) &&
+            'Some agents run only on pull requests matching their conditions.',
+    ].filter(Boolean);
+    return notes.length ? [message, ...notes].filter(Boolean).join(' ') : message;
 }

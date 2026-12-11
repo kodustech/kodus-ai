@@ -93,3 +93,4 @@ A finding below the minimum severity, or over **Max comments per pull request**,
 - Use **One PR comment** for agents whose findings read better together, such as a coverage report.
 - Use **Suggested fix: Never** when a fix would be a guess, such as an architecture move.
 - Set **Run automatically** to **When risk is found** for an agent that is slow or only matters on risky changes. It needs [Risk assessment](/en/how_to_use/code_review/configs/risk) on, and `@kody -v <name>` still runs it on demand.
+- Set **Run automatically** to **Pull requests that meet conditions** for an agent written for one kind of pull request, such as a bug fix that names its ticket (title or description contains `PROJ-`) or a pull request labeled `bug`. It doesn't start on the others.

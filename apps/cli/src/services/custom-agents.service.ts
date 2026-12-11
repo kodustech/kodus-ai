@@ -4,6 +4,7 @@ import type {
     CliToolConfig,
     CliToolSecret,
     CustomAgent,
+    CustomAgentPrCondition,
     CustomAgentSeverity,
     CustomAgentStatus,
     CustomAgentTryTrace,
@@ -205,6 +206,11 @@ export type AgentInput = {
     /** Partial agent fields read from a JSON file, applied before the flags. */
     fromJson?: Partial<CustomAgent>;
     runWhen?: string;
+    /** `--pr-condition` values, `<field> <operator> <value>[,<value>…]`;
+     *  given, they replace the agent's conditions. */
+    prConditions?: string[];
+    /** `--clear-pr-conditions`: run on every PR the other conditions allow. */
+    clearPrConditions?: boolean;
     linkSkills?: string[];
     linkDocs?: string[];
     linkSpecs?: string[];
@@ -620,6 +626,11 @@ export function prepareAgentForSave(agent: CustomAgent): CustomAgent {
         enabled: agent.enabled === true,
         instructions: agent.instructions ?? '',
         ...(agent.runWhen !== undefined && { runWhen: agent.runWhen }),
+        ...(agent.prConditions?.length && {
+            prConditions: agent.prConditions.map(
+                ({ field, operator, values }) => ({ field, operator, values }),
+            ),
+        }),
         scope: {
             ...(include?.length && { include }),
             ...(exclude?.length && { exclude }),
@@ -684,6 +695,55 @@ function oneOf<T extends string>(
     return normalized;
 }
 
+const PR_CONDITION_FIELDS = [
+    'title',
+    'description',
+    'title-or-description',
+    'branch',
+    'label',
+] as const;
+
+/**
+ * `--pr-condition "title-or-description contains PROJ-,PROJ"`: a field, an
+ * operator and comma-separated values. A label takes `is-one-of`; the text
+ * fields take `contains` or `starts-with`.
+ */
+export function parsePrCondition(raw: string): CustomAgentPrCondition {
+    const match = raw.trim().match(/^(\S+)\s+(\S+)\s+(.+)$/);
+    const usage =
+        'Use "<field> <operator> <value>[,<value>…]", e.g. "title-or-description contains PROJ-" or "label is-one-of bug,hotfix".';
+    if (!match) {
+        throw new CommandError(
+            'INVALID_INPUT',
+            `Invalid --pr-condition '${raw}'. ${usage}`,
+        );
+    }
+    const field = oneOf(match[1], PR_CONDITION_FIELDS, '--pr-condition field')!;
+    const operator = oneOf(
+        match[2],
+        field === 'label'
+            ? (['is-one-of'] as const)
+            : (['contains', 'starts-with'] as const),
+        `--pr-condition operator for ${field}`,
+    )!;
+    const values = match[3]
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean);
+    if (!values.length) {
+        throw new CommandError(
+            'INVALID_INPUT',
+            `Invalid --pr-condition '${raw}': no value. ${usage}`,
+        );
+    }
+    return { field, operator, values };
+}
+
+/** One line per condition, as `kodus agents` prints them. */
+export function prConditionLine(condition: CustomAgentPrCondition): string {
+    return `${condition.field} ${condition.operator} ${condition.values.join(', ')}`;
+}
+
 function parseMaxComments(
     value: number | string | undefined,
 ): number | undefined {
@@ -740,6 +800,18 @@ export function applyAgentInput(
             input.runWhen ?? agent.runWhen,
             ['always', 'risk-found'] as const,
             '--run-when',
+        );
+    }
+    if (input.clearPrConditions) {
+        delete agent.prConditions;
+    }
+    if (input.prConditions !== undefined) {
+        agent.prConditions = input.prConditions.map(parsePrCondition);
+    }
+    if (agent.runWhen === 'risk-found' && agent.prConditions?.length) {
+        throw new CommandError(
+            'INVALID_INPUT',
+            'An agent runs on pull requests that meet its conditions or when risk is found, not both. Pass --clear-pr-conditions or --run-when always.',
         );
     }
     if (input.include !== undefined) {

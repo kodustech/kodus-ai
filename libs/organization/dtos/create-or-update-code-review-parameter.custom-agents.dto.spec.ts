@@ -1,8 +1,13 @@
 import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
-import { validate } from 'class-validator';
+import { validate, ValidationError } from 'class-validator';
 
-import { CUSTOM_AGENT_LIMITS } from '@libs/core/infrastructure/config/types/general/codeReview.type';
+import {
+    CUSTOM_AGENT_LIMITS,
+    CUSTOM_AGENT_RUN_MODE_CONFLICT,
+    customAgentConfigSchema,
+    customAgentPrConditionSchema,
+} from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
 import { CreateOrUpdateCodeReviewParameterDto } from './create-or-update-code-review-parameter.dto';
 
@@ -44,6 +49,34 @@ const validateConfig = async (configValue: Record<string, unknown>) => {
     return JSON.stringify(errors);
 };
 
+/** Every constraint that failed, with the path of the property it failed on. */
+const failedConstraints = (
+    errors: ValidationError[],
+    parent = '',
+): { path: string; constraints: Record<string, string> }[] =>
+    errors.flatMap((error) => {
+        const path = parent ? `${parent}.${error.property}` : error.property;
+        return [
+            ...(error.constraints
+                ? [{ path, constraints: error.constraints }]
+                : []),
+            ...failedConstraints(error.children ?? [], path),
+        ];
+    });
+
+const prConditionErrors = async (condition: Record<string, unknown>) =>
+    failedConstraints(
+        await validate(
+            plainToInstance(CreateOrUpdateCodeReviewParameterDto, {
+                organizationAndTeamData: { teamId: 'team-1' },
+                configValue: {
+                    customAgents: [agent({ prConditions: [condition] })],
+                },
+            }),
+            { whitelist: true, forbidNonWhitelisted: true },
+        ),
+    );
+
 describe('CreateOrUpdateCodeReviewParameterDto — custom agents', () => {
     it('accepts an agent without a presentation mode', async () => {
         expect(await validateConfig({ customAgents: [agent()] })).toBe('[]');
@@ -67,6 +100,133 @@ describe('CreateOrUpdateCodeReviewParameterDto — custom agents', () => {
                 ],
             }),
         ).toContain('astGrepConfig');
+    });
+
+    it('accepts pull-request conditions and refuses ones that cannot match (#2974)', async () => {
+        const ok = [
+            {
+                field: 'title-or-description',
+                operator: 'contains',
+                values: ['PF-'],
+            },
+            { field: 'label', operator: 'is-one-of', values: ['bug'] },
+        ];
+        expect(
+            await validateConfig({
+                customAgents: [agent({ prConditions: ok })],
+            }),
+        ).toBe('[]');
+        const message =
+            'Each pull-request condition needs a field, a matching operator (label: is-one-of; title, description, branch: contains or starts-with) and 1 to 20 non-blank values of at most 200 characters.';
+        // Each case is refused by the DTO with the one message, and the
+        // schema says which rule caught it.
+        const cases: [Record<string, unknown>, string, string][] = [
+            [
+                { field: 'label', operator: 'contains', values: ['bug'] },
+                'operator',
+                'A label condition uses "is-one-of"',
+            ],
+            [
+                { field: 'branch', operator: 'is-one-of', values: ['fix/'] },
+                'operator',
+                'A branch condition uses "contains" or "starts-with"',
+            ],
+            [
+                { field: 'title', operator: 'contains', values: [] },
+                'values',
+                'Too small: expected array to have >=1 items',
+            ],
+            [
+                { field: 'title', operator: 'contains', values: ['  '] },
+                'values.0',
+                'A condition value cannot be blank',
+            ],
+            [
+                {
+                    field: 'title',
+                    operator: 'contains',
+                    values: ['a'],
+                    junk: 'x'.repeat(1000),
+                },
+                '',
+                'Unrecognized key: "junk"',
+            ],
+            [
+                { field: 'author', operator: 'contains', values: ['x'] },
+                'field',
+                'Invalid option: expected one of "title"|"description"|"title-or-description"|"branch"|"label"',
+            ],
+        ];
+        for (const [bad, path, problem] of cases) {
+            expect(await prConditionErrors(bad)).toEqual([
+                {
+                    path: 'configValue.customAgents.0.prConditions',
+                    constraints: { customAgentPrConditions: message },
+                },
+            ]);
+            const issues =
+                customAgentPrConditionSchema.safeParse(bad).error?.issues;
+            expect(
+                issues?.map((issue) => [issue.path.join('.'), issue.message]),
+            ).toEqual([[path, problem]]);
+        }
+    });
+
+    it('refuses conditions on an agent that runs when risk is found (#2974)', async () => {
+        const ticket = [
+            {
+                field: 'title-or-description',
+                operator: 'contains',
+                values: ['PF-'],
+            },
+        ];
+        const errors = failedConstraints(
+            await validate(
+                plainToInstance(CreateOrUpdateCodeReviewParameterDto, {
+                    organizationAndTeamData: { teamId: 'team-1' },
+                    configValue: {
+                        customAgents: [
+                            agent({
+                                runWhen: 'risk-found',
+                                prConditions: ticket,
+                            }),
+                        ],
+                    },
+                }),
+                { whitelist: true, forbidNonWhitelisted: true },
+            ),
+        );
+        expect(errors).toEqual([
+            {
+                path: 'configValue.customAgents.0.runWhen',
+                constraints: {
+                    runWhenWithoutPrConditions:
+                        'An agent runs on pull requests that meet its conditions or when risk is found, not both. Remove the conditions or set runWhen to "always".',
+                },
+            },
+        ]);
+        expect(
+            await validateConfig({
+                customAgents: [
+                    agent({ runWhen: 'always', prConditions: ticket }),
+                    agent({
+                        id: 'agent-risk',
+                        name: 'Risk',
+                        runWhen: 'risk-found',
+                    }),
+                ],
+            }),
+        ).toBe('[]');
+        // The agent schema holds the same rule, for configs that skip the DTO.
+        const both = customAgentConfigSchema.safeParse(
+            agent({ runWhen: 'risk-found', prConditions: ticket }),
+        );
+        expect(
+            both.error?.issues.map((issue) => [
+                issue.path.join('.'),
+                issue.message,
+            ]),
+        ).toEqual([['runWhen', CUSTOM_AGENT_RUN_MODE_CONFLICT]]);
     });
 
     it('refuses the retired shadow mode', async () => {

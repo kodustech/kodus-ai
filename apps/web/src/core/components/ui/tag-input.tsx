@@ -44,6 +44,11 @@ interface TagInputProps {
     maxLength?: number;
     /** Treat "WIP" as a duplicate of "wip", for fields matched without case. */
     caseInsensitive?: boolean;
+    /**
+     * Add the typed text when the input loses focus, so a value typed and
+     * followed by a click on Save is kept instead of dropped.
+     */
+    commitOnBlur?: boolean;
     onTagsChange: (tags: string[]) => void;
     placeholder?: string;
 }
@@ -56,6 +61,7 @@ const TagInput: React.FC<TagInputProps> = ({
     maxTags,
     maxLength = DEFAULT_MAX_LENGTH,
     caseInsensitive = false,
+    commitOnBlur = false,
     placeholder = "Press Enter to add a new value",
 }) => {
     const [inputValue, setInputValue] = useState("");
@@ -110,6 +116,9 @@ const TagInput: React.FC<TagInputProps> = ({
                     onChange={(e) => {
                         setInputValue(e.target.value);
                         setError(null);
+                    }}
+                    onBlur={() => {
+                        if (commitOnBlur) addTag(inputValue);
                     }}
                     onKeyDown={(e) => {
                         if (e.key === "Enter") {

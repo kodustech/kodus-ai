@@ -40,12 +40,22 @@ export type CustomAgentPresentation = {
     writing?: string;
 };
 
+/** Mirrors customAgentPrConditionSchema in the API (#2974). */
+export type CustomAgentPrCondition = {
+    field:
+        'title' | 'description' | 'title-or-description' | 'branch' | 'label';
+    operator: 'contains' | 'starts-with' | 'is-one-of';
+    values: string[];
+};
+
 export type CustomAgent = {
     id: string;
     name: string;
     enabled: boolean;
     instructions: string;
     runWhen?: 'always' | 'risk-found';
+    /** Pull-request metadata the agent requires; every condition must match. */
+    prConditions?: CustomAgentPrCondition[];
     scope: { include?: string[]; exclude?: string[] };
     tools: {
         astGrepConfig?: string;

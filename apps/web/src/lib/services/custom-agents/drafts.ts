@@ -3,6 +3,9 @@ import {
     type CliToolConfig,
     type CliToolSecret,
     type CustomAgent,
+    type CustomAgentPrCondition,
+    type CustomAgentPrConditionField,
+    type CustomAgentPrConditionOperator,
     type CustomAgentResolveReport,
     type CustomAgentStatus,
     type KnowledgeCandidate,
@@ -20,7 +23,98 @@ export const CUSTOM_AGENT_LIMITS = {
     maxDocTokens: 20000,
     maxInstructionsLength: 8000,
     maxWritingLength: 2000,
+    maxPrConditions: 10,
+    maxPrConditionValues: 20,
+    maxPrConditionValueLength: 200,
 } as const;
+
+/** The PR fields a condition can read, in the order the picker lists them. */
+export const PR_CONDITION_FIELDS: Array<{
+    value: CustomAgentPrConditionField;
+    label: string;
+}> = [
+    { value: "title-or-description", label: "Title or description" },
+    { value: "title", label: "Title" },
+    { value: "description", label: "Description" },
+    { value: "branch", label: "Branch" },
+    { value: "label", label: "Label" },
+];
+
+/** The operators a field allows; a label is matched whole. */
+export const prConditionOperators = (
+    field: CustomAgentPrConditionField,
+): Array<{ value: CustomAgentPrConditionOperator; label: string }> =>
+    field === "label"
+        ? [{ value: "is-one-of", label: "is one of" }]
+        : [
+              { value: "contains", label: "contains" },
+              { value: "starts-with", label: "starts with" },
+          ];
+
+/** A new condition: the ticket case, the commonest one. */
+export const newPrCondition = (): CustomAgentPrCondition => ({
+    field: "title-or-description",
+    operator: "contains",
+    values: [],
+});
+
+/** A condition moved to another field, keeping its operator when allowed. */
+export const withPrConditionField = (
+    condition: CustomAgentPrCondition,
+    field: CustomAgentPrConditionField,
+): CustomAgentPrCondition => {
+    const allowed = prConditionOperators(field).map((option) => option.value);
+    return {
+        ...condition,
+        field,
+        operator: allowed.includes(condition.operator)
+            ? condition.operator
+            : allowed[0],
+    };
+};
+
+/**
+ * When an agent runs on its own, one choice of three: on every pull request
+ * that changes its files, only on pull requests that meet its conditions,
+ * or only when risk is found. Conditions and risk don't combine.
+ */
+export type CustomAgentRunMode = "every" | "conditions" | "risk";
+
+export const agentRunMode = (
+    agent: Pick<CustomAgent, "runWhen" | "prConditions">,
+): CustomAgentRunMode =>
+    agent.runWhen === "risk-found"
+        ? "risk"
+        : agent.prConditions?.length
+          ? "conditions"
+          : "every";
+
+/** The agent set to a run mode; picking conditions starts the first one. */
+export const withRunMode = (
+    agent: CustomAgent,
+    mode: CustomAgentRunMode,
+): CustomAgent => {
+    const { prConditions, runWhen: _, ...rest } = agent;
+    if (mode === "risk") return { ...rest, runWhen: "risk-found" };
+    if (mode === "every") return { ...rest, runWhen: "always" };
+    return {
+        ...rest,
+        runWhen: "always",
+        prConditions: prConditions?.length ? prConditions : [newPrCondition()],
+    };
+};
+
+/** Why the conditions can't be saved: one has no value yet. */
+export const prConditionsError = (
+    agent: Pick<CustomAgent, "prConditions">,
+): string | null => {
+    const empty = (agent.prConditions ?? []).findIndex(
+        (condition) => !condition.values.some((value) => value.trim()),
+    );
+    return empty < 0
+        ? null
+        : `Condition ${empty + 1} needs at least one value, or remove it.`;
+};
 
 /**
  * Mirrors `astGrepRulesPath` on the backend: a single line naming a

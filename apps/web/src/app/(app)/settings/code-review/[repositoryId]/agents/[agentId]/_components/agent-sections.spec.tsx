@@ -49,11 +49,14 @@ const agent: CustomAgent = {
 };
 
 describe("InstructionsCard", () => {
-    it("defaults existing agents to every matching PR and saves only the new run condition", () => {
+    it("defaults existing agents to every pull request and saves only the new run mode", () => {
         const change = jest.fn();
         render(<InstructionsCard agent={agent} canEdit onChange={change} />);
+        expect(
+            screen.getByRole("radio", { name: /^Every pull request/ }),
+        ).toHaveAttribute("aria-checked", "true");
         fireEvent.click(
-            screen.getByRole("button", { name: "When risk is found" }),
+            screen.getByRole("radio", { name: /^When risk is found/ }),
         );
         expect(change.mock.calls[0][0](agent)).toEqual({
             ...agent,
@@ -61,7 +64,7 @@ describe("InstructionsCard", () => {
         });
     });
 
-    it("shows the risk requirement and keeps inherited settings read-only", () => {
+    it("keeps the run mode read-only for inherited settings", () => {
         render(
             <InstructionsCard
                 agent={{ ...agent, runWhen: "risk-found" }}
@@ -70,12 +73,10 @@ describe("InstructionsCard", () => {
             />,
         );
         expect(
-            screen.getByText(
-                "Requires confirmed PR risk. Manual commands still run.",
-            ),
-        ).toBeInTheDocument();
+            screen.getByRole("radio", { name: /^When risk is found/ }),
+        ).toHaveAttribute("aria-checked", "true");
         expect(
-            screen.getByRole("button", { name: "When risk is found" }),
+            screen.getByRole("radio", { name: /^Every pull request/ }),
         ).toBeDisabled();
     });
     it("shows a name error inline and marks the field invalid", () => {
@@ -113,6 +114,147 @@ const renderFiles = (scope: CustomAgent["scope"]) =>
             skillsHref="/settings/code-review/repo-1/skills"
         />,
     );
+
+describe("pull-request conditions", () => {
+    const withTicket: CustomAgent = {
+        ...agent,
+        runWhen: "always",
+        prConditions: [
+            {
+                field: "title-or-description",
+                operator: "contains",
+                values: ["PF-"],
+            },
+        ],
+    };
+
+    it("starts one condition when the conditions mode is picked, and drops them when it is left", () => {
+        const change = jest.fn();
+        render(<InstructionsCard agent={agent} canEdit onChange={change} />);
+        fireEvent.click(
+            screen.getByRole("radio", {
+                name: /^Pull requests that meet conditions/,
+            }),
+        );
+        expect(change.mock.calls[0][0](agent)).toEqual({
+            ...agent,
+            runWhen: "always",
+            prConditions: [
+                {
+                    field: "title-or-description",
+                    operator: "contains",
+                    values: [],
+                },
+            ],
+        });
+
+        change.mockClear();
+        render(
+            <InstructionsCard agent={withTicket} canEdit onChange={change} />,
+        );
+        fireEvent.click(
+            screen.getAllByRole("radio", { name: /^When risk is found/ })[1],
+        );
+        expect(change.mock.calls[0][0](withTicket)).toEqual({
+            ...agent,
+            runWhen: "risk-found",
+        });
+    });
+
+    it("shows the builder only in the conditions mode", () => {
+        render(<InstructionsCard agent={agent} canEdit onChange={jest.fn()} />);
+        expect(screen.queryByTestId("agent-pr-condition")).toBeNull();
+    });
+
+    it("names the condition that still needs a value, and offers no remove for the only one", () => {
+        render(
+            <InstructionsCard
+                agent={{
+                    ...agent,
+                    prConditions: [
+                        { field: "label", operator: "is-one-of", values: [] },
+                    ],
+                }}
+                canEdit
+                onChange={jest.fn()}
+            />,
+        );
+        expect(screen.getByRole("alert").textContent).toBe(
+            "Condition 1 needs at least one value, or remove it.",
+        );
+        // The only condition is not removable: leaving the mode removes it.
+        expect(
+            screen.queryByRole("button", { name: "Remove condition 1" }),
+        ).toBeNull();
+    });
+
+    it("adds a condition below the others and removes one of several", () => {
+        const change = jest.fn();
+        render(
+            <InstructionsCard agent={withTicket} canEdit onChange={change} />,
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Add condition" }));
+        const twoConditions = change.mock.calls[0][0](withTicket);
+        expect(twoConditions.prConditions).toEqual([
+            ...withTicket.prConditions!,
+            { field: "title-or-description", operator: "contains", values: [] },
+        ]);
+
+        change.mockClear();
+        render(
+            <InstructionsCard
+                agent={twoConditions}
+                canEdit
+                onChange={change}
+            />,
+        );
+        expect(screen.getByText("and")).toBeInTheDocument();
+        fireEvent.click(
+            screen.getByRole("button", { name: "Remove condition 2" }),
+        );
+        expect(change.mock.calls[0][0](twoConditions)).toEqual(withTicket);
+    });
+
+    it("lists the values of an existing condition", () => {
+        render(
+            <InstructionsCard
+                agent={withTicket}
+                canEdit
+                onChange={jest.fn()}
+            />,
+        );
+        expect(screen.getAllByTestId("agent-pr-condition")).toHaveLength(1);
+        expect(
+            screen.getByRole("button", { name: "Remove PF-" }).textContent,
+        ).toBe("PF-");
+        expect(
+            screen.getByText(
+                "All conditions must match; a value matches where a word starts, ignoring case. Description reads what the author wrote; once the PR summary replaces it, only ticket lines are left. Bitbucket has no labels.",
+            ),
+        ).toBeInTheDocument();
+    });
+
+    it("keeps a value typed without Enter when the field loses focus, as clicking Save does", () => {
+        const change = jest.fn();
+        render(
+            <InstructionsCard agent={withTicket} canEdit onChange={change} />,
+        );
+        const input = screen.getByPlaceholderText("PROJ-, then Enter");
+        fireEvent.change(input, { target: { value: "FT-" } });
+        fireEvent.blur(input);
+        expect(change).toHaveBeenCalledTimes(1);
+        expect(change.mock.calls[0][0](withTicket)).toEqual({
+            ...withTicket,
+            prConditions: [
+                {
+                    field: "title-or-description",
+                    operator: "contains",
+                    values: ["PF-", "FT-"],
+                },
+            ],
+        });
+    });
+});
 
 describe("FilesAndKnowledge", () => {
     it("explains that brackets and parentheses also match literally", () => {
