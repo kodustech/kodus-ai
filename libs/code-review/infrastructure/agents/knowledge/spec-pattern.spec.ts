@@ -163,6 +163,19 @@ describe('a spec belongs to the pull request', () => {
         ).toBe(false);
     });
 
+    it('stays linear on a long description the author wrote to be slow', () => {
+        for (const text of [
+            '/openspec/changes/add-refundsX'.repeat(2000),
+            `https://h/${'a/openspec/changes/add-refundsX/'.repeat(2100)}`,
+        ]) {
+            const started = performance.now();
+            expect(specBelongsToPullRequest(SPEC, OPENSPEC, pr([], text))).toBe(
+                false,
+            );
+            expect(performance.now() - started).toBeLessThan(100);
+        }
+    });
+
     it('reads the rest of the description when a link does not decode', () => {
         expect(
             specBelongsToPullRequest(

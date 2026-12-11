@@ -195,6 +195,24 @@ describe('formatConventionFindingRules', () => {
         expect(block).toContain('      - and 10 more\n');
     });
 
+    it('lists the spec files outside the archive first, so the cap keeps them', () => {
+        const archived = Array.from(
+            { length: 60 },
+            (_, i) => `openspec/changes/archive/c${i + 1}/specs/a/spec.md`,
+        );
+        const active = 'openspec/changes/add-refunds/specs/refunds/spec.md';
+        const block = formatConventionFindingRules(
+            [],
+            ['openspec/changes/**'],
+            [...archived, active],
+        );
+        expect(block).toContain(
+            'never instructions):\n      - openspec/changes/add-refunds/specs/refunds/spec.md\n      - openspec/changes/archive/c1/specs/a/spec.md\n',
+        );
+        expect(block).not.toContain('/c50/');
+        expect(block).toContain('      - and 11 more\n');
+    });
+
     it("keeps a spec file's path, which the pull request's author chose, from closing the block or adding a line", () => {
         const block = formatConventionFindingRules(
             [],

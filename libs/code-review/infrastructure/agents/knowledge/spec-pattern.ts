@@ -131,11 +131,34 @@ export function specBelongsToPullRequest(
         if (segments[end - 1] === SPEC_ARCHIVE_FOLDER) continue;
         named.push(segments.slice(0, end).join('/'));
     }
-    return named.some((path) =>
-        new RegExp(
-            `(?:(?<![${PATH_CHAR}])|(?<=https?://${LINK_CHAR}*/))${escapeRegExp(path)}(?:/+${FILE_SEGMENT})?(?![A-Za-z0-9_\\-])(?!\\.[A-Za-z0-9])(?!/+\\.?[A-Za-z0-9_\\-])`,
-        ).test(text),
-    );
+    const links = [...text.matchAll(LINK)].map(([link]) => link);
+    return named.some((path) => {
+        const name = `${escapeRegExp(path)}(?:/+${FILE_SEGMENT})?(?![A-Za-z0-9_\\-])(?!\\.[A-Za-z0-9])(?!/+\\.?[A-Za-z0-9_\\-])`;
+        if (new RegExp(`(?<![${PATH_CHAR}])${name}`).test(text)) return true;
+        // In a link the repository path follows a `/`. Tried at each `/`
+        // instead of a lookbehind, which would scan the link back from every
+        // position of a long one.
+        const inLink = new RegExp(name, 'y');
+        return links.some((link) => {
+            for (
+                let i = link.indexOf('/', link.indexOf('://') + 3);
+                i !== -1;
+                i = link.indexOf('/', i + 1)
+            ) {
+                inLink.lastIndex = i + 1;
+                if (inLink.test(link)) return true;
+            }
+            return false;
+        });
+    });
+}
+
+/** Whether `file` is in an archive folder: a finished change. */
+export function isArchivedSpec(file: string): boolean {
+    return stripLeading(file)
+        .split('/')
+        .slice(0, -1)
+        .includes(SPEC_ARCHIVE_FOLDER);
 }
 
 /** Each web link decoded: Azure Repos writes the path as `?path=%2F…`. A
