@@ -34,7 +34,7 @@ async function setup(head: PullRequestHead | null = { headSha: SHA, baseSha: BAS
     } as unknown as RuntimeGitPort;
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
-    const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+    const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
     const useCase = new SimulateRuntimeRunUseCase(
         environments as any,
         realAuthorization([REPO]),

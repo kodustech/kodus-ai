@@ -565,7 +565,7 @@ export class CellHub {
             protocol: version,
             driver: body.driver,
             isolation: body.isolation,
-            features: caps.features.join(','),
+            ...featureLogFields(caps.features),
             ...(caps.maxClaimSize ? { maxClaimMemoryMb: caps.maxClaimSize.memoryMb, maxClaimCpus: caps.maxClaimSize.cpus } : {}),
             ...(caps.sandboxClaimSize ? { sandboxMemoryMb: caps.sandboxClaimSize.memoryMb, sandboxCpus: caps.sandboxClaimSize.cpus } : {}),
             // What its machines can be (hello capabilities); placement reads isolation alone.
@@ -743,4 +743,28 @@ export class CellHub {
     reset(ref: ClaimRef, imageId: string, stepId?: string, roundSnapshotId?: string, timeoutMs?: number): Promise<{ ok: true; durationMs?: number } | EnvError> {
         return this.steps.reset(ref, imageId, stepId, roundSnapshotId, timeoutMs);
     }
+}
+
+/** The log keeps at most 512 characters of one string (diagnostic-fields.ts MAX_STRING). */
+const FEATURE_FIELD_CHARS = 500;
+
+/**
+ * A cell's features as log fields: the count, then the list in pieces of whole names that each fit the logger's
+ * string cap. One joined field was cut at 512 characters, and the features past it (hubSource, linkSource) never
+ * showed in `cell.hello` (QA, 2026-12-10).
+ */
+export function featureLogFields(features: readonly string[]): Record<string, string | number> {
+    const pieces: string[] = [];
+    let current = '';
+    for (const name of features) {
+        const next = current ? `${current},${name}` : name;
+        if (current && next.length > FEATURE_FIELD_CHARS) {
+            pieces.push(current);
+            current = name;
+        } else current = next;
+    }
+    if (current) pieces.push(current);
+    const out: Record<string, string | number> = { featureCount: features.length };
+    pieces.forEach((piece, i) => (out[i === 0 ? 'features' : `features${i + 1}`] = piece));
+    return out;
 }

@@ -1397,6 +1397,22 @@ describe('blockerMessage', () => {
         expect(causeLine('Progress: resolved 10, reused 0, downloaded 2')).toBeUndefined();
     });
 
+    // Review of #2981, round 4: the stored text kept a header ("error during build:") and dropped the real error, which
+    // the page then could not show under "Full log" either. One rule now picks the cause for both.
+    it('keeps the real error of a long Vite build, not its header', () => {
+        const text = [
+            'compose_up: dockergvisor: build app',
+            ...Array.from({ length: 60 }, (_, i) => `#8 ${i}.0 transforming src/module-${i}.ts (${i * 3} modules)`),
+            '#8 3.4 error during build:',
+            '#8 3.4 Error: [vite]: Rollup failed to resolve import "lodash-es" from "src/main.ts".',
+            ...Array.from({ length: 30 }, (_, i) => `#8 3.4     at file:///app/node_modules/vite/dist/node/chunks/dep-${i}.js:${i}:1`),
+            'ERROR: failed to solve: process "/bin/sh -c npm run build" did not complete successfully: exit code: 1',
+        ].join('\n');
+        expect(text.length).toBeGreaterThan(BLOCKER_MESSAGE_MAX);
+        expect(causeLine(text)).toBe('Error: [vite]: Rollup failed to resolve import "lodash-es" from "src/main.ts".');
+        expect(blockerMessage(text)).toContain('Rollup failed to resolve import "lodash-es"');
+    });
+
     it('takes no generic docker line for the cause', () => {
         expect(causeLine('step failed\nerror: failed to solve: process "/bin/sh -c x" did not complete successfully: exit code: 2')).toBeUndefined();
         expect(causeLine('#5 1.2 npm ERR! code E404\nmore')).toBe('npm ERR! code E404');

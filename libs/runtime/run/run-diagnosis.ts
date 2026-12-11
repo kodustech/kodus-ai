@@ -190,7 +190,7 @@ const coreOf = (i: RunDiagnosisInput): Core => {
         case 'superseded':
             return { verdict: 'Superseded', cause: 'superseded', causeText: 'a newer commit replaced this Run', fix: "Read the newer Run's result." };
         case 'skipped':
-            return { verdict: 'Skipped', cause: 'skipped', causeText: 'the Run was not started by its trigger rules', fix: "Ask `@kody runtime` on the pull request, or change the repository's Runtime rules." };
+            return { verdict: 'Skipped', cause: 'skipped', causeText: 'the Run was not started by its trigger rules', fix: "Ask `@kody proof` on the pull request, or change the repository's Runtime rules." };
         case 'halted':
             return { verdict: 'Halted', cause: 'halted', causeText: 'the Run stopped because a safety check fired', fix: 'An operator reads the Run trace before running it again.' };
         case 'awaiting_approval':

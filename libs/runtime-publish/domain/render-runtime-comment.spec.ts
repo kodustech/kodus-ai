@@ -803,7 +803,7 @@ describe('renderCheckOutput (screen 9: the check is never mute)', () => {
             { state: 'skipped', verdictState: undefined, paths: [], uncovered: [], skipReason: 'on_request_only' },
             'skipped',
             'Skipped',
-            'On request only. Comment `@kody runtime` to run.',
+            'On request only. Comment `@kody proof` to run.',
         ],
         [
             'skipped without an environment',

@@ -27,7 +27,7 @@ import {
     type WebhookReconcilerConfig,
 } from '../domain/webhook-reconciler';
 import { RuntimeEnvironmentMembers } from './environment-members.service';
-import { RUNTIME_PLATFORM_RESOLVER, type RuntimePlatformResolver } from './runtime-run-enqueuer.service';
+import { RUNTIME_PLATFORM_RESOLVER, repositoryHintOf, type RuntimePlatformResolver } from './runtime-run-enqueuer.service';
 import { RuntimePullRequestTriggerUseCase, type TriggerOutcome } from './use-cases/pull-request-trigger.use-case';
 
 /** Rows of automatic repositories read per tick, every organization together. */
@@ -221,23 +221,25 @@ export class RuntimeWebhookReconciler {
                     over = true;
                     break;
                 }
-                if (!platformOf.has(target.teamId)) {
+                // Per repository: a team with two Git connections resolves to none by org and team alone.
+                const platformKey = `${target.teamId}:${target.repositoryId}`;
+                if (!platformOf.has(platformKey)) {
                     const teamId = target.teamId;
                     platformOf.set(
-                        teamId,
-                        this.platforms.getTypeIntegration({ organizationId, teamId }).catch((error: unknown) => {
-                            // Once per team and tick (the promise is shared): an unreadable platform is not one the reconciler skips by design.
+                        platformKey,
+                        this.platforms.findTypeIntegration({ organizationId, teamId }, repositoryHintOf({ id: target.repositoryId, fullName: target.repositoryName })).catch((error: unknown) => {
+                            // Once per repository and tick (the promise is shared): an unreadable platform is not one the reconciler skips by design.
                             this.logger.warn({
-                                message: 'Runtime reconciler: the platform of a team could not be read; its repositories wait for a later tick',
+                                message: 'Runtime reconciler: the platform of a repository could not be read; it waits for a later tick',
                                 context: RuntimeWebhookReconciler.name,
                                 error: error instanceof Error ? error : undefined,
-                                metadata: { organizationId, teamId },
+                                metadata: { organizationId, teamId, repositoryId: target.repositoryId },
                             });
                             return 'unreadable' as const;
                         }),
                     );
                 }
-                const platform = await platformOf.get(target.teamId)!;
+                const platform = await platformOf.get(platformKey)!;
                 if (platform === 'unreadable') {
                     skip('platform_unreadable');
                     continue;

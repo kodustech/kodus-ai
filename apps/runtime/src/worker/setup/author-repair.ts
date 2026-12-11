@@ -1,3 +1,4 @@
+import { comparableCause } from './comparable-cause';
 import { REPAIR_LESSON_LIMITS, lessonText } from '@libs/runtime/blockers/lessons';
 import type { RecipeAuthorLast } from '@libs/runtime/contracts/recipe-author';
 import { RECIPE_PATH } from '@libs/runtime/protocol/recipe';
@@ -119,6 +120,7 @@ const causeOf = (message: string) => {
     return cause ? { cause: cause.slice(0, 300) } : {};
 };
 
+
 /**
  * The same failure: the same kind and signature, and the same cause line; with no cause line, the same
  * title, unless the title is the catalog's own words for any failed build, which tell two builds apart
@@ -126,7 +128,7 @@ const causeOf = (message: string) => {
  */
 function sameFailure(a: EnvironmentSetupRepair['blocker'], b: EnvironmentSetupRepair['blocker']): boolean {
     if (a.kind !== b.kind || a.signature !== b.signature) return false;
-    if (a.cause || b.cause) return a.cause === b.cause;
+    if (a.cause || b.cause) return comparableCause(a.cause) === comparableCause(b.cause);
     return a.signature !== 'compose_up' && a.title === b.title;
 }
 

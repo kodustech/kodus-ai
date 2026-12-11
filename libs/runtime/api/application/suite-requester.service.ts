@@ -26,7 +26,7 @@ import {
     type RuntimeReleaseGate,
     type RuntimeRepoTokenIssuer,
 } from '../domain/ports';
-import { RUNTIME_PLATFORM_RESOLVER, type RuntimePlatformResolver } from './runtime-run-enqueuer.service';
+import { RUNTIME_PLATFORM_RESOLVER, repositoryHintOf, type RuntimePlatformResolver } from './runtime-run-enqueuer.service';
 import { botAuthored } from './run-request-builder.service';
 import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { suiteOfRecipeAt } from './suite-recipe';
@@ -85,7 +85,7 @@ export class RuntimeSuiteRequester {
         // The committed recipe's suite, else the one of the recipe the environment booted (suite-recipe.ts environmentRecipeAt).
         const suite = await suiteOfRecipeAt(this.git, { ...orgTeam, ...repo }, mainSha, setup);
         if (!suite) return { status: 'skipped', reason: 'no_suite' };
-        const platform = await this.platforms.getTypeIntegration(orgTeam);
+        const platform = await this.platforms.findTypeIntegration(orgTeam, repositoryHintOf({ id: repo.repositoryId, fullName: repo.repositoryName }));
         if (!platform) return { status: 'skipped', reason: 'no_setup' };
 
         const suiteRunId = uuidV5From(sha256(`suite-ci:${env.organizationId}:${env.environmentId}:${input.prNumber}:${head.headSha}${input.askedBy ? `:asked:${input.askedBy}` : ''}`));

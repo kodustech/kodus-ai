@@ -43,7 +43,7 @@ async function setup(workspace?: Parameters<InMemoryRunTargetStore['record']>[0]
     const targets = new InMemoryRunTargetStore();
     await targets.record({ runId: r.runId, attempt: 1, organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', platform: PlatformType.GITHUB, pullRequestNumber: r.prNumber, headSha: SHA, ...(workspace ? { workspace } : {}) });
     const outbox = new FakeOutbox();
-    const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+    const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
     const uc = new ApproveForkRunUseCase(new RuntimeRunAccessService(await storeWith(r), realAuthorization()), git, outbox as any, clock, builder, enqueuer, environments);
     return { r, uc, outbox, issued };
 }

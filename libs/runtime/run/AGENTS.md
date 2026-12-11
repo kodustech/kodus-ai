@@ -14,6 +14,7 @@ The Run and the setup as both sides of the queue see them: the outbox messages b
 - The PR title a Run keeps for display: `pr-title.ts` `displayPrTitle` (one line, no control or bidi characters, at most 256 characters; the projection's `prTitle`, in `report`).
 - Sealed tokens: `sealed-secret.ts` `sealSecret`, `openSecret`, `isSealedSecret`, `sealingKeyFrom` (AES-256-GCM, bound by AAD to the Run id or the setup command key).
 - Source tickets: `source-ticket.ts` `mintSourceTicket`, `openSourceTicket`, `isSourceTicket`, `SOURCE_REDEEM_PATH`, `SOURCE_TARBALL_MAX_BYTES`. A PAT-connected org's "download token": org, team and repository sealed under the product key (1 h, no secret inside), redeemed by the worker at the product for the commit's tarball so the PAT never leaves the product.
+- The cause line of a failed build or boot: `failure-cause.ts` `failureCauseLine`, `failureCauseIndex` (one tiered rule for the worker's stored blocker and step detail and the environment page's key line).
 - The setup and its recipe: `environment-setup.ts`, `recipe.ts` `parseRecipeSummary`, `recipe-inference.ts` `inferRecipe` (a recipe from root files, no LLM), `recipe-resources.ts`, `recipe-author-version.ts` `RECIPE_AUTHOR_VERSION`, `run-workspace.ts` (the repositories of a multi-repo claim), `setup-repo-tokens.ts`.
 - Postgres stores and the file stream: `adapters/` ([its AGENTS.md](adapters/AGENTS.md)); in-memory doubles: `testing/`.
 
@@ -45,7 +46,7 @@ The Run and the setup as both sides of the queue see them: the outbox messages b
 
 ## Module map
 
-Files (28, tests apart): `boot-failure.ts`, `browser-refusal-words.ts`, `build-inputs.ts`, `environment-setup.ts`, `exercised-lines.ts`, `index.ts`, `leaf-changes.ts`, `pr-title.ts`, `recipe-author-version.ts`, `recipe-inference.ts`, `recipe-resources.ts`, `recipe.ts`, `replay-lanes.ts`, `reproduction.ts`, `response-diff.ts`, `run-diagnosis.ts`, `run-messages.ts`, `run-projection.ts`, `run-report.ts`, `run-state.ts`, `run-stream.ts`, `run-workspace.ts`, `sealed-secret.ts`, `setup-repo-tokens.ts`, `side-outcome.ts`, `source-ticket.ts`, `suite-publish.ts`, `suite-verdict.ts`
+Files (29, tests apart): `boot-failure.ts`, `browser-refusal-words.ts`, `build-inputs.ts`, `environment-setup.ts`, `exercised-lines.ts`, `failure-cause.ts`, `index.ts`, `leaf-changes.ts`, `pr-title.ts`, `recipe-author-version.ts`, `recipe-inference.ts`, `recipe-resources.ts`, `recipe.ts`, `replay-lanes.ts`, `reproduction.ts`, `response-diff.ts`, `run-diagnosis.ts`, `run-messages.ts`, `run-projection.ts`, `run-report.ts`, `run-state.ts`, `run-stream.ts`, `run-workspace.ts`, `sealed-secret.ts`, `setup-repo-tokens.ts`, `side-outcome.ts`, `source-ticket.ts`, `suite-publish.ts`, `suite-verdict.ts`
 
 Imports these Runtime modules:
 

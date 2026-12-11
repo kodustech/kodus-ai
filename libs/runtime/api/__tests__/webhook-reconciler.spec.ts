@@ -59,6 +59,8 @@ function replica(
         settingsUpdatedAt?: string;
         setup?: { state: string; finishedAt?: string } | null;
         platform?: PlatformType;
+        /** The team has two Git connections: a platform answers only for the repository a connection lists. */
+        twoConnections?: boolean;
         stopped?: boolean | Error;
         triggerThrows?: number;
         forkPolicy?: 'skip' | 'require_approval' | 'run';
@@ -83,7 +85,9 @@ function replica(
     const setup = opts.setup === undefined ? { state: 'active', finishedAt: new Date(NOW.getTime() - 5 * 24 * HOUR).toISOString() } : opts.setup;
     const setups = { get: async (org: string) => (setup && org === ORG ? ({ ...setup, organizationId: ORG } as any) : null) };
     const platform = opts.platform ?? PlatformType.GITHUB;
-    const enqueuer = new RuntimeRunEnqueuer(db.targets, db.outbox as any, { getTypeIntegration: async () => platform });
+    // Two connections: by org and team alone no connection answers (connection_ambiguous); the repository picks one.
+    const platformOf = async (_input: unknown, repository?: { id?: string | number }) => (opts.twoConnections && !repository?.id ? null : platform);
+    const enqueuer = new RuntimeRunEnqueuer(db.targets, db.outbox as any, { findTypeIntegration: platformOf });
     const builder = new RuntimeRunRequestBuilder(
         git,
         { issue: async () => 'repo-token' },
@@ -126,7 +130,7 @@ function replica(
                       return opts.stopped as boolean;
                   },
               };
-    const platforms = { getTypeIntegration: async () => platform };
+    const platforms = { findTypeIntegration: platformOf };
     const reconciler = new RuntimeWebhookReconciler(
         { ...on, ...opts.config },
         automatic,
@@ -162,6 +166,15 @@ describe('Lost-webhook reconciler', () => {
         const late = await shared();
         await replica(late).reconciler.tick(NOW);
         expect(requested(late)[0].runId).toBe(runs[0].runId);
+    });
+
+    // Finding (QA): a team with two Git connections resolved to no platform by org and team alone, so its PRs got no Run.
+    it('a team with two Git connections still gets the Run: the platform is resolved by the repository', async () => {
+        const db = await shared();
+        const { reconciler, metrics } = replica(db, { twoConnections: true });
+        await reconciler.tick(NOW);
+        expect(requested(db)).toHaveLength(1);
+        expect(metrics.counts['skipped:platform_not_reconciled']).toBeUndefined();
     });
 
     it('a second tick, and a tick after a restart, start nothing for that head', async () => {
@@ -284,7 +297,7 @@ describe('Lost-webhook reconciler', () => {
             [(r: ReturnType<typeof replica>) => jest.spyOn(r.environments, 'findByRepository').mockImplementation(down), 'environment_unreadable'],
             [(r: ReturnType<typeof replica>) => jest.spyOn(r.setups, 'get').mockImplementation(down), 'setup_unreadable'],
             [(r: ReturnType<typeof replica>) => jest.spyOn(r.members, 'list').mockImplementation(down), 'members_unreadable'],
-            [(r: ReturnType<typeof replica>) => jest.spyOn(r.platforms, 'getTypeIntegration').mockImplementation(down), 'platform_unreadable'],
+            [(r: ReturnType<typeof replica>) => jest.spyOn(r.platforms, 'findTypeIntegration').mockImplementation(down), 'platform_unreadable'],
         ] as const) {
             const db = await shared();
             const r = replica(db);

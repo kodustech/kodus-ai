@@ -463,6 +463,46 @@ describe('repairs of a recipe Kody wrote, inside one setup', () => {
         expect(went.state).toBe('active');
     });
 
+    // A pino/Fastify app logs its exit as one JSON line: its time, pid and hostname change on every boot.
+    it('two boots whose cause is a structured log line compare without its time, pid and hostname', async () => {
+        const exited = (time: number, pid: number, host: string) =>
+            blockedOn('not_ready', 'setup:exited:web', `web exited with code 1 before it answered GET /\nLast log lines:\n{"level":50,"time":${time},"pid":${pid},"hostname":"${host}","msg":"Error: Cannot find module '/app/dist/main.js'"}`);
+        const { env } = fakeEnv({ first: exited(1765450000123, 17, '3f9a2c1b7d4e'), second: exited(1765450099456, 23, '8b1e0d5c2a9f'), third: 'ok' });
+        const store = new InMemoryEnvironmentSetupStore();
+        const rec = await service(store, env, { author: author(store, submitted(FIRST), submitted(SECOND), submitted(THIRD)).client }).run(cmd());
+        expect(rec.repairs?.[0].blocker.cause).toContain('Cannot find module');
+        expect(rec.repairs?.map((r) => r.outcome)).toEqual(['blocked', 'same_failure']);
+    });
+
+    // winston's JSON and Python's asctime carry the time in other shapes: the same failure still stops.
+    it.each([
+        ['winston JSON', (t: string) => `{"level":"error","message":"Error: connect ECONNREFUSED 127.0.0.1:5432","timestamp":"2026-12-11T${t}Z"}`, '13:00:00.123', '13:04:12.871'],
+        ['Python asctime', (t: string) => `2026-12-11 ${t} ERROR app: RuntimeError: DATABASE_URL is not set`, '13:00:00,123', '13:04:12,871'],
+        ["Go's log", (t: string) => `2026/12/11 ${t} Error: dial tcp 127.0.0.1:5432: connect: connection refused`, '13:00:00', '13:04:12'],
+        ["Go's log with microseconds", (t: string) => `2026/12/11 ${t} Error: dial tcp 127.0.0.1:5432: connect: connection refused`, '13:00:00.123456', '13:04:12.871002'],
+        ['syslog', (t: string) => `Dec 11 ${t} web app[1]: Error: DATABASE_URL is not set`, '13:00:00', '13:04:12'],
+        ['logrus text', (t: string) => `time="2026-12-11T${t}Z" level=error msg="Error: DATABASE_URL is not set"`, '13:00:00', '13:04:00'],
+        ['a bracketed ISO prefix', (t: string) => `[2026-12-11T${t}Z] Error: DATABASE_URL is not set`, '13:00:00.123', '13:04:12.871'],
+    ])('two boots failing the same way under %s stop on the same failure', async (_label, line, t1, t2) => {
+        const exited = (t: string) => blockedOn('not_ready', 'setup:exited:web', `web exited with code 1 before it answered GET /\nLast log lines:\n${line(t)}`);
+        const { env } = fakeEnv({ first: exited(t1), second: exited(t2), third: 'ok' });
+        const store = new InMemoryEnvironmentSetupStore();
+        const rec = await service(store, env, { author: author(store, submitted(FIRST), submitted(SECOND), submitted(THIRD)).client }).run(cmd());
+        expect(rec.repairs?.map((r) => r.outcome)).toEqual(['blocked', 'same_failure']);
+    });
+
+    // A repair that fixed the first failure leaves a cause that differs only in a short number: it is progress.
+    it.each([
+        ['an exit code', 'error Command failed with exit code 137.', 'error Command failed with exit code 1.'],
+        ['a version', "ERROR: Package 'app' requires a different Python: 3.8.18 not in '>=3.10'", "ERROR: Package 'app' requires a different Python: 3.9.19 not in '>=3.10'"],
+    ])('two builds whose causes differ only in %s are not the same failure', async (_label, first, second) => {
+        const build = (cause: string) => blockedOn('toolchain', 'compose_up', `compose_up: dockergvisor: build app: step [9/9] RUN yarn build failed:\n  ${cause}\nerror: failed to solve: process "/bin/sh -c yarn build" did not complete successfully: exit code: 1`);
+        const { env } = fakeEnv({ first: build(first), second: build(second), third: 'ok' });
+        const store = new InMemoryEnvironmentSetupStore();
+        const rec = await service(store, env, { author: author(store, submitted(FIRST), submitted(SECOND), submitted(THIRD)).client }).run(cmd());
+        expect(rec.repairs?.map((r) => r.outcome)).toEqual(['blocked', 'booted']);
+    });
+
     it('a rewrite back to a recipe that already failed in this setup stops too', async () => {
         const store = new InMemoryEnvironmentSetupStore();
         // The second boot fails another way, so it is the answer, not the failure, that stops it.

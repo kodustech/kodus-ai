@@ -10,7 +10,7 @@ import { ASKED_RUNS_REACHED_REPLY } from '@libs/runtime/api/application/asked-ru
 /** Where the environment's setup stands, for `environment_not_ready`; `unknown` when it could not be read. */
 export type SkippedSetupState = 'setting_up' | 'blocked' | 'not_set_up' | 'unknown';
 
-const AGAIN = 'comment `@kody runtime` again';
+const AGAIN = 'comment `@kody proof` again';
 
 const ENVIRONMENT_NOT_READY: Record<SkippedSetupState, string> = {
     setting_up: `Kody Proof did not run because the environment is still finishing its setup. Wait a few minutes, then ${AGAIN}.`,
@@ -35,6 +35,7 @@ export const SKIPPED_TRIGGER_REPLIES = {
     already_running: 'Kody Proof is already running on this commit. Follow it in the Kody Proof comment on this pull request.',
     // The Git connection itself (libs/runtime/api/domain/ports.ts RepositoryAccessProblem): only an admin fixes it.
     repository_unreachable: `Kody Proof did not run because Kodus cannot reach this repository on the Git provider. An admin must reconnect it in the Git settings in Kodus, or reinstall the Kodus GitHub App if it was removed, then ${AGAIN}.`,
+    git_connection_unresolved: `Kody Proof did not run because Kodus could not tell which of the organization's Git connections serves this repository. An admin must check the Git settings in Kodus, then ${AGAIN}.`,
     pat_connection: `Kody Proof did not run because this organization connects to GitHub with a personal access token, which Kody Proof cannot use. An admin must connect GitHub with the Kodus GitHub App in the Git settings in Kodus, then ${AGAIN}.`,
     // Any other ConflictException of the request builder: a repository of the environment that cannot be pinned.
     workspace_unresolved: `Kody Proof did not run because Kodus could not pin every repository of this environment to a commit. Check the environment's repositories in Kodus, then ${AGAIN}.`,
@@ -58,7 +59,7 @@ export const SKIPPED_TRIGGER_REPLIES = {
 
 export type SkippedTriggerReason = keyof typeof SKIPPED_TRIGGER_REPLIES;
 
-/** The line for a skipped `@kody runtime`, or null when the PR stays silent. */
+/** The line for a skipped `@kody proof`, or null when the PR stays silent. */
 /** Where in Kodus an answer's action is done, when Kodus's address is known (API_FRONTEND_URL). */
 export interface SkippedTriggerLinks {
     /** The repository's Kody Proof settings page. */
@@ -79,6 +80,7 @@ const LINKED_PHRASE: Partial<Record<string, readonly [phrase: string, link: keyo
     environment_not_prepared: ['in Kodus', 'environments'],
     repository_unreachable: ['the Git settings in Kodus', 'git'],
     pat_connection: ['the Git settings in Kodus', 'git'],
+    git_connection_unresolved: ['the Git settings in Kodus', 'git'],
 };
 
 export function renderSkippedTriggerReply(reason: string, setup?: SkippedSetupState, links: SkippedTriggerLinks = {}): string | null {
@@ -100,7 +102,7 @@ export function isAnsweredSkip(reason: string): boolean {
  * every mention a line carries goes in backticks.
  */
 function guardMentions(line: string): string {
-    return line.replace(/`[^`]*`|@[\w-]+(?:\s+runtime\b)?/g, (m) => (m.startsWith('`') ? m : `\`${m}\``));
+    return line.replace(/`[^`]*`|@[\w-]+(?:\s+(?:proof|runtime)\b)?/g, (m) => (m.startsWith('`') ? m : `\`${m}\``));
 }
 
 /** What a skipped trigger is answered once for: the PR, its head and the reason. */

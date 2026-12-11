@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 
+import { GitHubReaction } from '@libs/code-review/domain/codeReviewFeedback/enums/codeReviewCommentReaction.enum';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import {
@@ -482,6 +483,19 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             })
             .catch(() => null);
         return diagnosis?.read ?? 'unknown';
+    }
+
+    async acknowledgeComment(input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; commentId: string }): Promise<void> {
+        const commentId = Number(input.commentId);
+        // The platforms' comment ids are integers; anything else is not a comment this API can react to.
+        if (!Number.isSafeInteger(commentId) || commentId <= 0) return;
+        await this.codeManagement.addReactionToComment({
+            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+            repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) },
+            prNumber: input.prNumber,
+            commentId,
+            reaction: GitHubReaction.EYES,
+        });
     }
 
     async userCanWrite(input: OrgTeam & { repositoryId: string; repositoryName: string; identity: GitIdentity }) {

@@ -262,7 +262,7 @@ describe('the commits a Run pins at enqueue', () => {
         const w = await builderOf();
         const first = await w.builder.build({ env: env(), prNumber: 7, head, trigger: 'pull_request' });
         const targets = new InMemoryRunTargetStore();
-        const enqueuer = new RuntimeRunEnqueuer(targets, new FakeOutbox() as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(targets, new FakeOutbox() as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         await enqueuer.enqueue(first);
         const stored = (await targets.get(first.runId))!;
         expect(stored.workspace).toEqual([
@@ -329,7 +329,7 @@ describe('the PR trigger through membership', () => {
         const git = fakeGit();
         const outbox = new FakeOutbox();
         const targets = new InMemoryRunTargetStore();
-        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const builder = new RuntimeRunRequestBuilder(git as unknown as RuntimeGitPort, tokens(), imageReader, config({ runTokenSecret: SECRET }), clock, w.members);
         const useCase = new RuntimePullRequestTriggerUseCase(
             { listRepositories: async () => opts.settings ?? [REPO, BILLING, ADMIN].map(onRules) },
@@ -480,7 +480,7 @@ describe('access over every repository', () => {
         const w = await world();
         const git = fakeGit();
         const outbox = new FakeOutbox();
-        const enqueuer = new RuntimeRunEnqueuer(new InMemoryRunTargetStore(), outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(new InMemoryRunTargetStore(), outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const builder = new RuntimeRunRequestBuilder(git as unknown as RuntimeGitPort, tokens(), imageReader, config({ runTokenSecret: SECRET }), clock, w.members);
         const simulate = async (assigned: string[]) => new SimulateRuntimeRunUseCase(w.environments, realAuthorization(assigned), await storeWith(), git as any, builder, enqueuer, w.members);
 
@@ -671,7 +671,7 @@ describe('the pull requests screens through membership', () => {
 
         const git = fakeGit();
         const outbox = new FakeOutbox();
-        const enqueuer = new RuntimeRunEnqueuer(new InMemoryRunTargetStore(), outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(new InMemoryRunTargetStore(), outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const builder = new RuntimeRunRequestBuilder(git as unknown as RuntimeGitPort, tokens(), imageReader, config({ runTokenSecret: SECRET }), clock, w.members);
         const uc = new RequestPullRequestRunUseCase(realAuthorization(), w.environments, { get: async () => ({ state: 'active' }) as any }, settings, await storeWith(), git as any, builder, enqueuer, config(), w.members);
         await expect(uc.execute({ user: user(Role.OWNER), body: { repositoryId: BILLING, prNumber: 3 } })).rejects.toThrow(
@@ -698,7 +698,7 @@ describe('the pull requests screens through membership', () => {
         const git = fakeGit();
         const outbox = new FakeOutbox();
         const targets = new InMemoryRunTargetStore();
-        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const builder = new RuntimeRunRequestBuilder(git as unknown as RuntimeGitPort, tokens(), imageReader, config({ runTokenSecret: SECRET }), clock, w.members);
         const runs = await storeWith();
         const uc = new RequestPullRequestRunUseCase(realAuthorization(assigned), w.environments, { get: async () => ({ state: 'active' }) as any }, repoSettings, runs, git as any, builder, enqueuer, config(), w.members);

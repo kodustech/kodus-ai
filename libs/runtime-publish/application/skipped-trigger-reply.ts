@@ -1,10 +1,12 @@
 import type { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
 import { renderSkippedTriggerReply, skippedTriggerMarker, skippedTriggerReplyKey, type SkippedSetupState, type SkippedTriggerLinks } from '../domain/render-skipped-trigger';
 import type { PublicationStore, PublishedCommentRef } from '../domain/runtime-publication';
 import type { CodeManagementPort, CommentAuthorPort, RepositoryResolver } from '../domain/runtime-publish.ports';
 import { hasCommentMarker, runtimeLinks } from '../domain/render-runtime-comment';
 import { isOwnComment, recoveredCommentRef, toPublishedCommentRef } from './comment-publisher';
+import { withConnectionOf } from './connection-of';
 import { PublicationBusyError, PublicationFailedError } from './publication-outcome';
 
 /** A `@kody runtime` comment that started no Run, as the trigger decided it. */
@@ -68,9 +70,11 @@ export class SkippedTriggerReplyPublisher {
         const headSha = req.headSha ?? NO_HEAD;
         // A setup that moves from "setting up" to "blocked" on the same head is a new answer.
         const key = skippedTriggerReplyKey({ ...req, headSha, reason: req.setup ? `${req.reason}:${req.setup}` : req.reason });
-        const organizationAndTeamData = { organizationId: req.organizationId, teamId: req.teamId };
-        const repository = await this.repositories.resolve(organizationAndTeamData, req.repositoryId);
+        const team = { organizationId: req.organizationId, teamId: req.teamId };
+        const repository = await this.repositories.resolve(team, req.repositoryId);
         if (!repository) return { outcome: 'refused', reason: 'repository_not_in_org' };
+        // Pinned to the connection that lists the repository: by org and team alone a team with two connections has none.
+        const organizationAndTeamData = await withConnectionOf(this.codeManagement, team, repository);
         const platformType = await this.codeManagement.getTypeIntegration(organizationAndTeamData);
         if (!platformType) return { outcome: 'refused', reason: 'no_integration' };
 
@@ -109,7 +113,7 @@ export class SkippedTriggerReplyPublisher {
 
     /** The answer a delivery posted before its platform answer was lost, if any. */
     private async findPosted(
-        target: { organizationAndTeamData: { organizationId: string; teamId: string }; repository: { id: string; name: string }; prNumber: number },
+        target: { organizationAndTeamData: OrganizationAndTeamData; repository: { id: string; name: string }; prNumber: number },
         marker: string,
         platformType: PlatformType,
     ): Promise<PublishedCommentRef | null> {

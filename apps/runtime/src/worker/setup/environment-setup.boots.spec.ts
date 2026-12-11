@@ -3,6 +3,7 @@ import type { BuildCacheReport, Claim, EnvironmentRuntime } from '@libs/runtime/
 
 import { testSetupService } from '../../testing/setup-service';
 import { capacityBlocked } from '../env/hub-environment-runtime';
+import { setupLogger } from './setup-scope';
 import { InMemoryEnvironmentSetupStore } from './testing';
 
 // A setup keeps its boot's claim.ready.timing and adds the boot to the
@@ -126,9 +127,16 @@ describe('setup boots', () => {
         // and the step says so, apart from an export that ran with a grant and did not land.
         it('names a missing grant as the reason when the claim was granted no build cache, and only then', async () => {
             const off = withCache([{ service: 'a', input: 'state_seed', imported: 'off', exported: 'off' }]);
+            // The worker cannot tell a pool with no store from a store whose grant failed (review of #2981): the step names
+            // both, and the warning a broken store raises stays.
+            const warn = jest.spyOn(setupLogger, 'warn').mockImplementation(() => undefined);
             const ungranted = await testSetupService({ envForSetup: () => env(ready(off)) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
             expect(ungranted.state).toBe('active');
-            expect(bootDetail(ungranted)).toBe('cell cell-1; the build cache was not saved: the claim was granted no build cache (no image store on its pool, or the grant failed)');
+            expect(bootDetail(ungranted)).toBe(
+                "cell cell-1; the build cache is kept in the environment's build state only: the claim was granted no build cache (no image store on its pool, or the grant failed)",
+            );
+            expect(warn).toHaveBeenCalledWith(expect.objectContaining({ msg: 'setup.build_cache_not_saved', cacheGranted: false, keptInState: true }));
+            warn.mockRestore();
 
             const failed = withCache([{ service: 'a', input: 'state_seed', imported: 'hit', exported: 'failed' }]);
             const granted = await testSetupService({ envForSetup: () => env(ready(failed, { cacheGranted: true })) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));

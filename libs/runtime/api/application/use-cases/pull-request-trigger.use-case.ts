@@ -42,7 +42,7 @@ import {
 import { EnvironmentNotPreparedException, RuntimeRunRequestBuilder } from '../run-request-builder.service';
 import { RuntimeSuiteCiTrigger } from '../suite-ci-trigger.service';
 import { RuntimePullRequestDescriptions } from '../pr-author-description.service';
-import { RuntimeRunEnqueuer } from '../runtime-run-enqueuer.service';
+import { NoGitConnectionForRunException, RuntimeRunEnqueuer } from '../runtime-run-enqueuer.service';
 import { isAgentAuthor } from '../agent-author';
 
 
@@ -122,7 +122,7 @@ export class RuntimePullRequestTriggerUseCase {
         @Inject(RUNTIME_RUN_PROJECTION_STORE)
         private readonly runs: Pick<RunProjectionReader, 'findLive' | 'list'>,
         @Inject(RUNTIME_GIT_PORT)
-        private readonly git: Pick<RuntimeGitPort, 'getPullRequestHead' | 'getPullRequestDiff' | 'userCanWrite' | 'isOrganizationMember' | 'repositoryReadAccess'>,
+        private readonly git: Pick<RuntimeGitPort, 'getPullRequestHead' | 'getPullRequestDiff' | 'userCanWrite' | 'isOrganizationMember' | 'repositoryReadAccess' | 'acknowledgeComment'>,
         private readonly requests: RuntimeRunRequestBuilder,
         private readonly enqueuer: RuntimeRunEnqueuer,
         @Inject(RUNTIME_ENVIRONMENT_SETUP_READER)
@@ -229,6 +229,7 @@ export class RuntimePullRequestTriggerUseCase {
             context: RuntimePullRequestTriggerUseCase.name,
             metadata: { ...metadata, ...(reply ? { reply } : {}) },
         });
+        if (ev.event === 'comment' && facts.commenterAllowed === true && startedRun(outcome)) await this.acknowledge(ev, facts);
         await this.askSuite(ev, facts, outcome);
         return outcome;
     }
@@ -283,6 +284,25 @@ export class RuntimePullRequestTriggerUseCase {
             // Any other answer is retried by the broker (execute); a broken connection's is not.
             if (!broken) throw error;
             return this.notPosted(ev, skipped.reason, 'post', error);
+        }
+    }
+
+    /**
+     * A 👀 on the `@kody proof` comment that started a Run: the Run's own comment comes minutes later, after the hosts boot,
+     * and until then the asker saw nothing. Best effort: a reaction that fails never retries the event or stops the Run.
+     */
+    private async acknowledge(ev: RuntimePullRequestObserved, facts: DecisionFacts): Promise<void> {
+        if (!this.git.acknowledgeComment || !ev.commentId) return;
+        const orgTeam = facts.orgTeam ?? { organizationId: ev.organizationId, teamId: ev.teamId };
+        const repo = facts.repo ?? { repositoryId: ev.repository.id, repositoryName: ev.repository.name };
+        try {
+            await this.git.acknowledgeComment({ ...orgTeam, ...repo, prNumber: ev.prNumber, commentId: ev.commentId });
+        } catch (error) {
+            this.logger.warn({
+                message: 'Runtime trigger: the comment that started a Run was not acknowledged',
+                context: RuntimePullRequestTriggerUseCase.name,
+                metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber, errorName: error instanceof Error ? error.name : 'error' },
+            });
         }
     }
 
@@ -342,7 +362,24 @@ export class RuntimePullRequestTriggerUseCase {
         const first = memberships[0];
         const orgTeam: OrgTeam | undefined = first ? { organizationId: ev.organizationId, teamId: first.env.teamId } : undefined;
         const repo: Repo | undefined = first ? { repositoryId: ev.repository.id, repositoryName: first.member.repositoryName } : undefined;
-        const head = orgTeam && repo ? await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: ev.prNumber }) : null;
+        let served = true;
+        if (orgTeam && repo) {
+            // Before any Git call: with no connection serving the repository the platform factory throws on the head
+            // read, and the event would be retried five times and dead-lettered (review of #2981). A failed lookup
+            // still throws, for the broker to retry.
+            try {
+                await this.enqueuer.platformOf(orgTeam, { id: repo.repositoryId, fullName: repo.repositoryName });
+            } catch (e) {
+                if (!(e instanceof NoGitConnectionForRunException)) throw e;
+                // A close still stops what runs: the cancel needs no Git connection, and the PR is read as unknown below.
+                if (ev.event !== 'closed') {
+                    Object.assign(facts, { orgTeam, repo, head: null });
+                    return { action: 'skipped', reason: 'git_connection_unresolved' };
+                }
+                served = false;
+            }
+        }
+        const head = orgTeam && repo && served ? await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: ev.prNumber }) : null;
         Object.assign(facts, { orgTeam, repo, head });
         // Read on every event of a repository in an environment, whatever the mode: the `opened` event comes before
         // the code review can replace the body with Kody's summary, and a Run asked later still reads the author's words.
@@ -565,7 +602,14 @@ export class RuntimePullRequestTriggerUseCase {
             if (problem) return { action: 'skipped', reason: problem };
             throw e;
         }
-        await this.enqueuer.enqueue(request);
+        try {
+            await this.enqueuer.enqueue(request);
+        } catch (e) {
+            // No Git connection serves the repository: a retry meets the same connections, so the PR hears why instead of
+            // the event dying after five silent retries (QA, 2026-12-10).
+            if (e instanceof NoGitConnectionForRunException) return { action: 'skipped', reason: 'git_connection_unresolved' };
+            throw e;
+        }
         return { action: 'enqueued', runId: request.runId, trigger: triggerKind };
     }
 
@@ -603,10 +647,16 @@ export class RuntimePullRequestTriggerUseCase {
 
 type SkippedOutcome = Extract<TriggerOutcome, { action: 'skipped' }>;
 
-const ACCESS_PROBLEMS: ReadonlySet<string> = new Set<RepositoryAccessProblem>(['repository_unreachable', 'pat_connection']);
+const ACCESS_PROBLEMS: ReadonlySet<string> = new Set<RepositoryAccessProblem | 'git_connection_unresolved'>(['repository_unreachable', 'pat_connection', 'git_connection_unresolved']);
 
 /** Whether a skip reason is the Git connection itself, which no retry fixes. */
 const isAccessProblem = (reason: string) => ACCESS_PROBLEMS.has(reason);
+
+/** Whether the outcome started a Run, or any environment's did. */
+function startedRun(outcome: TriggerOutcome): boolean {
+    if (outcome.action === 'enqueued') return true;
+    return outcome.action === 'per_environment' && outcome.outcomes.some((o) => o.action === 'enqueued');
+}
 
 /** Whether the outcome, or any environment's, is skipped for that reason. */
 function hasSkipReason(outcome: TriggerOutcome, reason: string): boolean {

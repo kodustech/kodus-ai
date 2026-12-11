@@ -6,6 +6,7 @@ import {
     setupStepTitle,
 } from "./environment";
 import { machineSizeOption } from "./machine-size";
+import { failureCauseIndex, stripBuildPrefix } from "@libs/runtime/run/failure-cause";
 
 // The one line a closed section of the environment page carries, so the
 // page reads without opening it: where the last setup ended, and what each
@@ -25,12 +26,18 @@ export const setupTakeaway = (
         return `Now: ${setupStepTitle(running)}.`;
     const took = environmentSetupMs(env);
     const after = took !== undefined ? ` after ${formatDurationMs(took)}` : "";
-    const failed = setup.steps.find((s) => s.state === "failed");
-    if (failed) return `Stopped at ${setupStepTitle(failed)}${after}.`;
-    if (setup.state === "active")
-        return took !== undefined
-            ? `Finished ready in ${formatDurationMs(took)}.`
-            : "Finished ready.";
+    const failed = setup.steps.filter((s) => s.state === "failed");
+    // A setup that ended active is ready, even when an attempt failed first and Kody's repair booted it. The repair is
+    // read from the setup's repairs, not its failed steps: a refused bake or pool, or a boot retried on a fresh download
+    // token, fails a step no repair touched (review of #2981).
+    if (setup.state === "active") {
+        const ready = took !== undefined ? `Finished ready in ${formatDurationMs(took)}` : "Finished ready";
+        const rewrites = setup.repairs ?? [];
+        return rewrites.some((r) => r.outcome === "booted")
+            ? `${ready}, after Kody rewrote the setup file${rewrites.length > 1 ? ` ${rewrites.length} times` : ""}.`
+            : `${ready}.`;
+    }
+    if (failed[0]) return `Stopped at ${setupStepTitle(failed[0])}${after}.`;
     if (isEnvironmentBusy(env)) return "Setting up.";
     return `Did not finish ready${after}.`;
 };
@@ -76,4 +83,41 @@ export const settingsTakeaway = (
     );
     const line = parts.join(" · ");
     return line.charAt(0).toUpperCase() + line.slice(1);
+};
+
+const ERROR_LINE = /\b(?:error|failed|fatal|exception|cannot|could not|not found|denied|refused|enoent|eacces|timed? ?out)\b|\berr!/i;
+/** Docker's and BuildKit's own wrapper lines: they say a step failed, never why. */
+const WRAPPER_LINE = /failed to solve|did not complete successfully|exit code:?\s*\d+|^#\d+ (?:DONE|CACHED)/i;
+const KEY_LINE_CHARS = 240;
+
+const NPM_TRAILER = /^npm (?:ERR!|error)\s+(?:code|errno|syscall|path|A complete log of this run|Log files were not saved)\b|^npm (?:ERR!|error)\s*$/i;
+
+/**
+ * The line of a failed step's log a person acts on: the line the worker's rule names as the cause (failureCauseIndex,
+ * shared with the stored text), else the last line naming
+ * an error that is not Docker's own wrapper ("failed to solve ... exit code: 1") nor npm's trailer, else the last line
+ * naming an error, else the first line: the worker's sentence saying what failed ("web exited with code 0 before it
+ * answered", "holds no file matching suite.specs"), never a raw log line after it. A short one-line detail
+ * is returned as it is. QA, 2026-12-10: a failed setup step showed the whole docker log inline.
+ */
+export const keyErrorLine = (detail: string): string => {
+    // A stored step detail over its bound is spliced with " … " (blockerMessage): each part is a line of its own.
+    const lines = detail.split(/\r?\n| … /).map((l) => l.trim()).filter(Boolean);
+    if (lines.length <= 1 && detail.length <= KEY_LINE_CHARS) return detail.trim();
+    const told = (l: string) => {
+        const text = stripBuildPrefix(l);
+        return !WRAPPER_LINE.test(text) && !NPM_TRAILER.test(text);
+    };
+    // The cause as the worker names it; else the last error line that says more than Docker's wrapper or npm's trailer;
+    // else the last error line; else the worker's own sentence, the first line.
+    const at = failureCauseIndex(lines);
+    const cause = at >= 0 ? lines[at] : undefined;
+    const errors = lines.filter((l) => ERROR_LINE.test(l));
+    const line = cause ?? errors.filter(told).at(-1) ?? errors.at(-1) ?? lines[0] ?? "";
+    if (line.length <= KEY_LINE_CHARS) return line;
+    // Never cut between the two halves of a surrogate pair (an emoji in the log).
+    let end = KEY_LINE_CHARS - 1;
+    const last = line.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+    return `${line.slice(0, end)}…`;
 };
