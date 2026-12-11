@@ -71,6 +71,7 @@ jest.mock("./cockpit/_services/analytics/utils", () => ({
 }));
 jest.mock("./cockpit/_services/analytics/review/explorer-fetch", () => ({
     searchSuggestions: jest.fn(async () => ({ items: [], total: 0 })),
+    listExplorerCustomAgents: jest.fn(async () => []),
 }));
 // The unlocked screens' client trees are not under test here.
 jest.mock("./sso/_page-component", () => ({

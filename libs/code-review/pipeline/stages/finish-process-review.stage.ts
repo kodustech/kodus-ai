@@ -346,6 +346,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     'files.suggestions.comment': 1,
                     'files.suggestions.deliveryStatus': 1,
                     'files.suggestions.implementationStatus': 1,
+                    'files.suggestions.singleCommentId': 1,
                 },
             );
             if (!stored) return context;
@@ -354,6 +355,9 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                 .filter(
                     (suggestion) =>
                         suggestion.deliveryStatus === DeliveryStatus.SENT &&
+                        // A single-comment agent's finding has no thread of
+                        // its own to verify; its PR-level comment carries it.
+                        !suggestion.singleCommentId &&
                         suggestion.implementationStatus !==
                             ImplementationStatus.IMPLEMENTED,
                 );

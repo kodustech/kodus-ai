@@ -5,6 +5,7 @@ import { Model, Types } from 'mongoose';
 import { DataSource } from 'typeorm';
 
 import { PullRequestsModel } from '@libs/platformData/infrastructure/adapters/repositories/schemas/pullRequests.model';
+import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 
 import { ANALYTICS_DATA_SOURCE } from '../schema.constant';
 import { parseTimestamp } from './parse-timestamps.util';
@@ -531,9 +532,12 @@ export class PullRequestIngestionService {
                         "repositoryId", "filePath", "label", "severity",
                         "suggestionDeliveryStatus", "suggestionImplementationStatus",
                         "suggestionCreatedAt", "brokenKodyRulesIds", "raw",
-                        "suggestionImplementationCheckOutcome"
+                        "suggestionImplementationCheckOutcome",
+                        "suggestionImplementationCheckVersion",
+                        "customAgentId", "customAgentName"
                      ) VALUES (
-                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13,
+                        $14, $15, $16
                      )
                      ON CONFLICT ("suggestion_id") DO UPDATE SET
                         "suggestionDeliveryStatus" = EXCLUDED."suggestionDeliveryStatus",
@@ -541,7 +545,10 @@ export class PullRequestIngestionService {
                         "suggestionCreatedAt" = EXCLUDED."suggestionCreatedAt",
                         "brokenKodyRulesIds" = EXCLUDED."brokenKodyRulesIds",
                         "raw" = EXCLUDED."raw",
-                        "suggestionImplementationCheckOutcome" = EXCLUDED."suggestionImplementationCheckOutcome"`,
+                        "suggestionImplementationCheckOutcome" = EXCLUDED."suggestionImplementationCheckOutcome",
+                        "suggestionImplementationCheckVersion" = EXCLUDED."suggestionImplementationCheckVersion",
+                        "customAgentId" = EXCLUDED."customAgentId",
+                        "customAgentName" = EXCLUDED."customAgentName"`,
                     [
                         s.id,
                         pr.organizationId,
@@ -550,7 +557,11 @@ export class PullRequestIngestionService {
                         file.path ?? file.filename ?? null,
                         s.label ?? null,
                         s.severity ?? null,
-                        s.deliveryStatus ?? null,
+                        // Every Cockpit query reads `sent`: a finding delivered
+                        // inside a single comment is measured like one of its own.
+                        s.deliveryStatus === DeliveryStatus.SENT_IN_SINGLE_COMMENT
+                            ? DeliveryStatus.SENT
+                            : (s.deliveryStatus ?? null),
                         implStatus,
                         createdAt,
                         Array.isArray(s.brokenKodyRulesIds)
@@ -565,6 +576,17 @@ export class PullRequestIngestionService {
                             : typeof s.implementationCheck?.outcome === 'string'
                               ? s.implementationCheck.outcome
                               : null,
+                        // Which check wrote the status, so the Cockpit can
+                        // mark when the method changed. Absent = version 1.
+                        typeof s.implementationCheck?.version === 'number'
+                            ? s.implementationCheck.version
+                            : null,
+                        typeof s.customAgent?.id === 'string'
+                            ? s.customAgent.id
+                            : null,
+                        typeof s.customAgent?.name === 'string'
+                            ? s.customAgent.name
+                            : null,
                     ],
                 );
                 suggestions += 1;

@@ -18,7 +18,10 @@ import { captureGateHit } from "src/core/utils/gate-hit";
 
 import { getSelectedDateRange } from "../_helpers/get-selected-date-range";
 import { isCockpitTierAllowed } from "../_helpers/tier-policy";
-import { searchSuggestions } from "../_services/analytics/review/explorer-fetch";
+import {
+    listExplorerCustomAgents,
+    searchSuggestions,
+} from "../_services/analytics/review/explorer-fetch";
 import { validateOrganizationWideLicense } from "../../subscription/_services/billing/fetch";
 import { ExplorerFilters } from "./_components/explorer-filters";
 import { Pagination } from "./_components/pagination";
@@ -30,6 +33,8 @@ export type ExplorerSearchParams = {
     severity?: string;
     ruleId?: string;
     ruleTitle?: string;
+    customAgentId?: string;
+    customAgentName?: string;
     implementationStatus?: string;
     search?: string;
     page?: string;
@@ -88,17 +93,25 @@ export default async function ReviewSuggestionsPage({
         );
     }
 
-    const result = await searchSuggestions({
-        startDate,
-        endDate,
-        repository: params.repository,
-        category: params.category,
-        severity: params.severity,
-        ruleId: params.ruleId,
-        implementationStatus: params.implementationStatus,
-        search: params.search,
-        page: params.page ? Number(params.page) : undefined,
-    });
+    const [result, customAgents] = await Promise.all([
+        searchSuggestions({
+            startDate,
+            endDate,
+            repository: params.repository,
+            category: params.category,
+            severity: params.severity,
+            ruleId: params.ruleId,
+            customAgentId: params.customAgentId,
+            implementationStatus: params.implementationStatus,
+            search: params.search,
+            page: params.page ? Number(params.page) : undefined,
+        }),
+        listExplorerCustomAgents({
+            startDate,
+            endDate,
+            repository: params.repository,
+        }).catch(() => []),
+    ]);
 
     const implemented = result.items.filter(
         (i) =>
@@ -132,7 +145,7 @@ export default async function ReviewSuggestionsPage({
             </Page.Header>
 
             <Page.Content>
-                <ExplorerFilters params={params} />
+                <ExplorerFilters params={params} customAgents={customAgents} />
 
                 <div className="text-text-secondary flex gap-5 px-1 text-sm">
                     <span>

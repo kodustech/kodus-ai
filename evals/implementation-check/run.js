@@ -84,6 +84,9 @@ async function runCase(testCase, makeService) {
         prNumber: 1,
         changedFiles: testCase.changedFiles,
         savedSuggestions: suggestions,
+        // How the processor read the push: the provider's diff by default,
+        // or files read at both commits after a base merge (#2964).
+        ...(testCase.diffSource ? { diffSource: testCase.diffSource } : {}),
     });
     // A suggestion the check leaves alone keeps its status, and that status is
     // the verdict the Cockpit reads; only a check that records an unmeasured

@@ -21,6 +21,30 @@ export type ImplementationRateWeeklyRow = Omit<
     rate: number | null;
     weekStart: string;
     bySeverity: Record<string, ImplementationRateBreakdown>;
+    /** Of the week's not-implemented suggestions, how many got a 👎. */
+    notImplementedThumbsDown?: number;
+};
+
+export type ImplementationRateByCustomAgentRow = {
+    agentId: string;
+    /** The most recent name the agent's findings were stored with. */
+    agentName: string | null;
+    sent: number;
+    implemented: number;
+    notMeasured: number;
+    thumbsUp: number;
+    thumbsDown: number;
+    /** Fraction (0..1), like every other review-analytics rate. */
+    implementationRate: number;
+};
+
+/** A change to how the rate is measured (`method`) or to the org's review config (`config`). */
+export type TimelineMarker = {
+    /** ISO timestamp. */
+    date: string;
+    kind: "method" | "config";
+    title: string;
+    details: string[];
 };
 
 export type ImplementationRateByCategoryRow = ImplementationRateBreakdown & {
@@ -66,11 +90,7 @@ export type RepositoryHealthRow = {
 };
 
 export type KodyRuleHealthState =
-    | "healthy"
-    | "noisy"
-    | "ignored"
-    | "stale"
-    | "low_data";
+    "healthy" | "noisy" | "ignored" | "stale" | "low_data";
 
 export type KodyRuleHealthRow = {
     ruleId: string;
@@ -173,10 +193,7 @@ export type ReviewOperationalMetricsWeeklyRow =
 
 const REVIEW_TAGS: { next: { tags: string[] } } = {
     next: {
-        tags: [
-            "cockpit-date-range-dependent",
-            "cockpit-repository-dependent",
-        ],
+        tags: ["cockpit-date-range-dependent", "cockpit-repository-dependent"],
     },
 };
 
@@ -189,6 +206,18 @@ export const getImplementationRateWeekly = (params: AnalyticsParams) =>
 export const getImplementationRateByCategory = (params: AnalyticsParams) =>
     analyticsFetch<ImplementationRateByCategoryRow[]>(
         "/review-analytics/charts/implementation-rate-by-category",
+        { params, ...REVIEW_TAGS },
+    );
+
+export const getImplementationRateByCustomAgent = (params: AnalyticsParams) =>
+    analyticsFetch<ImplementationRateByCustomAgentRow[]>(
+        "/review-analytics/charts/implementation-rate-by-custom-agent",
+        { params, ...REVIEW_TAGS },
+    );
+
+export const getTimelineMarkers = (params: AnalyticsParams) =>
+    analyticsFetch<TimelineMarker[]>(
+        "/review-analytics/charts/timeline-markers",
         { params, ...REVIEW_TAGS },
     );
 

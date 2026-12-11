@@ -13,7 +13,9 @@ import { ICockpitReviewAnalyticsService } from '../../domain/contracts/cockpit-r
 import {
     CockpitRangeQuery,
     IgnoredCriticalsHighlight,
+    ImplementationCheckMethodDates,
     ImplementationRateByCategoryRow,
+    ImplementationRateByCustomAgentRow,
     KodyRuleUsageRow,
     NegativeFeedbackByCategoryRow,
     NegativeFeedbackWeeklyRow,
@@ -127,9 +129,17 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
                 COALESCE(lower(s."severity"), 'unknown') AS severity,
                 COUNT(*) FILTER (WHERE NOT ${UNDECIDED})::int AS sent,
                 COUNT(*) FILTER (WHERE s."suggestionImplementationStatus" ${IMPLEMENTED})::int AS implemented,
-                COUNT(*) FILTER (WHERE ${UNDECIDED})::int AS not_measured
+                COUNT(*) FILTER (WHERE ${UNDECIDED})::int AS not_measured,
+                COUNT(*) FILTER (
+                    WHERE NOT ${UNDECIDED}
+                      AND (s."suggestionImplementationStatus" IS NULL
+                           OR s."suggestionImplementationStatus" NOT ${IMPLEMENTED})
+                      AND COALESCE(f."thumbs_down", 0) > 0
+                )::int AS not_implemented_thumbs_down
              FROM "analytics"."suggestions_mv" s
                 JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+                LEFT JOIN "analytics"."suggestion_feedback" f
+                       ON f."suggestion_id" = s."suggestion_id"
              WHERE ${where}
              GROUP BY date_trunc('week', pr.parsed_closed_at), severity
              ORDER BY date_trunc('week', pr.parsed_closed_at) ASC`,
@@ -140,6 +150,7 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
             sent: number;
             implemented: number;
             not_measured: number;
+            not_implemented_thumbs_down?: number;
         }>;
 
         const weeks = new Map<string, ImplementationRateWeeklyRow>();
@@ -153,6 +164,7 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
                     notMeasured: 0,
                     rate: 0,
                     bySeverity: {},
+                    notImplementedThumbsDown: 0,
                 };
                 weeks.set(r.week_start, week);
             }
@@ -162,6 +174,9 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
             week.sent += sent;
             week.implemented += implemented;
             week.notMeasured += notMeasured;
+            week.notImplementedThumbsDown += Number(
+                r.not_implemented_thumbs_down ?? 0,
+            );
             // Nothing decided at this severity: no rate, rather than 0%.
             if (sent > 0) {
                 week.bySeverity[r.severity] = {
@@ -204,6 +219,85 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
             implemented: Number(r.implemented),
             rate: this.rate(Number(r.sent), Number(r.implemented)),
         }));
+    }
+
+    async getImplementationRateByCustomAgent(
+        q: CockpitRangeQuery,
+    ): Promise<ImplementationRateByCustomAgentRow[]> {
+        const params: unknown[] = [];
+        const where = this.closedPrWhere(q, params);
+
+        // Same scope and denominator as the other rates: `sent` leaves out
+        // what the check could not decide, counted apart as `not_measured`.
+        // Votes count every delivered finding, like the feedback charts.
+        const rows = (await this.ds.query(
+            `SELECT
+                s."customAgentId" AS agent_id,
+                (array_agg(s."customAgentName" ORDER BY s."suggestionCreatedAt" DESC NULLS LAST)
+                    FILTER (WHERE s."customAgentName" IS NOT NULL))[1] AS agent_name,
+                COUNT(*) FILTER (WHERE NOT ${UNDECIDED})::int AS sent,
+                COUNT(*) FILTER (WHERE s."suggestionImplementationStatus" ${IMPLEMENTED})::int AS implemented,
+                COUNT(*) FILTER (WHERE ${UNDECIDED})::int AS not_measured,
+                COALESCE(SUM(f."thumbs_up"), 0)::int AS thumbs_up,
+                COALESCE(SUM(f."thumbs_down"), 0)::int AS thumbs_down
+              FROM "analytics"."suggestions_mv" s
+              JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+              LEFT JOIN "analytics"."suggestion_feedback" f
+                     ON f."suggestion_id" = s."suggestion_id"
+             WHERE ${where}
+               AND s."customAgentId" IS NOT NULL
+             GROUP BY s."customAgentId"
+             ORDER BY sent DESC, agent_id`,
+            params,
+        )) as Array<{
+            agent_id: string;
+            agent_name: string | null;
+            sent: number;
+            implemented: number;
+            not_measured: number;
+            thumbs_up: number;
+            thumbs_down: number;
+        }>;
+
+        return rows.map((r) => ({
+            agentId: r.agent_id,
+            agentName: r.agent_name,
+            sent: Number(r.sent),
+            implemented: Number(r.implemented),
+            notMeasured: Number(r.not_measured),
+            thumbsUp: Number(r.thumbs_up),
+            thumbsDown: Number(r.thumbs_down),
+            implementationRate: this.rate(
+                Number(r.sent),
+                Number(r.implemented),
+            ),
+        }));
+    }
+
+    async getImplementationCheckMethodDates(
+        organizationId: string,
+    ): Promise<ImplementationCheckMethodDates> {
+        // Org-wide on purpose: the method changed for the whole organization,
+        // whatever repository the chart is narrowed to.
+        // Dated by when the check ran: a suggestion made before a deploy and
+        // checked after it would otherwise pull the marker backwards.
+        const checkedAt = `COALESCE((s."raw"->'implementationCheck'->>'checkedAt')::timestamptz, s."suggestionCreatedAt")`;
+        const rows = (await this.ds.query(
+            `SELECT
+                to_char(MIN(${checkedAt}) FILTER (
+                    WHERE s."suggestionImplementationCheckOutcome" IS NOT NULL
+                      AND s."suggestionImplementationCheckVersion" IS NULL
+                ) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS v1,
+                to_char(MIN(${checkedAt}) FILTER (
+                    WHERE s."suggestionImplementationCheckVersion" >= 2
+                ) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS v2
+              FROM "analytics"."suggestions_mv" s
+             WHERE s."organizationId" = $1
+               AND s."suggestionDeliveryStatus" = 'sent'`,
+            [organizationId],
+        )) as Array<{ v1: string | null; v2: string | null }>;
+
+        return { v1: rows?.[0]?.v1 ?? null, v2: rows?.[0]?.v2 ?? null };
     }
 
     async getImplementationRateBySeverity(
@@ -902,6 +996,42 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
         return new Map(rows.map((r) => [r.id, r.name]));
     }
 
+    async listExplorerCustomAgents(
+        q: Pick<
+            SuggestionsExplorerQuery,
+            'organizationId' | 'startDate' | 'endDate' | 'repository'
+        >,
+    ): Promise<Array<{ agentId: string; agentName: string | null }>> {
+        // The same scope the explorer lists (sent, created in the window),
+        // so every agent offered has rows there and every row's agent is offered.
+        const params: unknown[] = [q.organizationId, q.startDate, q.endDate];
+        let repository = '';
+        if (q.repository) {
+            params.push(q.repository);
+            repository = `AND pr.repo_full_name = $${params.length}`;
+        }
+        const rows = (await this.ds.query(
+            `SELECT s."customAgentId" AS agent_id,
+                    -- The newest name, as the per-agent chart shows it.
+                    (array_agg(s."customAgentName" ORDER BY s."suggestionCreatedAt" DESC NULLS LAST)
+                        FILTER (WHERE s."customAgentName" IS NOT NULL))[1] AS agent_name
+               FROM "analytics"."suggestions_mv" s
+               JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+              WHERE pr."organizationId" = $1
+                AND s."customAgentId" IS NOT NULL
+                AND s."suggestionDeliveryStatus" = 'sent'
+                AND s."suggestionCreatedAt" BETWEEN $2::timestamptz AND $3::timestamptz
+                ${repository}
+              GROUP BY s."customAgentId"
+              ORDER BY agent_name NULLS LAST, agent_id`,
+            params,
+        )) as Array<{ agent_id: string; agent_name: string | null }>;
+        return rows.map((r) => ({
+            agentId: r.agent_id,
+            agentName: r.agent_name,
+        }));
+    }
+
     async searchSuggestions(
         q: SuggestionsExplorerQuery,
     ): Promise<SuggestionsExplorerResult> {
@@ -931,6 +1061,10 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
             filters.push(
                 `AND s."brokenKodyRulesIds" @> ARRAY[$${params.length}]::text[]`,
             );
+        }
+        if (q.customAgentId) {
+            params.push(q.customAgentId);
+            filters.push(`AND s."customAgentId" = $${params.length}`);
         }
         if (q.implementationStatus) {
             if (q.implementationStatus === 'not_implemented') {
@@ -994,7 +1128,10 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
                 s."repositoryId" AS repository_id,
                 pr."pr_number" AS pr_number,
                 (s."raw"->'comment'->>'id')::bigint AS comment_id,
-                to_char(s."suggestionCreatedAt", 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+                to_char(s."suggestionCreatedAt", 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
+                s."customAgentId" AS custom_agent_id,
+                s."customAgentName" AS custom_agent_name,
+                s."raw"->>'singleCommentId' AS single_comment_id
              ${fromWhere}
              ORDER BY s."suggestionCreatedAt" DESC NULLS LAST, s."suggestion_id"
              LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
@@ -1017,6 +1154,9 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
                     pr_number: number | null;
                     comment_id: string | number | null;
                     created_at: string | null;
+                    custom_agent_id: string | null;
+                    custom_agent_name: string | null;
+                    single_comment_id: string | null;
                 }>
             >,
             this.ds.query(
@@ -1042,6 +1182,9 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
             prNumber: r.pr_number === null ? null : Number(r.pr_number),
             commentId: r.comment_id === null ? null : Number(r.comment_id),
             createdAt: r.created_at,
+            customAgentId: r.custom_agent_id ?? null,
+            customAgentName: r.custom_agent_name ?? null,
+            singleCommentId: r.single_comment_id ?? null,
         }));
 
         return {

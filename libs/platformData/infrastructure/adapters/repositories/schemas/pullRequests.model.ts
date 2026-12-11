@@ -137,6 +137,15 @@ export class PullRequestsModel extends CoreDocument {
             };
             // The last implementation check that looked at the suggestion.
             implementationCheck?: ImplementationCheckRecord;
+            // The custom agent that made the finding (#2172).
+            customAgent?: {
+                id: string;
+                name: string;
+                color?: string;
+            };
+            // PR-level suggestion that delivered it, for a `single-comment`
+            // agent: the finding has no comment of its own (#2964).
+            singleCommentId?: string;
             comment: {
                 id: number;
                 pullRequestReviewId: number;

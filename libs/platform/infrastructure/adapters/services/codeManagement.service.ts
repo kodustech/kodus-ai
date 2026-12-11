@@ -1778,7 +1778,12 @@ export class CodeManagementService implements ICodeManagementService {
     /** A file at an exact commit; `undefined` when the platform cannot read it here. */
     async getFileContentAtRef(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id: string; name: string; owner?: string };
+        repository: {
+            id: string;
+            name: string;
+            owner?: string;
+            fullName?: string;
+        };
         path: string;
         ref: string;
         maxBytes: number;

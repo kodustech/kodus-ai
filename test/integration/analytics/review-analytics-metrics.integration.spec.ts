@@ -33,6 +33,8 @@ import { InitAnalyticsSchema2026042000000 } from '@libs/ee/analytics-warehouse/m
 import { AddRuleIdsAndPrNumber2026060612000000 } from '@libs/ee/analytics-warehouse/migrations/2026060612000000-AddRuleIdsAndPrNumber';
 import { AddSuggestionFeedback2026060613000000 } from '@libs/ee/analytics-warehouse/migrations/2026060613000000-AddSuggestionFeedback';
 import { AddSuggestionImplementationCheckOutcome2026110700000000 } from '@libs/ee/analytics-warehouse/migrations/2026110700000000-AddSuggestionImplementationCheckOutcome';
+import { AddSuggestionCustomAgentAndCheckVersion2026121012000000 } from '@libs/ee/analytics-warehouse/migrations/2026121012000000-AddSuggestionCustomAgentAndCheckVersion';
+import { IndexAndBackfillSuggestionCustomAgent2026121012100000 } from '@libs/ee/analytics-warehouse/migrations/2026121012100000-IndexAndBackfillSuggestionCustomAgent';
 import { KodyRulesStatus } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 
 jest.setTimeout(240_000);
@@ -275,6 +277,12 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
             await new AddRuleIdsAndPrNumber2026060612000000().up(qr);
             await new AddSuggestionFeedback2026060613000000().up(qr);
             await new AddSuggestionImplementationCheckOutcome2026110700000000().up(
+                qr,
+            );
+            await new AddSuggestionCustomAgentAndCheckVersion2026121012000000().up(
+                qr,
+            );
+            await new IndexAndBackfillSuggestionCustomAgent2026121012100000().up(
                 qr,
             );
             await qr.release();
@@ -537,6 +545,50 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                 negativeRate: 0.63,
             });
             expect(res.previousPeriod.thumbsDown).toBe(0);
+        });
+
+        it('explorer agent filter: offers the agents of the rows it lists, open PRs included', async () => {
+            // s10 sits on the open PR 104: the explorer lists it, the
+            // closed-PR rate chart does not.
+            await ds.query(
+                `UPDATE "analytics"."suggestions_mv"
+                    SET "customAgentId" = 'agent-open', "customAgentName" = 'Open PR agent'
+                  WHERE "suggestion_id" = 's10'`,
+            );
+            try {
+                expect(await service.listExplorerCustomAgents(Q)).toEqual([
+                    { agentId: 'agent-open', agentName: 'Open PR agent' },
+                ]);
+                const listed = await service.searchSuggestions({
+                    ...Q,
+                    customAgentId: 'agent-open',
+                });
+                expect(listed.items.map((i) => i.suggestionId)).toEqual([
+                    's10',
+                ]);
+                expect(
+                    await service.listExplorerCustomAgents({
+                        ...Q,
+                        repository: 'org/web',
+                    }),
+                ).toEqual([]);
+                // Renamed since: the newest suggestion's name wins, not the
+                // alphabetically largest.
+                await ds.query(
+                    `UPDATE "analytics"."suggestions_mv"
+                        SET "customAgentId" = 'agent-open', "customAgentName" = 'Zeta (old name)'
+                      WHERE "suggestion_id" = 's2'`,
+                );
+                expect(await service.listExplorerCustomAgents(Q)).toEqual([
+                    { agentId: 'agent-open', agentName: 'Open PR agent' },
+                ]);
+            } finally {
+                await ds.query(
+                    `UPDATE "analytics"."suggestions_mv"
+                        SET "customAgentId" = NULL, "customAgentName" = NULL
+                      WHERE "suggestion_id" IN ('s10', 's2')`,
+                );
+            }
         });
 
         it('suggestions explorer: filters, pagination and totals against real data', async () => {

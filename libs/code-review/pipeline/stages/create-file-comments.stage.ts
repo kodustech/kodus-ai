@@ -1,3 +1,4 @@
+import { storedSingleCommentFindings } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-presentation';
 import { reviewedCommitIn } from '@libs/code-review/utils/reviewed-commit';
 import { createLogger } from '@libs/core/log/logger';
 import {
@@ -149,6 +150,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                     allCommits,
                     context.heavy === true,
                     context.pipelineMetadata?.lastExecution?.uuid,
+                    this.singleCommentFindingsToSave(context),
                 );
 
                 this.logger.log({
@@ -353,6 +355,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 context.prAllCommits,
                 context.heavy === true,
                 context.pipelineMetadata?.lastExecution?.uuid,
+                this.singleCommentFindingsToSave(context),
             );
         } catch (error) {
             this.logger.error({
@@ -543,6 +546,22 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         }
     }
 
+    /**
+     * Findings of `single-comment` custom agents, stored beside the file
+     * suggestions with the delivery of the PR-level comment that carried
+     * them, so the implementation check judges each one (#2964).
+     */
+    private singleCommentFindingsToSave(
+        context: CodeReviewPipelineContext,
+    ): Partial<CodeSuggestion>[] {
+        return storedSingleCommentFindings(
+            context.singleCommentFindings ?? [],
+            context.prLevelCommentResults,
+        ).map((s) =>
+            s.id ? s : { ...s, id: this.pullRequestService.newSuggestionId() },
+        );
+    }
+
     private async savePullRequestSuggestions(
         organizationAndTeamData: OrganizationAndTeamData,
         pullRequest: { number: number },
@@ -556,6 +575,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         prCommits?: Commit[],
         heavy?: boolean,
         executionId?: string,
+        singleCommentFindings: Partial<CodeSuggestion>[] = [],
     ): Promise<boolean> {
         const enrichedFiles = changedFiles.map((file) => {
             const metadata = fileMetadata?.get(file.filename);
@@ -588,7 +608,11 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
 
         // Combine original prioritized suggestions with repriorized ones
         const allPrioritizedSuggestions = stampExecution(
-            [...suggestionsWithStatus, ...repriorizedSuggestions],
+            [
+                ...suggestionsWithStatus,
+                ...repriorizedSuggestions,
+                ...singleCommentFindings,
+            ],
             executionId,
         );
 

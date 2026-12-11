@@ -274,7 +274,10 @@ function isInstallationRefusal(error: unknown): boolean {
     const status = providerErrorStatus(error);
     if (status === 404) return true;
     if (status !== 403) return false;
-    const e = error as { message?: unknown; response?: { headers?: Record<string, unknown> } };
+    const e = error as {
+        message?: unknown;
+        response?: { headers?: Record<string, unknown> };
+    };
     const headers = e?.response?.headers ?? {};
     const rateLimited =
         String(headers['x-ratelimit-remaining']) === '0' ||
@@ -3492,11 +3495,14 @@ export class GithubService
 
         const appOctokit = this.createOctokitInstance();
         const response = await appOctokit
-            .request('POST /app/installations/{installation_id}/access_tokens', {
-                installation_id: installationId,
-                repository_ids: [repositoryId],
-                permissions: { ...DOWNLOAD_TOKEN_PERMISSIONS },
-            })
+            .request(
+                'POST /app/installations/{installation_id}/access_tokens',
+                {
+                    installation_id: installationId,
+                    repository_ids: [repositoryId],
+                    permissions: { ...DOWNLOAD_TOKEN_PERMISSIONS },
+                },
+            )
             .catch((error: unknown) => {
                 // GitHub refused this installation (removed, suspended, or not
                 // granted what is asked): no retry changes it, an admin does.
@@ -9835,14 +9841,13 @@ This is an experimental feature that generates committable changes. Review the d
             octokit,
         );
         try {
-            const { data } = await octokit.rest.repos.compareCommitsWithBasehead(
-                {
+            const { data } =
+                await octokit.rest.repos.compareCommitsWithBasehead({
                     owner,
                     repo: params.repository.name,
                     basehead: `${params.base}...${params.head}`,
                     per_page: 1,
-                },
-            );
+                });
             const mergeBase = data?.merge_base_commit?.sha;
             if (!mergeBase) return null;
             const behind = Number(data.behind_by);
@@ -9859,7 +9864,12 @@ This is an experimental feature that generates committable changes. Review the d
     /** One file at an exact commit (no fallback to another ref). Null on 404 or a directory. */
     async getFileContentAtRef(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id: string; name: string; owner?: string };
+        repository: {
+            id: string;
+            name: string;
+            owner?: string;
+            fullName?: string;
+        };
         path: string;
         ref: string;
         maxBytes: number;
@@ -9983,7 +9993,11 @@ This is an experimental feature that generates committable changes. Review the d
                         return;
                     }
                     // Not a blob (a directory, a submodule): REST answers null too.
-                    if (blob && typeof blob === 'object' && !('byteSize' in blob)) {
+                    if (
+                        blob &&
+                        typeof blob === 'object' &&
+                        !('byteSize' in blob)
+                    ) {
                         settled.set(path, null);
                         return;
                     }
