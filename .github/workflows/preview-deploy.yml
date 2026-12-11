@@ -185,7 +185,7 @@ jobs:
                           core.warning(`could not react to the /preview comment: ${e.message}`);
                         }
                       }
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   ref: ${{ steps.target.outputs.sha }}
 
@@ -239,7 +239,7 @@ jobs:
             # unconditional: the `secrets` context is not available in a
             # step-level `if`, and the install is a couple of seconds
             - name: Install the 1Password CLI
-              uses: 1password/install-cli-action@143a85f84a90555d121cde2ff5872e393a47ab9f # v1
+              uses: 1password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50 # v4.1.0
 
             - name: Materialize the preview .env
               id: env
@@ -558,7 +558,7 @@ jobs:
 
             - name: Upload Risk and Routing UI evidence
               if: always() && inputs.risk_routing_smoke == true
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: preview-risk-routing-ui
                   path: risk-routing-evidence/
@@ -598,7 +598,7 @@ jobs:
 
             - name: Upload human handoff evidence
               if: always() && inputs.human_handoff_smoke == true
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: human-handoff-evidence
                   path: tests/e2e/evidence/human-handoff/
@@ -670,7 +670,7 @@ jobs:
 
             - name: Upload Risk pipeline evidence
               if: always() && inputs.risk_pipeline_smoke == true
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: preview-risk-pipeline-evidence
                   path: tests/e2e/evidence/
@@ -728,7 +728,7 @@ jobs:
 
             - name: Upload provider approval evidence
               if: always() && inputs.provider_approval_smoke == true
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: preview-provider-approval-evidence
                   path: tests/e2e/evidence/

@@ -56,7 +56,7 @@ jobs:
 
         steps:
             - name: Checkout code
-              uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
             - name: Create .env from secrets
               if: github.event.pull_request.head.repo.fork == false
@@ -100,13 +100,13 @@ jobs:
               run: docker network create kodus-backend-services-test || true
 
             - name: Docker Compose Action UP
-              uses: hoverkraft-tech/compose-action@d2bee4f07e8ca410d6b196d00f90c12e7d48c33a # v2.6.0
+              uses: hoverkraft-tech/compose-action@a11583f8f7c6a024b6092da4a36014dc1b086505 # v3.2.3
               with:
                   compose-file: ./docker-compose.test.yml
                   up-flags: "-d"
 
             - name: Setup Node.js
-              uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: "24"
 
@@ -126,7 +126,7 @@ jobs:
               run: npm i -g pnpm@11.9.0
 
             - name: Cache pnpm store
-              uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: ~/.local/share/pnpm/store
                   key: ${{ runner.os }}-node22-pnpm-${{ hashFiles('**/pnpm-lock.yaml') }}
@@ -211,7 +211,7 @@ jobs:
 
             - name: Upload jest results
               if: always()
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: jest-results-${{ matrix.shard }}
                   path: /tmp/jest-results.json
@@ -220,7 +220,7 @@ jobs:
 
             - name: Docker Compose Action Cleanup
               if: always()
-              uses: hoverkraft-tech/compose-action@d2bee4f07e8ca410d6b196d00f90c12e7d48c33a # v2.6.0
+              uses: hoverkraft-tech/compose-action@a11583f8f7c6a024b6092da4a36014dc1b086505 # v3.2.3
               with:
                   compose-file: ./docker-compose.test.yml
                   down-flags: "-v"
@@ -239,10 +239,10 @@ jobs:
 
         steps:
             - name: Checkout code
-              uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
             - name: Download jest results
-              uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
               with:
                   pattern: jest-results-*
                   path: /tmp/jest-results
@@ -306,7 +306,7 @@ jobs:
             - name: Notify Discord on test failure
               if: failure() && github.event.pull_request.head.repo.full_name ==
                   github.repository && env.DISCORD_WEBHOOK != ''
-              uses: sarisia/actions-status-discord@eb045afee445dc055c18d3d90bd0f244fd062708 # v1.16.0
+              uses: sarisia/actions-status-discord@74e2ad0c4e57ca8b9ba6aee75d5a7841497bbb87 # v1.16.1
               env:
                   DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_TESTS || secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK }}
               with:
