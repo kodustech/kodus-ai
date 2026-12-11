@@ -714,6 +714,7 @@
             "libs/runtime/run/build-inputs.spec.ts",
             "libs/runtime/run/environment-setup.spec.ts",
             "libs/runtime/run/exercised-lines.spec.ts",
+            "libs/runtime/run/failure-cause.spec.ts",
             "libs/runtime/run/leaf-changes.spec.ts",
             "libs/runtime/run/pr-title.spec.ts",
             "libs/runtime/run/recipe-author-version.spec.ts",

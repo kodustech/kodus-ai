@@ -252,6 +252,31 @@ describe("keyErrorLine", () => {
             ],
             "#7 12.1 ModuleNotFoundError: No module named 'whitenoise'",
         ],
+        // Review of #2981, round 4.
+        [
+            "yarn v1",
+            [
+                "#5 9.0 error An unexpected error occurred: \"https://registry.yarnpkg.com/left-padx: Not found\".",
+                "#5 9.0 info If you think this is a bug, please open a bug report with the information provided in \"/app/yarn-error.log\".",
+            ],
+            "#5 9.0 error An unexpected error occurred: \"https://registry.yarnpkg.com/left-padx: Not found\".",
+        ],
+        [
+            "cargo",
+            [
+                "#5 20.1 error[E0432]: unresolved import `foo`",
+                "#5 20.1 error: could not compile `app` (bin \"app\") due to 1 previous error",
+            ],
+            "#5 20.1 error[E0432]: unresolved import `foo`",
+        ],
+        [
+            "a retry warning before the error",
+            [
+                "#5 2.0  WARN  GET https://registry.npmjs.org/x error (ECONNRESET). Will retry in 10 seconds. 2 retries left.",
+                "#5 9.0 Error: Cannot find module 'express'",
+            ],
+            "#5 9.0 Error: Cannot find module 'express'",
+        ],
         [
             "a stored detail spliced with \" … \"",
             [

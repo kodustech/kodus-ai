@@ -6,6 +6,7 @@ import {
     setupStepTitle,
 } from "./environment";
 import { machineSizeOption } from "./machine-size";
+import { failureCauseIndex, stripBuildPrefix } from "@libs/runtime/run/failure-cause";
 
 // The one line a closed section of the environment page carries, so the
 // page reads without opening it: where the last setup ended, and what each
@@ -89,24 +90,11 @@ const ERROR_LINE = /\b(?:error|failed|fatal|exception|cannot|could not|not found
 const WRAPPER_LINE = /failed to solve|did not complete successfully|exit code:?\s*\d+|^#\d+ (?:DONE|CACHED)/i;
 const KEY_LINE_CHARS = 240;
 
-/** BuildKit's "#12 2.104 " step and time prefix. */
-const stripBuildPrefix = (line: string) => line.replace(/^#\d+\s+[\d.]+\s+/, "");
-
-/** npm's own bookkeeping around an error: the code and errno lines, and where it wrote its debug log in the container. */
 const NPM_TRAILER = /^npm (?:ERR!|error)\s+(?:code|errno|syscall|path|A complete log of this run|Log files were not saved)\b|^npm (?:ERR!|error)\s*$/i;
 
 /**
- * A line that names a failure's cause: an error code (ERR_PNPM_…), npm's error line, a system error code (case aside),
- * or an `Error: …` / `…Error:` / `…Exception:` line in that case. A bare "error"/"fatal" line is not one: a tool's
- * header ("error during build:"), git's "fatal: not a git repository" and pip's "ERROR: pip's dependency resolver …"
- * come before the real cause (review of #2981).
- */
-const CAUSE_CODE = /\bERR_[A-Z0-9_]{3,}\b|^npm (?:ERR!|error)\s|\b(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENOENT|EACCES)\b/i;
-const CAUSE_ERROR = /\b\w*(?:Error|Exception):/;
-const isCause = (line: string) => CAUSE_CODE.test(line) || CAUSE_ERROR.test(line);
-
-/**
- * The line of a failed step's log a person acts on: the first line naming a cause (isCause), else the last line naming
+ * The line of a failed step's log a person acts on: the line the worker's rule names as the cause (failureCauseIndex,
+ * shared with the stored text), else the last line naming
  * an error that is not Docker's own wrapper ("failed to solve ... exit code: 1") nor npm's trailer, else the last line
  * naming an error, else the last line. A short one-line detail
  * is returned as it is. QA, 2026-12-10: a failed setup step showed the whole docker log inline.
@@ -119,9 +107,10 @@ export const keyErrorLine = (detail: string): string => {
         const text = stripBuildPrefix(l);
         return !WRAPPER_LINE.test(text) && !NPM_TRAILER.test(text);
     };
-    // The first line naming a cause, as the worker's causeLine picks it; else the last error line that says more than
-    // Docker's wrapper or npm's trailer; else the last error line; else the last line.
-    const cause = lines.find((l) => told(l) && isCause(stripBuildPrefix(l)));
+    // The cause as the worker names it; else the last error line that says more than Docker's wrapper or npm's trailer;
+    // else the last error line; else the last line.
+    const at = failureCauseIndex(lines);
+    const cause = at >= 0 ? lines[at] : undefined;
     const errors = lines.filter((l) => ERROR_LINE.test(l));
     const line = cause ?? errors.filter(told).at(-1) ?? errors.at(-1) ?? lines.at(-1) ?? "";
     if (line.length <= KEY_LINE_CHARS) return line;
