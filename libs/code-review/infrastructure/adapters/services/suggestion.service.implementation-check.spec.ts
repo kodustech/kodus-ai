@@ -123,7 +123,25 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
             [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@\n-a\n+b' }],
         );
 
-        expect(writesFor('s-in-summary')).toHaveLength(1);
+        expect(writesFor('s-in-summary')).toEqual([
+            [
+                's-in-summary',
+                {
+                    implementationStatus: ImplementationStatus.IMPLEMENTED,
+                    implementationCheck: decidedRecord(
+                        ImplementationStatus.IMPLEMENTED,
+                    ),
+                    updatedAt: expect.any(String),
+                },
+                org,
+                {
+                    implementationStatusNotIn: [
+                        ImplementationStatus.IMPLEMENTED,
+                    ],
+                    returnDocument: false,
+                },
+            ],
+        ]);
     });
 
     it('skips with NO_RELEVANT_CHANGES when no suggested file changed', async () => {

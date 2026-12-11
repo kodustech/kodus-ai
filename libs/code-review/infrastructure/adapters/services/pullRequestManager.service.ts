@@ -159,7 +159,7 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
                 continue;
             }
             // The diffs run on the event loop: past the push's budget, a
-            // file is left unmeasured rather than stalling the worker.
+            // file is left unmeasured rather than delaying the check.
             const left = this.PATCH_BUDGET_MS - (Date.now() - diffStart);
             const patch =
                 left > 0
@@ -171,6 +171,9 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
                     : undefined;
             if (patch === undefined) unreadable.push(filename);
             else if (patch) files.push({ filename, patch });
+            // Lets other jobs, timers and the broker heartbeat run between
+            // two diffs, so the thread is held at most one file's limit.
+            await new Promise<void>((resolve) => setImmediate(resolve));
         }
         return { files, removed, unreadable };
     }

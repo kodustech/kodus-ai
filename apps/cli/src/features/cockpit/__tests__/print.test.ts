@@ -21,6 +21,12 @@ function output(spy: ReturnType<typeof vi.spyOn>): string {
     return spy.mock.calls.map((call) => call.join(' ')).join('\n');
 }
 
+function suggestionsLine(spy: ReturnType<typeof vi.spyOn>): string | undefined {
+    return output(spy)
+        .split('\n')
+        .find((line) => line.startsWith('Suggestions:'));
+}
+
 describe('cockpit terminal output', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -57,7 +63,7 @@ describe('cockpit terminal output', () => {
 
         await cockpitTabAction('kodus-review', {});
 
-        expect(output(log)).toContain(
+        expect(suggestionsLine(log)).toBe(
             'Suggestions: 19 sent, 12 implemented (63.2%), 7 not implemented, of which 2 with 👎',
         );
     });
@@ -75,10 +81,9 @@ describe('cockpit terminal output', () => {
 
         await cockpitTabAction('kodus-review', {});
 
-        expect(output(log)).toContain(
+        expect(suggestionsLine(log)).toBe(
             'Suggestions: 10 sent, 6 implemented (60.0%), 4 not implemented',
         );
-        expect(output(log)).not.toContain('of which');
     });
 
     it('prints the custom agents and the change markers of kodus-review', async () => {
