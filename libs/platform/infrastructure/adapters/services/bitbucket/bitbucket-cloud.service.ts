@@ -2528,10 +2528,11 @@ export class BitbucketCloudService implements Omit<
                         },
                         inline: {
                             path: lineComment?.path,
-                            to: this.sanitizeLine(
-                                params.lineComment.start_line ??
-                                    params.lineComment.line,
-                            ),
+                            // `inline.to` is a single line. `line` is the
+                            // range's last line (where GitHub and Azure put
+                            // the note); `start_line` pinned it above the
+                            // defect.
+                            to: this.sanitizeLine(params.lineComment.line),
                         },
                     },
                 })
