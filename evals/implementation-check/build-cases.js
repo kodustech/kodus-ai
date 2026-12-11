@@ -127,7 +127,7 @@ function build() {
         const after = applyEdits(before, [...s.edits[m.edit], ...s.edits.untouched], `${m.id}`);
         cases.push({
             id: m.id,
-            checks: `${s.language} suggestion read after a base merge: ${KINDS[m.edit].checks}, with an unrelated merged-in change in the file`,
+            checks: `${s.language}, after a base merge that also changed the file: ${KINDS[m.edit].checks}`,
             kind: kindOf(m.suggestion),
             edit: `merged-${m.edit}`,
             diffSource: 'contents',

@@ -1437,7 +1437,7 @@
   },
   {
     "id": "merged-ts-fixed",
-    "checks": "typescript suggestion read after a base merge: marks implemented a fix made as suggested, with an unrelated merged-in change in the file",
+    "checks": "typescript, after a base merge that also changed the file: marks implemented a fix made as suggested",
     "kind": "with-fix",
     "edit": "merged-fixed",
     "diffSource": "contents",
@@ -1472,7 +1472,7 @@
   },
   {
     "id": "merged-ts-declined",
-    "checks": "typescript suggestion read after a base merge: leaves not implemented when the lines were edited but the problem kept, with an unrelated merged-in change in the file",
+    "checks": "typescript, after a base merge that also changed the file: leaves not implemented when the lines were edited but the problem kept",
     "kind": "with-fix",
     "edit": "merged-declined",
     "diffSource": "contents",
@@ -1507,7 +1507,7 @@
   },
   {
     "id": "merged-py-fixed",
-    "checks": "python suggestion read after a base merge: marks implemented a fix made as suggested, with an unrelated merged-in change in the file",
+    "checks": "python, after a base merge that also changed the file: marks implemented a fix made as suggested",
     "kind": "with-fix",
     "edit": "merged-fixed",
     "diffSource": "contents",
@@ -1542,7 +1542,7 @@
   },
   {
     "id": "merged-py-declined",
-    "checks": "python suggestion read after a base merge: leaves not implemented when the lines were edited but the problem kept, with an unrelated merged-in change in the file",
+    "checks": "python, after a base merge that also changed the file: leaves not implemented when the lines were edited but the problem kept",
     "kind": "with-fix",
     "edit": "merged-declined",
     "diffSource": "contents",
@@ -1577,7 +1577,7 @@
   },
   {
     "id": "merged-java-different",
-    "checks": "java suggestion read after a base merge: marks implemented the problem fixed another way, with an unrelated merged-in change in the file",
+    "checks": "java, after a base merge that also changed the file: marks implemented the problem fixed another way",
     "kind": "without-fix",
     "edit": "merged-different",
     "diffSource": "contents",
@@ -1612,7 +1612,7 @@
   },
   {
     "id": "merged-java-declined",
-    "checks": "java suggestion read after a base merge: leaves not implemented when the lines were edited but the problem kept, with an unrelated merged-in change in the file",
+    "checks": "java, after a base merge that also changed the file: leaves not implemented when the lines were edited but the problem kept",
     "kind": "without-fix",
     "edit": "merged-declined",
     "diffSource": "contents",
@@ -1647,7 +1647,7 @@
   },
   {
     "id": "merged-rb-fixed",
-    "checks": "ruby suggestion read after a base merge: marks implemented a fix made as suggested, with an unrelated merged-in change in the file",
+    "checks": "ruby, after a base merge that also changed the file: marks implemented a fix made as suggested",
     "kind": "without-fix",
     "edit": "merged-fixed",
     "diffSource": "contents",
@@ -1682,7 +1682,7 @@
   },
   {
     "id": "merged-rb-declined",
-    "checks": "ruby suggestion read after a base merge: leaves not implemented when the lines were edited but the problem kept, with an unrelated merged-in change in the file",
+    "checks": "ruby, after a base merge that also changed the file: leaves not implemented when the lines were edited but the problem kept",
     "kind": "without-fix",
     "edit": "merged-declined",
     "diffSource": "contents",

@@ -33,6 +33,7 @@ import { InitAnalyticsSchema2026042000000 } from '@libs/ee/analytics-warehouse/m
 import { AddRuleIdsAndPrNumber2026060612000000 } from '@libs/ee/analytics-warehouse/migrations/2026060612000000-AddRuleIdsAndPrNumber';
 import { AddSuggestionFeedback2026060613000000 } from '@libs/ee/analytics-warehouse/migrations/2026060613000000-AddSuggestionFeedback';
 import { AddSuggestionImplementationCheckOutcome2026110700000000 } from '@libs/ee/analytics-warehouse/migrations/2026110700000000-AddSuggestionImplementationCheckOutcome';
+import { AddSuggestionCustomAgentAndCheckVersion2026121012000000 } from '@libs/ee/analytics-warehouse/migrations/2026121012000000-AddSuggestionCustomAgentAndCheckVersion';
 import { KodyRulesStatus } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 
 jest.setTimeout(240_000);
@@ -275,6 +276,9 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
             await new AddRuleIdsAndPrNumber2026060612000000().up(qr);
             await new AddSuggestionFeedback2026060613000000().up(qr);
             await new AddSuggestionImplementationCheckOutcome2026110700000000().up(
+                qr,
+            );
+            await new AddSuggestionCustomAgentAndCheckVersion2026121012000000().up(
                 qr,
             );
             await qr.release();
