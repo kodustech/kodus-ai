@@ -280,7 +280,7 @@ services:
         logging: *bench-logging
 
     db_mongodb:
-        image: docker.io/mongo:8.2.11
+        image: docker.io/mongo:9.0.8
         container_name: kodus_mongodb_bench
         environment:
             MONGO_INITDB_ROOT_USERNAME: ${API_MG_DB_USERNAME}

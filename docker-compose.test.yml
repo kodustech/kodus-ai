@@ -58,7 +58,7 @@ services:
             - kodus-backend-services-test
 
     db_mongodb:
-        image: docker.io/mongo:8.2.11
+        image: docker.io/mongo:9.0.8
         container_name: mongodb
         ports:
             - '27017:27017'

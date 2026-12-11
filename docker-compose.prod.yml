@@ -176,7 +176,7 @@ services:
         # An installation already running 8.3 with its feature compatibility
         # version raised to 8.3 will not open its data files under this pin
         # and must set that version back before upgrading.
-        image: docker.io/mongo:8.2.11
+        image: docker.io/mongo:9.0.8
         container_name: kodus_mongodb_prod
         restart: unless-stopped
         env_file:
