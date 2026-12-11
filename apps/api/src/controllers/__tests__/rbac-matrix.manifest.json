@@ -462,6 +462,17 @@
     }
   },
   {
+    "key": "cockpit.controller.ts#suggestionsCustomAgents",
+    "httpMethod": "GET",
+    "urlPath": "/review-analytics/suggestions/custom-agents",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "cockpit.controller.ts#timelineMarkers",
     "httpMethod": "GET",
     "urlPath": "/review-analytics/charts/timeline-markers",
