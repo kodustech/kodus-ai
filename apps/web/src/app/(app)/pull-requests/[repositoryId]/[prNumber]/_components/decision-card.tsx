@@ -36,6 +36,12 @@ const POLICY_TONE: Record<string, { label: string; tone: string }> = {
     "not-evaluated": { label: "Not evaluated", tone: NEUTRAL },
 };
 
+/** Reasons that come from a model verdict, so a justification is expected. */
+const MODEL_VERDICT_REASONS = new Set([
+    "instruction-mismatch",
+    "instruction-insufficient-context",
+]);
+
 function riskBadge(risk: NonNullable<PullRequestDecision["risk"]>) {
     if (risk.status === "assessed")
         return risk.riskIdentified
@@ -214,8 +220,9 @@ export function DecisionCard({
                                                 {policy.rationale}
                                             </p>
                                         ) : (
-                                            policy.reason ===
-                                                "instruction-mismatch" && (
+                                            MODEL_VERDICT_REASONS.has(
+                                                policy.reason,
+                                            ) && (
                                                 <p className="text-text-tertiary mt-1 pl-3">
                                                     No justification was
                                                     stored for this review.
