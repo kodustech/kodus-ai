@@ -47,6 +47,7 @@ import {
 import { withDirectoryAgentLists } from '@libs/code-review/domain/custom-agents/directory-cascade';
 import {
     assertCustomAgentsRevisions,
+    CUSTOM_AGENTS_FIELDS,
     StaleCustomAgentsError,
 } from '@libs/code-review/domain/custom-agents/revision';
 import { convertTiptapJSONToText } from '@libs/common/utils/tiptap-json';
@@ -1357,6 +1358,8 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
         // we ignore the previous database state and rebuild the resolved config
         // from the file content plus the parent defaults. This ensures that
         // properties removed from the file are also removed from the database.
+        // Custom agents and knowledge are the exception: the file never carries
+        // them, so the stored ones are kept.
         // Split the legacy default/mode mapping before editing either route.
         // Restoring or editing one route must leave the other route unchanged.
         const ownsLegacyMode =
@@ -1404,7 +1407,13 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
         );
         const newResolvedConfig = this.stripUnstoredKeysFromConfig(
             actor?.source === 'sync'
-                ? deepMerge(parentConfig, mergeIncomingConfig)
+                ? deepMerge(
+                      parentConfig,
+                      this.withStoredAppOnlyFields(
+                          mergeIncomingConfig,
+                          oldConfig,
+                      ),
+                  )
                 : deepMerge(parentConfig, mergeOldConfig, mergeIncomingConfig),
         );
 
@@ -1784,8 +1793,10 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             nextDelta: (params.newDelta as Record<string, any>) || {},
         });
 
-        const mergedConfigFileContent = this.stripUnstoredKeysFromConfig(
-            deepMerge(configBaseWithRemovals || {}, params.newDelta || {}),
+        const mergedConfigFileContent = this.withoutAppOnlyFields(
+            this.stripUnstoredKeysFromConfig(
+                deepMerge(configBaseWithRemovals || {}, params.newDelta || {}),
+            ),
         );
 
         const configFileContent: Record<string, any> = {
@@ -2349,6 +2360,37 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
         >;
 
         return withoutRetiredSuggestionControl(rest) as T;
+    }
+
+    /**
+     * Custom agents and their knowledge are configured in the app: the
+     * kodus-config.yml loader drops both keys, so the file never carries them.
+     */
+    private withoutAppOnlyFields<T>(config: T): T {
+        if (!config || typeof config !== 'object' || Array.isArray(config)) {
+            return config;
+        }
+
+        const rest = { ...(config as Record<string, unknown>) };
+        for (const field of CUSTOM_AGENTS_FIELDS) delete rest[field];
+        return rest as T;
+    }
+
+    /**
+     * A sync rebuilds a scope from kodus-config.yml, which never carries the
+     * app-only fields, so the ones stored at the scope are kept.
+     */
+    private withStoredAppOnlyFields<T>(incoming: T, stored: unknown): T {
+        if (!stored || typeof stored !== 'object') return incoming;
+
+        const kept = { ...(incoming as Record<string, unknown>) };
+        for (const field of CUSTOM_AGENTS_FIELDS) {
+            const value = (stored as Record<string, unknown>)[field];
+            if (kept[field] === undefined && value !== undefined) {
+                kept[field] = value;
+            }
+        }
+        return kept as T;
     }
 
     private isSelectionOnlyConfigPayload(
