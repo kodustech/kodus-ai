@@ -1,10 +1,56 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { createLogger } from '@libs/core/log/logger';
 import { LLM } from '@libs/llm/llm';
+import { classifyLLMError } from '@libs/llm/error-classifier';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import type { NamedApprovalPolicy } from '@libs/core/infrastructure/config/types/general/approval-policies';
 import type { ApprovalChangedFile } from './approval-file-conditions';
-import type { PolicyEligibility } from './approval-policies';
+import type {
+    EligibilityUnavailableCause,
+    PolicyEligibility,
+} from './approval-policies';
+
+const logger = createLogger('ApprovalPolicyEligibility');
+
+const LOGGABLE_ERROR_NAMES = new Set([
+    'Error',
+    'TypeError',
+    'RangeError',
+    'SyntaxError',
+    'ReferenceError',
+    'AggregateError',
+    'AbortError',
+    'TimeoutError',
+    'AI_APICallError',
+    'AI_RetryError',
+    'AI_NoObjectGeneratedError',
+    'AI_NoContentGeneratedError',
+    'AI_NoOutputGeneratedError',
+    'AI_JSONParseError',
+    'AI_TypeValidationError',
+    'AI_InvalidResponseDataError',
+    'AI_EmptyResponseBodyError',
+    'AI_InvalidArgumentError',
+    'AI_InvalidPromptError',
+    'AI_LoadAPIKeyError',
+    'AI_NoSuchModelError',
+    'AI_UnsupportedFunctionalityError',
+    'QueryFailedError',
+    'EntityNotFoundError',
+    'MongoServerError',
+    'MongoNetworkError',
+]);
+
+/**
+ * An error's class name when it is a known one, else `Unknown`: a name is
+ * set by whoever threw, and may carry anything.
+ */
+export function loggableErrorName(error: unknown): string {
+    return error instanceof Error && LOGGABLE_ERROR_NAMES.has(error.name)
+        ? error.name
+        : 'Unknown';
+}
 
 export interface PolicyEligibilityInput {
     organizationId: string;
@@ -97,14 +143,18 @@ export async function assessPolicyEligibility(
     input: PolicyEligibilityInput,
 ): Promise<PolicyEligibility> {
     const key = policyEligibilityKey(input);
-    const unavailable = { status: 'unavailable' as const, key };
+    const unavailable = (cause: EligibilityUnavailableCause) => ({
+        status: 'unavailable' as const,
+        key,
+        cause,
+    });
     if (
         !input.policy.instruction?.trim() ||
         !input.headSha ||
         !input.baseSha ||
         !input.files.length
     )
-        return unavailable;
+        return unavailable('evidence-incomplete');
     const evidence = JSON.stringify({
         title: input.title,
         body: input.body ?? '',
@@ -113,8 +163,8 @@ export async function assessPolicyEligibility(
         files: evidenceFiles(input.files),
     });
     // Do not silently judge a subset of the PR or an omitted code change.
+    if (evidence.length > 100_000) return unavailable('evidence-too-large');
     if (
-        evidence.length > 100_000 ||
         input.files.some(
             (file) =>
                 !file.filename ||
@@ -126,7 +176,16 @@ export async function assessPolicyEligibility(
                     )),
         )
     )
-        return unavailable;
+        return unavailable('evidence-incomplete');
+    // Never the PR's content or the error text: the provider's message is
+    // already in the [LLM-ERROR] line, and it can quote the prompt.
+    const where = {
+        organizationId: input.organizationId,
+        repositoryId: input.repositoryId,
+        prNumber: input.prNumber,
+        headSha: input.headSha,
+        policyId: input.policy.id,
+    };
     try {
         const result = await LLM.run({
             runName: 'approval-policy-eligibility',
@@ -160,8 +219,26 @@ export async function assessPolicyEligibility(
             return { status: 'eligible', key, rationale };
         if (result?.judgment === 'ineligible')
             return { status: 'ineligible', key, rationale };
-        return { ...unavailable, rationale };
-    } catch {
-        return unavailable;
+        if (result?.judgment === 'insufficient-context')
+            return { ...unavailable('insufficient-context'), rationale };
+        logger.warn({
+            message: 'Approval eligibility check returned no verdict',
+            context: 'approval-policy-eligibility',
+            metadata: where,
+        });
+        return unavailable('error');
+    } catch (error) {
+        const { category, httpStatus } = classifyLLMError(error);
+        logger.warn({
+            message: 'Approval eligibility instruction check failed',
+            context: 'approval-policy-eligibility',
+            metadata: {
+                ...where,
+                category,
+                httpStatus,
+                errorName: loggableErrorName(error),
+            },
+        });
+        return unavailable('error');
     }
 }

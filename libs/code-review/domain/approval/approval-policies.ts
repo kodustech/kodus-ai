@@ -33,6 +33,10 @@ export type PolicyReason =
     | 'line-count-unavailable'
     | 'line-limit-exceeded'
     | 'instruction-mismatch'
+    | 'instruction-insufficient-context'
+    | 'instruction-diff-unreadable'
+    | 'instruction-check-failed'
+    /** Stored before #2946 split it by cause; never produced now. */
     | 'instruction-unavailable'
     | 'earlier-policy-matched';
 
@@ -59,13 +63,77 @@ export interface ApprovalPolicyResult {
     detail?: ApprovalConditionDetail;
 }
 
+/**
+ * Why an eligibility instruction got no verdict. Stored and logged; the PR
+ * comment shows only its category.
+ */
+export type EligibilityUnavailableCause =
+    /** The model answered that the PR does not show enough. */
+    | 'insufficient-context'
+    /** Not sent: the evidence is over the size limit. */
+    | 'evidence-too-large'
+    /** Not sent: a file has no patch, or the snapshot is missing. */
+    | 'evidence-incomplete'
+    /** The organization's model routing sends the review nowhere. */
+    | 'model-unavailable'
+    | 'credits'
+    | 'error';
+
 export interface PolicyEligibility {
     status: 'eligible' | 'ineligible' | 'unavailable';
     /** Persisted identity for reuse on this exact PR/configuration. */
     key?: string;
     /** Short model justification, app-only. */
     rationale?: string;
+    /** Set when unavailable. Absent on results stored before #2946. */
+    cause?: EligibilityUnavailableCause;
 }
+
+/**
+ * A stored result answers the same input again. A verdict of too little
+ * evidence is one: asking again only re-rolls the model until it flips (#2946).
+ * A failure is not, and a skipped diff costs nothing to recompute.
+ */
+export function eligibilityReusable(
+    cached: PolicyEligibility | undefined,
+    key: string,
+): cached is PolicyEligibility {
+    return (
+        cached?.key === key &&
+        (cached.status === 'eligible' ||
+            cached.status === 'ineligible' ||
+            (cached.status === 'unavailable' &&
+                cached.cause === 'insufficient-context'))
+    );
+}
+
+/**
+ * A cause that stays until the PR or the policy changes counts as not
+ * matched, so the PR goes to a person; a failure keeps it waiting for a retry.
+ */
+const undecidedInstruction: Record<
+    EligibilityUnavailableCause,
+    { status: ApprovalPolicyResult['status']; reason: PolicyReason }
+> = {
+    'insufficient-context': {
+        status: 'not-matched',
+        reason: 'instruction-insufficient-context',
+    },
+    'evidence-too-large': {
+        status: 'not-matched',
+        reason: 'instruction-diff-unreadable',
+    },
+    'evidence-incomplete': {
+        status: 'not-matched',
+        reason: 'instruction-diff-unreadable',
+    },
+    'model-unavailable': {
+        status: 'unavailable',
+        reason: 'instruction-check-failed',
+    },
+    'credits': { status: 'unavailable', reason: 'instruction-check-failed' },
+    'error': { status: 'unavailable', reason: 'instruction-check-failed' },
+};
 
 export type TeamMembership = 'member' | 'not-member' | 'unavailable';
 
@@ -131,6 +199,12 @@ export const policyReasonText: Record<PolicyReason, string> = {
     'line-count-unavailable': 'Changed lines could not be verified.',
     'line-limit-exceeded': 'The changed-line limit was exceeded.',
     'instruction-mismatch': 'The eligibility instruction did not match.',
+    'instruction-insufficient-context':
+        'The PR does not show enough to confirm the eligibility instruction. Kody checks again when the PR or the policy changes.',
+    'instruction-diff-unreadable':
+        'The PR diff is too large or not fully readable, so the eligibility instruction was not checked.',
+    'instruction-check-failed':
+        'Kody could not check the eligibility instruction. It will try again.',
     'instruction-unavailable':
         'The eligibility instruction could not be evaluated.',
     'earlier-policy-matched': 'An earlier policy matched.',
@@ -309,7 +383,10 @@ export async function evaluateApprovalPolicies(
     for (const [index, policy] of policies.entries()) {
         if (!policy.enabled || results[index].reason !== 'matched') continue;
         if (policy.instruction?.trim()) {
-            let judgment: PolicyEligibility = { status: 'unavailable' };
+            let judgment: PolicyEligibility = {
+                status: 'unavailable',
+                cause: 'error',
+            };
             try {
                 judgment = (await input.judgeEligibility?.(policy)) ?? judgment;
             } catch {
@@ -318,14 +395,21 @@ export async function evaluateApprovalPolicies(
             if (judgment.rationale)
                 results[index].rationale = judgment.rationale;
             if (judgment.status !== 'eligible') {
-                results[index].status =
+                const outcome =
                     judgment.status === 'ineligible'
-                        ? 'not-matched'
-                        : 'unavailable';
-                results[index].reason =
-                    judgment.status === 'ineligible'
-                        ? 'instruction-mismatch'
-                        : 'instruction-unavailable';
+                        ? {
+                              status: 'not-matched' as const,
+                              reason: 'instruction-mismatch' as const,
+                          }
+                        : (judgment.cause &&
+                              Object.hasOwn(
+                                  undecidedInstruction,
+                                  judgment.cause,
+                              ) &&
+                              undecidedInstruction[judgment.cause]) ||
+                          undecidedInstruction.error;
+                results[index].status = outcome.status;
+                results[index].reason = outcome.reason;
                 continue;
             }
         }

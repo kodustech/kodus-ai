@@ -128,6 +128,9 @@ function decide(body) {
     if (format?.type === 'json_schema' && format.json_schema?.schema) {
         const text = promptText(body);
         if (text.includes('EVAL_FORCE_UNKNOWN_PR_RISK')) return { text: '{}' };
+        // A judgment outside the eligibility schema: the call fails, it is not a verdict.
+        if (text.includes('EVAL_FORCE_FAILED_POLICY') && format.json_schema.schema.properties?.judgment)
+            return { text: '{"judgment":"maybe"}' };
         const prefer = text.includes('EVAL_FORCE_INELIGIBLE_POLICY')
             ? ['low', 'no-risk', 'ineligible']
             : text.includes('EVAL_FORCE_UNKNOWN_POLICY')

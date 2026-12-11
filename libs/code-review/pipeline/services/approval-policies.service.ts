@@ -20,11 +20,13 @@ import {
 import {
     evaluateApprovalPolicies,
     approvalPoliciesFromConfig,
+    eligibilityReusable,
     policyResultsNotEvaluated,
     type PolicyEligibility,
 } from '@libs/code-review/domain/approval/approval-policies';
 import {
     assessPolicyEligibility,
+    loggableErrorName,
     policyEligibilityKey,
     type PolicyEligibilityInput,
 } from '@libs/code-review/domain/approval/assess-policy-eligibility';
@@ -244,7 +246,35 @@ export class ApprovalPoliciesService {
             let modelLoaded = false;
             let modelSlot: NormalizedModel | undefined;
             let modelAvailable = true;
-            const judgeEligibility = async (
+            const where = (policy: PolicyEligibilityInput['policy']) => ({
+                organizationId: input.organizationAndTeamData.organizationId,
+                teamId: input.organizationAndTeamData.teamId,
+                repositoryId: input.repository.id,
+                prNumber: input.pullRequest.number,
+                policyId: policy.id,
+                headSha,
+            });
+            // One line per result that was not reused: the cron re-checks
+            // every two minutes, and a reused verdict says nothing new.
+            const reportUndecided = (
+                policy: PolicyEligibilityInput['policy'],
+                result: PolicyEligibility,
+            ) => {
+                // A failed model call is logged where it failed, with its category.
+                if (result.status !== 'unavailable' || result.cause === 'error')
+                    return result;
+                const settled =
+                    result.cause === 'insufficient-context' ||
+                    result.cause === 'evidence-too-large' ||
+                    result.cause === 'evidence-incomplete';
+                this.logger[settled ? 'log' : 'warn']({
+                    message: 'Approval eligibility instruction left undecided',
+                    context: ApprovalPoliciesService.name,
+                    metadata: { ...where(policy), cause: result.cause },
+                });
+                return result;
+            };
+            const judge = async (
                 policy: PolicyEligibilityInput['policy'],
             ): Promise<PolicyEligibility> => {
                 if (input.fixedConditionsOnly) return { status: 'eligible' };
@@ -267,7 +297,11 @@ export class ApprovalPoliciesService {
                     }
                     modelLoaded = true;
                 }
-                if (!modelAvailable) return { status: 'unavailable' };
+                if (!modelAvailable)
+                    return reportUndecided(policy, {
+                        status: 'unavailable',
+                        cause: 'model-unavailable',
+                    });
                 const judgmentInput: PolicyEligibilityInput = {
                     organizationId:
                         input.organizationAndTeamData.organizationId,
@@ -285,10 +319,7 @@ export class ApprovalPoliciesService {
                 };
                 const key = policyEligibilityKey(judgmentInput);
                 const cached = input.previousEligibility?.[key];
-                if (
-                    cached?.key === key &&
-                    ['eligible', 'ineligible'].includes(cached.status)
-                ) {
+                if (eligibilityReusable(cached, key)) {
                     eligibility[key] = cached;
                     return cached;
                 }
@@ -299,10 +330,34 @@ export class ApprovalPoliciesService {
                         'ApprovalPoliciesService',
                     )
                 )
-                    return { status: 'unavailable', key };
+                    return reportUndecided(policy, {
+                        status: 'unavailable',
+                        key,
+                        cause: 'credits',
+                    });
                 const result = await assessPolicyEligibility(judgmentInput);
                 eligibility[key] = result;
-                return result;
+                return reportUndecided(policy, result);
+            };
+            const judgeEligibility = async (
+                policy: PolicyEligibilityInput['policy'],
+            ): Promise<PolicyEligibility> => {
+                try {
+                    return await judge(policy);
+                } catch (error) {
+                    // The evaluation swallows a throw as "no verdict"; say why here.
+                    this.logger.warn({
+                        message:
+                            'Approval eligibility instruction left undecided',
+                        context: ApprovalPoliciesService.name,
+                        metadata: {
+                            ...where(policy),
+                            cause: 'error',
+                            errorType: loggableErrorName(error),
+                        },
+                    });
+                    return { status: 'unavailable', cause: 'error' };
+                }
             };
             phase = 'policy-evaluation';
             const decision = await evaluateApprovalPolicies({

@@ -260,3 +260,47 @@ describe('reviewedHeadSha', () => {
         ).toBeUndefined();
     });
 });
+
+it('shows why an instruction got no verdict, and still shows rows stored before that existed (#2946)', () => {
+    const row = (policyId: string, status: string, reason: string) => ({
+        policyId,
+        policyName: policyId,
+        status,
+        reason,
+    });
+    const view = projectPrDecision(
+        execution({
+            approvalDecision: {
+                kind: 'out-of-scope',
+                reason: 'No approval policy matched.',
+                policies: [
+                    row(
+                        'evidence',
+                        'not-matched',
+                        'instruction-insufficient-context',
+                    ),
+                    row('diff', 'not-matched', 'instruction-diff-unreadable'),
+                    row('failed', 'unavailable', 'instruction-check-failed'),
+                    row('legacy', 'unavailable', 'instruction-unavailable'),
+                ],
+            },
+        }),
+    );
+    expect(view.policies.map(({ id, reasonText }) => [id, reasonText])).toEqual(
+        [
+            [
+                'evidence',
+                'The PR does not show enough to confirm the eligibility instruction. Kody checks again when the PR or the policy changes.',
+            ],
+            [
+                'diff',
+                'The PR diff is too large or not fully readable, so the eligibility instruction was not checked.',
+            ],
+            [
+                'failed',
+                'Kody could not check the eligibility instruction. It will try again.',
+            ],
+            ['legacy', 'The eligibility instruction could not be evaluated.'],
+        ],
+    );
+});
