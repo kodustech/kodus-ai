@@ -2506,6 +2506,39 @@ describe('KodyRulesAgentProvider — skipping a rule whose context is unavailabl
         });
     });
 
+    it("names the cause in Kodus's words, never the lookup's own reason text (#2947)", async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const leaky = {
+            ...workingLookup(),
+            available: false,
+            unavailableReason:
+                "fatal: could not read Username for 'https://jdoe-bot@git.example/acme-corp/billing.git'",
+            unavailableCause: 'repository_access',
+            grep: async () => {
+                throw new Error('unavailable');
+            },
+        };
+
+        const thrown = await provider
+            .execute(needyInput({ repoLookup: leaky }) as any)
+            .then(
+                () => null,
+                (err) => err,
+            );
+        expect(thrown).toBeInstanceOf(AgentDegradedError);
+        const shown = [
+            thrown.message,
+            ...thrown.warnings.map((w: any) => w.detail),
+        ].join('\n');
+        expect(shown).toContain("refused Kodus's credentials");
+        for (const leaked of ['git.example', 'acme-corp', 'jdoe', 'fatal:']) {
+            expect(shown).not.toContain(leaked);
+        }
+    });
+
     it('says the rule was skipped because reading the repository failed, when the search answered with an error (#2947)', async () => {
         const provider = makeBoundaryProvider();
         mockRunStructuredReviewCall.mockImplementation(async () => ({

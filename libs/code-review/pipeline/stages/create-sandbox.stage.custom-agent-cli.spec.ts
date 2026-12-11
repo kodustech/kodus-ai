@@ -265,6 +265,20 @@ describe('CreateSandboxStage records why the review has no sandbox (#2947)', () 
         },
     );
 
+    it("keeps the host's own words out of what the team sees: no URL, owner or user name", async () => {
+        const { stage, context, leaseManager } = build({ sandboxType: 'e2b' });
+        leaseManager.acquire.mockRejectedValueOnce(
+            exitError(
+                "remote: Repository not found.\nfatal: could not read Username for 'https://jdoe-bot@git.example/acme-corp/billing.git': No such device or address",
+            ),
+        );
+        const out = await stage.execute(context);
+        expect(out.sandboxUnavailableCause).toBe('repository_access');
+        for (const leaked of ['git.example', 'acme-corp', 'billing', 'jdoe']) {
+            expect(out.sandboxUnavailableDetail).not.toContain(leaked);
+        }
+    });
+
     it('records no cause for a ref the host no longer has, or an outage', async () => {
         for (const err of [
             exitError("fatal: couldn't find remote ref refs/pull/7/head"),
