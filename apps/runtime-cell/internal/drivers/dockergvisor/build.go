@@ -456,13 +456,16 @@ func (d *Driver) builderRuntime() string {
 	return d.cfg.Runtime
 }
 
-// builderRuntimeFor is the runtime of one machine's build sections. The builder runs with seccomp (and, under runc,
-// AppArmor) unconfined and BuildKit's process sandbox off, which only gVisor makes safe: runc (a template host's, or
-// a bound host's workload runtime) is for a setup machine alone (MachineSpec.Setup: no PR code). Any other machine's
+// builderRuntimeFor is the runtime of one machine's build sections. A runc builder runs a setup machine's build
+// (MachineSpec.Setup: no PR code) on any host that gave one, and a pull request's only on a fleet host bound to one
+// org (BakeAdoptOrg): that VM serves the org alone and holds nothing of another (PrepareClaim refuses another org's
+// claim), its workload already runs under runc, and under runc the builder is rootless (a RUN step's root is an
+// unprivileged uid of the VM) with BuildKit's process sandbox on (dockercli.RunBuild), so a step sees no process but
+// its own. Gating it under gVisor cost a pull request 4 to 9 minutes of build (dev 2026-12-10). Anywhere else a PR
 // build runs under the machines' runtime, and is refused when that is runc too.
 func (d *Driver) builderRuntimeFor(machine string) (string, error) {
 	rt := d.builderRuntime()
-	if rt != "runc" || d.peek(machine).setup {
+	if rt != "runc" || d.peek(machine).setup || d.cfg.BakeAdoptOrg != "" {
 		return rt, nil
 	}
 	if d.cfg.Runtime != "runc" {

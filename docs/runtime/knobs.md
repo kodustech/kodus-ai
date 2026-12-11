@@ -606,6 +606,7 @@ HostClass (`pool.ts:60-68`): `provider` selects the shape; fields below.
 |---|---|---|---|---|
 | `fake.memoryMb` | `pool.ts:63` | int, 16384 | memory of a fake host (dev only; needs RUNTIME_FLEET_FAKE_PROVIDER=1, refused in production) | never in production |
 | `agent37.size` | `pool.ts` | 4x16, 4x32 or 8x64 (vCPU x GB); `4x16` | agent37 VM shape of a Run host | tune |
+| `agent37.type` | `pool.ts` | `vm` or `performance`; `vm` | agent37 instance type of every host of the class: `performance` holds the VM's cores for it alone, at 4x the default compute rate against `vm`'s 2.5x (1.6x `vm`'s price, the disk unchanged). Fixed for a VM's life, so its template and spares are made of the same type | when builds or suites are CPU bound |
 | `agent37.diskGb` | `pool.ts` | int 20..100, 100 | the data disk (images, build state, the mirror): at least the base's own, at most agent37's 100 | tune |
 | `agent37.region` | `pool.ts` | `us` or `eu`, `us` | where the VM runs | if residency matters |
 | `agent37.ttlSeconds` | `pool.ts` | int 600..86400, 7200 | idle timeout after which agent37 puts the host to sleep; the fleet's `extend` touches the host's URL while it keeps the host. agent37 never deletes a running VM, so this is the dead-man | tune |

@@ -225,9 +225,20 @@ func (a *Agent) relieveLadder(ctx context.Context, free, want uint64) uint64 {
 		}
 	}
 	if r := a.cfg.Parts.DiskReclaim; r != nil {
-		free, _ = a.rung(ctx, "reclaim", "", free, want, func(context.Context) (int64, error) {
+		var done bool
+		if free, done = a.rung(ctx, "reclaim", "", free, want, func(context.Context) (int64, error) {
 			return 0, r.ReclaimDisk() // no byte count: the gain is what the disk shows
-		})
+		}); done {
+			return free
+		}
+		// What reclaim deleted inside the cell's work file (a template's tarballs, a
+		// BuildKit state) reaches the outer disk only once trimmed.
+		if w.Trim != nil {
+			free, _ = a.rung(ctx, "fstrim", "after_reclaim", free, want, func(c context.Context) (int64, error) {
+				n, err := w.Trim(c)
+				return int64(n), err //nolint:gosec // G115: bytes of a disk
+			})
+		}
 	}
 	return free
 }

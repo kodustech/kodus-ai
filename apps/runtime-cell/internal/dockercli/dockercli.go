@@ -1090,7 +1090,15 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 	// Named, so it can be removed: a canceled docker CLI leaves its
 	// container running (a build that outlived its claim's ceiling).
 	name := "kodus-build-" + strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.FormatInt(builderSeq.Add(1), 36)
-	flags := "--oci-worker-no-process-sandbox"
+	// BuildKit's process sandbox puts every RUN step in a PID namespace of its own, where it cannot see, signal or
+	// ptrace buildkitd or another step. Under runc it is on (it needs /proc unmasked, systempaths below; measured
+	// 2026-12-10: a step saw 10 processes, buildkitd's among them, with it off and only its own 4 with it on). Under
+	// runsc BuildKit cannot mount a /proc of its own, so it stays off there and gVisor is the wall.
+	sandboxed := b.Runtime == "runc"
+	flags := ""
+	if !sandboxed {
+		flags = "--oci-worker-no-process-sandbox"
+	}
 	var conf []byte
 	if b.RegistryMirror != "" {
 		var err error
@@ -1133,7 +1141,7 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		if err := os.WriteFile(filepath.Join(b.Out, BuildkitdConfig), conf, 0o644); err != nil { //nolint:gosec // G306: read by the rootless builder at /out under another uid; holds no secret
 			return err
 		}
-		flags += " --config /out/" + BuildkitdConfig
+		flags = strings.TrimSpace(flags + " --config /out/" + BuildkitdConfig)
 	}
 	args := []string{
 		"run", "--rm", "--name", name, "--runtime", b.Runtime, "--network", b.Network, "--ip", b.Address,
@@ -1156,7 +1164,9 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		// rootlesskit makes / a shared mount, which Docker's default AppArmor profile
 		// refuses ("failed to share mount point: /: permission denied", measured
 		// 2026-12-02). The rootless user namespace and the capability drops still hold it.
-		args = append(args, "--security-opt", "apparmor=unconfined")
+		// systempaths: /proc unmasked, so BuildKit can mount each RUN step's own /proc
+		// (its process sandbox, flags above); only the builder's processes see it.
+		args = append(args, "--security-opt", "apparmor=unconfined", "--security-opt", "systempaths=unconfined")
 	}
 	// buildkitd's own log (builder_log.go), through a wrapper that
 	// buildctl-daemonless.sh starts in buildkitd's place. A diagnostic: a build

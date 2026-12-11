@@ -78,6 +78,10 @@ log "4/8 the builder image (rootless BuildKit with the two patches of apps/runti
 docker build -q -t "$BUILDER" "$PKG/builder-image" >/dev/null || die "the builder image did not build"
 log "   the browser runner image (apps/runtime-cell/browser-runner: Playwright and agent-browser on Chromium)"
 docker build -q -t "$BROWSER" "$PKG/browser-runner" >/dev/null || die "the browser runner image did not build"
+# The two builds leave ~7.5 GB of build cache in the host daemon, which the cell never builds with: every host made
+# from the base, and from each template of it, carried it, and a template with an environment's full build state then
+# had no room left for a PR build (disk_capacity, 2026-12-09). The images stay.
+docker builder prune -af >/dev/null || die "the host build cache was not pruned"
 
 log "5/8 the cell, by the installer: a fleet host, nothing enrolled, nothing started"
 args=(install --fleet-bootstrap "$BOOTSTRAP" --cell-bin-dir "$PKG/bin" --builder-trust --reinstall-runsc --workdir "$WORKDIR")

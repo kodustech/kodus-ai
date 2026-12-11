@@ -45,6 +45,12 @@ export const SHARD_START_KEY = ':shard-start';
  * the shard's host, or the pull of the shared PR image, and the app's boot). Like the start, a shard pays it once.
  */
 export const SHARD_CLAIM_KEY = ':shard-claim';
+/**
+ * The row that holds an environment's measured start of a later pull: from a shard taking its second or later pull to that pull's
+ * first results, less what they reported. The app is up by then, so it is the runner's own start; `pullSize` splits a share only
+ * when it is cheap.
+ */
+export const PULL_START_KEY = ':pull-start';
 
 const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
@@ -107,6 +113,12 @@ export interface ShardCountInput {
     claimMs?: number;
     /** The longest spec's estimate: no shard ends before it, so a shard given less work than it only adds a host. Absent: not used. */
     longestMs?: number;
+    /**
+     * The least work one pull of the dynamic queue takes (`pullSize`). Past total / pullMs shards, the first pulls empty the queue
+     * and the shards after them boot a host for nothing (dev 2026-12-11: 12 min of specs, 9 shards planned, pulls of 3 min; 3 hosts
+     * never ran a spec, a third of the run's cost). Absent: no queue, or pulls not sized yet.
+     */
+    pullMs?: number;
 }
 
 /**
@@ -115,10 +127,12 @@ export interface ShardCountInput {
  * the target takes every host it may: no count meets the target, and fewer shards only make the run slower (dev 2026-12-09: a
  * plan that weighed the 8 min PR build as cost first ran 7 shards, a 13.4 min first pass where 20 shards took 8 min), but never
  * more than total / longest spec: no shard ends before its longest spec, so more shards than that cost more and end no sooner.
+ * With the dynamic queue, never more than total / pullMs either: the shards past it find the queue empty.
  */
 export function shardCount(i: ShardCountInput): number {
-    const ceiling = Math.max(1, Math.min(i.maxShards, i.headroom, Math.max(1, i.specCount)));
-    if (i.totalMs === undefined) return ceiling;
+    const ceiling0 = Math.max(1, Math.min(i.maxShards, i.headroom, Math.max(1, i.specCount)));
+    if (i.totalMs === undefined) return ceiling0;
+    const ceiling = i.pullMs !== undefined && i.pullMs > 0 ? Math.max(1, Math.min(ceiling0, Math.ceil(i.totalMs / i.pullMs))) : ceiling0;
     const fixed = Math.max(0, i.startMs ?? 0) + Math.max(0, i.claimMs ?? 0);
     const room = (i.targetShardMs ?? TARGET_SHARD_MS) - fixed;
     const longest = Math.max(0, i.longestMs ?? 0);

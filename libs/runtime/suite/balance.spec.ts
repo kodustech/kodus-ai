@@ -80,6 +80,15 @@ describe('shardCount', () => {
         // Room for 1.5 min a shard but a 3 min spec: the longest spec sets the count.
         expect(shardCount({ totalMs: 30 * MIN, maxShards: 24, headroom: 24, specCount: 40, targetShardMs: 5 * MIN, startMs: 2 * MIN, claimMs: 1.5 * MIN, longestMs: 3 * MIN })).toBe(10);
     });
+    it('never plans more shards than the queue can feed: past total / pull, the first pulls empty it', () => {
+        // dev 2026-12-11: 12 min of specs, the longest 1.5 min, a fixed cost past the target: 9 shards planned with pulls of 3 min,
+        // 6 got work and 3 booted a host for nothing.
+        const run = { totalMs: 12 * MIN, maxShards: 24, headroom: 9, specCount: 26, startMs: 2 * MIN, claimMs: 7.5 * MIN, longestMs: 1.5 * MIN };
+        expect(shardCount(run)).toBe(8);
+        expect(shardCount({ ...run, pullMs: 3 * MIN })).toBe(4);
+        // The full suite is not held back: 53 min of work fills 18 pulls of 3 min.
+        expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 20, specCount: 74, startMs: 2 * MIN, claimMs: 8 * MIN, longestMs: 2.9 * MIN, pullMs: 3 * MIN })).toBe(18);
+    });
     it('is one host for 6 short specs', () => {
         expect(shardCount({ totalMs: 6 * 30_000, maxShards: 3, headroom: 10, specCount: 6 })).toBe(1);
     });

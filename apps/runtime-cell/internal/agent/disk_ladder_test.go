@@ -50,7 +50,7 @@ func (l *ladderFakes) ReclaimDisk() error {
 }
 
 // The watchdog gives disk back before it stops anybody: fstrim first, then the
-// cell's build cache oldest first, then ReclaimDisk, measuring free space
+// cell's build cache oldest first, then ReclaimDisk and fstrim again, measuring free space
 // after each rung and stopping at the first that gets above the line.
 func TestTheReliefLadderStopsAtTheFirstRungThatClearsTheLine(t *testing.T) {
 	allTiers := []string{"prune:168h0m0s", "prune:24h0m0s", "prune:1h0m0s", "prune:0s"}
@@ -64,7 +64,9 @@ func TestTheReliefLadderStopsAtTheFirstRungThatClearsTheLine(t *testing.T) {
 		{"fstrim alone clears the floor", 1 << 30, ladderFakes{trim: 20 << 30}, []string{"fstrim"}, true},
 		{"the oldest cache clears it after fstrim gave little", 1 << 30, ladderFakes{trim: 1 << 30, prune: 20 << 30}, []string{"fstrim", "prune:168h0m0s"}, true},
 		{"reclaim is last, after every prune tier", 1 << 30, ladderFakes{reclaim: 20 << 30}, append(append([]string{"fstrim"}, allTiers...), "reclaim"), true},
-		{"nothing helps: every rung ran in order and the disk is still low", 1 << 30, ladderFakes{}, append(append([]string{"fstrim"}, allTiers...), "reclaim"), false},
+		{"nothing helps: every rung ran in order and the disk is still low", 1 << 30, ladderFakes{}, append(append([]string{"fstrim"}, allTiers...), "reclaim", "fstrim"), false},
+		// What reclaim deleted inside the work file (a template's tarballs) reaches the outer disk only once trimmed again.
+		{"a second fstrim after reclaim gives back what reclaim deleted in the work file", 1 << 30, ladderFakes{trim: diskFloor / 2}, append(append([]string{"fstrim"}, allTiers...), "reclaim", "fstrim"), true},
 		{"a disk already above the line runs no rung", 50 << 30, ladderFakes{trim: 1 << 30}, nil, true},
 	}
 	for _, tc := range cases {

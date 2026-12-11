@@ -30,6 +30,8 @@ const SIZES: Record<string, { cpu: number; memoryGb: number; usdPerHour: number 
     '4x32': { cpu: 4, memoryGb: 32, usdPerHour: 0.0877 },
     '8x64': { cpu: 8, memoryGb: 64, usdPerHour: 0.1753 },
 };
+/** Compute rate of each instance type over `vm`'s, whose list prices SIZES holds: performance is 4x the default rate, vm 2.5x. */
+const TYPE_RATE: Record<string, number> = { vm: 1, performance: 4 / 2.5 };
 /** Disk: $0.09 per GB per month. */
 const DISK_USD_PER_GB_HOUR = 0.09 / 730;
 
@@ -92,7 +94,8 @@ export class Agent37HostProvider implements HostProvider {
     describe(cls: HostClass): HostClassFacts {
         const c = classOf(cls);
         const s = SIZES[c.size];
-        return { vcpu: s.cpu, memoryMb: s.memoryGb * 1024, diskGb: c.diskGb, usdPerHour: Math.round((s.usdPerHour + c.diskGb * DISK_USD_PER_GB_HOUR) * 10_000) / 10_000 };
+        const compute = s.usdPerHour * TYPE_RATE[c.type];
+        return { vcpu: s.cpu, memoryMb: s.memoryGb * 1024, diskGb: c.diskGb, usdPerHour: Math.round((compute + c.diskGb * DISK_USD_PER_GB_HOUR) * 10_000) / 10_000 };
     }
 
     /** agent37's only start limit is the memory awake at once (GET /v1/billing memory_limit_gb), and a past-due wallet. */
@@ -133,7 +136,7 @@ export class Agent37HostProvider implements HostProvider {
         const s = SIZES[c.size];
         const body = {
             template,
-            type: 'vm',
+            type: c.type,
             region: c.region,
             resources: { cpu: s.cpu, memory: s.memoryGb, disk: c.diskGb },
             name: `kodus-${req.hostId}`.slice(0, 63),

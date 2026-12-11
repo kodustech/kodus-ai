@@ -48,6 +48,13 @@ export const AGENT37_NETWORK_ENTRY = /^(?:(?:\*\.)?(?=.{1,253}$)[a-z0-9](?:[a-z0
 export const AGENT37_SIZES = ['4x8', '4x16', '4x32', '8x64'] as const;
 
 /**
+ * agent37 instance types a host can be (www.agent37.com/docs/agents-api/billing, read 2026-12-10): `vm` (2.5x the
+ * default compute rate; the docs disagree on whether its cores are shared) or `performance` (4x, cores held for the VM
+ * alone, the same CPU in a busy hour as in a quiet one). The disk rate is the same for both. Fixed for a VM's life.
+ */
+export const AGENT37_TYPES = ['vm', 'performance'] as const;
+
+/**
  * An agent37 VM per Run host (docs/runtime/host-providers.md): created from the environment's template, or the class's cell
  * base, as `type: vm`. agent37 never deletes a running VM, so the dead-man is its auto-sleep: the fleet touches the host's URL
  * while it keeps the host (extend), a host nobody touched for `ttlSeconds` sleeps, and one asleep for
@@ -55,6 +62,7 @@ export const AGENT37_SIZES = ['4x8', '4x16', '4x32', '8x64'] as const;
  */
 export const Agent37ClassSchema = z.strictObject({
     size: z.enum(AGENT37_SIZES).default('4x16'),
+    type: z.enum(AGENT37_TYPES).default('vm'),
     /** The data disk (images, build state, the mirror): at least the base's own, at most agent37's 100. */
     diskGb: z.number().int().min(20).max(100).default(100),
     region: z.enum(['us', 'eu']).default('us'),
