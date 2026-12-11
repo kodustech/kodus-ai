@@ -213,6 +213,15 @@ describe("the license reads", () => {
         });
     });
 
+    it("hands the caller's deadline to the request", async () => {
+        billingFetchMock().mockResolvedValue({ valid: true });
+        const { validateOrganizationWideLicense } = await import("./fetch");
+        const signal = new AbortController().signal;
+
+        await validateOrganizationWideLicense({ signal });
+        expect(billingFetchMock().mock.calls[0][1].signal).toBe(signal);
+    });
+
     it("still asks for the workspace's plan when given a team", async () => {
         billingFetchMock().mockResolvedValue({ valid: true });
         const { validateOrganizationLicense } = await import("./fetch");
@@ -237,14 +246,19 @@ describe("the license reads", () => {
             });
             const { validateOrganizationWideLicense } = await import("./fetch");
 
-            await expect(validateOrganizationWideLicense()).resolves.toEqual(
-                expect.objectContaining({
-                    subscriptionStatus: "licensed-self-hosted",
-                    planType: "enterprise",
-                }),
-            );
+            const signal = new AbortController().signal;
+            await expect(
+                validateOrganizationWideLicense({ signal }),
+            ).resolves.toEqual({
+                valid: true,
+                subscriptionStatus: "licensed-self-hosted",
+                planType: "enterprise",
+                numberOfLicenses: 50,
+                expiresAt: undefined,
+            });
             expect(authorizedFetchMock).toHaveBeenCalledWith(
                 "API/license/org-status",
+                { signal },
             );
             expect(billingFetchMock()).not.toHaveBeenCalled();
         } finally {

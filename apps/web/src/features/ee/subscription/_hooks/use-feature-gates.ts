@@ -1,6 +1,6 @@
 "use client";
 
-import { useSubscriptionStatus } from "src/core/providers/byok.provider";
+import { isEnterprisePlan } from "src/features/ee/byok/_utils";
 import { isCockpitTierAllowed } from "src/features/ee/cockpit/_helpers/tier-policy";
 
 import { useOrganizationPlan } from "../_providers/subscription-context";
@@ -22,11 +22,13 @@ export const GATE_PLAN_LABEL: Record<GatedFeatureKey, string> = {
  * renders the locked preview when the tier is missing.
  */
 export const useFeatureGates = (): Record<GatedFeatureKey, boolean> => {
-    const { isEnterprise, isTrial } = useSubscriptionStatus();
     const { license } = useOrganizationPlan();
+    // SSO and activity logs are Enterprise-only; a trial gets a preview.
+    const enterpriseOrTrial =
+        isEnterprisePlan(license) || license.subscriptionStatus === "trial";
     return {
         cockpit: isCockpitTierAllowed(license),
-        sso: isEnterprise || isTrial,
-        activityLogs: isEnterprise || isTrial,
+        sso: enterpriseOrTrial,
+        activityLogs: enterpriseOrTrial,
     };
 };

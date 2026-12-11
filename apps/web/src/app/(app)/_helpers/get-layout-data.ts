@@ -9,12 +9,17 @@ import { auth } from "src/core/config/auth";
 import { FEATURE_FLAGS } from "src/core/config/feature-flags";
 import { getKodyRuntimeAccess } from "src/core/feature-gate/kody-runtime";
 import { isFeatureEnabled } from "src/core/feature-gate/resolver";
+import type { AwaitedReturnType } from "src/core/types";
 import { isSelfHosted } from "src/core/utils/self-hosted";
 import {
     getUsersWithLicense,
     validateOrganizationLicense,
     validateOrganizationWideLicense,
 } from "src/features/ee/subscription/_services/billing/fetch";
+import type {
+    OrganizationLicense,
+    OrganizationWideLicense,
+} from "src/features/ee/subscription/_services/billing/types";
 import { heldSeats } from "src/features/ee/subscription/_utils/held-seats";
 
 /**
@@ -29,7 +34,7 @@ export const getLayoutData = cache(async (teamId: string) => {
         permissions,
         organizationName,
         organizationLicense,
-        organizationWide,
+        organizationWideRead,
         usersWithAssignedLicense,
         llmConfigStatus,
         githubEnterpriseServerPatFeatureFlag,
@@ -43,7 +48,7 @@ export const getLayoutData = cache(async (teamId: string) => {
         getPermissions().catch(() => ({})),
         getOrganizationName().catch(() => ""),
         validateOrganizationLicense({ teamId }).catch(() => null),
-        getOrganizationWidePlan(teamId),
+        readOrganizationWidePlan(teamId),
         getUsersWithLicense({ teamId })
             .then(heldSeats)
             .catch(() => []),
@@ -104,11 +109,13 @@ export const getLayoutData = cache(async (teamId: string) => {
         // The workspace's plan (its primary Git connection's): what reviews
         // and the plan-gated review features run on.
         organizationLicense,
-        // The organization's best plan, null when it is the same read (self-
-        // hosted) or billing did not answer: the plan in the sidebar and the
+        // The organization's best plan: the plan in the sidebar and the
         // org-level gates, like the API's tier guards.
-        organizationWideLicense: organizationWide?.license ?? null,
-        organizationWideSeats: organizationWide?.seats ?? null,
+        organizationWide: organizationWidePlan(
+            organizationWideRead,
+            organizationLicense,
+            usersWithAssignedLicense,
+        ),
         usersWithAssignedLicense,
         llmConfigStatus,
         featureFlags: {
@@ -127,25 +134,78 @@ export const getLayoutData = cache(async (teamId: string) => {
 });
 
 /**
- * The organization's best plan, with the seats of the pool it bills: a Git
- * connection's own when that connection's plan is the best (several
- * connections, #2715), else the workspace's, which the layout already reads.
- * Null on self-hosted, where the workspace read already is the org-wide one,
- * and when billing did not answer.
+ * The layout renders without the org-wide plan (the plan panel says it is
+ * unconfirmed), so its reads share one short deadline instead of holding
+ * every page on billing.
  */
-const getOrganizationWidePlan = async (teamId: string) => {
+export const ORGANIZATION_WIDE_PLAN_TIMEOUT_MS = 3_000;
+
+type SeatHolders = AwaitedReturnType<typeof getUsersWithLicense>;
+
+/**
+ * The organization's best plan (several Git connections, #2715), and the
+ * seats of a Git connection's own pool when that connection's plan is the
+ * best. Null on self-hosted, where the workspace read already is the
+ * org-wide one.
+ */
+const readOrganizationWidePlan = async (teamId: string) => {
     if (isSelfHosted) return null;
-    const license = await validateOrganizationWideLicense().catch(() => null);
-    if (!license) return null;
-    const seats = license.connectionId
+    const signal = AbortSignal.timeout(ORGANIZATION_WIDE_PLAN_TIMEOUT_MS);
+    const license = await validateOrganizationWideLicense({ signal }).catch(
+        () => null,
+    );
+    const connectionSeats = license?.connectionId
         ? await getUsersWithLicense({
               teamId,
               connectionId: license.connectionId,
+              signal,
           })
               .then(heldSeats)
               .catch(() => null)
         : null;
-    return { license, seats };
+    return { license, connectionSeats };
+};
+
+/** Same plan, same status, same seat total: the same billing row's answer. */
+const isSamePlan = (a: OrganizationLicense, b: OrganizationLicense) => {
+    const key = (license: OrganizationLicense) => {
+        const { valid, subscriptionStatus, planType, numberOfLicenses } =
+            license as {
+                valid: boolean;
+                subscriptionStatus?: string;
+                planType?: string;
+                numberOfLicenses?: number;
+            };
+        return [valid, subscriptionStatus, planType, numberOfLicenses].join(
+            "|",
+        );
+    };
+    return key(a) === key(b);
+};
+
+/**
+ * Null on self-hosted. Otherwise `license` is null when billing did not
+ * answer (unknown, not Free), and `seats` holds the seat holders of the pool
+ * the plan bills, or null when they cannot be told: a connection's own plan
+ * brings its pool's; a plan equal to the selected workspace's is that
+ * workspace's; another workspace's (an organization with several) or a
+ * failed read stays unknown rather than borrowing another pool's count.
+ */
+const organizationWidePlan = (
+    read: Awaited<ReturnType<typeof readOrganizationWidePlan>>,
+    workspaceLicense: OrganizationLicense | null,
+    workspaceSeats: SeatHolders,
+): {
+    license: OrganizationWideLicense | null;
+    seats: SeatHolders | null;
+} | null => {
+    if (!read) return null;
+    const { license, connectionSeats } = read;
+    if (!license) return { license: null, seats: null };
+    if (license.connectionId) return { license, seats: connectionSeats };
+    const isWorkspacePlan =
+        !!workspaceLicense && isSamePlan(license, workspaceLicense);
+    return { license, seats: isWorkspacePlan ? workspaceSeats : null };
 };
 
 /**

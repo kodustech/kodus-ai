@@ -8,6 +8,8 @@ import {
 import { captureGateHit } from "src/core/utils/gate-hit";
 import { validateOrganizationWideLicense } from "src/features/ee/subscription/_services/billing/fetch";
 
+const PLAN_READ_TIMEOUT_MS = 2_000;
+
 /**
  * What an org the Kody Runtime is released to (alpha track) sees without a
  * license that grants it, the Cockpit's pattern: a static preview behind the
@@ -16,8 +18,11 @@ import { validateOrganizationWideLicense } from "src/features/ee/subscription/_s
  * this org anyway. Teams and Enterprise, as `libs/ee/runtime/kody-runtime-plan.ts`.
  */
 export async function RuntimeLockedPreview() {
-    // The plan the API's Runtime gate decided on: org-wide.
-    const license = await validateOrganizationWideLicense().catch(() => null);
+    // The plan the API's Runtime gate decided on (org-wide), for the gate-hit
+    // telemetry only: bounded, so a slow billing never holds the preview.
+    const license = await validateOrganizationWideLicense({
+        signal: AbortSignal.timeout(PLAN_READ_TIMEOUT_MS),
+    }).catch(() => null);
     const planCta = planCtaTarget();
 
     await captureGateHit({

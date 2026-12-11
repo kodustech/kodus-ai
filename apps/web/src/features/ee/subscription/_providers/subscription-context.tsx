@@ -15,8 +15,12 @@ type License = {
 type UsersWithAssignedLicense = {
     usersWithAssignedLicense: AwaitedReturnType<typeof getUsersWithLicense>;
 };
-/** The organization's best plan and the seats of the pool it bills. */
-type OrganizationPlan = License & UsersWithAssignedLicense;
+/** The organization's best plan and the seat holders of the pool it bills,
+ *  null when that pool cannot be told (another workspace's, a failed read). */
+type OrganizationPlan = License & {
+    usersWithAssignedLicense:
+        UsersWithAssignedLicense["usersWithAssignedLicense"] | null;
+};
 /** The org-wide read, when it is not the workspace's own (Cloud). */
 type OrganizationPlanFlag = { organization?: OrganizationPlan };
 /** The org has a model routed by the Kodus provider ("Kodus as the
@@ -52,8 +56,9 @@ export const useSubscriptionContext = () => {
 /**
  * The organization's best plan, read org-wide: the plan in the sidebar and
  * the org-level gates (Cockpit, SSO, activity logs) read it, like the page
- * guards and the API's tier guards. The workspace's plan stands in when there
- * is no org-wide read (self-hosted, billing down).
+ * guards and the API's tier guards. On Cloud the layout always sets it (an
+ * unconfirmed stand-in when billing did not answer); the workspace's plan
+ * stands in only where there is no separate org-wide read (self-hosted).
  */
 export const useOrganizationPlan = (): OrganizationPlan => {
     const context = useContext(SubscriptionContext);

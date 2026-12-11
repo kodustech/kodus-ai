@@ -9,7 +9,10 @@ import {
 } from "src/features/ee/subscription/_services/billing/fetch";
 import { heldSeats } from "src/features/ee/subscription/_utils/held-seats";
 
-import { getLayoutData } from "./get-layout-data";
+import {
+    getLayoutData,
+    ORGANIZATION_WIDE_PLAN_TIMEOUT_MS,
+} from "./get-layout-data";
 
 jest.mock("react", () => ({ ...jest.requireActual("react"), cache: (fn: unknown) => fn }));
 // The deep scan's gate reads the session; next-auth is ESM and never loads here.
@@ -78,6 +81,14 @@ describe("the app layout's plans", () => {
         numberOfLicenses: 5,
         connectionId: "conn-2",
     };
+    const teamsOfAnotherWorkspace = {
+        valid: true,
+        subscriptionStatus: "active",
+        planType: "teams_managed",
+        numberOfLicenses: 40,
+    };
+    const workspaceSeats = [{ git_id: "primary" }];
+    const connectionSeats = [{ git_id: "a" }, { git_id: "b" }];
 
     beforeEach(() => {
         jest.clearAllMocks();
@@ -89,13 +100,11 @@ describe("the app layout's plans", () => {
         (validateOrganizationLicense as jest.Mock).mockResolvedValue(free);
         (getUsersWithLicense as jest.Mock).mockImplementation(
             async ({ connectionId }: { connectionId?: string }) =>
-                connectionId
-                    ? [{ git_id: "a" }, { git_id: "b" }]
-                    : [{ git_id: "primary" }],
+                connectionId ? connectionSeats : workspaceSeats,
         );
     });
 
-    it("reads the workspace's plan and the organization's best plan, with the seats of the connection that bills it", async () => {
+    it("reads the organization's best plan with no team, and the seats of the connection that bills it", async () => {
         (validateOrganizationWideLicense as jest.Mock).mockResolvedValue(
             teamsOnConnection,
         );
@@ -105,57 +114,123 @@ describe("the app layout's plans", () => {
         expect(validateOrganizationLicense).toHaveBeenCalledWith({
             teamId: "team-1",
         });
-        expect(validateOrganizationWideLicense).toHaveBeenCalledWith();
-        expect(data.organizationLicense).toBe(free);
-        expect(data.organizationWideLicense).toBe(teamsOnConnection);
+        expect(validateOrganizationWideLicense).toHaveBeenCalledWith({
+            signal: expect.any(AbortSignal),
+        });
         expect(getUsersWithLicense).toHaveBeenCalledWith({
             teamId: "team-1",
             connectionId: "conn-2",
+            signal: expect.any(AbortSignal),
         });
-        expect(data.organizationWideSeats).toEqual([
-            { git_id: "a" },
-            { git_id: "b" },
-        ]);
-        expect(data.usersWithAssignedLicense).toEqual([{ git_id: "primary" }]);
+        expect(data.organizationLicense).toBe(free);
+        expect(data.organizationWide).toEqual({
+            license: teamsOnConnection,
+            seats: connectionSeats,
+        });
+        expect(data.usersWithAssignedLicense).toEqual(workspaceSeats);
     });
 
-    it("reads no other seats when the best plan is a workspace's own", async () => {
-        (validateOrganizationWideLicense as jest.Mock).mockResolvedValue(free);
+    it("gives the selected workspace's seats when its own plan is the best", async () => {
+        (validateOrganizationWideLicense as jest.Mock).mockResolvedValue({
+            ...free,
+        });
 
         const data = await getLayoutData("team-1");
 
-        expect(data.organizationWideLicense).toBe(free);
-        expect(data.organizationWideSeats).toBeNull();
+        expect(data.organizationWide).toEqual({
+            license: free,
+            seats: workspaceSeats,
+        });
         expect(getUsersWithLicense).toHaveBeenCalledTimes(1);
     });
 
-    it("leaves the org-wide plan out when billing does not answer, and the workspace's still loads", async () => {
-        (validateOrganizationWideLicense as jest.Mock).mockRejectedValue(
-            new Error("down"),
+    it("leaves the seats unknown when the best plan is another workspace's", async () => {
+        (validateOrganizationWideLicense as jest.Mock).mockResolvedValue(
+            teamsOfAnotherWorkspace,
         );
 
         const data = await getLayoutData("team-1");
 
-        expect(data.organizationWideLicense).toBeNull();
-        expect(data.organizationWideSeats).toBeNull();
-        expect(data.organizationLicense).toBe(free);
+        expect(data.organizationWide).toEqual({
+            license: teamsOfAnotherWorkspace,
+            seats: null,
+        });
     });
 
-    it("keeps the plan when the connection's seats cannot be read", async () => {
+    it("leaves the seats unknown when the connection's cannot be read", async () => {
         (validateOrganizationWideLicense as jest.Mock).mockResolvedValue(
             teamsOnConnection,
         );
         (getUsersWithLicense as jest.Mock).mockImplementation(
             async ({ connectionId }: { connectionId?: string }) => {
                 if (connectionId) throw new Error("down");
-                return [{ git_id: "primary" }];
+                return workspaceSeats;
             },
         );
 
         const data = await getLayoutData("team-1");
 
-        expect(data.organizationWideLicense).toBe(teamsOnConnection);
-        expect(data.organizationWideSeats).toBeNull();
+        expect(data.organizationWide).toEqual({
+            license: teamsOnConnection,
+            seats: null,
+        });
+    });
+
+    it("reports the plan unknown, not absent, when billing does not answer, and the workspace's still loads", async () => {
+        (validateOrganizationWideLicense as jest.Mock).mockRejectedValue(
+            new Error("down"),
+        );
+
+        const data = await getLayoutData("team-1");
+
+        expect(data.organizationWide).toEqual({ license: null, seats: null });
+        expect(data.organizationLicense).toBe(free);
+    });
+
+    it("gives up on billing past the deadline instead of holding the layout", async () => {
+        jest.useFakeTimers();
+        // Node's AbortSignal.timeout runs on its own timer, out of Jest's
+        // reach: drive the same deadline from a faked one.
+        const timeout = jest
+            .spyOn(AbortSignal, "timeout")
+            .mockImplementation((ms) => {
+                const controller = new AbortController();
+                setTimeout(
+                    () =>
+                        controller.abort(
+                            new DOMException("timed out", "TimeoutError"),
+                        ),
+                    ms,
+                );
+                return controller.signal;
+            });
+        try {
+            (validateOrganizationWideLicense as jest.Mock).mockImplementation(
+                ({ signal }: { signal: AbortSignal }) =>
+                    new Promise((_resolve, reject) =>
+                        signal.addEventListener("abort", () =>
+                            reject(signal.reason),
+                        ),
+                    ),
+            );
+
+            const pending = getLayoutData("team-1");
+            await jest.advanceTimersByTimeAsync(
+                ORGANIZATION_WIDE_PLAN_TIMEOUT_MS,
+            );
+            const data = await pending;
+
+            expect(timeout).toHaveBeenCalledWith(
+                ORGANIZATION_WIDE_PLAN_TIMEOUT_MS,
+            );
+            expect(data.organizationWide).toEqual({
+                license: null,
+                seats: null,
+            });
+        } finally {
+            timeout.mockRestore();
+            jest.useRealTimers();
+        }
     });
 
     it("does not read it twice on self-hosted, where the install has one license", async () => {
@@ -165,7 +240,7 @@ describe("the app layout's plans", () => {
             const data = await getLayoutData("team-1");
 
             expect(validateOrganizationWideLicense).not.toHaveBeenCalled();
-            expect(data.organizationWideLicense).toBeNull();
+            expect(data.organizationWide).toBeNull();
         } finally {
             selfHosted.isSelfHosted = false;
         }

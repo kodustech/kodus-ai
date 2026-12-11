@@ -101,7 +101,7 @@ const getTrialReviewCredits = (
 };
 
 const statusOf = (
-    subscription: ReturnType<typeof useOrganizationPlan>,
+    subscription: ReturnType<typeof useSubscriptionContext>,
 ): SubscriptionStatus => {
     const license = subscription.license as SubscriptionContextLicense;
 
@@ -225,6 +225,9 @@ export const useSubscriptionStatus = (): SubscriptionStatus =>
 /**
  * The organization's best plan, read org-wide: the plan in the sidebar, so it
  * names the plan the org-level gates (Cockpit, SSO, activity logs) open on.
+ * Its seat holders are `useOrganizationPlan`'s, which can be unknown.
  */
-export const useOrganizationSubscriptionStatus = (): SubscriptionStatus =>
-    statusOf(useOrganizationPlan());
+export const useOrganizationSubscriptionStatus = (): SubscriptionStatus => {
+    const { license } = useOrganizationPlan();
+    return statusOf({ license, usersWithAssignedLicense: [] });
+};

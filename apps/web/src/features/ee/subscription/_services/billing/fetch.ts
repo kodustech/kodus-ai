@@ -256,12 +256,17 @@ export type UserWithLicense = {
 export const getUsersWithLicense = async (params: {
     teamId: string;
     connectionId?: string;
+    /** Bounds the read where the seats are optional to the page. */
+    signal?: AbortSignal;
 }): Promise<Array<UserWithLicense>> => {
     if (isSelfHosted) {
         try {
             return await authorizedFetch<Array<UserWithLicense>>(
                 pathToApiUrl("/license/users"),
-                { params: { connectionId: params.connectionId } },
+                {
+                    params: { connectionId: params.connectionId },
+                    signal: params.signal,
+                },
             );
         } catch {
             return [];
@@ -275,6 +280,7 @@ export const getUsersWithLicense = async (params: {
             teamId: params.teamId,
             connectionId: params.connectionId,
         },
+        signal: params.signal,
     });
 };
 
@@ -388,12 +394,16 @@ export const validateOrganizationLicense = (params: {
  * `CockpitTierGuard` and `EnterpriseTierGuard`. Self-hosted has one license
  * for the install, so both reads give the same answer there.
  */
-export const validateOrganizationWideLicense =
-    (): Promise<OrganizationWideLicense> => readOrganizationLicense({});
+export const validateOrganizationWideLicense = (options?: {
+    /** Bounds the read where the plan is optional to the page. */
+    signal?: AbortSignal;
+}): Promise<OrganizationWideLicense> =>
+    readOrganizationLicense({ signal: options?.signal });
 
 const readOrganizationLicense = async (params: {
     teamId?: string;
     connectionId?: string;
+    signal?: AbortSignal;
 }): Promise<OrganizationLicense> => {
     if (isSelfHosted) {
         // Check if there's a self-hosted license key activated
@@ -405,7 +415,10 @@ const readOrganizationLicense = async (params: {
                 planType?: string;
                 numberOfLicenses?: number;
                 expiresAt?: string;
-            }>(pathToApiUrl("/license/org-status"));
+            }>(
+                pathToApiUrl("/license/org-status"),
+                params.signal ? { signal: params.signal } : undefined,
+            );
 
             if (
                 result?.valid &&
@@ -434,6 +447,7 @@ const readOrganizationLicense = async (params: {
             teamId: params.teamId,
             connectionId: params.connectionId,
         },
+        signal: params.signal,
     });
 };
 
