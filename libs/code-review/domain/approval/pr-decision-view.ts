@@ -21,6 +21,8 @@ export interface PrDecisionView {
     reviewedAt?: string;
     /** The commit this decision was made for, when the run recorded it. */
     reviewedHeadSha?: string;
+    /** The PR's head now, read from the Git provider; absent when it could not be read. */
+    currentHeadSha?: string;
     /** False when a newer run stored no decision, so this one is the last known. */
     isLatestRun?: boolean;
     /** A review of this PR is running now and has not stored its decision yet. */

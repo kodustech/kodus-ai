@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import {
     AUTOMATION_EXECUTION_SERVICE_TOKEN,
     type IAutomationExecutionService,
@@ -13,6 +14,8 @@ import {
 /** Runs read per page, and how many pages are tried before giving up. */
 const PAGE_SIZE = 10;
 const MAX_PAGES = 5;
+/** The live head is a nicety: wait this long for the provider, then go without. */
+const HEAD_LOOKUP_MS = 3000;
 const RUNNING: readonly AutomationStatus[] = [
     AutomationStatus.PENDING,
     AutomationStatus.IN_PROGRESS,
@@ -23,6 +26,7 @@ export class GetPrDecisionUseCase {
     constructor(
         @Inject(AUTOMATION_EXECUTION_SERVICE_TOKEN)
         private readonly executions: IAutomationExecutionService,
+        private readonly codeManagementService: CodeManagementService,
     ) {}
 
     /**
@@ -33,6 +37,7 @@ export class GetPrDecisionUseCase {
         organizationId: string;
         teamId: string;
         repositoryId: string;
+        repositoryName?: string;
         prNumber: number;
     }): Promise<PrDecisionView | null> {
         let newestFinished: string | undefined;
@@ -68,14 +73,60 @@ export class GetPrDecisionUseCase {
                     (run.dataExecution?.approvalRecheck ||
                         run.dataExecution?.approvalDecision),
             );
-            if (found)
+            if (found) {
+                const view = projectPrDecision(found);
                 return {
-                    ...projectPrDecision(found),
+                    ...view,
+                    currentHeadSha: view.reviewedHeadSha
+                        ? await this.currentHeadSha(params)
+                        : undefined,
                     isLatestRun: found.uuid === newestFinished,
                     reviewInProgress,
                 };
+            }
             if (data.length < PAGE_SIZE) break;
         }
         return null;
+    }
+
+    /**
+     * The PR's head from the Git provider, so a decision made for an older
+     * commit shows right after a push, before the stored snapshot catches up.
+     * Unknown (undefined) when the repository name is missing, the call fails
+     * or is slow: the card then says nothing rather than guess.
+     */
+    private async currentHeadSha(params: {
+        organizationId: string;
+        teamId: string;
+        repositoryId: string;
+        repositoryName?: string;
+        prNumber: number;
+    }): Promise<string | undefined> {
+        if (!params.repositoryName) return undefined;
+        let timer: NodeJS.Timeout | undefined;
+        try {
+            const pullRequest = await Promise.race([
+                this.codeManagementService.getPullRequest({
+                    organizationAndTeamData: {
+                        organizationId: params.organizationId,
+                        teamId: params.teamId,
+                    },
+                    repository: {
+                        id: params.repositoryId,
+                        name: params.repositoryName,
+                    },
+                    prNumber: params.prNumber,
+                }),
+                new Promise<null>((resolve) => {
+                    timer = setTimeout(() => resolve(null), HEAD_LOOKUP_MS);
+                }),
+            ]);
+            const sha = pullRequest?.head?.sha;
+            return typeof sha === 'string' && sha ? sha : undefined;
+        } catch {
+            return undefined;
+        } finally {
+            clearTimeout(timer);
+        }
     }
 }

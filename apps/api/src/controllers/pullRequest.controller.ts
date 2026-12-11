@@ -828,6 +828,7 @@ export class PullRequestController implements OnApplicationShutdown {
         @Query('repositoryId') repositoryId: string,
         @Query('prNumber') prNumber: string,
         @Query('teamId') teamId: string,
+        @Query('repositoryName') repositoryName?: string,
     ) {
         const organizationId = this.request.user?.organization?.uuid;
         const number = Number.parseInt(prNumber, 10);
@@ -846,6 +847,7 @@ export class PullRequestController implements OnApplicationShutdown {
             organizationId,
             teamId,
             repositoryId,
+            repositoryName,
             prNumber: number,
         });
     }

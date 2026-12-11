@@ -345,6 +345,8 @@ export interface PullRequestDecision {
     reviewedAt?: string;
     /** The commit the decision was made for, when the run recorded it. */
     reviewedHeadSha?: string;
+    /** The PR's head now, from the Git provider; absent when it could not be read. */
+    currentHeadSha?: string;
     isLatestRun?: boolean;
     reviewInProgress?: boolean;
     decision?: {

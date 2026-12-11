@@ -68,17 +68,23 @@ function detailText(
 export function DecisionCard({
     repositoryId,
     prNumber,
-    currentHeadSha,
+    repositoryName,
 }: {
     repositoryId: string;
     prNumber: number;
-    /** The PR's newest commit, to tell a decision made for an older one. */
-    currentHeadSha?: string;
+    /** Lets the server read the PR's head from the Git provider. */
+    repositoryName?: string;
 }) {
     const { teamId } = useSelectedTeamId();
-    const { data } = usePullRequestDecision(repositoryId, prNumber, teamId);
+    const { data } = usePullRequestDecision(
+        repositoryId,
+        prNumber,
+        teamId,
+        repositoryName,
+    );
     const [expanded, setExpanded] = useState<boolean>();
     const view = data?.data;
+    const currentHeadSha = view?.currentHeadSha;
     if (!view || (!view.decision && !view.risk)) return null;
 
     // The decision was made for another commit than the PR has now: say so,

@@ -23,16 +23,20 @@ const hold = { kind: 'hold', reason: 'Risk rule: `Billing`.' };
 
 describe('GetPrDecisionUseCase', () => {
     /** Shaped like the repository: a page query returns its slice and `total: 0`. */
-    const build = (rows: ReturnType<typeof run>[]) => {
+    const build = (
+        rows: ReturnType<typeof run>[],
+        getPullRequest: jest.Mock = jest.fn().mockResolvedValue(null),
+    ) => {
         const find = jest.fn(async (q: { skip?: number; take?: number }) => ({
             data: rows.slice(q.skip ?? 0, (q.skip ?? 0) + (q.take ?? 30)),
             total: 0,
         }));
         return {
             find,
-            useCase: new GetPrDecisionUseCase({
-                findPullRequestExecutionsByOrganizationAndTeam: find,
-            } as any),
+            useCase: new GetPrDecisionUseCase(
+                { findPullRequestExecutionsByOrganizationAndTeam: find } as any,
+                { getPullRequest } as any,
+            ),
         };
     };
 
@@ -120,5 +124,64 @@ describe('GetPrDecisionUseCase', () => {
         expect(view?.executionId).toBe('held');
         expect(view?.reviewInProgress).toBe(true);
         expect(view?.isLatestRun).toBe(true);
+    });
+
+    describe('the head the PR has now', () => {
+        const withSha = [run('held', { ...hold, reviewedHeadSha: 'old1' })];
+        const named = { ...params, repositoryName: 'web' };
+
+        it('reads it from the provider and returns it beside the reviewed one', async () => {
+            const getPullRequest = jest
+                .fn()
+                .mockResolvedValue({ head: { sha: 'new2' } });
+            const { useCase } = build(withSha, getPullRequest);
+
+            const view = await useCase.execute(named);
+
+            expect(view?.reviewedHeadSha).toBe('old1');
+            expect(view?.currentHeadSha).toBe('new2');
+            expect(getPullRequest).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    repository: { id: 'repo', name: 'web' },
+                    prNumber: 7,
+                }),
+            );
+        });
+
+        it('leaves it out, never guessing, when the provider call fails', async () => {
+            const { useCase } = build(
+                withSha,
+                jest.fn().mockRejectedValue(new Error('rate limited')),
+            );
+
+            const view = await useCase.execute(named);
+
+            expect(view?.decision?.kind).toBe('hold');
+            expect(view?.currentHeadSha).toBeUndefined();
+        });
+
+        it('leaves it out when the provider is slower than the wait', async () => {
+            jest.useFakeTimers();
+            try {
+                const { useCase } = build(
+                    withSha,
+                    jest.fn(() => new Promise(() => undefined)),
+                );
+                const pending = useCase.execute(named);
+                await jest.advanceTimersByTimeAsync(3000);
+                expect((await pending)?.currentHeadSha).toBeUndefined();
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
+        it('does not call the provider without a repository name or a reviewed commit', async () => {
+            const getPullRequest = jest.fn();
+            await build(withSha, getPullRequest).useCase.execute(params);
+            await build([run('held', hold)], getPullRequest).useCase.execute(
+                named,
+            );
+            expect(getPullRequest).not.toHaveBeenCalled();
+        });
     });
 });
