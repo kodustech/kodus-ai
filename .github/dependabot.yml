@@ -1,0 +1,62 @@
+# Keeps the digest pins current. Security updates (alerts) are separate, always
+# on, and ignore `cooldown`; this file only drives version updates.
+#
+# `cooldown` waits for a release to age before proposing it: a version that is
+# hours old has had no time for a yanked or hijacked release to be caught.
+#
+# npm is not listed on purpose: the pnpm workspace is updated by hand, in
+# batches, with the full test run (see the dependency update PRs).
+version: 2
+updates:
+    - package-ecosystem: github-actions
+      directory: /
+      schedule:
+          interval: weekly
+      cooldown:
+          default-days: 7
+      open-pull-requests-limit: 5
+      groups:
+          actions:
+              patterns: ['*']
+      commit-message:
+          prefix: ci
+          include: scope
+
+    - package-ecosystem: docker
+      directories:
+          - /docker
+          - /apps/runtime-cell
+          - /apps/runtime-cell/microvm-kit
+          - /apps/runtime-cell/sandbox-image
+      schedule:
+          interval: weekly
+      cooldown:
+          default-days: 5
+      open-pull-requests-limit: 5
+      commit-message:
+          prefix: build
+          include: scope
+
+    - package-ecosystem: docker-compose
+      directories:
+          - /
+          - /apps/runtime-cell/test/linux
+      schedule:
+          interval: weekly
+      cooldown:
+          default-days: 5
+      open-pull-requests-limit: 3
+      commit-message:
+          prefix: build
+          include: scope
+
+    - package-ecosystem: gomod
+      directory: /apps/runtime-cell
+      schedule:
+          interval: weekly
+      cooldown:
+          default-days: 5
+      open-pull-requests-limit: 3
+      commit-message:
+          prefix: chore
+          include: scope
