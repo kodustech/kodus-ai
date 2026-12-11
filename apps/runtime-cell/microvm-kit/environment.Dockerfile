@@ -15,7 +15,7 @@
 # buildx is how compose reaches it.
 FROM builder AS kodus-buildkit
 
-FROM docker.io/library/ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5
+FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       docker.io=29.1.3-0ubuntu3~24.04.2 docker-compose-v2 docker-buildx iptables iproute2 ca-certificates curl git \
