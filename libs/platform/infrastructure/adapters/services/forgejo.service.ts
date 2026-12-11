@@ -3186,8 +3186,11 @@ export class ForgejoService implements Omit<
 
             const client = this.createForgejoClient(authDetail);
 
+            // A 4xx/5xx must throw: without it the result carries no data and
+            // the caller takes the call for an approval that landed.
             const result = await repoCreatePullReview({
                 client,
+                throwOnError: true,
                 path: {
                     owner: repoInfo.owner,
                     repo: repoInfo.repo,

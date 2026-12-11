@@ -1515,9 +1515,14 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 FINAL_PROVIDER_TIMEOUT_MS,
                 'policy PR snapshot',
             );
+            // A read that returned nothing is unknown, not "the PR changed".
+            if (!live?.head?.sha || !live?.base?.sha)
+                return hold(
+                    'Kody could not read the current PR from the Git provider.',
+                );
             if (
-                live?.head?.sha !== reviewed.reviewedHeadSha ||
-                live?.base?.sha !== reviewed.reviewedBaseSha ||
+                live.head.sha !== reviewed.reviewedHeadSha ||
+                live.base.sha !== reviewed.reviewedBaseSha ||
                 this.getLastAnalyzedCommitSha(data.lastAnalyzedCommit) !==
                     reviewed.reviewedHeadSha
             )
@@ -1654,21 +1659,30 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 FINAL_PROVIDER_TIMEOUT_MS,
                 'policy final snapshot',
             );
+            // A read that returned nothing is unknown, not "the PR changed".
+            if (!finalPr?.head?.sha || !finalPr?.base?.sha)
+                return hold(
+                    'Kody could not read the current PR from the Git provider.',
+                );
             if (
-                finalPr?.head?.sha !== decision.reviewedHeadSha ||
-                finalPr?.base?.sha !== decision.reviewedBaseSha ||
+                finalPr.head.sha !== decision.reviewedHeadSha ||
+                finalPr.base.sha !== decision.reviewedBaseSha ||
                 approvalPrMetadataKey(finalPr) !== decision.reviewedMetadataKey
             )
                 return hold(
                     'The PR changed while approval conditions were evaluated.',
                 );
             const approvalAttemptAt = new Date().toISOString();
+            let approveResult: unknown;
+            let approveThrew = false;
             try {
-                await this.codeManagementService.approvePullRequest(
-                    { ...request, headSha: decision.reviewedHeadSha },
-                    platformType,
-                );
+                approveResult =
+                    await this.codeManagementService.approvePullRequest(
+                        { ...request, headSha: decision.reviewedHeadSha },
+                        platformType,
+                    );
             } catch (error) {
+                approveThrew = true;
                 this.logger.warn({
                     message: 'The provider refused the automatic approval',
                     context: CheckIfPRCanBeApprovedCronProvider.name,
@@ -1694,10 +1708,18 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         ],
                     );
             }
+            // Later passes stop at "already approved", so a hold written
+            // because this read failed would never be corrected: retry it
+            // once, then keep a clean call (not a throw, not a swallowed null).
+            const readStatus = () =>
+                this.codeManagementService
+                    .getReviewStatusByPullRequest(request)
+                    .catch(() => undefined);
+            let confirmed = await readStatus();
+            if (!confirmed) confirmed = await readStatus();
             if (
-                (await this.codeManagementService.getReviewStatusByPullRequest(
-                    request,
-                )) !== PullRequestReviewState.APPROVED
+                confirmed !== PullRequestReviewState.APPROVED &&
+                !(!confirmed && !approveThrew && approveResult !== null)
             )
                 return hold('The provider did not confirm automatic approval.');
             await record(decision);
