@@ -726,6 +726,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                     deps.codeManagementService,
                     deps.pullRequestService,
                 ),
+                deps.pullRequestService,
             );
             const result = await stage.execute(
                 frozenContext({

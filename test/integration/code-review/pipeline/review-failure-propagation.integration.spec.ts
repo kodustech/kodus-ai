@@ -171,7 +171,12 @@ describe('review failure propagation (agent → summary → approve → check)',
                 RequestChangesOrApproveStage,
                 {
                     provide: PULL_REQUESTS_SERVICE_TOKEN,
-                    useValue: { findByNumberAndRepositoryId: jest.fn() },
+                    useValue: {
+                        findByNumberAndRepositoryId: jest.fn(),
+                        findPullRequestsWithDeliveredSuggestions: jest
+                            .fn()
+                            .mockResolvedValue([]),
+                    },
                 },
                 CodeReviewPipelineObserver,
                 // Real: it short-circuits when the context has no recorded
