@@ -26,6 +26,7 @@ import {
 } from '@libs/code-review/domain/approval/approval-policies';
 import {
     assessPolicyEligibility,
+    loggableErrorName,
     policyEligibilityKey,
     type PolicyEligibilityInput,
 } from '@libs/code-review/domain/approval/assess-policy-eligibility';
@@ -352,11 +353,7 @@ export class ApprovalPoliciesService {
                         metadata: {
                             ...where(policy),
                             cause: 'error',
-                            errorType:
-                                error instanceof Error &&
-                                /^[A-Za-z]{1,60}$/.test(error.name)
-                                    ? error.name
-                                    : 'Unknown',
+                            errorType: loggableErrorName(error),
                         },
                     });
                     return { status: 'unavailable', cause: 'error' };

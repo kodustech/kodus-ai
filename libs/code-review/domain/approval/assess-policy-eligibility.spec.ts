@@ -3,6 +3,7 @@ import { createLogger } from '@libs/core/log/logger';
 import { LLM } from '@libs/llm/llm';
 import {
     assessPolicyEligibility,
+    loggableErrorName,
     NO_RATIONALE_FROM_MODEL,
     policyEligibilityKey,
     type PolicyEligibilityInput,
@@ -160,6 +161,19 @@ it('logs a failed check with the PR, the policy and the error category, never th
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('Private');
 });
 
+it.each([
+    ['AI_APICallError', 'AI_APICallError'],
+    ['TypeError', 'TypeError'],
+    ['token sk-private leaked', 'Unknown'],
+    ['', 'Unknown'],
+])('logs the error name %p as %p', async (name, logged) => {
+    jest.mocked(LLM.run).mockRejectedValue(
+        Object.assign(new Error('x'), { name }),
+    );
+    await assessPolicyEligibility(input);
+    expect(logger.warn.mock.calls[0][0].metadata.errorName).toBe(logged);
+});
+
 it('logs a model answer that is not a verdict', async () => {
     jest.mocked(LLM.run).mockResolvedValue({ judgment: 'approve' } as any);
     await assessPolicyEligibility(input);
@@ -262,4 +276,12 @@ describe('rationale', () => {
         expect(result.status).toBe('ineligible');
         expect(result.rationale).toBe(NO_RATIONALE_FROM_MODEL);
     });
+});
+
+it('names only plain identifiers, never free text', () => {
+    expect(loggableErrorName(new RangeError('x'))).toBe('RangeError');
+    expect(loggableErrorName('a string')).toBe('Unknown');
+    expect(
+        loggableErrorName(Object.assign(new Error('x'), { name: 'a b' })),
+    ).toBe('Unknown');
 });
