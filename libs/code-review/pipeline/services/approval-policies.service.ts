@@ -335,15 +335,20 @@ export class ApprovalPoliciesService {
                     ...request,
                     includeLabels: true,
                 });
+                // A read that returned nothing is unknown, not "the PR changed".
+                const unreadable = !current?.head?.sha || !current?.base?.sha;
                 if (
-                    current?.head?.sha !== headSha ||
-                    current?.base?.sha !== baseSha ||
+                    unreadable ||
+                    current.head.sha !== headSha ||
+                    current.base.sha !== baseSha ||
                     approvalPrMetadataKey(current) !==
                         approvalPrMetadataKey(live)
                 ) {
                     // Policies were judged: keep their results beside the hold.
                     const held = hold(
-                        'The PR changed while approval conditions were evaluated.',
+                        unreadable
+                            ? 'Kody could not read the current PR from the Git provider.'
+                            : 'The PR changed while approval conditions were evaluated.',
                     );
                     return {
                         ...held,

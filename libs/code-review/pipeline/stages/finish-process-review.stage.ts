@@ -626,25 +626,10 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                 context: this.stageName,
             });
 
-            const confirm = async (): Promise<ApprovalAttempt> => {
-                // The host is the source of truth: an adapter may swallow a
-                // refusal (Bitbucket, Azure) and a call that threw may have
-                // gone through. Only a read that shows no approval says refused.
-                const after = await this.codeManagementService
-                    .getReviewStatusByPullRequest({
-                        organizationAndTeamData,
-                        prNumber,
-                        repository,
-                    })
-                    .catch(() => undefined);
-                if (after === PullRequestReviewState.APPROVED)
-                    return { approved: true };
-                return after
-                    ? { approved: false, unconfirmed: 'provider-refused' }
-                    : { approved: false };
-            };
+            let result: unknown;
+            let threw = false;
             try {
-                await this.codeManagementService.approvePullRequest({
+                result = await this.codeManagementService.approvePullRequest({
                     organizationAndTeamData,
                     prNumber,
                     repository,
@@ -653,13 +638,37 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                         : {}),
                 });
             } catch (error) {
+                threw = true;
                 this.logger.error({
                     message: `Error approving PR#${prNumber}`,
                     error,
                     context: this.stageName,
                 });
             }
-            return confirm();
+            // The host is the source of truth: an adapter may swallow a
+            // refusal (Bitbucket and Azure return null) and a call that threw
+            // may have gone through. Only a read that shows no approval says
+            // refused. A call that did not throw is retried once on a failed
+            // read, so a rate limit does not turn a landed approval into a hold.
+            const readStatus = () =>
+                this.codeManagementService
+                    .getReviewStatusByPullRequest({
+                        organizationAndTeamData,
+                        prNumber,
+                        repository,
+                    })
+                    .catch(() => undefined);
+            let after = await readStatus();
+            if (!after && !threw) after = await readStatus();
+            if (after === PullRequestReviewState.APPROVED)
+                return { approved: true };
+            if (after)
+                return { approved: false, unconfirmed: 'provider-refused' };
+            // The read failed: a call that returned something and did not throw
+            // is as good as before; a swallowed null or a throw stays unknown.
+            return !threw && result !== null
+                ? { approved: true }
+                : { approved: false };
         } catch (error) {
             this.logger.error({
                 message: `Error approving PR#${prNumber}`,

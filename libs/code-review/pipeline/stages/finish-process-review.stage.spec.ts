@@ -270,7 +270,35 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
         );
     });
 
-    it('does not call it refused when the host cannot be read afterwards', async () => {
+    it('keeps a clean approval when the confirming read fails once, then works', async () => {
+        codeManagement.getReviewStatusByPullRequest
+            .mockResolvedValueOnce(PullRequestReviewState.PENDING)
+            .mockRejectedValueOnce(new Error('429'))
+            .mockResolvedValue(PullRequestReviewState.APPROVED);
+        const result = await (stage as any).executeStage(namedContext());
+        expect(result.approvalDecision.kind).toBe('approve');
+    });
+
+    it('keeps a clean approval when the confirming read keeps failing', async () => {
+        codeManagement.getReviewStatusByPullRequest
+            .mockResolvedValueOnce(PullRequestReviewState.PENDING)
+            .mockRejectedValue(new Error('503'));
+        const result = await (stage as any).executeStage(namedContext());
+        expect(result.approvalDecision.kind).toBe('approve');
+    });
+
+    it('does not call a swallowed null approved when the host cannot be read', async () => {
+        codeManagement.approvePullRequest.mockResolvedValue(null);
+        codeManagement.getReviewStatusByPullRequest
+            .mockResolvedValueOnce(PullRequestReviewState.PENDING)
+            .mockRejectedValue(new Error('503'));
+        const result = await (stage as any).executeStage(namedContext());
+        expect(result.approvalDecision.reason).toBe(
+            'Automatic approval could not be confirmed. Run a new review if the PR changed.',
+        );
+    });
+
+
         codeManagement.getReviewStatusByPullRequest
             .mockResolvedValueOnce(PullRequestReviewState.PENDING)
             .mockRejectedValue(new Error('503'));

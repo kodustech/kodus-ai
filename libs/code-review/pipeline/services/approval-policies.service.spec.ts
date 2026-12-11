@@ -340,6 +340,16 @@ it('keeps the judged policies beside the hold when the PR changes at the end', a
     });
 });
 
+it('does not say the PR changed when the final read returns nothing', async () => {
+    code.getPullRequest.mockResolvedValueOnce(live).mockResolvedValue(null);
+    const { decision } = await service().evaluate(request());
+    expect(decision).toMatchObject({
+        kind: 'hold',
+        reason: 'Kody could not read the current PR from the Git provider.',
+        policies: [{ policyId: policy.id, status: 'matched' }],
+    });
+});
+
 it('prevents approval when the head or base changes while eligibility runs', async () => {
     code.getPullRequest
         .mockResolvedValueOnce(live)
