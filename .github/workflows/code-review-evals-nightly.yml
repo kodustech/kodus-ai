@@ -96,11 +96,11 @@ jobs:
             evals: ${{ steps.plan.outputs.evals }}
             base: ${{ steps.diff.outputs.base }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@v6.0.2
               with:
                   fetch-depth: 0
-            - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+            - uses: pnpm/action-setup@v4
+            - uses: actions/setup-node@v4
               with:
                   node-version: "24"
                   cache: "pnpm"
@@ -213,7 +213,7 @@ jobs:
                   [ "$FORCE" = "true" ] && set -- "$@" --force=true
                   evals=$(node evals/shared/nightly-plan.js "$@")
                   echo "evals=$evals" >> "$GITHUB_OUTPUT"
-            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+            - uses: actions/upload-artifact@v4
               with:
                   name: nightly-engine-changes
                   path: |
@@ -242,9 +242,9 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 60
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-            - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+            - uses: actions/checkout@v6.0.2
+            - uses: pnpm/action-setup@v4
+            - uses: actions/setup-node@v4
               with:
                   node-version: "24"
                   cache: "pnpm"
@@ -303,7 +303,7 @@ jobs:
                   gcp_wif_provider: ${{ vars.GCP_WIF_PROVIDER }}
                   gcp_sa_email: ${{ vars.GCP_SA_EMAIL }}
                   gcp_project: ${{ vars.GCP_PROJECT }}
-            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+            - uses: actions/upload-artifact@v4
               if: always()
               with:
                   name: kody-rules-report
@@ -347,9 +347,9 @@ jobs:
         env:
             EVAL: ${{ matrix.eval }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-            - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+            - uses: actions/checkout@v6.0.2
+            - uses: pnpm/action-setup@v4
+            - uses: actions/setup-node@v4
               with:
                   node-version: "24"
                   cache: "pnpm"
@@ -418,7 +418,7 @@ jobs:
                   gcp_wif_provider: ${{ vars.GCP_WIF_PROVIDER }}
                   gcp_sa_email: ${{ vars.GCP_SA_EMAIL }}
                   gcp_project: ${{ vars.GCP_PROJECT }}
-            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+            - uses: actions/upload-artifact@v4
               if: always()
               with:
                   name: nightly-${{ matrix.eval }}
@@ -454,11 +454,11 @@ jobs:
         outputs:
             verdict: ${{ steps.report.outputs.verdict }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@v6.0.2
               with:
                   fetch-depth: 0
-            - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+            - uses: pnpm/action-setup@v4
+            - uses: actions/setup-node@v4
               with:
                   node-version: "24"
                   cache: "pnpm"
@@ -498,7 +498,7 @@ jobs:
                           --out=nightly-report/nightly.json --set="$CASE_SET" || code=$?
                   fi
                   exit "$code"
-            - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+            - uses: actions/download-artifact@v4
               if: always()
               continue-on-error: true
               with:
@@ -571,7 +571,7 @@ jobs:
                   node evals/ci-report.js nightly nightly-report/nightly.json \
                       --last-green=nightly-report/last-green/nightly.json --commits=nightly-report/commits.tsv \
                       --previous-state=nightly-report/previous-state.json --state-out=nightly-report/state.json
-            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+            - uses: actions/upload-artifact@v4
               if: always()
               with:
                   name: nightly-report
@@ -589,13 +589,13 @@ jobs:
         continue-on-error: true
         timeout-minutes: 25
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@v6.0.2
               with:
                   fetch-depth: 0
-            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+            - uses: actions/setup-node@v4
               with:
                   node-version: "24"
-            - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+            - uses: actions/download-artifact@v4
               with:
                   name: nightly-report
                   path: nightly-report
@@ -630,7 +630,7 @@ jobs:
                   if [ -f investigation/investigation.md ]; then
                       { echo "## 🤖 Claude's reading (unverified)"; echo; cat investigation/investigation.md; } >> "$GITHUB_STEP_SUMMARY"
                   fi
-            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+            - uses: actions/upload-artifact@v4
               if: always()
               with:
                   name: nightly-investigation
@@ -647,16 +647,16 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 5
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+            - uses: actions/checkout@v6.0.2
+            - uses: actions/setup-node@v4
               with:
                   node-version: "24"
-            - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+            - uses: actions/download-artifact@v4
               continue-on-error: true
               with:
                   name: nightly-report
                   path: nightly-report
-            - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+            - uses: actions/download-artifact@v4
               continue-on-error: true
               with:
                   name: nightly-investigation
