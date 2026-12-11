@@ -4,6 +4,10 @@
 # `cooldown` waits for a release to age before proposing it: a version that is
 # hours old has had no time for a yanked or hijacked release to be caught.
 #
+# Docker and Compose tags: a major jump (node 22 to 26, mongo 8 to 9, ubuntu
+# 24.04 to 26.04) is a migration, not a bump, so it is ignored here and done by
+# hand. Digest refreshes of the same tag still come through.
+#
 # npm is not listed on purpose: the pnpm workspace is updated by hand, in
 # batches, with the full test run (see the dependency update PRs).
 version: 2
@@ -29,10 +33,13 @@ updates:
           - /apps/runtime-cell/microvm-kit
           - /apps/runtime-cell/sandbox-image
       schedule:
-          interval: weekly
+          interval: monthly
       cooldown:
           default-days: 5
-      open-pull-requests-limit: 5
+      open-pull-requests-limit: 2
+      ignore:
+          - dependency-name: '*'
+            update-types: ['version-update:semver-major']
       commit-message:
           prefix: build
           include: scope
@@ -42,10 +49,15 @@ updates:
           - /
           - /apps/runtime-cell/test/linux
       schedule:
-          interval: weekly
+          interval: monthly
       cooldown:
           default-days: 5
-      open-pull-requests-limit: 3
+      open-pull-requests-limit: 2
+      ignore:
+          - dependency-name: '*'
+            update-types: ['version-update:semver-major']
+          # Legacy Bitnami image kept for the dev stack only.
+          - dependency-name: bitnamilegacy/minio
       commit-message:
           prefix: build
           include: scope
@@ -56,7 +68,10 @@ updates:
           interval: weekly
       cooldown:
           default-days: 5
-      open-pull-requests-limit: 3
+      open-pull-requests-limit: 2
+      groups:
+          go-modules:
+              update-types: [minor, patch]
       commit-message:
           prefix: chore
           include: scope
