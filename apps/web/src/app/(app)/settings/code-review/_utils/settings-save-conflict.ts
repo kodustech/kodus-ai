@@ -88,8 +88,9 @@ export const customAgentsSaveErrorToast = (
 });
 
 /**
- * Logs a failed save. A refused stale save is an outcome the toast explains,
- * not an error: logged as one, the dev overlay counted it as an issue.
+ * Logs a failed save. A refused stale save, or one a firewall refused before
+ * the API, is an outcome the toast explains, not an error: logged as one, the
+ * dev overlay counted it as an issue.
  */
 export const logCustomAgentsSaveError = (
     message: string,
@@ -98,7 +99,8 @@ export const logCustomAgentsSaveError = (
     context?: object,
 ) => {
     const log =
-        error instanceof CodeReviewSettingsConflictError
+        error instanceof CodeReviewSettingsConflictError ||
+        error instanceof CodeReviewSettingsBlockedError
             ? console.warn
             : console.error;
     log(message, context ? { ...context, error } : error);
