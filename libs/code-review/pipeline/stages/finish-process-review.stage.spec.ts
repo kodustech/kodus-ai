@@ -210,7 +210,7 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
                 expect.anything(),
                 42,
                 expect.anything(),
-                expect.stringContaining('The PR changed while it was being'),
+                'The PR changed while it was being reviewed. Run a new review.',
                 'hold',
             );
         },
@@ -225,13 +225,34 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
         expect(result.approvalDecision.reason).toBe(
             'The Git provider did not accept the approval. Run a new review to try again.',
         );
-        expect(result.approvalDecision.reason).not.toContain('own pull');
         expect(commentManager.postApprovalReason).toHaveBeenCalledWith(
             expect.anything(),
             42,
             expect.anything(),
-            expect.stringContaining('The Git provider did not accept'),
+            'The Git provider did not accept the approval. Run a new review to try again.',
             'hold',
+        );
+    });
+
+    it('does not call a failed approval refused when the host now shows it approved', async () => {
+        codeManagement.getReviewStatusByPullRequest
+            .mockResolvedValueOnce(PullRequestReviewState.PENDING)
+            .mockResolvedValue(PullRequestReviewState.APPROVED);
+        codeManagement.approvePullRequest.mockRejectedValue(
+            new Error('timeout'),
+        );
+        const result = await (stage as any).executeStage(namedContext());
+        expect(result.approvalDecision.reason).toBe(
+            'Automatic approval could not be confirmed. Run a new review if the PR changed.',
+        );
+    });
+
+    it('does not say the PR changed when its current state cannot be read', async () => {
+        codeManagement.getPullRequest.mockResolvedValue(null as any);
+        const result = await (stage as any).executeStage(namedContext());
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+        expect(result.approvalDecision.reason).toBe(
+            'Automatic approval could not be confirmed. Run a new review if the PR changed.',
         );
     });
 

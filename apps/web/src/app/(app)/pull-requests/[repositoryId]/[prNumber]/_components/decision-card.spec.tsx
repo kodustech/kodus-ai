@@ -233,7 +233,9 @@ describe("a decision made for another commit", () => {
         renderCard(held, "bbbbbbb2222");
         expect(
             screen.getByText(/This decision is for commit aaaaaaa\./),
-        ).toHaveTextContent("The PR is now at bbbbbbb.");
+        ).toHaveTextContent(
+            "This decision is for commit aaaaaaa. The PR is now at bbbbbbb. A new review will update it.",
+        );
     });
 
     it("says nothing when the commits match or one is unknown", () => {

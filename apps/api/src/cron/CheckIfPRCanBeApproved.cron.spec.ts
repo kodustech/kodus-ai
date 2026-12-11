@@ -957,9 +957,76 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
                 kind: 'hold',
                 reason: 'The Git provider did not accept the approval. Run a new review to try again.',
             });
-            expect(written.dataExecution.approvalRecheck.reason).not.toContain(
-                'own pull',
+        });
+
+        it('does not call a thrown approval refused when the provider now shows it approved', async () => {
+            const deps = buildDeps();
+            const finalPr = {
+                number: 7,
+                title: 'A change',
+                body: '',
+                user: { login: 'ana' },
+                labels: [],
+                head: { sha: 'sha-1' },
+                base: { sha: 'base-1' },
+            };
+            const execution = {
+                uuid: 'exec-1',
+                status: AutomationStatus.PARTIAL_ERROR,
+                dataExecution: {
+                    reviewApprovalBlocked: false,
+                    lastAnalyzedCommit: 'sha-1',
+                    approvalReviewSummary: {
+                        complete: true,
+                        lineFindings: 0,
+                        prFindings: 0,
+                    },
+                    approvalDecision: {
+                        reviewedHeadSha: 'sha-1',
+                        reviewedBaseSha: 'base-1',
+                        reviewedMetadataKey: approvalPrMetadataKey(finalPr),
+                    },
+                },
+            };
+            deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                execution,
             );
+            deps.codeManagementService.getPullRequest.mockResolvedValue(
+                finalPr,
+            );
+            deps.codeManagementService.getReviewStatusByPullRequest
+                .mockResolvedValueOnce('PENDING')
+                .mockResolvedValue('APPROVED');
+            deps.codeManagementService.approvePullRequest.mockRejectedValue(
+                new Error('Can not approve your own pull request'),
+            );
+            const approvalPolicies = {
+                evaluate: jest.fn().mockResolvedValue({
+                    decision: {
+                        kind: 'approve',
+                        reviewedHeadSha: 'sha-1',
+                        reviewedBaseSha: 'base-1',
+                        reviewedMetadataKey: approvalPrMetadataKey(finalPr),
+                    },
+                    eligibility: {},
+                }),
+            };
+            const provider = buildProvider(deps, true, approvalPolicies);
+
+            const approved = await (provider as any).approveByNamedPolicy({
+                organizationAndTeamData: ORG_DATA,
+                pr: { ...basePr(), suggestions: [] },
+                codeReviewConfig: { pullRequestApprovalActive: true },
+                teamAutomationId: 'ta-1',
+            });
+
+            expect(approved).toBe(false);
+            const [, written] =
+                deps.automationExecutionService.update.mock.calls.at(-1);
+            expect(written.dataExecution.approvalRecheck).toMatchObject({
+                kind: 'hold',
+                reason: 'Automatic approval could not be confirmed. Run a new review if the PR changed.',
+            });
         });
 
         it('does not rewrite the run when a later pass reaches the same hold', async () => {

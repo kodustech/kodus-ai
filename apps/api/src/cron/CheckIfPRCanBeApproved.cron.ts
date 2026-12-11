@@ -1679,7 +1679,18 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         prNumber: pr.number,
                     },
                 });
-                return hold(UNCONFIRMED_APPROVAL_REASON['provider-refused']);
+                // A call that threw may still have gone through (timeout).
+                // Only a status read that confirms no approval says "refused".
+                const after = await this.codeManagementService
+                    .getReviewStatusByPullRequest(request)
+                    .catch(() => undefined);
+                return hold(
+                    UNCONFIRMED_APPROVAL_REASON[
+                        after && after !== PullRequestReviewState.APPROVED
+                            ? 'provider-refused'
+                            : 'unknown'
+                    ],
+                );
             }
             if (
                 (await this.codeManagementService.getReviewStatusByPullRequest(

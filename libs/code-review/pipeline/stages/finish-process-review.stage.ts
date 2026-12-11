@@ -602,9 +602,12 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                             : {}),
                     },
                 );
+                // No snapshot to compare is unknown, not "the PR changed".
+                if (!current?.head?.sha || !current?.base?.sha)
+                    return { approved: false };
                 if (
-                    current?.head?.sha !== approvalDecision.reviewedHeadSha ||
-                    current?.base?.sha !== approvalDecision.reviewedBaseSha ||
+                    current.head.sha !== approvalDecision.reviewedHeadSha ||
+                    current.base.sha !== approvalDecision.reviewedBaseSha ||
                     (approvalDecision.reviewedMetadataKey &&
                         approvalPrMetadataKey(current) !==
                             approvalDecision.reviewedMetadataKey)
@@ -638,7 +641,18 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     error,
                     context: this.stageName,
                 });
-                return { approved: false, unconfirmed: 'provider-refused' };
+                // A call that threw may still have gone through (timeout).
+                // Only a status read that confirms no approval says "refused".
+                const after = await this.codeManagementService
+                    .getReviewStatusByPullRequest({
+                        organizationAndTeamData,
+                        prNumber,
+                        repository,
+                    })
+                    .catch(() => undefined);
+                return after && after !== PullRequestReviewState.APPROVED
+                    ? { approved: false, unconfirmed: 'provider-refused' }
+                    : { approved: false };
             }
             return { approved: true };
         } catch (error) {
