@@ -77,7 +77,7 @@ x-runtime-env: &runtime-env
     DBOS_LOG_LEVEL: warn
 
 x-runtime-service-template: &runtime-service-defaults
-    image: node:22.23.4-slim
+    image: node:26.14.0-slim
     working_dir: /usr/src/app
     volumes:
         - .:/usr/src/app:delegated

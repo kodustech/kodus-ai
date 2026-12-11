@@ -12,7 +12,7 @@
 
 x-runtime-node: &runtime-node
     # By digest (the multi-arch index), as the Runtime Dockerfiles pin their bases.
-    image: node:22.23.4-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
+    image: node:26.14.0-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
     working_dir: /app
     volumes:
         - .:/app:delegated
