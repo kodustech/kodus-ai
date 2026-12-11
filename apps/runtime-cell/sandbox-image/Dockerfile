@@ -108,7 +108,7 @@ RUN apt-get update \
   && chmod 0644 /kodus-graph.tgz
 
 # node:22.23.4-slim (multi-arch index), as browser-runner/Dockerfile.
-FROM docker.io/library/node:22.23.4-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
+FROM docker.io/library/node:26.14.0-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
 LABEL org.opencontainers.image.source="https://github.com/kodustech/kodus-ai" \
       org.opencontainers.image.licenses="AGPL-3.0-only AND MIT AND Apache-2.0 AND LGPL-2.0-or-later"
 RUN apt-get update \
