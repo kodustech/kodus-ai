@@ -9,6 +9,7 @@
  * strategy fires. PR2/PR3 wire emission per strategy.
  */
 
+import type { RepoLookupCause } from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
 import type { ModelFailoverEvent } from '@libs/llm/model-failover';
 
 export type ReviewWarningKind =
@@ -77,8 +78,15 @@ export type ReviewWarningReason =
     /** The configured main provider errored, so the review used the fallback. */
     | 'provider_failover'
     /** The repository could not be looked at, so a declared context need went
-     *  unmet. */
+     *  unmet. Kept for warnings stored before the cause was recorded; new
+     *  RULE_CONTEXT_UNAVAILABLE warnings carry their cause instead (#2947). */
     | 'lookup_unavailable'
+    /** The Git host refused Kodus's network. */
+    | 'git_host_blocked'
+    /** The Git host refused the integration's credentials for the repository. */
+    | 'repository_access'
+    /** The checkout existed, but reading it failed. */
+    | 'lookup_failed'
     /** `improvedCode` failed the publication gate (issue #1833). */
     | 'unusable_fix'
     /** The sandbox could not be created for this review. */
@@ -386,8 +394,14 @@ export function dedupReviewWarnings(
     const detailsByKey = new Map<string, string[]>();
 
     for (const w of warnings) {
+        // Kept apart by reason: a partial review's missed deadline and failed
+        // shard, and rules skipped for different causes, each say something
+        // different to the team.
         const group =
-            w.kind === 'KODY_RULES_PARTIAL' ? `${w.kind}::${w.reason}` : w.kind;
+            w.kind === 'KODY_RULES_PARTIAL' ||
+            w.kind === 'RULE_CONTEXT_UNAVAILABLE'
+                ? `${w.kind}::${w.reason}`
+                : w.kind;
         const key = `${group}::${w.modelName}::${w.contextWindowTokens}`;
         const existing = byKey.get(key);
         if (!existing) {
@@ -441,20 +455,35 @@ export function dedupReviewWarnings(
  */
 export function buildRuleContextUnavailableWarning(params: {
     skippedRuleTitles: string[];
+    /** Why the repository could not be looked at (#2947). */
+    cause?: RepoLookupCause;
     modelName: string;
     agentName?: string;
 }): ReviewWarning {
     const titles = params.skippedRuleTitles.join(', ');
+    const why = params.cause
+        ? RULE_CONTEXT_CAUSE_WORDS[params.cause]
+        : 'the repository context they need could not be retrieved';
     return {
         kind: 'RULE_CONTEXT_UNAVAILABLE',
-        reason: 'lookup_unavailable',
+        reason: params.cause ?? 'lookup_unavailable',
         contextWindowTokens: 0,
         modelName: params.modelName,
-        detail: `${params.skippedRuleTitles.length} Kody Rule(s) were not evaluated because the repository context they need could not be retrieved: ${titles}`,
+        detail: `${params.skippedRuleTitles.length} Kody Rule(s) were not evaluated because ${why}: ${titles}`,
         ruleTitles: [...params.skippedRuleTitles],
         agentName: params.agentName,
     };
 }
+
+/** Why rules that needed the repository were not judged, in a team's words. */
+export const RULE_CONTEXT_CAUSE_WORDS: Record<RepoLookupCause, string> = {
+    git_host_blocked: "the Git host refused Kodus's network",
+    repository_access:
+        "the Git host refused Kodus's credentials for this repository",
+    sandbox_unavailable:
+        'no copy of the repository could be prepared for this review',
+    lookup_failed: 'reading the repository failed during this review',
+};
 
 /**
  * Build the notice for findings dropped by the `improvedCode` publication

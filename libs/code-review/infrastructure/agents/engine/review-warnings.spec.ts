@@ -164,6 +164,44 @@ describe('buildRuleContextUnavailableWarning', () => {
         expect(out[0].ruleTitles).toEqual(['A', 'B', 'C']);
     });
 
+    it.each([
+        ['git_host_blocked', "the Git host refused Kodus's network"],
+        ['repository_access', "the Git host refused Kodus's credentials"],
+        ['sandbox_unavailable', 'no copy of the repository could be prepared'],
+        ['lookup_failed', 'reading the repository failed'],
+    ] as const)(
+        'names why the rules were skipped when the cause is %s',
+        (cause, words) => {
+            const warning = buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['No god objects'],
+                cause,
+                modelName: 'gemini',
+            });
+            expect(warning.reason).toBe(cause);
+            expect(warning.detail).toContain(words);
+            expect(warning.detail).toContain('No god objects');
+        },
+    );
+
+    it('keeps rules skipped for different causes apart', () => {
+        const out = dedupReviewWarnings([
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['A'],
+                cause: 'repository_access',
+                modelName: 'gemini',
+            }),
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['B'],
+                cause: 'lookup_failed',
+                modelName: 'gemini',
+            }),
+        ]);
+        expect(out.map((w) => [w.reason, w.ruleTitles])).toEqual([
+            ['repository_access', ['A']],
+            ['lookup_failed', ['B']],
+        ]);
+    });
+
     it("does not alias the caller's array into the warning", () => {
         const titles = ['A'];
         const warning = buildRuleContextUnavailableWarning({

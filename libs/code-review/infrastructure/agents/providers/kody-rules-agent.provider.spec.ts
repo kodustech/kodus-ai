@@ -2460,12 +2460,103 @@ describe('KodyRulesAgentProvider — skipping a rule whose context is unavailabl
 
         expect(out.warnings).toHaveLength(1);
         expect(out.warnings![0].kind).toBe('RULE_CONTEXT_UNAVAILABLE');
-        expect(out.warnings![0].reason).toBe('lookup_unavailable');
+        expect(out.warnings![0].reason).toBe('sandbox_unavailable');
         expect(out.warnings![0].contextWindowTokens).toBe(0);
         expect(out.warnings![0].detail).toContain('1 Kody Rule(s)');
         expect(out.warnings![0].detail).toContain(
             'endpoints keep their symbol usage consistent',
         );
+    });
+
+    const withDiffOnlyNeighbour = (over: any = {}) =>
+        needyInput({
+            kodyRules: [
+                needyRule(),
+                {
+                    uuid: 'rule-diff-only',
+                    title: 'no any',
+                    rule: 'do not use any',
+                    status: 'active',
+                    severity: 'high',
+                    path: '**/*.ts',
+                },
+            ],
+            ...over,
+        });
+
+    it('says the rule was skipped because the Git host refused the credentials (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+
+        const out = await provider.execute(
+            withDiffOnlyNeighbour({
+                repoLookup: buildRepoLookup(undefined, undefined, {
+                    cause: 'repository_access',
+                }),
+            }) as any,
+        );
+
+        expect(out.warnings).toHaveLength(1);
+        expect(out.warnings![0]).toMatchObject({
+            kind: 'RULE_CONTEXT_UNAVAILABLE',
+            reason: 'repository_access',
+            ruleTitles: ['endpoints keep their symbol usage consistent'],
+        });
+    });
+
+    it('says the rule was skipped because reading the repository failed, when the search answered with an error (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+
+        const out = await provider.execute(
+            withDiffOnlyNeighbour({
+                repoLookup: workingLookup({
+                    grep: async () => 'Error: rg: regex parse error',
+                }),
+            }) as any,
+        );
+
+        expect(out.warnings).toHaveLength(1);
+        expect(out.warnings![0].reason).toBe('lookup_failed');
+    });
+
+    it('judges the rule when the hunk only passes callbacks, with nothing to search (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup();
+        const grep = jest.spyOn(lookup, 'grep');
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/invoice-list.tsx',
+                        patch: [
+                            '@@ -10,2 +10,4 @@',
+                            '   const rows = useRows();',
+                            '+  const ids = rows.map((row) => row.id);',
+                            '+  useEffect(() => refresh(ids), [ids]);',
+                        ].join('\n'),
+                    },
+                ],
+                kodyRules: [needyRule({ path: '**/*.tsx' })],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        expect(out.warnings).toBeUndefined();
+        expect(grep).not.toHaveBeenCalled();
+        expect(
+            mockRunStructuredReviewCall.mock.calls
+                .map((call) => call[0]?.user as string)
+                .join('\n'),
+        ).toContain('endpoints keep their symbol usage consistent');
     });
 
     it('emits no warning when every rule was judged', async () => {
@@ -2513,8 +2604,11 @@ describe('KodyRulesAgentProvider — skipping a rule whose context is unavailabl
         expect(thrown.warnings).toHaveLength(1);
         expect(thrown.warnings[0]).toMatchObject({
             kind: 'RULE_CONTEXT_UNAVAILABLE',
-            reason: 'lookup_unavailable',
+            reason: 'sandbox_unavailable',
         });
+        expect(thrown.message).toContain(
+            'no copy of the repository could be prepared',
+        );
         expect(thrown.warnings[0].detail).toContain(
             'endpoints keep their symbol usage consistent',
         );
