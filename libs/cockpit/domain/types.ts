@@ -391,6 +391,8 @@ export interface SuggestionsExplorerItem {
     /** The custom agent that made the finding; null for the main review. */
     customAgentId: string | null;
     customAgentName: string | null;
+    /** Set when the finding was posted inside this PR-level comment, not on its own. */
+    singleCommentId: string | null;
 }
 
 export interface SuggestionsExplorerResult {

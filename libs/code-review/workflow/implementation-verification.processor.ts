@@ -34,7 +34,10 @@ import {
     PULL_REQUEST_MANAGER_SERVICE_TOKEN,
 } from '../domain/contracts/PullRequestManagerService.contract';
 import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
-import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
+import {
+    DeliveryStatus,
+    isDeliveredForMeasurement,
+} from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { countByReason } from '@libs/platformData/domain/pullRequests/implementation-status';
 import { PR_EXECUTION_UPDATED_EVENT } from '@libs/automation/infrastructure/adapters/services/automationExecution.service';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
@@ -127,7 +130,7 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
                     // Skip the platform calls when nothing delivered is left to check.
                     const suggestionsToCheck = savedSuggestions.filter(
                         (s) =>
-                            s.deliveryStatus === DeliveryStatus.SENT &&
+                            isDeliveredForMeasurement(s.deliveryStatus) &&
                             s.implementationStatus !==
                                 ImplementationStatus.IMPLEMENTED,
                     );

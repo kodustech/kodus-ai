@@ -137,10 +137,17 @@ export const SuggestionsTable = ({
                                             href={buildReviewDeepLinkUrl(
                                                 selected.repositoryId,
                                                 selected.prNumber,
-                                                {
-                                                    id: selected.suggestionId,
-                                                    filePath: selected.filePath,
-                                                },
+                                                // A single-comment finding has no card of
+                                                // its own: open the comment that carries it.
+                                                selected.singleCommentId
+                                                    ? {
+                                                          id: selected.singleCommentId,
+                                                      }
+                                                    : {
+                                                          id: selected.suggestionId,
+                                                          filePath:
+                                                              selected.filePath,
+                                                      },
                                             )}>
                                             Open in PR review
                                         </Link>

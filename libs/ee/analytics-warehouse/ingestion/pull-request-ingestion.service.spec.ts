@@ -249,6 +249,36 @@ describe('PullRequestIngestionService (deterministic logic)', () => {
             expect(inserts[0][1][0]).toBe('s-1');
         });
 
+        it('stores a finding delivered inside a single comment as sent', async () => {
+            const pr = {
+                _id: 'PR_SINGLE',
+                organizationId: 'org-1',
+                repository: { id: 'repo-1' },
+                files: [
+                    {
+                        path: 'a.ts',
+                        suggestions: [
+                            {
+                                id: 's-in-summary',
+                                deliveryStatus: 'sent_in_single_comment',
+                                singleCommentId: 'pr-level-1',
+                            },
+                        ],
+                    },
+                ],
+                commits: [],
+            };
+            const manager = makeManager();
+
+            await writeOnePR(pr, manager);
+
+            const [insert] = manager.query.mock.calls.filter(([sql]) =>
+                sql.includes('INSERT INTO "analytics"."suggestions_mv"'),
+            );
+            // $8 is "suggestionDeliveryStatus".
+            expect(insert[1][7]).toBe('sent');
+        });
+
         it('maps all suggestion columns and defaults, and uses file.path over file.filename', async () => {
             const suggestion = {
                 id: 's-42',

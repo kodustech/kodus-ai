@@ -5,6 +5,7 @@ import { Model, Types } from 'mongoose';
 import { DataSource } from 'typeorm';
 
 import { PullRequestsModel } from '@libs/platformData/infrastructure/adapters/repositories/schemas/pullRequests.model';
+import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 
 import { ANALYTICS_DATA_SOURCE } from '../schema.constant';
 import { parseTimestamp } from './parse-timestamps.util';
@@ -556,7 +557,11 @@ export class PullRequestIngestionService {
                         file.path ?? file.filename ?? null,
                         s.label ?? null,
                         s.severity ?? null,
-                        s.deliveryStatus ?? null,
+                        // Every Cockpit query reads `sent`: a finding delivered
+                        // inside a single comment is measured like one of its own.
+                        s.deliveryStatus === DeliveryStatus.SENT_IN_SINGLE_COMMENT
+                            ? DeliveryStatus.SENT
+                            : (s.deliveryStatus ?? null),
                         implStatus,
                         createdAt,
                         Array.isArray(s.brokenKodyRulesIds)

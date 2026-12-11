@@ -511,8 +511,8 @@ export function collectSingleComments(
 
 /**
  * The findings of `single-comment` agents as they are stored with the file
- * suggestions: delivered when the PR-level comment that carries them was
- * posted, not sent otherwise. They get no `comment` of their own, so no
+ * suggestions: `SENT_IN_SINGLE_COMMENT` when the PR-level comment that
+ * carries them was posted, not sent otherwise. They get no `comment` of their own, so no
  * thread is resolved and no reaction is read on their behalf (#2964).
  */
 export function storedSingleCommentFindings(
@@ -530,7 +530,7 @@ export function storedSingleCommentFindings(
             ? {
                   ...s,
                   priorityStatus: PriorityStatus.PRIORITIZED,
-                  deliveryStatus: DeliveryStatus.SENT,
+                  deliveryStatus: DeliveryStatus.SENT_IN_SINGLE_COMMENT,
               }
             : {
                   ...s,

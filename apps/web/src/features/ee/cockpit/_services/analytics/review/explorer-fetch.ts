@@ -18,6 +18,8 @@ export type SuggestionsExplorerItem = {
     /** Set when a custom agent produced the suggestion. */
     customAgentId?: string | null;
     customAgentName?: string | null;
+    /** Posted inside this PR-level comment, which is what the review page shows. */
+    singleCommentId?: string | null;
     severity: string | null;
     implementationStatus: string | null;
     /** The last implementation check could not decide this suggestion. */
@@ -92,10 +94,9 @@ export const listExplorerCustomAgents = async (filters: {
     const rows = await authorizedFetch<Array<{
         agentId: string;
         agentName: string | null;
-    }> | null>(
-        pathToApiUrl("/review-analytics/suggestions/custom-agents"),
-        { params },
-    );
+    }> | null>(pathToApiUrl("/review-analytics/suggestions/custom-agents"), {
+        params,
+    });
 
     return (rows ?? []).map(({ agentId, agentName }) => ({
         agentId,

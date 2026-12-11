@@ -1128,7 +1128,8 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
                 (s."raw"->'comment'->>'id')::bigint AS comment_id,
                 to_char(s."suggestionCreatedAt", 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
                 s."customAgentId" AS custom_agent_id,
-                s."customAgentName" AS custom_agent_name
+                s."customAgentName" AS custom_agent_name,
+                s."raw"->>'singleCommentId' AS single_comment_id
              ${fromWhere}
              ORDER BY s."suggestionCreatedAt" DESC NULLS LAST, s."suggestion_id"
              LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
@@ -1153,6 +1154,7 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
                     created_at: string | null;
                     custom_agent_id: string | null;
                     custom_agent_name: string | null;
+                    single_comment_id: string | null;
                 }>
             >,
             this.ds.query(
@@ -1180,6 +1182,7 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
             createdAt: r.created_at,
             customAgentId: r.custom_agent_id ?? null,
             customAgentName: r.custom_agent_name ?? null,
+            singleCommentId: r.single_comment_id ?? null,
         }));
 
         return {

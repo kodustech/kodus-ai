@@ -27,7 +27,10 @@ import {
     IPullRequestsService,
     PULL_REQUESTS_SERVICE_TOKEN,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
-import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
+import {
+    DeliveryStatus,
+    isDeliveredForMeasurement,
+} from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
 import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/priorityStatus.enum';
 import {
@@ -134,7 +137,7 @@ export class SuggestionService implements ISuggestionService {
         const candidates = savedSuggestions.filter(
             (s) =>
                 s.id &&
-                s.deliveryStatus === DeliveryStatus.SENT &&
+                isDeliveredForMeasurement(s.deliveryStatus) &&
                 normalizeImplementationStatus(s.implementationStatus) !==
                     ImplementationStatus.IMPLEMENTED,
         );

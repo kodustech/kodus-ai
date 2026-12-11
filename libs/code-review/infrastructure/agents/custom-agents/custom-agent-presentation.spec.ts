@@ -563,7 +563,7 @@ describe('storedSingleCommentFindings', () => {
             {
                 ...posted,
                 priorityStatus: PriorityStatus.PRIORITIZED,
-                deliveryStatus: DeliveryStatus.SENT,
+                deliveryStatus: DeliveryStatus.SENT_IN_SINGLE_COMMENT,
             },
             {
                 ...failed,

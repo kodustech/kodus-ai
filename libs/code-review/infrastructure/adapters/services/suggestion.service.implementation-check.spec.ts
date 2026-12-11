@@ -110,6 +110,22 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         ).not.toHaveBeenCalled();
     });
 
+    it('checks a finding delivered inside a single comment like one of its own', async () => {
+        answerAll(ImplementationStatus.IMPLEMENTED);
+
+        await check(
+            [
+                sent('s-in-summary', 'app/a.rb', {
+                    deliveryStatus: DeliveryStatus.SENT_IN_SINGLE_COMMENT,
+                    singleCommentId: 'pr-level-1',
+                }),
+            ],
+            [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@\n-a\n+b' }],
+        );
+
+        expect(writesFor('s-in-summary')).toHaveLength(1);
+    });
+
     it('skips with NO_RELEVANT_CHANGES when no suggested file changed', async () => {
         const result = await check(
             [sent('s-1', 'app/a.rb')],
