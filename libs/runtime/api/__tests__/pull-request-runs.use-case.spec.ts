@@ -223,7 +223,7 @@ describe('POST /runtime/pull-request-runs/request', () => {
         };
         const outbox = new FakeOutbox();
         const targets = new InMemoryRunTargetStore();
-        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const builder = new RuntimeRunRequestBuilder(
             git as any,
             { issue: async () => 'repo-token' },

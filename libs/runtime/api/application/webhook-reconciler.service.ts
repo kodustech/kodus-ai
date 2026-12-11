@@ -227,7 +227,7 @@ export class RuntimeWebhookReconciler {
                     const teamId = target.teamId;
                     platformOf.set(
                         platformKey,
-                        this.platforms.getTypeIntegration({ organizationId, teamId }, repositoryHintOf({ id: target.repositoryId, fullName: target.repositoryName })).catch((error: unknown) => {
+                        this.platforms.findTypeIntegration({ organizationId, teamId }, repositoryHintOf({ id: target.repositoryId, fullName: target.repositoryName })).catch((error: unknown) => {
                             // Once per repository and tick (the promise is shared): an unreadable platform is not one the reconciler skips by design.
                             this.logger.warn({
                                 message: 'Runtime reconciler: the platform of a repository could not be read; it waits for a later tick',

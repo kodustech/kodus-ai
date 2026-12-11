@@ -35,7 +35,7 @@ function twoConnections(): RuntimePlatformResolver & { calls: Array<ConnectionRe
     const calls: Array<ConnectionRepositoryHint | undefined> = [];
     return {
         calls,
-        getTypeIntegration: async (_input, repository) => {
+        findTypeIntegration: async (_input, repository) => {
             calls.push(repository);
             return repository?.id === REPO ? PlatformType.GITHUB : null;
         },
@@ -69,10 +69,19 @@ describe('RuntimeRunEnqueuer', () => {
     });
 
     it('still refuses a Run whose repository no Git connection serves, and records nothing', async () => {
-        const { enqueuer, targets, outbox } = enqueuerWith({ getTypeIntegration: async () => null });
+        const { enqueuer, targets, outbox } = enqueuerWith({ findTypeIntegration: async () => null });
 
         // Typed, so the PR trigger answers it on the PR instead of retrying it five times in silence.
         await expect(enqueuer.enqueue(request())).rejects.toBeInstanceOf(NoGitConnectionForRunException);
+        expect(targets).toHaveLength(0);
+        expect(outbox).toHaveLength(0);
+    });
+
+    it('lets a failed connection lookup throw as itself, so the event is retried instead of answered as a skip', async () => {
+        const down = new Error('connection terminated');
+        const { enqueuer, targets, outbox } = enqueuerWith({ findTypeIntegration: async () => { throw down; } });
+
+        await expect(enqueuer.enqueue(request())).rejects.toBe(down);
         expect(targets).toHaveLength(0);
         expect(outbox).toHaveLength(0);
     });

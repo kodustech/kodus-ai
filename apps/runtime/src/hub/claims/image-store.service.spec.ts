@@ -52,7 +52,7 @@ describe('a pool with no image store', () => {
         const ctx = setup({ noStore: true });
         const prepared = await ctx.service.prepare(session, ask, { claimId: 'shard-0', cellId: 'cell-s' });
         expect(prepared).toBeUndefined();
-        expect(ctx.logs.find((l) => l.msg === 'image_store.none_on_pool')?.extra).toMatchObject({ poolId: session.poolId, claimId: 'shard-0' });
+        expect(ctx.logs.find((l) => l.msg === 'image_store.none_on_pool')?.extra).toEqual({ poolId: session.poolId, claimId: 'shard-0', cellId: 'cell-s', environmentId: 'env', orgId: 'org' });
     });
 });
 

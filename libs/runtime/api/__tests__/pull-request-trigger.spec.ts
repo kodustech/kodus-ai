@@ -71,6 +71,8 @@ async function setup(opts: {
     noImage?: boolean;
     /** No Git connection of the org serves the repository (the platform resolver answers none). */
     noConnection?: boolean;
+    /** The connection lookup fails (the database is down), as against no connection serving the repository. */
+    lookupDown?: Error;
 } = {}) {
     const head = opts.head === undefined ? { headSha: SHA, baseSha: BASE_SHA, fork: false, state: 'open' as const } : opts.head;
     const git = {
@@ -88,7 +90,12 @@ async function setup(opts: {
     const targets = new InMemoryRunTargetStore();
     const platform = opts.platform ?? fakePlatform();
     const publications = opts.publications ?? new InMemoryPublicationStore();
-    const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => (opts.noConnection ? null : PlatformType.GITHUB) });
+    const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, {
+        findTypeIntegration: async () => {
+            if (opts.lookupDown) throw opts.lookupDown;
+            return opts.noConnection ? null : PlatformType.GITHUB;
+        },
+    });
     const env = { environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: '', updatedAt: '', ...(opts.forkPullRequests !== undefined ? { forkPullRequests: opts.forkPullRequests } : {}) };
     const builder = new RuntimeRunRequestBuilder(
         git,
@@ -139,7 +146,9 @@ function fakePlatform() {
     const comments: Array<{ id: number; body: string; user: { id: string } }> = [];
     const state = { loseNextAnswer: false, refuseComments: false };
     const port: CodeManagementPort = {
-        getTypeIntegration: async () => PlatformType.GITHUB,
+        // Two connections on the team: by org and team alone none answers, the one that lists the repository does.
+        connectionIdFor: async (_team, repository) => (repository.id === REPO ? 'conn-github' : undefined),
+        getTypeIntegration: async (organizationAndTeamData) => ((organizationAndTeamData as { integrationId?: string }).integrationId === 'conn-github' ? PlatformType.GITHUB : null),
         createIssueComment: async ({ body }) => {
             if (state.refuseComments) throw new Error('Not Found');
             const comment = { id: comments.length + 1, body, user: { id: KODY_ACCOUNT } };
@@ -683,6 +692,14 @@ describe('Runtime PR trigger (PR 2)', () => {
             // A PR push decides the same skip: dropped, never thrown into the broker's retries.
             const push = await setup({ noConnection: true });
             await expect(push.useCase.execute(event())).resolves.toEqual({ action: 'skipped', reason: 'git_connection_unresolved' });
+        });
+
+        it('a connection lookup that fails is thrown for the broker to retry, never answered as a missing connection', async () => {
+            const down = new Error('connection terminated');
+            const s = await setup({ canWrite: true, lookupDown: down });
+            await expect(s.useCase.execute(comment())).rejects.toBe(down);
+            expect(s.platform.comments).toEqual([]);
+            expect(s.requested()).toEqual([]);
         });
 
         it('a PR Kodus could not read on a connection that still reads the repository keeps the not-found answer', async () => {

@@ -87,7 +87,7 @@ function replica(
     const platform = opts.platform ?? PlatformType.GITHUB;
     // Two connections: by org and team alone no connection answers (connection_ambiguous); the repository picks one.
     const platformOf = async (_input: unknown, repository?: { id?: string | number }) => (opts.twoConnections && !repository?.id ? null : platform);
-    const enqueuer = new RuntimeRunEnqueuer(db.targets, db.outbox as any, { getTypeIntegration: platformOf });
+    const enqueuer = new RuntimeRunEnqueuer(db.targets, db.outbox as any, { findTypeIntegration: platformOf });
     const builder = new RuntimeRunRequestBuilder(
         git,
         { issue: async () => 'repo-token' },
@@ -130,7 +130,7 @@ function replica(
                       return opts.stopped as boolean;
                   },
               };
-    const platforms = { getTypeIntegration: platformOf };
+    const platforms = { findTypeIntegration: platformOf };
     const reconciler = new RuntimeWebhookReconciler(
         { ...on, ...opts.config },
         automatic,
@@ -297,7 +297,7 @@ describe('Lost-webhook reconciler', () => {
             [(r: ReturnType<typeof replica>) => jest.spyOn(r.environments, 'findByRepository').mockImplementation(down), 'environment_unreadable'],
             [(r: ReturnType<typeof replica>) => jest.spyOn(r.setups, 'get').mockImplementation(down), 'setup_unreadable'],
             [(r: ReturnType<typeof replica>) => jest.spyOn(r.members, 'list').mockImplementation(down), 'members_unreadable'],
-            [(r: ReturnType<typeof replica>) => jest.spyOn(r.platforms, 'getTypeIntegration').mockImplementation(down), 'platform_unreadable'],
+            [(r: ReturnType<typeof replica>) => jest.spyOn(r.platforms, 'findTypeIntegration').mockImplementation(down), 'platform_unreadable'],
         ] as const) {
             const db = await shared();
             const r = replica(db);

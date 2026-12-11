@@ -96,5 +96,10 @@ export const keyErrorLine = (detail: string): string => {
     if (lines.length <= 1 && detail.length <= KEY_LINE_CHARS) return detail.trim();
     const errors = lines.filter((l) => ERROR_LINE.test(l));
     const line = errors.filter((l) => !WRAPPER_LINE.test(l)).at(-1) ?? errors.at(-1) ?? lines.at(-1) ?? "";
-    return line.length > KEY_LINE_CHARS ? `${line.slice(0, KEY_LINE_CHARS - 1)}…` : line;
+    if (line.length <= KEY_LINE_CHARS) return line;
+    // Never cut between the two halves of a surrogate pair (an emoji in the log).
+    let end = KEY_LINE_CHARS - 1;
+    const last = line.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+    return `${line.slice(0, end)}…`;
 };

@@ -417,7 +417,7 @@ describe('Run again', () => {
             await create(row);
         };
         const repoTokens = { issue: jest.fn(async (_input: any) => 'repo-token') };
-        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const builder = new RuntimeRunRequestBuilder(
             git,
             repoTokens,
@@ -531,7 +531,7 @@ describe('Run again', () => {
         const prev = run();
         const s = await setup(prev);
         const builder = new RuntimeRunRequestBuilder(s.git, s.repoTokens, { get: async () => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, imageId: 'img-2' }) }, config({ secretSealKey: undefined }), clock);
-        const enqueuer = new RuntimeRunEnqueuer(s.targets, s.outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(s.targets, s.outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const uc = new RunRuntimeAgainUseCase(new RuntimeRunAccessService(s.store, realAuthorization()), s.store, s.git, builder, enqueuer, config(), { get: async () => null });
         await expect(uc.execute({ user: owner, runId: prev.runId })).rejects.toBeInstanceOf(ServiceUnavailableException);
         expect(s.outbox.rows).toHaveLength(0);

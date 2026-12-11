@@ -165,4 +165,10 @@ describe("keyErrorLine", () => {
     it("cuts a very long line", () => {
         expect(keyErrorLine(`a\nError: ${"x".repeat(400)}`)).toHaveLength(240);
     });
+
+    it("never leaves half an emoji at the cut", () => {
+        // "Error: " is 7 units; 231 x's put the emoji's high half at index 238, the last unit kept.
+        const cut = keyErrorLine(`a\nError: ${"x".repeat(231)}😀 rest of the line ${"y".repeat(40)}`);
+        expect(cut).toBe(`Error: ${"x".repeat(231)}…`);
+    });
 });

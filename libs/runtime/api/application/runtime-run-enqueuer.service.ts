@@ -21,11 +21,11 @@ import {
 export const RUNTIME_PLATFORM_RESOLVER = Symbol.for('RuntimeApi.PlatformResolver');
 
 /**
- * The code-management platform of an org and team (CodeManagementService.getTypeIntegration). Give the repository
+ * The code-management platform of an org and team (CodeManagementService.findTypeIntegration: a failed lookup throws, so the event is retried instead of skipped). Give the repository
  * whenever there is one: a team with two Git connections resolves to none by org and team alone (`connection_ambiguous`).
  */
 export interface RuntimePlatformResolver {
-    getTypeIntegration(input: { organizationId: string; teamId: string }, repository?: ConnectionRepositoryHint): Promise<PlatformType | null>;
+    findTypeIntegration(input: { organizationId: string; teamId: string }, repository?: ConnectionRepositoryHint): Promise<PlatformType | null>;
 }
 
 /** The connection hint of a Run's or a target's repository. */
@@ -65,7 +65,7 @@ export class RuntimeRunEnqueuer {
 
     async enqueue(request: RuntimeRunRequested): Promise<void> {
         const parsed = RuntimeRunRequestedSchema.parse(request);
-        const platform = await this.platforms.getTypeIntegration(
+        const platform = await this.platforms.findTypeIntegration(
             { organizationId: parsed.organizationId, teamId: parsed.teamId },
             repositoryHintOf(parsed.repository),
         );
