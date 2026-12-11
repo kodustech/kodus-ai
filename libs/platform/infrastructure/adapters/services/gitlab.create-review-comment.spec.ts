@@ -1,0 +1,73 @@
+import { GitlabService } from './gitlab.service';
+
+describe('GitlabService — createReviewComment anchor', () => {
+    const makeService = (create: jest.Mock) => {
+        const service = Object.create(GitlabService.prototype) as GitlabService;
+
+        Object.defineProperty(service, 'logger', {
+            value: { warn: jest.fn(), error: jest.fn(), log: jest.fn() },
+        });
+
+        const internals = service as unknown as {
+            getAuthDetails: () => Promise<unknown>;
+            instanceGitlabApi: () => unknown;
+            formatBodyForGitLab: () => string;
+        };
+        jest.spyOn(internals, 'getAuthDetails').mockResolvedValue({});
+        jest.spyOn(internals, 'formatBodyForGitLab').mockReturnValue('body');
+        jest.spyOn(internals, 'instanceGitlabApi').mockReturnValue({
+            MergeRequests: {
+                allDiffVersions: jest
+                    .fn()
+                    .mockResolvedValue([
+                        { base_commit_sha: 'base', start_commit_sha: 'start' },
+                    ]),
+            },
+            MergeRequestDiscussions: { create },
+        });
+
+        return service;
+    };
+
+    const post = async (lineComment: Record<string, unknown>) => {
+        const create = jest
+            .fn()
+            .mockResolvedValue({ id: 'd1', notes: [{ id: 1 }] });
+        await makeService(create).createReviewComment({
+            organizationAndTeamData: { organizationId: 'o', teamId: 't' },
+            repository: { id: 7 },
+            prNumber: 63,
+            lineComment,
+            commit: { sha: 'head' },
+            language: 'en-US',
+        });
+
+        return create.mock.calls[0][3].position;
+    };
+
+    it('anchors a ranged comment on the last line of the range, not the first', async () => {
+        const position = await post({
+            path: 'src/report.ts',
+            start_line: 26,
+            line: 27,
+        });
+
+        expect(position.newLine).toBe(27);
+    });
+
+    it('does not send an endLine, which GitLab does not read', async () => {
+        const position = await post({
+            path: 'src/report.ts',
+            start_line: 16,
+            line: 17,
+        });
+
+        expect(position).not.toHaveProperty('endLine');
+    });
+
+    it('keeps a single-line comment on its line', async () => {
+        const position = await post({ path: 'src/report.ts', line: 25 });
+
+        expect(position.newLine).toBe(25);
+    });
+});

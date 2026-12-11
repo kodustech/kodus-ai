@@ -2975,12 +2975,12 @@ export class GitlabService implements Omit<
                         startSha: startSha,
                         headSha: commit?.sha,
                         newPath: lineComment.path,
-                        newLine: lineComment.start_line
-                            ? lineComment.start_line
-                            : lineComment.line,
-                        endLine: lineComment.start_line
-                            ? lineComment.line
-                            : null,
+                        // GitLab has no `endLine` on a discussion position (a
+                        // range needs `line_range` with line codes), so a
+                        // `start_line` here pinned the note to the top of the
+                        // range, above the defect. `line` is the range's last
+                        // line, where GitHub and Azure place the note.
+                        newLine: lineComment.line,
                     },
                 },
             );
