@@ -481,6 +481,8 @@ describe('repairs of a recipe Kody wrote, inside one setup', () => {
         ["Go's log", (t: string) => `2026/12/11 ${t} Error: dial tcp 127.0.0.1:5432: connect: connection refused`, '13:00:00', '13:04:12'],
         ["Go's log with microseconds", (t: string) => `2026/12/11 ${t} Error: dial tcp 127.0.0.1:5432: connect: connection refused`, '13:00:00.123456', '13:04:12.871002'],
         ['syslog', (t: string) => `Dec 11 ${t} web app[1]: Error: DATABASE_URL is not set`, '13:00:00', '13:04:12'],
+        ['logrus text', (t: string) => `time="2026-12-11T${t}Z" level=error msg="Error: DATABASE_URL is not set"`, '13:00:00', '13:04:00'],
+        ['a bracketed ISO prefix', (t: string) => `[2026-12-11T${t}Z] Error: DATABASE_URL is not set`, '13:00:00.123', '13:04:12.871'],
     ])('two boots failing the same way under %s stop on the same failure', async (_label, line, t1, t2) => {
         const exited = (t: string) => blockedOn('not_ready', 'setup:exited:web', `web exited with code 1 before it answered GET /\nLast log lines:\n${line(t)}`);
         const { env } = fakeEnv({ first: exited(t1), second: exited(t2), third: 'ok' });
