@@ -579,6 +579,60 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         },
     );
 
+    it('approves a named policy whose open thread is a finding the implementation check marked implemented', async () => {
+        const { input, deps, run } = namedPolicyCase();
+        Object.assign(input.pr, {
+            suggestions: [
+                {
+                    comment: { id: 'finding-1' },
+                    implementationStatus: 'implemented',
+                },
+                { comment: { id: 'finding-2' } },
+            ],
+        });
+        deps.codeManagementService.getPullRequestReviewComments.mockResolvedValue(
+            [
+                { id: 'finding-1', isResolved: false },
+                { id: 'finding-2', isResolved: true },
+            ],
+        );
+
+        expect(await run()).toBe(true);
+        expect(
+            deps.codeManagementService.approvePullRequest,
+        ).toHaveBeenCalledTimes(1);
+    });
+
+    it('holds a named approval while a partially implemented finding is open', async () => {
+        const { input, deps, run } = namedPolicyCase();
+        Object.assign(input.pr, {
+            suggestions: [
+                {
+                    comment: { id: 'finding-1' },
+                    implementationStatus: 'partially_implemented',
+                },
+            ],
+        });
+        deps.codeManagementService.getPullRequestReviewComments.mockResolvedValue(
+            [{ id: 'finding-1', isResolved: false }],
+        );
+
+        expect(await run()).toBe(false);
+        expect(
+            deps.codeManagementService.approvePullRequest,
+        ).not.toHaveBeenCalled();
+        expect(
+            deps.codeManagementService.createIssueComment,
+        ).toHaveBeenCalledWith(
+            expect.objectContaining({
+                body: expect.stringContaining(
+                    'Review findings remain unresolved.',
+                ),
+            }),
+            PlatformType.GITLAB,
+        );
+    });
+
     it('holds a named approval when a delivered finding cannot be verified', async () => {
         const { input, deps, run } = namedPolicyCase();
         Object.assign(input.pr, {

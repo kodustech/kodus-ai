@@ -26,6 +26,10 @@ import { ApprovalPoliciesService } from '@libs/code-review/pipeline/services/app
 import { PrRiskAssessmentService } from '@libs/code-review/pipeline/services/pr-risk-assessment.service';
 import { OwnChangeRequestService } from '@libs/code-review/pipeline/services/own-change-request.service';
 import { hostCommentKey } from '@libs/code-review/domain/approval/own-change-request';
+import {
+    normalizeImplementationStatus,
+    resolvesSuggestionThread,
+} from '@libs/platformData/domain/pullRequests/implementation-status';
 import { deliveredReviewFindingsHoldReason } from '@libs/code-review/domain/approval/verify-delivered-review-findings';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
 import { isByokConfig, LLM_TASK } from '@libs/llm/byok-config';
@@ -2244,13 +2248,27 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 return false;
             }
             reviewComments ??= [];
+            // Every delivered finding was implemented: none is left to resolve.
+            let everyFindingImplemented = false;
 
             if (pr?.suggestions && pr?.suggestions?.length > 0) {
+                // A finding the implementation check marked implemented is
+                // closed, thread open or not (as in the named-policy hold).
+                const delivered = pr.suggestions.filter((s) => s?.comment?.id);
                 const deliveredCommentIds = new Set(
-                    pr.suggestions
-                        .filter((s) => s?.comment?.id)
+                    delivered
+                        .filter(
+                            (s) =>
+                                !resolvesSuggestionThread(
+                                    normalizeImplementationStatus(
+                                        s.implementationStatus,
+                                    ),
+                                ),
+                        )
                         .map((s) => String(s.comment.id)),
                 );
+                everyFindingImplemented =
+                    delivered.length > 0 && deliveredCommentIds.size === 0;
 
                 reviewComments = reviewComments.filter((comment) => {
                     const commentId = comment
@@ -2265,6 +2283,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     context: CheckIfPRCanBeApprovedCronProvider.name,
                     metadata: {
                         totalDeliveredSuggestions: pr?.suggestions?.length,
+                        implementedFindings:
+                            delivered.length - deliveredCommentIds.size,
                         filteredReviewComments: reviewComments.length,
                         organizationAndTeamData,
                         prNumber,
@@ -2275,7 +2295,10 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     },
                 });
 
-                if (!reviewComments || reviewComments?.length < 1) {
+                if (
+                    (!reviewComments || reviewComments?.length < 1) &&
+                    !everyFindingImplemented
+                ) {
                     return false;
                 }
             }
@@ -2311,7 +2334,11 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 }
             }
 
-            if (reviewComments.length < 1 && !allowNoComments) {
+            if (
+                reviewComments.length < 1 &&
+                !allowNoComments &&
+                !everyFindingImplemented
+            ) {
                 return false;
             }
 

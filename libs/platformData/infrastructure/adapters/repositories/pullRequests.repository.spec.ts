@@ -563,8 +563,13 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
                 'files.suggestions.id': 1,
                 'files.suggestions.deliveryStatus': 1,
                 'files.suggestions.comment': 1,
+                'files.suggestions.implementationStatus': 1,
                 'approvalReasonDeliveryFailure': 1,
             });
+            expect(
+                pipeline.find((step) => step.$group).$group.suggestions.$push
+                    .implementationStatus,
+            ).toBe('$files.suggestions.implementationStatus');
             expect(
                 pipeline.find((step) => step.$group).$group
                     .approvalReasonDeliveryFailure,

@@ -354,6 +354,8 @@ export interface IDeliveredSuggestion {
         id: number | string;
         pullRequestReviewId: number | null;
     };
+    /** Raw as stored: older documents may hold a legacy spelling. */
+    implementationStatus?: unknown;
 }
 
 export interface IPullRequestWithDeliveredSuggestions {
