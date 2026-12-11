@@ -50,8 +50,6 @@ import type { RetrievedSlice } from '@libs/code-review/infrastructure/agents/col
 // module, so this edge does not close a require cycle the way the compiler's
 // would.
 import { needOf } from '@libs/code-review/infrastructure/agents/collaborators/rule-context.retriever';
-import { formatPreviousDecisions } from '@libs/code-review/infrastructure/agents/prompts/prompt-builder';
-import type { PrDecisionRecord } from '@libs/code-review/domain/contracts/pr-decision-store.contract';
 import {
     buildReferenceSection,
     type LoadedRuleReference,
@@ -178,10 +176,6 @@ export const shardViolationsSchema = z.object({
                 claimSymbol: nullableWireClaimTarget,
                 claimPath: nullableWireClaimTarget,
                 needsRepositoryEvidence: nullableWire(z.boolean()),
-                // The Id of a <PreviousReviewDecisions> entry this finding
-                // revises, reverses or follows from (#2039, #2020) — rendered
-                // as a link to that earlier suggestion. Null when none.
-                revisesSuggestionId: nullableWire(z.string()),
             }),
         )
         .default([]),
@@ -319,7 +313,6 @@ export interface RawShardViolation {
     needsRepositoryEvidence?: boolean | null;
     /** Written by the verifier. The shard's wire schema never accepts it. */
     evidenceVerified?: boolean;
-    revisesSuggestionId?: string | null;
 }
 
 /** A resolved violation for a (file, rule) pair — `ruleId` mapped to a UUID. */
@@ -341,8 +334,6 @@ export interface ShardViolation {
     claimSymbol?: string;
     claimPath?: string;
     evidenceVerified?: boolean;
-    /** Id of the earlier suggestion on this PR the finding revises (#2039). */
-    revisesSuggestionId?: string;
 }
 
 /**
@@ -551,14 +542,6 @@ export interface ShardedJudgeInput {
      * prompt for that shard.
      */
     fileContents?: Map<string, string>;
-    /**
-     * Suggestions already posted on THIS PR in a previous review round
-     * (issue #1313). This is where the judge learns about decisions already
-     * applied. The code evidence check and later repeat check serve different
-     * purposes. File shards get the history relevant to their rules; the
-     * PR-scope shard gets both file- and PR-level decisions.
-     */
-    previousDecisions?: PrDecisionRecord[];
 }
 
 /** What the shards' `<References>` blocks printed, summed over the review. */
@@ -651,10 +634,7 @@ function ruleBlock(
     return rules
         .map((r, i) => {
             const parts = [`[${i + 1}] ${r.title}`];
-            // An atom unit's title is the atom's, and an earlier decision names
-            // the RULE it came from (`ruleTitleByUuid` -> `parentTitle`). Without
-            // this line the two blocks name the same unit differently and the
-            // judge cannot tell that a decision already covers it (#2509).
+            // An atom unit's title is the atom's; name the rule it is part of (#2509).
             if (r.parentTitle && r.parentTitle !== r.title) {
                 parts.push(`  part of rule: ${r.parentTitle}`);
             }
@@ -995,19 +975,9 @@ function fileShardUser(
     prBody?: string,
     contextSlices?: Map<string, RetrievedSlice[]>,
     fileContents?: Map<string, string>,
-    previousDecisions?: PrDecisionRecord[],
-    ruleTitleByUuid?: ReadonlyMap<string, string>,
     referenceSection?: ReferenceSection,
 ): { user: string; head: string; prefixes: string[] } {
     const diff = (file as any).patchWithLinesStr ?? file.patch ?? '';
-    // The PR's whole history (capped upstream at MAX_PR_DECISIONS), not only
-    // this file's: a rule violation repeated after the code moved to another
-    // file must still be recognized as already posted (#2020).
-    const previousDecisionsSection = formatPreviousDecisions(
-        previousDecisions,
-        ruleTitleByUuid,
-        { repeatsCheckedLater: true },
-    );
     // Everything before the file is the same for every shard with the same
     // rules: the prefix those shards can share in the provider's prompt cache.
     // The rules and references come first because they repeat across PRs;
@@ -1044,7 +1014,6 @@ function fileShardUser(
         // Context BEFORE candidates: the candidates are questions to be judged
         // using the context, so the evidence has to be on the page first.
         ...contextLines(file, contextSlices),
-        previousDecisionsSection,
         ...candidateLines(file, rules, detectorHits),
         ...languageInstructionLines(languageLabel),
         // `improvedCode` and `language` are REQUIRED by the wire schema but were
@@ -1062,12 +1031,7 @@ function fileShardUser(
         // finding when the repository says otherwise. Under-claiming is safe —
         // "none" publishes the finding unchanged, exactly as today.
         `State what your finding ASSERTS about the repository in "claimKind": "unused" (this symbol is used nowhere else), "missing" (this file or path does not exist), "duplicate" (this already exists elsewhere), or "none" for everything else. Name the target: "claimSymbol" is the identifier the claim is about, "claimPath" the file path; use null for whichever does not apply. A claim is CHECKED against the repository and the finding is dropped if the repository contradicts it, so claim only what you mean.`,
-        ...(previousDecisionsSection
-            ? [
-                  `When a finding is a DIFFERENT problem that exists because an entry in <PreviousReviewDecisions> was applied, put that entry's Id in "revisesSuggestionId" and say why in the finding; otherwise null.`,
-              ]
-            : []),
-        `{"violations":[{"ruleId":<n>,"relevantLinesStart":<line>,"relevantLinesEnd":<line>,"language":"<lang>","existingCode":"<offending code>","improvedCode":"<fixed code or null>","suggestionContent":"WHAT/WHY/HOW","oneSentenceSummary":"<${TITLE_PROMPT_SPEC}>","claimKind":"<unused|missing|duplicate|none>","claimSymbol":"<symbol or null>","claimPath":"<path or null>",${verifyRepositoryFacts ? '"needsRepositoryEvidence":<true|false>,' : ''}"revisesSuggestionId":"<Id or null>"}]}`,
+        `{"violations":[{"ruleId":<n>,"relevantLinesStart":<line>,"relevantLinesEnd":<line>,"language":"<lang>","existingCode":"<offending code>","improvedCode":"<fixed code or null>","suggestionContent":"WHAT/WHY/HOW","oneSentenceSummary":"<${TITLE_PROMPT_SPEC}>","claimKind":"<unused|missing|duplicate|none>","claimSymbol":"<symbol or null>","claimPath":"<path or null>"${verifyRepositoryFacts ? ',"needsRepositoryEvidence":<true|false>' : ''}}]}`,
     ].join('\n');
     return {
         head: `${head}\n`,
@@ -1097,17 +1061,8 @@ function prShardUser(
     prTitle?: string,
     prBody?: string,
     languageLabel?: string | null,
-    previousDecisions?: PrDecisionRecord[],
-    ruleTitleByUuid?: ReadonlyMap<string, string>,
     referenceSection?: ReferenceSection,
 ): string {
-    // Full list — file-level AND PR-level — since this shard reasons across
-    // the whole PR anyway, unlike the per-file shard's file-scoped filter.
-    const previousDecisionsSection = formatPreviousDecisions(
-        previousDecisions,
-        ruleTitleByUuid,
-        { repeatsCheckedLater: true },
-    );
     let used = 0;
     const diffs: string[] = [];
     for (const f of files) {
@@ -1157,7 +1112,6 @@ function prShardUser(
         '```',
         `</PR>`,
         ``,
-        previousDecisionsSection,
         ...languageInstructionLines(languageLabel),
         `Return ONLY JSON (ruleId is the rule's [n] number): {"violations":[{"ruleId":<n>,"suggestionContent":"WHAT/WHY","oneSentenceSummary":"<${TITLE_PROMPT_SPEC}>","needsRepositoryEvidence":<true|false>}]}`,
     ].join('\n');
@@ -1645,7 +1599,6 @@ export async function judgeKodyRulesSharded(
         contextSlices,
         unmetRules,
         fileContents,
-        previousDecisions,
         references,
     } = input;
     const concurrency = input.concurrency ?? SHARD_CONCURRENCY_DEFAULT;
@@ -1663,25 +1616,6 @@ export async function judgeKodyRulesSharded(
 
     const fileRules = judgeable.filter((r) => !isPrLevel(r));
     const prRules = judgeable.filter(isPrLevel);
-
-    // Resolves a PreviousDecision's `brokenKodyRulesIds` to the rule's actual
-    // title (see `formatPreviousDecisions`'s `ruleTitleByUuid` param) — from
-    // the FULL rule list, not `judgeable`, so a decision made when a rule's
-    // detector had fired (and has since gone quiet) still resolves to a real
-    // name instead of reading as "not in the current catalog".
-    const ruleTitleByUuid = new Map(
-        rules
-            .filter((r): r is Partial<IKodyRule> & { uuid: string } => !!r.uuid)
-            .map(
-                (r) =>
-                    [
-                        r.uuid,
-                        // An atom unit's `title` is the atom's; the decision
-                        // names the customer's rule (#2509).
-                        r.parentTitle ?? r.title ?? r.uuid,
-                    ] as const,
-            ),
-    );
 
     let shardsRun = 0;
     let shardsErrored = 0;
@@ -1783,8 +1717,6 @@ export async function judgeKodyRulesSharded(
             prBody,
             contextSlices,
             fileContents,
-            previousDecisions,
-            ruleTitleByUuid,
             referenceSection,
         );
         return { file, applicable, verifyRepositoryFacts, system, ...prompt };
@@ -1926,8 +1858,6 @@ export async function judgeKodyRulesSharded(
                     prTitle,
                     prBody,
                     languageLabel,
-                    previousDecisions,
-                    ruleTitleByUuid,
                     referenceSection,
                 ),
                 filename: null,
