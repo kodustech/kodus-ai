@@ -48,6 +48,7 @@ import {
     CUSTOM_AGENT_LIMITS,
     CustomAgentPrCondition,
     customAgentPrConditionSchema,
+    CUSTOM_AGENT_RUN_MODE_CONFLICT,
     GroupingModeSuggestions,
     KNOWLEDGE_MAIN_REVIEW_TARGET,
     KNOWLEDGE_REF_PATTERN,
@@ -771,8 +772,7 @@ class CustomAgentConfigDto {
                 runWhen !== 'risk-found' ||
                 !(args?.object as CustomAgentConfigDto | undefined)
                     ?.prConditions?.length,
-            defaultMessage: () =>
-                'An agent runs on pull requests that meet its conditions or when risk is found, not both. Remove the conditions or set runWhen to "always".',
+            defaultMessage: () => CUSTOM_AGENT_RUN_MODE_CONFLICT,
         },
     })
     runWhen?: 'always' | 'risk-found';

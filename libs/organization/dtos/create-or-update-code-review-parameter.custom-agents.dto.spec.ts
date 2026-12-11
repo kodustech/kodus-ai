@@ -4,6 +4,8 @@ import { validate, ValidationError } from 'class-validator';
 
 import {
     CUSTOM_AGENT_LIMITS,
+    CUSTOM_AGENT_RUN_MODE_CONFLICT,
+    customAgentConfigSchema,
     customAgentPrConditionSchema,
 } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
@@ -140,6 +142,16 @@ describe('CreateOrUpdateCodeReviewParameterDto — custom agents', () => {
                 'A condition value cannot be blank',
             ],
             [
+                {
+                    field: 'title',
+                    operator: 'contains',
+                    values: ['a'],
+                    junk: 'x'.repeat(1000),
+                },
+                '',
+                'Unrecognized key: "junk"',
+            ],
+            [
                 { field: 'author', operator: 'contains', values: ['x'] },
                 'field',
                 'Invalid option: expected one of "title"|"description"|"title-or-description"|"branch"|"label"',
@@ -205,6 +217,16 @@ describe('CreateOrUpdateCodeReviewParameterDto — custom agents', () => {
                 ],
             }),
         ).toBe('[]');
+        // The agent schema holds the same rule, for configs that skip the DTO.
+        const both = customAgentConfigSchema.safeParse(
+            agent({ runWhen: 'risk-found', prConditions: ticket }),
+        );
+        expect(
+            both.error?.issues.map((issue) => [
+                issue.path.join('.'),
+                issue.message,
+            ]),
+        ).toEqual([['runWhen', CUSTOM_AGENT_RUN_MODE_CONFLICT]]);
     });
 
     it('refuses the retired shadow mode', async () => {

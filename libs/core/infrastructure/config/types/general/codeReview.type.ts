@@ -535,10 +535,16 @@ export const customAgentPrConditionSchema = z
             .min(1)
             .max(CUSTOM_AGENT_LIMITS.maxPrConditionValues),
     })
+    // Unknown keys are refused, not carried: the DTO stores what it checks.
+    .strict()
     .superRefine((condition, ctx) => {
         const problem = customAgentPrConditionProblem(condition);
         if (problem) {
-            ctx.addIssue({ code: 'custom', path: ['operator'], message: problem });
+            ctx.addIssue({
+                code: 'custom',
+                path: ['operator'],
+                message: problem,
+            });
         }
     });
 
@@ -561,62 +567,77 @@ export type CustomAgentPrCondition = z.infer<
     typeof customAgentPrConditionSchema
 >;
 
-export const customAgentConfigSchema = z.object({
-    id: z.string().min(1),
-    name: z.string().min(1),
-    enabled: z.boolean(),
-    /** Explicit commands bypass this automatic execution condition. */
-    runWhen: z.enum(['always', 'risk-found']).optional(),
-    /** Pull-request metadata the agent requires (#2974): every condition
-     *  must match, on top of the file scope and `runWhen`. Explicit commands
-     *  bypass it too. */
-    prConditions: z
-        .array(customAgentPrConditionSchema)
-        .max(CUSTOM_AGENT_LIMITS.maxPrConditions)
-        .optional(),
-    instructions: z.string().max(CUSTOM_AGENT_LIMITS.maxInstructionsLength),
-    /** Globs over the changed files; the agent runs only when one matches. */
-    scope: z.object({
-        include: z.array(z.string()).optional(),
-        exclude: z.array(z.string()).optional(),
-    }),
-    tools: z.object({
-        /** ast-grep rule YAML the agent may run, or the repository path of a
-         *  rule file read from the target branch (see `astGrepRulesPath`). */
-        astGrepConfig: z
-            .string()
-            .refine(
-                (value) =>
-                    utf8ByteLength(value) <=
-                    CUSTOM_AGENT_LIMITS.maxAstGrepRuleBytes,
-                {
-                    message: `ast-grep rules allow at most ${CUSTOM_AGENT_LIMITS.maxAstGrepRuleBytes} bytes`,
-                },
-            )
+/** Why an agent with both `runWhen: 'risk-found'` and conditions is refused. */
+export const CUSTOM_AGENT_RUN_MODE_CONFLICT =
+    'An agent runs on pull requests that meet its conditions or when risk is found, not both. Remove the conditions or set runWhen to "always".';
+
+export const customAgentConfigSchema = z
+    .object({
+        id: z.string().min(1),
+        name: z.string().min(1),
+        enabled: z.boolean(),
+        /** Explicit commands bypass this automatic execution condition. */
+        runWhen: z.enum(['always', 'risk-found']).optional(),
+        /** Pull-request metadata the agent requires (#2974): every condition
+         *  must match, on top of the file scope and `runWhen`. Explicit commands
+         *  bypass it too. */
+        prConditions: z
+            .array(customAgentPrConditionSchema)
+            .max(CUSTOM_AGENT_LIMITS.maxPrConditions)
             .optional(),
-        mcp: z.array(customAgentMcpToolsSchema).optional(),
-        cli: z
-            .array(cliToolConfigSchema)
-            .max(CUSTOM_AGENT_LIMITS.maxCliTools)
-            .superRefine((clis, ctx) => {
-                const duplicate = firstDuplicate(clis.map((c) => c.name));
-                if (duplicate !== undefined) {
-                    ctx.addIssue({
-                        code: 'custom',
-                        message: `CLI name "${duplicate}" is used twice`,
-                    });
-                }
+        instructions: z.string().max(CUSTOM_AGENT_LIMITS.maxInstructionsLength),
+        /** Globs over the changed files; the agent runs only when one matches. */
+        scope: z.object({
+            include: z.array(z.string()).optional(),
+            exclude: z.array(z.string()).optional(),
+        }),
+        tools: z.object({
+            /** ast-grep rule YAML the agent may run, or the repository path of a
+             *  rule file read from the target branch (see `astGrepRulesPath`). */
+            astGrepConfig: z
+                .string()
+                .refine(
+                    (value) =>
+                        utf8ByteLength(value) <=
+                        CUSTOM_AGENT_LIMITS.maxAstGrepRuleBytes,
+                    {
+                        message: `ast-grep rules allow at most ${CUSTOM_AGENT_LIMITS.maxAstGrepRuleBytes} bytes`,
+                    },
+                )
+                .optional(),
+            mcp: z.array(customAgentMcpToolsSchema).optional(),
+            cli: z
+                .array(cliToolConfigSchema)
+                .max(CUSTOM_AGENT_LIMITS.maxCliTools)
+                .superRefine((clis, ctx) => {
+                    const duplicate = firstDuplicate(clis.map((c) => c.name));
+                    if (duplicate !== undefined) {
+                        ctx.addIssue({
+                            code: 'custom',
+                            message: `CLI name "${duplicate}" is used twice`,
+                        });
+                    }
+                })
+                .optional(),
+        }),
+        /** BYOK model id overriding the `customAgent` task. */
+        models: z
+            .object({
+                run: z.string().optional(),
             })
             .optional(),
-    }),
-    /** BYOK model id overriding the `customAgent` task. */
-    models: z
-        .object({
-            run: z.string().optional(),
-        })
-        .optional(),
-    presentation: customAgentPresentationSchema,
-});
+        presentation: customAgentPresentationSchema,
+    })
+    .superRefine((agent, ctx) => {
+        // One run mode of three (#2974): conditions and risk don't combine.
+        if (agent.runWhen === 'risk-found' && agent.prConditions?.length) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['runWhen'],
+                message: CUSTOM_AGENT_RUN_MODE_CONFLICT,
+            });
+        }
+    });
 
 /** The agent's name as a command and run-name token: `Data Contracts` → `data-contracts`. */
 export function customAgentSlug(name: string): string {

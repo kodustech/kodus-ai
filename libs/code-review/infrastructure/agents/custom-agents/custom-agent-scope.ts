@@ -276,7 +276,9 @@ export function customAgentSkipReason(
         pullRequest,
         onlySlug,
     );
-    return unmet ? { status: 'pr-condition-not-met', reason: unmet } : undefined;
+    return unmet
+        ? { status: 'pr-condition-not-met', reason: unmet }
+        : undefined;
 }
 
 /** Candidates before the run conditions, retained for explicit skip reporting. */
@@ -359,20 +361,23 @@ export function prConditionHolds(
     pullRequest: CustomAgentPullRequest | undefined,
 ): boolean {
     const values = (condition.values ?? [])
-        .filter((value) => value?.trim())
+        .map((value) => (typeof value === 'string' ? value.trim() : ''))
+        .filter(Boolean)
         .map((value) => value.toLowerCase());
+    // A condition with no usable value restricts to nothing it can check:
+    // it is not met, so the agent stays off instead of running everywhere.
     if (!values.length) {
-        return true;
+        return false;
     }
     if (condition.field === 'label') {
         const labels = new Set(pullRequestLabels(pullRequest));
-        return values.some((value) => labels.has(value.trim()));
+        return values.some((value) => labels.has(value));
     }
     const texts = prConditionTexts(condition.field, pullRequest);
     return texts.some((text) =>
         values.some((value) =>
             condition.operator === 'starts-with'
-                ? text.startsWith(value)
+                ? text.trimStart().startsWith(value)
                 : containsAtWordStart(text, value),
         ),
     );
@@ -411,10 +416,10 @@ function prConditionTexts(
     const description = pullRequest?.body ?? '';
     const branch = (pullRequest?.head?.ref ?? '').replace(/^refs\/heads\//, '');
     const byField: Record<string, string[]> = {
-        title: [title],
-        description: [description],
+        'title': [title],
+        'description': [description],
         'title-or-description': [title, description],
-        branch: [branch],
+        'branch': [branch],
     };
     return (byField[field] ?? []).map((text) => text.toLowerCase());
 }

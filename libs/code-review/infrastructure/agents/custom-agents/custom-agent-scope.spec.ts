@@ -69,6 +69,41 @@ describe('pull-request conditions (#2974)', () => {
         ).toEqual([ticketAgent]);
     });
 
+    it('treats a condition with only blank values as not met, never as met', () => {
+        const blank = agent({
+            prConditions: [
+                { field: 'title', operator: 'contains', values: [' ', ''] },
+            ],
+        });
+        expect(
+            customAgentPrConditionSkipReason(blank, pr({ title: 'anything' })),
+        ).toBe('condition 1: title contains');
+    });
+
+    it('ignores leading spaces and lines for starts-with, and spaces around values', () => {
+        const ticket = agent({
+            prConditions: [
+                {
+                    field: 'description',
+                    operator: 'starts-with',
+                    values: [' PROJ- '],
+                },
+            ],
+        });
+        expect(
+            customAgentPrConditionSkipReason(
+                ticket,
+                pr({ body: '\n  PROJ-12: fix totals' }),
+            ),
+        ).toBeUndefined();
+        expect(
+            customAgentPrConditionSkipReason(
+                ticket,
+                pr({ body: 'Fixes PROJ-12' }),
+            ),
+        ).toBe('condition 1: description starts-with');
+    });
+
     it('matches a term where a word starts, not inside another word', () => {
         const pf = agent({
             prConditions: [
