@@ -18,6 +18,7 @@ import { detectModelFamily } from '../kernel/model-family';
 import { registerProvider } from '../kernel/registry';
 import { anthropicEphemeralCacheHint } from '../kernel/anthropic-cache';
 import { withThinkingSignatureRepair } from './thinking-repair';
+import { withThinkingBindingRetry } from './thinking-binding-retry';
 import { withForcedJsonToolRestored } from './forced-json-tool';
 import { anthropicModelListing } from './listing';
 import type {
@@ -148,7 +149,10 @@ export const anthropicModule: ProviderModule = {
         return createAnthropic({
             apiKey: cfg.apiKey,
             ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}),
-            ...(opts?.fetch ? { fetch: opts.fetch } : {}),
+            // Without an injected transport, read the global at request time.
+            fetch: withThinkingBindingRetry(
+                opts?.fetch ?? ((input, init) => fetch(input, init)),
+            ),
             ...(isOpenCodeGoBaseUrl(cfg.baseURL)
                 ? { headers: { 'x-opencode-session': openCodeSessionId(cfg) } }
                 : {}),
