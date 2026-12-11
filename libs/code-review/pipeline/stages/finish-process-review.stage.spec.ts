@@ -319,6 +319,38 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
         });
 
+        it.each([
+            ['null', null],
+            ['undefined', undefined],
+            [
+                'a PR without its findings list',
+                [
+                    {
+                        number: 42,
+                        repository: { id: 'repo-1' },
+                        suggestions: null,
+                    },
+                ],
+            ],
+        ])(
+            'holds when the stored findings read returns %s',
+            async (_label, stored) => {
+                pullRequests.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+                    stored as any,
+                );
+
+                const named = await (stage as any).executeStage(
+                    namedContext({ platformType: PlatformType.GITHUB }),
+                );
+                expect(named.approvalDecision.reason).toBe(UNVERIFIED);
+
+                await (stage as any).executeStage(plainContext());
+                expect(
+                    codeManagement.approvePullRequest,
+                ).not.toHaveBeenCalled();
+            },
+        );
+
         it('holds when the host threads cannot be read', async () => {
             delivered({ comment: { id: 100 } });
             codeManagement.getPullRequestReviewThreads.mockResolvedValue(

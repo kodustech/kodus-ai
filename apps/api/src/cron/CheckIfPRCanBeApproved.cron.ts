@@ -2241,35 +2241,38 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 );
             }
 
+            // A finding the implementation check marked implemented is
+            // closed, thread open or not (as in the named-policy hold).
+            const delivered = (pr?.suggestions ?? []).filter(
+                (s) => s?.comment?.id,
+            );
+            const deliveredCommentIds = new Set(
+                delivered
+                    .filter(
+                        (s) =>
+                            !resolvesSuggestionThread(
+                                normalizeImplementationStatus(
+                                    s.implementationStatus,
+                                ),
+                            ),
+                    )
+                    .map((s) => String(s.comment.id)),
+            );
+            // Every delivered finding was implemented: none is left to resolve,
+            // so what the host lists does not matter.
+            const everyFindingImplemented =
+                delivered.length > 0 && deliveredCommentIds.size === 0;
+
             if (
                 (!reviewComments || reviewComments.length < 1) &&
-                !allowNoComments
+                !allowNoComments &&
+                !everyFindingImplemented
             ) {
                 return false;
             }
             reviewComments ??= [];
-            // Every delivered finding was implemented: none is left to resolve.
-            let everyFindingImplemented = false;
 
             if (pr?.suggestions && pr?.suggestions?.length > 0) {
-                // A finding the implementation check marked implemented is
-                // closed, thread open or not (as in the named-policy hold).
-                const delivered = pr.suggestions.filter((s) => s?.comment?.id);
-                const deliveredCommentIds = new Set(
-                    delivered
-                        .filter(
-                            (s) =>
-                                !resolvesSuggestionThread(
-                                    normalizeImplementationStatus(
-                                        s.implementationStatus,
-                                    ),
-                                ),
-                        )
-                        .map((s) => String(s.comment.id)),
-                );
-                everyFindingImplemented =
-                    delivered.length > 0 && deliveredCommentIds.size === 0;
-
                 reviewComments = reviewComments.filter((comment) => {
                     const commentId = comment
                         ? hostCommentKey(comment, platformType)
@@ -2294,6 +2297,36 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         },
                     },
                 });
+
+                // A finding the host does not list counts as open, as in the
+                // named-policy hold: a short page must not read as resolved.
+                const listedCommentIds = new Set(
+                    reviewComments.map((comment) =>
+                        hostCommentKey(comment, platformType),
+                    ),
+                );
+                const unlistedFindings = [...deliveredCommentIds].filter(
+                    (id) => !listedCommentIds.has(id),
+                );
+                if (unlistedFindings.length > 0) {
+                    this.logger.log({
+                        message: `Open findings missing from the host's review comments for PR#${prNumber}; not approving`,
+                        context: CheckIfPRCanBeApprovedCronProvider.name,
+                        metadata: {
+                            unlistedFindings: unlistedFindings.length,
+                            openFindings: deliveredCommentIds.size,
+                            listedFindings: reviewComments.length,
+                            platformType,
+                            organizationAndTeamData,
+                            prNumber,
+                            repository: {
+                                name: repository?.name,
+                                id: repository?.id,
+                            },
+                        },
+                    });
+                    return false;
+                }
 
                 if (
                     (!reviewComments || reviewComments?.length < 1) &&

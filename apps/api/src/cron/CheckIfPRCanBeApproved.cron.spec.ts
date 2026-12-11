@@ -751,6 +751,64 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
             ).toHaveBeenCalledTimes(1);
         });
 
+        it('holds while an open finding is missing from the host, even with an implemented one beside it', async () => {
+            const deps = buildDeps();
+            deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
+                [
+                    { fullDatabaseId: 100, isResolved: false },
+                    { fullDatabaseId: 101, isResolved: true },
+                ],
+            );
+            deps.automationExecutionService.find.mockResolvedValue([]);
+
+            const result = await call(deps, {
+                organizationAndTeamData: ORG_DATA,
+                pr: basePr({
+                    suggestions: [
+                        {
+                            comment: { id: 100 },
+                            implementationStatus: 'implemented',
+                        },
+                        { comment: { id: 101 } },
+                        { comment: { id: 102 } },
+                    ],
+                }),
+                teamAutomationId: 'ta-1',
+            });
+
+            expect(result).toBe(false);
+            expect(
+                deps.codeManagementService.checkIfPullRequestShouldBeApproved,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('approves when every delivered finding was implemented and the host lists no comments', async () => {
+            const deps = buildDeps();
+            deps.codeManagementService.getPullRequestReviewComments.mockResolvedValue(
+                [],
+            );
+            deps.automationExecutionService.find.mockResolvedValue([]);
+
+            const result = await call(deps, {
+                organizationAndTeamData: ORG_DATA,
+                pr: basePr({
+                    provider: PlatformType.GITLAB,
+                    suggestions: [
+                        {
+                            comment: { id: 'c1' },
+                            implementationStatus: 'implemented',
+                        },
+                    ],
+                }),
+                teamAutomationId: 'ta-1',
+            });
+
+            expect(result).toBe(true);
+            expect(
+                deps.codeManagementService.checkIfPullRequestShouldBeApproved,
+            ).toHaveBeenCalledTimes(1);
+        });
+
         it('keeps a partially implemented finding with an open thread from approving', async () => {
             const deps = buildDeps();
             deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
@@ -771,7 +829,7 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
                 teamAutomationId: 'ta-1',
             });
 
-            expect(result).toBeFalsy();
+            expect(result).toBeUndefined();
             expect(
                 deps.codeManagementService.checkIfPullRequestShouldBeApproved,
             ).not.toHaveBeenCalled();
