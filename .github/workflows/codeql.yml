@@ -34,7 +34,7 @@ jobs:
             matrix:
                 language: [actions, javascript-typescript, python]
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
             - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
               with:
