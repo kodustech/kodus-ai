@@ -46,6 +46,10 @@ import {
     CommandItem,
     CommandList,
 } from "src/core/components/ui/command";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 import { cn } from "src/core/utils/components";
 
 import { Chip, Choice, Field } from "./field";
@@ -245,7 +249,9 @@ export const useKnowledgeSourceListing = (params: {
               : remote.data?.knowledge.status === "unavailable"
                 ? remote.data.knowledge.reason
                 : remote.isError
-                  ? `Could not read ${params.source.repository}. Try again.`
+                  ? isBlockedBeforeApi(remote.error)
+                      ? BLOCKED_BEFORE_API_MESSAGE
+                      : `Could not read ${params.source.repository}. Try again.`
                   : undefined,
     };
 };

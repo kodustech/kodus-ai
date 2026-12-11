@@ -2,6 +2,7 @@
 
 import { auth } from "src/core/config/auth";
 
+import { blockedRouteTemplate } from "./blocked-before-api";
 import { capturePostHogEvent } from "./posthog";
 
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
@@ -17,12 +18,16 @@ export async function captureBlockedBeforeApi(input: {
         const user = session?.user as
             { userId?: string; organizationId?: string } | undefined;
         if (!user?.userId || typeof input?.route !== "string") return;
+        // A server action takes any input from the client: template the
+        // route again so only plain-word segments ever reach PostHog.
+        const route = blockedRouteTemplate(input.route);
+        if (!route) return;
 
         await capturePostHogEvent({
             userId: user.userId,
             event: "request_blocked_before_api",
             properties: {
-                route: input.route.slice(0, 200),
+                route,
                 method:
                     input.method && METHODS.has(input.method)
                         ? input.method
