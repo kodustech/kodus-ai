@@ -241,10 +241,69 @@ func TestUnderTheMarginAHostMadeFromATemplateDropsTheTarballsOfImagesItLoaded(t 
 	if _, err := os.Stat(other); err != nil {
 		t.Fatalf("the tarball of an image never loaded was removed: %v", err)
 	}
+	// Still short with the tarballs gone, on a host bound to one org: the bake no claim holds goes too (it used
+	// to stay, and on dev 2026-12-11 a pull request that changed its lockfile could not load its own image beside
+	// the template's 21 GB in Docker: cell_disk_full).
+	c, err := host.catalogFor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, eligible, _ := c.Lookup(g.ID); eligible {
+		t.Fatalf("the idle bake %s stayed eligible under the margin", g.ID)
+	}
+	docker.mu.Lock()
+	defer docker.mu.Unlock()
 	for _, ref := range g.Images {
-		if present, _ := docker.ImagePresent(ctx, ref); !present {
-			t.Fatalf("the loaded image %s is gone from Docker", ref)
+		if docker.images[ref] {
+			t.Fatalf("the idle bake's image %s stayed in Docker under the margin", ref)
 		}
+	}
+}
+
+// A bake a claim holds (one booting from it) stays under the margin, and a host bound to no org keeps every bake:
+// another org's claim may come for it.
+func TestUnderTheMarginAHeldBakeAndAnUnboundHostsBakesStay(t *testing.T) {
+	for _, bound := range []bool{true, false} {
+		d, docker := bakeDriver(t)
+		ctx := context.Background()
+		setup := machine("claim-setup", bakeEnv)
+		boot(t, d, setup, sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"})
+		if err := d.PinBakeSource(ctx, setup); err != nil {
+			t.Fatal(err)
+		}
+		image, err := d.Bake(ctx, bakeSpec(setup))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := generationForTest(t, d, image.ImageID)
+		if err := d.Destroy(ctx, setup); err != nil {
+			t.Fatal(err)
+		}
+		c, err := d.catalogFor(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := func() {}
+		if bound {
+			d.cfg.BakeAdoptOrg = bakeOrg
+			_, release, _ = c.Hold(g.ID, g.Org, g.Environment)
+		}
+		d.cfg.DiskMinFreeBytes = 5 << 30
+		d.hooksForTest().freeBytes = func(string) (int64, error) { return 9 << 30, nil }
+		if err := d.diskShort(ctx); !errors.Is(err, driver.ErrDiskCapacity) {
+			t.Fatalf("bound %v: diskShort: %v", bound, err)
+		}
+		if _, eligible, _ := c.Lookup(g.ID); !eligible {
+			t.Fatalf("bound %v: the bake was retired under the margin", bound)
+		}
+		docker.mu.Lock()
+		for _, ref := range g.Images {
+			if !docker.images[ref] {
+				t.Fatalf("bound %v: the bake's image %s was removed", bound, ref)
+			}
+		}
+		docker.mu.Unlock()
+		release()
 	}
 }
 
