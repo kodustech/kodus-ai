@@ -1012,7 +1012,9 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
         }
         const rows = (await this.ds.query(
             `SELECT s."customAgentId" AS agent_id,
-                    max(s."customAgentName") AS agent_name
+                    -- The newest name, as the per-agent chart shows it.
+                    (array_agg(s."customAgentName" ORDER BY s."suggestionCreatedAt" DESC NULLS LAST)
+                        FILTER (WHERE s."customAgentName" IS NOT NULL))[1] AS agent_name
                FROM "analytics"."suggestions_mv" s
                JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
               WHERE pr."organizationId" = $1

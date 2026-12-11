@@ -572,11 +572,21 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                         repository: 'org/web',
                     }),
                 ).toEqual([]);
+                // Renamed since: the newest suggestion's name wins, not the
+                // alphabetically largest.
+                await ds.query(
+                    `UPDATE "analytics"."suggestions_mv"
+                        SET "customAgentId" = 'agent-open', "customAgentName" = 'Zeta (old name)'
+                      WHERE "suggestion_id" = 's2'`,
+                );
+                expect(await service.listExplorerCustomAgents(Q)).toEqual([
+                    { agentId: 'agent-open', agentName: 'Open PR agent' },
+                ]);
             } finally {
                 await ds.query(
                     `UPDATE "analytics"."suggestions_mv"
                         SET "customAgentId" = NULL, "customAgentName" = NULL
-                      WHERE "suggestion_id" = 's10'`,
+                      WHERE "suggestion_id" IN ('s10', 's2')`,
                 );
             }
         });
