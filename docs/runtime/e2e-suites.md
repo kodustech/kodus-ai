@@ -272,8 +272,12 @@ fixed split but re-balances from the last timings. The engine takes the first tw
 - **A pull.** The first pass seeds the queue with every spec and starts one command per pull in each shard's claim. A pull
   is one statement: the head of the queue is locked `FOR UPDATE SKIP LOCKED` and updated to `claimed` only while it is still
   `queued`, so **concurrent pulls never hand one spec to two shards** (integration spec, 10 shards pulling 60 specs at once).
-  It takes specs until their estimates add up to 60 s (a long spec goes alone, short ones ride together so the runner's
-  start is paid once), at most 5. Cypress and Playwright still get explicit spec files, so nothing changes in the command.
+  It takes specs until their estimates add up to the pull's size (a long spec goes alone). With a measured shard start the size is
+  the shard's share of the run (`pullSize` in `queue.ts`), in two pulls: the first pull's start holds the app's boot, a later one
+  only the runner's (Cypress under runc about 10 s, dev 2026-12-11), and one pull per shard let a slow host hold half its share
+  while its siblings sat idle. The later start is measured (`:pull-start` in the spec stats); a share whose later start costs more
+  than a quarter of it, or under 2 min, is taken in one pull (at least 180 s). Without a shard start: 180 s, at most 8.
+  Cypress and Playwright still get explicit spec files, so nothing changes in the command.
 - **Until empty.** A shard pulls again when its batch ends. With nothing queued and claims still held by siblings it waits
   (5 s) and looks again: that is how a sibling's expired claim is picked up. A shard whose claim is still booting when the
   queue empties is not waited for (the rule of 6.6, kept).

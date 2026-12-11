@@ -40,6 +40,7 @@ import {
     notRunCauseOf,
     SHARD_CLAIM_KEY,
     SHARD_START_KEY,
+    PULL_START_KEY,
     shardStartMs,
     sickShards,
     shardTargetMs,
@@ -437,12 +438,15 @@ interface ShardRun {
     /** When the shard's first results were read, and the durations they reported: the shard's start (`shardStartMs`) is what came before them. */
     firstResultAt?: number;
     firstDurationsMs?: number[];
+    /** When the shard took a later pull (its second or more) whose results have not come yet, and what such pulls cost before their first results (`PULL_START_KEY`). */
+    pullAt?: number;
+    pullStartsMs?: number[];
     /** The claim was refused: its specs stay up for the siblings, and are `infra` if none takes them. */
     blocked?: boolean;
 }
 
 interface RunCtx {
-    /** How much one pull takes (`pullSize`): the shard's share of the run, so a shard starts its runner once. Absent: the queue's defaults. */
+    /** How much one pull takes (`pullSize`): the shard's share of the run, in two pulls when a later pull's start is cheap. Absent: the queue's defaults. */
     pull?: { targetMs: number; maxSpecs: number };
     quarantined?: Awaited<ReturnType<PgSuiteQuarantine['quarantined']>>;
     /** The last moment the run waits in the fleet's queue, set by its first host wait: one bound for the whole run, not one per wait. */
@@ -599,7 +603,7 @@ export class SuiteEngine {
             side,
             sha: side === 'base' ? req.mainSha : (req.prSha as string),
             ...(this.d.quarantine ? { quarantined: await this.d.quarantine.quarantined(req) } : {}),
-            stats: await this.d.stats.read({ organizationId: req.organizationId, environmentId: req.environmentId }, [...inputs.specs.map((s) => s.path), SHARD_START_KEY, SHARD_CLAIM_KEY]),
+            stats: await this.d.stats.read({ organizationId: req.organizationId, environmentId: req.environmentId }, [...inputs.specs.map((s) => s.path), SHARD_START_KEY, SHARD_CLAIM_KEY, PULL_START_KEY]),
             shards: new Map(),
             claims: [],
             demandShards: new Set(),
@@ -700,7 +704,7 @@ export class SuiteEngine {
         });
         const asked = hostsToAsk(wanted, headroom);
         // Only a measured runner start makes a pull worth its share: without one, small pulls balance better and cost nothing more.
-        if (ctx.stats[SHARD_START_KEY]) ctx.pull = pullSize({ totalMs: estimateTotalMs(inputs.specs, ctx.stats), shards: asked, specCount: inputs.specs.length });
+        if (ctx.stats[SHARD_START_KEY]) ctx.pull = pullSize({ totalMs: estimateTotalMs(inputs.specs, ctx.stats), shards: asked, specCount: inputs.specs.length, ...(ctx.stats[PULL_START_KEY] ? { pullStartMs: ctx.stats[PULL_START_KEY].p50Ms } : {}) });
         const shards = Array.from({ length: asked }, (_, i) => i);
         const first = balanceSpecs(inputs.specs, ctx.stats, asked);
         await this.d.runs.savePlan(req.organizationId, req.suiteRunId, first.bins.map((b, i) => ({ shard: i, specs: b.specs })));
@@ -1238,6 +1242,8 @@ export class SuiteEngine {
             }
             shard.planned.push(...batch);
             const n = batchNo++;
+            // A later pull's start is the runner's alone (the app is up): measured, so a costly one stops the shares from being split.
+            if (n > 0) shard.pullAt = clock.now();
             const ordered = orderBin(batch, { failedBefore: inputs.order?.failedBefore ?? [], diffCoverage: inputs.order?.diffCoverage ?? {}, durations: Object.fromEntries(durations ?? []) });
             // The recipe's spec cap bounds the pull: one spec that hangs must not hold the shard up to its own cap.
             const capMs = batchCapMs(batch.length, inputs.config.specTimeoutMs);
@@ -1253,6 +1259,7 @@ export class SuiteEngine {
             // Only the command's own timeout at the pull's cap counts: a runner that exited, a gate wait or a crash retry never does.
             // At the shard's own cap what it did not run goes back too: a sibling with time left takes it instead of the fresh host.
             const returned = !ran.timedOut ? [] : budget < left ? await this.giveBackAfterCap(ctx, shard, ran, ordered) : ran.survived ? [] : await this.handBackAtShardCap(ctx, shard, ran);
+            shard.pullAt = undefined;
             for (const [spec, r] of ran.done) shard.done.set(spec, r);
             for (const [spec, why] of ran.missing) shard.missing.set(spec, why);
             if (ran.cause) shard.cause = ran.cause;
@@ -1607,6 +1614,10 @@ export class SuiteEngine {
             if (first.firstResultAt === undefined) {
                 first.firstResultAt = first.lastResultAt;
                 first.firstDurationsMs = fresh.map((r) => r.durationMs);
+            }
+            if (first.pullAt !== undefined) {
+                (first.pullStartsMs ??= []).push(Math.max(0, Math.round(first.lastResultAt - first.pullAt - fresh.reduce((a, r) => a + r.durationMs, 0))));
+                first.pullAt = undefined;
             }
         }
         await this.d.runs.recordResults(ctx.req.organizationId, ctx.req.suiteRunId, { phase: col.phase, shard: col.shard }, fresh.map((r) => ({ spec: r.spec, status: r.status, durationMs: r.durationMs, ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests })));
@@ -2219,13 +2230,17 @@ export class SuiteEngine {
         const overheadOf = new Map<number, number>();
         const starts: number[] = [];
         const claims: number[] = [];
+        const pullStarts: number[] = [];
         for (const sh of ctx.shards.values()) {
             if (sh.shard !== FRESH_HOST_SHARD && sh.claimMs !== undefined && sh.done.size > 0) claims.push(sh.claimMs);
             if (sh.shard === FRESH_HOST_SHARD || sh.startedAt === undefined || sh.lastResultAt === undefined || sh.firstResultAt === undefined || sh.done.size === 0) continue;
             const start = shardStartMs({ startedAt: sh.startedAt, firstResultAt: sh.firstResultAt, firstDurationsMs: sh.firstDurationsMs ?? [] });
             if (start !== undefined) starts.push(start);
             const later = [...sh.done.values()].map((r) => r.durationMs).slice(sh.firstDurationsMs?.length ?? 0);
-            if (later.length > 0) overheadOf.set(sh.shard, perSpecOverheadMs({ wallMs: sh.lastResultAt - sh.firstResultAt, durationsMs: later }));
+            // A later pull's start is not the specs' cost: it is learned on its own and taken out of the wall they share.
+            const pulled = sh.pullStartsMs ?? [];
+            pullStarts.push(...pulled);
+            if (later.length > 0) overheadOf.set(sh.shard, perSpecOverheadMs({ wallMs: sh.lastResultAt - sh.firstResultAt - pulled.reduce((a, b) => a + b, 0), durationsMs: later }));
         }
         const measured = [...overheadOf.values()];
         const average = measured.length > 0 ? Math.round(measured.reduce((a, b) => a + b, 0) / measured.length) : 0;
@@ -2237,6 +2252,10 @@ export class SuiteEngine {
         if (claims.length > 0) {
             const sorted = claims.sort((a, b) => a - b);
             out.push({ spec: SHARD_CLAIM_KEY, status: 'passed', durationMs: sorted[Math.floor(sorted.length / 2)] });
+        }
+        if (pullStarts.length > 0) {
+            const sorted = pullStarts.sort((a, b) => a - b);
+            out.push({ spec: PULL_START_KEY, status: 'passed', durationMs: sorted[Math.floor(sorted.length / 2)] });
         }
         return out;
     }

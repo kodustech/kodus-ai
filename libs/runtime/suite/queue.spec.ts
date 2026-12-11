@@ -1,4 +1,4 @@
-import { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, pullSize, queueEntries, splitAtCap } from './queue';
+import { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, QUEUE_MIN_PULL_MS, pullSize, queueEntries, splitAtCap } from './queue';
 
 const file = (path: string, sizeBytes = 100) => ({ path, sizeBytes });
 
@@ -106,10 +106,21 @@ describe('the spec cap of a pull', () => {
 });
 
 describe('pullSize', () => {
-    it("is the shard's share of the run, so a shard starts its runner once", () => {
-        // 57 min of specs over 19 shards: the 3 min default already is the share; 90 min over 10 shards takes 9 min a pull.
-        expect(pullSize({ totalMs: 57 * 60_000, shards: 19, specCount: 74 })).toEqual({ targetMs: 180_000, maxSpecs: 8 });
-        expect(pullSize({ totalMs: 90 * 60_000, shards: 10, specCount: 120 })).toEqual({ targetMs: 9 * 60_000, maxSpecs: 12 });
+    it("splits a shard's share in two pulls while a later pull's start is unmeasured or cheap", () => {
+        // 13 min of specs over 5 shards (dev 2026-12-11, suite d1dbe86a): 160 s each, taken in pulls of 80 s, so a sibling that ends
+        // early takes what a slow shard has not started.
+        expect(pullSize({ totalMs: 800_000, shards: 5, specCount: 26 })).toEqual({ targetMs: 80_000, maxSpecs: 8 });
+        expect(pullSize({ totalMs: 800_000, shards: 5, specCount: 26, pullStartMs: 15_000 })).toEqual({ targetMs: 80_000, maxSpecs: 8 });
+        expect(pullSize({ totalMs: 90 * 60_000, shards: 10, specCount: 240 })).toEqual({ targetMs: 4.5 * 60_000, maxSpecs: 12 });
+    });
+    it("takes the share in one pull when a later pull's start costs more than a quarter of it", () => {
+        // Cypress under gVisor once took 1 to 3 minutes to start: a 160 s share is not worth a second start of 60 s.
+        expect(pullSize({ totalMs: 800_000, shards: 5, specCount: 26, pullStartMs: 60_000 })).toEqual({ targetMs: 180_000, maxSpecs: 8 });
+        expect(pullSize({ totalMs: 90 * 60_000, shards: 10, specCount: 120, pullStartMs: 150_000 })).toEqual({ targetMs: 9 * 60_000, maxSpecs: 12 });
+    });
+    it('never splits a share under two minimum pulls', () => {
+        expect(pullSize({ totalMs: 5 * 100_000, shards: 5, specCount: 10 })).toEqual({ targetMs: QUEUE_BATCH_TARGET_MS, maxSpecs: QUEUE_BATCH_MAX_SPECS });
+        expect(pullSize({ totalMs: 5 * QUEUE_MIN_PULL_MS * 2, shards: 5, specCount: 10 })).toEqual({ targetMs: QUEUE_MIN_PULL_MS, maxSpecs: QUEUE_BATCH_MAX_SPECS });
     });
     it('keeps the defaults with nothing stored', () => {
         expect(pullSize({ totalMs: undefined, shards: 4, specCount: 10 })).toEqual({ targetMs: QUEUE_BATCH_TARGET_MS, maxSpecs: QUEUE_BATCH_MAX_SPECS });

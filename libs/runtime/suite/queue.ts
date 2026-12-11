@@ -59,18 +59,26 @@ export function batchSize(next: ReadonlyArray<{ estMs?: number }>, o: { targetMs
     return n;
 }
 
+/** The least estimated work one pull takes when a shard splits its share: below it the runner's start outweighs the balance. */
+export const QUEUE_MIN_PULL_MS = 60_000;
+
 /**
  * How much a shard's pull takes in a run of `shards` shards: its share of the estimated work (`totalMs / shards`) and of the specs,
- * never less than the defaults. Every pull starts the runner again, and that start costs as much as minutes of specs (Cypress
- * under gVisor, 1 to 3 minutes, dev 2026-12-09): pulls of a fixed 3 minutes made a shard pay it two or three times and ran
- * the first pass at twice its plan. A shard takes its share in one pull; what a late or slow sibling leaves is taken in later pulls.
+ * in two pulls when a later pull's start is cheap. The first pull's start holds the app's boot (the suite command waits for it), a
+ * later one only the runner's: Cypress under runc started in about 10 s once the app was up (dev 2026-12-11), where a shard's start
+ * was 140 s. One pull per shard handed every shard its whole share at once, so a shard on a slow host ran its specs at twice their
+ * estimate while its siblings sat idle for minutes (dev 2026-12-11, suite d1dbe86a: 372 s of specs against 191 s planned). Split
+ * in two, a sibling that ends early takes what the slow one has not started. The runner's start in a later pull is measured
+ * (`PULL_START_KEY`): a pull whose start costs more than a quarter of its share is not worth splitting (Cypress under gVisor once took
+ * 1 to 3 minutes, dev 2026-12-09), nor a share already under twice `QUEUE_MIN_PULL_MS`. Never less than the defaults with one pull.
  */
-export function pullSize(i: { totalMs: number | undefined; shards: number; specCount: number }): { targetMs: number; maxSpecs: number } {
+export function pullSize(i: { totalMs: number | undefined; shards: number; specCount: number; pullStartMs?: number }): { targetMs: number; maxSpecs: number } {
     const n = Math.max(1, Math.floor(i.shards));
-    return {
-        targetMs: i.totalMs === undefined ? QUEUE_BATCH_TARGET_MS : Math.max(QUEUE_BATCH_TARGET_MS, Math.ceil(i.totalMs / n)),
-        maxSpecs: Math.max(QUEUE_BATCH_MAX_SPECS, Math.ceil(i.specCount / n)),
-    };
+    if (i.totalMs === undefined) return { targetMs: QUEUE_BATCH_TARGET_MS, maxSpecs: Math.max(QUEUE_BATCH_MAX_SPECS, Math.ceil(i.specCount / n)) };
+    const share = Math.ceil(i.totalMs / n);
+    const split = share >= 2 * QUEUE_MIN_PULL_MS && (i.pullStartMs === undefined || i.pullStartMs * 4 <= share);
+    if (!split) return { targetMs: Math.max(QUEUE_BATCH_TARGET_MS, share), maxSpecs: Math.max(QUEUE_BATCH_MAX_SPECS, Math.ceil(i.specCount / n)) };
+    return { targetMs: Math.max(QUEUE_MIN_PULL_MS, Math.ceil(share / 2)), maxSpecs: Math.max(QUEUE_BATCH_MAX_SPECS, Math.ceil(i.specCount / (2 * n))) };
 }
 
 /** What a claim that was not finished becomes: back in the queue while it has attempts left, else abandoned (the engine reports it `infra`). */

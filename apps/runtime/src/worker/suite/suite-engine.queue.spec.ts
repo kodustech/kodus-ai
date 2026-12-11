@@ -1,5 +1,5 @@
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
-import { QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, queueEntries } from '@libs/runtime/suite';
+import { PULL_START_KEY, QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, queueEntries, SHARD_START_KEY } from '@libs/runtime/suite';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteCoverageMaps, InMemorySuiteQueue, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeSuiteWorld } from './testing';
 import { type SuiteConfig, SuiteEngine } from './suite-engine';
@@ -46,6 +46,34 @@ const sixWorld = { specs: Object.fromEntries(six.map((s) => [s, { ms: s.startsWi
 const wrongStats = async (w: ReturnType<typeof world>, paths: string[]) => {
     for (const spec of paths) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec, status: 'passed', durationMs: 4 * MIN }]);
 };
+
+describe("a shard's share of the queue", () => {
+    const sixteen = Array.from({ length: 16 }, (_, i) => `s${String(i).padStart(2, '0')}.cy.ts`);
+    const measured = async (w: ReturnType<typeof world>, pullStartMs?: number) => {
+        for (const spec of sixteen) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec, status: 'passed', durationMs: MIN }]);
+        await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 2 * MIN }]);
+        if (pullStartMs !== undefined) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: PULL_START_KEY, status: 'passed', durationMs: pullStartMs }]);
+    };
+    const commandsPerClaim = (w: ReturnType<typeof world>) => [...new Set(w.cell.starts.map((s) => s.claimId))].map((c) => w.cell.starts.filter((s) => s.claimId === c).length);
+
+    // dev 2026-12-11, suite d1dbe86a: every shard took its whole share in one pull, and the one on a slow host ran 6 minutes while
+    // the others sat idle. Two pulls let a sibling take what the slow one has not started; the later pull's start is learned.
+    it('is taken in two pulls while a later pull starts cheaply, and what that start costs is stored', async () => {
+        const w = world({ startMs: 10_000, specs: Object.fromEntries(sixteen.map((s) => [s, { ms: MIN }])) }, { queue: true });
+        await measured(w);
+        const out = await w.engine.run(request(), w.inputs(sixteen));
+        expect(Object.values(statusOf(out))).toEqual(Array(16).fill('passed'));
+        expect(commandsPerClaim(w).every((n) => n >= 2)).toBe(true);
+        expect(Math.abs(w.stats.rows.get(`${ORG}|${ENV}|${PULL_START_KEY}`)!.p50Ms - 10_000)).toBeLessThanOrEqual(10_000);
+    });
+
+    it('is taken in one pull once a later pull is known to start slowly', async () => {
+        const w = world({ startMs: 10_000, specs: Object.fromEntries(sixteen.map((s) => [s, { ms: MIN }])) }, { queue: true });
+        await measured(w, 3 * MIN);
+        await w.engine.run(request(), w.inputs(sixteen));
+        expect(commandsPerClaim(w).every((n) => n === 1)).toBe(true);
+    });
+});
 
 describe('the dynamic spec queue in the first pass', () => {
     // A spec whose stored time is wrong (it takes 10 minutes, the stats say 4) makes its shard the tail with a fixed plan; with the queue the other shard takes the rest meanwhile.
