@@ -261,6 +261,7 @@
             "apps/runtime/src/worker/sandbox/pr-sessions.spec.ts",
             "apps/runtime/src/worker/sandbox/sandbox.service.spec.ts",
             "apps/runtime/src/worker/setup/admitted-setup.spec.ts",
+            "apps/runtime/src/worker/setup/comparable-cause.spec.ts",
             "apps/runtime/src/worker/setup/environment-setup.admission.spec.ts",
             "apps/runtime/src/worker/setup/environment-setup.boot-phases.spec.ts",
             "apps/runtime/src/worker/setup/environment-setup.boots.spec.ts",
