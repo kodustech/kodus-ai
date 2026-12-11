@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -62,6 +63,9 @@ func (d *Driver) diskShort(ctx context.Context) error {
 		what, n = short()
 	}
 	if what != "" && d.retireIdleBakes(ctx) > 0 {
+		what, n = short()
+	}
+	if what != "" && d.dropHeldBakeImages(ctx) > 0 {
 		what, n = short()
 	}
 	if what != "" {
@@ -134,6 +138,8 @@ func (d *Driver) retireIdleBakes(ctx context.Context) int {
 		if c.Retire(id) {
 			retired++
 			d.log().Info("bake.generation.retired_for_disk", "generation", id)
+		} else {
+			d.log().Warn("bake.generation.kept_under_disk_margin", "generation", id, "reason", "held by a claim")
 		}
 	}
 	if retired > 0 {
@@ -239,4 +245,47 @@ func (d *Driver) dataRootOf(ctx context.Context) string {
 	}
 	c.root = root
 	return root
+}
+
+// dropHeldBakeImages removes from Docker the images of the bakes claims still
+// hold, on a fleet host bound to one org only, and returns how many it removed.
+// A pull request's claim pins its environment's bake for its whole life, so
+// retireIdleBakes cannot touch it, yet a build that missed the bake (a lockfile
+// change: dev 2026-12-11) never reads its images: the 18.7 GB stayed in Docker
+// beside the PR's own image and the build was stopped (cell_disk_full). A
+// machine that reused a bake image tagged it with its own name (buildUnit), so
+// removing the bake's reference frees only what no machine uses. Each removed
+// image is recorded as given up on (keptLoads): a later build that would reuse
+// it builds instead (BakeMissImageGone), never ErrBakeDataUnavailable.
+func (d *Driver) dropHeldBakeImages(ctx context.Context) int {
+	if d.cfg.BakeAdoptOrg == "" {
+		return 0
+	}
+	c, err := d.catalogFor(ctx)
+	if err != nil || c == nil {
+		return 0
+	}
+	var refs []string
+	_ = c.Each(func(g bakecatalog.Generation, _ bool) error {
+		for _, ref := range g.Images {
+			refs = append(refs, ref)
+		}
+		return nil
+	})
+	sort.Strings(refs)
+	dropped := 0
+	for _, ref := range refs {
+		if d.keptUnready(ref) {
+			continue // still loading, or already given up on
+		}
+		d.kept.begin("", ref)
+		d.kept.finish(ref, true)
+		if err := d.d.RemoveImage(ctx, ref); err != nil {
+			d.log().Warn("bake.image.drop_failed", "image", ref, "err", err)
+			continue
+		}
+		dropped++
+		d.log().Info("bake.image.dropped_for_disk", "image", ref)
+	}
+	return dropped
 }

@@ -260,9 +260,10 @@ func TestUnderTheMarginAHostMadeFromATemplateDropsTheTarballsOfImagesItLoaded(t 
 	}
 }
 
-// A bake a claim holds (one booting from it) stays under the margin, and a host bound to no org keeps every bake:
-// another org's claim may come for it.
-func TestUnderTheMarginAHeldBakeAndAnUnboundHostsBakesStay(t *testing.T) {
+// Under the margin, a bake a claim holds stays eligible on a host bound to one org, but its images leave Docker and are
+// given up on: the pull request's claim that pins it for its life had missed it (dev 2026-12-11, a lockfile change beside
+// 18.7 GB of the template's image). A host bound to no org keeps every bake: another org's claim may come for it.
+func TestUnderTheMarginAHeldBakeLosesItsImagesOnlyOnAHostBoundToOneOrg(t *testing.T) {
 	for _, bound := range []bool{true, false} {
 		d, docker := bakeDriver(t)
 		ctx := context.Background()
@@ -283,10 +284,9 @@ func TestUnderTheMarginAHeldBakeAndAnUnboundHostsBakesStay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		release := func() {}
+		_, release, _ := c.Hold(g.ID, g.Org, g.Environment)
 		if bound {
 			d.cfg.BakeAdoptOrg = bakeOrg
-			_, release, _ = c.Hold(g.ID, g.Org, g.Environment)
 		}
 		d.cfg.DiskMinFreeBytes = 5 << 30
 		d.hooksForTest().freeBytes = func(string) (int64, error) { return 9 << 30, nil }
@@ -294,12 +294,15 @@ func TestUnderTheMarginAHeldBakeAndAnUnboundHostsBakesStay(t *testing.T) {
 			t.Fatalf("bound %v: diskShort: %v", bound, err)
 		}
 		if _, eligible, _ := c.Lookup(g.ID); !eligible {
-			t.Fatalf("bound %v: the bake was retired under the margin", bound)
+			t.Fatalf("bound %v: the held bake was retired under the margin", bound)
 		}
 		docker.mu.Lock()
 		for _, ref := range g.Images {
-			if !docker.images[ref] {
-				t.Fatalf("bound %v: the bake's image %s was removed", bound, ref)
+			if docker.images[ref] == bound {
+				t.Fatalf("bound %v: the held bake's image %s present=%v", bound, ref, docker.images[ref])
+			}
+			if d.keptFailed(ref) != bound {
+				t.Fatalf("bound %v: the held bake's image %s given up on=%v", bound, ref, d.keptFailed(ref))
 			}
 		}
 		docker.mu.Unlock()
@@ -307,25 +310,82 @@ func TestUnderTheMarginAHeldBakeAndAnUnboundHostsBakesStay(t *testing.T) {
 	}
 }
 
-// With room on the disk nothing is reclaimed: the tarballs stay for a seal.
-func TestWithRoomTheTemplatesTarballsStay(t *testing.T) {
-	d, _ := bakeDriver(t)
-	d.cfg.DiskMinFreeBytes = 5 << 30
-	d.hooksForTest().freeBytes = func(string) (int64, error) { return 100 << 30, nil }
-	ref := "kodus-bake/api:loaded"
-	path := filepath.Join(d.keptImagesDir(), keptImageFile(ref))
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+// A claim pinned to a bake whose image went for the disk builds that service, where a missing image it was never told
+// about stops it (TestMissingManifestImageNeverRebuildsUnderTheSameGeneration).
+func TestABakeImageDroppedForTheDiskIsBuiltByTheNextClaim(t *testing.T) {
+	d, docker := bakeDriver(t)
+	ctx := context.Background()
+	setup := machine("claim-setup", bakeEnv)
+	b := sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}
+	boot(t, d, setup, b)
+	if err := d.PinBakeSource(ctx, setup); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("image"), 0o600); err != nil {
+	image, err := d.Bake(ctx, bakeSpec(setup))
+	if err != nil {
 		t.Fatal(err)
 	}
-	d.kept.begin("kodus-bake/api", ref)
-	d.kept.finish(ref, false)
-	if err := d.diskShort(context.Background()); err != nil {
+	if err := d.Destroy(ctx, setup); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("a tarball was removed with room on the disk: %v", err)
+	d.cfg.BakeAdoptOrg = bakeOrg
+	if d.dropHeldBakeImages(ctx) == 0 {
+		t.Fatal("no bake image dropped")
+	}
+	ref := machine("claim-pr", bakeEnv)
+	ref.ImageID = image.ImageID
+	before := len(docker.builds)
+	if _, _, err := d.build(ctx, ref, []sandbox.Build{b}, "net", "resolv", bakeSubnet, nil, nil); err != nil {
+		t.Fatalf("the claim failed instead of building: %v", err)
+	}
+	if len(docker.builds) == before {
+		t.Fatal("the claim did not build the dropped image")
+	}
+}
+
+// The disk watchdog's reclaim rung retires an idle bake under the margin, as the admission check does: a build that
+// fills the disk is stopped by the watchdog (dev 2026-12-11, a lockfile change beside the template's 26 GB bake). Above
+// the margin the sweep's ReclaimDisk keeps it.
+func TestReclaimDiskRetiresAnIdleBakeOnlyUnderTheMargin(t *testing.T) {
+	for _, short := range []bool{false, true} {
+		d, docker := bakeDriver(t)
+		ctx := context.Background()
+		setup := machine("claim-setup", bakeEnv)
+		boot(t, d, setup, sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"})
+		if err := d.PinBakeSource(ctx, setup); err != nil {
+			t.Fatal(err)
+		}
+		image, err := d.Bake(ctx, bakeSpec(setup))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := generationForTest(t, d, image.ImageID)
+		if err := d.Destroy(ctx, setup); err != nil {
+			t.Fatal(err)
+		}
+		d.cfg.BakeAdoptOrg = bakeOrg
+		d.cfg.DiskMinFreeBytes = 5 << 30
+		free := int64(50 << 30)
+		if short {
+			free = 9 << 30
+		}
+		d.hooksForTest().freeBytes = func(string) (int64, error) { return free, nil }
+		if err := d.ReclaimDisk(); err != nil {
+			t.Fatalf("short %v: ReclaimDisk: %v", short, err)
+		}
+		c, err := d.catalogFor(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, eligible, _ := c.Lookup(g.ID); eligible == short {
+			t.Fatalf("short %v: the bake eligible=%v after ReclaimDisk", short, eligible)
+		}
+		docker.mu.Lock()
+		for _, ref := range g.Images {
+			if docker.images[ref] == short {
+				t.Fatalf("short %v: the bake's image %s present=%v after ReclaimDisk", short, ref, docker.images[ref])
+			}
+		}
+		docker.mu.Unlock()
 	}
 }
