@@ -18,30 +18,36 @@ export class IndexAndBackfillSuggestionCustomAgent2026121012100000 implements Mi
         // dropped first so the build below runs again.
         await queryRunner.query(`SET statement_timeout = 0`);
         await queryRunner.query(`SET lock_timeout = '30s'`);
-        const invalid = (await queryRunner.query(
-            `SELECT 1
-               FROM pg_class c
-               JOIN pg_index i ON i.indexrelid = c.oid
-              WHERE c.relname = 'idx_sugg_mv_org_custom_agent'
-                AND NOT i.indisvalid`,
-        )) as unknown[];
-        if (invalid.length) {
-            await queryRunner.query(
-                `DROP INDEX CONCURRENTLY IF EXISTS "analytics"."idx_sugg_mv_org_custom_agent"`,
-            );
+        // The runner is shared with the migrations after this one.
+        try {
+            const invalid = (await queryRunner.query(
+                `SELECT 1
+                   FROM pg_class c
+                   JOIN pg_index i ON i.indexrelid = c.oid
+                  WHERE c.relname = 'idx_sugg_mv_org_custom_agent'
+                    AND NOT i.indisvalid`,
+            )) as unknown[];
+            if (invalid.length) {
+                await queryRunner.query(
+                    `DROP INDEX CONCURRENTLY IF EXISTS "analytics"."idx_sugg_mv_org_custom_agent"`,
+                );
+            }
+            await queryRunner.query(`
+                CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_sugg_mv_org_custom_agent"
+                    ON "analytics"."suggestions_mv" ("organizationId", "customAgentId")
+            `);
+            await queryRunner.query(`
+                UPDATE "analytics"."suggestions_mv"
+                   SET "customAgentId" = "raw"->'customAgent'->>'id',
+                       "customAgentName" = "raw"->'customAgent'->>'name'
+                 WHERE "customAgentId" IS NULL
+                   AND jsonb_typeof("raw"->'customAgent') = 'object'
+                   AND "raw"->'customAgent'->>'id' IS NOT NULL
+            `);
+        } finally {
+            await queryRunner.query(`RESET statement_timeout`);
+            await queryRunner.query(`RESET lock_timeout`);
         }
-        await queryRunner.query(`
-            CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_sugg_mv_org_custom_agent"
-                ON "analytics"."suggestions_mv" ("organizationId", "customAgentId")
-        `);
-        await queryRunner.query(`
-            UPDATE "analytics"."suggestions_mv"
-               SET "customAgentId" = "raw"->'customAgent'->>'id',
-                   "customAgentName" = "raw"->'customAgent'->>'name'
-             WHERE "customAgentId" IS NULL
-               AND jsonb_typeof("raw"->'customAgent') = 'object'
-               AND "raw"->'customAgent'->>'id' IS NOT NULL
-        `);
     }
 
     public async down(queryRunner: QueryRunner): Promise<void> {
