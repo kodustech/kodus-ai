@@ -120,15 +120,15 @@ const causeOf = (message: string) => {
 };
 
 /**
- * A cause without what a structured log line (pino, Fastify) adds on every boot: its time, pid and hostname keys, a
- * leading timestamp, and hex ids of 8+ characters. Short numbers stay: an exit code (137 vs 1) or a version
- * (Python 3.8 vs 3.9) is the difference between two failures, and the new one is what Kody's repair produced
- * (review of #2981).
+ * A cause without what a log line adds on every boot: the time, pid and hostname keys of a JSON logger (pino, winston,
+ * zap), a date and time anywhere in the line (ISO, or Python's `%(asctime)s` with comma milliseconds), and hex ids of
+ * 8+ characters. Short numbers stay: an exit code (137 vs 1) or a version (Python 3.8 vs 3.9) is the difference
+ * between two failures, and the new one is what Kody's repair produced (review of #2981).
  */
 const comparableCause = (cause: string | undefined) =>
     cause
-        ?.replace(/"(?:time|pid|hostname|reqId)"\s*:\s*(?:"[^"]*"|\d+)\s*,?/g, '')
-        .replace(/^\[?\d{4}-\d\d-\d\d[T ][\d:.]+Z?\]?\s*/, '')
+        ?.replace(/"(?:time|timestamp|ts|pid|hostname|reqId)"\s*:\s*(?:"[^"]*"|[\d.]+)\s*,?/g, '')
+        .replace(/\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?/g, '#')
         .replace(/\b[0-9a-f]{8,}\b/gi, '#');
 
 /**

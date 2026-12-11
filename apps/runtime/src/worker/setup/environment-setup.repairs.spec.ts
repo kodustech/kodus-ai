@@ -474,6 +474,18 @@ describe('repairs of a recipe Kody wrote, inside one setup', () => {
         expect(rec.repairs?.map((r) => r.outcome)).toEqual(['blocked', 'same_failure']);
     });
 
+    // winston's JSON and Python's asctime carry the time in other shapes: the same failure still stops.
+    it.each([
+        ['winston JSON', (t: string) => `{"level":"error","message":"Error: connect ECONNREFUSED 127.0.0.1:5432","timestamp":"2026-12-11T${t}Z"}`, '13:00:00.123', '13:04:12.871'],
+        ['Python asctime', (t: string) => `2026-12-11 ${t} ERROR app: RuntimeError: DATABASE_URL is not set`, '13:00:00,123', '13:04:12,871'],
+    ])('two boots failing the same way under %s stop on the same failure', async (_label, line, t1, t2) => {
+        const exited = (t: string) => blockedOn('not_ready', 'setup:exited:web', `web exited with code 1 before it answered GET /\nLast log lines:\n${line(t)}`);
+        const { env } = fakeEnv({ first: exited(t1), second: exited(t2), third: 'ok' });
+        const store = new InMemoryEnvironmentSetupStore();
+        const rec = await service(store, env, { author: author(store, submitted(FIRST), submitted(SECOND), submitted(THIRD)).client }).run(cmd());
+        expect(rec.repairs?.map((r) => r.outcome)).toEqual(['blocked', 'same_failure']);
+    });
+
     // A repair that fixed the first failure leaves a cause that differs only in a short number: it is progress.
     it.each([
         ['an exit code', 'error Command failed with exit code 137.', 'error Command failed with exit code 1.'],
