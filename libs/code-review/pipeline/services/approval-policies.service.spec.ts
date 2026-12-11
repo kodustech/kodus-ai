@@ -283,6 +283,33 @@ it('still holds on unavailable risk when the PR has not changed', async () => {
     expect(LLM.run).not.toHaveBeenCalled();
 });
 
+it('lists every policy as not evaluated when risk holds before any is judged', async () => {
+    const input = request({
+        risk: { status: 'unavailable', reason: 'Model failed.' },
+    });
+    input.config.riskAssessmentActive = true;
+    input.config.approvalPolicies = [
+        policy,
+        { ...policy, id: 'off', name: 'Off policy', enabled: false },
+    ] as any;
+    const { decision } = await service().evaluate(input);
+    expect(decision.policies).toEqual([
+        {
+            policyId: policy.id,
+            policyName: policy.name,
+            status: 'not-evaluated',
+            reason: 'global-veto',
+        },
+        {
+            policyId: 'off',
+            policyName: 'Off policy',
+            status: 'disabled',
+            reason: 'disabled',
+        },
+    ]);
+    expect(LLM.run).not.toHaveBeenCalled();
+});
+
 it('prevents approval when the head or base changes while eligibility runs', async () => {
     code.getPullRequest
         .mockResolvedValueOnce(live)

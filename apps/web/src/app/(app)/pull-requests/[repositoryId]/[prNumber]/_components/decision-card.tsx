@@ -68,9 +68,12 @@ function detailText(
 export function DecisionCard({
     repositoryId,
     prNumber,
+    currentHeadSha,
 }: {
     repositoryId: string;
     prNumber: number;
+    /** The PR's newest commit, to tell a decision made for an older one. */
+    currentHeadSha?: string;
 }) {
     const { teamId } = useSelectedTeamId();
     const { data } = usePullRequestDecision(repositoryId, prNumber, teamId);
@@ -78,6 +81,14 @@ export function DecisionCard({
     const view = data?.data;
     if (!view || (!view.decision && !view.risk)) return null;
 
+    // The decision was made for another commit than the PR has now: say so,
+    // whether or not a new review has started (it may not have yet).
+    const staleCommit =
+        view.reviewedHeadSha &&
+        currentHeadSha &&
+        view.reviewedHeadSha !== currentHeadSha
+            ? view.reviewedHeadSha.slice(0, 7)
+            : undefined;
     const badge = view.decision ? decisionBadge(view.decision) : undefined;
     const open = expanded ?? view.decision?.kind !== "approve";
     // A policy for other authors never applied to this PR; the PR comment
@@ -132,6 +143,12 @@ export function DecisionCard({
                 </div>
             </div>
 
+            {staleCommit && (
+                <p className="text-text-tertiary mt-2">
+                    This decision is for commit {staleCommit}. The PR is now at{" "}
+                    {currentHeadSha?.slice(0, 7)}. A new review will update it.
+                </p>
+            )}
             {view.reviewInProgress && (
                 <p className="text-text-tertiary mt-2">
                     A review is running.

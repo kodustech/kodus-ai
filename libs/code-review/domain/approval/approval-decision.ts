@@ -271,3 +271,17 @@ export function evaluateReviewedHeadApproval(
     }
     return decision;
 }
+
+/** Why an approval the review decided on could not be confirmed. */
+export type UnconfirmedApproval = 'provider-refused' | 'pr-changed' | 'unknown';
+
+// Fixed wording, never the provider's own text (#2400).
+export const UNCONFIRMED_APPROVAL_REASON: Record<UnconfirmedApproval, string> =
+    {
+        'provider-refused':
+            'The Git provider did not accept the approval. Run a new review to try again.',
+        'pr-changed':
+            'The PR changed while it was being reviewed. Run a new review.',
+        'unknown':
+            'Automatic approval could not be confirmed. Run a new review if the PR changed.',
+    };

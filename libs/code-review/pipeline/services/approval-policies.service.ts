@@ -20,6 +20,7 @@ import {
 import {
     evaluateApprovalPolicies,
     approvalPoliciesFromConfig,
+    policyResultsNotEvaluated,
     type PolicyEligibility,
 } from '@libs/code-review/domain/approval/approval-policies';
 import {
@@ -125,6 +126,17 @@ export class ApprovalPoliciesService {
                         : policy,
             );
             const enabled = policies.filter((policy) => policy.enabled);
+            // A hold before any policy was judged still lists them, as not evaluated.
+            const holdUnjudged = (reason: string) => {
+                const held = hold(reason);
+                return {
+                    ...held,
+                    decision: {
+                        ...held.decision,
+                        policies: policyResultsNotEvaluated(policies),
+                    },
+                };
+            };
             const advanced =
                 enabled.length > 1 ||
                 !!input.config.approvalSensitivePaths?.length ||
@@ -161,7 +173,7 @@ export class ApprovalPoliciesService {
                 headSha,
                 baseSha,
             });
-            if (snapshotHold) return hold(snapshotHold);
+            if (snapshotHold) return holdUnjudged(snapshotHold);
             const riskEnabled =
                 !input.fixedConditionsOnly &&
                 input.config.riskAssessmentActive === true;
@@ -171,7 +183,7 @@ export class ApprovalPoliciesService {
                 description: live,
             });
             if (currentRiskVeto) {
-                const held = hold(currentRiskVeto);
+                const held = holdUnjudged(currentRiskVeto);
                 if (
                     input.risk?.status === 'assessed' &&
                     input.risk.riskIdentified &&

@@ -695,6 +695,7 @@ function ReviewLayout({
                             <DecisionCard
                                 repositoryId={repositoryId}
                                 prNumber={prNumber}
+                                currentHeadSha={commits.at(-1)?.sha}
                             />
 
                             {activeTab === "review" && (

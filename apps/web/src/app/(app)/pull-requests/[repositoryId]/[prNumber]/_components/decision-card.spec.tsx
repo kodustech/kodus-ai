@@ -14,9 +14,18 @@ jest.mock("src/core/providers/selected-team-context", () => ({
     useSelectedTeamId: () => ({ teamId: "team-1" }),
 }));
 
-const renderCard = (value: PullRequestDecision | null | undefined) => {
+const renderCard = (
+    value: PullRequestDecision | null | undefined,
+    currentHeadSha?: string,
+) => {
     view = value;
-    return render(<DecisionCard repositoryId="repo-1" prNumber={7} />);
+    return render(
+        <DecisionCard
+            repositoryId="repo-1"
+            prNumber={7}
+            currentHeadSha={currentHeadSha}
+        />,
+    );
 };
 
 const base: PullRequestDecision = { executionId: "e1", policies: [] };
@@ -211,4 +220,28 @@ it("says both that a review runs and that the decision is from an earlier review
     expect(screen.getByText(/A review is running\./)).toBeInTheDocument();
     expect(screen.getByText(/From an earlier review/)).toBeInTheDocument();
     expect(screen.queryByText(/decision of the previous one/)).not.toBeInTheDocument();
+});
+
+describe("a decision made for another commit", () => {
+    const held: PullRequestDecision = {
+        ...base,
+        reviewedHeadSha: "aaaaaaa1111",
+        decision: { kind: "hold", reason: "Held." },
+    };
+
+    it("says which commit it is for and where the PR is now", () => {
+        renderCard(held, "bbbbbbb2222");
+        expect(
+            screen.getByText(/This decision is for commit aaaaaaa\./),
+        ).toHaveTextContent("The PR is now at bbbbbbb.");
+    });
+
+    it("says nothing when the commits match or one is unknown", () => {
+        renderCard(held, "aaaaaaa1111");
+        expect(screen.queryByText(/This decision is for commit/)).toBeNull();
+        renderCard(held, undefined);
+        expect(screen.queryByText(/This decision is for commit/)).toBeNull();
+        renderCard({ ...held, reviewedHeadSha: undefined }, "bbbbbbb2222");
+        expect(screen.queryByText(/This decision is for commit/)).toBeNull();
+    });
 });

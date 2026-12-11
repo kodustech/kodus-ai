@@ -343,6 +343,8 @@ export interface PullRequestFilesResponse {
 export interface PullRequestDecision {
     executionId: string;
     reviewedAt?: string;
+    /** The commit the decision was made for, when the run recorded it. */
+    reviewedHeadSha?: string;
     isLatestRun?: boolean;
     reviewInProgress?: boolean;
     decision?: {

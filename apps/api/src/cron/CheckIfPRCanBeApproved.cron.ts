@@ -74,6 +74,7 @@ import {
     approvalPolicyFromConfig,
     approvalRiskFromShared,
     evaluateReviewedHeadApproval,
+    UNCONFIRMED_APPROVAL_REASON,
     type ApprovalDecision,
 } from '@libs/code-review/domain/approval/approval-decision';
 import {
@@ -1662,10 +1663,24 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     'The PR changed while approval conditions were evaluated.',
                 );
             const approvalAttemptAt = new Date().toISOString();
-            await this.codeManagementService.approvePullRequest(
-                { ...request, headSha: decision.reviewedHeadSha },
-                platformType,
-            );
+            try {
+                await this.codeManagementService.approvePullRequest(
+                    { ...request, headSha: decision.reviewedHeadSha },
+                    platformType,
+                );
+            } catch (error) {
+                this.logger.warn({
+                    message: 'The provider refused the automatic approval',
+                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    error,
+                    metadata: {
+                        organizationAndTeamData,
+                        repositoryId: pr.repository.id,
+                        prNumber: pr.number,
+                    },
+                });
+                return hold(UNCONFIRMED_APPROVAL_REASON['provider-refused']);
+            }
             if (
                 (await this.codeManagementService.getReviewStatusByPullRequest(
                     request,

@@ -210,11 +210,30 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
                 expect.anything(),
                 42,
                 expect.anything(),
-                expect.stringContaining('could not be confirmed'),
+                expect.stringContaining('The PR changed while it was being'),
                 'hold',
             );
         },
     );
+
+    it('says the provider refused when the final approval call fails, without its text', async () => {
+        codeManagement.approvePullRequest.mockRejectedValue(
+            new Error('Can not approve your own pull request'),
+        );
+        const result = await (stage as any).executeStage(namedContext());
+        expect(result.approvalDecision.kind).toBe('hold');
+        expect(result.approvalDecision.reason).toBe(
+            'The Git provider did not accept the approval. Run a new review to try again.',
+        );
+        expect(result.approvalDecision.reason).not.toContain('own pull');
+        expect(commentManager.postApprovalReason).toHaveBeenCalledWith(
+            expect.anything(),
+            42,
+            expect.anything(),
+            expect.stringContaining('The Git provider did not accept'),
+            'hold',
+        );
+    });
 
     it('does not attribute an existing host approval to this run', async () => {
         codeManagement.getReviewStatusByPullRequest.mockResolvedValue(

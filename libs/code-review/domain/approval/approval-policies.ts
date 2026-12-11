@@ -197,6 +197,21 @@ async function fixedConditions(
         : undefined;
 }
 
+/**
+ * The rows for a hold that stopped before any policy was judged (a risk veto,
+ * a changed PR): enabled policies were not evaluated, disabled ones are off.
+ */
+export function policyResultsNotEvaluated(
+    policies: ReadonlyArray<{ id: string; name: string; enabled: boolean }>,
+): ApprovalPolicyResult[] {
+    return policies.map((policy) => ({
+        policyId: policy.id,
+        policyName: policy.name,
+        status: policy.enabled ? 'not-evaluated' : 'disabled',
+        reason: policy.enabled ? 'global-veto' : 'disabled',
+    }));
+}
+
 export async function evaluateApprovalPolicies(
     input: ApprovalPolicyInput,
 ): Promise<ApprovalDecision & { policies: ApprovalPolicyResult[] }> {
@@ -210,12 +225,7 @@ export async function evaluateApprovalPolicies(
             policies: [],
         };
     }
-    const results: ApprovalPolicyResult[] = policies.map((policy) => ({
-        policyId: policy.id,
-        policyName: policy.name,
-        status: policy.enabled ? 'not-evaluated' : 'disabled',
-        reason: policy.enabled ? 'global-veto' : 'disabled',
-    }));
+    const results = policyResultsNotEvaluated(policies);
     const hold = (reason: string) => ({
         kind: 'hold' as const,
         reason,
