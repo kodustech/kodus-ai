@@ -13,6 +13,7 @@ export interface FakeAmqpChannel {
     checkExchange: jest.Mock;
     bindExchange: jest.Mock;
     consume: jest.Mock;
+    once: jest.Mock;
 }
 
 function createFakeAmqpChannel(): FakeAmqpChannel {
@@ -22,6 +23,7 @@ function createFakeAmqpChannel(): FakeAmqpChannel {
         checkExchange: jest.fn().mockResolvedValue(undefined),
         bindExchange: jest.fn().mockResolvedValue(undefined),
         consume: jest.fn().mockResolvedValue({ consumerTag: 'reply-to' }),
+        once: jest.fn(),
     };
 }
 

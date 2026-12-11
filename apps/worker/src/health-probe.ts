@@ -2,6 +2,7 @@ import * as http from 'http';
 import { INestApplicationContext } from '@nestjs/common';
 import { AmqpConnection } from '@golevelup/nestjs-rabbitmq';
 import { createLogger } from '@libs/core/log/logger';
+import { countAmqpConsumersByChannel } from '@libs/core/infrastructure/queue/amqp-consumers';
 import {
     IOutboxRelayHealth,
     OUTBOX_RELAY_HEALTH_TOKEN,
@@ -90,8 +91,9 @@ interface HealthStatus {
  *      after a channel close but the @RabbitSubscribe consumer didn't
  *      re-register. Connection looks fine; messages pile up. Catching
  *      this requires inspecting AmqpConnection._consumers (a Record
- *      keyed by consumerTag, populated by golevelup's
- *      registerConsumerForQueue) and grouping by msgOptions.channel.
+ *      keyed by consumerTag up to 9.1, a Map of Maps from 9.2;
+ *      populated by golevelup's registerConsumerForQueue) and grouping
+ *      by msgOptions.channel.
  *      This is internal state of @golevelup/nestjs-rabbitmq but stable
  *      enough across recent versions to rely on. NOTE: layout changed
  *      in v9 — older lib versions tracked consumers on each
@@ -206,23 +208,15 @@ export function startHealthProbe(opts: HealthProbeOptions): http.Server {
             return { ok: true, status: 'ok' };
         }
 
-        // @golevelup/nestjs-rabbitmq v9 tracks consumers on the AmqpConnection
-        // itself (amqp._consumers: Record<consumerTag, Consumer>), NOT on each
-        // ChannelWrapper. Each consumer's named channel lives at
-        // msgOptions.queueOptions.channel — that's the path the lib itself uses
-        // (selectManagedChannel(msgOptions?.queueOptions?.channel)), so it's
-        // the canonical source for "which channel was this consumer registered
-        // on". A zombie pattern shows up as a required channel with zero
-        // consumer entries here after a transient channel close.
-        const consumersMap = (amqp as any)._consumers ?? {};
-        const consumersByChannel: Record<string, number> = {};
-        for (const c of Object.values(consumersMap)) {
-            const opts = (c as any)?.msgOptions;
-            const channelName: string =
-                opts?.queueOptions?.channel ?? opts?.channel ?? '__default__';
-            consumersByChannel[channelName] =
-                (consumersByChannel[channelName] ?? 0) + 1;
-        }
+        // @golevelup/nestjs-rabbitmq tracks consumers on the AmqpConnection
+        // itself, NOT on each ChannelWrapper. The shape of that private store
+        // changed in 9.2 (Record -> Map of Maps), so it is read through
+        // countAmqpConsumersByChannel, which handles both. Each consumer's named channel
+        // lives at msgOptions.queueOptions.channel — the path the lib itself
+        // uses (selectManagedChannel(msgOptions?.queueOptions?.channel)). A
+        // zombie pattern shows up as a required channel with zero consumer
+        // entries here after a transient channel close.
+        const consumersByChannel = countAmqpConsumersByChannel(amqp);
 
         const managedChannels = (amqp as any).managedChannels ?? {};
         const missing: string[] = [];

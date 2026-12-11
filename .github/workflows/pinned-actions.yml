@@ -1,0 +1,38 @@
+# Every third-party `uses:` must be pinned to a full commit SHA. A tag can be
+# repointed to different code, and these jobs hold the AWS and GHCR
+# credentials. Keep the tag in a trailing comment (`# v4`): Dependabot moves
+# the SHA and the comment together (.github/dependabot.yml).
+name: Pinned actions
+
+on:
+    pull_request:
+        paths:
+            - ".github/workflows/**"
+            - ".github/actions/**"
+
+permissions:
+    contents: read
+
+concurrency:
+    group: pinned-actions-${{ github.event.pull_request.number }}
+    cancel-in-progress: true
+
+jobs:
+    pinned:
+        name: Actions are pinned by SHA
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              with:
+                  persist-credentials: false
+            - name: Fail on an unpinned third-party action
+              run: |
+                  bad=$(grep -rnE '^\s*-?\s*uses:\s' .github/workflows .github/actions \
+                    | grep -vE 'uses:\s+\./' \
+                    | grep -vE '@[0-9a-f]{40}(\s|$)' || true)
+                  if [ -n "$bad" ]; then
+                    echo "::error::Pin these to a full commit SHA (keep the tag in a trailing comment):"
+                    echo "$bad"
+                    exit 1
+                  fi
