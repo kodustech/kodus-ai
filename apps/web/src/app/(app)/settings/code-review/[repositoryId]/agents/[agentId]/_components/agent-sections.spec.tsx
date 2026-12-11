@@ -166,7 +166,7 @@ describe("pull-request conditions", () => {
         expect(screen.queryByTestId("agent-pr-condition")).toBeNull();
     });
 
-    it("asks for a value before the condition can be saved", () => {
+    it("names the condition that still needs a value, and offers no remove for the only one", () => {
         render(
             <InstructionsCard
                 agent={{

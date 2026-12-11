@@ -129,7 +129,7 @@ it('refuses conditions together with --run-when risk-found', () => {
             runWhen: 'risk-found',
             clearPrConditions: true,
         }),
-    ).toMatchObject({ runWhen: 'risk-found' });
+    ).toEqual(agent({ runWhen: 'risk-found' }));
 });
 
 it('refuses a pull-request condition it cannot match', () => {
