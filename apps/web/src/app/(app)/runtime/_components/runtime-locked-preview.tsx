@@ -6,8 +6,7 @@ import {
     planCtaTarget,
 } from "@components/system/plan-cta-target";
 import { captureGateHit } from "src/core/utils/gate-hit";
-import { getGlobalSelectedTeamId } from "src/core/utils/get-global-selected-team-id";
-import { validateOrganizationLicense } from "src/features/ee/subscription/_services/billing/fetch";
+import { validateOrganizationWideLicense } from "src/features/ee/subscription/_services/billing/fetch";
 
 /**
  * What an org the Kody Runtime is released to (alpha track) sees without a
@@ -17,10 +16,8 @@ import { validateOrganizationLicense } from "src/features/ee/subscription/_servi
  * this org anyway. Teams and Enterprise, as `libs/ee/runtime/kody-runtime-plan.ts`.
  */
 export async function RuntimeLockedPreview() {
-    const teamId = await getGlobalSelectedTeamId();
-    const license = await validateOrganizationLicense({ teamId }).catch(
-        () => null,
-    );
+    // The plan the API's Runtime gate decided on: org-wide.
+    const license = await validateOrganizationWideLicense().catch(() => null);
     const planCta = planCtaTarget();
 
     await captureGateHit({

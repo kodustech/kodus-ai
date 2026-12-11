@@ -9,9 +9,11 @@ import { auth } from "src/core/config/auth";
 import { FEATURE_FLAGS } from "src/core/config/feature-flags";
 import { getKodyRuntimeAccess } from "src/core/feature-gate/kody-runtime";
 import { isFeatureEnabled } from "src/core/feature-gate/resolver";
+import { isSelfHosted } from "src/core/utils/self-hosted";
 import {
     getUsersWithLicense,
     validateOrganizationLicense,
+    validateOrganizationWideLicense,
 } from "src/features/ee/subscription/_services/billing/fetch";
 import { heldSeats } from "src/features/ee/subscription/_utils/held-seats";
 
@@ -27,6 +29,7 @@ export const getLayoutData = cache(async (teamId: string) => {
         permissions,
         organizationName,
         organizationLicense,
+        organizationWide,
         usersWithAssignedLicense,
         llmConfigStatus,
         githubEnterpriseServerPatFeatureFlag,
@@ -40,6 +43,7 @@ export const getLayoutData = cache(async (teamId: string) => {
         getPermissions().catch(() => ({})),
         getOrganizationName().catch(() => ""),
         validateOrganizationLicense({ teamId }).catch(() => null),
+        getOrganizationWidePlan(teamId),
         getUsersWithLicense({ teamId })
             .then(heldSeats)
             .catch(() => []),
@@ -97,7 +101,14 @@ export const getLayoutData = cache(async (teamId: string) => {
     return {
         permissions,
         organizationName,
+        // The workspace's plan (its primary Git connection's): what reviews
+        // and the plan-gated review features run on.
         organizationLicense,
+        // The organization's best plan, null when it is the same read (self-
+        // hosted) or billing did not answer: the plan in the sidebar and the
+        // org-level gates, like the API's tier guards.
+        organizationWideLicense: organizationWide?.license ?? null,
+        organizationWideSeats: organizationWide?.seats ?? null,
         usersWithAssignedLicense,
         llmConfigStatus,
         featureFlags: {
@@ -114,6 +125,28 @@ export const getLayoutData = cache(async (teamId: string) => {
         },
     };
 });
+
+/**
+ * The organization's best plan, with the seats of the pool it bills: a Git
+ * connection's own when that connection's plan is the best (several
+ * connections, #2715), else the workspace's, which the layout already reads.
+ * Null on self-hosted, where the workspace read already is the org-wide one,
+ * and when billing did not answer.
+ */
+const getOrganizationWidePlan = async (teamId: string) => {
+    if (isSelfHosted) return null;
+    const license = await validateOrganizationWideLicense().catch(() => null);
+    if (!license) return null;
+    const seats = license.connectionId
+        ? await getUsersWithLicense({
+              teamId,
+              connectionId: license.connectionId,
+          })
+              .then(heldSeats)
+              .catch(() => null)
+        : null;
+    return { license, seats };
+};
 
 /**
  * Whether the organization is in the deep scan's alpha. Like the API's gate,

@@ -27,7 +27,7 @@ import {
 import { cn } from "src/core/utils/components";
 import { isSelfHosted } from "src/core/utils/self-hosted";
 import { useHasAiKey } from "src/features/ee/subscription/_hooks/use-has-ai-key";
-import { useSubscriptionStatus } from "src/features/ee/subscription/_hooks/use-subscription-status";
+import { useOrganizationSubscriptionStatus } from "src/features/ee/subscription/_hooks/use-subscription-status";
 import {
     PLAN_BAR_TONE,
     PLAN_BORDER_TONE,
@@ -76,9 +76,13 @@ const seatsFrom = (
  * trial, seats in use on a paid plan, the license clock on self-hosted
  * Enterprise, or what to do when nothing is active. Collapsed, a tile in the
  * tier's tone keeps it, with the rest in a tooltip.
+ *
+ * The tier is the organization's best plan (the org-wide read), the one the
+ * Cockpit, SSO and activity-log gates open on: with several Git connections,
+ * a plan bought for any of them shows here.
  */
 export const SidebarPlanStatus = ({ collapsed }: { collapsed: boolean }) => {
-    const subscription = useSubscriptionStatus();
+    const subscription = useOrganizationSubscriptionStatus();
     const hasKey = useHasAiKey();
 
     switch (subscription.status) {

@@ -106,4 +106,32 @@ describe("SidebarPlanStatus", () => {
             "Teams plan · Managed · 12 of 25 seats in use",
         );
     });
+
+    // Several Git connections (#2715): the workspace's plan is its primary
+    // connection's, while Teams was bought for another one. The panel names
+    // the organization's best plan, the one the Cockpit, SSO and activity
+    // logs open on, with that plan's own seats.
+    it("shows the organization's best plan, not the primary connection's", () => {
+        const free = fixtures.get("free") as PlanFixture;
+        const teams = fixtures.get("teams") as PlanFixture;
+        render(
+            <TooltipProvider>
+                <SubscriptionProvider
+                    license={free.license}
+                    usersWithAssignedLicense={free.usersWithAssignedLicense}
+                    organization={{
+                        license: teams.license,
+                        usersWithAssignedLicense:
+                            teams.usersWithAssignedLicense,
+                    }}>
+                    <SidebarPlanStatus collapsed={false} />
+                </SubscriptionProvider>
+            </TooltipProvider>,
+        );
+
+        const panel = screen.getByRole("link");
+        expect(panel).toHaveTextContent("Teams");
+        expect(panel).toHaveTextContent("12 of 25 seats in use");
+        expect(panel).not.toHaveTextContent("Free");
+    });
 });

@@ -9,6 +9,7 @@ import type {
     CreditCheckoutResult,
     CreditLedgerEntry,
     OrganizationLicense,
+    OrganizationWideLicense,
     Plan,
     PlanType,
     TrialExtensionRequest,
@@ -370,8 +371,28 @@ export const assignOrDeassignUserLicense = async (params: {
     });
 };
 
-export const validateOrganizationLicense = async (params: {
+/**
+ * The plan of one workspace: its primary Git connection's, or with
+ * `connectionId` that connection's. What a review in that scope runs on.
+ */
+export const validateOrganizationLicense = (params: {
     teamId: string;
+    connectionId?: string;
+}): Promise<OrganizationLicense> => readOrganizationLicense(params);
+
+/**
+ * The organization's plan, read org-wide: with no team, billing answers with
+ * the best valid plan among the organization's workspaces and their Git
+ * connections, so a plan bought for any connection counts. Organization-level
+ * gates (Cockpit, SSO, activity logs) read it, like the API's
+ * `CockpitTierGuard` and `EnterpriseTierGuard`. Self-hosted has one license
+ * for the install, so both reads give the same answer there.
+ */
+export const validateOrganizationWideLicense =
+    (): Promise<OrganizationWideLicense> => readOrganizationLicense({});
+
+const readOrganizationLicense = async (params: {
+    teamId?: string;
     connectionId?: string;
 }): Promise<OrganizationLicense> => {
     if (isSelfHosted) {

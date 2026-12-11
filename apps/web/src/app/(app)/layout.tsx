@@ -104,10 +104,16 @@ export default async function Layout({ children }: React.PropsWithChildren) {
         permissions,
         organizationName,
         organizationLicense,
+        organizationWideLicense,
+        organizationWideSeats,
         usersWithAssignedLicense,
         llmConfigStatus,
         featureFlags,
     } = layoutData;
+    // The org-level gates read the organization's best plan, like the page
+    // guards and the API's tier guards; the workspace's plan stands in when
+    // that read is not there (self-hosted, billing down).
+    const gateLicense = organizationWideLicense ?? organizationLicense;
 
     const isBYOK = organizationLicense
         ? isBYOKSubscriptionPlan(organizationLicense)
@@ -122,10 +128,9 @@ export default async function Layout({ children }: React.PropsWithChildren) {
     const usesKodusProvider = Boolean(
         llmConfigStatus?.models?.some((m) => m.providerId === "kodus"),
     );
-    const isTrial = organizationLicense?.subscriptionStatus === "trial";
-    const isEnterprise = organizationLicense
-        ? isEnterprisePlan(organizationLicense)
-        : false;
+    // SSO and activity logs (useFeatureGates): the org-wide plan.
+    const isTrial = gateLicense?.subscriptionStatus === "trial";
+    const isEnterprise = gateLicense ? isEnterprisePlan(gateLicense) : false;
     const showBYOKMissingKeyTopbar = shouldShowBYOKMissingKeyTopbar({
         license: organizationLicense,
         llmConfigStatus,
@@ -169,6 +174,19 @@ export default async function Layout({ children }: React.PropsWithChildren) {
                           }
                 }
                 usersWithAssignedLicense={usersWithAssignedLicense}
+                organization={
+                    organizationWideLicense
+                        ? {
+                              license: {
+                                  ...organizationWideLicense,
+                                  byok: hasByokKey,
+                              } as typeof organizationWideLicense,
+                              usersWithAssignedLicense:
+                                  organizationWideSeats ??
+                                  usersWithAssignedLicense,
+                          }
+                        : undefined
+                }
                 usesKodusProvider={usesKodusProvider}>
                 <ScopeToolsProvider>
                     {/* The sidebar on the left; the banners and the page
