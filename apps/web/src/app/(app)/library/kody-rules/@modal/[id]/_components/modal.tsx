@@ -42,6 +42,10 @@ import { useAuth } from "src/core/providers/auth.provider";
 import { usePermissions } from "src/core/providers/permissions.provider";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import type { LiteralUnion } from "src/core/types";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 import { cn } from "src/core/utils/components";
 import { hasPermission } from "src/core/utils/permission-map";
 import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side";
@@ -151,12 +155,8 @@ export const KodyRuleLibraryItemModal = ({
                     teamId,
                 });
             } catch (error) {
-                // e.g. a WAF 403 that answers before the API (WAF body
-                // inspection rejects XSS/SQLi-looking rule examples on some
-                // installs) — the modal previously swallowed it silently via
-                // useAsyncAction's `.finally`-only handling, leaving nothing
-                // on screen (#1886). Surface it so the user isn't baffled by a
-                // rule that just doesn't get added.
+                // A failure used to be swallowed by useAsyncAction's
+                // `.finally`-only handling, leaving nothing on screen.
                 const detail =
                     (error as { response?: { data?: unknown } })?.response
                         ?.data;
@@ -172,12 +172,10 @@ export const KodyRuleLibraryItemModal = ({
                 toast({
                     variant: "danger",
                     title: `Could not add rule "${rule.title}"`,
-                    description:
-                        message ??
-                        ((error as { response?: { status?: number } })?.response
-                            ?.status === 403
-                            ? "The request was blocked by a security filter before reaching Kodus. Please try again later or contact support."
-                            : "Something went wrong while adding this rule. Please try again."),
+                    description: isBlockedBeforeApi(error)
+                        ? BLOCKED_BEFORE_API_MESSAGE
+                        : (message ??
+                          "Something went wrong while adding this rule. Please try again."),
                 });
                 return;
             }

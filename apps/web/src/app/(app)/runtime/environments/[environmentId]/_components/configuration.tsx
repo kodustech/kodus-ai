@@ -30,6 +30,10 @@ import type {
 } from "@libs/runtime/contracts/views/environment-configuration";
 import { useEnvironmentConfiguration } from "@services/runtime/configuration.query";
 import { FileTextIcon, KeyRoundIcon, PlusIcon, UserCheckIcon } from "lucide-react";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 
 type Variable = VariableFields & Partial<BindingMetadata>;
 type Account = AccountFields & Partial<BindingMetadata>;
@@ -804,12 +808,13 @@ export function EnvironmentConfigurationPanels({
                                 variant: "success",
                                 title: "Configuration saved",
                             });
-                        } catch {
+                        } catch (error) {
                             toast({
                                 variant: "danger",
                                 title: "Couldn’t save configuration",
-                                description:
-                                    "Check the fields and reload if the binding has changed.",
+                                description: isBlockedBeforeApi(error)
+                                    ? BLOCKED_BEFORE_API_MESSAGE
+                                    : "Check the fields and reload if the binding has changed.",
                             });
                         }
                     }}

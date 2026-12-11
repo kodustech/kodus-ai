@@ -162,6 +162,8 @@ export const useKnowledgeSourceListing = (params: {
     report?: CustomAgentResolveReport;
     /** That check failed: this repository's list is not coming. */
     reportFailed?: boolean;
+    /** Why that check failed, when it is known. */
+    reportFailedReason?: string;
     enabled: boolean;
     /** The "Other repository…" picker is open: list every repository. */
     listConnected?: boolean;
@@ -235,7 +237,8 @@ export const useKnowledgeSourceListing = (params: {
             ? params.report?.knowledge.status === "unavailable"
                 ? params.report.knowledge.reason
                 : !params.report && params.reportFailed
-                  ? "Could not read this repository. Try again."
+                  ? (params.reportFailedReason ??
+                    "Could not read this repository. Try again.")
                   : undefined
             : remoteLoading
               ? undefined
@@ -530,6 +533,7 @@ export const AgentKnowledgeField = ({
     knowledge,
     report,
     reportFailed,
+    reportFailedReason,
     canEdit,
     onChange,
     teamId,
@@ -546,6 +550,8 @@ export const AgentKnowledgeField = ({
     report?: CustomAgentResolveReport;
     /** The page's check failed. */
     reportFailed?: boolean;
+    /** Why, when it is known. */
+    reportFailedReason?: string;
     canEdit: boolean;
     onChange: (next: KnowledgeItem[]) => void;
     teamId?: string;
@@ -569,6 +575,7 @@ export const AgentKnowledgeField = ({
         source,
         report,
         reportFailed,
+        reportFailedReason,
         enabled: adding,
         listConnected: pickerOpen,
     });

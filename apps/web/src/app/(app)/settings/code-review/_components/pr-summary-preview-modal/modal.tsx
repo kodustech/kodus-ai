@@ -20,6 +20,10 @@ import { Eye } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import type { LiteralUnion } from "src/core/types";
 import { axiosAuthorized } from "src/core/utils/axios";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 
 import { PRSummaryPreviewLoading } from "./_components/loading";
 import { PRSummaryPreviewResult } from "./_components/result";
@@ -91,7 +95,11 @@ export const PRSummaryPreviewModal = ({
             setPreviewResult(response.data || "No summary generated");
         } catch (err) {
             console.error("Error generating preview:", err);
-            setError("Failed to generate preview. Please try again.");
+            setError(
+                isBlockedBeforeApi(err)
+                    ? BLOCKED_BEFORE_API_MESSAGE
+                    : "Failed to generate preview. Please try again.",
+            );
         } finally {
             setIsLoading(false);
         }
