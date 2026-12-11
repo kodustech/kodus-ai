@@ -1,3 +1,5 @@
+import { isSelfHosted } from "./self-hosted";
+
 /**
  * A firewall in front of Kodus (the cloud WAF, or one a self-hosted install
  * runs) can refuse a request before the API sees it, typically a body whose
@@ -6,8 +8,11 @@
  * and the web proxy never answers 403, so a 403 without that body was refused
  * on the way.
  */
-export const BLOCKED_BEFORE_API_MESSAGE =
-    "A firewall blocked this request before it reached Kodus, usually because part of the text looks like a SQL injection. Rephrase that part, or contact support if it keeps happening.";
+export const BLOCKED_BEFORE_API_MESSAGE = isSelfHosted
+    ? // The firewall is the install's own (or the customer's network's),
+      // so Kodus support can't let the request through.
+      "A firewall or proxy in front of your Kodus server blocked this request before it reached Kodus, usually because part of the text looks like a SQL injection. Rephrase that part, or ask whoever runs your Kodus server to let this request through."
+    : "A firewall blocked this request before it reached Kodus, usually because part of the text looks like a SQL injection. Rephrase that part, or contact support if it keeps happening.";
 
 /** An axios error (`response`) or a `TypedFetchError` (`statusCode`, `body`). */
 type HttpErrorLike = {
