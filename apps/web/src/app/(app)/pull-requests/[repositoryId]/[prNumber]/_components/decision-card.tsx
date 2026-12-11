@@ -152,7 +152,10 @@ export function DecisionCard({
             {staleCommit && (
                 <p className="text-text-tertiary mt-2">
                     This decision is for commit {staleCommit}. The PR is now at{" "}
-                    {currentHeadSha?.slice(0, 7)}. A new review will update it.
+                    {currentHeadSha?.slice(0, 7)}.{" "}
+                    {view.reviewInProgress
+                        ? "A new review will update it."
+                        : "Run a new review to update it."}
                 </p>
             )}
             {view.reviewInProgress && (

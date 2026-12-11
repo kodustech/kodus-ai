@@ -1693,35 +1693,30 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         prNumber: pr.number,
                     },
                 });
-                // A call that threw may still have gone through (response
-                // lost). The status read below decides, as after a clean call:
-                // approved is recorded, and only a read that shows no approval
-                // says refused. Later passes stop at "already approved", so a
-                // wrong hold here would never be corrected.
-                const after = await this.codeManagementService
-                    .getReviewStatusByPullRequest(request)
-                    .catch(() => undefined);
-                if (after !== PullRequestReviewState.APPROVED)
-                    return hold(
-                        UNCONFIRMED_APPROVAL_REASON[
-                            after ? 'provider-refused-retry' : 'unknown'
-                        ],
-                    );
             }
-            // Later passes stop at "already approved", so a hold written
-            // because this read failed would never be corrected: retry it
-            // once, then keep a clean call (not a throw, not a swallowed null).
+            // The host decides, after a clean call and after a throw alike (a
+            // call that threw may have landed, and adapters that swallow a
+            // refusal return null). Later passes stop at "already approved",
+            // so a hold written because this read failed would never be
+            // corrected: retry a failed read once, and keep the approval seen.
             const readStatus = () =>
                 this.codeManagementService
                     .getReviewStatusByPullRequest(request)
                     .catch(() => undefined);
             let confirmed = await readStatus();
             if (!confirmed) confirmed = await readStatus();
-            if (
-                confirmed !== PullRequestReviewState.APPROVED &&
-                !(!confirmed && !approveThrew && approveResult !== null)
-            )
-                return hold('The provider did not confirm automatic approval.');
+            if (confirmed && confirmed !== PullRequestReviewState.APPROVED)
+                return hold(
+                    UNCONFIRMED_APPROVAL_REASON['provider-refused-retry'],
+                );
+            // Still unreadable: a clean call stays approved; a throw or a
+            // swallowed null stays unconfirmed.
+            if (!confirmed && (approveThrew || approveResult === null))
+                return hold(
+                    approveThrew
+                        ? UNCONFIRMED_APPROVAL_REASON['unknown']
+                        : 'The provider did not confirm automatic approval.',
+                );
             await record(decision);
             await this.postConditionalApprovalReason(
                 request,

@@ -176,7 +176,7 @@ describe('GetPrDecisionUseCase', () => {
         });
 
         it('reads the provider once for every poll within the cache window', async () => {
-            jest.useFakeTimers();
+            jest.useFakeTimers({ now: new Date('2026-12-10T11:00:00Z') });
             try {
                 const getPullRequest = jest
                     .fn()
@@ -189,6 +189,38 @@ describe('GetPrDecisionUseCase', () => {
                 await jest.advanceTimersByTimeAsync(31_000);
                 await useCase.execute(named);
                 expect(getPullRequest).toHaveBeenCalledTimes(2);
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
+        it('reads again when a decision was stored after the cached read', async () => {
+            jest.useFakeTimers({ now: new Date('2026-12-10T11:00:00Z') });
+            try {
+                const rows = [run('old', { ...hold, reviewedHeadSha: 'a1' })];
+                const getPullRequest = jest
+                    .fn()
+                    .mockResolvedValueOnce({
+                        head: { sha: 'a1' + 'f'.repeat(38) },
+                    })
+                    .mockResolvedValue({
+                        head: { sha: 'b2' + 'f'.repeat(38) },
+                    });
+                const { useCase } = build(rows, getPullRequest);
+                await useCase.execute(named);
+                // The author pushed b2; its review stored a decision 20s later.
+                await jest.advanceTimersByTimeAsync(20_000);
+                rows.unshift({
+                    ...run('new', {
+                        ...hold,
+                        reviewedHeadSha: 'b2' + 'f'.repeat(38),
+                    }),
+                    createdAt: new Date('2026-12-10T11:00:15Z'),
+                });
+                const view = await useCase.execute(named);
+                expect(view?.executionId).toBe('new');
+                expect(getPullRequest).toHaveBeenCalledTimes(2);
+                expect(view?.currentHeadSha).toBeUndefined();
             } finally {
                 jest.useRealTimers();
             }

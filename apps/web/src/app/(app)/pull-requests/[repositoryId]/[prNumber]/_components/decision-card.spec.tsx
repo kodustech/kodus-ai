@@ -225,8 +225,19 @@ describe("a decision made for another commit", () => {
         expect(
             screen.getByText(/This decision is for commit aaaaaaa\./),
         ).toHaveTextContent(
-            "This decision is for commit aaaaaaa. The PR is now at bbbbbbb. A new review will update it.",
+            "This decision is for commit aaaaaaa. The PR is now at bbbbbbb. Run a new review to update it.",
         );
+    });
+
+    it("promises the update only while a review is running", () => {
+        renderCard({
+            ...held,
+            currentHeadSha: "bbbbbbb2222",
+            reviewInProgress: true,
+        });
+        expect(
+            screen.getByText(/This decision is for commit aaaaaaa\./),
+        ).toHaveTextContent("A new review will update it.");
     });
 
     it("says nothing when the commits match or one is unknown", () => {

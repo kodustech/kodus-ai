@@ -88,7 +88,10 @@ export class GetPrDecisionUseCase {
             if (found) {
                 const view = projectPrDecision(found);
                 const live = view.reviewedHeadSha
-                    ? await this.currentHeadSha(params)
+                    ? await this.currentHeadSha(
+                          params,
+                          view.reviewedAt ? Date.parse(view.reviewedAt) : 0,
+                      )
                     : undefined;
                 return {
                     ...view,
@@ -114,18 +117,28 @@ export class GetPrDecisionUseCase {
      * Unknown (undefined) when the repository name is missing, the call fails
      * or is slow: the card then says nothing rather than guess.
      */
-    private currentHeadSha(params: {
-        organizationId: string;
-        teamId: string;
-        repositoryId: string;
-        repositoryName?: string;
-        prNumber: number;
-    }): Promise<string | undefined> {
+    private currentHeadSha(
+        params: {
+            organizationId: string;
+            teamId: string;
+            repositoryId: string;
+            repositoryName?: string;
+            prNumber: number;
+        },
+        decidedAt: number,
+    ): Promise<string | undefined> {
         if (!params.repositoryName) return Promise.resolve(undefined);
         const key = `${params.organizationId}:${params.repositoryId}:${params.prNumber}`;
         const now = Date.now();
         const cached = this.heads.get(key);
-        if (cached && now - cached.at < HEAD_CACHE_MS) return cached.head;
+        // A decision stored after the cached read may be for a push the read
+        // predates: the note would read backwards, so read again.
+        if (
+            cached &&
+            now - cached.at < HEAD_CACHE_MS &&
+            !(decidedAt > cached.at)
+        )
+            return cached.head;
         if (this.heads.size >= HEAD_CACHE_MAX)
             for (const [k, v] of this.heads)
                 if (now - v.at >= HEAD_CACHE_MS) this.heads.delete(k);
