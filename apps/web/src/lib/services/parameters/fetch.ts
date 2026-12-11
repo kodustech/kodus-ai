@@ -6,6 +6,7 @@ import type {
 } from "src/app/(app)/settings/code-review/_types";
 import type { LiteralUnion } from "src/core/types";
 import { axiosAuthorized } from "src/core/utils/axios";
+import { isBlockedBeforeApi } from "src/core/utils/blocked-before-api";
 import { codeReviewConfigRemovePropertiesNotInType } from "src/core/utils/helpers";
 
 import { PARAMETERS_PATHS } from ".";
@@ -153,6 +154,9 @@ export const createOrUpdateCodeReviewParameter = async (
             error: error.response?.status || "Erro desconhecido",
             // What the server refused, e.g. which agent field is too long.
             messages: error.response?.data?.message,
+            // A firewall refused it before the API (e.g. the WAF reading
+            // the text as SQL): nothing was written.
+            blocked: isBlockedBeforeApi(error),
         };
     }
 };

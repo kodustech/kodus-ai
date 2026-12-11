@@ -43,9 +43,9 @@ describe("runtimeErrorMessage", () => {
                 messages,
             ),
         ).toBe("Couldn't start a new run");
-        expect(runtimeErrorMessage(apiError(403), messages)).toBe(
-            "You do not have permission to do this here.",
-        );
+        expect(
+            runtimeErrorMessage(apiError(403, { statusCode: 403 }), messages),
+        ).toBe("You do not have permission to do this here.");
     });
 
     it("tells a 404 apart", () => {

@@ -36,6 +36,10 @@ import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { Trash2Icon } from "lucide-react";
 import { useUnsavedChangesGuard } from "src/core/hooks/use-unsaved-changes-guard";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 import { CustomAgentsPageGate } from "src/features/ee/custom-agents/custom-agents-plan-gate";
 
 import {
@@ -340,6 +344,11 @@ function AgentContent() {
                                     knowledge={knowledge}
                                     report={resolve.data}
                                     reportFailed={resolve.isError}
+                                    reportFailedReason={
+                                        isBlockedBeforeApi(resolve.error)
+                                            ? BLOCKED_BEFORE_API_MESSAGE
+                                            : undefined
+                                    }
                                     readKnowledge={reviewKnowledge}
                                     canEdit={canEdit}
                                     canEditFiles={canEditAgent}

@@ -1,4 +1,8 @@
 import { redirect } from "next/navigation";
+import {
+    isApiErrorBody,
+    reportBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 import { isServerSide } from "src/core/utils/server-side";
 import { addSearchParamsToUrl } from "src/core/utils/url";
 
@@ -106,6 +110,10 @@ export const typedFetch = async <Data>(
                 errorBody = await response.json();
             } catch {
                 // ignore JSON parse errors, keep body undefined
+            }
+
+            if (response.status === 403 && !isApiErrorBody(errorBody)) {
+                reportBlockedBeforeApi(urlWithParams, configRest.method);
             }
 
             throw new TypedFetchError(

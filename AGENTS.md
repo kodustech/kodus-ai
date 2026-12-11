@@ -64,6 +64,7 @@ Everything runs via Docker (`docker-compose.dev.yml`):
 - Idempotency via inbox pattern with claim/release mechanism
 - Retry with exponential backoff + dead letter queues (max 5 retries)
 - Permission system: RBAC with `@CheckPolicies()` decorator + `PolicyGuard`
+- The cloud WAF answers 403 before the API to any body that looks like a SQL injection, except on the routes in its free-text set (kodus-infra `stacks/aws/waf/main.tf`, `kodus-free-text-write-paths`). A new route whose body carries user-written text (instructions, prompts, code, YAML, shell commands) needs an entry there, with and without the `/api/proxy/api` prefix
 
 ## Key Concepts
 
