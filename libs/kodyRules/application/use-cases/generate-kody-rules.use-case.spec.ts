@@ -503,6 +503,87 @@ describe('GenerateKodyRulesUseCase', () => {
             expect.anything(),
         );
     });
+
+    describe('onlyWhereLearningEnabled', () => {
+        const withCodeReviewConfig = (configValue: unknown) =>
+            parametersServiceMock.findByKey.mockImplementation((key: any) => {
+                if (key === ParametersKey.CODE_REVIEW_CONFIG) {
+                    return Promise.resolve({ configValue });
+                }
+                if (key === ParametersKey.PLATFORM_CONFIGS) {
+                    return Promise.resolve({
+                        configValue: { kodyLearningStatus: 'enabled' },
+                    });
+                }
+                return Promise.resolve(null);
+            });
+
+        const repo = (id: string, configs: Record<string, unknown> = {}) => ({
+            id,
+            name: id,
+            isSelected: true,
+            configs,
+            directories: [],
+        });
+
+        const fetchedRepositoryIds = () =>
+            codeManagementServiceMock.getPullRequestsByRepository.mock.calls.map(
+                ([params]: any[]) => params.repository.id,
+            );
+
+        it('generates nothing and leaves the learning status alone when learning is off everywhere', async () => {
+            withCodeReviewConfig({
+                configs: { kodyRulesGeneratorEnabled: false },
+                repositories: [repo('repo-1')],
+            });
+
+            const result = await useCase.execute(
+                { teamId: 'team-1', months: 3 } as any,
+                'org-1',
+                { onlyWhereLearningEnabled: true },
+            );
+
+            expect(result).toEqual([]);
+            expect(
+                codeManagementServiceMock.getPullRequestsByRepository,
+            ).not.toHaveBeenCalled();
+            expect(
+                createOrUpdateParametersUseCaseMock.execute,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('generates only for the repositories whose learning resolves on', async () => {
+            withCodeReviewConfig({
+                configs: { kodyRulesGeneratorEnabled: false },
+                repositories: [
+                    repo('repo-off'),
+                    repo('repo-on', { kodyRulesGeneratorEnabled: true }),
+                ],
+            });
+
+            await useCase.execute(
+                { teamId: 'team-1', months: 3 } as any,
+                'org-1',
+                { onlyWhereLearningEnabled: true },
+            );
+
+            expect(fetchedRepositoryIds()).toEqual(['repo-on']);
+        });
+
+        it('keeps every repository when the option is not set', async () => {
+            withCodeReviewConfig({
+                configs: { kodyRulesGeneratorEnabled: false },
+                repositories: [repo('repo-1')],
+            });
+
+            await useCase.execute(
+                { teamId: 'team-1', months: 3 } as any,
+                'org-1',
+            );
+
+            expect(fetchedRepositoryIds()).toEqual(['repo-1']);
+        });
+    });
 });
 
 const longBody = 'x'.repeat(150);

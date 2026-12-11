@@ -16,6 +16,7 @@ import {
     judgeKodyRulesSharded,
     shardViolationsWireSchema,
 } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-sharded.judge';
+import { kodyRuleEvidenceVerifier } from '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence';
 
 // The sharded judge now runs on the LOCAL (Vercel) stack via
 // runStructuredReviewCall; mock it at that boundary (one canned response per
@@ -53,6 +54,21 @@ jest.mock(
     },
 );
 const mockJudge = judgeKodyRulesSharded as jest.Mock;
+
+// Real by default; a test swaps in a verifier that answers what it needs.
+jest.mock(
+    '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence',
+    () => {
+        const actual = jest.requireActual(
+            '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence',
+        );
+        return {
+            ...actual,
+            kodyRuleEvidenceVerifier: jest.fn(actual.kodyRuleEvidenceVerifier),
+        };
+    },
+);
+const mockEvidenceVerifier = kodyRuleEvidenceVerifier as jest.Mock;
 
 describe('KodyRulesAgentProvider — rule formatting and applicability', () => {
     let provider: KodyRulesAgentProvider;
@@ -2880,5 +2896,146 @@ describe('KodyRulesAgentProvider — a PR whose changed files start with "/" (Az
             .join('\n');
         expect(prompts).toContain('- /src/main.spec.ts: exists');
         expect(prompts).toContain('- /src/util.spec.ts: does not exist');
+    });
+});
+
+describe('KodyRulesAgentProvider — rule activity', () => {
+    const judged = (evaluatedRuleUuids: string[], firedRuleUuids: string[]) =>
+        mockJudge.mockImplementationOnce(async () => ({
+            violations: [],
+            shardsRun: 1,
+            shardsErrored: 0,
+            evaluatedRuleUuids,
+            firedRuleUuids,
+        }));
+
+    const providerWith = (recorder?: { recordRuleActivity: jest.Mock }) =>
+        new KodyRulesAgentProvider(
+            { resolveTaskSlot: jest.fn(async () => makeSlot('openai')) } as any,
+            {} as any,
+            undefined,
+            undefined,
+            undefined,
+            recorder as any,
+        );
+
+    beforeEach(() => {
+        mockRunStructuredReviewCall.mockReset();
+        mockJudge.mockClear();
+    });
+
+    it('records the rules the judge evaluated and the ones that fired', async () => {
+        const recorder = {
+            recordRuleActivity: jest.fn().mockResolvedValue(undefined),
+        };
+        judged([RULE_UUID], [RULE_UUID]);
+
+        await providerWith(recorder).execute(boundaryInput() as any);
+
+        expect(recorder.recordRuleActivity).toHaveBeenCalledWith(
+            'org-xyz',
+            { evaluated: [RULE_UUID], fired: [RULE_UUID] },
+            expect.any(Date),
+        );
+    });
+
+    it('records nothing when no rule reached the model', async () => {
+        const recorder = {
+            recordRuleActivity: jest.fn().mockResolvedValue(undefined),
+        };
+        judged([], []);
+
+        await providerWith(recorder).execute(boundaryInput() as any);
+
+        expect(recorder.recordRuleActivity).not.toHaveBeenCalled();
+    });
+
+    it('finishes the review when recording fails', async () => {
+        const recorder = {
+            recordRuleActivity: jest
+                .fn()
+                .mockRejectedValue(new Error('mongo down')),
+        };
+        judged([RULE_UUID], []);
+
+        await expect(
+            providerWith(recorder).execute(boundaryInput() as any),
+        ).resolves.toEqual(expect.objectContaining({ suggestions: [] }));
+        expect(recorder.recordRuleActivity).toHaveBeenCalledTimes(1);
+        // Let the rejection reach its handler: an unhandled one fails the run.
+        await new Promise((resolve) => setImmediate(resolve));
+    });
+
+    // The model flags the rule once; the evidence check decides whether the
+    // finding is kept. The judge only counts what was kept.
+    const judgedWithOneFinding = () => {
+        mockRunStructuredReviewCall.mockResolvedValueOnce({
+            violations: [
+                {
+                    ruleId: 1,
+                    needsRepositoryEvidence: true,
+                    relevantLinesStart: 1,
+                    relevantLinesEnd: 1,
+                    suggestionContent: 'defined nowhere',
+                },
+            ],
+        });
+        mockJudge.mockImplementationOnce(async (args: any) => {
+            const kept = await args.runJudge({
+                system: 'SYS',
+                user: 'USR',
+                filename: 'src/a.ts',
+                ruleUuids: [RULE_UUID],
+                ruleUnits: [{ uuid: RULE_UUID, rule: 'r' }],
+            });
+            return {
+                violations: [],
+                shardsRun: 1,
+                shardsErrored: 0,
+                evaluatedRuleUuids: [RULE_UUID],
+                firedRuleUuids: kept.length ? [RULE_UUID] : [],
+            };
+        });
+    };
+
+    const recordedFired = async () => {
+        const recorder = {
+            recordRuleActivity: jest.fn().mockResolvedValue(undefined),
+        };
+        await providerWith(recorder).execute(boundaryInput() as any);
+        expect(recorder.recordRuleActivity).toHaveBeenCalledTimes(1);
+        return recorder.recordRuleActivity.mock.calls[0][1].fired;
+    };
+
+    it('counts a finding withheld because no sandbox could check it as fired', async () => {
+        judgedWithOneFinding();
+
+        expect(await recordedFired()).toEqual([RULE_UUID]);
+    });
+
+    it('counts a finding withheld because its evidence check failed as fired', async () => {
+        mockEvidenceVerifier.mockImplementationOnce(() => async () => {
+            throw new Error('sandbox lost');
+        });
+        judgedWithOneFinding();
+
+        expect(await recordedFired()).toEqual([RULE_UUID]);
+    });
+
+    it('does not count a finding the evidence refuted', async () => {
+        mockEvidenceVerifier.mockImplementationOnce(
+            () => async () => 'refuted',
+        );
+        judgedWithOneFinding();
+
+        expect(await recordedFired()).toEqual([]);
+    });
+
+    it('runs without a recorder (evals build the provider without one)', async () => {
+        judged([RULE_UUID], []);
+
+        await expect(
+            providerWith(undefined).execute(boundaryInput() as any),
+        ).resolves.toEqual(expect.objectContaining({ suggestions: [] }));
     });
 });

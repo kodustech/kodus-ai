@@ -1122,6 +1122,17 @@
     }
   },
   {
+    "key": "kodyRules.controller.ts#getAutoPauseHistory",
+    "httpMethod": "GET",
+    "urlPath": "/kody-rules/auto-pause-history",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "allow",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "key": "kodyRules.controller.ts#getGlobalRulesImportStatus",
     "httpMethod": "GET",
     "urlPath": "/kody-rules/global-source-repositories/import-status",

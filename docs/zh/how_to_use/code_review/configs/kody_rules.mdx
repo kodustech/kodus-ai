@@ -149,7 +149,7 @@ Kody 只会报告拉取请求新增或修改的行上的违规。指令中指明
 |--------|---------|
 | **Active** | 在每个新 PR 上检查。 |
 | **Paused** | 保留在列表中，在每个 PR 上跳过。 |
-| **Paused by Kody** | 被 **Pause ignored and noisy rules** 暂停。 |
+| **Paused by Kody** | 被 **Pause ignored, noisy and unused rules** 暂停。 |
 | **Locked** | 因 Free 套餐限制而跳过（见下文）。 |
 | **Disabled** | 为该作用域标记为禁用的继承规则。审查仍会应用它；请参阅[规则继承](/zh/how_to_use/code_review/configs/rules_inheritance)。 |
 | **Pending add**、**Pending edit**、**Pending delete** | 变更正在[集中式配置](/zh/how_to_use/code_review/configs/centralized_config)拉取请求中等待。 |
@@ -166,9 +166,9 @@ Kody 只会报告拉取请求新增或修改的行上的违规。指令中指明
 - **Ignored：** 至少触发了 5 次，且其建议被采纳的比例不超过 20%。
 - **Noisy：** 至少触发了 5 次，至少有 3 个点踩，点踩多于点赞，且点踩占其建议的至少 10%。
 
-### Pause ignored and noisy rules
+### Pause ignored, noisy and unused rules
 
-在 Teams 和 Enterprise 套餐上，**Configuration → Pause ignored and noisy rules** 会每天一次暂停该作用域中最近 30 天结果为 **Ignored** 或 **Noisy** 的有效规则，包括手工编写的规则。它们会显示 **Paused by Kody** 以及背后的数据。管理员会收到通知，并且可以随时 **Resume** 规则；恢复之后，只统计它之后标记的内容。通过[集中式配置](/zh/how_to_use/code_review/configs/centralized_config)管理的规则不会被暂停。默认关闭。
+在 Teams 和 Enterprise 套餐上，**Configuration → Pause ignored, noisy and unused rules** 会每天一次暂停该作用域中最近 30 天结果为 **Ignored** 或 **Noisy** 的有效规则，包括手工编写的规则。它还会暂停由 Kody 编写的规则（从过往审查或 onboarding 分析中学到的规则），前提是这些规则 30 天内没有标记任何内容，且在此期间至少有一次审查将其发送给模型；这 30 天不会早于规则的创建或最近一次恢复开始计算。它们会显示 **Paused by Kody** 以及背后的数据。管理员会收到通知，并且可以随时 **Resume** 规则；恢复之后，只统计它之后标记的内容。通过[集中式配置](/zh/how_to_use/code_review/configs/centralized_config)管理的规则不会被暂停。默认关闭。
 
 ## 规则限制
 

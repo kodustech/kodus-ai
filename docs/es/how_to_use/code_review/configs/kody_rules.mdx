@@ -149,7 +149,7 @@ Usa el interruptor de vista de tabla o de tarjetas junto a los filtros; la elecc
 |--------|-------------|
 | **Active** | Se comprueba en cada PR nuevo. |
 | **Paused** | Se mantiene en la lista, se omite en cada PR. |
-| **Paused by Kody** | Pausada por **Pause ignored and noisy rules**. |
+| **Paused by Kody** | Pausada por **Pause ignored, noisy and unused rules**. |
 | **Locked** | Se omite por el límite del plan Free (abajo). |
 | **Disabled** | Regla heredada marcada como deshabilitada para este alcance. Una revisión aún la aplica; consulta [Herencia de Reglas](/es/how_to_use/code_review/configs/rules_inheritance). |
 | **Pending add**, **Pending edit**, **Pending delete** | Un cambio en espera en un pull request de [configuración centralizada](/es/how_to_use/code_review/configs/centralized_config). |
@@ -166,9 +166,9 @@ El panel lateral muestra un bloque **Impact** de los últimos 30 días: cuántas
 - **Ignored:** se disparó al menos 5 veces y el 20% o menos de sus sugerencias se implementaron.
 - **Noisy:** se disparó al menos 5 veces, con al menos 3 pulgares abajo, más pulgares abajo que arriba, y un pulgar abajo en al menos el 10% de sus sugerencias.
 
-### Pause ignored and noisy rules
+### Pause ignored, noisy and unused rules
 
-En los planes Teams y Enterprise, **Configuration → Pause ignored and noisy rules** pausa, una vez al día, las reglas activas del alcance que resultaron **Ignored** o **Noisy** en los últimos 30 días, incluidas las reglas escritas a mano. Muestran **Paused by Kody** con las cifras que lo respaldan. Los administradores reciben una notificación y pueden **Resume** una regla en cualquier momento; tras un resume, solo cuenta lo que señale después. Las reglas gestionadas mediante una [configuración centralizada](/es/how_to_use/code_review/configs/centralized_config) no se pausan. Está desactivado por defecto.
+En los planes Teams y Enterprise, **Configuration → Pause ignored, noisy and unused rules** pausa, una vez al día, las reglas activas del alcance que resultaron **Ignored** o **Noisy** en los últimos 30 días, incluidas las reglas escritas a mano. También pausa las reglas escritas por Kody (aprendidas de revisiones anteriores o del análisis del onboarding) que no señalaron nada durante 30 días, siempre que alguna revisión las haya enviado al modelo en ese tiempo; los 30 días nunca empiezan antes de la creación de la regla o de su último resume. Muestran **Paused by Kody** con las cifras que lo respaldan. Los administradores reciben una notificación y pueden **Resume** una regla en cualquier momento; tras un resume, solo cuenta lo que señale después. Las reglas gestionadas mediante una [configuración centralizada](/es/how_to_use/code_review/configs/centralized_config) no se pausan. Está desactivado por defecto.
 
 ## Límites de reglas
 

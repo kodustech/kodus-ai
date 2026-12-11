@@ -1,5 +1,5 @@
 import pLimit from 'p-limit';
-import { Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { LLM } from '@libs/llm/llm';
 import { timeSync } from '@libs/core/infrastructure/activity/time-sync';
 import { LLM_ENVELOPE_TAG } from '@libs/llm/log-tags';
@@ -36,6 +36,10 @@ import {
     type RuleReferenceIndex,
 } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-references';
 import { ExternalReferenceLoaderService } from '@libs/kodyRules/infrastructure/adapters/services/externalReferenceLoader.service';
+import {
+    IKodyRulesService,
+    KODY_RULES_SERVICE_TOKEN,
+} from '@libs/kodyRules/domain/contracts/kodyRules.service.contract';
 import { buildDetectorCandidates } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-detector.compiler';
 import { reviewUnitKey } from '@libs/common/utils/kody-rules/review-unit';
 import { checkClaims } from '@libs/code-review/infrastructure/agents/collaborators/claim-checker';
@@ -64,9 +68,20 @@ import {
 } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import {
     IKodyRule,
+    KodyRuleActivity,
     KodyRulesScope,
     KodyRulesType,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
+
+/**
+ * Why a finding was held back without its evidence ever being checked. The
+ * rule still fired: what the finding was worth is unknown, not nothing.
+ */
+const UNCHECKED_WITHHOLD_REASONS: ReadonlySet<string> = new Set([
+    'sandbox_unavailable',
+    'evidence_deadline',
+    'evidence_error',
+]);
 
 /**
  * Agent that validates code changes against Kody Rules (team-defined rules).
@@ -94,6 +109,14 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
         // without it — absent = external refs simply aren't inlined.
         @Optional()
         private readonly externalReferenceLoaderService?: ExternalReferenceLoaderService,
+        // Stamps which rules were evaluated and fired; the unused auto-pause
+        // reads them. Absent in evals, which build the provider by hand.
+        @Optional()
+        @Inject(KODY_RULES_SERVICE_TOKEN)
+        private readonly ruleActivityRecorder?: Pick<
+            IKodyRulesService,
+            'recordRuleActivity'
+        >,
     ) {
         super(
             permissionValidationService,
@@ -101,6 +124,35 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             documentationSearchService,
             byokErrorCounter,
         );
+    }
+
+    // Fire-and-forget: a failed stamp must never fail or slow the review.
+    private recordRuleActivity(
+        input: ReviewAgentInput,
+        activity: KodyRuleActivity,
+    ): void {
+        const organizationId = input.organizationAndTeamData?.organizationId;
+        if (
+            !this.ruleActivityRecorder ||
+            !organizationId ||
+            !activity.evaluated.length
+        )
+            return;
+        this.ruleActivityRecorder
+            .recordRuleActivity(organizationId, activity, new Date())
+            .catch((error) =>
+                this.shardLogger.warn({
+                    message: `[kody-rules] could not record rule activity for PR#${input.prNumber}`,
+                    context: this.getIdentity().name,
+                    error,
+                    metadata: {
+                        organizationId,
+                        prNumber: input.prNumber,
+                        evaluated: activity.evaluated.length,
+                        fired: activity.fired.length,
+                    },
+                }),
+            );
     }
 
     protected getIdentity(): ReviewAgentIdentity {
@@ -322,6 +374,8 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             let evidenceChecks = 0;
             let evidenceFailures = 0;
             let evidenceSkipped = 0;
+            // Rules with a finding withheld unchecked (see the reasons above).
+            const firedUnchecked = new Set<string>();
             const runJudge: RunJudge = async (shard) => {
                 const { system, user, filename, cachePrefixes, onAnswered } =
                     shard;
@@ -450,6 +504,11 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                                         });
                                     }
                                 }
+                                if (
+                                    rule?.uuid &&
+                                    UNCHECKED_WITHHOLD_REASONS.has(reason)
+                                )
+                                    firedUnchecked.add(rule.uuid);
                                 this.shardLogger.log({
                                     message:
                                         'Kody Rule candidate withheld without verified evidence',
@@ -803,6 +862,16 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             shardsRun = result.shardsRun;
             shardsErrored = result.shardsErrored;
             evidenceSkippedTotal = evidenceSkipped;
+            const evaluated = result.evaluatedRuleUuids ?? [];
+            this.recordRuleActivity(input, {
+                evaluated,
+                fired: [
+                    ...new Set([
+                        ...(result.firedRuleUuids ?? []),
+                        ...evaluated.filter((uuid) => firedUnchecked.has(uuid)),
+                    ]),
+                ],
+            });
             if (result.providerRefusal) {
                 this.shardLogger.warn({
                     message: `[kody-rules] the model provider refused PR#${input.prNumber} (${result.providerRefusal}); the remaining shards were skipped instead of called`,

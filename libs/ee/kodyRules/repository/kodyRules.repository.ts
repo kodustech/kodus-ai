@@ -10,10 +10,12 @@ import { IKodyRulesRepository } from '@libs/kodyRules/domain/contracts/kodyRules
 import { KodyRulesEntity } from '@libs/kodyRules/domain/entities/kodyRules.entity';
 import {
     IKodyRule,
+    KodyRuleActivity,
     KodyRuleCompileInput,
     IKodyRules,
     KodyRulesStatus,
     IKodyRuleIndexEntry,
+    RULE_ACTIVITY_STAMP_INTERVAL_MS,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { KodyRulesModel } from '@libs/kodyRules/infrastructure/adapters/repositories/schemas/kodyRules.model';
 import { MONGO_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
@@ -665,6 +667,40 @@ export class KodyRulesRepository implements IKodyRulesRepository {
             )
             .exec();
         return result.modifiedCount > 0;
+    }
+
+    async recordRuleActivity(
+        organizationId: string,
+        activity: KodyRuleActivity,
+        at: Date,
+    ): Promise<void> {
+        if (!activity.evaluated.length) return;
+        const since = new Date(at.getTime() - RULE_ACTIVITY_STAMP_INTERVAL_MS);
+        const $set: Record<string, Date> = {
+            'rules.$[evaluated].lastEvaluatedAt': at,
+            'rules.$[tracked].activityTrackedSince': at,
+        };
+        const arrayFilters: Record<string, unknown>[] = [
+            {
+                'evaluated.uuid': { $in: activity.evaluated },
+                'evaluated.lastEvaluatedAt': { $not: { $gte: since } },
+            },
+            {
+                'tracked.uuid': { $in: activity.evaluated },
+                'tracked.activityTrackedSince': null,
+            },
+        ];
+        // Mongo rejects an array filter the update does not use.
+        if (activity.fired.length) {
+            $set['rules.$[fired].lastFiredAt'] = at;
+            arrayFilters.push({
+                'fired.uuid': { $in: activity.fired },
+                'fired.lastFiredAt': { $not: { $gte: since } },
+            });
+        }
+        await this.kodyRulesModel
+            .updateOne({ organizationId }, { $set }, { arrayFilters })
+            .exec();
     }
 
     async updateRulesStatusByFilter(
