@@ -245,7 +245,9 @@ describe('an eligibility instruction with no verdict (#2946)', () => {
         async (cause, status, reason, line) => {
             const result = await judged({ status: 'unavailable', cause });
             expect(result.policies[0]).toMatchObject({ status, reason });
-            expect(result.reason).toContain(`\`Instruction\`: ${line}`);
+            expect(result.reason).toBe(
+                `No approval policy matched.\n- \`Instruction\`: ${line}`,
+            );
         },
     );
 
