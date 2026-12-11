@@ -142,7 +142,7 @@ describe("pull-request conditions", () => {
         render(
             <InstructionsCard agent={withEmpty} canEdit onChange={change} />,
         );
-        expect(screen.getByRole("alert")).toHaveTextContent(
+        expect(screen.getByRole("alert").textContent).toBe(
             "Condition 1 needs at least one value, or remove it.",
         );
         fireEvent.click(
@@ -169,10 +169,45 @@ describe("pull-request conditions", () => {
             />,
         );
         expect(screen.getAllByTestId("agent-pr-condition")).toHaveLength(1);
-        expect(screen.getByText("PF-")).toBeInTheDocument();
         expect(
-            screen.getByText(/All conditions must match/),
+            screen.getByRole("button", { name: "Remove PF-" }).textContent,
+        ).toBe("PF-");
+        expect(
+            screen.getByText(
+                "All conditions must match; a condition matches when any of its values does. Text matches where a word starts, ignoring case. Labels are not available on Bitbucket. Manual commands still run.",
+            ),
         ).toBeInTheDocument();
+    });
+
+    it("keeps a value typed without Enter when the field loses focus, as clicking Save does", () => {
+        const change = jest.fn();
+        const withTicket: CustomAgent = {
+            ...agent,
+            prConditions: [
+                {
+                    field: "title-or-description",
+                    operator: "contains",
+                    values: ["PF-"],
+                },
+            ],
+        };
+        render(
+            <InstructionsCard agent={withTicket} canEdit onChange={change} />,
+        );
+        const input = screen.getByPlaceholderText("e.g. PF- and press Enter");
+        fireEvent.change(input, { target: { value: "FT-" } });
+        fireEvent.blur(input);
+        expect(change).toHaveBeenCalledTimes(1);
+        expect(change.mock.calls[0][0](withTicket)).toEqual({
+            ...withTicket,
+            prConditions: [
+                {
+                    field: "title-or-description",
+                    operator: "contains",
+                    values: ["PF-", "FT-"],
+                },
+            ],
+        });
     });
 });
 

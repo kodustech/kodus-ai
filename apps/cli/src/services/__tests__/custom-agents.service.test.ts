@@ -110,15 +110,30 @@ it('sets, keeps and clears pull-request conditions (#2974)', () => {
 });
 
 it('refuses a pull-request condition it cannot match', () => {
-    for (const raw of [
-        'title contains',
-        'author contains x',
-        'label contains bug',
-        'branch is-one-of fix/',
-        'title contains ,',
-    ]) {
+    const usage =
+        'Use "<field> <operator> <value>[,<value>…]", e.g. "title-or-description contains PF-" or "label is-one-of bug,hotfix".';
+    const cases: [string, string][] = [
+        ['title contains', `Invalid --pr-condition 'title contains'. ${usage}`],
+        [
+            'author contains x',
+            "Invalid --pr-condition field 'author'. Use one of: title, description, title-or-description, branch, label.",
+        ],
+        [
+            'label contains bug',
+            "Invalid --pr-condition operator for label 'contains'. Use one of: is-one-of.",
+        ],
+        [
+            'branch is-one-of fix/',
+            "Invalid --pr-condition operator for branch 'is-one-of'. Use one of: contains, starts-with.",
+        ],
+        [
+            'title contains ,',
+            `Invalid --pr-condition 'title contains ,': no value. ${usage}`,
+        ],
+    ];
+    for (const [raw, message] of cases) {
         expect(() => applyAgentInput(agent(), { prConditions: [raw] })).toThrow(
-            /--pr-condition/,
+            expect.objectContaining({ code: 'INVALID_INPUT', message }),
         );
     }
 });

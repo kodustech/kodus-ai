@@ -82,7 +82,7 @@ describe('pull-request conditions (#2974)', () => {
         }
         expect(
             customAgentPrConditionSkipReason(pf, pr({ title: 'Upfront PDF' })),
-        ).toBeDefined();
+        ).toBe('condition 1: title contains');
     });
 
     it('says which condition was not met, without the PR text', () => {
@@ -106,7 +106,10 @@ describe('pull-request conditions (#2974)', () => {
         const ticket = pr({ title: 'PF-1 fix' });
         expect(
             customAgentSkipReason(both, { status: 'disabled' }, ticket),
-        ).toEqual({ status: 'risk-condition-not-met', reason: 'risk-disabled' });
+        ).toEqual({
+            status: 'risk-condition-not-met',
+            reason: 'risk-disabled',
+        });
         const risky = {
             status: 'assessed' as const,
             riskIdentified: true,
@@ -141,9 +144,9 @@ describe('pull-request conditions (#2974)', () => {
                 labels: [{ name: 'HotFix' }],
             }),
         ).toBeUndefined();
-        expect(
-            customAgentPrConditionSkipReason(labelled, { labels: [] }),
-        ).toBeDefined();
+        expect(customAgentPrConditionSkipReason(labelled, { labels: [] })).toBe(
+            'condition 1: label is-one-of',
+        );
     });
 
     it('matches a branch prefix with or without refs/heads/', () => {
@@ -166,7 +169,7 @@ describe('pull-request conditions (#2974)', () => {
                 fixes,
                 pr({ head: { ref: 'feature/fix/x' } }),
             ),
-        ).toBeDefined();
+        ).toBe('condition 1: branch starts-with');
     });
 
     it('leaves agents without conditions, and explicit commands, as before', () => {

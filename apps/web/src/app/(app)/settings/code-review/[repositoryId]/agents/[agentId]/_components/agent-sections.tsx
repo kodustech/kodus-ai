@@ -262,6 +262,7 @@ const PrConditionsField = ({
                             tags={condition.values}
                             disabled={!canEdit}
                             caseInsensitive
+                            commitOnBlur
                             maxTags={CUSTOM_AGENT_LIMITS.maxPrConditionValues}
                             maxLength={
                                 CUSTOM_AGENT_LIMITS.maxPrConditionValueLength
