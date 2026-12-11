@@ -1258,7 +1258,7 @@ export class SuiteEngine {
             // The cap ended it (not the shard's cap or the deadline): what the runner had not started goes back to the others.
             // Only the command's own timeout at the pull's cap counts: a runner that exited, a gate wait or a crash retry never does.
             // At the shard's own cap what it did not run goes back too: a sibling with time left takes it instead of the fresh host.
-            const returned = !ran.timedOut ? [] : budget < left ? await this.giveBackAfterCap(ctx, shard, ran, ordered) : ran.survived ? [] : await this.handBackAtShardCap(ctx, shard, ran);
+            const returned = !ran.timedOut ? await this.giveBackUnreported(ctx, shard, ran) : budget < left ? await this.giveBackAfterCap(ctx, shard, ran, ordered) : ran.survived ? [] : await this.handBackAtShardCap(ctx, shard, ran);
             shard.pullAt = undefined;
             for (const [spec, r] of ran.done) shard.done.set(spec, r);
             for (const [spec, why] of ran.missing) shard.missing.set(spec, why);
@@ -1278,6 +1278,23 @@ export class SuiteEngine {
             }
             return;
         }
+    }
+
+    /**
+     * A command that ended on its own and left specs out (no result file read for them) on a host that reported the others: they go
+     * back to the queue, each spending an attempt, and a living shard runs them in a minute, where the fresh host of 9.2 took a boot
+     * and a build (dev 2026-12-11: one spec held a green run 6 min). Past its attempts a spec stays `not_run`, for the fresh host.
+     */
+    private async giveBackUnreported(ctx: RunCtx, shard: ShardRun, ran: Ran): Promise<string[]> {
+        if (ran.survived || ran.done.size === 0 || ctx.stop.signal.aborted || this.cancelled(ctx)) return [];
+        const specs = [...ran.missing].filter(([, why]) => why === 'not_run').map(([spec]) => spec);
+        if (specs.length === 0) return [];
+        const back = (await this.d.queue!.release(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, new Date(this.d.clock.now()), specs)).requeued;
+        for (const spec of back) {
+            ran.missing.delete(spec);
+            shard.planned = shard.planned.filter((s) => s !== spec);
+        }
+        return back;
     }
 
     /**

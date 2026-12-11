@@ -285,6 +285,10 @@ fixed split but re-balances from the last timings. The engine takes the first tw
   to `queued` (any shard's pull checks first), at most twice per spec (`attempts`); past that it is `abandoned` and the
   engine reports it `infra`, for the fresh host of 9.2 as before. A shard whose runner crashed twice or whose host was lost
   gives its unfinished specs back at once (no wait for the lease) and stops pulling: a host that failed is not trusted with the rest.
+- **A spec the runner left out.** A pull whose command ended on its own, on a host that reported its other specs, but with no
+  result read for one spec, sends that spec back to the queue (`release`, spending an attempt) and keeps pulling: a living shard
+  runs it in about a minute, where the fresh host of 9.2 took a boot and a build (dev 2026-12-11: one such spec held a green
+  run 6 min past its shards). Past its attempts it stays `not_run`, for the fresh host as before (`giveBackUnreported`).
 - **Unrun specs keep their planned shard.** A spec no shard ever held (none could start) is recorded on the shard the plan gave it (`spreadOnto`, by stored durations, else size), not on shard 0, so the stored plan keeps the spread the run asked for.
 - **The spec cap** (`suite.timeout.spec`, recipe only; absent means no cap). A pull of n specs may run at most n times the cap
   (`batchCapMs`). It counts only when the command itself timed out at that cap (`DetachedOutcome` `timeout`): a runner that

@@ -360,9 +360,26 @@ describe('the dynamic spec queue in the first pass', () => {
             const w = world({ specs: { ...specs, 'a-hang.cy.ts': { ms: 10_000, pr: ['omit', 'pass'] } }, forwardDown: (_c, age) => (age < 60_000 ? ['firebase:5001'] : []) }, { queue: true, cfg: { maxShards: 1, specTimeoutMs: 20_000 } });
             await withStats(w);
             const out = await w.engine.run(request(), w.inputs(names));
-            // The fresh host of 9.2 ran it again (a stuck spec would not have had one) and it passed.
+            // It went back to the queue (a stuck spec would not have) and the shard ran it again: it passed, with no fresh host.
             expect(statusOf(out)['a-hang.cy.ts']).toBe('passed');
-            expect(w.cell.acquires.some((a) => a.shard === 62)).toBe(true);
+            expect(w.cell.acquires.some((a) => a.shard === 62)).toBe(false);
+        });
+
+        // A spec a finished command leaves out on a host that reported the others is not worth a boot and a build: a living shard
+        // runs it again, and only one that is left out on every attempt goes to the fresh host.
+        it('runs a spec the runner left out again on a living shard, and sends it to the fresh host only past its attempts', async () => {
+            const once = world({ specs: { ...specs, 'a-hang.cy.ts': { ms: 10_000, pr: ['omit', 'pass'] } } }, { queue: true, cfg: { maxShards: 1 } });
+            await withStats(once);
+            const a = await once.engine.run(request(), once.inputs(names));
+            expect(statusOf(a)['a-hang.cy.ts']).toBe('passed');
+            expect(a.firstPass.find((x) => x.spec === 'a-hang.cy.ts')?.shard).toBe(0);
+            expect(once.cell.acquires.some((x) => x.shard === 62)).toBe(false);
+
+            const always = world({ specs: { ...specs, 'a-hang.cy.ts': { ms: 10_000, pr: [...Array(QUEUE_MAX_ATTEMPTS).fill('omit'), 'pass'] } } }, { queue: true, cfg: { maxShards: 1 } });
+            await withStats(always);
+            const b = await always.engine.run(request(), always.inputs(names));
+            expect(always.cell.starts.filter((x) => x.claimId === 'claim:suite:sr-1:0' && x.specs.includes('a-hang.cy.ts'))).toHaveLength(QUEUE_MAX_ATTEMPTS);
+            expect(b.firstPass.find((x) => x.spec === 'a-hang.cy.ts')?.shard).toBe(62);
         });
 
         // Playwright runs specs in parallel: no culprit can be named, so no spec is skipped or marked; what it never reported is handed out again.
