@@ -82,6 +82,11 @@ let available = false;
                 // Repository B shares both numbers with A.
                 pr('B', 1, [suggestion('b1-1', { severity: 'low' })]),
                 pr('B', 2, []),
+                // Repository C, PR 9: one finding Kody saw implemented.
+                pr('C', 9, [
+                    suggestion('c9-1'),
+                    suggestion('c9-2', { implementationStatus: 'implemented' }),
+                ]),
             ] as any[]);
             repository = new PullRequestsRepository(model as any);
         }, 30_000);
@@ -156,6 +161,26 @@ let available = false;
             expect(found[0].suggestions.map((s) => s.id).sort()).toEqual([
                 'a1-1',
                 'a1-2',
+            ]);
+        });
+
+        // The approval hold counts an implemented finding as closed.
+        it('returns each delivered suggestion with its implementation status', async () => {
+            const [found] =
+                await repository.findPullRequestsWithDeliveredSuggestions(
+                    ORG,
+                    [9],
+                    'open',
+                    [{ repositoryId: 'C', number: 9 }],
+                );
+
+            expect(
+                found.suggestions
+                    .map((s) => [s.id, s.implementationStatus])
+                    .sort(),
+            ).toEqual([
+                ['c9-1', 'not_implemented'],
+                ['c9-2', 'implemented'],
             ]);
         });
 
