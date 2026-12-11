@@ -104,7 +104,7 @@ jobs:
                   fi
                   exit "$failed"
 
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
               with:
                   persist-credentials: false
 
@@ -144,11 +144,11 @@ jobs:
             run:
                 working-directory: apps/runtime-cell
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
               with:
                   persist-credentials: false
 
-            - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+            - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
               with:
                   go-version-file: apps/runtime-cell/go.mod
                   cache: false # a release is built from a clean cache
@@ -179,7 +179,7 @@ jobs:
             # signature is added by the job `sign`.
 
             - name: SBOM (SPDX) of the Go module
-              uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+              uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
               with:
                   path: apps/runtime-cell
                   format: spdx-json
@@ -216,11 +216,11 @@ jobs:
             run:
                 working-directory: apps/runtime-cell
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
               with:
                   persist-credentials: false
 
-            - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+            - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
               with:
                   go-version-file: apps/runtime-cell/go.mod
                   cache: false
@@ -282,7 +282,7 @@ jobs:
             TAG: ${{ needs.meta.outputs.image_tag }}
             ECR_REPOSITORY: ${{ vars.RUNTIME_BUILDER_ECR_REPOSITORY }}
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
               with:
                   persist-credentials: false
 
@@ -308,7 +308,7 @@ jobs:
 
             - name: Log in to ECR
               id: ecr
-              uses: aws-actions/amazon-ecr-login@19d944daaa35f0fa1d3f7f8af1d3f2e5de25c5b7 # v2.1.4 (MIT)
+              uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.1.4 (MIT)
 
             - name: Mask the ECR registry
               env:
@@ -374,7 +374,7 @@ jobs:
                       fi
                   done
 
-            - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+            - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
             - name: Sign the digest in both registries
               env:
@@ -432,7 +432,7 @@ jobs:
             TAG: ${{ needs.meta.outputs.image_tag }}
             ECR_REPOSITORY: ${{ vars.RUNTIME_CELL_ECR_REPOSITORY }}
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
               with:
                   persist-credentials: false
 
@@ -449,7 +449,7 @@ jobs:
 
             - name: Log in to ECR
               id: ecr
-              uses: aws-actions/amazon-ecr-login@19d944daaa35f0fa1d3f7f8af1d3f2e5de25c5b7 # v2.1.4 (MIT)
+              uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.1.4 (MIT)
 
             # The registry host carries the account id; this repository's logs
             # are public. Masked values never leave the job as outputs, so the
@@ -520,7 +520,7 @@ jobs:
                       fi
                   done
 
-            - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+            - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
             # Keyless: the signature binds the digest to this workflow's OIDC
             # identity; a signature lives next to the image, so each registry
@@ -592,7 +592,7 @@ jobs:
         env:
             TAG: ${{ needs.meta.outputs.image_tag }}
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
               with:
                   persist-credentials: false
 
@@ -633,7 +633,7 @@ jobs:
                   echo "digest=$digest" >> "$GITHUB_OUTPUT"
                   echo "manifest=$(cat kit-out/kit/DIGEST)" >> "$GITHUB_OUTPUT"
 
-            - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+            - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
             - name: Sign the digest
               env:

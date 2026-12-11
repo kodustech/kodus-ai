@@ -130,7 +130,7 @@ jobs:
 
             - name: Get infra repo token (GitHub App)
               id: infra_token
-              uses: actions/create-github-app-token@5d869da34e18e7287c1daad50e0b8ea0f506ce69 # v1.11.0
+              uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
               with:
                   app-id: ${{ vars.INFRA_GITHUB_APP_ID }}
                   private-key: ${{ secrets.INFRA_GITHUB_APP_PRIVATE_KEY }}
@@ -143,7 +143,7 @@ jobs:
                     https://api.github.com/repos/kodustech/kodus-infra | jq '{full_name, permissions}'
 
             - name: Checkout code
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
             - name: Configure AWS Credentials (OIDC)
               uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
@@ -153,7 +153,7 @@ jobs:
 
             - name: Login to Amazon ECR
               id: login-ecr
-              uses: aws-actions/amazon-ecr-login@19d944daaa35f0fa1d3f7f8af1d3f2e5de25c5b7 # v2.1.4
+              uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
 
             - name: Mask ECR registry
               run: echo "::add-mask::${{ steps.login-ecr.outputs.registry }}"
@@ -169,7 +169,7 @@ jobs:
             # Cache push/pull target. Images go to ECR; the buildx layer
             # cache lives in GHCR (durable, no 10GB GHA eviction).
             - name: Login to GitHub Container Registry (build cache)
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -323,46 +323,46 @@ jobs:
             # distinct category. (v3 silently combined them; v4 requires
             # one upload per category.)
             - name: Upload Trivy SARIF — api
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
               with:
                   sarif_file: trivy-api.sarif
                   category: trivy-prod-api
 
             - name: Upload Trivy SARIF — webhooks
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
               with:
                   sarif_file: trivy-webhooks.sarif
                   category: trivy-prod-webhooks
 
             - name: Upload Trivy SARIF — worker
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
               with:
                   sarif_file: trivy-worker.sarif
                   category: trivy-prod-worker
 
             - name: Upload Trivy SARIF — runtime-hub
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
               with:
                   sarif_file: trivy-runtime-hub.sarif
                   category: trivy-prod-runtime-hub
 
             - name: Upload Trivy SARIF — runtime-worker
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
               with:
                   sarif_file: trivy-runtime-worker.sarif
                   category: trivy-prod-runtime-worker
 
             - name: Upload Trivy SARIF — runtime-fleet
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
               with:
                   sarif_file: trivy-runtime-fleet.sarif
                   category: trivy-prod-runtime-fleet
 
             - name: Checkout infra repo
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
               with:
                   repository: ${{ env.INFRA_REPO }}
                   ref: ${{ env.INFRA_BASE_BRANCH }}
@@ -438,7 +438,7 @@ jobs:
             # worker first, kodus-infra runtime-control-plane README step 5).
             - name: Checkout infra repo (runtime)
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
               with:
                   repository: ${{ env.INFRA_REPO }}
                   ref: ${{ env.INFRA_BASE_BRANCH }}
@@ -560,7 +560,7 @@ jobs:
             contents: write
         steps:
             - name: Checkout code
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
               with:
                   fetch-depth: 0
 

@@ -68,7 +68,7 @@ jobs:
 
         steps:
             - name: Checkout code
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
             - name: Validate required secrets
               run: |
@@ -97,7 +97,7 @@ jobs:
 
             - name: Get infra repo token (GitHub App)
               id: infra_token
-              uses: actions/create-github-app-token@5d869da34e18e7287c1daad50e0b8ea0f506ce69 # v1.11.0
+              uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
               with:
                   app-id: ${{ vars.INFRA_GITHUB_APP_ID }}
                   private-key: ${{ secrets.INFRA_GITHUB_APP_PRIVATE_KEY }}
@@ -112,7 +112,7 @@ jobs:
 
             - name: Login to Amazon ECR
               id: login-ecr
-              uses: aws-actions/amazon-ecr-login@19d944daaa35f0fa1d3f7f8af1d3f2e5de25c5b7 # v2.1.4
+              uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
 
             - name: Mask ECR registry
               run: echo "::add-mask::${{ steps.login-ecr.outputs.registry }}"
@@ -128,7 +128,7 @@ jobs:
             # Cache push/pull target. Images go to ECR; the buildx layer
             # cache lives in GHCR (durable, no 10GB GHA eviction).
             - name: Login to GitHub Container Registry (build cache)
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -215,25 +215,25 @@ jobs:
             # CodeQL Action v4 rejects multiple SARIF runs sharing a
             # category — one upload step per image with its own category.
             - name: Upload Trivy SARIF — api
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
               with:
                   sarif_file: trivy-api.sarif
                   category: trivy-qa-api
 
             - name: Upload Trivy SARIF — webhooks
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
               with:
                   sarif_file: trivy-webhooks.sarif
                   category: trivy-qa-webhooks
 
             - name: Upload Trivy SARIF — worker
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
               with:
                   sarif_file: trivy-worker.sarif
                   category: trivy-qa-worker
 
             - name: Checkout infra repo
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
               with:
                   repository: ${{ env.INFRA_REPO }}
                   ref: ${{ env.INFRA_BASE_BRANCH }}
@@ -422,8 +422,8 @@ jobs:
         outputs:
             engine: ${{ steps.filter.outputs.engine }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-            - uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+            - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
               id: filter
               with:
                   filters: |
@@ -467,7 +467,7 @@ jobs:
         permissions:
             contents: read
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
             - uses: ./.github/actions/discord-notify
               with:
                   webhook: ${{ secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK }}
