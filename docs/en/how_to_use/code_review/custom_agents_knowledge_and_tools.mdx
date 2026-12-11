@@ -80,7 +80,7 @@ Spec-driven teams keep the contract of each change in the repository, next to th
 Link the folder as a **spec** instead: on the agent's page, **Add by path** → **Spec (one per pull request)**, then a folder or pattern such as `openspec/changes/**` or `specs`.
 
 - Nothing under it is loaded into the prompt. The agent finds the spec of the change this pull request implements, opens it with `readFile`, and quotes the requirement it applies.
-- A spec counts only for a pull request that adds or edits it (in any round), or whose title or description names it: by its path, by its change folder (`openspec/changes/add-refunds`), or by a file in that folder (`openspec/changes/add-refunds/proposal.md`). Every other change's spec, archived or not, is not a source: naming `openspec/changes` or `openspec/changes/archive` names no change.
+- A spec counts only for a pull request that adds or edits it (in any round), or whose title or description names it: by its path, by its change folder (`openspec/changes/add-refunds`), or by a file in that folder (`openspec/changes/add-refunds/proposal.md`), written as a path or as a link to it on the provider. Every other change's spec, archived or not, is not a source: naming `openspec/changes` or `openspec/changes/archive` names no change.
 - Kodus checks the quote word for word against the lines the agent read in that review. A quote of a spec the agent didn't open, or of lines it didn't read, is dropped.
 - Only Markdown and text files count (`.md`, `.mdx`, `.markdown`, `.txt`, `.rst`, `.adoc`).
 - Specs are for custom agents in the reviewed repository: never the main review, and never another repository. The pattern starts with a folder name (`**/*.md` is refused). Up to 10 per agent; a spec costs no doc budget.

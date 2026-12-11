@@ -120,6 +120,62 @@ describe('a spec belongs to the pull request', () => {
         ).toBe(true);
     });
 
+    it('when a link in its description points at its change, whatever the provider', () => {
+        for (const link of [
+            'https://github.com/acme/refunds/blob/main/openspec/changes/add-refunds/proposal.md',
+            'https://github.com/acme/refunds/tree/feat/refunds/openspec/changes/add-refunds',
+            'https://gitlab.example.test/acme/refunds/-/blob/main/openspec/changes/add-refunds/tasks.md',
+            'https://bitbucket.example.test/acme/refunds/src/3f2a1b0/openspec/changes/add-refunds/proposal.md',
+            'https://bitbucket.example.test/projects/AC/repos/refunds/browse/openspec/changes/add-refunds/proposal.md?at=refs%2Fheads%2Fmain',
+            'https://dev.azure.example.test/acme/refunds/_git/refunds?path=%2Fopenspec%2Fchanges%2Fadd-refunds%2Fproposal.md&version=GBmain',
+            'https://forgejo.example.test/acme/refunds/src/branch/main/openspec/changes/add-refunds/proposal.md',
+        ]) {
+            expect(
+                specBelongsToPullRequest(
+                    SPEC,
+                    OPENSPEC,
+                    pr([], `Implements [the proposal](${link}#L3).`),
+                ),
+            ).toBe(true);
+        }
+    });
+
+    it('not when a link points at another change or at the archive folder', () => {
+        expect(
+            specBelongsToPullRequest(
+                SPEC,
+                OPENSPEC,
+                pr(
+                    [],
+                    'https://github.com/acme/refunds/blob/main/openspec/changes/add-refunds-v2/proposal.md',
+                ),
+            ),
+        ).toBe(false);
+        expect(
+            specBelongsToPullRequest(
+                'openspec/changes/archive/2026-06-10-add-ledger/specs/ledger/spec.md',
+                OPENSPEC,
+                pr(
+                    [],
+                    'https://github.com/acme/refunds/tree/main/openspec/changes/archive',
+                ),
+            ),
+        ).toBe(false);
+    });
+
+    it('reads the rest of the description when a link does not decode', () => {
+        expect(
+            specBelongsToPullRequest(
+                SPEC,
+                OPENSPEC,
+                pr(
+                    [],
+                    'Broken https://example.test/%E0%A4%A link; implements openspec/changes/add-refunds',
+                ),
+            ),
+        ).toBe(true);
+    });
+
     it('not when it only shares the pattern with a changed file', () => {
         expect(
             specBelongsToPullRequest(

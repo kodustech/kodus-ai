@@ -43,6 +43,15 @@ export const SPEC_GLOB_CHAR = /[*?[\]{}]|[!+@]\(|^!/;
 /** Characters a path is written with; anything else ends one in prose. */
 const PATH_CHAR = 'A-Za-z0-9_.\\-/';
 
+/** Characters of a web link in prose: it ends at a space, a quote or a
+ *  bracket (`[proposal](https://…)`). */
+const LINK_CHAR = '[^\\s<>"\'`()[\\]]';
+
+/** A web link to a file or folder: whatever a provider puts before the
+ *  repository path (`blob/<ref>/`, `-/blob/<ref>/`, `src/<ref>/`,
+ *  `browse/`, `?path=/`) ends with a `/`. */
+const LINK = new RegExp(`https?://${LINK_CHAR}+`, 'g');
+
 /** OpenSpec's folder of finished changes, under the changes folder. */
 const SPEC_ARCHIVE_FOLDER = 'archive';
 
@@ -90,9 +99,10 @@ export function matchingSpecPattern(
  * A spec counts only for the pull request it belongs to: one the pull
  * request changes (any round, ignored files included), or one its title or
  * description names, by the file's path or a folder of it below the pattern's
- * literal prefix (`openspec/changes/add-refunds`). A file path names its own
- * folder too (`openspec/changes/add-refunds/proposal.md`), and no folder
- * above it: `openspec/changes/archive/<one-change>` does not name `archive`.
+ * literal prefix (`openspec/changes/add-refunds`), written as a path or in a
+ * web link to it. A file path names its own folder too
+ * (`openspec/changes/add-refunds/proposal.md`), and no folder above it:
+ * `openspec/changes/archive/<one-change>` does not name `archive`.
  * A folder named `archive` holds changes and is not one, so naming it names
  * no spec. Another change's spec, or an archived one, the pull request
  * neither changes nor names does not count, however word for word the quote
@@ -108,7 +118,7 @@ export function specBelongsToPullRequest(
     if (pullRequest.files.some((changed) => stripLeading(changed) === f)) {
         return true;
     }
-    const text = (pullRequest.text ?? '').replace(
+    const text = decodeLinks(pullRequest.text ?? '').replace(
         new RegExp(`(^|[^${PATH_CHAR}])\\./+`, 'g'),
         '$1',
     );
@@ -123,9 +133,21 @@ export function specBelongsToPullRequest(
     }
     return named.some((path) =>
         new RegExp(
-            `(?<![${PATH_CHAR}])${escapeRegExp(path)}(?:/+${FILE_SEGMENT})?(?![A-Za-z0-9_\\-])(?!\\.[A-Za-z0-9])(?!/+\\.?[A-Za-z0-9_\\-])`,
+            `(?:(?<![${PATH_CHAR}])|(?<=https?://${LINK_CHAR}*/))${escapeRegExp(path)}(?:/+${FILE_SEGMENT})?(?![A-Za-z0-9_\\-])(?!\\.[A-Za-z0-9])(?!/+\\.?[A-Za-z0-9_\\-])`,
         ).test(text),
     );
+}
+
+/** Each web link decoded: Azure Repos writes the path as `?path=%2F…`. A
+ *  link that does not decode stays as written. */
+function decodeLinks(text: string): string {
+    return text.replace(LINK, (link) => {
+        try {
+            return decodeURIComponent(link);
+        } catch {
+            return link;
+        }
+    });
 }
 
 function escapeRegExp(value: string): string {
