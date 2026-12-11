@@ -30,12 +30,19 @@ import { reviewsOnlyIgnoredFiles } from '@libs/code-review/infrastructure/agents
 import {
     approvalPolicyForPlatform,
     approvalPolicyFromConfig,
+    UNCONFIRMED_APPROVAL_REASON,
+    type UnconfirmedApproval,
 } from '@libs/code-review/domain/approval/approval-decision';
 import {
     COMMENT_MANAGER_SERVICE_TOKEN,
     ICommentManagerService,
 } from '@libs/code-review/domain/contracts/CommentManagerService.contract';
 import { Inject } from '@nestjs/common';
+
+type ApprovalAttempt = {
+    approved: boolean;
+    unconfirmed?: Exclude<UnconfirmedApproval, 'unknown'>;
+};
 
 @Injectable()
 export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -216,7 +223,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
             approvalPolicy.sensitivePaths?.length
         );
         const approvalAttemptAt = new Date().toISOString();
-        const approved = await this.approvePullRequest(
+        const { approved, unconfirmed } = await this.approvePullRequest(
             codeReviewConfig.pullRequestApprovalActive &&
                 !context.onlyCustomAgent &&
                 !reviewsOnlyIgnoredFiles(context),
@@ -282,7 +289,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
 
         if (!approved && context.approvalDecision?.kind === 'approve') {
             const reason =
-                'Automatic approval could not be confirmed. Run a new review if the PR changed.';
+                UNCONFIRMED_APPROVAL_REASON[unconfirmed ?? 'unknown'];
             context = this.updateContext(context, (draft) => {
                 draft.approvalDecision = {
                     ...context.approvalDecision,
@@ -528,10 +535,10 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         reviewHasFailures: boolean,
         approvalDecision?: ApprovalDecision,
         requiresConditionalDecision = false,
-    ): Promise<boolean> {
+    ): Promise<ApprovalAttempt> {
         try {
             if (!pullRequestApprovalActive || lineCommentsLength > 0) {
-                return false;
+                return { approved: false };
             }
 
             if (requiresConditionalDecision && !approvalDecision) {
@@ -539,7 +546,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     message: `Holding auto-approval for PR#${prNumber}: conditional decision is unavailable`,
                     context: this.stageName,
                 });
-                return false;
+                return { approved: false };
             }
 
             if (approvalDecision && approvalDecision.kind !== 'approve') {
@@ -547,7 +554,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     message: `Holding auto-approval for PR#${prNumber}: ${approvalDecision.reason}`,
                     context: this.stageName,
                 });
-                return false;
+                return { approved: false };
             }
 
             // Any failure (critical or partial) means we couldn't fully
@@ -565,7 +572,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                         repository,
                     },
                 });
-                return false;
+                return { approved: false };
             }
 
             const status =
@@ -581,7 +588,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     metadata: { currentStatus: status, prNumber, repository },
                     context: this.stageName,
                 });
-                return false;
+                return { approved: false, unconfirmed: 'already-approved' };
             }
 
             if (approvalDecision?.reviewedHeadSha) {
@@ -595,14 +602,17 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                             : {}),
                     },
                 );
+                // No snapshot to compare is unknown, not "the PR changed".
+                if (!current?.head?.sha || !current?.base?.sha)
+                    return { approved: false };
                 if (
-                    current?.head?.sha !== approvalDecision.reviewedHeadSha ||
-                    current?.base?.sha !== approvalDecision.reviewedBaseSha ||
+                    current.head.sha !== approvalDecision.reviewedHeadSha ||
+                    current.base.sha !== approvalDecision.reviewedBaseSha ||
                     (approvalDecision.reviewedMetadataKey &&
                         approvalPrMetadataKey(current) !==
                             approvalDecision.reviewedMetadataKey)
                 )
-                    return false;
+                    return { approved: false, unconfirmed: 'pr-changed' };
             }
 
             const message =
@@ -616,22 +626,56 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                 context: this.stageName,
             });
 
-            await this.codeManagementService.approvePullRequest({
-                organizationAndTeamData,
-                prNumber,
-                repository,
-                ...(approvalDecision?.reviewedHeadSha
-                    ? { headSha: approvalDecision.reviewedHeadSha }
-                    : {}),
-            });
-            return true;
+            let result: unknown;
+            let threw = false;
+            try {
+                result = await this.codeManagementService.approvePullRequest({
+                    organizationAndTeamData,
+                    prNumber,
+                    repository,
+                    ...(approvalDecision?.reviewedHeadSha
+                        ? { headSha: approvalDecision.reviewedHeadSha }
+                        : {}),
+                });
+            } catch (error) {
+                threw = true;
+                this.logger.error({
+                    message: `Error approving PR#${prNumber}`,
+                    error,
+                    context: this.stageName,
+                });
+            }
+            // The host is the source of truth: an adapter may swallow a
+            // refusal (Bitbucket and Azure return null) and a call that threw
+            // may have gone through. Only a read that shows no approval says
+            // refused. A call that did not throw is retried once on a failed
+            // read, so a rate limit does not turn a landed approval into a hold.
+            const readStatus = () =>
+                this.codeManagementService
+                    .getReviewStatusByPullRequest({
+                        organizationAndTeamData,
+                        prNumber,
+                        repository,
+                    })
+                    .catch(() => undefined);
+            let after = await readStatus();
+            if (!after && !threw) after = await readStatus();
+            if (after === PullRequestReviewState.APPROVED)
+                return { approved: true };
+            if (after)
+                return { approved: false, unconfirmed: 'provider-refused' };
+            // The read failed: a call that returned something and did not throw
+            // is as good as before; a swallowed null or a throw stays unknown.
+            return !threw && result !== null
+                ? { approved: true }
+                : { approved: false };
         } catch (error) {
             this.logger.error({
                 message: `Error approving PR#${prNumber}`,
                 error,
                 context: this.stageName,
             });
-            return false;
+            return { approved: false };
         }
     }
 

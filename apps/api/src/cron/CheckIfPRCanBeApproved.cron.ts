@@ -74,6 +74,7 @@ import {
     approvalPolicyFromConfig,
     approvalRiskFromShared,
     evaluateReviewedHeadApproval,
+    UNCONFIRMED_APPROVAL_REASON,
     type ApprovalDecision,
 } from '@libs/code-review/domain/approval/approval-decision';
 import {
@@ -1514,9 +1515,14 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 FINAL_PROVIDER_TIMEOUT_MS,
                 'policy PR snapshot',
             );
+            // A read that returned nothing is unknown, not "the PR changed".
+            if (!live?.head?.sha || !live?.base?.sha)
+                return hold(
+                    'Kody could not read the current PR from the Git provider.',
+                );
             if (
-                live?.head?.sha !== reviewed.reviewedHeadSha ||
-                live?.base?.sha !== reviewed.reviewedBaseSha ||
+                live.head.sha !== reviewed.reviewedHeadSha ||
+                live.base.sha !== reviewed.reviewedBaseSha ||
                 this.getLastAnalyzedCommitSha(data.lastAnalyzedCommit) !==
                     reviewed.reviewedHeadSha
             )
@@ -1653,25 +1659,64 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 FINAL_PROVIDER_TIMEOUT_MS,
                 'policy final snapshot',
             );
+            // A read that returned nothing is unknown, not "the PR changed".
+            if (!finalPr?.head?.sha || !finalPr?.base?.sha)
+                return hold(
+                    'Kody could not read the current PR from the Git provider.',
+                );
             if (
-                finalPr?.head?.sha !== decision.reviewedHeadSha ||
-                finalPr?.base?.sha !== decision.reviewedBaseSha ||
+                finalPr.head.sha !== decision.reviewedHeadSha ||
+                finalPr.base.sha !== decision.reviewedBaseSha ||
                 approvalPrMetadataKey(finalPr) !== decision.reviewedMetadataKey
             )
                 return hold(
                     'The PR changed while approval conditions were evaluated.',
                 );
             const approvalAttemptAt = new Date().toISOString();
-            await this.codeManagementService.approvePullRequest(
-                { ...request, headSha: decision.reviewedHeadSha },
-                platformType,
-            );
-            if (
-                (await this.codeManagementService.getReviewStatusByPullRequest(
-                    request,
-                )) !== PullRequestReviewState.APPROVED
-            )
-                return hold('The provider did not confirm automatic approval.');
+            let approveResult: unknown;
+            let approveThrew = false;
+            try {
+                approveResult =
+                    await this.codeManagementService.approvePullRequest(
+                        { ...request, headSha: decision.reviewedHeadSha },
+                        platformType,
+                    );
+            } catch (error) {
+                approveThrew = true;
+                this.logger.warn({
+                    message: 'The provider refused the automatic approval',
+                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    error,
+                    metadata: {
+                        organizationAndTeamData,
+                        repositoryId: pr.repository.id,
+                        prNumber: pr.number,
+                    },
+                });
+            }
+            // The host decides, after a clean call and after a throw alike (a
+            // call that threw may have landed, and adapters that swallow a
+            // refusal return null). Later passes stop at "already approved",
+            // so a hold written because this read failed would never be
+            // corrected: retry a failed read once, and keep the approval seen.
+            const readStatus = () =>
+                this.codeManagementService
+                    .getReviewStatusByPullRequest(request)
+                    .catch(() => undefined);
+            let confirmed = await readStatus();
+            if (!confirmed) confirmed = await readStatus();
+            if (confirmed && confirmed !== PullRequestReviewState.APPROVED)
+                return hold(
+                    UNCONFIRMED_APPROVAL_REASON['provider-refused-retry'],
+                );
+            // Still unreadable: a clean call stays approved; a throw or a
+            // swallowed null stays unconfirmed.
+            if (!confirmed && (approveThrew || approveResult === null))
+                return hold(
+                    approveThrew
+                        ? UNCONFIRMED_APPROVAL_REASON['unknown']
+                        : 'The provider did not confirm automatic approval.',
+                );
             await record(decision);
             await this.postConditionalApprovalReason(
                 request,

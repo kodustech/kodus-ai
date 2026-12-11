@@ -19,6 +19,10 @@ import type { RiskAssessmentResult } from '../risk/risk-assessment';
 export interface PrDecisionView {
     executionId: string;
     reviewedAt?: string;
+    /** The commit this decision was made for, when the run recorded it. */
+    reviewedHeadSha?: string;
+    /** The PR's head now, read from the Git provider; absent when it could not be read. */
+    currentHeadSha?: string;
     /** False when a newer run stored no decision, so this one is the last known. */
     isLatestRun?: boolean;
     /** A review of this PR is running now and has not stored its decision yet. */
@@ -201,5 +205,10 @@ export function projectPrDecision(execution: {
             view.risk.reason = text(risk.reason);
         }
     }
+    // The decision's own commit, else the one the risk assessment read.
+    view.reviewedHeadSha =
+        text(stored?.reviewedHeadSha) ??
+        text(data.approvalDecision?.reviewedHeadSha) ??
+        view.risk?.reviewedHeadSha;
     return view;
 }

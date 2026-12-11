@@ -212,3 +212,44 @@ it("says both that a review runs and that the decision is from an earlier review
     expect(screen.getByText(/From an earlier review/)).toBeInTheDocument();
     expect(screen.queryByText(/decision of the previous one/)).not.toBeInTheDocument();
 });
+
+describe("a decision made for another commit", () => {
+    const held: PullRequestDecision = {
+        ...base,
+        reviewedHeadSha: "aaaaaaa1111",
+        decision: { kind: "hold", reason: "Held." },
+    };
+
+    it("says which commit it is for and where the PR is now", () => {
+        renderCard({ ...held, currentHeadSha: "bbbbbbb2222" });
+        expect(
+            screen.getByText(/This decision is for commit aaaaaaa\./),
+        ).toHaveTextContent(
+            "This decision is for commit aaaaaaa. The PR is now at bbbbbbb. Run a new review to update it.",
+        );
+    });
+
+    it("promises the update only while a review is running", () => {
+        renderCard({
+            ...held,
+            currentHeadSha: "bbbbbbb2222",
+            reviewInProgress: true,
+        });
+        expect(
+            screen.getByText(/This decision is for commit aaaaaaa\./),
+        ).toHaveTextContent("A new review will update it.");
+    });
+
+    it("says nothing when the commits match or one is unknown", () => {
+        renderCard({ ...held, currentHeadSha: "aaaaaaa1111" });
+        expect(screen.queryByText(/This decision is for commit/)).toBeNull();
+        renderCard(held);
+        expect(screen.queryByText(/This decision is for commit/)).toBeNull();
+        renderCard({
+            ...held,
+            reviewedHeadSha: undefined,
+            currentHeadSha: "bbbbbbb2222",
+        });
+        expect(screen.queryByText(/This decision is for commit/)).toBeNull();
+    });
+});

@@ -217,3 +217,46 @@ describe('the approval check re-deciding on the same run', () => {
         expect(currentApprovalDecision(null)).toBeUndefined();
     });
 });
+
+describe('reviewedHeadSha', () => {
+    const hold = { kind: 'hold', reason: 'Held.' };
+
+    it('is the commit the decision was made for', () => {
+        expect(
+            projectPrDecision(
+                execution({
+                    approvalDecision: { ...hold, reviewedHeadSha: 'aaa111' },
+                    riskAssessment: {
+                        status: 'assessed',
+                        riskIdentified: false,
+                        reason: 'Fine.',
+                        snapshot: { headSha: 'bbb222' },
+                    },
+                }),
+            ).reviewedHeadSha,
+        ).toBe('aaa111');
+    });
+
+    it('falls back to the commit the risk assessment read', () => {
+        expect(
+            projectPrDecision(
+                execution({
+                    approvalDecision: hold,
+                    riskAssessment: {
+                        status: 'assessed',
+                        riskIdentified: false,
+                        reason: 'Fine.',
+                        snapshot: { headSha: 'bbb222' },
+                    },
+                }),
+            ).reviewedHeadSha,
+        ).toBe('bbb222');
+    });
+
+    it('is absent for runs that recorded neither', () => {
+        expect(
+            projectPrDecision(execution({ approvalDecision: hold }))
+                .reviewedHeadSha,
+        ).toBeUndefined();
+    });
+});

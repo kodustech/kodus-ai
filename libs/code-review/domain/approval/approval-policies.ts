@@ -22,6 +22,7 @@ export type PolicyReason =
     | 'matched'
     | 'disabled'
     | 'global-veto'
+    | 'unjudged'
     | 'labels-mismatch'
     | 'labels-unavailable'
     | 'author-mismatch'
@@ -118,6 +119,7 @@ export const policyReasonText: Record<PolicyReason, string> = {
     'matched': 'Matched.',
     'disabled': 'Disabled.',
     'global-veto': 'Approval requirements were not met.',
+    'unjudged': 'Not checked: approval stopped before policies were evaluated.',
     'labels-mismatch': 'Required labels did not match.',
     'labels-unavailable': 'PR labels could not be verified.',
     'author-mismatch': 'The PR author did not match.',
@@ -197,6 +199,22 @@ async function fixedConditions(
         : undefined;
 }
 
+/**
+ * The rows for a hold that stopped before any policy was judged (a risk veto,
+ * a changed PR): enabled policies were not evaluated, disabled ones are off.
+ */
+export function policyResultsNotEvaluated(
+    policies: ReadonlyArray<{ id: string; name: string; enabled: boolean }>,
+    reason: 'global-veto' | 'unjudged' = 'global-veto',
+): ApprovalPolicyResult[] {
+    return policies.map((policy) => ({
+        policyId: policy.id,
+        policyName: policy.name,
+        status: policy.enabled ? 'not-evaluated' : 'disabled',
+        reason: policy.enabled ? reason : 'disabled',
+    }));
+}
+
 export async function evaluateApprovalPolicies(
     input: ApprovalPolicyInput,
 ): Promise<ApprovalDecision & { policies: ApprovalPolicyResult[] }> {
@@ -210,12 +228,7 @@ export async function evaluateApprovalPolicies(
             policies: [],
         };
     }
-    const results: ApprovalPolicyResult[] = policies.map((policy) => ({
-        policyId: policy.id,
-        policyName: policy.name,
-        status: policy.enabled ? 'not-evaluated' : 'disabled',
-        reason: policy.enabled ? 'global-veto' : 'disabled',
-    }));
+    const results = policyResultsNotEvaluated(policies);
     const hold = (reason: string) => ({
         kind: 'hold' as const,
         reason,

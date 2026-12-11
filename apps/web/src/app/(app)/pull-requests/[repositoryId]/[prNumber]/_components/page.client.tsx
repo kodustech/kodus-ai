@@ -695,6 +695,7 @@ function ReviewLayout({
                             <DecisionCard
                                 repositoryId={repositoryId}
                                 prNumber={prNumber}
+                                repositoryName={repositoryName?.split("/").pop()}
                             />
 
                             {activeTab === "review" && (

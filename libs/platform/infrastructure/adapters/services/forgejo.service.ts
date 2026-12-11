@@ -3186,8 +3186,11 @@ export class ForgejoService implements Omit<
 
             const client = this.createForgejoClient(authDetail);
 
+            // A 4xx/5xx must throw: without it the result carries no data and
+            // the caller takes the call for an approval that landed.
             const result = await repoCreatePullReview({
                 client,
+                throwOnError: true,
                 path: {
                     owner: repoInfo.owner,
                     repo: repoInfo.repo,
@@ -3692,6 +3695,8 @@ export class ForgejoService implements Omit<
                 async (page, limit) => {
                     const result = await repoListPullReviews({
                         client,
+                        // A 429/5xx must read as unknown (null), not as an empty list.
+                        throwOnError: true,
                         path: {
                             owner: repoInfo.owner,
                             repo: repoInfo.repo,
@@ -3706,7 +3711,7 @@ export class ForgejoService implements Omit<
             // Kody's own state: the token user's reviews that still count. A
             // human's approval is not Kody's, and a later comment review does
             // not undo an approval on Forgejo.
-            const me = await userGetCurrent({ client });
+            const me = await userGetCurrent({ client, throwOnError: true });
             if (!me.data?.id) return null;
             const own = reviews.filter(
                 (review) => review.user?.id === me.data.id && !review.dismissed,

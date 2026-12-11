@@ -412,15 +412,23 @@ export const usePullRequestDecision = (
     repositoryId: string | undefined,
     prNumber: number | undefined,
     teamId: string | undefined,
+    repositoryName?: string,
 ) =>
     useQuery({
-        queryKey: ["pull-request-decision", repositoryId, prNumber, teamId],
+        queryKey: [
+            "pull-request-decision",
+            repositoryId,
+            prNumber,
+            teamId,
+            repositoryName,
+        ],
         queryFn: () =>
             axiosAuthorized.fetcher<PullRequestDecisionResponse>(
                 PULL_REQUEST_API.GET_DECISION({
                     repositoryId: repositoryId!,
                     prNumber: prNumber!,
                     teamId: teamId!,
+                    repositoryName,
                 }),
             ),
         // A review that finishes while the page is open changes the decision;
