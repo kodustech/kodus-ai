@@ -2158,6 +2158,7 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
         // its plain list.
         const byReason = new Map<string, string[]>();
         const seen = new Set<string>();
+        const partly = new Map<string, { skipped: number; of: number }>();
         const skipWarnings = (reviewWarnings ?? [])
             .filter((warning) => warning?.kind === 'RULE_CONTEXT_UNAVAILABLE')
             .sort(
@@ -2170,6 +2171,8 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
                 const trimmed = title?.trim();
                 if (!trimmed || seen.has(trimmed)) continue;
                 seen.add(trimmed);
+                const files = warning.ruleSkippedFiles?.[title];
+                if (files) partly.set(trimmed, files);
                 const group = byReason.get(warning.reason) ?? [];
                 group.push(trimmed);
                 byReason.set(warning.reason, group);
@@ -2196,10 +2199,22 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
             ...english?.skippedRulesCauses,
             ...translation?.skippedRulesCauses,
         };
+        // The count only: which files is for the app, not the PR.
+        const partlyTemplate =
+            translation?.skippedRulesPartly ?? english?.skippedRulesPartly;
+        const line = (title: string) => {
+            const files = partly.get(title);
+            return files && partlyTemplate
+                ? `- ${partlyTemplate
+                      .replace(/\{\{title\}\}/g, title)
+                      .replace(/\{\{skipped\}\}/g, String(files.skipped))
+                      .replace(/\{\{of\}\}/g, String(files.of))}`
+                : `- ${title}`;
+        };
 
         const ruleTitles = [...byReason.entries()]
             .map(([reason, titles]) => {
-                const list = titles.map((title) => `- ${title}`).join('\n');
+                const list = titles.map(line).join('\n');
                 const words = causeWords[reason as keyof typeof causeWords];
                 return words ? `**${words}**\n\n${list}` : list;
             })

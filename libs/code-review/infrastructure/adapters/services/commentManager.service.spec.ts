@@ -1273,8 +1273,8 @@ describe('CommentManagerService — pure helpers', () => {
         });
 
         it.each([
-            ['git_host_blocked', "refused connections from Kodus's network"],
-            ['repository_access', "refused Kodus's credentials"],
+            ['git_host_blocked', 'Fixed outbound IP'],
+            ['repository_access', "read the repository's contents"],
             ['sandbox_unavailable', 'could not prepare a copy of the repository'],
             ['lookup_failed', 'Reading the repository failed'],
         ])('says in words what %s means', (reason, words) => {
@@ -1297,6 +1297,49 @@ describe('CommentManagerService — pure helpers', () => {
             expect(out).toContain('1 Kody Rule(s)');
             expect(out.match(/- Same/g)).toHaveLength(1);
             expect(out).not.toContain('Reading the repository failed');
+        });
+
+        it('gives the file count for a rule judged on some files only, never the files', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    {
+                        ...causedWarning('lookup_failed', [
+                            'No god objects',
+                            'Hooks stay pure',
+                        ]),
+                        ruleSkippedFiles: {
+                            'Hooks stay pure': {
+                                skipped: 2,
+                                of: 10,
+                                files: ['src/secret-path.ts', 'src/b.ts'],
+                            },
+                        },
+                    },
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(
+                '- Hooks stay pure (not evaluated on 2 of 10 files)',
+            );
+            expect(out).toContain('- No god objects\n');
+            expect(out).not.toContain('secret-path');
+        });
+
+        it('never puts a rule judged on the diff alone on the PR', () => {
+            expect(
+                svc().resolveSkippedRulesNotice(
+                    [
+                        {
+                            kind: 'RULE_JUDGED_ON_DIFF',
+                            reason: 'no_symbol_to_search',
+                            contextWindowTokens: 0,
+                            modelName: 'gemini',
+                            ruleTitles: ['Hooks stay pure'],
+                        } as any,
+                    ],
+                    LanguageValue.ENGLISH,
+                ),
+            ).toBeUndefined();
         });
 
         it('renders a warning stored before causes were recorded as it always did', () => {

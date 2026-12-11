@@ -134,6 +134,12 @@ interface PullRequestFinishSummaryMarkdown {
      * above the rules skipped for it inside `skippedRulesNotice`'s
      * `{{ruleTitles}}`. A cause without a sentence lists its rules plainly.
      */
+    /**
+     * A rule of the skipped-rules notice that was judged on some files and
+     * not evaluated on others (#2947). Must include `{{title}}`, `{{skipped}}`
+     * and `{{of}}`.
+     */
+    skippedRulesPartly?: string;
     skippedRulesCauses?: Partial<
         Record<
             | 'repository_access'

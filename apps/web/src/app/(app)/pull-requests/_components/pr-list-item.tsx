@@ -1186,6 +1186,8 @@ const WARNING_KIND_LABEL: Record<ReviewWarningKind, string> = {
     PROVIDER_FALLBACK: "Main provider failed; ran on fallback",
     RULE_CONTEXT_UNAVAILABLE:
         "Kody Rules not evaluated (repository context unavailable)",
+    RULE_JUDGED_ON_DIFF:
+        "Kody Rules judged on the diff alone (nothing to look up)",
     BAD_FIX_DOWNGRADED: "Unusable fixes posted as plain comments",
     SANDBOX_UNAVAILABLE: "Reviewed the diff only (repository not checked out)",
     CALLGRAPH_FAILED: "Call graph unavailable",

@@ -2583,13 +2583,66 @@ describe('KodyRulesAgentProvider — skipping a rule whose context is unavailabl
             }) as any,
         );
 
-        expect(out.warnings).toBeUndefined();
         expect(grep).not.toHaveBeenCalled();
         expect(
             mockRunStructuredReviewCall.mock.calls
                 .map((call) => call[0]?.user as string)
                 .join('\n'),
         ).toContain('endpoints keep their symbol usage consistent');
+        // Judged, so nothing on the PR; the app records that it was judged
+        // on the diff alone, so a miss can be explained.
+        expect(out.warnings).toEqual([
+            expect.objectContaining({
+                kind: 'RULE_JUDGED_ON_DIFF',
+                reason: 'no_symbol_to_search',
+                ruleTitles: ['endpoints keep their symbol usage consistent'],
+            }),
+        ]);
+    });
+
+    it('reports a rule not evaluated on some files though judged on others, with the file count (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup({
+            grep: async (pattern: string) =>
+                pattern.includes('renderInvoice')
+                    ? 'src/c.ts:9: renderInvoice(order)'
+                    : 'Error: rg: regex parse error',
+        });
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) {}',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function chargeCustomer(order) {}',
+                    },
+                ],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        expect(out.warnings).toEqual([
+            expect.objectContaining({
+                kind: 'RULE_CONTEXT_UNAVAILABLE',
+                reason: 'lookup_failed',
+                ruleTitles: ['endpoints keep their symbol usage consistent'],
+                ruleSkippedFiles: {
+                    'endpoints keep their symbol usage consistent': {
+                        skipped: 1,
+                        of: 2,
+                        files: ['src/b.ts'],
+                    },
+                },
+            }),
+        ]);
+        expect(mockRunStructuredReviewCall).toHaveBeenCalled();
     });
 
     it('emits no warning when every rule was judged', async () => {
