@@ -1178,8 +1178,48 @@ describe('checkRepeats', () => {
                     .split('\n')
                     .filter((line) => line.startsWith('  Another rule')),
             ).toEqual([
-                '  Another rule than the finding: only reverses_earlier or caused_by_earlier can apply to it',
+                '  Another rule than the finding: reverses_earlier or caused_by_earlier when the finding undoes or follows from its change, otherwise different_problem',
             ]);
+        });
+
+        it('is offered on its lines when the change added no name, and not elsewhere', () => {
+            const removal = earlier({
+                suggestionId: 'rule-removal',
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-no-console'],
+                outcome: 'implemented',
+                existingCode: "console.log('order', order);",
+                improvedCode: '',
+                suggestionContent: 'Remove the console.log.',
+            });
+            const addLogging: RepeatCheckFinding = {
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-log-order-events'],
+                relevantFile: 'src/orders.ts',
+                relevantLinesStart: 10,
+                relevantLinesEnd: 10,
+                suggestionContent: 'Log the order when it is created.',
+            };
+            expect(
+                repeatCandidates(addLogging, [removal]).map(
+                    (c) => c.suggestionId,
+                ),
+            ).toEqual(['rule-removal']);
+            expect(
+                repeatCandidates(
+                    {
+                        ...addLogging,
+                        relevantLinesStart: 80,
+                        relevantLinesEnd: 80,
+                    },
+                    [removal],
+                ),
+            ).toEqual([]);
+            expect(
+                repeatCandidates(addLogging, [
+                    { ...removal, outcome: 'pending' },
+                ]),
+            ).toEqual([]);
         });
 
         it('drops a reversal and links a consequence', async () => {

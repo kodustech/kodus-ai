@@ -344,12 +344,19 @@ export function repeatCandidates(
     ].slice(0, MAX_CANDIDATES);
     kept.forEach((earlier) => taken.add(earlier));
     const names = findingNames(finding);
-    // Another rule's applied change too: only a reversal or a consequence
-    // is accepted for it (see ONLY_LINKS).
+    // Another rule's applied change too, also on the finding's lines when
+    // the change added no name (a removal, a new value): only a reversal or
+    // a consequence is accepted for it (see ONLY_LINKS).
     const onAppliedCode = history
         .filter(
             (earlier) =>
-                !taken.has(earlier) && touchesAppliedCode(names, earlier),
+                !taken.has(earlier) &&
+                (touchesAppliedCode(names, earlier) ||
+                    (otherRule(finding, earlier) &&
+                        applied(earlier) &&
+                        placesInFile(earlier, file).some((place) =>
+                            linesOverlap(finding, place),
+                        ))),
         )
         .slice(0, MAX_APPLIED_CANDIDATES);
     onAppliedCode.forEach((earlier) => taken.add(earlier));
@@ -514,7 +521,7 @@ export function buildRepeatCheckPrompt(
                 covers.length ? `  Also covers: ${covers.join(', ')}` : '',
                 `  Kind: ${kindOf(entry, ruleTitleByUuid)}`,
                 otherRule(finding, entry)
-                    ? '  Another rule than the finding: only reverses_earlier or caused_by_earlier can apply to it'
+                    ? '  Another rule than the finding: reverses_earlier or caused_by_earlier when the finding undoes or follows from its change, otherwise different_problem'
                     : '',
                 applied(entry) ? '  Status: the developer applied it' : '',
                 entry.answered
