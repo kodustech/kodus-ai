@@ -474,6 +474,18 @@ describe('repairs of a recipe Kody wrote, inside one setup', () => {
         expect(rec.repairs?.map((r) => r.outcome)).toEqual(['blocked', 'same_failure']);
     });
 
+    // A repair that fixed the first failure leaves a cause that differs only in a short number: it is progress.
+    it.each([
+        ['an exit code', 'error Command failed with exit code 137.', 'error Command failed with exit code 1.'],
+        ['a version', "ERROR: Package 'app' requires a different Python: 3.8.18 not in '>=3.10'", "ERROR: Package 'app' requires a different Python: 3.9.19 not in '>=3.10'"],
+    ])('two builds whose causes differ only in %s are not the same failure', async (_label, first, second) => {
+        const build = (cause: string) => blockedOn('toolchain', 'compose_up', `compose_up: dockergvisor: build app: step [9/9] RUN yarn build failed:\n  ${cause}\nerror: failed to solve: process "/bin/sh -c yarn build" did not complete successfully: exit code: 1`);
+        const { env } = fakeEnv({ first: build(first), second: build(second), third: 'ok' });
+        const store = new InMemoryEnvironmentSetupStore();
+        const rec = await service(store, env, { author: author(store, submitted(FIRST), submitted(SECOND), submitted(THIRD)).client }).run(cmd());
+        expect(rec.repairs?.map((r) => r.outcome)).toEqual(['blocked', 'booted']);
+    });
+
     it('a rewrite back to a recipe that already failed in this setup stops too', async () => {
         const store = new InMemoryEnvironmentSetupStore();
         // The second boot fails another way, so it is the answer, not the failure, that stops it.

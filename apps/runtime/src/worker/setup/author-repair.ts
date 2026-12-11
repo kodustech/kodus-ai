@@ -120,10 +120,16 @@ const causeOf = (message: string) => {
 };
 
 /**
- * A cause without what changes from one boot to the next: numbers and hex ids. A structured log line (pino, Fastify)
- * carries its time, pid and hostname, so two boots failing the same way would otherwise never compare equal (review of #2981).
+ * A cause without what a structured log line (pino, Fastify) adds on every boot: its time, pid and hostname keys, a
+ * leading timestamp, and hex ids of 8+ characters. Short numbers stay: an exit code (137 vs 1) or a version
+ * (Python 3.8 vs 3.9) is the difference between two failures, and the new one is what Kody's repair produced
+ * (review of #2981).
  */
-const comparableCause = (cause: string | undefined) => cause?.replace(/[0-9a-f]{8,}|\d+/gi, '#');
+const comparableCause = (cause: string | undefined) =>
+    cause
+        ?.replace(/"(?:time|pid|hostname|reqId)"\s*:\s*(?:"[^"]*"|\d+)\s*,?/g, '')
+        .replace(/^\[?\d{4}-\d\d-\d\d[T ][\d:.]+Z?\]?\s*/, '')
+        .replace(/\b[0-9a-f]{8,}\b/gi, '#');
 
 /**
  * The same failure: the same kind and signature, and the same cause line; with no cause line, the same
