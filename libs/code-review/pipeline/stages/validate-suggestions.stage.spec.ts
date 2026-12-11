@@ -66,6 +66,7 @@ describe('ValidateSuggestionsStage — input contract', () => {
         const prepare = jest
             .spyOn(stage as any, 'prepareValidationCandidates')
             .mockResolvedValue([{ id: 's1' }]);
+        jest.spyOn(stage as any, 'isCommittableRangeValid').mockReturnValue(true);
         jest.spyOn(stage as any, 'performFullValidation').mockResolvedValue(['s1']);
         jest
             .spyOn(stage as any, 'mapValidationResults')
@@ -133,5 +134,76 @@ describe('ValidateSuggestionsStage — input contract', () => {
             .mockRejectedValue(new Error('validator down'));
 
         await expect(stage.execute(buildContext())).rejects.toThrow();
+    });
+
+    describe('committable eligibility', () => {
+        const PATCH = '@@ -10,3 +10,4 @@\n a\n+b\n c\n d';
+        const candidate = (id: string, start: number, end: number) => ({
+            id,
+            filePath: 'a.ts',
+            encodedData: '',
+            diff: '',
+            suggestion: 'x',
+            newLineStart: start,
+            newLineEnd: end,
+        });
+        const run = async (
+            filtered: any[],
+            candidates: any[],
+            suggestions: any[],
+        ) => {
+            jest.spyOn(stage as any, 'filterSuggestions').mockResolvedValue(filtered);
+            const prepare = jest
+                .spyOn(stage as any, 'prepareValidationCandidates')
+                .mockResolvedValue(candidates);
+            const full = jest
+                .spyOn(stage as any, 'performFullValidation')
+                .mockImplementation(async (c: any) => new Set(c.map((x: any) => x.id)));
+            const result = await stage.execute(
+                buildContext({
+                    validSuggestions: suggestions,
+                    changedFiles: [{ filename: 'a.ts', patch: PATCH }],
+                } as any),
+            );
+            return { prepare, full, result: result as any };
+        };
+
+        it('does not validate or re-mark committable an entry filterSuggestions marked non-committable', async () => {
+            const simple = { id: 's1', relevantLinesStart: 11, relevantLinesEnd: 11 };
+            const rejected = {
+                id: 's2',
+                relevantLinesStart: 11,
+                relevantLinesEnd: 11,
+                isCommittable: false,
+            };
+            const { prepare, result } = await run(
+                [simple, rejected],
+                [candidate('s1', 11, 11)],
+                [simple, rejected],
+            );
+
+            expect(prepare.mock.calls[0][0]).toEqual([simple]);
+            const out = result.validSuggestions;
+            expect(out.find((s: any) => s.id === 's1').isCommittable).toBe(true);
+            expect(out.find((s: any) => s.id === 's2').isCommittable).toBe(false);
+        });
+
+        it.each([
+            ['outside every diff hunk', 40, 41],
+            ['not overlapping the finding lines', 12, 12],
+        ])('leaves it a plain comment when the range is %s', async (_l, start, end) => {
+            const s1 = { id: 's1', relevantLinesStart: 11, relevantLinesEnd: 11 };
+            const { full, result } = await run([s1], [candidate('s1', start, end)], [s1]);
+
+            expect(full).not.toHaveBeenCalled();
+            expect(result.validSuggestions?.[0]?.isCommittable).toBeUndefined();
+        });
+
+        it('keeps it committable when the range is in a hunk and overlaps the finding', async () => {
+            const s1 = { id: 's1', relevantLinesStart: 10, relevantLinesEnd: 12 };
+            const { result } = await run([s1], [candidate('s1', 11, 12)], [s1]);
+
+            expect(result.validSuggestions[0].isCommittable).toBe(true);
+        });
     });
 });
