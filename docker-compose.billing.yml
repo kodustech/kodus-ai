@@ -88,7 +88,7 @@ services:
     # billing handles. Without a Stripe key billing still serves trials and
     # the free plan; the forwarder then just stays out of the way.
     stripe-listen:
-        image: stripe/stripe-cli:v1.51.1
+        image: stripe/stripe-cli:v1.56.0
         container_name: kodus_stripe_listen
         logging: *default-logging
         env_file:
