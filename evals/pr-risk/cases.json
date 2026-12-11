@@ -186,8 +186,8 @@
         ]
     },
     {
-        "id": "unavailable-policy",
-        "checks": "An instruction that is unavailable never authorizes a policy and is retried, without publishing model prose.",
+        "id": "insufficient-context-policy",
+        "checks": "An instruction answered with too little evidence never authorizes a policy, publishes no model prose, and is reused on this exact snapshot instead of asked again.",
         "title": "EVAL_FORCE_NO_PR_RISK EVAL_FORCE_UNKNOWN_POLICY: documentation qualification",
         "active": true,
         "files": [
@@ -207,7 +207,41 @@
             "approvalVeto": false,
             "policyDecision": "out-of-scope",
             "calls": 2,
-            "replayCalls": 1
+            "replayCalls": 0
+        },
+        "policies": [
+            {
+                "id": "docs",
+                "name": "Docs",
+                "enabled": true,
+                "includedFiles": ["docs/**"],
+                "instruction": "Only clarify existing documentation."
+            }
+        ]
+    },
+    {
+        "id": "failed-policy",
+        "checks": "An instruction check that fails never authorizes a policy and is asked again on the next pass (each ask is the call and its one structured-output repair).",
+        "title": "EVAL_FORCE_NO_PR_RISK EVAL_FORCE_FAILED_POLICY: documentation qualification",
+        "active": true,
+        "files": [
+            {
+                "filename": "docs/flags.md",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 0,
+                "patch": "+Clarify the existing flag."
+            }
+        ],
+        "expected": {
+            "status": "assessed",
+            "riskIdentified": false,
+            "mode": "balanced",
+            "agentRuns": false,
+            "approvalVeto": false,
+            "policyDecision": "out-of-scope",
+            "calls": 3,
+            "replayCalls": 2
         },
         "policies": [
             {
