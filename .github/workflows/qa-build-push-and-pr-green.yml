@@ -68,7 +68,7 @@ jobs:
 
         steps:
             - name: Checkout code
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
             - name: Validate required secrets
               run: |
@@ -97,7 +97,7 @@ jobs:
 
             - name: Get infra repo token (GitHub App)
               id: infra_token
-              uses: actions/create-github-app-token@v1.11.0
+              uses: actions/create-github-app-token@5d869da34e18e7287c1daad50e0b8ea0f506ce69 # v1.11.0
               with:
                   app-id: ${{ vars.INFRA_GITHUB_APP_ID }}
                   private-key: ${{ secrets.INFRA_GITHUB_APP_PRIVATE_KEY }}
@@ -105,30 +105,30 @@ jobs:
                   repositories: ${{ env.INFRA_REPO_NAME }}
 
             - name: Configure AWS Credentials (OIDC)
-              uses: aws-actions/configure-aws-credentials@v6.1.0
+              uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
                   aws-region: ${{ secrets.AWS_REGION }}
 
             - name: Login to Amazon ECR
               id: login-ecr
-              uses: aws-actions/amazon-ecr-login@v2.1.4
+              uses: aws-actions/amazon-ecr-login@19d944daaa35f0fa1d3f7f8af1d3f2e5de25c5b7 # v2.1.4
 
             - name: Mask ECR registry
               run: echo "::add-mask::${{ steps.login-ecr.outputs.registry }}"
 
             - name: Set up QEMU
-              uses: docker/setup-qemu-action@v4.0.0
+              uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4.0.0
               with:
                   platforms: arm64
 
             - name: Set up Docker Buildx
-              uses: docker/setup-buildx-action@v4.0.0
+              uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
 
             # Cache push/pull target. Images go to ECR; the buildx layer
             # cache lives in GHCR (durable, no 10GB GHA eviction).
             - name: Login to GitHub Container Registry (build cache)
-              uses: docker/login-action@v4.1.0
+              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -177,7 +177,7 @@ jobs:
             # See selfhosted-build-push.yml for flag rationale. Advisory-only
             # (`exit-code: 0`) until backlog triage — flip to `1` to block.
             - name: Trivy scan — kodus-ai-api
-              uses: aquasecurity/trivy-action@v0.36.0
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
               with:
                   image-ref: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_API
                       }}:${{ env.IMAGE_TAG }}
@@ -189,7 +189,7 @@ jobs:
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-webhooks
-              uses: aquasecurity/trivy-action@v0.36.0
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
               with:
                   image-ref: ${{ steps.login-ecr.outputs.registry }}/${{
                       env.ECR_REPOSITORY_WEBHOOKS }}:${{ env.IMAGE_TAG }}
@@ -201,7 +201,7 @@ jobs:
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-worker
-              uses: aquasecurity/trivy-action@v0.36.0
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
               with:
                   image-ref: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_WORKER
                       }}:${{ env.IMAGE_TAG }}
@@ -215,25 +215,25 @@ jobs:
             # CodeQL Action v4 rejects multiple SARIF runs sharing a
             # category — one upload step per image with its own category.
             - name: Upload Trivy SARIF — api
-              uses: github/codeql-action/upload-sarif@v4
+              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
               with:
                   sarif_file: trivy-api.sarif
                   category: trivy-qa-api
 
             - name: Upload Trivy SARIF — webhooks
-              uses: github/codeql-action/upload-sarif@v4
+              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
               with:
                   sarif_file: trivy-webhooks.sarif
                   category: trivy-qa-webhooks
 
             - name: Upload Trivy SARIF — worker
-              uses: github/codeql-action/upload-sarif@v4
+              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
               with:
                   sarif_file: trivy-worker.sarif
                   category: trivy-qa-worker
 
             - name: Checkout infra repo
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
               with:
                   repository: ${{ env.INFRA_REPO }}
                   ref: ${{ env.INFRA_BASE_BRANCH }}
@@ -263,7 +263,7 @@ jobs:
                     echo "Unexpected changed file: $changed"; exit 1; fi
 
             - name: Create PR on infra (QA Deploy)
-              uses: peter-evans/create-pull-request@v7
+              uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676 # v7
               with:
                   token: ${{ steps.infra_token.outputs.token }}
                   path: infra
@@ -332,7 +332,7 @@ jobs:
         timeout-minutes: 35
         steps:
             - name: Configure AWS Credentials (OIDC)
-              uses: aws-actions/configure-aws-credentials@v6.1.0
+              uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
                   aws-region: ${{ secrets.AWS_REGION }}
@@ -422,8 +422,8 @@ jobs:
         outputs:
             engine: ${{ steps.filter.outputs.engine }}
         steps:
-            - uses: actions/checkout@v6.0.2
-            - uses: dorny/paths-filter@v4.0.1
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
               id: filter
               with:
                   filters: |
@@ -467,7 +467,7 @@ jobs:
         permissions:
             contents: read
         steps:
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
             - uses: ./.github/actions/discord-notify
               with:
                   webhook: ${{ secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK }}

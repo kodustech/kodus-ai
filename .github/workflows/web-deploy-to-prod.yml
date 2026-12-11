@@ -80,7 +80,7 @@ jobs:
                   AWS_DEFAULT_REGION: ${{ secrets.AWS_REGION }}
 
             - name: Deploy Application on EC2
-              uses: appleboy/ssh-action@v1.2.5
+              uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
               with:
                   host: ${{ secrets.AWS_PROD_HOST }}
                   username: ${{ secrets.AWS_PROD_USERNAME }}
@@ -103,7 +103,7 @@ jobs:
 
             - name: Notify Discord
               if: always()
-              uses: sarisia/actions-status-discord@v1.16.0
+              uses: sarisia/actions-status-discord@eb045afee445dc055c18d3d90bd0f244fd062708 # v1.16.0
               with:
                   webhook: ${{ secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK }}
                   status: ${{ job.status }}

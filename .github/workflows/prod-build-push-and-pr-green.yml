@@ -130,7 +130,7 @@ jobs:
 
             - name: Get infra repo token (GitHub App)
               id: infra_token
-              uses: actions/create-github-app-token@v1.11.0
+              uses: actions/create-github-app-token@5d869da34e18e7287c1daad50e0b8ea0f506ce69 # v1.11.0
               with:
                   app-id: ${{ vars.INFRA_GITHUB_APP_ID }}
                   private-key: ${{ secrets.INFRA_GITHUB_APP_PRIVATE_KEY }}
@@ -143,33 +143,33 @@ jobs:
                     https://api.github.com/repos/kodustech/kodus-infra | jq '{full_name, permissions}'
 
             - name: Checkout code
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
             - name: Configure AWS Credentials (OIDC)
-              uses: aws-actions/configure-aws-credentials@v6.1.0
+              uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
                   aws-region: ${{ secrets.AWS_REGION }}
 
             - name: Login to Amazon ECR
               id: login-ecr
-              uses: aws-actions/amazon-ecr-login@v2.1.4
+              uses: aws-actions/amazon-ecr-login@19d944daaa35f0fa1d3f7f8af1d3f2e5de25c5b7 # v2.1.4
 
             - name: Mask ECR registry
               run: echo "::add-mask::${{ steps.login-ecr.outputs.registry }}"
 
             - name: Set up QEMU
-              uses: docker/setup-qemu-action@v4.0.0
+              uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4.0.0
               with:
                   platforms: arm64
 
             - name: Set up Docker Buildx
-              uses: docker/setup-buildx-action@v4.0.0
+              uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
 
             # Cache push/pull target. Images go to ECR; the buildx layer
             # cache lives in GHCR (durable, no 10GB GHA eviction).
             - name: Login to GitHub Container Registry (build cache)
-              uses: docker/login-action@v4.1.0
+              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -247,7 +247,7 @@ jobs:
             # Trivy flags. `exit-code: 0` keeps findings advisory — flip
             # to `1` once the current backlog of CVEs is triaged.
             - name: Trivy scan — kodus-ai-api
-              uses: aquasecurity/trivy-action@v0.36.0
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
               with:
                   image-ref: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_API
                       }}:${{ env.IMAGE_TAG }}
@@ -259,7 +259,7 @@ jobs:
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-webhooks
-              uses: aquasecurity/trivy-action@v0.36.0
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
               with:
                   image-ref: ${{ steps.login-ecr.outputs.registry }}/${{
                       env.ECR_REPOSITORY_WEBHOOKS }}:${{ env.IMAGE_TAG }}
@@ -271,7 +271,7 @@ jobs:
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-worker
-              uses: aquasecurity/trivy-action@v0.36.0
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
               with:
                   image-ref: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_WORKER
                       }}:${{ env.IMAGE_TAG }}
@@ -284,7 +284,7 @@ jobs:
 
             - name: Trivy scan — kodus-runtime-hub
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: aquasecurity/trivy-action@v0.36.0
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
               with:
                   image-ref: ${{ steps.runtime_build.outputs.hub_image }}
                   format: "sarif"
@@ -296,7 +296,7 @@ jobs:
 
             - name: Trivy scan — kodus-runtime-worker
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: aquasecurity/trivy-action@v0.36.0
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
               with:
                   image-ref: ${{ steps.runtime_build.outputs.worker_image }}
                   format: "sarif"
@@ -308,7 +308,7 @@ jobs:
 
             - name: Trivy scan — kodus-runtime-fleet
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: aquasecurity/trivy-action@v0.36.0
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
               with:
                   image-ref: ${{ steps.runtime_build.outputs.fleet_image }}
                   format: "sarif"
@@ -323,46 +323,46 @@ jobs:
             # distinct category. (v3 silently combined them; v4 requires
             # one upload per category.)
             - name: Upload Trivy SARIF — api
-              uses: github/codeql-action/upload-sarif@v4
+              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
               with:
                   sarif_file: trivy-api.sarif
                   category: trivy-prod-api
 
             - name: Upload Trivy SARIF — webhooks
-              uses: github/codeql-action/upload-sarif@v4
+              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
               with:
                   sarif_file: trivy-webhooks.sarif
                   category: trivy-prod-webhooks
 
             - name: Upload Trivy SARIF — worker
-              uses: github/codeql-action/upload-sarif@v4
+              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
               with:
                   sarif_file: trivy-worker.sarif
                   category: trivy-prod-worker
 
             - name: Upload Trivy SARIF — runtime-hub
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: github/codeql-action/upload-sarif@v4
+              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
               with:
                   sarif_file: trivy-runtime-hub.sarif
                   category: trivy-prod-runtime-hub
 
             - name: Upload Trivy SARIF — runtime-worker
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: github/codeql-action/upload-sarif@v4
+              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
               with:
                   sarif_file: trivy-runtime-worker.sarif
                   category: trivy-prod-runtime-worker
 
             - name: Upload Trivy SARIF — runtime-fleet
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: github/codeql-action/upload-sarif@v4
+              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
               with:
                   sarif_file: trivy-runtime-fleet.sarif
                   category: trivy-prod-runtime-fleet
 
             - name: Checkout infra repo
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
               with:
                   repository: ${{ env.INFRA_REPO }}
                   ref: ${{ env.INFRA_BASE_BRANCH }}
@@ -404,7 +404,7 @@ jobs:
 
             - name: Create PR (Deploy)
               id: create_pr
-              uses: peter-evans/create-pull-request@v8.1.1
+              uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
               with:
                   token: ${{ steps.infra_token.outputs.token }}
                   path: infra
@@ -438,7 +438,7 @@ jobs:
             # worker first, kodus-infra runtime-control-plane README step 5).
             - name: Checkout infra repo (runtime)
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
               with:
                   repository: ${{ env.INFRA_REPO }}
                   ref: ${{ env.INFRA_BASE_BRANCH }}
@@ -479,7 +479,7 @@ jobs:
             - name: Create PR (Runtime deploy)
               id: create_runtime_pr
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: peter-evans/create-pull-request@v8.1.1
+              uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
               with:
                   token: ${{ steps.infra_token.outputs.token }}
                   path: infra-runtime
@@ -560,7 +560,7 @@ jobs:
             contents: write
         steps:
             - name: Checkout code
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
               with:
                   fetch-depth: 0
 
