@@ -1,6 +1,7 @@
 import { forwardRef, Module } from '@nestjs/common';
 
 import { CodeReviewSettingsLogModule } from '@libs/ee/codeReviewSettingsLog/codeReviewSettingsLog.module';
+import { ConnectionAccessModule } from '@libs/identity/modules/connection-access.module';
 
 import { GetTimelineMarkersUseCase } from '../application/use-cases/get-timeline-markers.use-case';
 import { CockpitModule } from './cockpit.module';
@@ -14,6 +15,7 @@ import { CockpitModule } from './cockpit.module';
     imports: [
         forwardRef(() => CockpitModule),
         forwardRef(() => CodeReviewSettingsLogModule),
+        ConnectionAccessModule,
     ],
     providers: [GetTimelineMarkersUseCase],
     exports: [GetTimelineMarkersUseCase],

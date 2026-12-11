@@ -87,175 +87,269 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
             // router timeout. The inner IIFE keeps all original local
             // variables in scope without refactoring into a separate
             // private method.
-            await raceWithAbortSignal((async () => {
-            const payload =
-                job.payload as unknown as CheckImplementationJobPayload;
+            await raceWithAbortSignal(
+                (async () => {
+                    const payload =
+                        job.payload as unknown as CheckImplementationJobPayload;
 
-            // The organization pins the tenant (and the whole unique index);
-            // the check reads only the suggestions, not the patches.
-            const savedPr = await this.pullRequestsService.findOne(
-                {
-                    'number': payload.pullRequestNumber,
-                    'repository.id': payload.repository.id,
-                    'organizationId':
-                        payload.organizationAndTeamData.organizationId,
-                } as any,
-                { 'files.suggestions': 1 },
-            );
+                    // The organization pins the tenant (and the whole unique index);
+                    // the check reads only the suggestions, not the patches.
+                    const savedPr = await this.pullRequestsService.findOne(
+                        {
+                            'number': payload.pullRequestNumber,
+                            'repository.id': payload.repository.id,
+                            'organizationId':
+                                payload.organizationAndTeamData.organizationId,
+                        } as any,
+                        { 'files.suggestions': 1 },
+                    );
 
-            if (!savedPr) {
-                this.logger.warn({
-                    message: `Pull Request not found in DB for implementation check`,
-                    context: ImplementationVerificationProcessor.name,
-                    metadata: {
-                        prNumber: payload.pullRequestNumber,
-                        repositoryId: payload.repository.id,
-                    },
-                });
+                    if (!savedPr) {
+                        this.logger.warn({
+                            message: `Pull Request not found in DB for implementation check`,
+                            context: ImplementationVerificationProcessor.name,
+                            metadata: {
+                                prNumber: payload.pullRequestNumber,
+                                repositoryId: payload.repository.id,
+                            },
+                        });
 
-                await this.markCompleted(jobId, { reason: 'PR_NOT_FOUND' });
-                return;
-            }
+                        await this.markCompleted(jobId, {
+                            reason: 'PR_NOT_FOUND',
+                        });
+                        return;
+                    }
 
-            const savedSuggestions = (savedPr.files || []).flatMap(
-                (file) => file.suggestions || [],
-            );
+                    const savedSuggestions = (savedPr.files || []).flatMap(
+                        (file) => file.suggestions || [],
+                    );
 
-            // Skip the platform calls when nothing delivered is left to check.
-            const suggestionsToCheck = savedSuggestions.filter(
-                (s) =>
-                    s.deliveryStatus === DeliveryStatus.SENT &&
-                    s.implementationStatus !==
-                        ImplementationStatus.IMPLEMENTED,
-            );
+                    // Skip the platform calls when nothing delivered is left to check.
+                    const suggestionsToCheck = savedSuggestions.filter(
+                        (s) =>
+                            s.deliveryStatus === DeliveryStatus.SENT &&
+                            s.implementationStatus !==
+                                ImplementationStatus.IMPLEMENTED,
+                    );
 
-            if (suggestionsToCheck.length === 0) {
-                await this.markCompleted(jobId, { reason: 'NO_SUGGESTIONS' });
-                return;
-            }
+                    if (suggestionsToCheck.length === 0) {
+                        await this.markCompleted(jobId, {
+                            reason: 'NO_SUGGESTIONS',
+                        });
+                        return;
+                    }
 
-            // 2. Fetch Pull Request Details from Platform (to get latest state)
-            const platformPr =
-                payload.payload?.pull_request ||
-                payload.payload?.resource ||
-                (await this.pullRequestManagerService.getPullRequestDetails(
-                    payload.organizationAndTeamData,
-                    {
-                        name: payload.repository.name,
-                        id: payload.repository.id,
-                        fullName: payload.repository.fullName,
-                    },
-                    payload.pullRequestNumber,
-                ));
-
-            // null when the provider can't serve the PR (deleted, revoked
-            // access) — nothing to verify against.
-            if (!platformPr) {
-                this.logger.warn({
-                    message: `PR#${payload.pullRequestNumber} not available on the platform; implementation check did not run`,
-                    context: ImplementationVerificationProcessor.name,
-                    metadata: {
-                        organizationAndTeamData:
+                    // 2. Fetch Pull Request Details from Platform (to get latest state)
+                    const platformPr =
+                        payload.payload?.pull_request ||
+                        payload.payload?.resource ||
+                        (await this.pullRequestManagerService.getPullRequestDetails(
                             payload.organizationAndTeamData,
-                        prNumber: payload.pullRequestNumber,
-                        repositoryId: payload.repository.id,
-                        jobId,
-                    },
-                });
-                await this.markCompleted(jobId, {
-                    reason: 'PLATFORM_PR_NOT_FOUND',
-                });
-                return;
-            }
+                            {
+                                name: payload.repository.name,
+                                id: payload.repository.id,
+                                fullName: payload.repository.fullName,
+                            },
+                            payload.pullRequestNumber,
+                        ));
 
-            const teamAutomations = await this.teamAutomationService.find({
-                team: { uuid: payload.organizationAndTeamData.teamId },
-                status: true,
-            });
+                    // null when the provider can't serve the PR (deleted, revoked
+                    // access) — nothing to verify against.
+                    if (!platformPr) {
+                        this.logger.warn({
+                            message: `PR#${payload.pullRequestNumber} not available on the platform; implementation check did not run`,
+                            context: ImplementationVerificationProcessor.name,
+                            metadata: {
+                                organizationAndTeamData:
+                                    payload.organizationAndTeamData,
+                                prNumber: payload.pullRequestNumber,
+                                repositoryId: payload.repository.id,
+                                jobId,
+                            },
+                        });
+                        await this.markCompleted(jobId, {
+                            reason: 'PLATFORM_PR_NOT_FOUND',
+                        });
+                        return;
+                    }
 
-            const teamAutomation = teamAutomations?.find(
-                (ta) =>
-                    ta.automation?.automationType ===
-                    AutomationType.AUTOMATION_CODE_REVIEW,
-            );
+                    const teamAutomations =
+                        await this.teamAutomationService.find({
+                            team: {
+                                uuid: payload.organizationAndTeamData.teamId,
+                            },
+                            status: true,
+                        });
 
-            // Retrieve last analyzed commit from the last code review that
-            // posted its comments. PARTIAL_ERROR posts them too (only an
-            // auxiliary stage failed), and its suggestions are the ones to check.
-            const lastExecution =
-                await this.automationExecutionService.findLatestExecutionByFilters(
-                    {
-                        pullRequestNumber: payload.pullRequestNumber,
-                        repositoryId: payload.repository.id,
-                        status: [
-                            AutomationStatus.SUCCESS,
-                            AutomationStatus.PARTIAL_ERROR,
-                        ],
-                        teamAutomation: { uuid: teamAutomation?.uuid },
-                    },
-                );
+                    const teamAutomation = teamAutomations?.find(
+                        (ta) =>
+                            ta.automation?.automationType ===
+                            AutomationType.AUTOMATION_CODE_REVIEW,
+                    );
 
-            const lastAnalyzedCommit =
-                lastExecution?.dataExecution?.lastAnalyzedCommit;
+                    // Retrieve last analyzed commit from the last code review that
+                    // posted its comments. PARTIAL_ERROR posts them too (only an
+                    // auxiliary stage failed), and its suggestions are the ones to check.
+                    const lastExecution =
+                        await this.automationExecutionService.findLatestExecutionByFilters(
+                            {
+                                pullRequestNumber: payload.pullRequestNumber,
+                                repositoryId: payload.repository.id,
+                                status: [
+                                    AutomationStatus.SUCCESS,
+                                    AutomationStatus.PARTIAL_ERROR,
+                                ],
+                                teamAutomation: { uuid: teamAutomation?.uuid },
+                            },
+                        );
 
-            platformPr.number = payload.pullRequestNumber;
+                    const lastAnalyzedCommit =
+                        lastExecution?.dataExecution?.lastAnalyzedCommit;
 
-            // 3. Fetch Changed Files (Diff)
-            // Which diff came back: only the changes since the last review
-            // say what the developer did about its suggestions.
-            let diffSource: ChangedFilesSource | undefined;
-            let removedFiles: string[] = [];
-            const changedFiles =
-                await this.pullRequestManagerService.getChangedFiles(
-                    payload.organizationAndTeamData,
-                    {
-                        name: payload.repository.name,
-                        id: payload.repository.id,
-                        fullName: payload.repository.fullName,
-                        project: { id: platformPr.repository?.project?.id },
-                    },
-                    platformPr,
-                    [],
-                    lastAnalyzedCommit,
-                    reviewedBaseOf(lastExecution?.dataExecution),
-                    {
-                        onDiffSource: (source) => (diffSource = source),
-                        onRemovedFiles: (filenames) => (removedFiles = filenames),
-                    },
-                );
+                    platformPr.number = payload.pullRequestNumber;
 
-            // 3b. A diff that cannot say what changed in a suggestion's file
-            // (the whole PR after a base-branch merge past the provider's
-            // compare cap, a file the provider sent without its patch): read
-            // that file at the reviewed commit and at the head instead.
-            let filesToCheck: Pick<FileChange, 'filename' | 'patch'>[] =
-                changedFiles;
-            const fromSha =
-                typeof lastAnalyzedCommit === 'string'
-                    ? lastAnalyzedCommit
-                    : (lastAnalyzedCommit as { sha?: string } | undefined)
-                          ?.sha;
-            const toSha = platformPr?.head?.sha || payload.commitSha;
-            const anchorFiles = [
-                ...new Set(
-                    suggestionsToCheck.flatMap((s) =>
-                        s.relevantFile
-                            ? suggestionLocations(s).map((l) => l.file)
-                            : [],
-                    ),
-                ),
-            ];
-            const withoutPatch = new Set(
-                changedFiles.filter((f) => !f.patch).map((f) => f.filename),
-            );
-            const unreadable =
-                diffSource === 'full'
-                    ? anchorFiles
-                    : anchorFiles.filter((f) => withoutPatch.has(f));
-            let readAtCommits = 0;
-            if (fromSha && toSha && fromSha !== toSha && unreadable.length) {
-                const read =
-                    await this.pullRequestManagerService.getFilePatchesBetweenCommits(
+                    // 3. Fetch Changed Files (Diff)
+                    // Which diff came back: only the changes since the last review
+                    // say what the developer did about its suggestions.
+                    let diffSource: ChangedFilesSource | undefined;
+                    let removedFiles: string[] = [];
+                    const changedFiles =
+                        await this.pullRequestManagerService.getChangedFiles(
+                            payload.organizationAndTeamData,
+                            {
+                                name: payload.repository.name,
+                                id: payload.repository.id,
+                                fullName: payload.repository.fullName,
+                                project: {
+                                    id: platformPr.repository?.project?.id,
+                                },
+                            },
+                            platformPr,
+                            [],
+                            lastAnalyzedCommit,
+                            reviewedBaseOf(lastExecution?.dataExecution),
+                            {
+                                onDiffSource: (source) => (diffSource = source),
+                                onRemovedFiles: (filenames) =>
+                                    (removedFiles = filenames),
+                            },
+                        );
+
+                    // 3b. A diff that cannot say what changed in a suggestion's file
+                    // (the whole PR after a base-branch merge past the provider's
+                    // compare cap, a file the provider sent without its patch): read
+                    // that file at the reviewed commit and at the head instead.
+                    let filesToCheck: Pick<FileChange, 'filename' | 'patch'>[] =
+                        changedFiles;
+                    const fromSha =
+                        typeof lastAnalyzedCommit === 'string'
+                            ? lastAnalyzedCommit
+                            : (
+                                  lastAnalyzedCommit as
+                                      { sha?: string } | undefined
+                              )?.sha;
+                    const toSha = platformPr?.head?.sha || payload.commitSha;
+                    const anchorFiles = [
+                        ...new Set(
+                            suggestionsToCheck.flatMap((s) =>
+                                s.relevantFile
+                                    ? suggestionLocations(s).map((l) => l.file)
+                                    : [],
+                            ),
+                        ),
+                    ];
+                    const withoutPatch = new Set(
+                        changedFiles
+                            .filter((f) => !f.patch)
+                            .map((f) => f.filename),
+                    );
+                    const unreadable =
+                        diffSource === 'full'
+                            ? anchorFiles
+                            : anchorFiles.filter((f) => withoutPatch.has(f));
+                    let readAtCommits = 0;
+                    if (
+                        fromSha &&
+                        toSha &&
+                        fromSha !== toSha &&
+                        unreadable.length
+                    ) {
+                        const read =
+                            await this.pullRequestManagerService.getFilePatchesBetweenCommits(
+                                {
+                                    organizationAndTeamData:
+                                        payload.organizationAndTeamData,
+                                    repository: {
+                                        id: payload.repository.id,
+                                        name: payload.repository.name,
+                                        fullName: payload.repository.fullName,
+                                    },
+                                    filenames: unreadable,
+                                    fromSha,
+                                    toSha,
+                                },
+                            );
+                        if (read) {
+                            readAtCommits = unreadable.length;
+                            removedFiles = [
+                                ...new Set([...removedFiles, ...read.removed]),
+                            ];
+                            if (diffSource === 'full') {
+                                // A file that could not be read stays without a
+                                // patch, so its suggestions are recorded as not
+                                // measured instead of left unchecked.
+                                filesToCheck = [
+                                    ...read.files,
+                                    ...read.unreadable.map((filename) => ({
+                                        filename,
+                                        patch: undefined,
+                                    })),
+                                ];
+                                diffSource = 'contents';
+                            } else {
+                                const patched = new Map(
+                                    read.files.map((f) => [
+                                        f.filename,
+                                        f.patch,
+                                    ]),
+                                );
+                                filesToCheck = changedFiles.map((f) =>
+                                    patched.has(f.filename)
+                                        ? {
+                                              ...f,
+                                              patch: patched.get(f.filename),
+                                          }
+                                        : f,
+                                );
+                            }
+                        }
+                    }
+
+                    // 4. Verify Implementation
+                    const check =
+                        await this.suggestionService.checkImplementedSuggestions(
+                            {
+                                organizationAndTeamData:
+                                    payload.organizationAndTeamData,
+                                prNumber: payload.pullRequestNumber,
+                                changedFiles: filesToCheck,
+                                savedSuggestions,
+                                diffSource,
+                                removedFiles,
+                                pullRequestId: savedPr.uuid,
+                            },
+                        );
+
+                    if (check.skipped) {
+                        await this.markCompleted(jobId, {
+                            reason: check.skipped,
+                        });
+                        return;
+                    }
+
+                    const implementedSuggestions = check.persisted;
+
+                    await this.suggestionService.resolveImplementedSuggestionsOnPlatform(
                         {
                             organizationAndTeamData:
                                 payload.organizationAndTeamData,
@@ -264,105 +358,59 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
                                 name: payload.repository.name,
                                 fullName: payload.repository.fullName,
                             },
-                            filenames: unreadable,
-                            fromSha,
-                            toSha,
+                            prNumber: payload.pullRequestNumber,
+                            platformType: payload.platformType,
                         },
                     );
-                if (read) {
-                    readAtCommits = unreadable.length;
-                    removedFiles = [...new Set([...removedFiles, ...read.removed])];
-                    if (diffSource === 'full') {
-                        filesToCheck = read.files;
-                        diffSource = 'contents';
-                    } else {
-                        const patched = new Map(
-                            read.files.map((f) => [f.filename, f.patch]),
-                        );
-                        filesToCheck = changedFiles.map((f) =>
-                            patched.has(f.filename)
-                                ? { ...f, patch: patched.get(f.filename) }
-                                : f,
-                        );
+
+                    // 6. Broadcast so the dashboard's facet counts (Needs attention /
+                    // Awaiting cards) refetch right after statuses are persisted. The
+                    // verification pass is what flips implementationStatus, but unlike
+                    // the review run it never touches an automation execution — so
+                    // without this emit the SSE stream wouldn't tell the frontend a
+                    // suggestion was resolved, and the card could stay stale. Emit only
+                    // when at least one status was actually persisted (the service
+                    // returns only the suggestions it actually persisted); a no-op
+                    // verification shouldn't churn the API.
+                    if (implementedSuggestions?.length) {
+                        try {
+                            this.eventEmitter.emit(PR_EXECUTION_UPDATED_EVENT, {
+                                organizationId:
+                                    payload.organizationAndTeamData
+                                        ?.organizationId,
+                                executionUuid: undefined,
+                                status: AutomationStatus.SUCCESS,
+                                timestamp: new Date().toISOString(),
+                            });
+                        } catch (error) {
+                            // The statuses are already persisted — a failing listener
+                            // must never fail the whole verification job.
+                            this.logger.warn({
+                                message: `Failed to broadcast execution update after verification for PR#${payload.pullRequestNumber}`,
+                                context:
+                                    ImplementationVerificationProcessor.name,
+                                error,
+                                metadata: {
+                                    organizationId:
+                                        payload.organizationAndTeamData
+                                            ?.organizationId,
+                                    prNumber: payload.pullRequestNumber,
+                                },
+                            });
+                        }
                     }
-                }
-            }
 
-            // 4. Verify Implementation
-            const check =
-                await this.suggestionService.checkImplementedSuggestions({
-                    organizationAndTeamData: payload.organizationAndTeamData,
-                    prNumber: payload.pullRequestNumber,
-                    changedFiles: filesToCheck,
-                    savedSuggestions,
-                    diffSource,
-                    removedFiles,
-                    pullRequestId: savedPr.uuid,
-                });
-
-            if (check.skipped) {
-                await this.markCompleted(jobId, { reason: check.skipped });
-                return;
-            }
-
-            const implementedSuggestions = check.persisted;
-
-            await this.suggestionService.resolveImplementedSuggestionsOnPlatform(
-                {
-                    organizationAndTeamData: payload.organizationAndTeamData,
-                    repository: {
-                        id: payload.repository.id,
-                        name: payload.repository.name,
-                        fullName: payload.repository.fullName,
-                    },
-                    prNumber: payload.pullRequestNumber,
-                    platformType: payload.platformType,
-                },
+                    await this.markCompleted(jobId, {
+                        checkedCount: check.checked,
+                        decided: check.decided,
+                        raised: check.persisted.length,
+                        unmeasured: countByReason(check.unmeasured),
+                        diffSource,
+                        readAtCommits,
+                    });
+                })(),
+                signal,
             );
-
-            // 6. Broadcast so the dashboard's facet counts (Needs attention /
-            // Awaiting cards) refetch right after statuses are persisted. The
-            // verification pass is what flips implementationStatus, but unlike
-            // the review run it never touches an automation execution — so
-            // without this emit the SSE stream wouldn't tell the frontend a
-            // suggestion was resolved, and the card could stay stale. Emit only
-            // when at least one status was actually persisted (the service
-            // returns only the suggestions it actually persisted); a no-op
-            // verification shouldn't churn the API.
-            if (implementedSuggestions?.length) {
-                try {
-                    this.eventEmitter.emit(PR_EXECUTION_UPDATED_EVENT, {
-                        organizationId:
-                            payload.organizationAndTeamData?.organizationId,
-                        executionUuid: undefined,
-                        status: AutomationStatus.SUCCESS,
-                        timestamp: new Date().toISOString(),
-                    });
-                } catch (error) {
-                    // The statuses are already persisted — a failing listener
-                    // must never fail the whole verification job.
-                    this.logger.warn({
-                        message: `Failed to broadcast execution update after verification for PR#${payload.pullRequestNumber}`,
-                        context: ImplementationVerificationProcessor.name,
-                        error,
-                        metadata: {
-                            organizationId:
-                                payload.organizationAndTeamData?.organizationId,
-                            prNumber: payload.pullRequestNumber,
-                        },
-                    });
-                }
-            }
-
-            await this.markCompleted(jobId, {
-                checkedCount: check.checked,
-                decided: check.decided,
-                raised: check.persisted.length,
-                unmeasured: countByReason(check.unmeasured),
-                diffSource,
-                readAtCommits,
-            });
-            })(), signal);
         } catch (error) {
             this.logger.error({
                 message: `Failed to process implementation check for job ${jobId}`,

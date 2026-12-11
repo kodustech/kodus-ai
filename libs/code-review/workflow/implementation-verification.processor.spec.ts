@@ -340,6 +340,7 @@ describe('ImplementationVerificationProcessor', () => {
             pullRequestManagerService.getFilePatchesBetweenCommits.mockResolvedValue({
                 files: [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@\n-a\n+b' }],
                 removed: ['app/b.rb'],
+                unreadable: [],
             });
 
             await processor.process('job-1');
@@ -363,6 +364,25 @@ describe('ImplementationVerificationProcessor', () => {
                 diffSource: 'contents',
                 readAtCommits: 2,
             });
+        });
+
+        it('hands a file it could not read to the check without a patch, so its suggestions are not measured', async () => {
+            fullDiff();
+            savedSuggestions(sentSuggestion('s-1'), sentSuggestion('s-2', 'app/b.rb'));
+            pullRequestManagerService.getFilePatchesBetweenCommits.mockResolvedValue({
+                files: [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@\n-a\n+b' }],
+                removed: [],
+                unreadable: ['app/b.rb'],
+            });
+
+            await processor.process('job-1');
+
+            const args = suggestionService.checkImplementedSuggestions.mock.calls[0][0];
+            expect(args.diffSource).toBe('contents');
+            expect(args.changedFiles).toEqual([
+                { filename: 'app/a.rb', patch: '@@ -1 +1 @@\n-a\n+b' },
+                { filename: 'app/b.rb', patch: undefined },
+            ]);
         });
 
         it('keeps the whole-PR diff when the platform cannot read a file at a commit', async () => {
@@ -389,6 +409,7 @@ describe('ImplementationVerificationProcessor', () => {
             pullRequestManagerService.getFilePatchesBetweenCommits.mockResolvedValue({
                 files: [{ filename: 'app/big.json', patch: '@@ -9 +9 @@\n-x\n+y' }],
                 removed: [],
+                unreadable: [],
             });
 
             await processor.process('job-1');

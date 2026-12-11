@@ -327,7 +327,8 @@ export class SuggestionService implements ISuggestionService {
                 ) <= maxPromptTokens;
 
             const files = requests.flatMap(({ file, asked }) => {
-                if (fits(file, asked)) return [{ file, asked }];
+                if (fits(file, asked))
+                    return [{ file, asked, narrowed: false }];
                 // Too big whole: the hunks near the lines the suggestions
                 // were left on still say what the push did about them.
                 const near = narrowPatchToLines(
@@ -341,7 +342,7 @@ export class SuggestionService implements ISuggestionService {
                 );
                 const narrowed = near && { ...file, patch: near };
                 if (narrowed && fits(narrowed, asked)) {
-                    return [{ file: narrowed, asked }];
+                    return [{ file: narrowed, asked, narrowed: true }];
                 }
                 for (const { id } of asked) {
                     answers.set(id, { reason: 'diff_too_large' });
@@ -368,10 +369,23 @@ export class SuggestionService implements ISuggestionService {
                 const {
                     file: { filename },
                     asked,
+                    narrowed,
                 } = files[i];
                 if (outcome.status === 'fulfilled') {
                     for (const { id, status } of outcome.value.verdicts) {
-                        answers.set(id, { status });
+                        // A cut patch shows the hunks near the lines the
+                        // suggestion was left on, which earlier pushes may
+                        // have moved: a fix it shows counts, a fix it does
+                        // not show may lie in the hunks it left out.
+                        const seen =
+                            normalizeImplementationStatus(status) !==
+                            ImplementationStatus.NOT_IMPLEMENTED;
+                        answers.set(
+                            id,
+                            narrowed && !seen
+                                ? { reason: 'diff_too_large' }
+                                : { status },
+                        );
                     }
                     for (const { id, reason } of outcome.value.unmeasured) {
                         answers.set(id, { reason });

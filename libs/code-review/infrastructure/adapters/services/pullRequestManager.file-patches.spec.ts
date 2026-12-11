@@ -44,6 +44,7 @@ describe('PullRequestHandlerService.getFilePatchesBetweenCommits', () => {
                 },
             ],
             removed: ['app/gone.rb'],
+            unreadable: [],
         });
         expect(read).toHaveBeenCalledWith(
             expect.objectContaining({ path: 'app/a.rb', ref: 'reviewed-sha' }),
@@ -69,6 +70,35 @@ describe('PullRequestHandlerService.getFilePatchesBetweenCommits', () => {
         );
 
         expect(result?.files.map((f) => f.filename)).toEqual(['app/a.rb']);
+        expect(result?.unreadable).toEqual(['app/huge.json']);
+    });
+
+    it('names a file absent at both commits as unreadable', async () => {
+        const read = jest.fn(async ({ path, ref }) =>
+            path === 'app/elsewhere.rb' ? null : files[ref][path],
+        );
+
+        const result = await make(read).getFilePatchesBetweenCommits(
+            params(['app/a.rb', 'app/elsewhere.rb']),
+        );
+
+        expect(result?.unreadable).toEqual(['app/elsewhere.rb']);
+        expect(result?.removed).toEqual([]);
+    });
+
+    it('passes the repository full name, which names its owner', async () => {
+        const read = jest.fn(async ({ path, ref }) => files[ref][path]);
+
+        await make(read).getFilePatchesBetweenCommits({
+            ...params(['app/a.rb']),
+            repository: { id: 'r1', name: 'repo', fullName: 'acme/repo' },
+        });
+
+        expect(read.mock.calls[0][0].repository).toEqual({
+            id: 'r1',
+            name: 'repo',
+            fullName: 'acme/repo',
+        });
     });
 
     it('reads nothing when both commits are the same', async () => {

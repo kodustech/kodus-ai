@@ -40,8 +40,8 @@ export interface IPullRequestManagerService {
     /**
      * What changed in each of `filenames` between two commits, read at both
      * and diffed here: files that changed (with their patch), files deleted
-     * by `toSha`; undefined when the platform cannot read a file at an exact
-     * commit.
+     * by `toSha`, files that could not be read at one of them; undefined
+     * when the platform cannot read a file at an exact commit.
      */
     getFilePatchesBetweenCommits(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -50,7 +50,11 @@ export interface IPullRequestManagerService {
         fromSha: string;
         toSha: string;
     }): Promise<
-        | { files: Pick<FileChange, 'filename' | 'patch'>[]; removed: string[] }
+        | {
+              files: Pick<FileChange, 'filename' | 'patch'>[];
+              removed: string[];
+              unreadable: string[];
+          }
         | undefined
     >;
 

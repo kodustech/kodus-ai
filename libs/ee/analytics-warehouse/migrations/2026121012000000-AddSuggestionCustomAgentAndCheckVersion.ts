@@ -10,7 +10,10 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  *    of the check that last wrote the status; null when the record carries
  *    none (written by version 1, or never checked).
  *
- * Backfilled from the `raw` JSONB already in the table.
+ * Nullable columns only: the lock this takes is brief. The index and the
+ * custom-agent backfill run in the next migration, outside a transaction.
+ * The version needs no backfill: version 2 records only exist from this
+ * release on, and ingestion writes them.
  */
 export class AddSuggestionCustomAgentAndCheckVersion2026121012000000 implements MigrationInterface {
     name = 'AddSuggestionCustomAgentAndCheckVersion2026121012000000';
@@ -22,32 +25,9 @@ export class AddSuggestionCustomAgentAndCheckVersion2026121012000000 implements 
                 ADD COLUMN IF NOT EXISTS "customAgentName" text,
                 ADD COLUMN IF NOT EXISTS "suggestionImplementationCheckVersion" integer
         `);
-        await queryRunner.query(`
-            CREATE INDEX IF NOT EXISTS "idx_sugg_mv_org_custom_agent"
-                ON "analytics"."suggestions_mv" ("organizationId", "customAgentId")
-        `);
-
-        await queryRunner.query(`
-            UPDATE "analytics"."suggestions_mv"
-               SET "customAgentId" = "raw"->'customAgent'->>'id',
-                   "customAgentName" = "raw"->'customAgent'->>'name'
-             WHERE "customAgentId" IS NULL
-               AND jsonb_typeof("raw"->'customAgent') = 'object'
-               AND "raw"->'customAgent'->>'id' IS NOT NULL
-        `);
-        await queryRunner.query(`
-            UPDATE "analytics"."suggestions_mv"
-               SET "suggestionImplementationCheckVersion" =
-                       ("raw"->'implementationCheck'->>'version')::numeric::integer
-             WHERE "suggestionImplementationCheckVersion" IS NULL
-               AND jsonb_typeof("raw"->'implementationCheck'->'version') = 'number'
-        `);
     }
 
     public async down(queryRunner: QueryRunner): Promise<void> {
-        await queryRunner.query(`
-            DROP INDEX IF EXISTS "analytics"."idx_sugg_mv_org_custom_agent"
-        `);
         await queryRunner.query(`
             ALTER TABLE "analytics"."suggestions_mv"
                 DROP COLUMN IF EXISTS "customAgentId",

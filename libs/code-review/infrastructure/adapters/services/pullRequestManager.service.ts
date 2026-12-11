@@ -76,18 +76,25 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
         fromSha: string;
         toSha: string;
     }): Promise<
-        | { files: Pick<FileChange, 'filename' | 'patch'>[]; removed: string[] }
+        | {
+              files: Pick<FileChange, 'filename' | 'patch'>[];
+              removed: string[];
+              /** Files that could not be read at one of the commits. */
+              unreadable: string[];
+          }
         | undefined
     > {
         const { organizationAndTeamData, repository, fromSha, toSha } = params;
         const filenames = [...new Set(params.filenames)];
         if (!filenames.length || fromSha === toSha) {
-            return { files: [], removed: [] };
+            return { files: [], removed: [], unreadable: [] };
         }
         const read = (path: string, ref: string) =>
             this.codeManagementService.getFileContentAtRef({
                 organizationAndTeamData,
-                repository: { id: repository.id, name: repository.name },
+                // `fullName` names the owner, which the GitHub read needs
+                // when the integration's selection does not list the repo.
+                repository,
                 path,
                 ref,
                 maxBytes: this.MAX_FILE_BYTES_FOR_PATCH,
@@ -134,17 +141,23 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
 
         const files: Pick<FileChange, 'filename' | 'patch'>[] = [];
         const removed: string[] = [];
+        const unreadable: string[] = [];
+        pairs.forEach((pair, i) => {
+            if (!pair) unreadable.push(filenames[i]);
+        });
         for (const pair of pairs) {
             if (!pair) continue;
             const { filename, before, after } = pair;
             if (after === null) {
-                if (before !== null) removed.push(filename);
+                // Absent at both commits: nothing says what happened to it.
+                if (before === null) unreadable.push(filename);
+                else removed.push(filename);
                 continue;
             }
             const patch = patchBetween(before ?? '', after);
             if (patch) files.push({ filename, patch });
         }
-        return { files, removed };
+        return { files, removed, unreadable };
     }
 
     async getChangedFiles(

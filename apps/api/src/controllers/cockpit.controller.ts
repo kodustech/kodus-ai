@@ -7,6 +7,7 @@ import {
     Param,
     Post,
     Query,
+    Req,
     UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -255,8 +256,7 @@ export class CockpitReviewAnalyticsController {
 
     @Get('/charts/implementation-rate-by-custom-agent')
     @ApiOperation({
-        summary:
-            'Implementation rate, volume and votes per custom agent',
+        summary: 'Implementation rate, volume and votes per custom agent',
     })
     implementationRateByCustomAgent(@Query() q: CockpitRangeQuery) {
         requireRange(q);
@@ -268,9 +268,12 @@ export class CockpitReviewAnalyticsController {
         summary:
             'Changes to how the rate is measured and to the review setup, in the window',
     })
-    timelineMarkers(@Query() q: CockpitRangeQuery) {
+    timelineMarkers(
+        @Query() q: CockpitRangeQuery,
+        @Req() req: { user?: Record<string, any> },
+    ) {
         requireRange(q);
-        return this.getTimelineMarkers.execute(q);
+        return this.getTimelineMarkers.execute(q, req.user);
     }
 
     @Get('/charts/implementation-rate-by-severity')
@@ -324,8 +327,7 @@ export class CockpitReviewAnalyticsController {
 
     @Get('/highlights/ignored-criticals')
     @ApiOperation({
-        summary:
-            'Critical suggestions left unimplemented on merged/closed PRs',
+        summary: 'Critical suggestions left unimplemented on merged/closed PRs',
     })
     ignoredCriticals(@Query() q: CockpitRangeQuery) {
         requireRange(q);
@@ -334,8 +336,7 @@ export class CockpitReviewAnalyticsController {
 
     @Get('/tables/repositories-health')
     @ApiOperation({
-        summary:
-            'Per-repository review health (impl rate + weakest category)',
+        summary: 'Per-repository review health (impl rate + weakest category)',
     })
     repositoriesHealth(@Query() q: CockpitRangeQuery) {
         requireRange(q);
@@ -445,7 +446,9 @@ export class CockpitProductivityController {
     }
 
     @Get('/charts/lead-time-breakdown')
-    @ApiOperation({ summary: 'Lead time broken down into coding/pickup/review' })
+    @ApiOperation({
+        summary: 'Lead time broken down into coding/pickup/review',
+    })
     leadTimeBreakdown(@Query() q: CockpitRangeQuery) {
         requireRange(q);
         return this.productivity.getLeadTimeBreakdown(q);
@@ -460,7 +463,8 @@ export class CockpitProductivityController {
 
     @Get('/dashboard/company')
     @ApiOperation({
-        summary: 'Company dashboard (use ?complete=true for derived highlights)',
+        summary:
+            'Company dashboard (use ?complete=true for derived highlights)',
     })
     companyDashboard(
         @Query() q: CockpitRangeQuery,

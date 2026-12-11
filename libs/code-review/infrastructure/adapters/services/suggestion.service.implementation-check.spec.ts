@@ -447,6 +447,45 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         expect(call[0].file.patch).toBe(near);
     });
 
+    describe('on a patch cut to the hunks near the suggestion', () => {
+        const cut = () => {
+            permissionValidationService.resolveTaskSlot.mockResolvedValue({
+                provider: 'openai',
+                model: 'gpt-x',
+                maxInputTokens: 3000,
+            });
+            const far = Array.from({ length: 20 }, (_, i) => {
+                const at = 1000 + i * 200;
+                return `@@ -${at},1 +${at},1 @@\n-${'old '.repeat(60)}\n+${'new '.repeat(60)}`;
+            }).join('\n');
+            return check(
+                [sent('s-1', 'app/a.rb', { relevantLinesStart: 10, relevantLinesEnd: 10 })],
+                [
+                    {
+                        filename: 'app/a.rb',
+                        patch: `@@ -10,1 +10,1 @@\n-a / b\n+b ? a / b : 0\n${far}`,
+                    },
+                ],
+            );
+        };
+
+        it('keeps an implemented verdict: the fix is in what the model saw', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            const result = await cut();
+            expect(result.unmeasured).toEqual([]);
+            expect(result.decided).toBe(1);
+        });
+
+        it('leaves not implemented unmeasured: the fix may be in the hunks left out', async () => {
+            answerAll(ImplementationStatus.NOT_IMPLEMENTED);
+            const result = await cut();
+            expect(result.unmeasured).toEqual([
+                { id: 's-1', reason: 'diff_too_large' },
+            ]);
+            expect(result.decided).toBe(0);
+        });
+    });
+
     it('still records diff_too_large when the hunks near the suggestion do not fit either', async () => {
         permissionValidationService.resolveTaskSlot.mockResolvedValue({
             provider: 'openai',

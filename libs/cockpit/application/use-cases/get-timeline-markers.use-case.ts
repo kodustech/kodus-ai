@@ -5,6 +5,7 @@ import {
     ICodeReviewSettingsLogRepository,
 } from '@libs/ee/codeReviewSettingsLog/domain/contracts/codeReviewSettingsLog.repository.contract';
 import { ICodeReviewSettingsLog } from '@libs/ee/codeReviewSettingsLog/domain/interfaces/codeReviewSettingsLog.interface';
+import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
 
 import {
     COCKPIT_REVIEW_ANALYTICS_SERVICE_TOKEN,
@@ -45,9 +46,20 @@ export class GetTimelineMarkersUseCase {
         private readonly reviewAnalytics: ICockpitReviewAnalyticsService,
         @Inject(CODE_REVIEW_SETTINGS_LOG_REPOSITORY_TOKEN)
         private readonly settingsLog: ICodeReviewSettingsLogRepository,
+        private readonly connectionAccess: ConnectionAccessService,
     ) {}
 
-    async execute(q: CockpitRangeQuery): Promise<TimelineMarker[]> {
+    /**
+     * `viewer` is the member reading the Cockpit. One granted only some of
+     * the workspace's Git connections gets only their repository's own
+     * changes: an organization-level entry can name repositories of other
+     * connections or settings above them, which the audit screen hides from
+     * them too.
+     */
+    async execute(
+        q: CockpitRangeQuery,
+        viewer?: Parameters<ConnectionAccessService['restrictionFor']>[0],
+    ): Promise<TimelineMarker[]> {
         const from = new Date(
             DATE_ONLY.test(q.startDate)
                 ? `${q.startDate}T00:00:00.000Z`
@@ -60,19 +72,24 @@ export class GetTimelineMarkersUseCase {
                 : q.endDate,
         );
 
-        const [methodDates, logs, repositoryIds] = await Promise.all([
-            this.reviewAnalytics.getImplementationCheckMethodDates(
-                q.organizationId,
-            ),
-            this.settingsLog.findByOrganizationInRange(
-                q.organizationId,
-                from,
-                to,
-            ),
-            q.repository
-                ? this.repositoryIdsNamed(q.organizationId, q.repository)
-                : Promise.resolve(null),
-        ]);
+        const [methodDates, logs, repositoryIds, restriction] =
+            await Promise.all([
+                this.reviewAnalytics.getImplementationCheckMethodDates(
+                    q.organizationId,
+                ),
+                this.settingsLog.findByOrganizationInRange(
+                    q.organizationId,
+                    from,
+                    to,
+                ),
+                q.repository
+                    ? this.repositoryIdsNamed(q.organizationId, q.repository)
+                    : Promise.resolve(null),
+                viewer
+                    ? this.connectionAccess.restrictionFor(viewer)
+                    : Promise.resolve(null),
+            ]);
+        const ownChangesOnly = restriction !== null;
 
         const inWindow = (date: Date) =>
             !Number.isNaN(date.getTime()) && date >= from && date <= to;
@@ -97,6 +114,7 @@ export class GetTimelineMarkersUseCase {
                 typeof (entity as any)?.toJson === 'function'
                     ? (entity as any).toJson()
                     : (entity as unknown as ICodeReviewSettingsLog);
+            if (ownChangesOnly && !log?.repository?.id) continue;
             const marker = this.configMarker(log, repositoryIds);
             if (marker && inWindow(new Date(marker.date))) {
                 markers.push(marker);

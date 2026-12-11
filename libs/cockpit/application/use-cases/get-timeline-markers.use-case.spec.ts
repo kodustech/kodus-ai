@@ -37,6 +37,7 @@ describe('GetTimelineMarkersUseCase', () => {
         getRepositoryNames: jest.Mock;
     };
     let settingsLog: { findByOrganizationInRange: jest.Mock };
+    let connectionAccess: { restrictionFor: jest.Mock };
     let useCase: GetTimelineMarkersUseCase;
 
     beforeEach(() => {
@@ -49,9 +50,13 @@ describe('GetTimelineMarkersUseCase', () => {
         settingsLog = {
             findByOrganizationInRange: jest.fn().mockResolvedValue([]),
         };
+        connectionAccess = {
+            restrictionFor: jest.fn().mockResolvedValue(null),
+        };
         useCase = new GetTimelineMarkersUseCase(
             reviewAnalytics as any,
             settingsLog as any,
+            connectionAccess as any,
         );
     });
 
@@ -214,6 +219,31 @@ describe('GetTimelineMarkersUseCase', () => {
         expect(markers.map((m) => m.title)).toEqual([
             'Configuration Updated (api)',
             'Configuration Updated',
+        ]);
+    });
+
+    it("gives a member scoped to some connections only their repository's own changes", async () => {
+        reviewAnalytics.getRepositoryNames.mockResolvedValue(
+            new Map([['r1', 'acme/api']]),
+        );
+        settingsLog.findByOrganizationInRange.mockResolvedValue([
+            logEntry({ repository: { id: 'r1', name: 'api' } }),
+            // Organization level: could name repositories of other connections.
+            logEntry(),
+        ]);
+        const viewer = { uuid: 'u2', role: 'repo_admin' };
+        connectionAccess.restrictionFor.mockResolvedValue({
+            allowsRepository: () => true,
+        });
+
+        const markers = await useCase.execute(
+            { ...range, repository: 'acme/api' },
+            viewer,
+        );
+
+        expect(connectionAccess.restrictionFor).toHaveBeenCalledWith(viewer);
+        expect(markers.map((m) => m.title)).toEqual([
+            'Configuration Updated (api)',
         ]);
     });
 });
