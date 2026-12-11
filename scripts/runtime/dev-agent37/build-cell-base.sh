@@ -183,7 +183,7 @@ vm_exec 30 'tail -1 /root/base-setup.log' | grep -qx 'exit=0' || die "base-setup
 vm_exec 60 'rm -rf /root/stage /root/in /root/base-setup.log; sync' >/dev/null
 
 log "6/7 snapshot as $NAME"
-desc="kodus cell base $VERSION, installer $INSTALLER_SHA$([ "$DEV" = 1 ] && echo ', -dev')"
+desc="kodus cell base $VERSION, installer $INSTALLER_SHA$([ "$DEV" = 1 ] && echo ', -dev' || true)"
 printf '{"name": "%s", "description": "%s"}' "$NAME" "$desc" | a37 -X POST "$API/v1/instances/$ID/snapshot" --data-binary @- >/dev/null
 for _ in $(seq 1 120); do
   st=$(a37 "$API/v1/templates/$NAME" | json status)

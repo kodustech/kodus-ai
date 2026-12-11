@@ -326,7 +326,7 @@ const VIOLATION_LABEL: Record<string, string> = {
 };
 
 const SKIP_LABEL: Record<SkipReason, string> = {
-    on_request_only: 'On request only. Comment `@kody runtime` to run.',
+    on_request_only: 'On request only. Comment `@kody proof` to run.',
     no_environment: 'No environment for this repository.',
     bot_author: 'Pull requests opened by bots do not run.',
     budget: "The organization's daily Runtime budget is used up.",

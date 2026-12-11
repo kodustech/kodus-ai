@@ -259,6 +259,14 @@ async function recordBootedClaim(run: SetupRun, b: BootAttempt, claim: Claim): P
     // A claim the hub granted no build cache (no image store on the pool, or its grant failed) had nothing to export to: the
     // step says so, apart from an export that ran and did not land.
     const granted = claim.cacheGranted === true;
+    // No store to export to, but the build seeded the environment's BuildKit state: that state is the cache a PR build reads
+    // (on agent37 it travels in the template), so the step says where the cache is instead of "not saved" (QA, 2026-12-10).
+    const keptInState = unsaved && !granted && (claim.timing?.buildSteps?.buildCache ?? []).some((e) => e?.input === 'state_seed');
+    if (keptInState) {
+        await run.journal.done(b.step, `cell ${claim.cellId}; the build cache is kept in the environment's build state (no image store on its pool)`);
+        rec.boots = withSetupBoot(rec.boots, b.step, 'ready');
+        return;
+    }
     if (unsaved) setupLogger.warn({ msg: 'setup.build_cache_not_saved', environmentId: rec.environmentId, template: run.cmd.key.startsWith('template:'), cacheGranted: granted, ...buildCacheLogFields(claim.timing?.buildSteps?.buildCache) });
     const why = granted ? '' : `: ${CACHE_NOT_GRANTED_DETAIL}`;
     await run.journal.done(b.step, `cell ${claim.cellId}${unsaved ? `; ${CACHE_NOT_SAVED_DETAIL}${why}` : ''}`);

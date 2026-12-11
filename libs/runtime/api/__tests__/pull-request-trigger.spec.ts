@@ -69,6 +69,8 @@ async function setup(opts: {
     descriptions?: RuntimePullRequestDescriptions;
     /** The environment's setup is active but names no baked image to pin. */
     noImage?: boolean;
+    /** No Git connection of the org serves the repository (the platform resolver answers none). */
+    noConnection?: boolean;
 } = {}) {
     const head = opts.head === undefined ? { headSha: SHA, baseSha: BASE_SHA, fork: false, state: 'open' as const } : opts.head;
     const git = {
@@ -80,12 +82,13 @@ async function setup(opts: {
         userCanWrite: async () => opts.canWrite,
         isOrganizationMember: async () => opts.member,
         repositoryReadAccess: jest.fn(async () => opts.readAccess ?? 'ok'),
-    } as unknown as RuntimeGitPort & { repositoryReadAccess: jest.Mock };
+        acknowledgeComment: jest.fn(async () => undefined),
+    } as unknown as RuntimeGitPort & { repositoryReadAccess: jest.Mock; acknowledgeComment: jest.Mock };
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
     const platform = opts.platform ?? fakePlatform();
     const publications = opts.publications ?? new InMemoryPublicationStore();
-    const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+    const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => (opts.noConnection ? null : PlatformType.GITHUB) });
     const env = { environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: '', updatedAt: '', ...(opts.forkPullRequests !== undefined ? { forkPullRequests: opts.forkPullRequests } : {}) };
     const builder = new RuntimeRunRequestBuilder(
         git,
@@ -536,7 +539,7 @@ describe('Runtime PR trigger (PR 2)', () => {
             await s.useCase.execute(comment());
             await s.useCase.execute(comment({ commentId: 'c-2' }));
             expect(platform.comments.map((c) => c.body.split('\n')[0])).toEqual([
-                'Kody Proof did not run because the environment is still finishing its setup. Wait a few minutes, then comment `@kody runtime` again.',
+                'Kody Proof did not run because the environment is still finishing its setup. Wait a few minutes, then comment `@kody proof` again.',
             ]);
             // Another reason on the same head, and the same reason on a new head, each answer once.
             await (await setup({ setupState: 'blocked', canWrite: true, head, platform, publications })).useCase.execute(comment());
@@ -568,7 +571,7 @@ describe('Runtime PR trigger (PR 2)', () => {
             const s = await setup({ canWrite: true, runs: asked });
             await s.useCase.execute(comment());
             // The shared line, with its mention in code so it notifies no one.
-            expect(s.platform.comments[0].body.split('\n')[0]).toBe(ASKED_RUNS_REACHED_REPLY.replace('@kody runtime', '`@kody runtime`'));
+            expect(s.platform.comments[0].body.split('\n')[0]).toBe(ASKED_RUNS_REACHED_REPLY.replace('@kody proof', '`@kody proof`'));
         });
 
         it('someone who may not ask gets no answer, whatever the reason', async () => {
@@ -614,6 +617,31 @@ describe('Runtime PR trigger (PR 2)', () => {
             expect([...s.publications.rows.values()]).toMatchObject([{ kind: 'skip_reply', status: 'published', comment: { id: 2 } }]);
         });
 
+        it('a comment that starts a Run gets an eyes reaction at once; one that does not, or from a stranger, gets none', async () => {
+            const started = await setup({ canWrite: true });
+            expect(await started.useCase.execute(comment())).toMatchObject({ action: 'enqueued' });
+            expect(started.git.acknowledgeComment).toHaveBeenCalledWith(expect.objectContaining({ organizationId: ORG, repositoryId: REPO, prNumber: 7, commentId: 'c-1' }));
+
+            const skipped = await setup({ canWrite: true, setupState: 'setting_up' });
+            await skipped.useCase.execute(comment());
+            expect(skipped.git.acknowledgeComment).not.toHaveBeenCalled();
+
+            const stranger = await setup({ canWrite: false });
+            await stranger.useCase.execute(comment());
+            expect(stranger.git.acknowledgeComment).not.toHaveBeenCalled();
+
+            const push = await setup();
+            await push.useCase.execute(event());
+            expect(push.git.acknowledgeComment).not.toHaveBeenCalled();
+        });
+
+        it('a reaction the platform refuses never fails the event or the Run', async () => {
+            const s = await setup({ canWrite: true });
+            s.git.acknowledgeComment.mockRejectedValueOnce(new Error('Not Found'));
+            await expect(s.useCase.execute(comment())).resolves.toMatchObject({ action: 'enqueued' });
+            expect(s.requested()).toHaveLength(1);
+        });
+
         it('the answer carries no internal id', async () => {
             const s = await setup({ setupState: 'setting_up', canWrite: true });
             await s.useCase.execute(comment());
@@ -642,6 +670,19 @@ describe('Runtime PR trigger (PR 2)', () => {
             expect(line).toContain('Kodus cannot reach this repository');
             expect(line).toContain('reinstall the Kodus GitHub App');
             for (const id of [ORG, TEAM, REPO, SHA, 'env-1', 'c-1']) expect(s.platform.comments[0].body).not.toContain(id);
+        });
+
+        // QA, 2026-12-10: no connection of the team served the repository, and the event failed five times and dead-lettered
+        // with nothing on the PR.
+        it('a repository no Git connection serves is answered once, never retried in silence', async () => {
+            const s = await setup({ canWrite: true, noConnection: true });
+            await expect(s.useCase.execute(comment())).resolves.toEqual({ action: 'skipped', reason: 'git_connection_unresolved' });
+            expect(s.platform.comments).toHaveLength(1);
+            expect(s.platform.comments[0].body.split('\n')[0]).toContain("could not tell which of the organization's Git connections serves this repository");
+            expect(s.requested()).toEqual([]);
+            // A PR push decides the same skip: dropped, never thrown into the broker's retries.
+            const push = await setup({ noConnection: true });
+            await expect(push.useCase.execute(event())).resolves.toEqual({ action: 'skipped', reason: 'git_connection_unresolved' });
         });
 
         it('a PR Kodus could not read on a connection that still reads the repository keeps the not-found answer', async () => {

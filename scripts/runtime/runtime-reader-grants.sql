@@ -49,9 +49,11 @@ BEGIN
       EXECUTE 'GRANT SELECT (token_hash, organization_id, topology, issued_by, created_at, expires_at, used_at, revoked_at) ON runtime.runtime_cell_tokens TO kodus_runtime_reader';
     END IF;
     -- The environment template builds waiting for their setup (v47, docs/runtime/host-providers.md §8.2): the
-    -- product issues their setup command. Ids, state and the setup key only, never the snapshot name.
+    -- product issues their setup command; the environment screen reads the newest ready template (its main commit, how
+    -- far behind main, when it became ready) and a build whose retries stopped (the count, the failure, when). Never the
+    -- snapshot name.
     IF to_regclass('runtime.runtime_env_templates') IS NOT NULL THEN
-      EXECUTE 'GRANT SELECT (org_id, environment_id, state, setup_key, setup_requested_at) ON runtime.runtime_env_templates TO kodus_runtime_reader';
+      EXECUTE 'GRANT SELECT (org_id, environment_id, state, setup_key, setup_requested_at, main_sha, main_commits_behind, ready_at, consecutive_failures, failure, updated_at) ON runtime.runtime_env_templates TO kodus_runtime_reader';
     END IF;
     -- The fleet's hosts of an e2e suite run (docs/runtime/e2e-suites.md section 13): the suite tab says where its time went.
     -- The org, the bound key and the times, plus the host id and its US$/h (a Run on a fleet host's cell is priced by it);

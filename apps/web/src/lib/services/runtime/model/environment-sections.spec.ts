@@ -1,5 +1,5 @@
 import type { EnvironmentSetup, RuntimeEnvironment } from "../contracts";
-import { settingsTakeaway, setupTakeaway } from "./environment-sections";
+import { keyErrorLine, settingsTakeaway, setupTakeaway } from "./environment-sections";
 
 const at = "2026-11-10T12:00:00.000Z";
 const setup = (patch: Partial<EnvironmentSetup> = {}): EnvironmentSetup => ({
@@ -42,6 +42,25 @@ describe("the last setup, read while its section is closed", () => {
                 }),
             ),
         ).toBe("Stopped at Boot on a machine after 4 min 10 s.");
+    });
+
+    // Finding (QA): a setup that booted after Kody repaired a failed first attempt showed "Ready" beside
+    // "Stopped at Boot on a machine", because the first failed step won over the setup's own state.
+    it("a setup that ended ready after a repair says it is ready, and that Kody repaired a step", () => {
+        expect(
+            setupTakeaway(
+                env({
+                    setup: setup({
+                        steps: [
+                            { name: "recipe", state: "done" },
+                            { name: "boot", state: "failed" },
+                            { name: "recipe", state: "done" },
+                            { name: "boot", state: "done" },
+                        ] as EnvironmentSetup["steps"],
+                    }),
+                }),
+            ),
+        ).toBe("Finished ready in 4 min 10 s, after Kody repaired 1 failed step.");
     });
 
     it("a setup in progress names the step it is on", () => {
@@ -121,5 +140,29 @@ describe("the settings, read while their section is closed", () => {
                 }),
             ),
         ).toBe("No extra outbound hosts");
+    });
+});
+
+describe("keyErrorLine", () => {
+    // QA, 2026-12-10: a failed setup step showed the whole docker log inline.
+    it("picks the line that says why, not Docker's wrapper", () => {
+        const log = [
+            "#12 [app 5/9] RUN npx --yes some-tool build",
+            "#12 2.104 npm ERR! code E404",
+            "#12 2.105 npm ERR! 404 Not Found - GET http://mirror.cell.internal:8080/npm/some-tool",
+            "ERROR: failed to solve: process \"/bin/sh -c npx --yes some-tool build\" did not complete successfully: exit code: 1",
+        ].join("\n");
+        expect(keyErrorLine(log)).toBe(
+            "#12 2.105 npm ERR! 404 Not Found - GET http://mirror.cell.internal:8080/npm/some-tool",
+        );
+    });
+
+    it("keeps a short one-line detail as it is, and falls back to the last line", () => {
+        expect(keyErrorLine("cell c-1")).toBe("cell c-1");
+        expect(keyErrorLine("step one\nstep two")).toBe("step two");
+    });
+
+    it("cuts a very long line", () => {
+        expect(keyErrorLine(`a\nError: ${"x".repeat(400)}`)).toHaveLength(240);
     });
 });

@@ -345,6 +345,11 @@ export interface RuntimeGitPort {
     compareWithMain?(
         input: OrgTeam & { repositoryId: string; repositoryName: string; main: string; head: string },
     ): Promise<{ mergeBase: string; behindBy: number } | null | 'unsupported_platform'>;
+    /**
+     * An "eyes" reaction on the PR comment that asked for a Run, so the asker sees it was heard. A platform without comment
+     * reactions (Bitbucket, Azure Repos) does nothing. May throw; the caller treats it as best effort.
+     */
+    acknowledgeComment?(input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; commentId: string }): Promise<void>;
     /** The default branch and its head SHA, the commit an environment setup boots (§6). */
     getDefaultBranchHead(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<DefaultBranchHead>;
     /**

@@ -25,12 +25,15 @@ export const setupTakeaway = (
         return `Now: ${setupStepTitle(running)}.`;
     const took = environmentSetupMs(env);
     const after = took !== undefined ? ` after ${formatDurationMs(took)}` : "";
-    const failed = setup.steps.find((s) => s.state === "failed");
-    if (failed) return `Stopped at ${setupStepTitle(failed)}${after}.`;
-    if (setup.state === "active")
-        return took !== undefined
-            ? `Finished ready in ${formatDurationMs(took)}.`
-            : "Finished ready.";
+    const failed = setup.steps.filter((s) => s.state === "failed");
+    // A setup that ended active is ready, even when an attempt failed first and Kody's repair booted it.
+    if (setup.state === "active") {
+        const ready = took !== undefined ? `Finished ready in ${formatDurationMs(took)}` : "Finished ready";
+        return failed.length
+            ? `${ready}, after Kody repaired ${plural(failed.length, "failed step", "failed steps")}.`
+            : `${ready}.`;
+    }
+    if (failed[0]) return `Stopped at ${setupStepTitle(failed[0])}${after}.`;
     if (isEnvironmentBusy(env)) return "Setting up.";
     return `Did not finish ready${after}.`;
 };
@@ -76,4 +79,22 @@ export const settingsTakeaway = (
     );
     const line = parts.join(" · ");
     return line.charAt(0).toUpperCase() + line.slice(1);
+};
+
+const ERROR_LINE = /\b(error|err!|failed|fatal|exception|cannot|could not|not found|denied|refused|enoent|eacces|timed? ?out)\b/i;
+/** Docker's and BuildKit's own wrapper lines: they say a step failed, never why. */
+const WRAPPER_LINE = /failed to solve|did not complete successfully|exit code:?\s*\d+|^#\d+ (?:DONE|CACHED)/i;
+const KEY_LINE_CHARS = 240;
+
+/**
+ * The line of a failed step's log a person acts on: the last line naming an error that is not Docker's own wrapper
+ * ("failed to solve ... exit code: 1"), else the last line naming an error, else the last line. A short one-line detail
+ * is returned as it is. QA, 2026-12-10: a failed setup step showed the whole docker log inline.
+ */
+export const keyErrorLine = (detail: string): string => {
+    const lines = detail.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length <= 1 && detail.length <= KEY_LINE_CHARS) return detail.trim();
+    const errors = lines.filter((l) => ERROR_LINE.test(l));
+    const line = errors.filter((l) => !WRAPPER_LINE.test(l)).at(-1) ?? errors.at(-1) ?? lines.at(-1) ?? "";
+    return line.length > KEY_LINE_CHARS ? `${line.slice(0, KEY_LINE_CHARS - 1)}…` : line;
 };

@@ -40,6 +40,7 @@ import {
     setupRepairNotes,
     setupStepTitle,
 } from "@services/runtime/model/environment";
+import { keyErrorLine } from "@services/runtime/model/environment-sections";
 import { repositoryIdsOfEnvironment } from "@services/runtime/model/environment-repositories";
 import { runtimeErrorMessage } from "@services/runtime/model/errors";
 import { machineMinutesBlockerWords } from "@services/runtime/model/machine-minutes";
@@ -311,11 +312,25 @@ export const EnvironmentSetupCard = ({
                                     ? formatDurationMs(runningMs)
                                     : formatDurationMs(step.durationMs)}
                             </span>
-                            {step.detail && (
-                                <span className="text-text-secondary">
-                                    {step.detail}
-                                </span>
-                            )}
+                            {step.detail &&
+                                (step.state === "failed" &&
+                                keyErrorLine(step.detail) !== step.detail.trim() ? (
+                                    <span className="text-text-secondary basis-full">
+                                        {keyErrorLine(step.detail)}
+                                        <details className="mt-1">
+                                            <summary className="text-text-tertiary cursor-pointer text-xs">
+                                                Full log
+                                            </summary>
+                                            <pre className="text-text-tertiary mt-1 max-h-64 overflow-auto font-mono text-xs whitespace-pre-wrap">
+                                                {step.detail}
+                                            </pre>
+                                        </details>
+                                    </span>
+                                ) : (
+                                    <span className="text-text-secondary">
+                                        {step.detail}
+                                    </span>
+                                ))}
                             {i === progressStep && setup.progress && (
                                 <div className="basis-full">
                                     <BootProgress

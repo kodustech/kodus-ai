@@ -128,7 +128,7 @@ describe('setup boots', () => {
             const off = withCache([{ service: 'a', input: 'state_seed', imported: 'off', exported: 'off' }]);
             const ungranted = await testSetupService({ envForSetup: () => env(ready(off)) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
             expect(ungranted.state).toBe('active');
-            expect(bootDetail(ungranted)).toBe('cell cell-1; the build cache was not saved: the claim was granted no build cache (no image store on its pool, or the grant failed)');
+            expect(bootDetail(ungranted)).toBe("cell cell-1; the build cache is kept in the environment's build state (no image store on its pool)");
 
             const failed = withCache([{ service: 'a', input: 'state_seed', imported: 'hit', exported: 'failed' }]);
             const granted = await testSetupService({ envForSetup: () => env(ready(failed, { cacheGranted: true })) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
