@@ -162,6 +162,17 @@ describe('CodeReviewConfigLogHandler — custom agents', () => {
             ).toEqual(['User dev@acme.io added custom agent "Frontend"']);
         });
 
+        it('never logs an agent\'s instructions, inherited or its own', async () => {
+            await logAtDirectory(
+                {},
+                { customAgents: [frontend, { ...security, enabled: false }] },
+            );
+
+            expect(
+                JSON.stringify(saveLogEntry.mock.calls[0]?.[0]?.changedData),
+            ).not.toMatch(/SECRET INSTRUCTIONS/);
+        });
+
         it('logs only the inherited agent the directory turned off', async () => {
             expect(
                 await logAtDirectory(
