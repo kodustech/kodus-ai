@@ -176,6 +176,18 @@ describe("the app layout's plans", () => {
         });
     });
 
+    it("leaves the seats unknown, not zero, when the workspace's cannot be read", async () => {
+        (validateOrganizationWideLicense as jest.Mock).mockResolvedValue({
+            ...free,
+        });
+        (getUsersWithLicense as jest.Mock).mockRejectedValue(new Error("down"));
+
+        const data = await getLayoutData("team-1");
+
+        expect(data.organizationWide).toEqual({ license: free, seats: null });
+        expect(data.usersWithAssignedLicense).toEqual([]);
+    });
+
     it("reports the plan unknown, not absent, when billing does not answer, and the workspace's still loads", async () => {
         (validateOrganizationWideLicense as jest.Mock).mockRejectedValue(
             new Error("down"),

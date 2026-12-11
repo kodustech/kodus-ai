@@ -35,7 +35,7 @@ export const getLayoutData = cache(async (teamId: string) => {
         organizationName,
         organizationLicense,
         organizationWideRead,
-        usersWithAssignedLicense,
+        workspaceSeats,
         llmConfigStatus,
         githubEnterpriseServerPatFeatureFlag,
         kodusProviderFeatureFlag,
@@ -49,9 +49,11 @@ export const getLayoutData = cache(async (teamId: string) => {
         getOrganizationName().catch(() => ""),
         validateOrganizationLicense({ teamId }).catch(() => null),
         readOrganizationWidePlan(teamId),
+        // Null when the read failed, so the org-wide plan does not report it
+        // as nobody holding a seat.
         getUsersWithLicense({ teamId })
             .then(heldSeats)
-            .catch(() => []),
+            .catch(() => null),
         getLLMConfigStatus().catch(() => null),
         releaseTrackPromise
             .then((releaseTrack) =>
@@ -114,9 +116,9 @@ export const getLayoutData = cache(async (teamId: string) => {
         organizationWide: organizationWidePlan(
             organizationWideRead,
             organizationLicense,
-            usersWithAssignedLicense,
+            workspaceSeats,
         ),
-        usersWithAssignedLicense,
+        usersWithAssignedLicense: workspaceSeats ?? [],
         llmConfigStatus,
         featureFlags: {
             githubEnterpriseServerPat: githubEnterpriseServerPatFeatureFlag,
@@ -194,7 +196,7 @@ const isSamePlan = (a: OrganizationLicense, b: OrganizationLicense) => {
 const organizationWidePlan = (
     read: Awaited<ReturnType<typeof readOrganizationWidePlan>>,
     workspaceLicense: OrganizationLicense | null,
-    workspaceSeats: SeatHolders,
+    workspaceSeats: SeatHolders | null,
 ): {
     license: OrganizationWideLicense | null;
     seats: SeatHolders | null;

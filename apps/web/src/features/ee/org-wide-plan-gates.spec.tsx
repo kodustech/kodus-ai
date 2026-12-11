@@ -1,13 +1,16 @@
 import { LockedFeatureOverlay } from "@components/system/locked-feature-overlay";
+import { Page as PageLayout } from "@components/ui/page";
 
 import CockpitLayout from "./cockpit/layout";
 import ReviewSuggestionsPage from "./cockpit/review-suggestions/page";
+import { ClientSsoOrganizationSettingsPage } from "./sso/_page-component";
 import SsoOrganizationSettingsPage from "./sso/page";
 import {
     validateOrganizationLicense,
     validateOrganizationWideLicense,
 } from "./subscription/_services/billing/fetch";
 import type { OrganizationLicense } from "./subscription/_services/billing/types";
+import { UserLogsPageClient } from "./user-logs/_components/page.client";
 import UserLogsPage from "./user-logs/page";
 
 /**
@@ -75,10 +78,15 @@ jest.mock("./cockpit/_services/analytics/review/explorer-fetch", () => ({
 }));
 // The unlocked screens' client trees are not under test here.
 jest.mock("./sso/_page-component", () => ({
-    ClientSsoOrganizationSettingsPage: () => null,
+    ClientSsoOrganizationSettingsPage:
+        function ClientSsoOrganizationSettingsPage() {
+            return null;
+        },
 }));
 jest.mock("./user-logs/_components/page.client", () => ({
-    UserLogsPageClient: () => null,
+    UserLogsPageClient: function UserLogsPageClient() {
+        return null;
+    },
 }));
 
 const teamsOnAnotherConnection = {
@@ -139,7 +147,7 @@ describe("the org-level gates read the plan org-wide", () => {
         async (_screen, render) => {
             orgWide(teamsOnAnotherConnection);
 
-            expect(isLocked(await render())).toBe(false);
+            expect((await render())?.type).toBe(PageLayout.Root);
             expect(validateOrganizationWideLicense).toHaveBeenCalled();
             expect(validateOrganizationLicense).not.toHaveBeenCalled();
         },
@@ -161,14 +169,14 @@ describe("the org-level gates read the plan org-wide", () => {
     );
 
     it.each([
-        ["SSO", SsoOrganizationSettingsPage],
-        ["activity logs", UserLogsPage],
+        ["SSO", SsoOrganizationSettingsPage, ClientSsoOrganizationSettingsPage],
+        ["activity logs", UserLogsPage, UserLogsPageClient],
     ])(
         "%s opens on Enterprise bought for a non-primary connection",
-        async (_screen, Page) => {
+        async (_screen, Page, Screen) => {
             orgWide(enterpriseOnAnotherConnection);
 
-            expect(isLocked(await Page())).toBe(false);
+            expect((await Page())?.type).toBe(Screen);
             expect(validateOrganizationWideLicense).toHaveBeenCalled();
             expect(validateOrganizationLicense).not.toHaveBeenCalled();
         },
