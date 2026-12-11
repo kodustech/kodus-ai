@@ -808,6 +808,12 @@ export function applyAgentInput(
     if (input.prConditions !== undefined) {
         agent.prConditions = input.prConditions.map(parsePrCondition);
     }
+    if (agent.runWhen === 'risk-found' && agent.prConditions?.length) {
+        throw new CommandError(
+            'INVALID_INPUT',
+            'An agent runs on pull requests that meet its conditions or when risk is found, not both. Pass --clear-pr-conditions or --run-when always.',
+        );
+    }
     if (input.include !== undefined) {
         agent.scope = { ...agent.scope, include: input.include };
     }

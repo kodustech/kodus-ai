@@ -109,6 +109,29 @@ it('sets, keeps and clears pull-request conditions (#2974)', () => {
     ).not.toHaveProperty('prConditions');
 });
 
+it('refuses conditions together with --run-when risk-found', () => {
+    const message =
+        'An agent runs on pull requests that meet its conditions or when risk is found, not both. Pass --clear-pr-conditions or --run-when always.';
+    expect(() =>
+        applyAgentInput(agent(), {
+            runWhen: 'risk-found',
+            prConditions: ['title contains PF-'],
+        }),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_INPUT', message }));
+    const ticketAgent = applyAgentInput(agent(), {
+        prConditions: ['title contains PF-'],
+    });
+    expect(() =>
+        applyAgentInput(ticketAgent, { runWhen: 'risk-found' }),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_INPUT', message }));
+    expect(
+        applyAgentInput(ticketAgent, {
+            runWhen: 'risk-found',
+            clearPrConditions: true,
+        }),
+    ).toMatchObject({ runWhen: 'risk-found' });
+});
+
 it('refuses a pull-request condition it cannot match', () => {
     const usage =
         'Use "<field> <operator> <value>[,<value>…]", e.g. "title-or-description contains PF-" or "label is-one-of bug,hotfix".';

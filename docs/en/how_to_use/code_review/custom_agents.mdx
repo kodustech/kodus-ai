@@ -30,9 +30,13 @@ A custom agent is a reviewer your team writes for one concern: architecture boun
 
 Agents run beside Kody's own review. Each one reports only its own focus, and its comments carry a tag with its name, so the team knows who is speaking.
 
-Under **Run automatically**, choose **Every matching PR** or **When risk is found**. The latter runs only after [Risk assessment](/en/how_to_use/code_review/configs/risk) confirms a risk on the pull request. Choose **Every matching PR** if the agent should also run when assessment is off or unavailable. Every agent also receives the risk result as context. An explicit `@kody -v <agent>` ignores this condition while keeping the agent's files, permissions and plan checks. An agent-only run never approves the PR.
+Under **Run automatically**, choose when the agent runs on a pull request that changes its files:
 
-Under **Only on pull requests where**, limit the agent to the pull requests it was written for: for example, title or description contains `PF-` for an agent that checks a bug fix against its ticket, or label is `bug`. Each condition reads the title, the description, both, the branch or the labels. A text condition matches where a word starts, ignoring case (`PF` matches `PF-12` and `pf 12`, not `upfront`); **starts with** requires the text to begin with the value (branch starts with `fix/`). All conditions must match, and a condition matches when any of its values does. They apply on top of the files and **Run automatically**, and `@kody -v <agent>` ignores them too. Bitbucket has no labels, so a label condition never matches there.
+- **Every pull request**.
+- **Pull requests that meet conditions**: only the pull requests it was written for. For example, title or description contains `PF-` for an agent that checks a bug fix against its ticket, or label is `bug`. Each condition reads the title, the description, both, the branch or the labels. A text condition matches where a word starts, ignoring case (`PF` matches `PF-12` and `pf 12`, not `upfront`); **starts with** requires the text to begin with the value (branch starts with `fix/`). All conditions must match, and a condition matches when any of its values does. Bitbucket has no labels, so a label condition never matches there.
+- **When risk is found**: only after [Risk assessment](/en/how_to_use/code_review/configs/risk) confirms a risk on the pull request. Choose another option if the agent should also run when assessment is off or unavailable.
+
+Every agent also receives the risk result as context. An explicit `@kody -v <agent>` ignores this choice while keeping the agent's files, permissions and plan checks. An agent-only run never approves the PR.
 
 Free keeps saved agents, skills and docs. Agents run again after an upgrade.
 
@@ -118,8 +122,7 @@ When the agent's latest runs failed or stopped before finishing, the status line
 | --- | --- |
 | **Name** | Up to 60 characters. Shown on the agent's tag. Avoid a name that repeats a Kody category (Bug, Performance, Security, Business Logic); the page suggests a distinct one. |
 | **Instructions** | Up to 8,000 characters. A brief to a reviewer who knows the codebase: what to look for, what to ignore, what proof a finding needs. |
-| **Run automatically** | **Every matching PR** (the default) or **When risk is found**. Manual `@kody -v` runs ignore it. |
-| **Only on pull requests where** | Optional. Up to 10 conditions on the title, description, branch or labels; all must match. Text fields use **contains** or **starts with**, labels **is one of**. Manual `@kody -v` runs ignore them. |
+| **Run automatically** | **Every pull request** (the default), **Pull requests that meet conditions** or **When risk is found**. Conditions: up to 10, on the title, description, branch or labels; all must match. Text fields use **contains** or **starts with**, labels **is one of**. Manual `@kody -v` runs ignore the choice. |
 
 ### Files & knowledge
 
@@ -197,7 +200,7 @@ Kody runs that agent alone, on the whole pull request, even while the agent is o
 
 <Steps>
   <Step title="Pick the agents">
-    Every enabled agent whose globs match at least one changed file runs. An agent with no matching file doesn't run, and neither does one set to **When risk is found** on a pull request with no confirmed risk, or one whose **Only on pull requests where** conditions the pull request doesn't meet.
+    Every enabled agent whose globs match at least one changed file runs. An agent with no matching file doesn't run, and neither does one set to **When risk is found** on a pull request with no confirmed risk, or one set to **Pull requests that meet conditions** on a pull request that doesn't meet them.
   </Step>
   <Step title="Review">
     Each agent reviews only its files, beside Kody's own review, and reports only what its instructions ask for. It reads skills and docs from the target branch (a guide of another repository from the branch set for it) and uses its tools.
@@ -239,7 +242,7 @@ Each agent's comments carry its tag, so the pull request shows which agent said 
 
     - It is **off**. New agents start off. `@kody -v <name>` runs it anyway.
     - It is set to **When risk is found** and the pull request has no confirmed risk, or Risk assessment is off.
-    - The pull request doesn't meet one of its **Only on pull requests where** conditions. Conditions are read when the review starts: after you change the title or a label, comment `@kody start-review`.
+    - It is set to **Pull requests that meet conditions** and the pull request doesn't meet one of them. Conditions are read when the review starts: after you change the title or a label, comment `@kody start-review`.
     - No changed file matches its **Files** globs, or every match is in **Except**.
     - Its files are in the repository's ignored paths and its globs don't name them. Name the files explicitly (see [Files & knowledge](#files-&-knowledge)).
     - Its files were deleted in the pull request.

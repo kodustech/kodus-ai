@@ -762,6 +762,19 @@ class CustomAgentConfigDto {
 
     @IsOptional()
     @IsIn(['always', 'risk-found'])
+    // One run mode of three (#2974): every PR, PRs that meet conditions, or
+    // PRs with confirmed risk. Conditions and risk don't combine.
+    @ValidateBy({
+        name: 'runWhenWithoutPrConditions',
+        validator: {
+            validate: (runWhen: unknown, args) =>
+                runWhen !== 'risk-found' ||
+                !(args?.object as CustomAgentConfigDto | undefined)
+                    ?.prConditions?.length,
+            defaultMessage: () =>
+                'An agent runs on pull requests that meet its conditions or when risk is found, not both. Remove the conditions or set runWhen to "always".',
+        },
+    })
     runWhen?: 'always' | 'risk-found';
 
     @ValidateIf((_, value) => value !== undefined)
@@ -899,7 +912,12 @@ class KnowledgeItemDto {
     linkedTo: KnowledgeItem['linkedTo'];
 }
 
-export const RUNTIME_POLICY_MODES = ['off', 'manual', 'risk', 'automatic'] as const;
+export const RUNTIME_POLICY_MODES = [
+    'off',
+    'manual',
+    'risk',
+    'automatic',
+] as const;
 export const RUNTIME_RISK_FALLBACKS = ['off', 'manual'] as const;
 
 export class RuntimePolicyDto {

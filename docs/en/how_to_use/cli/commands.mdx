@@ -557,7 +557,7 @@ Every subcommand takes these:
 | `--from-file <file>`        | Read agent fields from a `.json` file, or the instructions from any other file |
 | `--include <glob>`          | Run only on changed files matching the glob. Repeatable           |
 | `--exclude <glob>`          | Skip changed files matching the glob. Repeatable                  |
-| `--pr-condition <condition>` | Run only on pull requests matching `<field> <operator> <value>[,<value>…]`, e.g. `"title-or-description contains PF-"` or `"label is-one-of bug,hotfix"`. Fields: `title`, `description`, `title-or-description`, `branch`, `label`. Repeatable; all must match. Replaces the agent's conditions |
+| `--pr-condition <condition>` | Run only on pull requests matching `<field> <operator> <value>[,<value>…]`, e.g. `"title-or-description contains PF-"` or `"label is-one-of bug,hotfix"`. Fields: `title`, `description`, `title-or-description`, `branch`, `label`. Repeatable; all must match. Replaces the agent's conditions. Not with `--run-when risk-found` |
 | `--clear-pr-conditions`     | Remove the agent's pull-request conditions                        |
 | `--color <hex>`             | Tag color of its comments                                         |
 | `--comment-format <format>` | `inline` or `single-comment`                                      |

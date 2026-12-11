@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { Button } from "@components/ui/button";
 import { Input } from "@components/ui/input";
+import { Label } from "@components/ui/label";
+import { RadioGroup } from "@components/ui/radio-group";
 import {
     Select,
     SelectContent,
@@ -14,6 +16,7 @@ import TagInput from "@components/ui/tag-input";
 import { Textarea } from "@components/ui/textarea";
 import { TruncateStart } from "@components/ui/truncate-start";
 import {
+    agentRunMode,
     CUSTOM_AGENT_LIMITS,
     nameCollisionHint,
     newPrCondition,
@@ -23,6 +26,8 @@ import {
     setAgentKnowledge,
     TAG_COLORS,
     withPrConditionField,
+    withRunMode,
+    type CustomAgentRunMode,
 } from "@services/custom-agents/drafts";
 import type {
     CustomAgent,
@@ -125,40 +130,119 @@ export const InstructionsCard = ({
                 }
             />
         </Field>
-        <Field
-            label="Run automatically"
-            hint={
-                agent.runWhen === "risk-found"
-                    ? "Requires confirmed PR risk. Manual commands still run."
-                    : undefined
-            }>
-            <Choice
-                label="Automatic execution"
-                value={agent.runWhen ?? "always"}
-                disabled={!canEdit}
-                options={[
-                    { value: "always", label: "Every matching PR" },
-                    { value: "risk-found", label: "When risk is found" },
-                ]}
-                onChange={(runWhen) =>
-                    onChange((current) => ({ ...current, runWhen }))
-                }
-            />
-        </Field>
-        <PrConditionsField
-            agent={agent}
-            canEdit={canEdit}
-            onChange={onChange}
-        />
+        <RunModeField agent={agent} canEdit={canEdit} onChange={onChange} />
     </Section>
 );
 
+const RUN_MODES: Array<{
+    value: CustomAgentRunMode;
+    label: string;
+    description: string;
+}> = [
+    {
+        value: "every",
+        label: "Every pull request",
+        description: "Runs whenever a pull request changes its files.",
+    },
+    {
+        value: "conditions",
+        label: "Pull requests that meet conditions",
+        description:
+            "Runs only when the title, description, branch or labels match.",
+    },
+    {
+        value: "risk",
+        label: "When risk is found",
+        description:
+            "Runs only after Risk assessment confirms a risk on the pull request.",
+    },
+];
+
 /**
- * "Only on pull requests where": the PR metadata an agent requires (#2974),
- * on top of its files and the choice above. Every condition must match; a
- * condition matches when one of its values does.
+ * When the agent runs on its own (#2974): every pull request, the ones that
+ * meet its conditions, or the ones with confirmed risk. `@kody -v` ignores
+ * the choice.
  */
-const PrConditionsField = ({
+const RunModeField = ({
+    agent,
+    canEdit,
+    onChange,
+}: {
+    agent: CustomAgent;
+    canEdit: boolean;
+    onChange: Patch;
+}) => {
+    const mode = agentRunMode(agent);
+    return (
+        <div className="flex flex-col gap-1.5">
+            <span
+                id="agent-run-mode-label"
+                className="text-text-primary text-xs font-medium">
+                Run automatically
+            </span>
+            <RadioGroup.Root
+                aria-labelledby="agent-run-mode-label"
+                value={mode}
+                disabled={!canEdit}
+                onValueChange={(value) =>
+                    onChange((current) =>
+                        withRunMode(current, value as CustomAgentRunMode),
+                    )
+                }
+                className="gap-2">
+                {RUN_MODES.map((option) => (
+                    <div
+                        key={option.value}
+                        className={cn(
+                            "bg-card-lv2 flex min-w-0 flex-col rounded-xl border border-transparent",
+                            mode === option.value && "border-card-lv3",
+                        )}>
+                        <Label className="flex cursor-pointer items-start gap-3 px-4 py-3">
+                            <RadioGroup.Item
+                                value={option.value}
+                                className="mt-0.5"
+                            />
+                            <span className="flex flex-col">
+                                <span className="text-text-primary text-sm font-medium">
+                                    {option.label}
+                                </span>
+                                <span className="text-text-secondary text-xs">
+                                    {option.description}
+                                </span>
+                            </span>
+                        </Label>
+                        {option.value === "conditions" &&
+                            mode === "conditions" && (
+                                <PrConditionsBuilder
+                                    agent={agent}
+                                    canEdit={canEdit}
+                                    onChange={onChange}
+                                />
+                            )}
+                    </div>
+                ))}
+            </RadioGroup.Root>
+            <span className="text-text-tertiary text-xs">
+                <span className="font-mono">@kody -v</span> runs the agent on
+                demand, whatever is chosen here.
+            </span>
+        </div>
+    );
+};
+
+const VALUE_PLACEHOLDER: Record<CustomAgentPrConditionField, string> = {
+    "title-or-description": "PF-, then Enter",
+    "title": "PF-, then Enter",
+    "description": "PF-, then Enter",
+    "branch": "fix/, then Enter",
+    "label": "bug, then Enter",
+};
+
+/**
+ * The conditions, one per row, read as a sentence: field, operator, values.
+ * Every row must match; a row matches when any of its values does.
+ */
+const PrConditionsBuilder = ({
     agent,
     canEdit,
     onChange,
@@ -172,11 +256,10 @@ const PrConditionsField = ({
     const setConditions = (
         next: (current: CustomAgentPrCondition[]) => CustomAgentPrCondition[],
     ) =>
-        onChange((current) => {
-            const updated = next(current.prConditions ?? []);
-            const { prConditions: _, ...rest } = current;
-            return updated.length ? { ...rest, prConditions: updated } : rest;
-        });
+        onChange((current) => ({
+            ...current,
+            prConditions: next(current.prConditions ?? []),
+        }));
     const setAt = (
         index: number,
         patch: (condition: CustomAgentPrCondition) => CustomAgentPrCondition,
@@ -189,135 +272,141 @@ const PrConditionsField = ({
     const atLimit = conditions.length >= CUSTOM_AGENT_LIMITS.maxPrConditions;
 
     return (
-        <div className="flex flex-col gap-1.5">
-            <span className="text-text-primary text-xs font-medium">
-                Only on pull requests where{" "}
-                <span className="text-text-tertiary font-normal">
-                    (optional)
-                </span>
-            </span>
+        <div className="border-card-lv3 mx-4 mb-4 flex min-w-0 flex-col gap-2 border-t pt-3">
             {conditions.map((condition, index) => (
-                <div
-                    key={index}
-                    className="flex flex-wrap items-start gap-2"
-                    data-testid="agent-pr-condition">
-                    <Select
-                        value={condition.field}
-                        disabled={!canEdit}
-                        onValueChange={(field) =>
-                            setAt(index, (current) =>
-                                withPrConditionField(
-                                    current,
-                                    field as CustomAgentPrConditionField,
-                                ),
-                            )
-                        }>
-                        <SelectTrigger
-                            size="md"
-                            className="w-48"
-                            aria-label={`Condition ${index + 1} field`}>
-                            <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                            {PR_CONDITION_FIELDS.map((field) => (
-                                <SelectItem
-                                    key={field.value}
-                                    value={field.value}>
-                                    {field.label}
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
-                    <Select
-                        value={condition.operator}
-                        disabled={!canEdit || condition.field === "label"}
-                        onValueChange={(operator) =>
-                            setAt(index, (current) => ({
-                                ...current,
-                                operator:
-                                    operator as CustomAgentPrConditionOperator,
-                            }))
-                        }>
-                        <SelectTrigger
-                            size="md"
-                            className="w-36"
-                            aria-label={`Condition ${index + 1} operator`}>
-                            <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                            {prConditionOperators(condition.field).map(
-                                (operator) => (
-                                    <SelectItem
-                                        key={operator.value}
-                                        value={operator.value}>
-                                        {operator.label}
-                                    </SelectItem>
-                                ),
+                <div key={index} className="flex flex-col gap-2">
+                    {index > 0 && (
+                        <span className="text-text-tertiary text-[11px] font-semibold tracking-wide uppercase">
+                            and
+                        </span>
+                    )}
+                    <div
+                        className="bg-card-lv1 flex min-w-0 flex-col gap-2 rounded-lg p-3"
+                        data-testid="agent-pr-condition">
+                        <div className="flex min-w-0 items-center gap-2">
+                            <Select
+                                value={condition.field}
+                                disabled={!canEdit}
+                                onValueChange={(field) =>
+                                    setAt(index, (current) =>
+                                        withPrConditionField(
+                                            current,
+                                            field as CustomAgentPrConditionField,
+                                        ),
+                                    )
+                                }>
+                                <SelectTrigger
+                                    size="md"
+                                    className="min-w-0 flex-1"
+                                    aria-label={`Condition ${index + 1} field`}>
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {PR_CONDITION_FIELDS.map((field) => (
+                                        <SelectItem
+                                            key={field.value}
+                                            value={field.value}>
+                                            {field.label}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                            <Select
+                                value={condition.operator}
+                                disabled={
+                                    !canEdit || condition.field === "label"
+                                }
+                                onValueChange={(operator) =>
+                                    setAt(index, (current) => ({
+                                        ...current,
+                                        operator:
+                                            operator as CustomAgentPrConditionOperator,
+                                    }))
+                                }>
+                                <SelectTrigger
+                                    size="md"
+                                    className="w-36 shrink-0"
+                                    aria-label={`Condition ${index + 1} operator`}>
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {prConditionOperators(condition.field).map(
+                                        (operator) => (
+                                            <SelectItem
+                                                key={operator.value}
+                                                value={operator.value}>
+                                                {operator.label}
+                                            </SelectItem>
+                                        ),
+                                    )}
+                                </SelectContent>
+                            </Select>
+                            {conditions.length > 1 && (
+                                <Button
+                                    size="icon-md"
+                                    variant="cancel"
+                                    aria-label={`Remove condition ${index + 1}`}
+                                    disabled={!canEdit}
+                                    onClick={() =>
+                                        setConditions((current) =>
+                                            current.filter(
+                                                (_, position) =>
+                                                    position !== index,
+                                            ),
+                                        )
+                                    }>
+                                    <Trash2Icon />
+                                </Button>
                             )}
-                        </SelectContent>
-                    </Select>
-                    <div className="min-w-48 flex-1">
-                        <TagInput
-                            id={`agent-pr-condition-${index}`}
-                            tags={condition.values}
-                            disabled={!canEdit}
-                            caseInsensitive
-                            commitOnBlur
-                            maxTags={CUSTOM_AGENT_LIMITS.maxPrConditionValues}
-                            maxLength={
-                                CUSTOM_AGENT_LIMITS.maxPrConditionValueLength
-                            }
-                            placeholder={
-                                condition.field === "label"
-                                    ? "Add a label and press Enter"
-                                    : condition.field === "branch"
-                                      ? "e.g. fix/ and press Enter"
-                                      : "e.g. PF- and press Enter"
-                            }
-                            onTagsChange={(values) =>
-                                setAt(index, (current) => ({
-                                    ...current,
-                                    values,
-                                }))
-                            }
-                        />
+                        </div>
+                        <div className="min-w-0">
+                            <TagInput
+                                id={`agent-pr-condition-${index}`}
+                                tags={condition.values}
+                                disabled={!canEdit}
+                                caseInsensitive
+                                commitOnBlur
+                                maxTags={
+                                    CUSTOM_AGENT_LIMITS.maxPrConditionValues
+                                }
+                                maxLength={
+                                    CUSTOM_AGENT_LIMITS.maxPrConditionValueLength
+                                }
+                                placeholder={VALUE_PLACEHOLDER[condition.field]}
+                                onTagsChange={(values) =>
+                                    setAt(index, (current) => ({
+                                        ...current,
+                                        values,
+                                    }))
+                                }
+                            />
+                        </div>
                     </div>
-                    <Button
-                        size="icon-sm"
-                        variant="cancel"
-                        aria-label={`Remove condition ${index + 1}`}
-                        disabled={!canEdit}
-                        onClick={() =>
-                            setConditions((current) =>
-                                current.filter(
-                                    (_, position) => position !== index,
-                                ),
-                            )
-                        }>
-                        <Trash2Icon />
-                    </Button>
                 </div>
             ))}
-            <Button
-                size="xs"
-                variant="helper"
-                className="w-fit"
-                leftIcon={<PlusIcon />}
-                disabled={!canEdit || atLimit}
-                onClick={() =>
-                    setConditions((current) => [...current, newPrCondition()])
-                }>
-                Add condition
-            </Button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button
+                    size="xs"
+                    variant="helper"
+                    leftIcon={<PlusIcon />}
+                    disabled={!canEdit || atLimit}
+                    onClick={() =>
+                        setConditions((current) => [
+                            ...current,
+                            newPrCondition(),
+                        ])
+                    }>
+                    Add condition
+                </Button>
+            </div>
             {error ? (
                 <span role="alert" className="text-danger text-xs">
                     {error}
                 </span>
             ) : (
                 <span className="text-text-tertiary text-xs">
-                    {conditions.length
-                        ? "All conditions must match; a condition matches when any of its values does. Text matches where a word starts, ignoring case. Labels are not available on Bitbucket. Manual commands still run."
-                        : "e.g. title or description contains PF-, or label is bug. Empty runs on every pull request the choice above allows."}
+                    All conditions must match; a value matches where a word
+                    starts, ignoring case. Bitbucket has no labels.
                 </span>
             )}
         </div>

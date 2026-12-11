@@ -160,6 +160,53 @@ describe('CreateOrUpdateCodeReviewParameterDto — custom agents', () => {
         }
     });
 
+    it('refuses conditions on an agent that runs when risk is found (#2974)', async () => {
+        const ticket = [
+            {
+                field: 'title-or-description',
+                operator: 'contains',
+                values: ['PF-'],
+            },
+        ];
+        const errors = failedConstraints(
+            await validate(
+                plainToInstance(CreateOrUpdateCodeReviewParameterDto, {
+                    organizationAndTeamData: { teamId: 'team-1' },
+                    configValue: {
+                        customAgents: [
+                            agent({
+                                runWhen: 'risk-found',
+                                prConditions: ticket,
+                            }),
+                        ],
+                    },
+                }),
+                { whitelist: true, forbidNonWhitelisted: true },
+            ),
+        );
+        expect(errors).toEqual([
+            {
+                path: 'configValue.customAgents.0.runWhen',
+                constraints: {
+                    runWhenWithoutPrConditions:
+                        'An agent runs on pull requests that meet its conditions or when risk is found, not both. Remove the conditions or set runWhen to "always".',
+                },
+            },
+        ]);
+        expect(
+            await validateConfig({
+                customAgents: [
+                    agent({ runWhen: 'always', prConditions: ticket }),
+                    agent({
+                        id: 'agent-risk',
+                        name: 'Risk',
+                        runWhen: 'risk-found',
+                    }),
+                ],
+            }),
+        ).toBe('[]');
+    });
+
     it('refuses the retired shadow mode', async () => {
         const legacy = agent();
         expect(

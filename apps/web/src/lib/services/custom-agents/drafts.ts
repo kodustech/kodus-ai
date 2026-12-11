@@ -73,6 +73,37 @@ export const withPrConditionField = (
     };
 };
 
+/**
+ * When an agent runs on its own, one choice of three: on every pull request
+ * that changes its files, only on pull requests that meet its conditions,
+ * or only when risk is found. Conditions and risk don't combine.
+ */
+export type CustomAgentRunMode = "every" | "conditions" | "risk";
+
+export const agentRunMode = (
+    agent: Pick<CustomAgent, "runWhen" | "prConditions">,
+): CustomAgentRunMode =>
+    agent.runWhen === "risk-found"
+        ? "risk"
+        : agent.prConditions?.length
+          ? "conditions"
+          : "every";
+
+/** The agent set to a run mode; picking conditions starts the first one. */
+export const withRunMode = (
+    agent: CustomAgent,
+    mode: CustomAgentRunMode,
+): CustomAgent => {
+    const { prConditions, runWhen: _, ...rest } = agent;
+    if (mode === "risk") return { ...rest, runWhen: "risk-found" };
+    if (mode === "every") return { ...rest, runWhen: "always" };
+    return {
+        ...rest,
+        runWhen: "always",
+        prConditions: prConditions?.length ? prConditions : [newPrCondition()],
+    };
+};
+
 /** Why the conditions can't be saved: one has no value yet. */
 export const prConditionsError = (
     agent: Pick<CustomAgent, "prConditions">,
