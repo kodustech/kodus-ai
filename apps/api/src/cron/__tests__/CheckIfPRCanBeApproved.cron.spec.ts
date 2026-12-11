@@ -625,7 +625,8 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             deps.codeManagementService.createIssueComment,
         ).toHaveBeenCalledWith(
             expect.objectContaining({
-                body: expect.stringContaining(
+                body: formatApprovalReasonComment(
+                    'hold',
                     'Review findings remain unresolved.',
                 ),
             }),
