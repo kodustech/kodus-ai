@@ -150,10 +150,10 @@ jobs:
             # been created and ~15 minutes spent -- as an inconclusive run with
             # zero results. Here it costs seconds and names the cell.
             - name: Checkout monorepo
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@v6.0.2
 
             - name: Setup Node
-              uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              uses: actions/setup-node@v4
               with:
                   node-version: "24"
 
@@ -262,17 +262,17 @@ jobs:
                 cell: ${{ fromJson(needs.plan.outputs.cells) }}
         steps:
             - name: Checkout monorepo
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@v6.0.2
 
             - name: Checkout kodus-installer (used by provisioning script)
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@v6.0.2
               with:
                   repository: kodustech/kodus-installer
                   path: kodus-installer
                   token: ${{ secrets.RELEASE_BOT_TOKEN }}
 
             - name: Setup Node
-              uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              uses: actions/setup-node@v4
               with:
                   node-version: "24"
 
@@ -524,7 +524,7 @@ jobs:
 
             - name: Upload evidence
               if: always()
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              uses: actions/upload-artifact@v4
               with:
                   name: e2e-self-hosted-${{ matrix.cell.provider }}-${{ matrix.cell.license }}
                   path: tests/e2e/evidence/
@@ -547,7 +547,7 @@ jobs:
         steps:
             # Before the artifact download — checkout cleans the workspace.
             - name: Checkout monorepo (scoreboard script + composite action)
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@v6.0.2
               with:
                   sparse-checkout: |
                       tests/e2e/cli/render-scoreboard.py
@@ -557,7 +557,7 @@ jobs:
                   sparse-checkout-cone-mode: false
 
             - name: Download all evidence
-              uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+              uses: actions/download-artifact@v4
               with:
                   pattern: e2e-self-hosted-*
                   merge-multiple: true
@@ -609,7 +609,7 @@ jobs:
                   gcp_project: ${{ vars.GCP_PROJECT }}
 
             - name: Upload combined evidence
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              uses: actions/upload-artifact@v4
               with:
                   name: e2e-self-hosted-matrix
                   path: evidence/
@@ -703,10 +703,10 @@ jobs:
             contents: read
         steps:
             - name: Checkout monorepo
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@v6.0.2
 
             - name: Download evidence
-              uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+              uses: actions/download-artifact@v4
               with:
                   name: e2e-self-hosted-matrix
                   path: evidence
@@ -750,7 +750,7 @@ jobs:
 
             - name: Upload investigation artifact
               if: always()
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              uses: actions/upload-artifact@v4
               with:
                   name: e2e-investigation
                   path: |
@@ -773,10 +773,10 @@ jobs:
             contents: write
         steps:
             - name: Checkout monorepo
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@v6.0.2
 
             - name: Setup Node
-              uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              uses: actions/setup-node@v4
               with:
                   node-version: "24"
 
@@ -785,7 +785,7 @@ jobs:
               run: npm install --no-audit --no-fund
 
             - name: Download combined evidence
-              uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+              uses: actions/download-artifact@v4
               continue-on-error: true
               with:
                   name: e2e-self-hosted-matrix

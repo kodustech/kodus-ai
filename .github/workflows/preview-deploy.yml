@@ -158,7 +158,7 @@ jobs:
         steps:
             - name: Resolve preview revision
               id: target
-              uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+              uses: actions/github-script@v9.0.0
               env:
                   PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
               with:
@@ -185,7 +185,7 @@ jobs:
                           core.warning(`could not react to the /preview comment: ${e.message}`);
                         }
                       }
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@v6.0.2
               with:
                   ref: ${{ steps.target.outputs.sha }}
 
@@ -201,7 +201,7 @@ jobs:
 
             - name: Decide which shapes this pull request needs
               id: decide
-              uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+              uses: actions/github-script@v9.0.0
               env:
                   PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
                   FORCED: ${{ inputs.profiles || 'auto' }}
@@ -225,7 +225,7 @@ jobs:
                       core.setOutput('reason', decision.reason);
                       core.setOutput('source', decision.source);
 
-            - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+            - uses: oven-sh/setup-bun@v2
               with:
                   bun-version: latest
 
@@ -239,7 +239,7 @@ jobs:
             # unconditional: the `secrets` context is not available in a
             # step-level `if`, and the install is a couple of seconds
             - name: Install the 1Password CLI
-              uses: 1password/install-cli-action@143a85f84a90555d121cde2ff5872e393a47ab9f # v1
+              uses: 1password/install-cli-action@v1
 
             - name: Materialize the preview .env
               id: env
@@ -558,7 +558,7 @@ jobs:
 
             - name: Upload Risk and Routing UI evidence
               if: always() && inputs.risk_routing_smoke == true
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              uses: actions/upload-artifact@v4
               with:
                   name: preview-risk-routing-ui
                   path: risk-routing-evidence/
@@ -598,7 +598,7 @@ jobs:
 
             - name: Upload human handoff evidence
               if: always() && inputs.human_handoff_smoke == true
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              uses: actions/upload-artifact@v4
               with:
                   name: human-handoff-evidence
                   path: tests/e2e/evidence/human-handoff/
@@ -670,7 +670,7 @@ jobs:
 
             - name: Upload Risk pipeline evidence
               if: always() && inputs.risk_pipeline_smoke == true
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              uses: actions/upload-artifact@v4
               with:
                   name: preview-risk-pipeline-evidence
                   path: tests/e2e/evidence/
@@ -728,7 +728,7 @@ jobs:
 
             - name: Upload provider approval evidence
               if: always() && inputs.provider_approval_smoke == true
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              uses: actions/upload-artifact@v4
               with:
                   name: preview-provider-approval-evidence
                   path: tests/e2e/evidence/
@@ -736,7 +736,7 @@ jobs:
 
             - name: Comment the preview link
               if: always() && steps.env.outputs.configured == 'true' && inputs.reuse_preview != true
-              uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+              uses: actions/github-script@v9.0.0
               env:
                   PR_NUMBER: ${{ inputs.pr_number }}
                   URLS: ${{ steps.up.outputs.urls }}

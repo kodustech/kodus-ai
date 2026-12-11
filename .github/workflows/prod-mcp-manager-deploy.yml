@@ -47,7 +47,7 @@ jobs:
 
         steps:
             - name: Checkout code
-              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+              uses: actions/checkout@v4
 
             - name: Resolve image tag
               id: tag
@@ -63,7 +63,7 @@ jobs:
                   echo "image_tag=$TAG" >> "$GITHUB_OUTPUT"
 
             - name: Configure AWS Credentials
-              uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+              uses: aws-actions/configure-aws-credentials@v4
               with:
                   aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
                   aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -71,10 +71,10 @@ jobs:
 
             - name: Login to Amazon ECR
               id: login-ecr
-              uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
+              uses: aws-actions/amazon-ecr-login@v2
 
             - name: Set up Docker Buildx
-              uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+              uses: docker/setup-buildx-action@v3
 
             - name: Build, tag, and push image to Amazon ECR
               env:
@@ -104,7 +104,7 @@ jobs:
             # to match the existing posture; flip to "1" once CVE backlog is
             # triaged to block on CRITICAL/HIGH.
             - name: Trivy scan — kodus-mcp-manager
-              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              uses: aquasecurity/trivy-action@v0.36.0
               with:
                   image-ref: ${{ steps.login-ecr.outputs.registry }}/kodus-mcp-manager-prod:${{ steps.tag.outputs.image_tag }}
                   format: "sarif"
@@ -115,7 +115,7 @@ jobs:
                   exit-code: "0"
 
             - name: Upload Trivy SARIF reports
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@v4
               with:
                   sarif_file: "trivy-mcp-manager.sarif"
                   category: "trivy-prod-mcp-manager"
@@ -148,7 +148,7 @@ jobs:
                       --cidr ${{ env.runner_ip }}/32
 
             - name: Execute start-app.sh on EC2
-              uses: appleboy/ssh-action@55dabf81b49d4120609345970c91507e2d734799 # v1.0.0
+              uses: appleboy/ssh-action@v1.0.0
               with:
                   host: ${{ secrets.AWS_PROD_HOST }}
                   username: ${{ secrets.AWS_PROD_USERNAME }}
@@ -171,7 +171,7 @@ jobs:
 
             - name: Notify Discord
               if: always()
-              uses: sarisia/actions-status-discord@eb045afee445dc055c18d3d90bd0f244fd062708 # v1.16.0
+              uses: sarisia/actions-status-discord@v1.16.0
               with:
                   webhook: ${{ secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK }}
                   status: ${{ job.status }}

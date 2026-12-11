@@ -215,7 +215,7 @@ jobs:
             contents: read
         steps:
             - name: Checkout Repository
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@v6.0.2
               with:
                   fetch-depth: 0
 
@@ -305,7 +305,7 @@ jobs:
             rc_sha: ${{ steps.tag.outputs.rc_sha }}
         steps:
             - name: Checkout
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@v6.0.2
 
             - name: Push RC tag
               id: tag
@@ -346,20 +346,20 @@ jobs:
             security-events: write
         steps:
             - name: Checkout RC tag
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@v6.0.2
               with:
                   ref: ${{ needs.plan-release.outputs.rc_tag }}
 
             - name: Set up QEMU
-              uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4.0.0
+              uses: docker/setup-qemu-action@v4.0.0
               with:
                   platforms: amd64,arm64
 
             - name: Set up Docker Buildx
-              uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+              uses: docker/setup-buildx-action@v4.0.0
 
             - name: Login to GitHub Container Registry
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@v4.1.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -397,7 +397,7 @@ jobs:
                     --push
 
             - name: Trivy scan — kodus-ai-api
-              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              uses: aquasecurity/trivy-action@v0.36.0
               with:
                   image-ref: ghcr.io/${{ github.repository_owner }}/kodus-ai-api:${{ needs.plan-release.outputs.rc_version }}
                   format: "sarif"
@@ -408,7 +408,7 @@ jobs:
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-webhook
-              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              uses: aquasecurity/trivy-action@v0.36.0
               with:
                   image-ref: ghcr.io/${{ github.repository_owner }}/kodus-ai-webhook:${{ needs.plan-release.outputs.rc_version }}
                   format: "sarif"
@@ -419,7 +419,7 @@ jobs:
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-worker
-              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              uses: aquasecurity/trivy-action@v0.36.0
               with:
                   image-ref: ghcr.io/${{ github.repository_owner }}/kodus-ai-worker:${{ needs.plan-release.outputs.rc_version }}
                   format: "sarif"
@@ -430,7 +430,7 @@ jobs:
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-web
-              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              uses: aquasecurity/trivy-action@v0.36.0
               with:
                   image-ref: ghcr.io/${{ github.repository_owner }}/kodus-ai-web:${{ needs.plan-release.outputs.rc_version }}
                   format: "sarif"
@@ -441,7 +441,7 @@ jobs:
                   exit-code: "0"
 
             - name: Trivy scan — kodus-mcp-manager
-              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              uses: aquasecurity/trivy-action@v0.36.0
               with:
                   image-ref: ghcr.io/${{ github.repository_owner }}/kodus-mcp-manager:${{ needs.plan-release.outputs.rc_version }}
                   format: "sarif"
@@ -452,19 +452,19 @@ jobs:
                   exit-code: "0"
 
             - name: Upload Trivy SARIF — api
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@v4
               with: { sarif_file: trivy-api.sarif, category: trivy-selfhosted-api }
             - name: Upload Trivy SARIF — webhook
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@v4
               with: { sarif_file: trivy-webhook.sarif, category: trivy-selfhosted-webhook }
             - name: Upload Trivy SARIF — worker
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@v4
               with: { sarif_file: trivy-worker.sarif, category: trivy-selfhosted-worker }
             - name: Upload Trivy SARIF — web
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@v4
               with: { sarif_file: trivy-web.sarif, category: trivy-selfhosted-web }
             - name: Upload Trivy SARIF — mcp-manager
-              uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+              uses: github/codeql-action/upload-sarif@v4
               with: { sarif_file: trivy-mcp-manager.sarif, category: trivy-selfhosted-mcp-manager }
 
     e2e-matrix:
@@ -538,7 +538,7 @@ jobs:
             new_version: ${{ steps.detect.outputs.new_version }}
         steps:
             - name: Checkout main (full history + tags)
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@v6.0.2
               with:
                   ref: main
                   fetch-depth: 0
@@ -778,7 +778,7 @@ jobs:
 
             - name: Notify Discord that the RC is validated
               if: steps.discord-webhook.outputs.configured == 'true'
-              uses: sarisia/actions-status-discord@eb045afee445dc055c18d3d90bd0f244fd062708 # v1.16.0
+              uses: sarisia/actions-status-discord@v1.16.0
               with:
                   webhook: ${{ secrets.DISCORD_WEBHOOK_TESTS || secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK_SELFHOSTED || secrets.DISCORD_WEBHOOK }}
                   # "matrix green" alone hid real signal: advisory failures and
@@ -878,7 +878,7 @@ jobs:
 
             - name: Notify Discord on failure
               if: steps.discord-webhook.outputs.configured == 'true'
-              uses: sarisia/actions-status-discord@eb045afee445dc055c18d3d90bd0f244fd062708 # v1.16.0
+              uses: sarisia/actions-status-discord@v1.16.0
               with:
                   webhook: ${{ secrets.DISCORD_WEBHOOK_TESTS || secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK_SELFHOSTED || secrets.DISCORD_WEBHOOK }}
                   content: ":x: Self-hosted release failed at: **${{ steps.ctx.outputs.phase }}**"
