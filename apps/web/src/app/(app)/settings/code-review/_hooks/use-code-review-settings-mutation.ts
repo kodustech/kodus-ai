@@ -27,6 +27,7 @@ import {
     withoutReviewInheritanceIntents,
 } from "../_utils/review-settings-inheritance";
 import {
+    CodeReviewSettingsBlockedError,
     CodeReviewSettingsConflictError,
     CodeReviewSettingsValidationError,
     expectedCustomAgentsRevisions,
@@ -224,6 +225,10 @@ export const useCodeReviewSettingsMutation = (params: {
             throw new CodeReviewSettingsValidationError(
                 ([] as unknown[]).concat(refused).map(String),
             );
+        }
+
+        if ((result as { blocked?: boolean })?.blocked) {
+            throw new CodeReviewSettingsBlockedError();
         }
 
         if ((result as { error?: string })?.error) {

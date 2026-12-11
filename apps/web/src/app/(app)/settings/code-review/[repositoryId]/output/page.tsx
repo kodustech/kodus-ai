@@ -20,6 +20,7 @@ import GeneratingConfig from "../../_components/generating-config";
 import { useCodeReviewSettingsMutation } from "../../_hooks/use-code-review-settings-mutation";
 import { type CodeReviewFormType } from "../../_types";
 import { getCentralizedPrToastPayload } from "../../_utils/centralized-pr-feedback";
+import { reviewSettingsSaveErrorMessage } from "../../_utils/settings-save-conflict";
 import {
     useDefaultCodeReviewConfig,
     usePlatformConfig,
@@ -212,6 +213,7 @@ function OutputContent() {
             toast({
                 title: "Error",
                 description:
+                    reviewSettingsSaveErrorMessage(error) ??
                     "An error occurred while saving the settings. Please try again.",
                 variant: "danger",
             });
