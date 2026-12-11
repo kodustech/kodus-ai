@@ -170,6 +170,11 @@ function setup(
         {} as any,
         messages as any,
         { record: jest.fn().mockResolvedValue(undefined) } as any,
+        {
+            findPullRequestsWithDeliveredSuggestions: jest
+                .fn()
+                .mockResolvedValue([]),
+        } as any,
     );
     const context = {
         organizationAndTeamData: org,
