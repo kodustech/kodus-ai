@@ -226,6 +226,39 @@ describe("keyErrorLine", () => {
             ],
             "#7 1.2 ModuleNotFoundError: No module named 'django'",
         ],
+        // Review of #2981: a header, an early fatal and pip's notice come before the cause.
+        [
+            "a Vite build",
+            [
+                "#8 3.4 error during build:",
+                "#8 3.4 Error: [vite]: Rollup failed to resolve import \"lodash-es\" from \"src/main.ts\".",
+                "ERROR: failed to solve: process \"/bin/sh -c npm run build\" did not complete successfully: exit code: 1",
+            ],
+            "#8 3.4 Error: [vite]: Rollup failed to resolve import \"lodash-es\" from \"src/main.ts\".",
+        ],
+        [
+            "a build that calls git without .git",
+            [
+                "#8 1.0 fatal: not a git repository (or any of the parent directories): .git",
+                "#8 3.4 Error: [vite]: Rollup failed to resolve import \"lodash-es\" from \"src/main.ts\".",
+            ],
+            "#8 3.4 Error: [vite]: Rollup failed to resolve import \"lodash-es\" from \"src/main.ts\".",
+        ],
+        [
+            "pip with a resolver notice",
+            [
+                "#7 9.0 ERROR: pip's dependency resolver does not currently take into account all the packages that are installed.",
+                "#7 12.1 ModuleNotFoundError: No module named 'whitenoise'",
+            ],
+            "#7 12.1 ModuleNotFoundError: No module named 'whitenoise'",
+        ],
+        [
+            "a stored detail spliced with \" … \"",
+            [
+                "#6 1.2 WARN  deprecated some-package-name-2@1.0.0: This package is no longer supported … ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is not up to date … exit code: 1",
+            ],
+            "ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is not up to date",
+        ],
     ])("picks the cause of %s", (_label, log, cause) => {
         expect(keyErrorLine(log.join("\n"))).toBe(cause);
     });

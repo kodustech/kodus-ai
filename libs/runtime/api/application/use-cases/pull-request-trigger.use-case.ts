@@ -362,6 +362,7 @@ export class RuntimePullRequestTriggerUseCase {
         const first = memberships[0];
         const orgTeam: OrgTeam | undefined = first ? { organizationId: ev.organizationId, teamId: first.env.teamId } : undefined;
         const repo: Repo | undefined = first ? { repositoryId: ev.repository.id, repositoryName: first.member.repositoryName } : undefined;
+        let served = true;
         if (orgTeam && repo) {
             // Before any Git call: with no connection serving the repository the platform factory throws on the head
             // read, and the event would be retried five times and dead-lettered (review of #2981). A failed lookup
@@ -370,11 +371,15 @@ export class RuntimePullRequestTriggerUseCase {
                 await this.enqueuer.platformOf(orgTeam, { id: repo.repositoryId, fullName: repo.repositoryName });
             } catch (e) {
                 if (!(e instanceof NoGitConnectionForRunException)) throw e;
-                Object.assign(facts, { orgTeam, repo, head: null });
-                return { action: 'skipped', reason: 'git_connection_unresolved' };
+                // A close still stops what runs: the cancel needs no Git connection, and the PR is read as unknown below.
+                if (ev.event !== 'closed') {
+                    Object.assign(facts, { orgTeam, repo, head: null });
+                    return { action: 'skipped', reason: 'git_connection_unresolved' };
+                }
+                served = false;
             }
         }
-        const head = orgTeam && repo ? await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: ev.prNumber }) : null;
+        const head = orgTeam && repo && served ? await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: ev.prNumber }) : null;
         Object.assign(facts, { orgTeam, repo, head });
         // Read on every event of a repository in an environment, whatever the mode: the `opened` event comes before
         // the code review can replace the body with Kody's summary, and a Run asked later still reads the author's words.

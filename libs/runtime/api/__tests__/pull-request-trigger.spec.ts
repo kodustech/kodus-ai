@@ -386,6 +386,16 @@ describe('Runtime PR trigger (PR 2)', () => {
         expect(merged.cancels()).toEqual([{ organizationId: ORG, repositoryId: REPO, prNumber: 7, reason: 'pr_closed' }]);
     });
 
+    // Review of #2981: the connection check before the Git calls must not swallow a close; the cancel needs no connection.
+    it('a close stops the PR even when no Git connection serves its repository any more', async () => {
+        const s = await setup({ runs: [run({ state: 'booting' })], noConnection: true });
+        expect(await s.useCase.execute(event({ event: 'closed' }))).toEqual({ action: 'cancelled', reason: 'pr_closed' });
+        expect(s.cancels()).toEqual([{ organizationId: ORG, repositoryId: REPO, prNumber: 7, reason: 'pr_closed' }]);
+        const idle = await setup({ noConnection: true });
+        expect(await idle.useCase.execute(event({ event: 'closed' }))).toEqual({ action: 'skipped', reason: 'nothing_live' });
+        expect(idle.cancels()).toHaveLength(1);
+    });
+
     it('a close the platform sent stops the PR even when the Git API cannot read it', async () => {
         const s = await setup({ runs: [run({ state: 'booting' })], head: null });
         expect(await s.useCase.execute(event({ event: 'closed' }))).toEqual({ action: 'cancelled', reason: 'pr_closed' });
