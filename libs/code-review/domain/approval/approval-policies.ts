@@ -22,6 +22,7 @@ export type PolicyReason =
     | 'matched'
     | 'disabled'
     | 'global-veto'
+    | 'unjudged'
     | 'labels-mismatch'
     | 'labels-unavailable'
     | 'author-mismatch'
@@ -118,6 +119,7 @@ export const policyReasonText: Record<PolicyReason, string> = {
     'matched': 'Matched.',
     'disabled': 'Disabled.',
     'global-veto': 'Approval requirements were not met.',
+    'unjudged': 'Not checked: approval stopped before policies were evaluated.',
     'labels-mismatch': 'Required labels did not match.',
     'labels-unavailable': 'PR labels could not be verified.',
     'author-mismatch': 'The PR author did not match.',
@@ -203,12 +205,13 @@ async function fixedConditions(
  */
 export function policyResultsNotEvaluated(
     policies: ReadonlyArray<{ id: string; name: string; enabled: boolean }>,
+    reason: 'global-veto' | 'unjudged' = 'global-veto',
 ): ApprovalPolicyResult[] {
     return policies.map((policy) => ({
         policyId: policy.id,
         policyName: policy.name,
         status: policy.enabled ? 'not-evaluated' : 'disabled',
-        reason: policy.enabled ? 'global-veto' : 'disabled',
+        reason: policy.enabled ? reason : 'disabled',
     }));
 }
 

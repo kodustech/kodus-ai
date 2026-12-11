@@ -298,7 +298,7 @@ it('lists every policy as not evaluated when risk holds before any is judged', a
             policyId: policy.id,
             policyName: policy.name,
             status: 'not-evaluated',
-            reason: 'global-veto',
+            reason: 'unjudged',
         },
         {
             policyId: 'off',
@@ -308,6 +308,36 @@ it('lists every policy as not evaluated when risk holds before any is judged', a
         },
     ]);
     expect(LLM.run).not.toHaveBeenCalled();
+});
+
+it('lists the policies as not checked when the review was not clean', async () => {
+    const { decision } = await service().evaluate(
+        request({ reviewClean: false }),
+    );
+    expect(decision).toMatchObject({
+        kind: 'hold',
+        reason: 'The review is not clean or did not complete.',
+        policies: [
+            {
+                policyId: policy.id,
+                status: 'not-evaluated',
+                reason: 'unjudged',
+            },
+        ],
+    });
+    expect(LLM.run).not.toHaveBeenCalled();
+});
+
+it('keeps the judged policies beside the hold when the PR changes at the end', async () => {
+    code.getPullRequest
+        .mockResolvedValueOnce(live)
+        .mockResolvedValue({ ...live, base: { sha: 'new-base' } });
+    const { decision } = await service().evaluate(request());
+    expect(decision.kind).toBe('hold');
+    expect(decision.policies?.[0]).toMatchObject({
+        policyId: policy.id,
+        status: 'matched',
+    });
 });
 
 it('prevents approval when the head or base changes while eligibility runs', async () => {

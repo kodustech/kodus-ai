@@ -104,10 +104,29 @@ export class ApprovalPoliciesService {
                 },
                 eligibility,
             };
+        // A hold before any policy was judged still lists them, as not checked.
+        // Plain hold when the policy config itself cannot be read.
+        const holdUnjudged = (reason: string) => {
+            const held = hold(reason);
+            try {
+                return {
+                    ...held,
+                    decision: {
+                        ...held.decision,
+                        policies: policyResultsNotEvaluated(
+                            approvalPoliciesFromConfig(input.config),
+                            'unjudged',
+                        ),
+                    },
+                };
+            } catch {
+                return held;
+            }
+        };
         if (input.config.reviewSettingsError)
             return hold(REVIEW_SETTINGS_HOLD_REASON);
         if (!input.reviewClean)
-            return hold('The review is not clean or did not complete.');
+            return holdUnjudged('The review is not clean or did not complete.');
         if (
             !headSha ||
             !baseSha ||
@@ -126,17 +145,6 @@ export class ApprovalPoliciesService {
                         : policy,
             );
             const enabled = policies.filter((policy) => policy.enabled);
-            // A hold before any policy was judged still lists them, as not evaluated.
-            const holdUnjudged = (reason: string) => {
-                const held = hold(reason);
-                return {
-                    ...held,
-                    decision: {
-                        ...held.decision,
-                        policies: policyResultsNotEvaluated(policies),
-                    },
-                };
-            };
             const advanced =
                 enabled.length > 1 ||
                 !!input.config.approvalSensitivePaths?.length ||
@@ -230,7 +238,9 @@ export class ApprovalPoliciesService {
                 needsFiles &&
                 !hasCompletePrFileList(files, live.changedFilesCount)
             )
-                return hold('The complete PR file list could not be verified.');
+                return holdUnjudged(
+                    'The complete PR file list could not be verified.',
+                );
             let modelLoaded = false;
             let modelSlot: NormalizedModel | undefined;
             let modelAvailable = true;
@@ -330,10 +340,19 @@ export class ApprovalPoliciesService {
                     current?.base?.sha !== baseSha ||
                     approvalPrMetadataKey(current) !==
                         approvalPrMetadataKey(live)
-                )
-                    return hold(
+                ) {
+                    // Policies were judged: keep their results beside the hold.
+                    const held = hold(
                         'The PR changed while approval conditions were evaluated.',
                     );
+                    return {
+                        ...held,
+                        decision: {
+                            ...held.decision,
+                            policies: decision.policies,
+                        },
+                    };
+                }
             }
             return {
                 decision: {
@@ -391,7 +410,7 @@ export class ApprovalPoliciesService {
                             : undefined,
                 },
             });
-            return hold('Approval conditions could not be verified.');
+            return holdUnjudged('Approval conditions could not be verified.');
         }
     }
 }

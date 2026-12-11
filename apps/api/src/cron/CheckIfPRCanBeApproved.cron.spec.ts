@@ -955,11 +955,11 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
                 deps.automationExecutionService.update.mock.calls.at(-1);
             expect(written.dataExecution.approvalRecheck).toMatchObject({
                 kind: 'hold',
-                reason: 'The Git provider did not accept the approval. Run a new review to try again.',
+                reason: 'The Git provider did not accept the approval. Kody will try again at the next check.',
             });
         });
 
-        it('does not call a thrown approval refused when the provider now shows it approved', async () => {
+        it('records the approval when the call threw but the provider shows it approved', async () => {
             const deps = buildDeps();
             const finalPr = {
                 number: 7,
@@ -1020,12 +1020,11 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
                 teamAutomationId: 'ta-1',
             });
 
-            expect(approved).toBe(false);
+            expect(approved).toBe(true);
             const [, written] =
                 deps.automationExecutionService.update.mock.calls.at(-1);
             expect(written.dataExecution.approvalRecheck).toMatchObject({
-                kind: 'hold',
-                reason: 'Automatic approval could not be confirmed. Run a new review if the PR changed.',
+                kind: 'approve',
             });
         });
 

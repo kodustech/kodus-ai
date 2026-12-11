@@ -175,6 +175,37 @@ describe('GetPrDecisionUseCase', () => {
             }
         });
 
+        it('reads the provider once for every poll within the cache window', async () => {
+            jest.useFakeTimers();
+            try {
+                const getPullRequest = jest
+                    .fn()
+                    .mockResolvedValue({ head: { sha: 'new2' } });
+                const { useCase } = build(withSha, getPullRequest);
+                await useCase.execute(named);
+                await jest.advanceTimersByTimeAsync(30_000);
+                await useCase.execute(named);
+                expect(getPullRequest).toHaveBeenCalledTimes(1);
+                await jest.advanceTimersByTimeAsync(31_000);
+                await useCase.execute(named);
+                expect(getPullRequest).toHaveBeenCalledTimes(2);
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
+        it('is not a different head when the webhook sha is a prefix of the full one', async () => {
+            const { useCase } = build(
+                [run('held', { ...hold, reviewedHeadSha: 'abc1234def56' })],
+                jest.fn().mockResolvedValue({
+                    head: { sha: 'abc1234def56' + '0'.repeat(28) },
+                }),
+            );
+            expect(
+                (await useCase.execute(named))?.currentHeadSha,
+            ).toBeUndefined();
+        });
+
         it('does not call the provider without a repository name or a reviewed commit', async () => {
             const getPullRequest = jest.fn();
             await build(withSha, getPullRequest).useCase.execute(params);

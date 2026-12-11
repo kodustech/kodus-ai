@@ -273,13 +273,23 @@ export function evaluateReviewedHeadApproval(
 }
 
 /** Why an approval the review decided on could not be confirmed. */
-export type UnconfirmedApproval = 'provider-refused' | 'pr-changed' | 'unknown';
+export type UnconfirmedApproval =
+    | 'provider-refused'
+    | 'provider-refused-retry'
+    | 'already-approved'
+    | 'pr-changed'
+    | 'unknown';
 
 // Fixed wording, never the provider's own text (#2400).
 export const UNCONFIRMED_APPROVAL_REASON: Record<UnconfirmedApproval, string> =
     {
         'provider-refused':
             'The Git provider did not accept the approval. Run a new review to try again.',
+        // The approval check tries again on every pass, so no new review is needed.
+        'provider-refused-retry':
+            'The Git provider did not accept the approval. Kody will try again at the next check.',
+        'already-approved':
+            'The PR already has an approval, so Kody did not approve again.',
         'pr-changed':
             'The PR changed while it was being reviewed. Run a new review.',
         'unknown':

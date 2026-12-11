@@ -588,7 +588,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     metadata: { currentStatus: status, prNumber, repository },
                     context: this.stageName,
                 });
-                return { approved: false };
+                return { approved: false, unconfirmed: 'already-approved' };
             }
 
             if (approvalDecision?.reviewedHeadSha) {
@@ -626,6 +626,23 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                 context: this.stageName,
             });
 
+            const confirm = async (): Promise<ApprovalAttempt> => {
+                // The host is the source of truth: an adapter may swallow a
+                // refusal (Bitbucket, Azure) and a call that threw may have
+                // gone through. Only a read that shows no approval says refused.
+                const after = await this.codeManagementService
+                    .getReviewStatusByPullRequest({
+                        organizationAndTeamData,
+                        prNumber,
+                        repository,
+                    })
+                    .catch(() => undefined);
+                if (after === PullRequestReviewState.APPROVED)
+                    return { approved: true };
+                return after
+                    ? { approved: false, unconfirmed: 'provider-refused' }
+                    : { approved: false };
+            };
             try {
                 await this.codeManagementService.approvePullRequest({
                     organizationAndTeamData,
@@ -641,20 +658,8 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     error,
                     context: this.stageName,
                 });
-                // A call that threw may still have gone through (timeout).
-                // Only a status read that confirms no approval says "refused".
-                const after = await this.codeManagementService
-                    .getReviewStatusByPullRequest({
-                        organizationAndTeamData,
-                        prNumber,
-                        repository,
-                    })
-                    .catch(() => undefined);
-                return after && after !== PullRequestReviewState.APPROVED
-                    ? { approved: false, unconfirmed: 'provider-refused' }
-                    : { approved: false };
             }
-            return { approved: true };
+            return confirm();
         } catch (error) {
             this.logger.error({
                 message: `Error approving PR#${prNumber}`,

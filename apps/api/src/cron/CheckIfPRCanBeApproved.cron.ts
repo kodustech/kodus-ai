@@ -1679,18 +1679,20 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         prNumber: pr.number,
                     },
                 });
-                // A call that threw may still have gone through (timeout).
-                // Only a status read that confirms no approval says "refused".
+                // A call that threw may still have gone through (response
+                // lost). The status read below decides, as after a clean call:
+                // approved is recorded, and only a read that shows no approval
+                // says refused. Later passes stop at "already approved", so a
+                // wrong hold here would never be corrected.
                 const after = await this.codeManagementService
                     .getReviewStatusByPullRequest(request)
                     .catch(() => undefined);
-                return hold(
-                    UNCONFIRMED_APPROVAL_REASON[
-                        after && after !== PullRequestReviewState.APPROVED
-                            ? 'provider-refused'
-                            : 'unknown'
-                    ],
-                );
+                if (after !== PullRequestReviewState.APPROVED)
+                    return hold(
+                        UNCONFIRMED_APPROVAL_REASON[
+                            after ? 'provider-refused-retry' : 'unknown'
+                        ],
+                    );
             }
             if (
                 (await this.codeManagementService.getReviewStatusByPullRequest(

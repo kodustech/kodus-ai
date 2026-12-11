@@ -68,16 +68,26 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             ...over,
         }) as CodeReviewPipelineContext;
 
+    let hostApproved: boolean;
+
     beforeEach(async () => {
+        hostApproved = false;
         codeManagement = {
             getPullRequest: jest.fn().mockResolvedValue({
                 head: { sha: 'head' },
                 base: { sha: 'base' },
             }),
-            approvePullRequest: jest.fn().mockResolvedValue(undefined),
+            // The host shows an approval only once the call went through.
+            approvePullRequest: jest.fn().mockImplementation(async () => {
+                hostApproved = true;
+            }),
             getReviewStatusByPullRequest: jest
                 .fn()
-                .mockResolvedValue(PullRequestReviewState.PENDING),
+                .mockImplementation(async () =>
+                    hostApproved
+                        ? PullRequestReviewState.APPROVED
+                        : PullRequestReviewState.PENDING,
+                ),
             requestChangesPullRequest: jest.fn().mockResolvedValue(undefined),
             createIssueComment: jest.fn().mockResolvedValue(undefined),
             dismissOwnPullRequestApprovals: jest.fn().mockResolvedValue(1),
@@ -234,16 +244,50 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
         );
     });
 
-    it('does not call a failed approval refused when the host now shows it approved', async () => {
+    it('counts a thrown approval as approved when the host shows it', async () => {
+        codeManagement.approvePullRequest.mockImplementation(async () => {
+            hostApproved = true;
+            throw new Error('socket hang up');
+        });
+        const result = await (stage as any).executeStage(namedContext());
+        expect(result.approvalDecision.kind).toBe('approve');
+    });
+
+    it('says refused when an adapter swallows the refusal and the host shows no approval', async () => {
+        // Bitbucket and Azure adapters return null instead of throwing.
+        codeManagement.approvePullRequest.mockResolvedValue(null);
+        const result = await (stage as any).executeStage(namedContext());
+        expect(result.approvalDecision.kind).toBe('hold');
+        expect(result.approvalDecision.reason).toBe(
+            'The Git provider did not accept the approval. Run a new review to try again.',
+        );
+        expect(commentManager.postApprovalReason).not.toHaveBeenCalledWith(
+            expect.anything(),
+            42,
+            expect.anything(),
+            expect.anything(),
+            'approve',
+        );
+    });
+
+    it('does not call it refused when the host cannot be read afterwards', async () => {
         codeManagement.getReviewStatusByPullRequest
             .mockResolvedValueOnce(PullRequestReviewState.PENDING)
-            .mockResolvedValue(PullRequestReviewState.APPROVED);
-        codeManagement.approvePullRequest.mockRejectedValue(
-            new Error('timeout'),
-        );
+            .mockRejectedValue(new Error('503'));
         const result = await (stage as any).executeStage(namedContext());
         expect(result.approvalDecision.reason).toBe(
             'Automatic approval could not be confirmed. Run a new review if the PR changed.',
+        );
+    });
+
+    it('says the PR is already approved when an earlier approval is still on it', async () => {
+        codeManagement.getReviewStatusByPullRequest.mockResolvedValue(
+            PullRequestReviewState.APPROVED,
+        );
+        const result = await (stage as any).executeStage(namedContext());
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+        expect(result.approvalDecision.reason).toBe(
+            'The PR already has an approval, so Kody did not approve again.',
         );
     });
 
