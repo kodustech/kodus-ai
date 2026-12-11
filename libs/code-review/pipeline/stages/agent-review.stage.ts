@@ -2683,6 +2683,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     draft.validSuggestionsByPR = [];
                 }
                 draft.validSuggestionsByPR.push(...singleComments.prLevel);
+                draft.singleCommentFindings = singleComments.grouped;
             }
 
             draft.dedupTrace = dedupTrace;

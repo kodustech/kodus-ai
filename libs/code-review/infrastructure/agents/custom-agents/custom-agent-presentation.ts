@@ -4,6 +4,7 @@ import { LabelType } from '@libs/common/utils/codeManagement/labels';
 import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
 import type {
     CodeSuggestion,
+    CommentResult,
     CustomAgentConfig,
 } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
@@ -472,8 +473,9 @@ export function findingCitation(
 
 /**
  * Agents with `format: 'single-comment'` publish their findings as one
- * PR-level comment instead of inline. Returns the inline rest and one
- * PR-level entry per such agent.
+ * PR-level comment instead of inline. Returns the inline rest, one
+ * PR-level entry per such agent, and the grouped findings, each stamped
+ * with the id of the PR-level entry that carries it (#2964).
  */
 export function collectSingleComments(
     suggestions: Finding[],
@@ -495,10 +497,48 @@ export function collectSingleComments(
         byAgent.get(agent.id)!.push(s);
     }
 
-    const prLevel = [...byAgent.entries()].map(([id, findings]) =>
-        buildSingleComment(agents.get(id)!, findings),
+    const prLevel: ISuggestionByPR[] = [];
+    const grouped: Finding[] = [];
+    for (const [id, findings] of byAgent) {
+        const comment = buildSingleComment(agents.get(id)!, findings);
+        prLevel.push(comment);
+        grouped.push(
+            ...findings.map((s) => ({ ...s, singleCommentId: comment.id })),
+        );
+    }
+    return { inline, prLevel, grouped };
+}
+
+/**
+ * The findings of `single-comment` agents as they are stored with the file
+ * suggestions: delivered when the PR-level comment that carries them was
+ * posted, not sent otherwise. They get no `comment` of their own, so no
+ * thread is resolved and no reaction is read on their behalf (#2964).
+ */
+export function storedSingleCommentFindings(
+    findings: readonly Finding[],
+    prLevelResults: readonly CommentResult[] | undefined,
+): Finding[] {
+    const delivered = new Set(
+        (prLevelResults ?? [])
+            .filter((r) => r?.deliveryStatus === DeliveryStatus.SENT)
+            .map((r) => r?.comment?.suggestion?.id)
+            .filter(Boolean),
     );
-    return { inline, prLevel, grouped: [...byAgent.values()].flat() };
+    return findings.map((s) =>
+        s.singleCommentId && delivered.has(s.singleCommentId)
+            ? {
+                  ...s,
+                  priorityStatus: PriorityStatus.PRIORITIZED,
+                  deliveryStatus: DeliveryStatus.SENT,
+              }
+            : {
+                  ...s,
+                  priorityStatus: PriorityStatus.PRIORITIZED,
+                  deliveryStatus: DeliveryStatus.NOT_SENT,
+                  notSentReason: 'custom-agent-single-comment-not-sent',
+              },
+    );
 }
 
 function buildSingleComment(

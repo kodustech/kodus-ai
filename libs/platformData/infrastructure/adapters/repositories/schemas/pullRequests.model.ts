@@ -143,6 +143,9 @@ export class PullRequestsModel extends CoreDocument {
                 name: string;
                 color?: string;
             };
+            // PR-level suggestion that delivered it, for a `single-comment`
+            // agent: the finding has no comment of its own (#2964).
+            singleCommentId?: string;
             comment: {
                 id: number;
                 pullRequestReviewId: number;

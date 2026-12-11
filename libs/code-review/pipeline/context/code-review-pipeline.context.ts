@@ -266,6 +266,13 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     rebaseInterdiffFiles?: FileChange[];
 
     validSuggestionsByPR?: ISuggestionByPR[];
+    /**
+     * Findings of `single-comment` custom agents, delivered inside one
+     * PR-level comment each (`singleCommentId`). CreateFileCommentsStage
+     * stores them with the file suggestions, without posting them, so the
+     * implementation check judges each one (#2964).
+     */
+    singleCommentFindings?: Partial<CodeSuggestion>[];
     validCrossFileSuggestions?: CodeSuggestion[];
 
     /** Business logic validation results — merged into PR-level comments by CreatePrLevelCommentsStage. */

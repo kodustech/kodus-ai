@@ -266,6 +266,11 @@ export type CodeSuggestion = {
         name: string;
         color?: string;
     };
+    /**
+     * Id of the PR-level suggestion that delivered this finding, for an agent
+     * set to `single-comment`: the finding has no comment of its own (#2964).
+     */
+    singleCommentId?: string;
     /** `convention` findings apply a guide and go through the convention check. */
     kind?: 'bug' | 'convention';
     /** The guide passage a convention finding applies, checked on the base branch. */
@@ -278,7 +283,9 @@ export type CodeSuggestion = {
      * Why a finding the review kept was not posted, when `priorityStatus`
      * alone does not say: one past its custom agent's `maxComments` (#2172).
      */
-    notSentReason?: 'custom-agent-max-comments';
+    notSentReason?:
+        | 'custom-agent-max-comments'
+        | 'custom-agent-single-comment-not-sent';
     /**
      * Why the check set a finding aside: the verifier's rationale, or what
      * the quote gate could not find. Only on discarded findings.
