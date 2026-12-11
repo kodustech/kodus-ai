@@ -30,6 +30,7 @@ import {
     perSpecOverheadMs,
     planReruns,
     pullSize,
+    QUEUE_BATCH_TARGET_MS,
     QUEUE_IDLE_POLL_MS,
     batchCapMs,
     splitAtCap,
@@ -694,6 +695,8 @@ export class SuiteEngine {
             ...(ctx.stats[SHARD_START_KEY] ? { startMs: ctx.stats[SHARD_START_KEY].p50Ms } : {}),
             ...(ctx.stats[SHARD_CLAIM_KEY] ? { claimMs: ctx.stats[SHARD_CLAIM_KEY].p50Ms } : {}),
             ...longestOf(estimateDurations(inputs.specs, ctx.stats)),
+            // The queue's pulls are sized only with a measured runner start (below): their floor bounds the shards that get work.
+            ...(this.d.queue && ctx.stats[SHARD_START_KEY] ? { pullMs: QUEUE_BATCH_TARGET_MS } : {}),
         });
         const asked = hostsToAsk(wanted, headroom);
         // Only a measured runner start makes a pull worth its share: without one, small pulls balance better and cost nothing more.
