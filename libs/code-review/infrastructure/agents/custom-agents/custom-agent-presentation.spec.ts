@@ -559,16 +559,19 @@ describe('storedSingleCommentFindings', () => {
             [sent('c-1', DeliveryStatus.SENT), sent('c-2', DeliveryStatus.FAILED)],
         );
 
-        expect(out[0]).toMatchObject({
-            deliveryStatus: DeliveryStatus.SENT,
-            priorityStatus: PriorityStatus.PRIORITIZED,
-            singleCommentId: 'c-1',
-        });
-        expect(out[0].notSentReason).toBeUndefined();
-        expect(out[1]).toMatchObject({
-            deliveryStatus: DeliveryStatus.NOT_SENT,
-            notSentReason: 'custom-agent-single-comment-not-sent',
-        });
+        expect(out).toEqual([
+            {
+                ...posted,
+                priorityStatus: PriorityStatus.PRIORITIZED,
+                deliveryStatus: DeliveryStatus.SENT,
+            },
+            {
+                ...failed,
+                priorityStatus: PriorityStatus.PRIORITIZED,
+                deliveryStatus: DeliveryStatus.NOT_SENT,
+                notSentReason: 'custom-agent-single-comment-not-sent',
+            },
+        ]);
     });
 
     it('never gives a finding a comment of its own', () => {
