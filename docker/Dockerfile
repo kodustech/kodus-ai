@@ -234,7 +234,7 @@ CMD ["node", "dist/apps/worker/main.js"]
 # the fake environment driver). The base is pinned by digest, as the cell's
 # images are: the hub faces the internet.
 # Same Node and libc as prod-deps (NODE_IMAGE), so its node_modules run here.
-FROM docker.io/library/node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS runtime-control-plane
+FROM docker.io/library/node:26.14.0-alpine3.24@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS runtime-control-plane
 LABEL org.opencontainers.image.source="https://github.com/kodustech/kodus-ai"
 WORKDIR /usr/src/app
 ENV NODE_ENV=production \
