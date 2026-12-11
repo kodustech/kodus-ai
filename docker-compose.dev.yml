@@ -944,7 +944,7 @@ services:
     # The init creates the bucket and its lifecycle rule (30 days; 1 day for the staging prefix).
     # The upstream minio/minio image is no longer on Docker Hub; this is Bitnami's last build.
     runtime-minio:
-        image: bitnamilegacy/minio:2025.7.23
+        image: bitnamilegacy/minio:2025-debian-12
         container_name: kodus_runtime_minio
         profiles:
             - evidence-s3
