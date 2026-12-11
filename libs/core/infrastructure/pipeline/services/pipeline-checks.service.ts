@@ -1,7 +1,10 @@
 import { createLogger } from '@libs/core/log/logger';
 import { retryWithBackoff } from '@libs/common/utils/polling';
 import { CodeReviewPipelineContext } from '@libs/code-review/pipeline/context/code-review-pipeline.context';
-import { IPipelineChecksService } from '@libs/core/infrastructure/pipeline/interfaces/pipeline-checks-service.interface';
+import {
+    CheckFinalization,
+    IPipelineChecksService,
+} from '@libs/core/infrastructure/pipeline/interfaces/pipeline-checks-service.interface';
 import { Injectable } from '@nestjs/common';
 import {
     CheckConclusion,
@@ -412,9 +415,9 @@ export class PipelineChecksService implements IPipelineChecksService {
         conclusion: CheckConclusion,
         stageName?: string,
         reason?: string,
-    ): Promise<void> {
+    ): Promise<CheckFinalization | null> {
         const data = this.getContextData(observerContext, context);
-        if (!data) return;
+        if (!data) return null;
 
         const {
             checkRunId,
@@ -429,7 +432,7 @@ export class PipelineChecksService implements IPipelineChecksService {
                 message: 'No checkRunId found in context for finalizeCheck',
                 context: PipelineChecksService.name,
             });
-            return;
+            return null;
         }
 
         const adapter = this.checksAdapterFactory.getAdapter(platformType);
@@ -438,7 +441,7 @@ export class PipelineChecksService implements IPipelineChecksService {
                 message: `No checks adapter found for platform type: ${platformType}`,
                 context: PipelineChecksService.name,
             });
-            return;
+            return null;
         }
 
         let title: string | undefined;
@@ -464,6 +467,10 @@ export class PipelineChecksService implements IPipelineChecksService {
             }
         }
 
+        const output = summary
+            ? { title: title ?? 'Code Review', summary }
+            : undefined;
+
         try {
             await retryWithBackoff(
                 async () => {
@@ -473,9 +480,7 @@ export class PipelineChecksService implements IPipelineChecksService {
                         repository,
                         status: CheckStatus.COMPLETED,
                         conclusion,
-                        output: summary
-                            ? { title: title ?? 'Code Review', summary }
-                            : undefined,
+                        output,
                     });
 
                     // Adapters also signal a failed write by returning false.
@@ -487,6 +492,7 @@ export class PipelineChecksService implements IPipelineChecksService {
             );
 
             observerContext.checkRunId = undefined;
+            return { checkRunId, conclusion, output, written: true };
         } catch (error) {
             this.logger.error({
                 message: 'Failed to finalize check',
@@ -494,6 +500,7 @@ export class PipelineChecksService implements IPipelineChecksService {
                 context: PipelineChecksService.name,
                 metadata: { checkRunId, platformType, conclusion },
             });
+            return { checkRunId, conclusion, output, written: false };
         }
     }
 }
