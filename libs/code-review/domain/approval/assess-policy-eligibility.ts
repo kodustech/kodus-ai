@@ -13,13 +13,41 @@ import type {
 
 const logger = createLogger('ApprovalPolicyEligibility');
 
+const LOGGABLE_ERROR_NAMES = new Set([
+    'Error',
+    'TypeError',
+    'RangeError',
+    'SyntaxError',
+    'ReferenceError',
+    'AggregateError',
+    'AbortError',
+    'TimeoutError',
+    'AI_APICallError',
+    'AI_RetryError',
+    'AI_NoObjectGeneratedError',
+    'AI_NoContentGeneratedError',
+    'AI_NoOutputGeneratedError',
+    'AI_JSONParseError',
+    'AI_TypeValidationError',
+    'AI_InvalidResponseDataError',
+    'AI_EmptyResponseBodyError',
+    'AI_InvalidArgumentError',
+    'AI_InvalidPromptError',
+    'AI_LoadAPIKeyError',
+    'AI_NoSuchModelError',
+    'AI_UnsupportedFunctionalityError',
+    'QueryFailedError',
+    'EntityNotFoundError',
+    'MongoServerError',
+    'MongoNetworkError',
+]);
+
 /**
- * An error's class name when it is a plain identifier (`AI_APICallError`),
- * else `Unknown`: a name is set by whoever threw, and may carry text.
+ * An error's class name when it is a known one, else `Unknown`: a name is
+ * set by whoever threw, and may carry anything.
  */
 export function loggableErrorName(error: unknown): string {
-    return error instanceof Error &&
-        /^[A-Za-z_][A-Za-z0-9_]{0,59}$/.test(error.name)
+    return error instanceof Error && LOGGABLE_ERROR_NAMES.has(error.name)
         ? error.name
         : 'Unknown';
 }

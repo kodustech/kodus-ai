@@ -152,7 +152,8 @@ it('logs a failed check with the PR, the policy and the error category, never th
                 prNumber: 1,
                 headSha: 'head',
                 policyId: 'docs',
-                category: expect.any(String),
+                category: 'RATE_LIMIT',
+                httpStatus: 429,
                 errorName: 'Error',
             }),
         }),
@@ -165,6 +166,8 @@ it.each([
     ['AI_APICallError', 'AI_APICallError'],
     ['TypeError', 'TypeError'],
     ['token sk-private leaked', 'Unknown'],
+    ['sk_live_51AbCdEfPrivate', 'Unknown'],
+    ['CustomProviderError', 'Unknown'],
     ['', 'Unknown'],
 ])('logs the error name %p as %p', async (name, logged) => {
     jest.mocked(LLM.run).mockRejectedValue(
@@ -172,6 +175,8 @@ it.each([
     );
     await assessPolicyEligibility(input);
     expect(logger.warn.mock.calls[0][0].metadata.errorName).toBe(logged);
+    if (logged === 'Unknown' && name)
+        expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(name);
 });
 
 it('logs a model answer that is not a verdict', async () => {
@@ -278,10 +283,15 @@ describe('rationale', () => {
     });
 });
 
-it('names only plain identifiers, never free text', () => {
+it('names only known error classes, never free text', () => {
     expect(loggableErrorName(new RangeError('x'))).toBe('RangeError');
     expect(loggableErrorName('a string')).toBe('Unknown');
     expect(
         loggableErrorName(Object.assign(new Error('x'), { name: 'a b' })),
+    ).toBe('Unknown');
+    expect(
+        loggableErrorName(
+            Object.assign(new Error('x'), { name: 'ghp_PrivateToken123' }),
+        ),
     ).toBe('Unknown');
 });

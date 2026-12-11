@@ -372,6 +372,17 @@ describe('an instruction with no verdict (#2946)', () => {
                 }),
             }),
         );
+
+        // The next pass, with that result stored, checks the route again.
+        const next = await current.evaluate(
+            request({ previousEligibility: result.eligibility }),
+        );
+        expect(next.decision.policies?.[0]).toMatchObject({
+            status: 'unavailable',
+            reason: 'instruction-check-failed',
+        });
+        expect(org.findByKey).toHaveBeenCalledTimes(2);
+        expect(warn).toHaveBeenCalledTimes(2);
     });
 
     it('names exhausted credits only in the log, never in the comment', async () => {
@@ -379,10 +390,9 @@ describe('an instruction with no verdict (#2946)', () => {
         const current = service();
         const warn = failed(current);
         const result = await current.evaluate(request());
-        expect(result.decision.reason).toContain(
-            'Kody could not check the eligibility instruction. It will try again.',
+        expect(result.decision.reason).toBe(
+            'No approval policy matched.\n- `Docs`: Kody could not check the eligibility instruction. It will try again.',
         );
-        expect(result.decision.reason).not.toMatch(/credit/i);
         expect(LLM.run).not.toHaveBeenCalled();
         expect(warn).toHaveBeenCalledWith(
             expect.objectContaining({
