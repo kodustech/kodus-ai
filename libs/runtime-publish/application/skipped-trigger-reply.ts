@@ -1,4 +1,5 @@
 import type { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
 import { renderSkippedTriggerReply, skippedTriggerMarker, skippedTriggerReplyKey, type SkippedSetupState, type SkippedTriggerLinks } from '../domain/render-skipped-trigger';
 import type { PublicationStore, PublishedCommentRef } from '../domain/runtime-publication';
@@ -112,7 +113,7 @@ export class SkippedTriggerReplyPublisher {
 
     /** The answer a delivery posted before its platform answer was lost, if any. */
     private async findPosted(
-        target: { organizationAndTeamData: { organizationId: string; teamId: string }; repository: { id: string; name: string }; prNumber: number },
+        target: { organizationAndTeamData: OrganizationAndTeamData; repository: { id: string; name: string }; prNumber: number },
         marker: string,
         platformType: PlatformType,
     ): Promise<PublishedCommentRef | null> {
