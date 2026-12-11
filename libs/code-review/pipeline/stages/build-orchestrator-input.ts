@@ -102,7 +102,9 @@ export function buildOrchestratorInput(
         // success — so a consumer that needs to distinguish "found nothing"
         // from "could not look" reads this instead. Always built, so a
         // consumer never has to guess what an absent field meant.
-        repoLookup: buildRepoLookup(context.sandboxHandle, moduleLogger),
+        repoLookup: buildRepoLookup(context.sandboxHandle, moduleLogger, {
+            cause: context.sandboxUnavailableCause,
+        }),
         prNumber: computed.prNumber,
         repositoryId: computed.repositoryId,
         repositoryFullName:

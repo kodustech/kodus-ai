@@ -144,11 +144,14 @@ export const toRepoPath = (p: string): string =>
 /**
  * Build the lookup for one review from the sandbox handle the pipeline already
  * carries. `undefined` (no sandbox at all, e.g. the trial flow) and a handle of
- * `type: 'null'` are the same thing here: unavailable.
+ * `type: 'null'` are the same thing here: unavailable. `unavailable.cause` is
+ * why the sandbox stage has no sandbox, when it knows; without it an absent
+ * sandbox is `sandbox_unavailable`.
  */
 export function buildRepoLookup(
     handle: SandboxInstance | undefined,
     logger?: RepoLookupLogger,
+    unavailable?: { cause?: RepoLookupCause },
 ): RepoLookup {
     const remote: RemoteCommands | undefined = handle?.remoteCommands;
 
@@ -162,6 +165,7 @@ export function buildRepoLookup(
     }
 
     let available = reason === '';
+    let cause: RepoLookupCause = unavailable?.cause ?? 'sandbox_unavailable';
 
     const stats: RepoLookupStats = { grep: 0, read: 0, exists: 0, failures: 0 };
     /** Count the call, and count a raise as a failure without swallowing it. */
@@ -187,10 +191,11 @@ export function buildRepoLookup(
     const disable = (why: string, metadata: Record<string, unknown>): void => {
         available = false;
         reason = why;
+        cause = 'lookup_failed';
         logger?.warn({
             message: `[repo-lookup] disabled for the rest of this review — ${why}`,
             context: 'repo-lookup',
-            metadata,
+            metadata: { ...metadata, cause },
         });
     };
 
@@ -202,6 +207,9 @@ export function buildRepoLookup(
         },
         get unavailableReason() {
             return available ? '' : reason;
+        },
+        get unavailableCause() {
+            return available ? undefined : cause;
         },
 
         async grep(pattern: string, path = '.', glob?: string) {

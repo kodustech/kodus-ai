@@ -7,6 +7,7 @@ import {
     SandboxCreateCircuitBreaker,
 } from './sandbox-create-circuit-breaker';
 import { FixedEgressIpUnavailableError } from '@libs/sandbox/domain/egress-plan';
+import { isRepositoryAccessFailure } from '@libs/sandbox/domain/repository-access-failure';
 
 const OPTIONS = {
     windowMs: 60_000,
@@ -351,6 +352,57 @@ describe('sandbox failure classification', () => {
             isTimeoutSandboxFailure(new Error('Command timed out after 1ms')),
         ).toBe(true);
         expect(isTimeoutSandboxFailure(new Error('E2B 503'))).toBe(false);
+    });
+});
+
+describe('isRepositoryAccessFailure', () => {
+    // Captured from a real `git fetch` the way the sandbox runs it (an
+    // Authorization header, no TTY, no credential helper), URLs replaced.
+    it.each([
+        [
+            'any host refusing the token',
+            "fatal: could not read Username for 'https://git.example/acme/app.git': No such device or address",
+        ],
+        [
+            'GitHub, a token that cannot see the repository',
+            "remote: Repository not found.\nfatal: repository 'https://github.com/acme/app.git/' not found",
+        ],
+        [
+            'GitLab, a token that cannot see the project',
+            "remote: The project you were looking for could not be found or you don't have permission to view it.\nfatal: repository 'https://gitlab.com/acme/app.git/' not found",
+        ],
+        [
+            'Azure Repos, a token without permission',
+            "remote: TF401019: The Git repository with name or identifier app does not exist or you do not have permissions for the operation you are attempting.\nfatal: repository 'https://dev.azure.com/acme/project/_git/app/' not found",
+        ],
+        [
+            'Forgejo, a repository it will not show',
+            "remote: Not found.\nfatal: repository 'https://codeberg.org/acme/app.git/' not found",
+        ],
+        [
+            'a token refused with prompts disabled',
+            "fatal: could not read Username for 'https://bitbucket.example/scm/acme/app.git': terminal prompts disabled",
+        ],
+    ])('reads %s as a repository access failure', (_label, stderr) => {
+        const err = Object.assign(new Error('exit status 128'), { stderr });
+        expect(isRepositoryAccessFailure(err)).toBe(true);
+        expect(isRepositorySpecificSandboxFailure(err)).toBe(true);
+    });
+
+    it('does not read a ref the host no longer has as an access failure', () => {
+        const err = new Error(
+            "fatal: couldn't find remote ref refs/pull/12/head",
+        );
+        expect(isRepositoryAccessFailure(err)).toBe(false);
+        expect(isRepositorySpecificSandboxFailure(err)).toBe(true);
+    });
+
+    it('does not read an infrastructure failure as an access failure', () => {
+        expect(
+            isRepositoryAccessFailure(
+                new Error('Command timed out after 120000ms'),
+            ),
+        ).toBe(false);
     });
 });
 
