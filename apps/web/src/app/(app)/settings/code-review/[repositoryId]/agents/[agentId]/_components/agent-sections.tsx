@@ -406,7 +406,9 @@ const PrConditionsBuilder = ({
             ) : (
                 <span className="text-text-tertiary text-xs">
                     All conditions must match; a value matches where a word
-                    starts, ignoring case. Bitbucket has no labels.
+                    starts, ignoring case. Description reads what the author
+                    wrote; once the PR summary replaces it, only ticket lines
+                    are left. Bitbucket has no labels.
                 </span>
             )}
         </div>

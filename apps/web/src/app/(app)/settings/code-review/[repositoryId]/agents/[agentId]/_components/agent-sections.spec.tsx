@@ -229,7 +229,7 @@ describe("pull-request conditions", () => {
         ).toBe("PF-");
         expect(
             screen.getByText(
-                "All conditions must match; a value matches where a word starts, ignoring case. Bitbucket has no labels.",
+                "All conditions must match; a value matches where a word starts, ignoring case. Description reads what the author wrote; once the PR summary replaces it, only ticket lines are left. Bitbucket has no labels.",
             ),
         ).toBeInTheDocument();
     });

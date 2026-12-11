@@ -91,6 +91,33 @@ describe('pull-request conditions (#2974)', () => {
         ).toBeUndefined();
     });
 
+    it('reads only the carried ticket lines once the summary replaces the description', () => {
+        // What commentManager writes by default from the second review on:
+        // the author's task-reference lines, then the summary block.
+        const replaced =
+            'Closes #12\n\n<!-- kody-pr-summary:start -->\nHotfix for the rounding in totals.\n<!-- kody-pr-summary:end -->';
+        const ticket = agent({
+            prConditions: [
+                { field: 'description', operator: 'contains', values: ['#12'] },
+            ],
+        });
+        const hotfix = agent({
+            prConditions: [
+                {
+                    field: 'description',
+                    operator: 'contains',
+                    values: ['hotfix'],
+                },
+            ],
+        });
+        expect(
+            customAgentPrConditionSkipReason(ticket, pr({ body: replaced })),
+        ).toBeUndefined();
+        expect(
+            customAgentPrConditionSkipReason(hotfix, pr({ body: replaced })),
+        ).toBe('condition 1: description contains');
+    });
+
     it('treats a condition with only blank values as not met, never as met', () => {
         const blank = agent({
             prConditions: [
