@@ -5,11 +5,15 @@
 # Global ARGs — must be declared before the first FROM so the stages below
 # can use them.
 ARG BUN_VERSION=1.2.12
+# Base images are pinned by digest: a tag can be repointed, a digest cannot.
+# Bump the tag and its digest together (`docker buildx imagetools inspect
+# <image>:<tag>`). Dependabot reads literal FROM lines only, not these ARGs.
+ARG BUN_IMAGE_DIGEST=sha256:d56cd65ffd4101fe999eb6940e3bfe2a59d9bd021cdb9bca3305267b6cff0b79
 # Alpine (musl): far fewer packages than Debian slim, so far fewer CVEs to
 # carry. Everything the runtime ships was checked on musl: bun (its -alpine
 # build), betterleaks and osv-scanner (static), ast-grep (glibc-only release,
 # runs through gcompat), @datadog/pprof (musl prebuild) and kodus-graph.
-ARG NODE_IMAGE=docker.io/library/node:24.23.0-alpine3.24
+ARG NODE_IMAGE=docker.io/library/node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c
 
 FROM ${NODE_IMAGE} AS base
 WORKDIR /usr/src/app
@@ -112,7 +116,7 @@ RUN --mount=type=secret,id=npmrc,target=/root/.npmrc,required=false \
 #   - Buildx caches the pulled image; subsequent builds skip the download.
 #   - Eliminates `curl`/`unzip` installed just to delete them later.
 # BUN_VERSION is declared as a global ARG at the top of this file.
-FROM docker.io/oven/bun:${BUN_VERSION}-alpine AS bun-source
+FROM docker.io/oven/bun:${BUN_VERSION}-alpine@${BUN_IMAGE_DIGEST} AS bun-source
 
 # The deterministic evidence pass (RunAnalyzersStage) shells out to these
 # inside the sandbox. Downloaded in their own stage so no curl lingers in the
@@ -122,7 +126,7 @@ FROM docker.io/oven/bun:${BUN_VERSION}-alpine AS bun-source
 # apart. TARGETARCH matters because prod/QA build arm64 and self-hosted builds
 # both arches. Pinned to BUILDPLATFORM so the download runs natively and needs
 # no QEMU — only the fetched binary is target-arch.
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:bookworm-slim AS analyzer-source
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS analyzer-source
 ARG TARGETARCH
 ARG BETTERLEAKS_VERSION=1.10.1
 ARG OSV_SCANNER_VERSION=2.7.1
