@@ -418,16 +418,21 @@ function prConditionTexts(
     field: CustomAgentPrCondition['field'],
     pullRequest: CustomAgentPullRequest | undefined,
 ): string[] {
-    const title = pullRequest?.title ?? '';
-    const description = withoutKodySummary(pullRequest?.body ?? '');
-    const branch = (pullRequest?.head?.ref ?? '').replace(/^refs\/heads\//, '');
-    const byField: Record<string, string[]> = {
-        'title': [title],
-        'description': [description],
-        'title-or-description': [title, description],
-        'branch': [branch],
-    };
-    return (byField[field] ?? []).map((text) => text.toLowerCase());
+    const title = () => pullRequest?.title ?? '';
+    const description = () => withoutKodySummary(pullRequest?.body ?? '');
+    const branch = () =>
+        (pullRequest?.head?.ref ?? '').replace(/^refs\/heads\//, '');
+    const texts =
+        field === 'title'
+            ? [title()]
+            : field === 'description'
+              ? [description()]
+              : field === 'title-or-description'
+                ? [title(), description()]
+                : field === 'branch'
+                  ? [branch()]
+                  : [];
+    return texts.map((text) => text.toLowerCase());
 }
 
 /** The PR's labels, trimmed and lower-cased, from `tags` and `labels`. */
