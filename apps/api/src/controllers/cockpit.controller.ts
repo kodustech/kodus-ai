@@ -354,6 +354,20 @@ export class CockpitReviewAnalyticsController {
         return this.kodyRulesHealth.execute(q);
     }
 
+    @Get('/suggestions/custom-agents')
+    @ApiOperation({
+        summary:
+            'The custom agents with suggestions in the explorer window, for its filter',
+    })
+    suggestionsCustomAgents(@Query() q: SuggestionsExplorerQuery) {
+        if (!q.organizationId || !q.startDate || !q.endDate) {
+            throw new BadRequestException(
+                'Missing required parameters: organizationId, startDate, endDate',
+            );
+        }
+        return this.reviewAnalytics.listExplorerCustomAgents(q);
+    }
+
     @Get('/suggestions')
     @ApiOperation({
         summary: 'Suggestions explorer — filterable, paginated list',

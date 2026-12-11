@@ -1,4 +1,7 @@
-import { ActionType } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
+import {
+    ActionType,
+    ConfigLevel,
+} from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
 
 import { CodeReviewConfigLogHandler } from './codeReviewConfigLog.handler';
 
@@ -125,5 +128,47 @@ describe('CodeReviewConfigLogHandler — custom agents', () => {
             'Custom Agent Added',
             'Custom Agent Removed',
         ]);
+    });
+
+    describe("at a directory, whose agents add to the repository's", () => {
+        const security = agent({ id: 's', name: 'Security' });
+        const arch = agent({ id: 'r', name: 'Arch' });
+        const frontend = agent({ id: 'f', name: 'Frontend' });
+        const logAtDirectory = async (
+            oldConfig: Record<string, unknown>,
+            newConfig: Record<string, unknown>,
+        ) => {
+            await handler.logCodeReviewConfig({
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 't1',
+                },
+                userInfo: { userId: 'u1', userEmail: 'dev@acme.io' },
+                actionType: ActionType.EDIT,
+                configLevel: ConfigLevel.DIRECTORY,
+                directory: { id: 'd1', path: 'src/web' },
+                parentConfig: { customAgents: [security, arch] },
+                oldConfig,
+                newConfig,
+            } as any);
+            return (saveLogEntry.mock.calls[0]?.[0]?.changedData ?? []).map(
+                (e: { description: string }) => e.description,
+            );
+        };
+
+        it('logs only the agent the directory added', async () => {
+            expect(
+                await logAtDirectory({}, { customAgents: [frontend] }),
+            ).toEqual(['User dev@acme.io added custom agent "Frontend"']);
+        });
+
+        it('logs only the inherited agent the directory turned off', async () => {
+            expect(
+                await logAtDirectory(
+                    {},
+                    { customAgents: [{ ...security, enabled: false }] },
+                ),
+            ).toEqual(['User dev@acme.io disabled custom agent "Security"']);
+        });
     });
 });

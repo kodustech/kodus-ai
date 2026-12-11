@@ -3,6 +3,7 @@ import {
     ConfigLevel,
     UserInfo,
 } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
+import { withDirectoryAgentLists } from '@libs/code-review/domain/custom-agents/directory-cascade';
 import { getDefaultKodusConfigFile } from '@libs/common/utils/validateCodeReviewConfigFile';
 import { Injectable } from '@nestjs/common';
 import {
@@ -158,6 +159,7 @@ export class CodeReviewConfigLogHandler {
             params.newConfig,
             params.userInfo,
             params.parentConfig,
+            params.configLevel === ConfigLevel.DIRECTORY,
         );
 
         if (params.isCreation) {
@@ -221,9 +223,25 @@ export class CodeReviewConfigLogHandler {
         newConfig: any,
         userInfo: UserInfo,
         parentConfig?: any,
+        atDirectory = false,
     ): Promise<ChangedDataToExport[]> {
-        const resolvedOld = this.resolveAgainstParent(oldConfig, parentConfig);
-        const resolvedNew = this.resolveAgainstParent(newConfig, parentConfig);
+        let resolvedOld = this.resolveAgainstParent(oldConfig, parentConfig);
+        let resolvedNew = this.resolveAgainstParent(newConfig, parentConfig);
+        if (atDirectory) {
+            // A directory's agents add to the repository's instead of
+            // replacing them, as the review and the settings form read them.
+            const inherited = this.resolveAgainstParent({}, parentConfig);
+            resolvedOld = withDirectoryAgentLists(
+                resolvedOld,
+                inherited,
+                oldConfig ?? {},
+            );
+            resolvedNew = withDirectoryAgentLists(
+                resolvedNew,
+                inherited,
+                newConfig ?? {},
+            );
+        }
 
         const specialChanges = this.collectSpecialChanges(
             resolvedOld,

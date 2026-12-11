@@ -547,6 +547,40 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
             expect(res.previousPeriod.thumbsDown).toBe(0);
         });
 
+        it('explorer agent filter: offers the agents of the rows it lists, open PRs included', async () => {
+            // s10 sits on the open PR 104: the explorer lists it, the
+            // closed-PR rate chart does not.
+            await ds.query(
+                `UPDATE "analytics"."suggestions_mv"
+                    SET "customAgentId" = 'agent-open', "customAgentName" = 'Open PR agent'
+                  WHERE "suggestion_id" = 's10'`,
+            );
+            try {
+                expect(await service.listExplorerCustomAgents(Q)).toEqual([
+                    { agentId: 'agent-open', agentName: 'Open PR agent' },
+                ]);
+                const listed = await service.searchSuggestions({
+                    ...Q,
+                    customAgentId: 'agent-open',
+                });
+                expect(listed.items.map((i) => i.suggestionId)).toEqual([
+                    's10',
+                ]);
+                expect(
+                    await service.listExplorerCustomAgents({
+                        ...Q,
+                        repository: 'org/web',
+                    }),
+                ).toEqual([]);
+            } finally {
+                await ds.query(
+                    `UPDATE "analytics"."suggestions_mv"
+                        SET "customAgentId" = NULL, "customAgentName" = NULL
+                      WHERE "suggestion_id" = 's10'`,
+                );
+            }
+        });
+
         it('suggestions explorer: filters, pagination and totals against real data', async () => {
             // all sent suggestions created in window (incl. s10 on the open PR)
             const all = await service.searchSuggestions(Q);

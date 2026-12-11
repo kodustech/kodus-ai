@@ -73,6 +73,22 @@ describe('PullRequestHandlerService.getFilePatchesBetweenCommits', () => {
         expect(result?.unreadable).toEqual(['app/huge.json']);
     });
 
+    it('leaves a file unmeasured once the push has spent its diff time', async () => {
+        const read = jest.fn(async ({ path, ref }) => files[ref][path]);
+        const service = make(read);
+        (service as any).PATCH_BUDGET_MS = 0;
+
+        const result = await service.getFilePatchesBetweenCommits(
+            params(['app/a.rb', 'app/same.rb']),
+        );
+
+        expect(result).toEqual({
+            files: [],
+            removed: [],
+            unreadable: ['app/a.rb', 'app/same.rb'],
+        });
+    });
+
     it('names a file absent at both commits as unreadable', async () => {
         const read = jest.fn(async ({ path, ref }) =>
             path === 'app/elsewhere.rb' ? null : files[ref][path],

@@ -50,9 +50,7 @@ export interface ICockpitReviewAnalyticsService {
     getIgnoredCriticals(
         q: CockpitRangeQuery,
     ): Promise<IgnoredCriticalsHighlight>;
-    getRepositoriesHealth(
-        q: CockpitRangeQuery,
-    ): Promise<RepositoryHealthRow[]>;
+    getRepositoriesHealth(q: CockpitRangeQuery): Promise<RepositoryHealthRow[]>;
     getNegativeFeedbackByCategory(
         q: CockpitRangeQuery,
     ): Promise<NegativeFeedbackByCategoryRow[]>;
@@ -90,4 +88,11 @@ export interface ICockpitReviewAnalyticsService {
     searchSuggestions(
         q: SuggestionsExplorerQuery,
     ): Promise<SuggestionsExplorerResult>;
+    /** The custom agents with suggestions in the explorer's window and repository. */
+    listExplorerCustomAgents(
+        q: Pick<
+            SuggestionsExplorerQuery,
+            'organizationId' | 'startDate' | 'endDate' | 'repository'
+        >,
+    ): Promise<Array<{ agentId: string; agentName: string | null }>>;
 }

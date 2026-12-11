@@ -191,11 +191,20 @@ function printKodusReview(
         { sent: 0, implemented: 0, rejected: 0 },
     );
     const rate = totals.sent > 0 ? totals.implemented / totals.sent : null;
+    // An API that does not compute the 👎 cut leaves the field out: then the
+    // count is unknown, not zero, and the clause is left out as the web does.
+    const thumbsDownKnown =
+        Array.isArray(weekly) &&
+        weekly.length > 0 &&
+        weekly.every((row) => typeof row.notImplementedThumbsDown === 'number');
     // A failed series sums to zero: say it is unavailable instead.
     cliInfo(
         failed.has('implementationRateWeekly')
             ? 'Suggestions: unavailable'
-            : `Suggestions: ${totals.sent} sent, ${totals.implemented} implemented (${formatPercent(rate)}), ${totals.sent - totals.implemented} not implemented, of which ${totals.rejected} with 👎`,
+            : `Suggestions: ${totals.sent} sent, ${totals.implemented} implemented (${formatPercent(rate)}), ${totals.sent - totals.implemented} not implemented` +
+                  (thumbsDownKnown
+                      ? `, of which ${totals.rejected} with 👎`
+                      : ''),
     );
 
     const ignored = metrics.ignoredCriticals as { count?: number } | null;

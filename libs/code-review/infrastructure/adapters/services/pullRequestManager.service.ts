@@ -16,7 +16,7 @@ import { CacheService } from '@libs/core/cache/cache.service';
 import { isFileMatchingGlob } from '@libs/common/utils/glob-utils';
 import { PullRequestAuthor } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import { RebaseInterdiffResult, rebaseInterdiff } from './rebase-interdiff';
-import { patchBetween } from './implementation-check-patches';
+import { PATCH_TIMEOUT_MS, patchBetween } from './implementation-check-patches';
 import { PullRequestChangesUnreadableError } from '@libs/code-review/domain/errors/pull-request-changes-unreadable.error';
 
 @Injectable()
@@ -69,6 +69,9 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
     /** A file read for a diff here is no larger than this. */
     private readonly MAX_FILE_BYTES_FOR_PATCH = 1_000_000;
 
+    /** All the diffs of one push together hold the thread no longer than this. */
+    private readonly PATCH_BUDGET_MS = 10_000;
+
     async getFilePatchesBetweenCommits(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; fullName?: string };
@@ -79,7 +82,7 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
         | {
               files: Pick<FileChange, 'filename' | 'patch'>[];
               removed: string[];
-              /** Files that could not be read at one of the commits. */
+              /** Files that could not be read at one of the commits, or diffed in time. */
               unreadable: string[];
           }
         | undefined
@@ -145,6 +148,7 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
         pairs.forEach((pair, i) => {
             if (!pair) unreadable.push(filenames[i]);
         });
+        const diffStart = Date.now();
         for (const pair of pairs) {
             if (!pair) continue;
             const { filename, before, after } = pair;
@@ -154,8 +158,19 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
                 else removed.push(filename);
                 continue;
             }
-            const patch = patchBetween(before ?? '', after);
-            if (patch) files.push({ filename, patch });
+            // The diffs run on the event loop: past the push's budget, a
+            // file is left unmeasured rather than stalling the worker.
+            const left = this.PATCH_BUDGET_MS - (Date.now() - diffStart);
+            const patch =
+                left > 0
+                    ? patchBetween(
+                          before ?? '',
+                          after,
+                          Math.min(left, PATCH_TIMEOUT_MS),
+                      )
+                    : undefined;
+            if (patch === undefined) unreadable.push(filename);
+            else if (patch) files.push({ filename, patch });
         }
         return { files, removed, unreadable };
     }

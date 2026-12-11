@@ -62,6 +62,25 @@ describe('cockpit terminal output', () => {
         );
     });
 
+    it('leaves the 👎 clause out when the API did not compute it', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.mocked(cockpitService.getTab).mockResolvedValue({
+            ...base,
+            tab: 'kodus-review' as const,
+            metrics: {
+                implementationRateWeekly: [{ sent: 10, implemented: 6 }],
+            },
+            errors: {},
+        });
+
+        await cockpitTabAction('kodus-review', {});
+
+        expect(output(log)).toContain(
+            'Suggestions: 10 sent, 6 implemented (60.0%), 4 not implemented',
+        );
+        expect(output(log)).not.toContain('of which');
+    });
+
     it('prints the custom agents and the change markers of kodus-review', async () => {
         const log = vi.spyOn(console, 'log').mockImplementation(() => {});
         const result = {

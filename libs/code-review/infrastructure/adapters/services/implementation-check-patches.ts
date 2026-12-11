@@ -5,15 +5,26 @@ export const NEAR_SUGGESTION_LINES = 40;
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/;
 
+/** How long one file's diff may hold the thread before it is given up. */
+export const PATCH_TIMEOUT_MS = 2_000;
+
 /**
  * What changed in a file between two of its versions, as the hunks of a
- * unified diff (no file headers, as a provider's patch reads), or null when
- * nothing did.
+ * unified diff (no file headers, as a provider's patch reads), null when
+ * nothing did, or undefined when the diff took longer than `timeoutMs`
+ * (it runs on the event loop, and a whole-file rewrite can take seconds).
  */
-export function patchBetween(before: string, after: string): string | null {
-    const { hunks } = structuredPatch('', '', before, after, '', '', {
+export function patchBetween(
+    before: string,
+    after: string,
+    timeoutMs = PATCH_TIMEOUT_MS,
+): string | null | undefined {
+    const result = structuredPatch('', '', before, after, '', '', {
         context: 3,
+        timeout: timeoutMs,
     });
+    if (!result) return undefined;
+    const { hunks } = result;
     if (!hunks.length) return null;
     // A side with no lines names the line before it, as `git diff` does.
     const at = (start: number, count: number) =>

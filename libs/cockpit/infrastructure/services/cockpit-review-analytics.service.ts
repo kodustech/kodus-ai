@@ -996,6 +996,40 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
         return new Map(rows.map((r) => [r.id, r.name]));
     }
 
+    async listExplorerCustomAgents(
+        q: Pick<
+            SuggestionsExplorerQuery,
+            'organizationId' | 'startDate' | 'endDate' | 'repository'
+        >,
+    ): Promise<Array<{ agentId: string; agentName: string | null }>> {
+        // The same scope the explorer lists (sent, created in the window),
+        // so every agent offered has rows there and every row's agent is offered.
+        const params: unknown[] = [q.organizationId, q.startDate, q.endDate];
+        let repository = '';
+        if (q.repository) {
+            params.push(q.repository);
+            repository = `AND pr.repo_full_name = $${params.length}`;
+        }
+        const rows = (await this.ds.query(
+            `SELECT s."customAgentId" AS agent_id,
+                    max(s."customAgentName") AS agent_name
+               FROM "analytics"."suggestions_mv" s
+               JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+              WHERE pr."organizationId" = $1
+                AND s."customAgentId" IS NOT NULL
+                AND s."suggestionDeliveryStatus" = 'sent'
+                AND s."suggestionCreatedAt" BETWEEN $2::timestamptz AND $3::timestamptz
+                ${repository}
+              GROUP BY s."customAgentId"
+              ORDER BY agent_name NULLS LAST, agent_id`,
+            params,
+        )) as Array<{ agent_id: string; agent_name: string | null }>;
+        return rows.map((r) => ({
+            agentId: r.agent_id,
+            agentName: r.agent_name,
+        }));
+    }
+
     async searchSuggestions(
         q: SuggestionsExplorerQuery,
     ): Promise<SuggestionsExplorerResult> {

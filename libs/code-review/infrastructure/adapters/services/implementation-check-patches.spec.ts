@@ -1,4 +1,7 @@
-import { narrowPatchToLines, patchBetween } from './implementation-check-patches';
+import {
+    narrowPatchToLines,
+    patchBetween,
+} from './implementation-check-patches';
 
 describe('patchBetween', () => {
     it('renders only the hunks of what changed, as a provider patch reads', () => {
@@ -16,6 +19,19 @@ describe('patchBetween', () => {
 
     it('reads a file that did not exist before as all added', () => {
         expect(patchBetween('', 'new\n')).toBe('@@ -0,0 +1,1 @@\n+new');
+    });
+
+    it('is undefined when the diff runs past its time limit', () => {
+        const before = Array.from(
+            { length: 20_000 },
+            (_, n) => `    line ${n}`,
+        ).join('\n');
+        const after = Array.from(
+            { length: 20_000 },
+            (_, n) => `  line ${n}`,
+        ).join('\n');
+
+        expect(patchBetween(before, after, 1)).toBeUndefined();
     });
 });
 
@@ -45,7 +61,9 @@ describe('narrowPatchToLines', () => {
 
     it('is null when no hunk is near, or every hunk is (nothing to cut)', () => {
         expect(narrowPatchToLines(patch, [{ start: 150 }])).toBeNull();
-        expect(narrowPatchToLines(patch, [{ start: 5 }, { start: 300 }])).toBeNull();
+        expect(
+            narrowPatchToLines(patch, [{ start: 5 }, { start: 300 }]),
+        ).toBeNull();
         expect(narrowPatchToLines(patch, [])).toBeNull();
     });
 });

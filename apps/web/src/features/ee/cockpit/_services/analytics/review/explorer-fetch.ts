@@ -93,9 +93,7 @@ export const listExplorerCustomAgents = async (filters: {
         agentId: string;
         agentName: string | null;
     }> | null>(
-        pathToApiUrl(
-            "/review-analytics/charts/implementation-rate-by-custom-agent",
-        ),
+        pathToApiUrl("/review-analytics/suggestions/custom-agents"),
         { params },
     );
 
