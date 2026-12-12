@@ -55,9 +55,13 @@ export function getConnectionsOnClient(teamId: string) {
     >;
 }
 
-export function getConnections(teamId: string) {
+export function getConnections(
+    teamId: string,
+    options?: { signal?: AbortSignal },
+) {
     return authorizedFetch(SETUP_PATHS.CONNECTIONS, {
         params: { teamId },
+        ...(options?.signal ? { signal: options.signal } : {}),
     }) as Promise<
         Array<{
             platformName: keyof typeof INTEGRATIONS_KEY;
