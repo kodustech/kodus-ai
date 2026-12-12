@@ -124,3 +124,29 @@ it('requires a unique profile bound to the exact team and repository', () => {
         else process.env.DEEP_SCAN_AWS_PROFILES = previous;
     }
 });
+
+it('keeps Terraform comparisons independent of unrelated package truncation', () => {
+    const source = inventory(
+        repo,
+        new Map([
+            [
+                'main.tf',
+                `resource "aws_s3_bucket_versioning" "version" {
+ bucket = "demo"
+ versioning_configuration { status = "Enabled" }
+}`,
+            ],
+        ]),
+        new Map(),
+    );
+    const observed = new Map([['demo', 'Suspended']]);
+    expect(
+        compareBuckets([{ ...source, partial: true }], observed)[0].status,
+    ).toBe('drift');
+    expect(
+        compareBuckets(
+            [{ ...source, partial: true, terraformIncomplete: true }],
+            observed,
+        )[0].status,
+    ).toBe('unknown');
+});

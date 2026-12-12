@@ -20,6 +20,7 @@ export type Source = {
     packages: Component[];
     resources: Declaration[];
     partial: boolean;
+    terraformIncomplete?: boolean;
 };
 export type ApplicationReport = {
     sources: Source[];
@@ -46,17 +47,19 @@ export function inventory(
         resources: [],
         partial: false,
     };
+    // Reserve space for direct dependencies from later workspace lockfiles.
+    const indirect: Component[] = [];
     function add(path: string, parent: string, name: string, version: string) {
         if (
             !valid(name) ||
             !valid(version) ||
             !valid(parent) ||
-            source.packages.length >= 1500
+            (parent === 'root' ? source.packages : indirect).length >= 1500
         ) {
             source.partial = true;
             return;
         }
-        source.packages.push({
+        (parent === 'root' ? source.packages : indirect).push({
             path,
             parent,
             name,
@@ -71,6 +74,7 @@ export function inventory(
         versioning?: string,
     ) {
         if (!valid(kind) || !valid(name) || source.resources.length >= 300) {
+            if (path.endsWith('.tf')) source.terraformIncomplete = true;
             source.partial = true;
             return;
         }
@@ -79,9 +83,9 @@ export function inventory(
     // Bound work even if a YAML alias repeats the same dependency map.
     let remaining = 10000;
     for (const [path, body] of files) {
-        if (remaining <= 0) {
+        if (remaining <= 0 && /lock\.(json|yaml)$/.test(path)) {
             source.partial = true;
-            break;
+            continue;
         }
         try {
             if (path.endsWith('package-lock.json')) {
@@ -174,6 +178,7 @@ export function inventory(
                                 if (
                                     !['Enabled', 'Suspended'].includes(status)
                                 ) {
+                                    source.terraformIncomplete = true;
                                     source.partial = true;
                                     continue;
                                 }
@@ -201,9 +206,12 @@ export function inventory(
                 }
             }
         } catch {
+            if (path.endsWith('.tf')) source.terraformIncomplete = true;
             source.partial = true;
         }
     }
+    if (source.packages.length + indirect.length > 1500) source.partial = true;
+    source.packages.push(...indirect.slice(0, 1500 - source.packages.length));
     return source;
 }
 
@@ -225,7 +233,7 @@ export function compareBuckets(
             status:
                 observed === 'unknown' ||
                 expected.size !== 1 ||
-                sources.some((s) => s.partial)
+                sources.some((s) => s.terraformIncomplete)
                     ? 'unknown'
                     : expected.has(observed)
                       ? 'match'

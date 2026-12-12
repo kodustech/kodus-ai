@@ -107,3 +107,46 @@ it('uses temporary credentials and marks denied S3 reads unknown', async () => {
         else process.env.DEEP_SCAN_AWS_PROFILES = old;
     }
 });
+
+it('prioritizes lockfiles and infrastructure over a long CI directory', async () => {
+    const hash = 'b'.repeat(40);
+    const lock = JSON.stringify({
+        packages: {
+            '': { dependencies: { lib: '1' } },
+            'node_modules/lib': { version: '1.0.0' },
+        },
+    });
+    const blobs = [lock, 'FROM node:24', 'name: ci'];
+    const entry = (path: string, i: number) =>
+        '100644 blob ' +
+        String(i).repeat(40) +
+        '  ' +
+        blobs[i].length +
+        '\t' +
+        path +
+        '\0';
+    const tree =
+        Array.from({ length: 65 }, (_, i) =>
+            entry('.github/workflows/' + i + '.yaml', 2),
+        ).join('') +
+        entry('docker/Dockerfile', 1) +
+        entry('package-lock.json', 0);
+    const run = jest.fn(async (cmd: string) => ({
+        exitCode: 0,
+        stdout: cmd.includes('rev-parse')
+            ? hash
+            : cmd.includes('ls-tree')
+              ? tree
+              : Buffer.from(blobs[Number(cmd.match(/blob (\d)/)![1])]).toString(
+                    'base64',
+                ),
+    }));
+    const output = await readContext(
+        { repoDir: '/repo', run } as unknown as SandboxInstance,
+        repository,
+    );
+    expect(output.packages[0]?.name).toBe('lib');
+    expect(output.resources[0]?.name).toBe('node:24');
+    expect(output.partial).toBe(true);
+    expect(run).toHaveBeenCalledTimes(62);
+});

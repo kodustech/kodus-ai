@@ -34,6 +34,16 @@ function catalog(): Catalog {
     }
     return result;
 }
+// A repository can have hundreds of unrelated CI workflows before its first lockfile.
+function priority(path: string) {
+    if (/^(package-lock\.json|pnpm-lock\.yaml)$/.test(path)) return 0;
+    if (/(^|\/)(package-lock\.json|pnpm-lock\.yaml)$/.test(path)) return 1;
+    if (path.endsWith('.tf')) return 2;
+    if (/(^|\/)(Dockerfile(\..*)?|Chart\.yaml)$/.test(path)) return 3;
+    if (/(^|\/)(k8s|kubernetes|manifests|deploy|helm)\//i.test(path)) return 4;
+    return path.startsWith('.github/') ? 6 : 5;
+}
+
 export async function readContext(
     sandbox: SandboxInstance,
     repo: Omit<ContractRepository, 'revision'>,
@@ -42,6 +52,7 @@ export async function readContext(
     const deadline = AbortSignal.timeout(45000);
     const readSignal = signal ? AbortSignal.any([deadline, signal]) : deadline;
     const files = new Map<string, string>();
+    let terraformIncomplete = false;
     let revision = '',
         partial = false;
     try {
@@ -57,11 +68,19 @@ export async function readContext(
         if (tree.exitCode !== 0) throw Error();
         const entries = tree.stdout.split('\0');
         partial = entries.pop() !== '';
+        terraformIncomplete = partial;
         let remaining = 4000000;
+        const candidates: {
+            hash: string;
+            size: number;
+            path: string;
+            rank: number;
+        }[] = [];
         for (const line of entries) {
             const match =
                 /^100\d{3} blob ([a-f0-9]{40,64})\s+(\d+)\t(.+)$/.exec(line);
             if (!match) {
+                if (line.endsWith('.tf')) terraformIncomplete = true;
                 partial = true;
                 continue;
             }
@@ -72,21 +91,28 @@ export async function readContext(
                 )
             )
                 continue;
-            if (
-                files.size >= 60 ||
-                path.length > 200 ||
-                Number(size) > remaining
-            ) {
+            candidates.push({
+                hash,
+                size: Number(size),
+                path,
+                rank: priority(path),
+            });
+        }
+        candidates.sort((a, b) => a.rank - b.rank);
+        for (const { hash, size, path } of candidates) {
+            if (files.size >= 60 || path.length > 200 || size > remaining) {
+                if (path.endsWith('.tf')) terraformIncomplete = true;
                 partial = true;
                 continue;
             }
-            remaining -= Number(size);
+            remaining -= size;
             readSignal.throwIfAborted();
             const blob = await git(
                 'cat-file blob ' + hash + ' | base64 | tr -d "\\n"',
             );
             const bytes = Buffer.from(blob.stdout, 'base64');
-            if (blob.exitCode || bytes.length !== Number(size)) {
+            if (blob.exitCode || bytes.length !== size) {
+                if (path.endsWith('.tf')) terraformIncomplete = true;
                 partial = true;
                 continue;
             }
@@ -94,9 +120,11 @@ export async function readContext(
         }
     } catch {
         signal?.throwIfAborted();
+        terraformIncomplete = true;
         partial = true;
     }
     const source = inventory({ ...repo, revision }, files, catalog());
+    if (terraformIncomplete) source.terraformIncomplete = true;
     source.partial ||= partial;
     return source;
 }
