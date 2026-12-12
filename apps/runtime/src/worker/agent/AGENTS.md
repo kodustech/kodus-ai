@@ -41,6 +41,7 @@ Files (12, tests apart): `http-llm-gateway.ts`, `http-model-turn.ts`, `http-reci
 
 Imports these Runtime modules:
 
+- [`apps/runtime/src/shared/observability`](../../shared/observability/AGENTS.md)
 - [`apps/runtime/src/worker/canary`](../canary/AGENTS.md)
 - [`apps/runtime/src/worker/run`](../run/AGENTS.md)
 - [`apps/runtime/src/worker/secrets`](../secrets/AGENTS.md)

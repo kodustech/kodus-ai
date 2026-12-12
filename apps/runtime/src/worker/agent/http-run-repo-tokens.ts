@@ -2,6 +2,7 @@ import { RUN_REPO_TOKENS_PATH, RunRepoTokensResponseSchema, type RunRepoTokensRe
 
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
+import { degrade } from '../../shared/observability/degrade';
 import { failureName, postToProduct, unwrapProductBody } from './product-call';
 
 /** Fresh sealed download tokens for a Run whose own expired while it waited, or why there are none. */
@@ -40,7 +41,8 @@ export class HttpRunRepoTokensClient implements RunRepoTokensClient {
         let token: string;
         try {
             token = this.opts.secrets.open(req.runToken, req.runId);
-        } catch {
+        } catch (e) {
+            degrade('run_repo_tokens', e, { runId: req.runId });
             return unavailable('the run token does not open for this Run');
         }
         let answer: Awaited<ReturnType<typeof postToProduct>>;
@@ -51,6 +53,7 @@ export class HttpRunRepoTokensClient implements RunRepoTokensClient {
                 sleep: this.opts.sleep,
             });
         } catch (e) {
+            degrade('run_repo_tokens', e, { runId: req.runId });
             return unavailable(`the product did not answer (${failureName(e)})`);
         }
         if (answer.res.status === 409) return unavailable('the product says this Run has finished');
@@ -60,7 +63,8 @@ export class HttpRunRepoTokensClient implements RunRepoTokensClient {
         for (const sealed of [parsed.data.repoToken, parsed.data.prRepoToken, ...(parsed.data.workspace ?? []).flatMap((m) => [m.sealedRepoToken, ...(m.sealedPrRepoToken ? [m.sealedPrRepoToken] : [])])]) {
             try {
                 this.opts.secrets.open(sealed, req.runId);
-            } catch {
+            } catch (e) {
+                degrade('run_repo_tokens', e, { runId: req.runId });
                 return unavailable('the product answered tokens that do not open for this Run');
             }
         }

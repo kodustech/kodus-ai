@@ -13,6 +13,7 @@ import { CanaryLeakError } from '../canary/canary';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import { budgetRefusal, quotaRefusal } from './http-run-plan';
 import { LlmUnavailableError } from './llm-gateway';
+import { degrade } from '../../shared/observability/degrade';
 import { answerFailure } from './product-call';
 
 export type RuntimeRpcFetch = (
@@ -124,6 +125,7 @@ export class HttpModelTurnClient implements WorkerModelTurnClient {
             MODEL_TURN_LIMITS.responseBytes + 4096,
         ).catch((e: unknown) => {
             if (response.ok) throw e;
+            degrade('model_turn_refusal_body', e);
             return undefined;
         });
         const error = body as { code?: string };

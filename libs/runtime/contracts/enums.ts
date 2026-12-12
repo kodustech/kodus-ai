@@ -406,5 +406,9 @@ export const DEGRADE_FEATURES = [
     'spare_host_adopt',
     'spare_host_poll',
     'spare_host_cleanup',
+    'source_token_refresh',
+    'run_repo_tokens',
+    'planner_source_refusal_body',
+    'model_turn_refusal_body',
 ] as const;
 export type DegradeFeature = (typeof DEGRADE_FEATURES)[number];

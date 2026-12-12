@@ -25,6 +25,7 @@ import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { RunPlanCall, RunPlanClient } from './http-run-plan';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
 import { toModelTurnRequest, toSdkModelTurnResult } from './model-turn-frames';
+import { settled } from '../../shared/observability/degrade';
 import { answerFailure } from './product-call';
 import {
     HttpModelTurnClient,
@@ -212,7 +213,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
             }
             if (!response.ok) {
                 // Read only to tell the product's refusal from one in front of it; a body that is not JSON is the latter.
-                const body = await readRuntimeRpc(response, 64 * 1024).catch(() => undefined);
+                const body = await settled(readRuntimeRpc(response, 64 * 1024), 'planner_source_refusal_body', { runId: call.runId });
                 throw new LlmUnavailableError(
                     answerFailure('the planner source', response.status, body),
                 );

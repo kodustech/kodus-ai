@@ -524,7 +524,7 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
     private async refreshedAfterExpiry(blocked: Blocked): Promise<boolean> {
         if (blocked.blockers[0]?.signature !== 'source_expired' || !this.run.refreshTokens || this.refreshes >= SOURCE_TOKEN_REFRESHES_MAX) return false;
         this.refreshes++;
-        const fresh = await this.run.refreshTokens().catch(() => null);
+        const fresh = await settled(this.run.refreshTokens(), 'source_token_refresh', { runId: this.run.runId }, null);
         if (!fresh) return false;
         this.run = { ...this.run, ...fresh };
         return true;
