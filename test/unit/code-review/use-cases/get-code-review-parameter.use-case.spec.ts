@@ -54,7 +54,7 @@ describe('GetCodeReviewParameterUseCase', () => {
         };
 
         mockAuthorizationService = {
-            check: jest.fn().mockResolvedValue(true),
+            filterRepositories: jest.fn(async (_, repositories) => repositories),
         };
 
         mockPromptReferenceManager = {

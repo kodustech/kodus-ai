@@ -51,7 +51,7 @@ import {
 } from "@components/ui/tooltip";
 import {
     directoryScopeLabel,
-    useCodeReviewScopes,
+    useCodeReviewScopesQuery,
 } from "@services/parameters/use-code-review-scopes";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
@@ -876,7 +876,12 @@ const ScopeSelector = ({
     const router = useRouter();
     const collapsed = useRail();
     const [open, setOpen] = useState(false);
-    const scopes = useCodeReviewScopes();
+    // A closed Global selector needs neither the catalog nor its menu rows.
+    const {
+        data: scopes,
+        isLoading,
+        isError,
+    } = useCodeReviewScopesQuery(open || scope.repositoryId !== "global");
     // Only while a settings page lends them: adding a directory scope
     // and counting overrides need the full config those pages
     // load.
@@ -894,19 +899,18 @@ const ScopeSelector = ({
     );
 
     // A repository that inherits Global is still an editable settings scope.
-    const repositories = useMemo(
-        () =>
-            [...scopes].sort((a, b) =>
-                (a.name ?? "").localeCompare(b.name ?? "", undefined, {
-                    sensitivity: "base",
-                }),
-            ),
-        [scopes],
-    );
+    const repositories = useMemo(() => {
+        if (!open || !scopes) return [];
+        const { compare } = new Intl.Collator(undefined, {
+            sensitivity: "base",
+        });
+        return [...scopes].sort((a, b) => compare(a.name ?? "", b.name ?? ""));
+    }, [open, scopes]);
 
-    const repository = repositories.find(
-        (item) => item.id === scope.repositoryId,
-    );
+    const repository =
+        scope.repositoryId === "global"
+            ? undefined
+            : scopes?.find((item) => item.id === scope.repositoryId);
     const directory = repository?.directories.find(
         (item) => item.id === scope.directoryId,
     );
@@ -1004,7 +1008,17 @@ const ScopeSelector = ({
                 <Command>
                     <CommandInput placeholder="Search repositories and directories…" />
                     <CommandList>
-                        <CommandEmpty>No repository matches.</CommandEmpty>
+                        {isLoading || (isError && !scopes) ? (
+                            <div
+                                role="status"
+                                className="text-text-secondary p-3 text-xs">
+                                {isLoading
+                                    ? "Loading repositories…"
+                                    : "Could not load repositories. Reopen to retry."}
+                            </div>
+                        ) : (
+                            <CommandEmpty>No repository matches.</CommandEmpty>
+                        )}
                         <CommandGroup heading="Scope">
                             <ScopeItem
                                 value="global"
