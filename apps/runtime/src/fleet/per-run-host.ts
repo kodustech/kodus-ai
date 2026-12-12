@@ -386,6 +386,8 @@ async function keepWarm(
         );
         // Bound to a Run: it asks for this host from now on, and the host serves it.
         if (s.row?.boundKey && s.row.boundKey !== input.boundKey) return serve({ ...input, boundKey: s.row.boundKey }, pool, provider, providerId, s.now, d, t);
+        // Given back by the reconcile pass because demand waits for room (reconcile.ts reclaimWarm): ended, not failed.
+        if (s.row?.state === 'terminating') return { outcome: 'expired' };
         if (!s.cell) throw new HostFailed('host_lost');
         if (s.now - readyAt >= idleMs || s.current !== template || !pool.perRun.warm) {
             const ended = await d.step(`warm.expire:${i}`, () => d.store.expireWarmHost(input.hostId, input.boundKey), FLEET_STEP_RETRY);
