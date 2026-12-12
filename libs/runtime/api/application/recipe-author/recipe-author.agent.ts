@@ -184,13 +184,23 @@ export interface PreviousAttempt {
      * `reauthor`: it booted and answered, written under older instructions than a
      * revision that asks existing recipes to be written again (the blocker's
      * title says what changed); the same recipe may be submitted again when the
-     * change does not apply to it.
+     * change does not apply to it. `inputs_changed`: it booted and answered at
+     * another commit, and the build inputs (package manifests, lockfiles,
+     * Dockerfiles) changed since: what it starts may no longer be the app (a
+     * start script added after it was written); the same recipe may be
+     * submitted again when it still holds.
      */
-    stage?: 'boot' | 'checks' | 'reauthor';
+    stage?: 'boot' | 'checks' | 'reauthor' | 'inputs_changed';
 }
 
 /** The blocker signature of a PreviousAttempt of stage `reauthor`. */
 export const AUTHOR_INSTRUCTIONS_CHANGED = 'author_instructions_changed';
+
+/** The blocker signature of a PreviousAttempt of stage `inputs_changed`. */
+export const BUILD_INPUTS_CHANGED = 'build_inputs_changed';
+
+/** A recipe that booted and answered, asked again: Kody may submit it as it was. */
+const mayResubmit = (p: PreviousAttempt) => p.stage === 'reauthor' || p.stage === 'inputs_changed';
 
 /** The Facts line of an organization that turned the recommended egress list off (Google Fonts unreachable from a build). */
 export const RECOMMENDED_LIST_OFF_FACT =
@@ -497,7 +507,9 @@ function previousPrompt(previous: PreviousAttempt[]): string {
                         ? `Attempt ${i + 1} booted in an earlier setup, at another commit; at this commit the checks refuse it.`
                         : p.stage === 'reauthor'
                           ? `Attempt ${i + 1} booted in an earlier setup and answered, written under older instructions than the ones above. Write it again under them: keep what still holds, change what the rule below names. When that rule does not apply to this repository, submit the same recipe and files.`
-                          : `Attempt ${i + 1} booted this recipe and failed.`
+                          : p.stage === 'inputs_changed'
+                            ? `Attempt ${i + 1} booted in an earlier setup and answered, at another commit. The build inputs (package manifests, lockfiles, Dockerfiles) changed since, so what it starts may no longer be this app (a server or start script added later, a new entry point). Read them at this commit: when the recipe still builds and starts the app they describe, submit the same recipe and files; otherwise write it again from them.`
+                            : `Attempt ${i + 1} booted this recipe and failed.`
                 }\nRecipe:\n${redactPatterns(p.recipe).text}\n${(p.files ?? [])
                     .map((f) => `File ${f.path}:\n${redactPatterns(f.content).text.slice(0, PREVIOUS_FILE_CHARS)}\n`)
                     .join('')}Blocker ${p.blocker.signature}: ${redactPatterns(p.blocker.title).text}\n${p.blocker.evidence
@@ -515,7 +527,8 @@ export function recipeAuthorPrompt(input: Pick<RecipeAuthorInput, 'repositoryNam
     if (lessons) parts.push(lessons);
     if (input.previous?.length) {
         const rewrite = input.previous.every((p) => p.stage === 'reauthor');
-        parts.push(`${previousPrompt(input.previous)}\n\n${rewrite ? 'Write it under the current rules.' : 'Change what the blocker points at; do not submit the same recipe again (the checks refuse it, whitespace aside).'}`);
+        const recheck = input.previous.every(mayResubmit);
+        parts.push(`${previousPrompt(input.previous)}\n\n${rewrite ? 'Write it under the current rules.' : recheck ? 'Check it against the repository at this commit.' : 'Change what the blocker points at; do not submit the same recipe again (the checks refuse it, whitespace aside).'}`);
     }
     return parts.join('\n\n');
 }
@@ -545,7 +558,7 @@ export function recipeAuthorTools(
     // Loop detection (DockSmith): a submission the checks refused in this run, or one an earlier setup booted and saw fail, is refused before any check.
     const refused = (state.refused ??= new Map<string, number>());
     // A recipe written again under new instructions may stay as it was: only a recipe that failed (its boot or its checks) is refused again.
-    const booted = new Map(previous.filter((p) => p.stage !== 'reauthor').map((p, i) => [submissionKey(p.recipe, p.files), { n: i + 1, blocker: p.blocker, stage: p.stage ?? 'boot' }] as const));
+    const booted = new Map(previous.filter((p) => !mayResubmit(p)).map((p, i) => [submissionKey(p.recipe, p.files), { n: i + 1, blocker: p.blocker, stage: p.stage ?? 'boot' }] as const));
     const budget = (tool: string, input: unknown) =>
         state.rereads?.delete(rerunKey(tool, input))
             ? null

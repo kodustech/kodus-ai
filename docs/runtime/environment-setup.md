@@ -110,7 +110,12 @@ Four sources, first match wins:
    `libs/runtime/api/application/use-cases/recipe-author.use-case.ts:202`). The last setup's authored recipe comes
    first: at the same commit, one that booted is kept with no call (`environment-setup.service.ts:948`); at a new
    commit the product checks it again and answers it as is, with no model call, unless the checks refuse it or
-   its last boot failed (`:915-926`, `lastAuthoredRecipe` at `:145`).
+   its last boot failed (`:915-926`, `lastAuthoredRecipe` at `:145`). When the build inputs at the new commit
+   (package manifests, lockfiles, Dockerfiles: `buildInputsDigest`) differ from the last setup's, the worker sends
+   `inputsChanged` and the product does not answer it as is: Kody checks it again from it, and may submit it unchanged
+   (`resolve-recipe.ts` `buildInputsChanged`; stage `inputs_changed` in `recipe-author.agent.ts`). A digest the product
+   could not compute is never a change. Seen on QA 2026-12-12: a recipe written before the repository had a server
+   kept passing the checks after main added one, and every Run answered 404. Unit-tested, not proven live.
 
 **When the author's instructions change.** Each authored recipe records the version of the instructions that wrote
 it (`recipe.authorVersion`; none recorded: 1). The versions are `RECIPE_AUTHOR_REVISIONS`

@@ -52,6 +52,8 @@ export interface RecipeAuthorRequestInput {
     last?: RecipeAuthorLast;
     /** `last` booted but predates a revision of the author's instructions it must get: Kody writes it again (recipe-author-version.ts). */
     reauthor?: { from: number; to: number };
+    /** `last` booted, but the build inputs changed since: Kody checks it again instead of the product answering it as is. */
+    inputsChanged?: true;
 }
 
 export interface RecipeAuthorClient {
@@ -146,7 +148,7 @@ export class HttpRecipeAuthorClient implements RecipeAuthorClient {
         // asked again without `attempt`, then without `last` (Kody writes from the repository alone). A
         // product with no `attempt` does not deduplicate: there, an answer lost on the way is not asked
         // again, and a repeat it ignored the field on may run Kody twice.
-        const bodies = ladder({ sha: req.sha, ...(req.attempt ? { attempt: req.attempt } : {}), ...(req.last ? { last: req.last } : {}), ...(req.last && req.reauthor ? { reauthor: req.reauthor } : {}) });
+        const bodies = ladder({ sha: req.sha, ...(req.attempt ? { attempt: req.attempt } : {}), ...(req.last ? { last: req.last } : {}), ...(req.last && req.reauthor ? { reauthor: req.reauthor } : {}), ...(req.last && !req.last.failure && req.inputsChanged ? { inputsChanged: true as const } : {}) });
         let answer: Awaited<ReturnType<typeof reaching>>;
         try {
             answer = await reaching(bodies[0]);
@@ -170,19 +172,19 @@ export class HttpRecipeAuthorClient implements RecipeAuthorClient {
     }
 }
 
-type RecipeAuthorBody = { sha: string; attempt?: string; last?: RecipeAuthorLast; reauthor?: { from: number; to: number } };
+type RecipeAuthorBody = { sha: string; attempt?: string; last?: RecipeAuthorLast; reauthor?: { from: number; to: number }; inputsChanged?: true };
 
 /** The product is still writing this attempt's recipe (a concurrent call with the same attempt). */
 const inProgress = (answer: { res: { status: number }; body: any }) => answer.res.status === 409 && answer.body?.code === 'author_in_progress';
 
 /**
  * The request, then what an older product takes after each 400: without
- * `reauthor` (it answers the last recipe as is, `reused`), without `attempt`,
+ * `reauthor` and `inputsChanged` (it answers the last recipe as is, `reused`), without `attempt`,
  * then without `last` either.
  */
 const ladder = (body: RecipeAuthorBody): RecipeAuthorBody[] => {
     const out = [body];
-    if (body.reauthor) out.push({ sha: body.sha, ...(body.attempt ? { attempt: body.attempt } : {}), ...(body.last ? { last: body.last } : {}) });
+    if (body.reauthor || body.inputsChanged) out.push({ sha: body.sha, ...(body.attempt ? { attempt: body.attempt } : {}), ...(body.last ? { last: body.last } : {}) });
     if (body.attempt) out.push({ sha: body.sha, ...(body.last ? { last: body.last } : {}) });
     if (body.last) out.push({ sha: body.sha });
     return out;
