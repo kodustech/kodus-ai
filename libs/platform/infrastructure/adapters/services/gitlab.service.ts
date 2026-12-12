@@ -1,5 +1,6 @@
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
 import { isTransientProviderError } from './transient-provider-error';
+import { buildGitlabLineRange } from '@libs/common/utils/gitlab-line-range';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
@@ -2964,6 +2965,22 @@ export class GitlabService implements Omit<
                 suggestionCopyPrompt,
             );
 
+            // Only while the range still is the one resolved from the diff: a
+            // line-mismatch retry that collapses it posts a single-line note.
+            // And only while the merge request's latest version is the commit
+            // that was reviewed: a push during the review moves the line codes
+            // away from the lines the range was resolved on, and GitLab does
+            // not validate them, so the note keeps its single line instead.
+            const range = lineComment.gitlabRange;
+            const lineRange =
+                range &&
+                lineComment.start_line === range.start.line &&
+                lineComment.line === range.end.line &&
+                !!commit?.sha &&
+                versions[0].head_commit_sha === commit.sha
+                    ? buildGitlabLineRange(lineComment.path, range)
+                    : undefined;
+
             const discussion = await gitlabAPI.MergeRequestDiscussions.create(
                 repository.id,
                 prNumber,
@@ -2979,8 +2996,10 @@ export class GitlabService implements Omit<
                         // range needs `line_range` with line codes), so a
                         // `start_line` here pinned the note to the top of the
                         // range, above the defect. `line` is the range's last
-                        // line, where GitHub and Azure place the note.
+                        // line, where the note sits; `lineRange` makes GitLab
+                        // highlight the whole range, so the defect is inside it.
                         newLine: lineComment.line,
+                        ...(lineRange && { lineRange }),
                     },
                 },
             );
@@ -5944,7 +5963,10 @@ export class GitlabService implements Omit<
         params: RepositoryArchiveRequest,
     ): Promise<RepositoryArchiveAnswer> {
         const projectId = String(params.repository?.id ?? '');
-        if (!/^[1-9]\d{0,19}$/.test(projectId) || !COMMIT_SHA_PATTERN.test(params.sha)) {
+        if (
+            !/^[1-9]\d{0,19}$/.test(projectId) ||
+            !COMMIT_SHA_PATTERN.test(params.sha)
+        ) {
             throw new RepositoryDownloadTokenError(
                 'invalid_repository_id',
                 'A source archive needs the numeric GitLab project id and a full commit SHA',
@@ -6014,10 +6036,14 @@ export class GitlabService implements Omit<
     ): Record<string, string> {
         if (gitlabAuthDetail?.accessToken) {
             if (gitlabAuthDetail.authMode === AuthMode.TOKEN) {
-                return { 'PRIVATE-TOKEN': decrypt(gitlabAuthDetail.accessToken) };
+                return {
+                    'PRIVATE-TOKEN': decrypt(gitlabAuthDetail.accessToken),
+                };
             }
             if (gitlabAuthDetail.authMode === AuthMode.OAUTH) {
-                return { Authorization: `Bearer ${gitlabAuthDetail.accessToken}` };
+                return {
+                    Authorization: `Bearer ${gitlabAuthDetail.accessToken}`,
+                };
             }
         }
         throw new RepositoryDownloadTokenError(
