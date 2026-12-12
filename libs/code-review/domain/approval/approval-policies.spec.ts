@@ -332,6 +332,19 @@ it('records the eligibility rationale per policy and keeps it out of the comment
     expect(result.reason).not.toContain('payments');
 });
 
+it('records the key the eligibility verdict was reached on, and keeps it out of the comment', async () => {
+    const result = await run({
+        policies: [policy('Instruction', { instruction: 'Docs only.' })],
+        judgeEligibility: async () => ({
+            status: 'ineligible',
+            key: 'evidence-key-1',
+            rationale: 'Touches src/payments/charge.ts.',
+        }),
+    });
+    expect(result.policies?.[0].evidenceKey).toBe('evidence-key-1');
+    expect(result.reason).not.toContain('evidence-key-1');
+});
+
 it('keeps the offending paths and line counts on the policy result, never in the comment', async () => {
     const result = await run({
         policies: [

@@ -218,13 +218,14 @@ const riskHoldCleared = (
     !current.riskIdentified;
 
 /**
- * The same value with every model justification (`rationale`) left out, so two
- * results that differ only in how the model worded them compare equal.
+ * The same value with each model justification (`rationale`) reduced to
+ * whether there is one: a reword compares equal, but a missing justification
+ * that appears (or goes away) is a change the card shows.
  */
-function withoutRationale<T>(value: T): T {
+function withRationalePresence<T>(value: T): T {
     return JSON.parse(
         JSON.stringify(value ?? null, (key, v) =>
-            key === 'rationale' ? undefined : v,
+            key === 'rationale' ? Boolean(v) || undefined : v,
         ),
     );
 }
@@ -1626,8 +1627,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (
                 Object.keys(eligibility).length &&
                 !isDeepStrictEqual(
-                    withoutRationale(data.approvalPolicyEligibility),
-                    withoutRationale(eligibility),
+                    withRationalePresence(data.approvalPolicyEligibility),
+                    withRationalePresence(eligibility),
                 )
             ) {
                 data.approvalPolicyEligibility = eligibility;
@@ -2635,7 +2636,10 @@ export class CheckIfPRCanBeApprovedCronProvider {
         // on every pass: the verdict is what decides whether to rewrite.
         if (
             data.approvalRecheck &&
-            isDeepStrictEqual(withoutRationale(stored), withoutRationale(next))
+            isDeepStrictEqual(
+                withRationalePresence(stored),
+                withRationalePresence(next),
+            )
         )
             return;
         try {

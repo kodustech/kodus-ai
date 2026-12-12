@@ -1588,7 +1588,11 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
 });
 
 describe('recordRecheck (#2948)', () => {
-    const decisionWith = (rationale: string, status = 'unavailable') =>
+    const decisionWith = (
+        rationale: string | undefined,
+        status = 'unavailable',
+        evidenceKey?: string,
+    ) =>
         ({
             kind: 'hold',
             reason: 'No approval policy matched.',
@@ -1599,6 +1603,7 @@ describe('recordRecheck (#2948)', () => {
                     status,
                     reason: 'instruction-unavailable',
                     rationale,
+                    evidenceKey,
                 },
             ],
         }) as any;
@@ -1643,6 +1648,50 @@ describe('recordRecheck (#2948)', () => {
         const r = await run(at('sha-1', 'A'), at('sha-2', 'B'));
         expect(r.updates).toBe(1);
         expect(r.stored.rationale).toBe('B');
+    });
+
+    it('a justification that appears after a failed call is written', async () => {
+        const r = await run(
+            decisionWith(undefined),
+            decisionWith('No Jira ticket is linked.'),
+        );
+        expect(r.updates).toBe(1);
+        expect(r.stored.rationale).toBe('No Jira ticket is linked.');
+    });
+
+    it('a justification that goes away while the model fails is written', async () => {
+        const r = await run(
+            decisionWith('No Jira ticket is linked.'),
+            decisionWith(undefined),
+        );
+        expect(r.updates).toBe(1);
+        expect(r.stored.rationale).toBeUndefined();
+    });
+
+    it('same verdict after the instruction changed: refreshes the justification', async () => {
+        const r = await run(
+            decisionWith(
+                'No Jira ticket is linked.',
+                'not-matched',
+                'key-jira',
+            ),
+            decisionWith(
+                'No Linear issue is linked.',
+                'not-matched',
+                'key-linear',
+            ),
+        );
+        expect(r.updates).toBe(1);
+        expect(r.stored.rationale).toBe('No Linear issue is linked.');
+    });
+
+    it('same evidence key, reworded: still no rewrite', async () => {
+        const r = await run(
+            decisionWith('A', 'not-matched', 'key-1'),
+            decisionWith('B', 'not-matched', 'key-1'),
+        );
+        expect(r.updates).toBe(0);
+        expect(r.stored.rationale).toBe('A');
     });
 
     it('different verdict: still rewrites', async () => {
