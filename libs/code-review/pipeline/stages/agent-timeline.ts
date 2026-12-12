@@ -280,6 +280,11 @@ export class AgentTimelineTracker {
 
         const nextStatus = mapEventStatus(event.status);
         const isTerminal = isTerminalAutomationStatus(nextStatus);
+        // Once a terminal payload is waiting for retry, ignore late
+        // non-terminal events so they cannot overwrite or clear pendingTerminal.
+        if (existing?.pendingTerminal && !isTerminal) {
+            return;
+        }
         const label = this.labelOf(event);
 
         const toolCalls = existing ? existing.toolCalls : [];

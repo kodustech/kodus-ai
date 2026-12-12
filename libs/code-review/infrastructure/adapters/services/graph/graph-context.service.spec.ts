@@ -243,7 +243,7 @@ describe('GraphContextService', () => {
 
         expect(astGraphRepo.exportSubgraphJsonString).toHaveBeenCalledWith(
             'repo-uuid-1',
-            ['src/new-name.ts'],
+            ['src/new-name.ts', 'src/old-name.ts'],
             'base-sha',
         );
         const baseGraphWrite = sandbox.writeFile.mock.calls.find(([p]) =>
@@ -519,12 +519,13 @@ describe('GraphContextService', () => {
         expect(writtenBaseGraph.edges).toEqual([]);
     });
 
-    it('produces zero stale pre-rename nodes when exercised against real kodus-graph CLI (#49)', async () => {
-        const bunBin = join(homedir(), '.bun', 'bin', 'kodus-graph');
-        if (!existsSync(bunBin)) {
-            return;
-        }
-        const dir = mkdtempSync(join(tmpdir(), 'kodus-graph-rename-'));
+    const bunKodusGraphBin = join(homedir(), '.bun', 'bin', 'kodus-graph');
+    const itWithKodusGraph = existsSync(bunKodusGraphBin) ? it : it.skip;
+
+    itWithKodusGraph(
+        'produces zero stale pre-rename nodes when exercised against real kodus-graph CLI (#49)',
+        async () => {
+            const dir = mkdtempSync(join(tmpdir(), 'kodus-graph-rename-'));
         try {
             mkdirSync(join(dir, 'src'), { recursive: true });
             writeFileSync(

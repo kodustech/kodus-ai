@@ -103,16 +103,15 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
     ): Promise<AutomationExecutionEntity> {
         try {
             const conditions = this.getFilterConditions(filter);
-            const isNonTerminalStatusWrite =
-                data.status !== undefined && !isTerminalStatus(data.status);
 
-            if (isNonTerminalStatusWrite) {
+            if (data.status !== undefined) {
                 if (isTerminalStatus(conditions.status)) {
                     return null;
                 }
                 if (conditions.status === undefined) {
-                    // Atomically prevent late IN_PROGRESS / PENDING writes from
-                    // reopening an already-terminal parent execution.
+                    // Atomically prevent late status writes (progress or
+                    // competing completions/watchdog) from overwriting an
+                    // already-terminal parent execution.
                     conditions.status = Not(
                         In([...TERMINAL_AUTOMATION_STATUSES]),
                     );

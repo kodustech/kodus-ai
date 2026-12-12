@@ -253,22 +253,26 @@ export class SpecialistsTimeline {
             return;
         }
         if (this.pendingTerminal) {
-            const retried = await this.writer.update(this.rowId, {
-                status: this.pendingTerminal.status,
-                message: this.pendingTerminal.label,
-                metadata: {
-                    visibility: 'secondary',
-                    label: this.pendingTerminal.label,
-                    specialists: this.pendingTerminal.specialists,
-                },
-                finishedAt: new Date(),
-            });
-            if (retried !== false) {
-                this.lastStatus = this.pendingTerminal.status;
-                this.lastLabel = this.pendingTerminal.label;
-                this.lastSpecialists = this.pendingTerminal.specialists;
-                this.pendingTerminal = undefined;
-                return;
+            try {
+                const retried = await this.writer.update(this.rowId, {
+                    status: this.pendingTerminal.status,
+                    message: this.pendingTerminal.label,
+                    metadata: {
+                        visibility: 'secondary',
+                        label: this.pendingTerminal.label,
+                        specialists: this.pendingTerminal.specialists,
+                    },
+                    finishedAt: new Date(),
+                });
+                if (retried !== false) {
+                    this.lastStatus = this.pendingTerminal.status;
+                    this.lastLabel = this.pendingTerminal.label;
+                    this.lastSpecialists = this.pendingTerminal.specialists;
+                    this.pendingTerminal = undefined;
+                    return;
+                }
+            } catch {
+                // Fall through to settled/fallback cleanup below.
             }
         }
         const entries = [...this.entries.values()];

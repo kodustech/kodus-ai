@@ -384,28 +384,79 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 typeof this.automationExecutionRepository.findById ===
                     'function'
             ) {
-                const latestParent =
-                    await this.automationExecutionRepository.findById(
-                        updatedAutomationExecution.uuid,
-                    );
+                let latestParent: AutomationExecutionEntity | null = null;
+                try {
+                    latestParent =
+                        await this.automationExecutionRepository.findById(
+                            updatedAutomationExecution.uuid,
+                        );
+                } catch (rereadError) {
+                    this.logger.warn({
+                        message:
+                            'Failed to re-read parent execution after creating stage log',
+                        context: AutomationExecutionService.name,
+                        error:
+                            rereadError instanceof Error
+                                ? rereadError
+                                : undefined,
+                        metadata: {
+                            executionUuid: updatedAutomationExecution.uuid,
+                            stageLogUuid: stageLog.uuid,
+                        },
+                    });
+                }
                 if (
                     latestParent &&
                     isTerminalAutomationStatus(latestParent.status)
                 ) {
+                    const compensationData = {
+                        status: latestParent.status,
+                        message:
+                            latestParent.errorMessage ||
+                            'Review already finished',
+                        finishedAt: new Date(),
+                    };
                     let closedOrphan = false;
                     try {
-                        const closed =
-                            await this.codeReviewExecutionService.updateById(
-                                stageLog.uuid,
-                                {
-                                    status: latestParent.status,
-                                    message:
-                                        latestParent.errorMessage ||
-                                        'Review already finished',
-                                    finishedAt: new Date(),
-                                },
-                            );
-                        closedOrphan = Boolean(closed);
+                        if (
+                            typeof this.codeReviewExecutionService.update ===
+                            'function'
+                        ) {
+                            // Only close if the child is still IN_PROGRESS so a
+                            // concurrent terminal child update is not clobbered.
+                            const closed =
+                                await this.codeReviewExecutionService.update(
+                                    {
+                                        uuid: stageLog.uuid,
+                                        status: AutomationStatus.IN_PROGRESS,
+                                    } as any,
+                                    compensationData,
+                                );
+                            if (closed) {
+                                closedOrphan = true;
+                            } else if (
+                                typeof this.codeReviewExecutionService
+                                    .findOne === 'function'
+                            ) {
+                                const currentChild =
+                                    await this.codeReviewExecutionService.findOne(
+                                        { uuid: stageLog.uuid } as any,
+                                    );
+                                closedOrphan = Boolean(
+                                    currentChild &&
+                                    isTerminalAutomationStatus(
+                                        currentChild.status,
+                                    ),
+                                );
+                            }
+                        } else {
+                            const closed =
+                                await this.codeReviewExecutionService.updateById(
+                                    stageLog.uuid,
+                                    compensationData,
+                                );
+                            closedOrphan = Boolean(closed);
+                        }
                     } catch {
                         closedOrphan = false;
                     }

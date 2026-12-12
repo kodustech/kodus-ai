@@ -579,16 +579,21 @@ export class AutomationCodeReviewService implements Omit<
                 ? message
                 : undefined;
 
-            await this.automationExecutionService.updateCodeReview(
-                { uuid: entity.uuid },
-                {
-                    status,
-                    dataExecution: { ...entity.dataExecution, ...data },
-                    errorMessage,
-                },
-                message,
-                stageName,
-            );
+            const updated =
+                await this.automationExecutionService.updateCodeReview(
+                    { uuid: entity.uuid },
+                    {
+                        status,
+                        dataExecution: { ...entity.dataExecution, ...data },
+                        errorMessage,
+                    },
+                    message,
+                    stageName,
+                );
+
+            if (updated === null) {
+                return false;
+            }
 
             // Sweep remaining IN_PROGRESS child stage logs AFTER the parent
             // execution transitions to terminal so no new IN_PROGRESS trace

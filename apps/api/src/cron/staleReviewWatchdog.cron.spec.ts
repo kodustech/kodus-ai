@@ -148,6 +148,14 @@ describe('StaleReviewWatchdogCronProvider', () => {
             'Kody Review Finished',
         );
 
+        expect(
+            automationExecutionService.updateCodeReview.mock
+                .invocationCallOrder[0],
+        ).toBeLessThan(
+            automationExecutionService.finalizeInProgressStageLogs.mock
+                .invocationCallOrder[0],
+        );
+
         expect(checksAdapter.updateCheckRun).toHaveBeenCalledWith(
             expect.objectContaining({
                 checkRunId: 123456,

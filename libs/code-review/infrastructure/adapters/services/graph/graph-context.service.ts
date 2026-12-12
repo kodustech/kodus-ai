@@ -397,11 +397,15 @@ export class GraphContextService {
         obsoleteBasePaths: ReadonlySet<string>,
         sha?: string,
     ): Promise<void> {
-        // Filtered subgraph: only nodes in changed files + direct neighbors.
-        // ~99% reduction vs full export (e.g. ~500 nodes instead of 50k+).
+        // Seed the DB subgraph query with both HEAD and obsolete base paths so
+        // rename-only PRs still pull 1-hop neighbors of the pre-rename file,
+        // then strip the obsolete nodes and incident edges before writing.
+        const seedFiles = Array.from(
+            new Set([...changedFiles, ...obsoleteBasePaths]),
+        );
         const rawJsonStr = await this.astGraphRepo.exportSubgraphJsonString(
             repoId,
-            changedFiles,
+            seedFiles,
             sha,
         );
         const jsonStr = stripObsoleteBasePathsFromGraphJson(
