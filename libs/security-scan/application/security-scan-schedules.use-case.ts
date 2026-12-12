@@ -84,6 +84,14 @@ const repositoryIdentity = (repository: {
     id: string;
 }) => `${repository.platform}|${repository.host}|${repository.id}`;
 
+function requireScheduleBudget(budget: SecurityScanBudget) {
+    if (budget?.maxUsd === undefined && budget?.maxTokens === undefined) {
+        throw new BadRequestException(
+            'A scheduled scan needs a spend limit: each run stops there.',
+        );
+    }
+}
+
 @Injectable()
 export class SecurityScanSchedulesUseCase {
     constructor(
@@ -121,25 +129,15 @@ export class SecurityScanSchedulesUseCase {
                 `cadence must be one of ${SCAN_CADENCES.join(', ')}.`,
             );
         }
-        const { code, contextProfile } = selection(input);
-        if (code) {
-            // A scheduled scan runs with nobody watching: it needs a limit.
-            if (
-                input.budget.maxUsd === undefined &&
-                input.budget.maxTokens === undefined
-            ) {
-                throw new BadRequestException(
-                    'A scheduled scan needs a spend limit: each run stops there.',
-                );
-            }
-            // Refused now, as a run would refuse it: a limit the model cannot be
-            // held to, or a picked model that is gone.
-            await this.startSecurityScan.scanModelFor(
-                input.organizationAndTeamData,
-                input.budget,
-                input.modelId,
-            );
-        }
+        const { contextProfile } = selection(input);
+        requireScheduleBudget(input.budget);
+        // Refused now, as a run would refuse it: a limit the model cannot be
+        // held to, or a picked model that is gone.
+        await this.startSecurityScan.scanModelFor(
+            input.organizationAndTeamData,
+            input.budget,
+            input.modelId,
+        );
         const repositoryKey = await this.startSecurityScan.repositoryKeyOf(
             input.organizationAndTeamData,
             input.repositoryId,
@@ -195,9 +193,9 @@ export class SecurityScanSchedulesUseCase {
             {
                 teamId: input.organizationAndTeamData.teamId,
                 cadence: input.cadence,
-                budget: code ? input.budget : {},
+                budget: input.budget,
                 mode: input.mode ?? 'incremental',
-                modelId: code ? input.modelId : undefined,
+                modelId: input.modelId,
                 ...(input.analyses && { analyses: input.analyses }),
                 contextProfile: input.analyses
                     ? (contextProfile ?? '')
@@ -313,6 +311,8 @@ export class SecurityScanSchedulesUseCase {
                         DEEP_SCAN_NOT_ENABLED_MESSAGE,
                     );
                 }
+                // Earlier inventory schedules could be saved without a model budget.
+                requireScheduleBudget(schedule.budget);
                 const scan = await this.startSecurityScan.execute({
                     organizationAndTeamData: {
                         organizationId: schedule.organizationId,

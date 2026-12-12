@@ -82,6 +82,18 @@ function setup() {
 const now = new Date('2026-11-24T03:01:00Z');
 
 describe('SecurityScanSchedulesUseCase', () => {
+    it('never starts an older inventory schedule with an uncapped model', async () => {
+        const { useCase, schedules, start } = setup();
+        schedules.findDue.mockResolvedValue([
+            schedule({
+                analyses: ['supply'],
+                contextProfile: 'repository',
+                budget: {},
+            }),
+        ]);
+        expect(await useCase.runDue(now)).toBe(0);
+        expect(start.execute).not.toHaveBeenCalled();
+    });
     it('uses the schedule owner for opt-in contract review when the cron fires', async () => {
         const { useCase, schedules, start } = setup();
         const createdBy = { userId: 'owner' };

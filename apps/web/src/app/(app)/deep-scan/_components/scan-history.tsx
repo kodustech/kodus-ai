@@ -106,8 +106,7 @@ const ScanRow = ({ scan }: { scan: SecurityScan }) => (
                     ? scan.error
                     : [
                           analysisLabel(scan),
-                          scan.analyses?.includes("code") !== false &&
-                              formatScanSpend(scan),
+                          formatScanSpend(scan),
                           formatScanCoverage(scan.coverage),
                           scan.analyses?.includes("code") !== false &&
                               formatScanOutcome(scan.outcome),

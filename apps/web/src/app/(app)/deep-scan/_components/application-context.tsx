@@ -12,9 +12,9 @@ import {
 type Report = NonNullable<SecurityScan["applicationReport"]>;
 const descriptions: Record<Analysis, string> = {
     code: "Analyze code with your AI provider.",
-    supply: "Trace packages, advisories and export an SBOM.",
+    supply: "Review dependency evidence and advisories. Export an SBOM.",
     infrastructure: "Read Terraform, Docker, Kubernetes and Helm.",
-    cloud: "Read S3 versioning. Add Infrastructure to check drift.",
+    cloud: "Interpret S3 versioning. Add Infrastructure to compare declarations.",
 };
 export function useAnalysisSelection(initial?: {
     analyses?: Analysis[];
@@ -226,10 +226,28 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
             {message}
             {report && (
                 <div className="max-h-96 space-y-3 overflow-auto p-2 break-all">
-                    {code && scan.status === "failed" && (
+                    {report.review &&
+                        (
+                            Object.keys(report.review) as Array<
+                                Exclude<Analysis, "code">
+                            >
+                        )
+                            .filter((k) => view === "overview" || view === k)
+                            .map((k) => (
+                                <section
+                                    key={k}
+                                    className="bg-card-lv2 space-y-1 rounded-md p-3 break-words">
+                                    <h4 className="font-medium">
+                                        {analysisNames[k]} · AI analysis
+                                    </h4>
+                                    <p className="whitespace-pre-wrap">
+                                        {report.review?.[k]}
+                                    </p>
+                                </section>
+                            ))}
+                    {!report.review && scan.status === "failed" && (
                         <p role="status">
-                            Only the inventory is available. The security scan
-                            failed.
+                            Only the inventory is available. AI analysis failed.
                         </p>
                     )}
                     {report.partial && (

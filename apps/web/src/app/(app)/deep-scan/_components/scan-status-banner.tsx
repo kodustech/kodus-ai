@@ -128,8 +128,7 @@ export const ScanStatusBanner = ({
                     last.analyses?.includes("code") !== false &&
                         formatScanOutcome(last.outcome),
                     analysisLabel(last),
-                    last.analyses?.includes("code") !== false &&
-                        formatScanSpend(last),
+                    formatScanSpend(last),
                     last.status === "stopped_by_budget" &&
                     last.coverage?.unitsSkippedByBudget
                         ? `${last.coverage.unitsSkippedByBudget} areas not reached; run it again to continue`
@@ -171,13 +170,12 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
                     <span className="text-text-secondary text-xs">
                         {[
                             scan.analyses?.includes("code") === false
-                                ? "Collecting inventory"
+                                ? "Analyzing inventory"
                                 : total
                                   ? `${done} of ${total} areas`
                                   : "mapping the repository",
                             analysisLabel(scan),
-                            scan.analyses?.includes("code") !== false &&
-                                formatScanSpend(scan),
+                            formatScanSpend(scan),
                             scan.analyses?.includes("code") !== false &&
                                 formatScanOutcome(scan.outcome),
                             `started ${ago(scan.startedAt ?? scan.createdAt)}`,

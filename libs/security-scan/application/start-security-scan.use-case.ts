@@ -173,9 +173,11 @@ export class StartSecurityScanUseCase {
         );
 
         const { code, inventory, contextProfile } = selection(input);
-        const { model, rates } = code
-            ? await this.scanModelFor(orgTeam, input.budget, input.modelId)
-            : { model: undefined, rates: undefined };
+        const { model, rates } = await this.scanModelFor(
+            orgTeam,
+            input.budget,
+            input.modelId,
+        );
 
         const { platform, repositoryKey } = await this.keyOf(
             orgTeam,
@@ -276,16 +278,14 @@ export class StartSecurityScanUseCase {
                     includeLinkedRepositories: true,
                 }),
                 status: SecurityScanStatus.QUEUED,
-                budget: !code
-                    ? {}
-                    : {
-                          ...(input.budget.maxUsd !== undefined && rates
-                              ? { maxUsd: input.budget.maxUsd }
-                              : {}),
-                          ...(input.budget.maxTokens !== undefined
-                              ? { maxTokens: input.budget.maxTokens }
-                              : {}),
-                      },
+                budget: {
+                    ...(input.budget.maxUsd !== undefined && rates
+                        ? { maxUsd: input.budget.maxUsd }
+                        : {}),
+                    ...(input.budget.maxTokens !== undefined
+                        ? { maxTokens: input.budget.maxTokens }
+                        : {}),
+                },
                 spend: { usd: 0, inputTokens: 0, outputTokens: 0, requests: 0 },
                 units: resumed?.units ?? [],
                 progress: resumed?.progress ?? [],
@@ -296,8 +296,8 @@ export class StartSecurityScanUseCase {
                     // areas found, and the job sights those issues.
                     reported: resumed.reported,
                 }),
-                ...(model && { modelName: model.modelName }),
-                ...(code && input.modelId ? { modelId: input.modelId } : {}),
+                modelName: model.modelName,
+                ...(input.modelId ? { modelId: input.modelId } : {}),
                 mode: input.mode ?? 'incremental',
                 ...(input.scheduleId ? { scheduleId: input.scheduleId } : {}),
                 requestedBy: input.requestedBy,

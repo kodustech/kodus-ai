@@ -93,6 +93,7 @@ export type SecurityScan = {
     contextProfile?: string;
     analyses?: Analysis[];
     applicationReport?: {
+        review?: Partial<Record<Exclude<Analysis, "code">, string>>;
         partial: boolean;
         catalog: boolean;
         buckets: { name: string; observed: string; status: string }[];

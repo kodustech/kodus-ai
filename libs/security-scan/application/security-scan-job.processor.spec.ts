@@ -219,7 +219,7 @@ const finishedResult = (overrides = {}) => ({
 
 describe('SecurityScanJobProcessor', () => {
     it.each(['supply', 'infrastructure'])(
-        'completes %s without model pricing or issue reconciliation',
+        'reviews %s with the configured model without issue reconciliation',
         async (analysis) => {
             const { processor, scans, pricingResolver, issuesService } = setup(
                 {},
@@ -229,18 +229,59 @@ describe('SecurityScanJobProcessor', () => {
                     contextProfile: 'repository',
                 }),
             );
-            await processor.process('job-1');
-            expect(lastUpdate(scans)).toMatchObject({
-                status: SecurityScanStatus.COMPLETED,
-                applicationReport: { sources: expect.any(Array) },
-            });
-            expect(pricingResolver.resolve).not.toHaveBeenCalled();
+            const review = { [analysis]: 'No matching files in the sample.' };
+            const run = jest
+                .spyOn(LLM, 'run')
+                .mockResolvedValue(review as never);
+            try {
+                await processor.process('job-1');
+                expect(lastUpdate(scans).status).toBe(
+                    SecurityScanStatus.COMPLETED,
+                );
+                expect(
+                    scans.update.mock.calls.some(
+                        (args) =>
+                            (args[1] as any).applicationReport?.review?.[
+                                analysis
+                            ] === review[analysis],
+                    ),
+                ).toBe(true);
+                expect(pricingResolver.resolve).toHaveBeenCalled();
+                expect(run).toHaveBeenCalledTimes(1);
+            } finally {
+                run.mockRestore();
+            }
             expect(
                 issuesService.resolveUnseenScanFindings,
             ).not.toHaveBeenCalled();
             expect(issuesService.upsertScanFinding).not.toHaveBeenCalled();
         },
     );
+    it('keeps inventory but fails when a combined response omits a selected analysis', async () => {
+        const { processor, scans } = setup(
+            {},
+            scanRecord({
+                analyses: ['supply', 'infrastructure'],
+                requestedBy: { userId: 'owner' },
+                contextProfile: 'repository',
+            }),
+        );
+        const run = jest
+            .spyOn(LLM, 'run')
+            .mockResolvedValue({ supply: 'Only one section' } as never);
+        try {
+            await processor.process('job-1');
+            expect(run).toHaveBeenCalledTimes(1);
+            expect(lastUpdate(scans).status).toBe(SecurityScanStatus.FAILED);
+            expect(
+                scans.update.mock.calls.some(
+                    (args) => (args[1] as any).applicationReport?.sources,
+                ),
+            ).toBe(true);
+        } finally {
+            run.mockRestore();
+        }
+    });
     it('writes no issue from a slice still running after its job timed out', async () => {
         const { processor, issuesService, scans } = setup({});
         let resume!: () => void;

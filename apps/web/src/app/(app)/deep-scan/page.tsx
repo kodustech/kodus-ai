@@ -160,8 +160,9 @@ export default function DeepScanPage() {
                         <Badge>Alpha</Badge>
                     </div>
                     <p className="text-text-secondary max-w-2xl text-sm">
-                        Choose one or more analyses per run or schedule. Only
-                        Code Security uses your organization&apos;s AI model.
+                        Choose one or more analyses per run or schedule. All
+                        selected analyses share your organization&apos;s AI
+                        model and one budget.
                     </p>
                     <p className="text-text-tertiary max-w-2xl text-xs">
                         Deep scan is an experimental alpha, free on every plan

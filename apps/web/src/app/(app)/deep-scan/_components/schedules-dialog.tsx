@@ -210,7 +210,7 @@ const SchedulesPanel = () => {
                     <SheetTitle>Scheduled scans</SheetTitle>
                     <SheetDescription>
                         Each repository has one schedule. Selected analyses run
-                        together at 03:00 UTC. Only Code Security requires a
+                        together at 03:00 UTC. All analyses share one AI
                         spending limit.
                     </SheetDescription>
                 </div>
@@ -333,14 +333,11 @@ const ScheduleRow = ({
                 </div>
                 <p className="text-text-secondary text-sm">
                     Every {labelOf(CADENCE, s.cadence) ?? s.cadence} ·{" "}
-                    {analysisLabel(s) || "Code Security"}
-                    {(!s.analyses || s.analyses.includes("code")) && (
-                        <>
-                            {" "}
-                            · {labelOf(MODE, s.mode) ?? "what changed"}, {limit}
-                            {model && " on " + model}
-                        </>
-                    )}
+                    {analysisLabel(s) || "Code Security"}·{" "}
+                    {(!s.analyses || s.analyses.includes("code")) &&
+                        (labelOf(MODE, s.mode) ?? "what changed") + ", "}
+                    {limit}
+                    {model && " on " + model}
                 </p>
                 <p className="text-text-tertiary text-xs">
                     {s.enabled
@@ -492,7 +489,8 @@ const Composer = ({
         !!owner &&
         !!repositoryId &&
         choice.valid &&
-        (!choice.code || (limit !== undefined && !limitError));
+        limit !== undefined &&
+        !limitError;
 
     const save = async () => {
         if (!ready || !owner) return;
@@ -507,14 +505,13 @@ const Composer = ({
                 includeLinkedRepositories:
                     choice.linked && includeLinkedRepositories,
                 contextProfile: choice.contextProfile,
-                ...(choice.code && {
-                    ...(limitBy === "tokens"
-                        ? { maxTokens: limit }
-                        : { maxUsd: limit }),
-                    mode,
 
-                    ...(modelId === ROUTING_MODEL ? {} : { modelId }),
-                }),
+                ...(limitBy === "tokens"
+                    ? { maxTokens: limit }
+                    : { maxUsd: limit }),
+                ...(choice.code && { mode }),
+
+                ...(modelId === ROUTING_MODEL ? {} : { modelId }),
             });
             await onSaved();
         } catch (e) {
@@ -596,70 +593,62 @@ const Composer = ({
                 />
             )}
 
-            {choice.code && (
-                <>
-                    <div className={line}>
-                        <span>Stop each run at</span>
-                        <span
-                            className={
-                                limitBy === "tokens"
-                                    ? "inline-block w-32"
-                                    : "inline-block w-24"
-                            }>
-                            <Input
-                                size="md"
-                                aria-label={
-                                    limitBy === "tokens"
-                                        ? "Limit per run in tokens"
-                                        : "Limit per run in USD"
-                                }
-                                inputMode="decimal"
-                                value={rawLimit}
-                                error={limitError}
-                                disabled={saving}
-                                leftIcon={
-                                    limitBy === "usd" ? (
-                                        <span className="text-sm">$</span>
-                                    ) : undefined
-                                }
-                                className={
-                                    limitBy === "usd"
-                                        ? "h-8 pr-3 pl-8"
-                                        : "h-8 px-3"
-                                }
-                                onChange={(ev) => setRawLimit(ev.target.value)}
-                            />
-                        </span>
-                        <Slot
-                            label="Limit unit"
-                            value={limitBy}
-                            disabled={saving}
-                            onChange={(v) => changeUnit(v as "usd" | "tokens")}>
-                            <SelectItem value="usd">in USD</SelectItem>
-                            <SelectItem value="tokens">in tokens</SelectItem>
-                        </Slot>
-                        <span>on</span>
-                        <Slot
-                            label="Model"
-                            value={modelId}
-                            disabled={saving}
-                            onChange={setModelId}>
-                            <SelectItem value={ROUTING_MODEL}>
-                                {routingLabel}
-                            </SelectItem>
-                            {models.map((m) => (
-                                <SelectItem key={m.id} value={m.id}>
-                                    {m.label}
-                                </SelectItem>
-                            ))}
-                        </Slot>
-                    </div>
+            <div className={line}>
+                <span>Stop each run at</span>
+                <span
+                    className={
+                        limitBy === "tokens"
+                            ? "inline-block w-32"
+                            : "inline-block w-24"
+                    }>
+                    <Input
+                        size="md"
+                        aria-label={
+                            limitBy === "tokens"
+                                ? "Limit per run in tokens"
+                                : "Limit per run in USD"
+                        }
+                        inputMode="decimal"
+                        value={rawLimit}
+                        error={limitError}
+                        disabled={saving}
+                        leftIcon={
+                            limitBy === "usd" ? (
+                                <span className="text-sm">$</span>
+                            ) : undefined
+                        }
+                        className={
+                            limitBy === "usd" ? "h-8 pr-3 pl-8" : "h-8 px-3"
+                        }
+                        onChange={(ev) => setRawLimit(ev.target.value)}
+                    />
+                </span>
+                <Slot
+                    label="Limit unit"
+                    value={limitBy}
+                    disabled={saving}
+                    onChange={(v) => changeUnit(v as "usd" | "tokens")}>
+                    <SelectItem value="usd">in USD</SelectItem>
+                    <SelectItem value="tokens">in tokens</SelectItem>
+                </Slot>
+                <span>on</span>
+                <Slot
+                    label="Model"
+                    value={modelId}
+                    disabled={saving}
+                    onChange={setModelId}>
+                    <SelectItem value={ROUTING_MODEL}>
+                        {routingLabel}
+                    </SelectItem>
+                    {models.map((m) => (
+                        <SelectItem key={m.id} value={m.id}>
+                            {m.label}
+                        </SelectItem>
+                    ))}
+                </Slot>
+            </div>
 
-                    {limitError && (
-                        <p className="text-danger text-xs">{limitError}</p>
-                    )}
-                </>
-            )}
+            {limitError && <p className="text-danger text-xs">{limitError}</p>}
             {error && (
                 <Alert variant="danger">
                     <XCircleIcon />
@@ -669,19 +658,19 @@ const Composer = ({
 
             <div className="border-card-lv3/60 mt-3 flex flex-wrap items-center justify-between gap-3 border-t pt-4">
                 <p className="text-text-tertiary min-w-0 flex-1 text-xs">
-                    {!choice.code
-                        ? "Inventory runs without a model or spending limit."
-                        : !ready
-                          ? "Pick a repository and a limit to see when it first runs."
-                          : `${
-                                schedule && !schedule.enabled
-                                    ? "Paused: saving keeps it paused until it is turned back on."
-                                    : `${schedule ? "Once saved, the next" : "First"} scan is ${whenUtc(firstRun)}.`
-                            } Each run stops at ${limitText}${
-                                mode === "incremental"
+                    {!ready
+                        ? "Pick a repository and a limit to see when it first runs."
+                        : `${
+                              schedule && !schedule.enabled
+                                  ? "Paused: saving keeps it paused until it is turned back on."
+                                  : `${schedule ? "Once saved, the next" : "First"} scan is ${whenUtc(firstRun)}.`
+                          } Each run stops at ${limitText}${
+                              !choice.code
+                                  ? "."
+                                  : mode === "incremental"
                                     ? " and reads only files changed since the last."
                                     : " and reads the whole repository."
-                            }`}
+                          }`}
                 </p>
                 <div className="flex shrink-0 gap-2">
                     {canCancel && (

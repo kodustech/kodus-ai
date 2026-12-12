@@ -23,6 +23,7 @@ export type Source = {
     terraformIncomplete?: boolean;
 };
 export type ApplicationReport = {
+    review?: Partial<Record<'supply' | 'infrastructure' | 'cloud', string>>;
     sources: Source[];
     partial: boolean;
     catalog: boolean;
