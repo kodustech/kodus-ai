@@ -249,9 +249,9 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         render(
             <GitRepositoriesTable platformName="GITHUB" repositories={repos} />,
         );
-        expect(screen.getByText(/Page 1 of 200/)).toHaveTextContent(
-            "5000 rows",
-        );
+        expect(
+            screen.getByText("Page 1 of 200 · 5000 rows"),
+        ).toBeInTheDocument();
         fireEvent.click(screen.getByText("Next"));
         expect(screen.getByText("service-26")).toBeInTheDocument();
         fireEvent.click(screen.getByText("Name"));
