@@ -574,6 +574,10 @@ perRun:
 - **Idle expiry.** The host's workflow checks every 15 s and takes the host back (retire, destroy) when `idleMinutes` pass,
   when the environment's template is no longer the one the host was made from (a rebuild), when the template is gone, or
   when the pool no longer has `warm`. None of these is a failure.
+- **Given back for waiting demand.** A reconcile pass that leaves demand waiting for room (a Run, a setup or a shard of
+  another environment, since a ready warm host of the same one was bound first) moves up to that many ready warm hosts to
+  `terminating` (`reclaimWarm`, log `fleet.warm.reclaimed`), with the same compare-and-set as the idle expiry; the host's
+  workflow sees the row on its next read and tears it down. A warm host still booting is left alone. No step is added.
 - **Steps.** Warm hosts run in the same `fleet.perRun:<hostId>` workflow with new step names only (`clock.warm`, `warm:<i>`,
   `warm.expire:<i>`, `warm.extend:<i>`); the steps of a Run host are unchanged, so a deploy needs no `RUNTIME_RELEASE_VERSION`
   bump for them. Change the version only if a release changes an existing step.

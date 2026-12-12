@@ -69,12 +69,14 @@ describe('StepPastPlans', () => {
     it('never a plan whose probe was refused on every round: the app wanted a credential the plan did not send', async () => {
         const steps: Record<string, Array<{ name: string; output: unknown }>> = {
             refused: [{ name: 'agent:plan', output: accepted() }],
+            'not-served': [{ name: 'agent:plan', output: accepted() }],
             answered: [{ name: 'agent:plan', output: accepted() }],
         };
         const past = new StepPastPlans(
             {
                 list: async () => [
                     run('refused', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'GET /a', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }], requestedAt: '2026-11-13T02:00:00Z' }),
+                    run('not-served', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'GET /a', reason: 'inconclusive', inconclusiveCause: 'route_not_served' }], requestedAt: '2026-11-13T01:30:00Z' }),
                     run('answered', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'GET /a', reason: 'inconclusive' }] }),
                 ],
             },

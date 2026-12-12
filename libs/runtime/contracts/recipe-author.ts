@@ -74,6 +74,11 @@ export const RecipeAuthorRequestSchema = z.strictObject({
     attempt: RecipeAuthorAttemptSchema.optional(),
     /** Only with a `last` that booted (no failure). */
     reauthor: RecipeAuthorReauthorSchema.optional(),
+    /**
+     * Only with a `last` that booted (no failure): the build inputs at this commit differ from those it booted with
+     * (EnvironmentSetupRecord.buildInputsDigest). The product does not answer it as is; Kody checks it again from it.
+     */
+    inputsChanged: z.literal(true).optional(),
 });
 export type RecipeAuthorRequest = z.infer<typeof RecipeAuthorRequestSchema>;
 

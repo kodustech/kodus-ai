@@ -147,6 +147,9 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
             left--;
         }
         if (waiting > 0) d.log('fleet.pool.waiting_for_room', { poolId: p.poolId, waiting, started: made });
+        // A warm host is a guess about the next Run; demand that waits for room is a real one. Every ready warm host this demand
+        // could use was bound above, so a warm host still idle serves none of it and only holds the room it waits for.
+        if (waiting > 0 && warm.length) await reclaimWarm(p, warm, waiting, d);
         // Runs first: warm hosts are made only on a pass that made none for a Run, left none waiting, and has room left.
         // A full account (an environment template build, another installation) would refuse every warm create, every pass.
         if (warmEnabled(p, d)) await topUpWarm(p, warm, made === 0 && waiting === 0 && left > 0, out, d);
@@ -326,6 +329,23 @@ async function takeWarm(p: StoredPool, demand: Demand, warm: WarmRow[], d: Recon
     warm.splice(i, 1);
     d.log('fleet.warm.bound', { poolId: p.poolId, hostId: host.hostId });
     return true;
+}
+
+/**
+ * Gives back idle warm hosts while demand waits for room (dev QA 2026-12-11: one warm host held the account's only slot for its
+ * whole idle window while two Runs timed out waiting for a machine). Only a ready host still on its warm key: the same
+ * compare-and-set as its own idle expiry (store.expireWarmHost), so a host a Run took in between is never touched, and its
+ * workflow tears it down on its next read. A warm host still booting is left alone: it holds no claim to give back yet.
+ */
+async function reclaimWarm(p: StoredPool, warm: WarmRow[], waiting: number, d: ReconcileDeps): Promise<void> {
+    const freed = new Set<WarmRow>();
+    for (const w of warm) {
+        if (freed.size >= waiting) break;
+        if (w.state !== 'ready' || !(await d.store.expireWarmHost(w.hostId, w.boundKey))) continue;
+        freed.add(w);
+        d.log('fleet.warm.reclaimed', { poolId: p.poolId, hostId: w.hostId, waiting });
+    }
+    if (freed.size) warm.splice(0, warm.length, ...warm.filter((w) => !freed.has(w)));
 }
 
 /**

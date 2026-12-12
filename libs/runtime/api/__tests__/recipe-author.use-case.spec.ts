@@ -705,6 +705,18 @@ describe('POST /internal/runtime/recipe-author with the last setup\'s recipe (Re
         expect(t.usage.rows.length).toBeGreaterThan(0);
     });
 
+    // QA 2026-12-12: a recipe written before the repository had a server kept passing the checks and booted without it.
+    it('a recipe whose build inputs changed since it booted is checked again by Kody, from it, and may stay the same', async () => {
+        const prompts = scripted([{ tool: SUBMIT_RECIPE_TOOL, input: { recipe: KODY_RECIPE, files: last().files } }]);
+        const t = make({ files: repo });
+        const out = await t.uc.execute({ authorization: bearer(), body: { sha: SHA, last: last(), inputsChanged: true } });
+        expect(out).toMatchObject({ status: 'submitted', recipe: KODY_RECIPE });
+        expect(out.status === 'submitted' && out.reused).toBeUndefined();
+        expect(prompts[0]).toContain('The build inputs (package manifests, lockfiles, Dockerfiles) changed since');
+        expect(prompts[0]).toContain('Check it against the repository at this commit.');
+        expect(t.usage.rows.length).toBeGreaterThan(0);
+    });
+
     it("when the checks refuse it at this commit, Kody starts from it and their errors, and never resubmits it", async () => {
         // At this commit package.json is gone: the Dockerfile's COPY reads a file that is not there.
         const prompts = scripted([

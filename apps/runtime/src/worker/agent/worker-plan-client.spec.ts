@@ -331,6 +331,21 @@ describe('worker-hosted planner through production gateway', () => {
             }),
         });
     });
+    it('names a firewall page (a 403 that is not JSON) as a refusal in front of the API, not as invalid JSON', async () => {
+        const h = await fixture();
+        const fetch = jest.fn(async (..._args: Parameters<typeof globalThis.fetch>) => new Response('<html><body>403 Forbidden</body></html>', { status: 403 }));
+        const client = new HttpModelTurnClient('https://product.test', { secrets: h.secrets, canaries: h.vault, fetch });
+        const request: any = {
+            v: 1,
+            scope: { runId: h.r.runId, attempt: 1, turnId: randomUUID() },
+            task: 'runtime.plan',
+            toolset: 'runtime-planner-v1',
+            call: { tools: [], prompt: [{ role: 'user', content: [{ type: 'text', text: 'bounded' }] }] },
+        };
+        const err = await client.complete({ ...h.call, request }).catch((e) => e);
+        expect(err).toBeInstanceOf(LlmUnavailableError);
+        expect(err.message).toBe("the Runtime model gateway was refused before it reached the product (HTTP 403 with no answer of the product's: a load balancer, proxy or firewall in front of the API refused the request)");
+    });
     it.each([
         ['canary', new CanaryLeakError('llm_prompt')],
         ['budget', new LlmBudgetExceededError('fixture budget')],

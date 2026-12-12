@@ -138,6 +138,10 @@ export const GIVEN_FAILED_ON_MAIN = 'the given requests failed on main, so the p
 
 /** The start of the reason of a probe both sides refused before its handler ran (report.ts reads it for the uncovered reason). */
 export const HANDLER_NOT_REACHED = 'the request was refused before the handler on both sides';
+const HANDLER_NOT_REACHED_STATUS = /^\(status (40[1345])\)/;
+/** The status of a reason that starts with {@link HANDLER_NOT_REACHED} (`401`, `403`, `404` or `405`), else undefined. */
+export const handlerNotReachedStatus = (reason: string): string | undefined =>
+    reason.startsWith(`${HANDLER_NOT_REACHED} `) ? HANDLER_NOT_REACHED_STATUS.exec(reason.slice(HANDLER_NOT_REACHED.length + 1))?.[1] : undefined;
 /** A browser probe whose first step failed on every round of both sides: the runner never reached the page it tests. */
 export const BROWSER_NOT_REACHED = 'the browser never reached the page on either side (its first step failed on every round): the probe tested nothing of the app';
 const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);

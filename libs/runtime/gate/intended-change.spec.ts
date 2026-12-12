@@ -1,7 +1,7 @@
 import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 
 import { decideProbe, type GateDecision, type GateStep } from './gate';
-import { browserStepKindsOf, changeBlocksOf, decideDescribedAdditions, decideDescribedRefusal, decideIntendedChange, decideNewQueryParam, leafSpelledByDiff } from './intended-change';
+import { browserStepKindsOf, changeBlocksOf, decideDescribedAcceptance, decideDescribedAdditions, decideDescribedRefusal, decideIntendedChange, decideNewQueryParam, leafSpelledByDiff } from './intended-change';
 import { normalizeFields } from './probe-fields';
 
 // A difference the PR's diff spells out is the change it means, not a
@@ -836,5 +836,81 @@ describe('decideDescribedAdditions: an answer that only gains what the diff adds
             const decision = gate(steps);
             expect(decideDescribedAdditions(decision, steps, { diff: DIFF, description: DESCRIPTION })).toBe(decision);
         });
+    });
+});
+
+describe('decideDescribedAcceptance: a request main refused that the PR serves, as its description says', () => {
+    // An invoice module the route only calls: the boundary of one key moves from 1 to 0.
+    const MODULE = 'invoice.js';
+    const PATCH = [
+        '@@ -8,7 +8,7 @@ function previewTotal(items) {',
+        '     for (const [i, item] of items.entries()) {',
+        '         const { price, quantity } = item ?? {};',
+        "-        if (!Number.isInteger(quantity) || quantity < 1) throw new InvoiceError(`items[${i}].quantity must be an integer >= 1`);",
+        "+        if (!Number.isInteger(quantity) || quantity < 0) throw new InvoiceError(`items[${i}].quantity must be an integer >= 0`);",
+        '         cents += Math.round(price * 100) * quantity;',
+        '     }',
+    ].join('\n');
+    const TEST_PATCH = ['@@ -8,3 +8,3 @@', "-    assert.throws(() => previewTotal([{ price: 5, quantity: 0 }]));", "+    assert.equal(previewTotal([{ price: 5, quantity: 0 }]), 0);"].join('\n');
+    const DIFF = [{ path: MODULE, patch: PATCH }];
+    const DESCRIPTION = 'feat(invoice): accept quantity 0 lines\nLets `POST /invoices/preview` take lines with `quantity: 0` (counted as 0) instead of answering 400.';
+    const BODY = JSON.stringify({ items: [{ price: 5, quantity: 0 }, { price: 1, quantity: 2 }] });
+    const MAIN = { status: '400', 'json.error': '"items[0].quantity must be an integer >= 1"' };
+    const SERVED = { status: '200', 'json.total': '2' };
+    const decide = (pr: Record<string, string> = SERVED, opts: Partial<Parameters<typeof decideDescribedAcceptance>[2]> = {}, base: Record<string, string> = MAIN) => {
+        const steps = rounds(base, pr);
+        const decision = gate(steps);
+        expect(decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        return { decision, d: decideDescribedAcceptance(decision, steps, { diff: DIFF, description: DESCRIPTION, request: { path: '/invoices/preview', body: BODY }, ...opts }) };
+    };
+
+    it('main answered 400, the PR 200 for the `quantity: 0` the description names, and the diff moves that check to 0: the change the PR means, with the row', () => {
+        const { d } = decide();
+        expect(d).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        expect(d.intendedChange).toEqual([{ field: 'status', base: '400', pr: '200', file: MODULE, line: 10 }]);
+        expect(d.reason).toContain('described acceptance');
+    });
+
+    it('a value the description names in a query parameter counts too', () => {
+        const steps = rounds({ status: '400', 'json.error': '"limit must be >= 1"' }, { status: '200', 'json.items': '[]' });
+        const decision = gate(steps);
+        const diff = [{ path: 'src/list.js', patch: ['@@ -3,1 +3,1 @@', "-  if (limit < 1) return bad('limit must be >= 1');", "+  if (limit < 0) return bad('limit must be >= 0');"].join('\n') }];
+        const d = decideDescribedAcceptance(decision, steps, { diff, description: 'Accept `limit=0` instead of answering 400', request: { path: '/items?limit=0' } });
+        expect(d.intendedChange?.[0]).toMatchObject({ field: 'status', base: '400', pr: '200', file: 'src/list.js' });
+    });
+
+    it('keeps the finding when the request carries another value of the key than the description names', () => {
+        const { decision, d } = decide(SERVED, { request: { path: '/invoices/preview', body: JSON.stringify({ items: [{ price: 5, quantity: -1 }] }) } });
+        expect(d).toBe(decision);
+    });
+
+    it('keeps the finding when the description does not name the status main answered', () => {
+        const { decision, d } = decide(SERVED, { description: 'Lets the preview take lines with `quantity: 0`.' });
+        expect(d).toBe(decision);
+    });
+
+    it('keeps the finding when the value is not in backticks as `key: value`', () => {
+        const { decision, d } = decide(SERVED, { description: 'Lets the preview take lines with quantity 0 instead of answering 400.' });
+        expect(d).toBe(decision);
+    });
+
+    it('keeps the finding when the diff does not move the check on that key (another key changed, or only a test)', () => {
+        const other = [{ path: MODULE, patch: PATCH.replace(/quantity < 1/, 'qty < 1').replace(/quantity < 0/, 'qty < 0').replace(/\.quantity must/g, '.qty must') }];
+        expect(decide(SERVED, { diff: [{ path: 'test/invoice.test.js', patch: TEST_PATCH }] }).d.intendedChange).toBeUndefined();
+        const { decision, d } = decide(SERVED, { diff: other });
+        expect(d.intendedChange === undefined || d === decision).toBe(true);
+    });
+
+    it('keeps the finding when the PR answers a 5xx or another 4xx, or main served the request', () => {
+        expect(decide({ status: '500', 'json.error': '"boom"' }).d.intendedChange).toBeUndefined();
+        expect(decide({ status: '422', 'json.error': '"no"' }).d.intendedChange).toBeUndefined();
+        expect(decide(SERVED, {}, { status: '201', 'json.total': '0' }).d.intendedChange).toBeUndefined();
+    });
+
+    it('keeps the finding when a field other than the status and its body differs', () => {
+        const steps = rounds({ ...MAIN, 'pixels.1': 'same' }, { ...SERVED, 'pixels.1': 'changed' });
+        const decision = gate(steps);
+        if (decision.verdict !== 'finding') return;
+        expect(decideDescribedAcceptance(decision, steps, { diff: DIFF, description: DESCRIPTION, request: { body: BODY } }).intendedChange).toBeUndefined();
     });
 });
