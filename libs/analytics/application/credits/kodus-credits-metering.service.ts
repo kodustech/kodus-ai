@@ -28,7 +28,11 @@ import { OrganizationParametersKey } from '@libs/core/domain/enums';
 import { isByokConfig } from '@libs/llm/byok-config';
 import { isPlatformFundedProvider } from '@libs/llm/platform-funded-provider';
 import { KODUS_CATALOG_PRICES_AS_OF } from '@libs/llm/providers/kodus/catalog';
-import { kodusModelUsageCostUsd } from '@libs/llm/providers/kodus/usage-cost';
+import { readReceipt } from '@libs/llm/providers/kodus/receipt';
+import {
+    kodusUsageCostUsd,
+    kodusModelUsageCostUsd,
+} from '@libs/llm/providers/kodus/usage-cost';
 import {
     ILicenseService,
     LICENSE_SERVICE_TOKEN,
@@ -155,7 +159,12 @@ export class KodusCreditsMeteringService {
             this.logger.log({
                 message: 'Kodus credits sweep: spans found',
                 context: KodusCreditsMeteringService.name,
-                metadata: { organizationId, spans: spans.length, cursor, upper },
+                metadata: {
+                    organizationId,
+                    spans: spans.length,
+                    cursor,
+                    upper,
+                },
             });
         }
         let maxTimestamp = cursor;
@@ -181,7 +190,14 @@ export class KodusCreditsMeteringService {
                 cacheRead: Number(tu.cacheRead ?? 0),
                 cacheWrite: Number(tu.cacheWrite ?? 0),
             };
-            const amountUsd = kodusModelUsageCostUsd(model, tokens);
+            // Only legacy, upstream-prefixed spans may use the previous catalog.
+            // A logical id without its serving quote must never default to the primary.
+            const receipt = readReceipt(span.attributes?.kodusReceipt, model);
+            const amountUsd = receipt
+                ? kodusUsageCostUsd(tokens, receipt.pricing)
+                : model.includes('/') && span.attributes?.kodusReceipt == null
+                  ? kodusModelUsageCostUsd(model, tokens)
+                  : null;
             const spanId = String(span._id);
             ops.push({
                 unpriced: amountUsd === null,
@@ -199,7 +215,9 @@ export class KodusCreditsMeteringService {
                     route: tu.route,
                     tokens,
                     amountUsd: amountUsd ?? 0,
-                    pricingAsOf: KODUS_CATALOG_PRICES_AS_OF,
+                    receipt,
+                    pricingAsOf:
+                        receipt?.verifiedAt ?? KODUS_CATALOG_PRICES_AS_OF,
                     status: amountUsd === null ? 'unpriced' : 'pending',
                     spanAt: ts,
                 },
@@ -223,7 +241,10 @@ export class KodusCreditsMeteringService {
             } catch (error) {
                 // An unordered bulk write applies what it can; count the rest.
                 const writeErrors = (
-                    error as { writeErrors?: unknown[]; result?: { upsertedCount?: number } }
+                    error as {
+                        writeErrors?: unknown[];
+                        result?: { upsertedCount?: number };
+                    }
                 )?.writeErrors;
                 const applied =
                     (error as { result?: { upsertedCount?: number } })?.result
@@ -292,6 +313,10 @@ export class KodusCreditsMeteringService {
                     amountUsd: c.amountUsd,
                     metadata: {
                         model: c.modelId,
+                        ...(c.receipt && {
+                            upstream: c.receipt.upstream,
+                            upstreamModel: c.receipt.model,
+                        }),
                         correlationId: c.correlationId,
                         prNumber: c.prNumber,
                         area: c.area,
@@ -347,7 +372,11 @@ export class KodusCreditsMeteringService {
     /** Journal read for the UI: recent charges, newest first. */
     async listCharges(
         organizationId: string,
-        options: { limit?: number; before?: Date | string; prNumber?: number } = {},
+        options: {
+            limit?: number;
+            before?: Date | string;
+            prNumber?: number;
+        } = {},
     ): Promise<KodusCreditCharge[]> {
         return this.ledger.listCharges(organizationId, {
             limit: Math.min(Math.max(options.limit ?? 100, 1), 500),

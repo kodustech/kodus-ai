@@ -141,6 +141,10 @@
 | `API_SECURITY_SCAN_UNIT_CONCURRENCY` | – | number | ☁️ Cloud | Deep scan: units one scan job audits at once (1-16); each holds one model request in flight. Default 4. |
 | `API_SECURITY_SCAN_UNITS_PER_JOB` | – | number | ☁️ Cloud | Deep scan: the most units one job starts before it hands the scan on, so other repositories' scans get a turn between its jobs (1-500). Default 24. |
 | `API_SECURITY_SCAN_MAX_ACTIVE_PER_ORG` | – | number | ☁️ Cloud | Deep scan: scans one organization may have queued or running at once (1-100). Default 3. |
+| `API_KODUS_PROVIDER_MODELS` | – | string | ☁️ Cloud | Comma-separated approved model IDs. Blank preserves the Fireworks-only alpha. |
+| `API_KODUS_PROVIDER_SILK_API_KEY` | – | secret | ☁️ Cloud | Optional pay-as-you-go routes for the Kodus provider. |
+| `API_KODUS_PROVIDER_WAFER_API_KEY` | – | secret | ☁️ Cloud |  |
+| `API_KODUS_PROVIDER_REFUSELESS_API_KEY` | – | secret | ☁️ Cloud |  |
 | `API_KODUS_PROVIDER_FIREWORKS_API_KEY` | – | secret | ☁️ Cloud | Fireworks carries today's catalog (DeepSeek / Kimi / GLM); endpoint from API_FIREWORKS_BASE_URL above. |
 | `API_KODUS_PROVIDER_ANTHROPIC_API_KEY` | – | secret | ☁️ Cloud |  |
 | `API_KODUS_PROVIDER_OPENAI_API_KEY` | – | secret | ☁️ Cloud |  |

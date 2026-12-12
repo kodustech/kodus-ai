@@ -609,8 +609,9 @@ function kodusPlatformCap(
     );
 }
 
-function runWithKodusPlatformLimiter<T>(
+export function runWithKodusPlatformLimiter<T>(
     params: {
+        upstream?: string;
         slot?: NormalizedModel;
         queueTimeoutMs?: number;
         abortSignal?: AbortSignal;
@@ -618,7 +619,7 @@ function runWithKodusPlatformLimiter<T>(
     fn: () => Promise<T>,
     label: string,
 ): Promise<T> {
-    const ref = splitKodusModelId(params.slot?.model);
+    const ref = params.upstream ? {upstream:params.upstream} : splitKodusModelId(params.slot?.model);
     if (!ref) return fn();
 
     const concurrency = kodusPlatformCap('concurrency', ref.upstream);

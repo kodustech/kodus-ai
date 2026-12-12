@@ -1,4 +1,9 @@
 import {
+    kodusCall,
+    legacyReceipt,
+    type CallScope,
+} from '@libs/llm/providers/kodus/receipt';
+import {
     getObservability,
     IdGenerator,
     StorageEnum,
@@ -474,8 +479,27 @@ export class ObservabilityService
         // Measure the call duration here (parity with the old recordAgentRunUsage
         // durationMs, which the agent loop used to record by hand).
         const startedAt = Date.now();
-        const usageAttrs = (usage: AiSdkUsage, finishReason?: string) =>
-            buildUsageSpanAttributes({
+        const scope: CallScope = {
+            receipt: legacyReceipt(params.model),
+            requests: 0,
+            durationMs: 0,
+        };
+        const exec = () =>
+            params.model?.startsWith('kodus:')
+                ? kodusCall.run(scope, params.exec)
+                : params.exec();
+        const usageAttrs = (usage: AiSdkUsage, finishReason?: string) => ({
+            ...(scope.receipt && {
+                kodusReceipt: scope.receipt,
+                kodusRequests: scope.requests,
+                kodusResponseMs: scope.durationMs,
+                ...(scope.durationMs > 0 && {
+                    kodusOutputTokensPerSecond: Math.round(
+                        ((usage.outputTokens ?? 0) * 1000) / scope.durationMs,
+                    ),
+                }),
+            }),
+            ...buildUsageSpanAttributes({
                 runName: params.runName,
                 model: params.model,
                 byokModelId: params.byokModelId,
@@ -492,7 +516,8 @@ export class ObservabilityService
                 durationMs: Date.now() - startedAt,
                 finishReason,
                 usage,
-            });
+            }),
+        });
         return this.runInSpan(
             params.spanName,
             async (span) => {
@@ -508,7 +533,7 @@ export class ObservabilityService
                                           externalTraceId: traceId,
                                       });
                                   }
-                                  return params.exec();
+                                  return exec();
                               },
                               {
                                   correlationId:
@@ -520,7 +545,7 @@ export class ObservabilityService
                                   prNumber: a.prNumber as number | undefined,
                               },
                           )
-                        : params.exec());
+                        : exec());
                     span?.setAttributes?.(
                         // Single shared reader — same mapping the agent harness
                         // uses, so cache-read/write + reasoning can't be captured

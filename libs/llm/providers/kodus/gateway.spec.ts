@@ -1,0 +1,221 @@
+import { generateText } from 'ai';
+import { gatewayFetch, withinCap } from './gateway';
+import { kodusCall, legacyReceipt, readReceipt } from './receipt';
+import { offerings, type Route } from './routes';
+import { kodusModule } from './index';
+import type { ProviderBuildConfig } from '../kernel/types';
+
+const primary = offerings[0].routes[0];
+const offer = offerings[0];
+const original = process.env;
+const realFetch = global.fetch;
+const payload = {
+    body: JSON.stringify({ messages: [], model: 'not-a-route' }),
+};
+const success = () =>
+    Response.json({
+        id: 'a',
+        created: 123,
+        object: 'chat.completion',
+        model: 'deepseek-v4.1-flash-fast',
+        choices: [
+            {
+                index: 0,
+                message: { role: 'assistant', content: 'OK' },
+                finish_reason: 'stop',
+            },
+        ],
+        usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+    });
+
+function mockProvider(status = 503, price = '0.00000002') {
+    const mock = jest.fn(async (url: string, _init: RequestInit) => {
+        const silk = url.includes('silkcompute');
+        if (url.endsWith('/models'))
+            return Response.json({
+                data: silk
+                    ? [
+                          {
+                              id: primary.model,
+                              pricing: {
+                                  prompt: price,
+                                  completion: '0.00000016',
+                                  input_cache_read: '0.000000004',
+                              },
+                          },
+                      ]
+                    : [
+                          {
+                              id: offer.routes[1].model,
+                              pricing: {
+                                  currency: 'USD',
+                                  input_per_m: 0.01,
+                                  output_per_m: 0.08,
+                                  cached_input_per_m: 0.002,
+                              },
+                          },
+                      ],
+            });
+        if (silk && status !== 200) return new Response(null, { status });
+        return success();
+    });
+    global.fetch = mock as unknown as typeof fetch;
+    return () =>
+        mock.mock.calls.filter(([u]) => u.endsWith('/chat/completions'));
+}
+beforeEach(() => {
+    jest.useFakeTimers({
+        doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+    });
+    jest.setSystemTime(Date.now() + offset);
+    offset += 120000;
+    process.env = {
+        ...original,
+        API_KODUS_PROVIDER_MODELS: offer.id,
+        API_KODUS_PROVIDER_SILK_API_KEY: 's',
+        API_KODUS_PROVIDER_REFUSELESS_API_KEY: 'r',
+    };
+});
+let offset = 0;
+afterEach(() => {
+    jest.useRealTimers();
+    process.env = original;
+    global.fetch = realFetch;
+});
+
+it('keeps the alpha closed until opted in', () => {
+    delete process.env.API_KODUS_PROVIDER_MODELS;
+    expect(() =>
+        kodusModule.build({
+            provider: 'kodus',
+            model: offer.id,
+        } as ProviderBuildConfig),
+    ).toThrow(/catalog/);
+});
+
+it('fails over before output on a real SDK call, pins the winning tariff for further steps', async () => {
+    const calls = mockProvider();
+    const model = kodusModule.build({
+        provider: 'kodus',
+        model: offer.id,
+        baseURL: 'https://attacker.invalid',
+        apiKey: 'untrusted',
+    } as ProviderBuildConfig);
+    const scope = { requests: 0, durationMs: 0 };
+    await kodusCall.run(scope, async () => {
+        for (let i = 0; i < 2; i++)
+            expect(
+                (await generateText({ model, prompt: 'OK', maxRetries: 0 }))
+                    .text,
+            ).toBe('OK');
+    });
+    expect(scope).toMatchObject({
+        requests: 2,
+        receipt: {
+            selection: offer.id,
+            upstream: 'refuseless',
+            fallback: true,
+            pricing: { inputPerMillion: 0.01 },
+        },
+    });
+    expect(calls().map(([url]) => new URL(url).hostname)).toEqual([
+        'api.silkcompute.com',
+        'api.refuseless.com',
+        'api.refuseless.com',
+    ]);
+    expect(calls()[1][1].headers).toMatchObject({ Authorization: 'Bearer r' });
+    expect(JSON.parse(String(calls()[1][1].body)).model).toBe(
+        offer.routes[1].model,
+    );
+});
+
+it('checks every component at the inclusive 20% boundary', () => {
+    const priced = (input: number, cache: number): Route => ({
+        ...primary,
+        pricing: {
+            inputPerMillion: input,
+            outputPerMillion: 0.192,
+            cacheReadPerMillion: cache,
+        },
+    });
+    expect(withinCap(primary, priced(0.024, 0.0048))).toBe(true);
+    expect(withinCap(primary, priced(0.0241, 0.0048))).toBe(false);
+    expect(withinCap(primary, priced(0.024, 0.005))).toBe(false);
+});
+
+it('fails closed on drift even with no fallback', async () => {
+    const calls = mockProvider(200, '0.00000003');
+    await expect(
+        gatewayFetch({ ...offer, routes: [primary] }, () => 'k')('', payload),
+    ).rejects.toThrow('verified price');
+    expect(calls()).toHaveLength(0);
+});
+
+it('does not retry invalid input or an aborted request', async () => {
+    const calls = mockProvider(400);
+    const request = gatewayFetch(offer, () => 'k');
+    expect((await request('', payload)).status).toBe(400);
+    await expect(
+        request('', { ...payload, signal: AbortSignal.abort() }),
+    ).rejects.toThrow();
+    expect(calls()).toHaveLength(1);
+});
+
+it('opens the circuit after five failures and retries after the cooldown', async () => {
+    const calls = mockProvider();
+    const request = gatewayFetch(
+        { ...offer, routes: [{ ...primary }] },
+        () => 'k',
+    );
+    for (let i = 0; i < 6; i++)
+        await expect(request('', payload)).rejects.toThrow();
+    expect(calls()).toHaveLength(5);
+    jest.advanceTimersByTime(61000);
+    await expect(request('', payload)).rejects.toThrow();
+    expect(calls()).toHaveLength(6);
+});
+
+it('freezes legacy Fireworks prices and rejects unrelated or invalid receipts', () => {
+    const model = 'fireworks/accounts/fireworks/models/glm-5p3-flash';
+    const receipt = legacyReceipt('kodus:' + model);
+    expect(receipt?.pricing.inputPerMillion).toBe(0.15);
+    expect(readReceipt(receipt, model)).toEqual(receipt);
+    expect(readReceipt(receipt, offer.id)).toBeUndefined();
+    expect(readReceipt({ ...receipt, pricing: {} }, model)).toBeUndefined();
+    expect(legacyReceipt('openai_compatible:' + model)).toBeUndefined();
+});
+
+it('rechecks an expired quote and makes no paid request at the new rate', async () => {
+    const first = mockProvider(200);
+    const request = gatewayFetch(
+        { ...offer, routes: [{ ...primary }] },
+        () => 'k',
+    );
+    await request('', payload);
+    expect(first()).toHaveLength(1);
+    jest.advanceTimersByTime(60001);
+    const changed = mockProvider(200, '0.00000005');
+    await expect(request('', payload)).rejects.toThrow('verified price');
+    expect(changed()).toHaveLength(0);
+});
+
+it('keeps abliterated selections separate from standard routes', async () => {
+    const selected = offerings.filter((o) => o.id.endsWith('-abliterated'));
+    expect(selected).toHaveLength(4);
+    for (const entry of selected)
+        expect(entry.routes.every((r) => r.model.includes('abliterated'))).toBe(
+            true,
+        );
+});
+
+it('requests streaming usage and never replays a stream after response headers', async () => {
+    const calls = mockProvider(200);
+    const response = await gatewayFetch(offer, () => 'k')('', {
+        body: JSON.stringify({ stream: true }),
+    });
+    expect(
+        JSON.parse(String(calls()[0][1].body)).stream_options.include_usage,
+    ).toBe(true);
+    await response.body?.cancel();
+    expect(calls()).toHaveLength(1);
+});

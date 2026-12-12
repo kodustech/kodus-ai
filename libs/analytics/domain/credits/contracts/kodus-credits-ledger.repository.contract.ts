@@ -1,3 +1,4 @@
+import type { Receipt } from '@libs/llm/providers/kodus/receipt';
 export const KODUS_CREDITS_LEDGER_REPOSITORY_TOKEN = Symbol.for(
     'KodusCreditsLedgerRepository',
 );
@@ -10,6 +11,7 @@ export type KodusCreditCharge = {
     correlationId?: string;
     prNumber?: number;
     modelId: string;
+    receipt?: Receipt;
     area?: string;
     route?: string;
     tokens: {
@@ -45,6 +47,7 @@ export type KodusCreditChargeEntry = {
     correlationId?: string;
     prNumber?: number;
     modelId: string;
+    receipt?: Receipt;
     area?: string;
     route?: string;
     tokens: {

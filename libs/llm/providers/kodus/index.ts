@@ -1,33 +1,11 @@
 /**
- * Kodus provider module — id `kodus`. "Kodus as the provider."
- *
- * The org picks a model from a curated catalog and Kodus routes the call over
- * ITS OWN upstream accounts (Fireworks today — DeepSeek / Kimi / GLM; the
- * Anthropic, OpenAI and Google upstreams stay wired for a later catalog). The
- * stored credential
- * carries NO key — the runtime reads Kodus's platform keys from env at build
- * time — and the org is billed for the usage from its Kodus credits at the
- * catalog's list price (./catalog.ts is the price list).
- *
- * This is a ROUTING BRAND, in the same spirit as `anthropicBrandModule`: the
- * module owns identity + catalog, and every protocol behavior (build, reasoning,
- * cache hint, sampling-param gate, usage extraction) delegates to the upstream's
- * own module by re-presenting the config under the upstream provider id with
- * the bare model id. So a `kodus:anthropic/claude-sonnet-5` slot gets native
- * Anthropic transport — `cache_control` breakpoints included — exactly as a
- * customer's own Anthropic key would, which is the whole point: a gateway shim
- * loses the cache and 3-5×s the bill.
- *
- * Model ids are `<upstream>/<model>`
- * (`fireworks/accounts/fireworks/models/deepseek-v4p1-flash`). The catalog
- * is CLOSED: an id
- * it does not list has no price, cannot be billed, and therefore must not run —
- * `capabilities()` answers non-routable for it and `build()` refuses it.
- *
- * Cloud-only. The org layer (`isKodusProviderAvailable`) hides the module from
- * the picker and rejects a stored credential on self-hosted installs; the
- * registry itself does not know about deployment mode.
+ * Keyless Kodus BYOK provider. Legacy slots keep native upstream semantics.
+ * Approved logical model IDs use the same OpenAI-compatible adapter with a
+ * platform-owned transport for price verification and same-revision failover.
+ * The organization layer enforces cloud-only availability.
  */
+import { enabledOffering, endpoints } from './routes';
+import { gatewayFetch } from './gateway';
 import type { LanguageModel } from 'ai';
 import { z } from 'zod';
 import { REGISTRY, registerProvider } from '../kernel/registry';
@@ -68,6 +46,9 @@ export const KODUS_PROVIDER_ID = 'kodus';
  *  names on purpose — never the generic `API_ANTHROPIC_API_KEY` & co., so a
  *  self-hosted install's own keys can never be routed as "Kodus credits". */
 export const KODUS_UPSTREAM_KEY_ENV: Record<KodusUpstream, string> = {
+    silk: 'API_KODUS_PROVIDER_SILK_API_KEY',
+    wafer: 'API_KODUS_PROVIDER_WAFER_API_KEY',
+    refuseless: 'API_KODUS_PROVIDER_REFUSELESS_API_KEY',
     fireworks: 'API_KODUS_PROVIDER_FIREWORKS_API_KEY',
     anthropic: 'API_KODUS_PROVIDER_ANTHROPIC_API_KEY',
     openai: 'API_KODUS_PROVIDER_OPENAI_API_KEY',
@@ -84,6 +65,12 @@ const FIREWORKS_DEFAULT_BASE_URL = 'https://api.fireworks.ai/inference/v1';
 export function kodusUpstreamBaseURL(
     upstream: KodusUpstream,
 ): string | undefined {
+    if (
+        upstream === 'silk' ||
+        upstream === 'wafer' ||
+        upstream === 'refuseless'
+    )
+        return endpoints[upstream];
     if (upstream !== 'fireworks') return undefined;
     return (
         (process.env[KODUS_FIREWORKS_BASE_URL_ENV] ?? '').trim() ||
@@ -141,7 +128,14 @@ function asUpstream(
 function upstreamFor(
     modelId: string | undefined,
 ): { ref: KodusModelRef; module: ProviderModule } | null {
-    const ref = splitKodusModelId(modelId);
+    const primary = enabledOffering(modelId ?? '')?.routes[0];
+    const ref: KodusModelRef | null = primary
+        ? {
+              upstream: primary.upstream,
+              model: primary.model,
+              providerId: 'openai_compatible',
+          }
+        : splitKodusModelId(modelId);
     if (!ref || !isKodusCatalogModel(modelId!)) return null;
     if (!REGISTRY.has(ref.providerId)) return null;
     return { ref, module: REGISTRY.get(ref.providerId) };
@@ -182,6 +176,24 @@ export const kodusModule: ProviderModule = {
         if (!up) {
             throw new Error(
                 `Kodus provider: "${cfg.model}" is not in the Kodus catalog — pick a listed model.`,
+            );
+        }
+        const offering = enabledOffering(cfg.model);
+        if (offering) {
+            if (
+                !offering.routes.some((route) =>
+                    kodusUpstreamKey(route.upstream),
+                )
+            )
+                throw new Error(
+                    'No configured Kodus upstream for ' + cfg.model,
+                );
+            return up.module.build(
+                { ...asUpstream(cfg, up.ref), apiKey: 'internal-routing' },
+                {
+                    structuredOutputs: opts?.structuredOutputs,
+                    fetch: gatewayFetch(offering, kodusUpstreamKey),
+                },
             );
         }
         const apiKey = kodusUpstreamKey(up.ref.upstream);
