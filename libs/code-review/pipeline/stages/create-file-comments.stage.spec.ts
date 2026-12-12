@@ -3,6 +3,7 @@ import { frozenContext } from '../../../../test/fixtures/frozen-pipeline-context
 import { CreateFileCommentsStage } from './create-file-comments.stage';
 import { COMMENT_MANAGER_SERVICE_TOKEN } from '@libs/code-review/domain/contracts/CommentManagerService.contract';
 import { SUGGESTION_SERVICE_TOKEN } from '@libs/code-review/domain/contracts/SuggestionService.contract';
+import { PULL_REQUEST_MANAGER_SERVICE_TOKEN } from '@libs/code-review/domain/contracts/PullRequestManagerService.contract';
 import { PULL_REQUESTS_SERVICE_TOKEN } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 
@@ -20,6 +21,7 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
     let mockCommentManagerService: any;
     let mockPullRequestService: any;
     let mockSuggestionService: any;
+    let mockPullRequestManager: any;
 
     // Frozen by DEFAULT: that is the shape production hands every stage after
     // the first produce(). See test/fixtures/frozen-pipeline-context.ts.
@@ -65,9 +67,17 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
             }),
         };
 
+        mockPullRequestManager = {
+            getChangedFilesMetadata: jest.fn().mockResolvedValue([]),
+        };
+
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 CreateFileCommentsStage,
+                {
+                    provide: PULL_REQUEST_MANAGER_SERVICE_TOKEN,
+                    useValue: mockPullRequestManager,
+                },
                 {
                     provide: COMMENT_MANAGER_SERVICE_TOKEN,
                     useValue: mockCommentManagerService,
@@ -455,6 +465,69 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
             );
 
             expect(comment.gitlabRange.start.oldLine).toBe(45);
+        });
+
+        describe('full diff on an incremental review', () => {
+            const multi = [{ relevantLinesStart: 8, relevantLinesEnd: 10 }];
+            const single = [{ relevantLinesStart: 9, relevantLinesEnd: 9 }];
+            const ask = (
+                platformType: string,
+                lines: Array<Record<string, number>>,
+                overrides: Record<string, unknown> = {},
+            ) =>
+                (stage as any).fullDiffForGitlabRanges(
+                    {
+                        platformType,
+                        organizationAndTeamData: { organizationId: 'org-A' },
+                        repository: { id: 'repo-1' },
+                        pullRequest: { number: 99 },
+                        ...overrides,
+                    },
+                    lines.map((l) => ({ relevantFile: 'a.ts', ...l })),
+                );
+
+            it('reads the merge request diff once when a GitLab note spans lines', async () => {
+                const full = [{ filename: 'a.ts', patch }];
+                mockPullRequestManager.getChangedFilesMetadata.mockResolvedValue(
+                    full,
+                );
+
+                await expect(ask('GITLAB', multi)).resolves.toBe(full);
+                expect(
+                    mockPullRequestManager.getChangedFilesMetadata,
+                ).toHaveBeenCalledTimes(1);
+                expect(
+                    mockPullRequestManager.getChangedFilesMetadata.mock
+                        .calls[0],
+                ).toHaveLength(3);
+            });
+
+            it('does not read it when the context already has it', async () => {
+                const have = [{ filename: 'a.ts', patch }];
+                await expect(
+                    ask('GITLAB', multi, { fullPrFiles: have }),
+                ).resolves.toBe(have);
+                expect(
+                    mockPullRequestManager.getChangedFilesMetadata,
+                ).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                ['single-line notes', 'GITLAB', single],
+                ['other providers', 'GITHUB', multi],
+            ])('does not read it for %s', async (_n, platform, lines) => {
+                await expect(ask(platform, lines)).resolves.toBeUndefined();
+                expect(
+                    mockPullRequestManager.getChangedFilesMetadata,
+                ).not.toHaveBeenCalled();
+            });
+
+            it('keeps the single line when the diff cannot be read', async () => {
+                mockPullRequestManager.getChangedFilesMetadata.mockRejectedValue(
+                    new Error('boom'),
+                );
+                await expect(ask('GITLAB', multi)).resolves.toBeUndefined();
+            });
         });
     });
 });

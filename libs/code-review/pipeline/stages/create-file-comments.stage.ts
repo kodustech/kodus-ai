@@ -35,6 +35,10 @@ import {
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/priorityStatus.enum';
+import {
+    IPullRequestManagerService,
+    PULL_REQUEST_MANAGER_SERVICE_TOKEN,
+} from '@libs/code-review/domain/contracts/PullRequestManagerService.contract';
 import { Inject, Injectable } from '@nestjs/common';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { ICommit } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
@@ -56,8 +60,53 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
 
         @Inject(SUGGESTION_SERVICE_TOKEN)
         private readonly suggestionService: ISuggestionService,
+
+        @Inject(PULL_REQUEST_MANAGER_SERVICE_TOKEN)
+        private readonly pullRequestManagerService: IPullRequestManagerService,
     ) {
         super();
+    }
+
+    /**
+     * GitLab checks a range's line codes against the merge request's
+     * base-to-head diff. An incremental review without PR-wide settings never
+     * fetched that diff (`context.fullPrFiles`), so it is fetched here, once,
+     * and only when a GitLab note spans more than one line. If it cannot be
+     * read, the notes keep their single line.
+     */
+    private async fullDiffForGitlabRanges(
+        context: CodeReviewPipelineContext,
+        suggestions: Partial<CodeSuggestion>[],
+    ): Promise<FileChange[] | undefined> {
+        if (context.fullPrFiles) return context.fullPrFiles;
+        if (context.platformType !== PlatformType.GITLAB) return undefined;
+        if (
+            // A single line has no start line; only a range does.
+            !suggestions.some(
+                (suggestion) =>
+                    calculateCommentStartLine(suggestion) !== undefined,
+            )
+        )
+            return undefined;
+        try {
+            return await this.pullRequestManagerService.getChangedFilesMetadata(
+                context.organizationAndTeamData,
+                context.repository,
+                context.pullRequest,
+            );
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not read the merge request diff; GitLab notes keep a single line',
+                context: this.stageName,
+                error,
+                metadata: {
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    prNumber: context.pullRequest?.number,
+                },
+            });
+            return undefined;
+        }
     }
 
     protected async executeStage(
@@ -338,7 +387,10 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 platformType,
                 (error) => promptReplyErrors.push(error),
                 pullRequest?.head?.sha,
-                context.fullPrFiles,
+                await this.fullDiffForGitlabRanges(
+                    context,
+                    sortedPrioritizedSuggestions,
+                ),
             );
 
         // Save pull request suggestions — comments already posted at this point
