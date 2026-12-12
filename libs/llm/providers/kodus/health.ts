@@ -7,11 +7,24 @@ const alerts = new Map<string, number>();
 const windows = new Map<Route, { at: number; slow: number; until: number }>();
 const minute = 60_000;
 
+const reasons = [
+    'transport',
+    'ambiguous response',
+    'rate limited',
+    'price unavailable',
+    'rate changed or missing',
+    'sustained slow responses',
+    'no eligible secondary',
+    'no verified route',
+] as const;
+export type AlertReason = (typeof reasons)[number];
+
 export function alertRoute(
     route: Route,
-    reason: string,
+    reason: AlertReason,
     details: Record<string, unknown> = {},
 ) {
+    if (!reasons.includes(reason)) return;
     const tags = { upstream: route.upstream, model: route.model, reason };
     const id = JSON.stringify(tags);
     if ((alerts.get(id) ?? 0) > Date.now()) return;
@@ -34,12 +47,17 @@ export function degraded(route: Route) {
 export interface Sample {
     elapsedMs: number;
     firstTokenMs?: number;
-    outputTokens: number;
+    outputTokens?: number;
 }
 
 export function observe(route: Route, sample: Sample) {
     const { elapsedMs, firstTokenMs, outputTokens } = sample;
-    if (!Number.isFinite(outputTokens) || outputTokens <= 0 || elapsedMs <= 0)
+    if (
+        outputTokens == null ||
+        !Number.isFinite(outputTokens) ||
+        outputTokens <= 0 ||
+        elapsedMs <= 0
+    )
         return;
     const tps = (1000 * outputTokens) / elapsedMs;
     const metadata = {
@@ -78,7 +96,7 @@ export function measureStream(
     const decoder = new TextDecoder();
     let pending = '',
         firstTokenMs: number | undefined,
-        outputTokens = 0;
+        outputTokens: number | undefined;
     const read = (line: string) => {
         if (!line.startsWith('data:')) return;
         try {

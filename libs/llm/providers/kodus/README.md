@@ -14,14 +14,14 @@ The four IDs with an additional `-abliterated` suffix are separate Refuseless se
 ## Operations
 
 - The picker quotes the primary. Before dispatch, compare input, cache and output rates with the upstream model list. A successful lookup is reused for up to 60 seconds per process. On drift or missing prices, inspect the gateway warning and update the reviewed rates before resuming. A change within the cache window may still need reconciliation with the invoice.
-- Allow at most one alternative within 120% of **each** primary rate. Five consecutive transient failures pause a route for 60 seconds in that process. The first successful route is pinned for the aggregate usage span. A failed stream never restarts inside the gateway.
+- Allow at most one alternative within 120% of **each** primary rate. Fail over on rate limiting or before dispatch. Transport failures, 408 and 5xx can follow paid work and stop the current request. Five consecutive transient failures pause a route for 60 seconds in that process. The first successful route is pinned for the aggregate usage span. A failed stream never restarts inside the gateway.
 - The usage span stores the serving quote in `kodusReceipt`. The journal debits once per span. Historical Fireworks spans without a receipt retain legacy pricing. Investigate unpriced spans before replaying. Output tokens per second include response latency for non-streamed calls.
 - For a 10% fee, billing needs `CREDITS_MARKUP_PCT=10` and a matching `STRIPE_CREDITS_PRICE_ID` with USD 1.10 per USD 1 credit and a reviewed BRL option. Check manual and automatic top-ups before rollout. The preview config sets the percentage only. Never add a second markup to usage.
 - Disable an individual upstream by removing its dedicated key. Retain the logical selection while customers still use it. Confirm that an eligible alternate exists first.
 
 ## Verification
 
-Run `pnpm run test --testPathPatterns='providers/kodus/|kodus-credits-metering.service.spec'`. The optional [live smoke](../../../../scripts/preview/kodus-gateway-smoke.cjs) spends API credits on four small requests with a synthetic diff and injects a 503 before the final primary request. No PR or customer wallet is involved.
+Run `pnpm run test --testPathPatterns='providers/kodus/|kodus-credits-metering.service.spec'`. The optional [live smoke](../../../../scripts/preview/kodus-gateway-smoke.cjs) spends API credits on four small requests with a synthetic diff and injects a 429 before the final primary request. No PR or customer wallet is involved.
 
 Add `--matrix` for a buggy and clean synthetic example on every route, including forced secondary dispatch. Restrict reruns with `--models=qwen4-35b-a3b,qwen4-35b-a3b-abliterated`. Each invocation reserves at most USD 0.09 at the reviewed rates. These probes cannot establish review accuracy on real repositories.
 

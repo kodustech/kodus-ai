@@ -35,3 +35,17 @@ it('rejects duplicate suppliers and invalid amounts', async () => {
         reconcile([{ upstream: 'silk', usd: -1 }], []),
     ).rejects.toThrow();
 });
+
+it('attributes receiptless legacy Fireworks usage by its stored model ID', async () => {
+    const rows = await reconcile(
+        [{ upstream: 'fireworks', usd: 0.1 }],
+        [
+            {
+                ...charge,
+                receipt: undefined,
+                modelId: 'fireworks/accounts/fireworks/models/glm-5p3',
+            },
+        ],
+    );
+    expect(rows).toMatchObject([{ upstream: 'fireworks', matched: true }]);
+});

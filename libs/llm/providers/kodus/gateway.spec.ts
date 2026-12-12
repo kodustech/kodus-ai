@@ -29,7 +29,7 @@ const success = () =>
         usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
     });
 
-function mockProvider(status = 503, price = '0.00000002') {
+function mockProvider(status = 429, price = '0.00000002') {
     const mock = jest.fn(async (url: string, _init: RequestInit) => {
         const silk = url.includes('silkcompute');
         if (url.endsWith('/models'))
@@ -269,4 +269,67 @@ it('measures fragmented SSE without changing the bytes', async () => {
         firstTokenMs: 255,
         outputTokens: 12,
     });
+});
+
+it.each([408, 500, 502, 503, 504])(
+    'never replays ambiguous HTTP %i',
+    async (status) => {
+        const calls = mockProvider(status);
+        await expect(
+            gatewayFetch(
+                { ...offer, routes: offer.routes.map((r) => ({ ...r })) },
+                () => 'k',
+            )('', payload),
+        ).rejects.toThrow('Unconfirmed');
+        expect(calls()).toHaveLength(1);
+    },
+);
+
+it('coalesces failed directory reads but retries the next lookup', async () => {
+    const calls = mockProvider(200);
+    const mock = global.fetch as jest.Mock;
+    mock.mockRejectedValueOnce(new TypeError('offline'));
+    const request = gatewayFetch(
+        { ...offer, routes: [{ ...primary }] },
+        () => 'k',
+    );
+    await Promise.all(
+        [1, 2].map(() => expect(request('', payload)).rejects.toThrow()),
+    );
+    expect(mock).toHaveBeenCalledTimes(1);
+    await request('', payload);
+    expect(calls()).toHaveLength(1);
+});
+
+it('serializes initial selection for simultaneous steps on a single receipt', async () => {
+    const calls = mockProvider();
+    const request = gatewayFetch(
+        { ...offer, routes: offer.routes.map((r) => ({ ...r })) },
+        () => 'k',
+    );
+    await kodusCall.run({ requests: 0, durationMs: 0 }, () =>
+        Promise.all([request('', payload), request('', payload)]),
+    );
+    expect(calls().filter(([url]) => url.includes('silkcompute'))).toHaveLength(
+        1,
+    );
+    expect(calls().filter(([url]) => url.includes('refuseless'))).toHaveLength(
+        2,
+    );
+});
+
+it('holds the permit until stream cancellation', async () => {
+    process.env.API_KODUS_PROVIDER_MAX_CONCURRENT_SILK = '1';
+    const calls = mockProvider(200);
+    const request = gatewayFetch(
+        { ...offer, routes: [{ ...primary }] },
+        () => 'k',
+    );
+    const first = await request('', { body: JSON.stringify({ stream: true }) });
+    const second = request('', payload);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(calls()).toHaveLength(1);
+    await first.body?.cancel();
+    await second;
+    expect(calls()).toHaveLength(2);
 });

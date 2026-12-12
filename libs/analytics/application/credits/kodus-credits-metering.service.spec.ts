@@ -394,7 +394,7 @@ describe('sweepOrganization — debiting', () => {
     });
 });
 
-it('bills the serving quote once after a route is disabled and never guesses a missing quote',async()=>{
+it('bills the serving quote once from its immutable receipt and never guesses a missing quote',async()=>{
     const model='deepseek-v4.1-flash-1017';
     const usage=span('served',{model,cacheRead:500000});
     const kodusReceipt={selection:model,upstream:'refuseless',model:'deepseek-v4.1-flash-fast',fallback:true,verifiedAt:minutesAgo(11).toISOString(),

@@ -67,7 +67,7 @@ global.fetch = async (url, init) => {
     );
     if (inject && target.startsWith(endpoints.silk + '/')) {
         injected = true;
-        return new Response(null, { status: 503 });
+        return new Response(null, { status: 429 });
     }
     const route = offerings
         .flatMap((o) => o.routes)
@@ -135,11 +135,13 @@ async function run() {
                         JSON.stringify({
                             model,
                             upstream: receipt.upstream,
-                            forced503: inject,
+                            forced429: inject,
                             input,
                             output,
                             cost,
                             elapsedMs: Date.now() - start,
+                            effectiveTps: attributes.kodusOutputTokensPerSecond,
+                            firstTokenMs: attributes.kodusFirstTokenMs ?? null,
                             clean,
                             passed,
                         }),

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { MongoClient } from 'mongodb';
 
 type Charge = {
+    modelId?: string;
     receipt?: { upstream: string };
     amountUsd: number;
     status: string;
@@ -44,7 +45,11 @@ export async function reconcile(
         vendors.set(upstream, { ...empty(), invoice: micros(usd) });
     }
     for await (const charge of charges) {
-        const key = charge.receipt?.upstream ?? 'unattributed';
+        const key =
+            charge.receipt?.upstream ??
+            (charge.modelId?.startsWith('fireworks/')
+                ? 'fireworks'
+                : 'unattributed');
         const row = vendors.get(key) ?? empty();
         const amount = micros(charge.amountUsd);
         row.journal += amount;
@@ -84,6 +89,7 @@ async function main() {
                 {
                     projection: {
                         'receipt.upstream': 1,
+                        'modelId': 1,
                         'amountUsd': 1,
                         'status': 1,
                         '_id': 0,

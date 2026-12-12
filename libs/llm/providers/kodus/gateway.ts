@@ -4,6 +4,7 @@ import {
     observe,
     measureStream,
     type Sample,
+    type AlertReason,
 } from './health';
 import { runWithKodusPlatformLimiter } from '../../byok-limiter';
 import { kodusCall, type Receipt } from './receipt';
@@ -16,7 +17,6 @@ import {
     type Vendor,
 } from './routes';
 
-const transient = new Set([408, 429, 500, 502, 503, 504]);
 const circuits = new Map<Route, { failures: number; retryAt: number }>();
 const catalogs = new Map<
     Vendor,
@@ -81,7 +81,11 @@ async function verify(route: Route, key: string) {
         cached = { until: Date.now() + 60_000, prices: prices(vendor, key) };
         catalogs.set(vendor, cached);
     }
-    const live = (await cached.prices).get(route.model);
+    const directory = await cached.prices.catch((error) => {
+        if (catalogs.get(vendor) === cached) catalogs.delete(vendor);
+        throw error;
+    });
+    const live = directory.get(route.model);
     if (
         !live ||
         rates(route).some(
@@ -98,7 +102,7 @@ async function verify(route: Route, key: string) {
     return new Date(cached.until - 60_000).toISOString();
 }
 
-function failed(route: Route, reason: string) {
+function failed(route: Route, reason: AlertReason) {
     const failures = (circuits.get(route)?.failures ?? 0) + 1;
     if (failures >= 5 || reason === 'price unavailable')
         alertRoute(route, reason);
@@ -108,13 +112,15 @@ function failed(route: Route, reason: string) {
     });
 }
 
+const selecting = new WeakMap<object, Promise<void>>();
+
 // Only the platform's URLs, model IDs and credentials may reach this transport.
 // The SDK still handles normalization, tools, reasoning and structured output.
 export function gatewayFetch(
     offering: Offering,
     keyFor: (vendor: Vendor) => string,
 ): typeof fetch {
-    return async (_url, init) => {
+    const dispatch: typeof fetch = async (_url, init) => {
         if (typeof init?.body !== 'string')
             throw new Error('Expected a JSON completion request');
         const body = JSON.parse(init.body);
@@ -153,7 +159,8 @@ export function gatewayFetch(
                 circuit.retryAt = Date.now() + 60_000;
             const signal = init.signal ?? undefined;
             signal?.throwIfAborted();
-            const response = await runWithKodusPlatformLimiter(
+            const streamed = Promise.withResolvers<Response>();
+            const limited = runWithKodusPlatformLimiter(
                 { upstream, abortSignal: signal },
                 async () => {
                     let verifiedAt: string;
@@ -182,21 +189,24 @@ export function gatewayFetch(
                         );
                     } catch (err) {
                         signal?.throwIfAborted();
-                        if (
-                            !(err instanceof TypeError) &&
-                            !(
-                                err instanceof Error &&
-                                err.name === 'TimeoutError'
-                            )
-                        )
-                            throw err;
                         failed(route, 'transport');
-                        return null;
+                        // A network failure after dispatch cannot prove the call was free.
+                        throw new Error('Unconfirmed Kodus completion', {
+                            cause: err,
+                        });
                     }
-                    if (transient.has(reply.status)) {
-                        failed(route, String(reply.status));
+                    if (reply.status === 429) {
+                        failed(route, 'rate limited');
                         await reply.body?.cancel();
                         return null;
+                    }
+                    if (reply.status === 408 || reply.status >= 500) {
+                        failed(route, 'ambiguous response');
+                        await reply.body?.cancel();
+                        // A retryable SDK HTTP error could replay the paid request.
+                        throw new Error(
+                            'Unconfirmed Kodus completion HTTP ' + reply.status,
+                        );
                     }
                     circuits.delete(route);
                     // For non-streamed requests hold the shared concurrency permit until
@@ -213,11 +223,11 @@ export function gatewayFetch(
                         reply = measureStream(reply, started, record);
                     } else if (reply.ok && reply.body) {
                         const bytes = await reply.arrayBuffer();
-                        let outputTokens = 0;
+                        let outputTokens: number | undefined;
                         try {
-                            outputTokens =
-                                JSON.parse(new TextDecoder().decode(bytes))
-                                    ?.usage?.completion_tokens ?? 0;
+                            outputTokens = JSON.parse(
+                                new TextDecoder().decode(bytes),
+                            )?.usage?.completion_tokens;
                         } catch {
                             /* the SDK handles malformed responses */
                         }
@@ -240,10 +250,28 @@ export function gatewayFetch(
                         scope.receipt ??= receipt;
                         scope.requests++;
                     }
+                    if (reply.ok && body.stream && reply.body) {
+                        // Return headers immediately, but keep the permit until EOF,
+                        // cancellation or failure. pipeTo forwards errors to the reader.
+                        const bridge = new TransformStream<
+                            Uint8Array,
+                            Uint8Array
+                        >();
+                        streamed.resolve(
+                            new Response(bridge.readable, {
+                                status: reply.status,
+                                headers: reply.headers,
+                            }),
+                        );
+                        await reply.body.pipeTo(bridge.writable, { signal });
+                    }
                     return reply;
                 },
                 'kodus-gateway',
             );
+            const response = body.stream
+                ? await Promise.race([limited, streamed.promise])
+                : await limited;
             if (response) return response;
         }
         // A plain error prevents the SDK from retrying both upstreams again.
@@ -251,6 +279,29 @@ export function gatewayFetch(
             'No available Kodus route within the verified price limit for ' +
                 offering.id,
         );
+    };
+    return async (url, init) => {
+        const scope = kodusCall.getStore();
+        if (!scope) return dispatch(url, init);
+        // Only the first dispatch selects a tariff. Waiters recheck the pin
+        // after a failed leader rather than racing to choose a replacement.
+        while (!scope.receipt) {
+            init?.signal?.throwIfAborted();
+            const pending = selecting.get(scope);
+            if (pending) {
+                await pending;
+                continue;
+            }
+            const lock = Promise.withResolvers<void>();
+            selecting.set(scope, lock.promise);
+            try {
+                return await dispatch(url, init);
+            } finally {
+                selecting.delete(scope);
+                lock.resolve();
+            }
+        }
+        return dispatch(url, init);
     };
 }
 

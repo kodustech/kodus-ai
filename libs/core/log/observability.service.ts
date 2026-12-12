@@ -496,11 +496,12 @@ export class ObservabilityService
                 ...(scope.firstTokenMs != null && {
                     kodusFirstTokenMs: scope.firstTokenMs,
                 }),
-                ...(scope.durationMs > 0 && {
-                    kodusOutputTokensPerSecond: Math.round(
-                        ((usage.outputTokens ?? 0) * 1000) / scope.durationMs,
-                    ),
-                }),
+                ...(scope.durationMs > 0 &&
+                    usage.outputTokens != null && {
+                        kodusOutputTokensPerSecond: Math.round(
+                            (usage.outputTokens * 1000) / scope.durationMs,
+                        ),
+                    }),
             }),
             ...buildUsageSpanAttributes({
                 runName: params.runName,
