@@ -9,7 +9,13 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { usesNamedApprovalPolicies } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { BasePipelineStage } from '@libs/core/infrastructure/pipeline/abstracts/base-stage.abstract';
 import { StageVisibility } from '@libs/core/infrastructure/pipeline/enums/stage-visibility.enum';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import {
+    AUTOMATION_EXECUTION_SERVICE_TOKEN,
+    IAutomationExecutionService,
+} from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
+import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
+import { AutomationType } from '@libs/automation/domain/automation/enum/automation-type';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { createLogger } from '@libs/core/log/logger';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -45,18 +51,6 @@ type ApprovalAttempt = {
     unconfirmed?: Exclude<UnconfirmedApproval, 'unknown'>;
 };
 
-/**
- * Kody's own earlier decision on this PR was an approval, so its comment says
- * approved and the approval on the PR is the one it made. An approval that a
- * person gave, or that outlived a later hold note, is not Kody's to claim.
- */
-function previousRunApproved(context: CodeReviewPipelineContext): boolean {
-    return (
-        currentApprovalDecision(context.pipelineMetadata?.lastExecution)
-            ?.kind === 'approve'
-    );
-}
-
 @Injectable()
 export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPipelineContext> {
     readonly stageName = 'RequestChangesOrApproveStage';
@@ -75,8 +69,68 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         private readonly ownChangeRequest: OwnChangeRequestService,
         @Inject(PULL_REQUESTS_SERVICE_TOKEN)
         private readonly pullRequests?: IPullRequestsService,
+        @Optional()
+        @Inject(AUTOMATION_EXECUTION_SERVICE_TOKEN)
+        private readonly executions?: IAutomationExecutionService,
     ) {
         super();
+    }
+
+    /**
+     * Kody's own earlier decision on this PR was an approval, so its comment
+     * says approved and the approval on the PR is the one it made. An approval
+     * that a person gave, or that outlived a later hold note, is not Kody's to
+     * claim.
+     *
+     * The decision is the newest finished run's that recorded one, whatever its
+     * status: a partial run approves and edits the note too, while
+     * `lastExecution` is only the newest SUCCESS. A skipped run with no decision
+     * is passed over. Falls back to `lastExecution` when the lookup fails.
+     */
+    private async previousRunApproved(
+        context: CodeReviewPipelineContext,
+    ): Promise<boolean> {
+        const fromLastExecution = () =>
+            currentApprovalDecision(context.pipelineMetadata?.lastExecution)
+                ?.kind === 'approve';
+        if (!this.executions) return fromLastExecution();
+        try {
+            const { data } =
+                await this.executions.findPullRequestExecutionsByOrganizationAndTeam(
+                    {
+                        organizationAndTeamData: {
+                            organizationId:
+                                context.organizationAndTeamData.organizationId,
+                            teamId: context.organizationAndTeamData.teamId,
+                        },
+                        repositoryIds: [context.repository.id],
+                        automationType: AutomationType.AUTOMATION_CODE_REVIEW,
+                        pullRequestNumber: context.pullRequest.number,
+                        order: 'DESC',
+                        skip: 0,
+                        take: 10,
+                    },
+                );
+            const previous = data.find(
+                (run) =>
+                    run.status !== AutomationStatus.PENDING &&
+                    run.status !== AutomationStatus.IN_PROGRESS &&
+                    (run.dataExecution?.approvalRecheck ||
+                        run.dataExecution?.approvalDecision),
+            );
+            return previous
+                ? currentApprovalDecision(previous.dataExecution)?.kind ===
+                      'approve'
+                : fromLastExecution();
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not read the previous approval decision; using the last successful run',
+                context: this.stageName,
+                error,
+            });
+            return fromLastExecution();
+        }
     }
 
     protected async executeStage(
@@ -303,15 +357,15 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         if (!approved && context.approvalDecision?.kind === 'approve') {
             const reason =
                 UNCONFIRMED_APPROVAL_REASON[unconfirmed ?? 'unknown'];
+            const alreadyApproved =
+                unconfirmed === 'already-approved' &&
+                (await this.previousRunApproved(context));
             context = this.updateContext(context, (draft) => {
                 draft.approvalDecision = {
                     ...context.approvalDecision,
                     kind: 'hold',
                     reason,
-                    ...(unconfirmed === 'already-approved' &&
-                        previousRunApproved(context) && {
-                            alreadyApproved: true as const,
-                        }),
+                    ...(alreadyApproved && { alreadyApproved: true as const }),
                 };
             });
             try {

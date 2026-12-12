@@ -1,3 +1,4 @@
+import { AUTOMATION_EXECUTION_SERVICE_TOKEN } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
 import { PULL_REQUESTS_SERVICE_TOKEN } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { frozenContext } from '../../../../test/fixtures/frozen-pipeline-context';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -69,9 +70,18 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
         }) as CodeReviewPipelineContext;
 
     let hostApproved: boolean;
+    // Newest first, as the repository returns them.
+    let runs: Array<{ status: string; dataExecution: any }>;
+    let executions: { findPullRequestExecutionsByOrganizationAndTeam: jest.Mock };
 
     beforeEach(async () => {
         hostApproved = false;
+        runs = [];
+        executions = {
+            findPullRequestExecutionsByOrganizationAndTeam: jest
+                .fn()
+                .mockImplementation(async () => ({ data: runs })),
+        };
         codeManagement = {
             getPullRequest: jest.fn().mockResolvedValue({
                 head: { sha: 'head' },
@@ -122,6 +132,10 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
                 {
                     provide: PrAuthorRecipientResolver,
                     useValue: prAuthorResolver,
+                },
+                {
+                    provide: AUTOMATION_EXECUTION_SERVICE_TOKEN,
+                    useValue: executions,
                 },
             ],
         }).compile();
@@ -333,6 +347,78 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
         );
         expect(result.approvalDecision.kind).toBe('hold');
         expect(result.approvalDecision.alreadyApproved).toBeUndefined();
+    });
+
+    describe('the previous decision comes from the newest finished run that recorded one', () => {
+        const run = (status: string, decision?: Record<string, unknown>) => ({
+            status,
+            dataExecution: decision
+                ? { approvalDecision: { reason: 'Earlier.', ...decision } }
+                : {},
+        });
+        const alreadyApproved = async (lastExecution: any) => {
+            codeManagement.getReviewStatusByPullRequest.mockResolvedValue(
+                PullRequestReviewState.APPROVED,
+            );
+            const result = await (stage as any).executeStage(
+                namedContext({
+                    // lastExecution is only the newest SUCCESS, flattened.
+                    pipelineMetadata: { lastExecution },
+                }),
+            );
+            return result.approvalDecision.alreadyApproved;
+        };
+
+        it('counts an approval made in a partial run', async () => {
+            runs = [
+                run('partial_error', { kind: 'approve' }),
+                run('success', { kind: 'hold' }),
+            ];
+            // The SUCCESS behind it was a hold: lastExecution alone says no.
+            expect(
+                await alreadyApproved({ uuid: 's', ...runs[1].dataExecution }),
+            ).toBe(true);
+        });
+
+        it("does not claim an approval a partial run's hold note outlived", async () => {
+            runs = [
+                run('partial_error', { kind: 'out-of-scope' }),
+                run('success', { kind: 'approve' }),
+            ];
+            // lastExecution is the SUCCESS approve behind the partial hold.
+            expect(
+                await alreadyApproved({ uuid: 's', ...runs[1].dataExecution }),
+            ).toBeUndefined();
+        });
+
+        it('passes over a skipped run that decided nothing', async () => {
+            runs = [run('skipped'), run('success', { kind: 'approve' })];
+            expect(
+                await alreadyApproved({ uuid: 's', ...runs[1].dataExecution }),
+            ).toBe(true);
+        });
+
+        it('never reads a run still in progress', async () => {
+            runs = [
+                run('in_progress', { kind: 'hold' }),
+                run('success', { kind: 'approve' }),
+            ];
+            expect(
+                await alreadyApproved({ uuid: 's', ...runs[1].dataExecution }),
+            ).toBe(true);
+        });
+
+        it('falls back to the last successful run when the lookup fails', async () => {
+            executions.findPullRequestExecutionsByOrganizationAndTeam.mockRejectedValue(
+                new Error('db down'),
+            );
+            expect(
+                await alreadyApproved({
+                    uuid: 's',
+                    approvalDecision: { kind: 'approve', reason: 'x' },
+                }),
+            ).toBe(true);
+        });
     });
 
     it('does not say the PR changed when its current state cannot be read', async () => {
