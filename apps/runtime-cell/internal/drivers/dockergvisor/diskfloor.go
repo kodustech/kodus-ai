@@ -227,6 +227,7 @@ func (d *Driver) dropBakeImages(ctx context.Context) int {
 			continue // still loading, or already given up on
 		}
 		if err := d.d.RemoveImage(ctx, ref); err != nil {
+			d.kept.removalFailed(ref)
 			d.log().Warn("bake.image.drop_failed", "image", ref, "err", err)
 			continue
 		}

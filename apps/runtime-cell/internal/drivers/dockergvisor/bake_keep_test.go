@@ -383,3 +383,26 @@ func TestReclaimDiskDropsIdleBakeImagesOnlyUnderTheMargin(t *testing.T) {
 		docker.mu.Unlock()
 	}
 }
+
+func TestFailedRemovalCanRetryWithoutLosingTheRebuildMarker(t *testing.T) {
+	var d Driver
+	const ref = "api:kept"
+	d.kept.begin("api", ref)
+	if d.kept.evict(ref) {
+		t.Fatal("evicted during load")
+	}
+	d.kept.finish(ref, false)
+	if !d.kept.evict(ref) || d.kept.evict(ref) {
+		t.Fatal("expected one removal in flight")
+	}
+	d.kept.removalFailed(ref)
+	if !d.keptFailed(ref) {
+		t.Fatal("lost the rebuild marker after a failed removal")
+	}
+	if !d.kept.evict(ref) || !d.keptFailed(ref) {
+		t.Fatal("retry must still allow a rebuild")
+	}
+	if d.kept.evict(ref) {
+		t.Fatal("retried without a failure")
+	}
+}
