@@ -10,7 +10,7 @@ import type { KeptCheckResults, StabilityHistory } from '../run/ports';
 import type { Claim, EnvironmentHealthInput, EnvironmentRuntime } from '@libs/runtime/environment';
 import { environmentHealthOf } from '@libs/runtime/environment';
 import type { RepoRef } from '@libs/runtime/protocol';
-import { type ClaimWorkspace, memberPullRequestAliasOf, type RunProjectionStore, runClaimWorkspace, type RuntimeRunRequested } from '@libs/runtime/run';
+import { type ClaimWorkspace, memberPullRequestAliasOf, type RunProjectionStore, runClaimWorkspace, type RuntimeRunRequested, withMemberTokens } from '@libs/runtime/run';
 import type { RuntimeMetrics } from '@libs/runtime/telemetry';
 
 import type { EvidenceStore } from '../../shared/evidence/file-evidence-store';
@@ -21,7 +21,8 @@ import { CanaryGuardedRunPlanClient, type RunPlanClient } from '../agent/http-ru
 import { RuntimeAgent } from '../agent/runtime-agent';
 import { CanaryGuardedLlmGateway, CanaryVault, HmacCanaryVault, isCanaryLeak } from '../canary/canary';
 import shopTurns from '../agent/fixtures/shop-orders.json';
-import { HubClient, HubEnvironmentClient } from '../env/hub-environment-runtime';
+import { HubClient, HubEnvironmentClient, type HubRunContext } from '../env/hub-environment-runtime';
+import type { RunRepoTokensClient } from '../agent/http-run-repo-tokens';
 import { resetTimeoutMs } from '../env/ready-check';
 import { IntentAuthor } from '../intent/intent-author';
 import { IntentClassifier } from '../intent/intent-classifier';
@@ -96,6 +97,8 @@ export interface RunDependenciesOptions {
     queueTimeoutMs?: number;
     /** RunDeps.exercisedLinesThresholdPercent (RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT). */
     exercisedLinesThresholdPercent?: number;
+    /** Fresh download tokens for a Run whose source ticket expired while it waited (run-repo-tokens.ts); absent: none are asked. */
+    runRepoTokens?: RunRepoTokensClient;
 }
 
 /** What an environment client is built for: one Run, or one setup (no Run). */
@@ -121,6 +124,8 @@ export interface EnvironmentContext {
     execRepository?: string;
     /** How long a round's machine.reset may take: the recipe's health wait, never under the default. */
     resetTimeoutMs?: number;
+    /** HubRunContext.refreshTokens: a Run's fresh tokens after an expired source ticket. */
+    refreshTokens?: HubRunContext['refreshTokens'];
 }
 
 /**
@@ -172,6 +177,7 @@ export function hubEnvironments(
             ...(health ? { health } : {}),
             ...(evidenceReads ? { evidenceReads } : {}),
             ...(sources ? { sources } : {}),
+            ...(ctx.refreshTokens ? { refreshTokens: ctx.refreshTokens } : {}),
         });
 }
 
@@ -256,6 +262,7 @@ export class RunDependenciesFactory implements RunDepsFactory {
             ...(workspace ? { workspace } : {}),
             ...(execRepository ? { execRepository } : {}),
             resetTimeoutMs: resetTimeoutMs(req.environment.ready),
+            ...(this.deps.runRepoTokens && req.runToken ? { refreshTokens: runTokenRefresher(this.deps.runRepoTokens, req, this.deps.log) } : {}),
         });
         this.requireRenewal(env);
         const renew = env.renew?.bind(env);
@@ -360,4 +367,24 @@ export class RunDependenciesFactory implements RunDepsFactory {
         }
         return released;
     }
+}
+
+/**
+ * The Run's fresh download tokens, asked of the product with its Run token when a source ticket expired before it was
+ * redeemed (the Run waited for room past the ticket's hour): the PR's repository's two, and every other repository's of a
+ * multi-repository Run, laid out as the client's context holds them. Null when none could be had (logged, never a token).
+ */
+export function runTokenRefresher(client: RunRepoTokensClient, req: RuntimeRunRequested, log?: RunLog): NonNullable<HubRunContext['refreshTokens']> {
+    return async () => {
+        const fresh = await client.refresh({ runId: req.runId, attempt: req.attempt, runToken: req.runToken });
+        if (fresh.status !== 'issued') {
+            log?.warn({ msg: 'run.source_tokens_unavailable', runId: req.runId, error: fresh.message });
+            return null;
+        }
+        log?.warn({ msg: 'run.source_ticket_expired', runId: req.runId, refreshed: true });
+        const { prRepoToken: _stale, ...rest } = req;
+        const next = withMemberTokens({ ...rest, repoToken: fresh.repoToken, prRepoToken: fresh.prRepoToken }, fresh);
+        const workspace = runClaimWorkspace(next);
+        return { sealedRepoToken: next.repoToken, sealedPrRepoToken: fresh.prRepoToken, ...(workspace ? { workspace } : {}) };
+    };
 }

@@ -439,10 +439,7 @@ export class RuntimeRunRequestBuilder {
         prNumber: number;
         fork: boolean;
     }): Promise<Pick<RuntimeRunRequested, 'repoToken' | 'prRepoToken' | 'runToken'>> {
-        this.ensureTokenConfig();
-        const repo = { organizationId: input.organizationId, teamId: input.teamId, repositoryId: input.repositoryId, repositoryName: input.repositoryName };
-        // One per side: each claim revokes the token it fetched with.
-        const [repoToken, prRepoToken] = await Promise.all([this.repoTokens.issue(repo), this.repoTokens.issue(repo)]);
+        const { repoToken, prRepoToken } = await this.mintRepoTokens(input);
         const runToken = signRunToken(
             {
                 runId: input.runId,
@@ -457,11 +454,20 @@ export class RuntimeRunRequestBuilder {
             },
             this.config.runTokenSecret!,
         );
-        return {
-            repoToken: sealForRuntime(this.config, repoToken, input.runId),
-            prRepoToken: sealForRuntime(this.config, prRepoToken, input.runId),
-            runToken: sealForRuntime(this.config, runToken, input.runId),
-        };
+        return { repoToken, prRepoToken, runToken: sealForRuntime(this.config, runToken, input.runId) };
+    }
+
+    /**
+     * A fresh download token per side of the Run's repository, sealed for its
+     * runId: a fork approval, and a Run whose own expired while it waited for
+     * room on a cell (POST /internal/runtime/run-repo-tokens).
+     */
+    async mintRepoTokens(input: { organizationId: string; teamId: string; repositoryId: string; repositoryName: string; runId: string }): Promise<{ repoToken: string; prRepoToken: string }> {
+        this.ensureTokenConfig();
+        const repo = { organizationId: input.organizationId, teamId: input.teamId, repositoryId: input.repositoryId, repositoryName: input.repositoryName };
+        // One per side: each claim revokes the token it fetched with.
+        const [repoToken, prRepoToken] = await Promise.all([this.repoTokens.issue(repo), this.repoTokens.issue(repo)]);
+        return { repoToken: sealForRuntime(this.config, repoToken, input.runId), prRepoToken: sealForRuntime(this.config, prRepoToken, input.runId) };
     }
 
     /** A fork's code runs on a smaller LLM budget than the plan's per-Run one (ADR-030). */

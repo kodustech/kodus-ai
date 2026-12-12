@@ -286,7 +286,17 @@ export interface HubRunContext {
      * store or no product URL), such a claim is blocked source_unavailable.
      */
     sources?: SourceStager;
+    /**
+     * Fresh sealed tokens of a Run whose source ticket expired before it was redeemed (the product's 410: the Run waited
+     * for room past the ticket's hour), asked of the product with the Run token (run-repo-tokens.ts); the acquire then
+     * stages again with them. Null: none could be had, and the claim stays blocked source_expired. Absent: a setup (it
+     * asks for its own in boot-once.ts) or a client with no product to ask.
+     */
+    refreshTokens?: () => Promise<Pick<HubRunContext, 'sealedRepoToken' | 'sealedPrRepoToken' | 'workspace'> | null>;
 }
+
+/** How many times one Run's client asks for fresh tokens after an expired source ticket: once per side. */
+export const SOURCE_TOKEN_REFRESHES_MAX = 2;
 
 /**
  * Connected cells that may not take the claim now, as a blocked acquire
@@ -443,7 +453,8 @@ function workspaceTokenMissing(alias: string, side: string): Blocked {
 
 /**
  * A source ticket that could not be turned into a source object: nothing is sent, and the blocker says why (never the
- * ticket). `source_expired`: the product answered the ticket expired (410); a setup boots again with new tokens.
+ * ticket). `source_expired`: the product answered the ticket expired (410); a setup boots again with new tokens, and a
+ * Run's client stages again with new ones (refreshTokens) before it says so.
  */
 export function sourceUnavailable(repo: string, why: string, member = repo !== SOURCE_PRIMARY, signature: SourceFailureSignature = 'source_unavailable'): Blocked {
     const blocker: Blocker = {
@@ -500,8 +511,24 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
     constructor(
         private readonly hub: HubClient,
         private readonly secrets: SecretOpener,
-        private readonly run: HubRunContext,
+        private run: HubRunContext,
     ) {}
+
+    /** How many times this client asked for fresh tokens (refreshTokens). */
+    private refreshes = 0;
+
+    /**
+     * A source ticket the product refused as expired, and fresh tokens had: true, and the next staging uses them. Each
+     * call mints new tokens, so a client asks at most SOURCE_TOKEN_REFRESHES_MAX times.
+     */
+    private async refreshedAfterExpiry(blocked: Blocked): Promise<boolean> {
+        if (blocked.blockers[0]?.signature !== 'source_expired' || !this.run.refreshTokens || this.refreshes >= SOURCE_TOKEN_REFRESHES_MAX) return false;
+        this.refreshes++;
+        const fresh = await this.run.refreshTokens().catch(() => null);
+        if (!fresh) return false;
+        this.run = { ...this.run, ...fresh };
+        return true;
+    }
 
     private get tenant() {
         return { organizationId: this.run.organizationId, ...(this.run.runId !== undefined ? { runId: this.run.runId } : { runId: null }) };
@@ -529,12 +556,15 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         if (checked && 'status' in checked) return checked;
         const admission = checked as AdmissionCheck | undefined;
         // The sources first (fetchOf): staging may take minutes, and no cell slot or admission is held meanwhile.
-        const fetch = await this.fetchOf(req, true);
+        let fetch = await this.fetchOf(req, true);
+        // A ticket that expired while the Run waited for room: new tokens, and staged again (nothing was sent to a cell).
+        if ('status' in fetch && (await this.refreshedAfterExpiry(fetch))) fetch = await this.fetchOf(req, true);
         if ('status' in fetch) return fetch;
         const out = await this.sendTimed(req, admission, fetch, readyBy);
         // A link no cell can take (a fleet older than linkSource): the same claim again, its sources staged for the hub.
         if (!needsLinkSource(fetch) || !isBlocked(out) || !out.blockers.some((b) => b.signature === LINK_SOURCE_REFUSED)) return out;
-        const staged = await this.fetchOf(req, false);
+        let staged = await this.fetchOf(req, false);
+        if ('status' in staged && (await this.refreshedAfterExpiry(staged))) staged = await this.fetchOf(req, false);
         if ('status' in staged) return staged;
         return this.sendTimed(req, admission, staged, readyBy);
     }

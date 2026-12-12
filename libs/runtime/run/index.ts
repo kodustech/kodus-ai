@@ -11,6 +11,7 @@ export * from './recipe';
 export * from './reproduction';
 export * from './sealed-secret';
 export * from './adapters/file-run-stream.store';
+export * from './run-repo-tokens';
 export * from './setup-repo-tokens';
 export * from './pr-title';
 export * from './suite-publish';
