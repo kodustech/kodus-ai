@@ -175,9 +175,9 @@ func (r *diskReclaim) wait() { r.running.Wait() }
 // states, between the two in D7, do not exist yet.) It runs on the sweep, off
 // every build's path, and as a rung of the disk watchdog's ladder. Below the
 // margin (diskShort) it also drops the template's tarballs of images Docker
-// loaded and, on a host bound to one org, the bakes no claim holds: a build
+// loaded and, on a host bound to one org, the bake image tags: a build
 // that fills the disk is stopped by the watchdog, not by the admission check,
-// so the bakes have to go here too (dev 2026-12-11: a lockfile change filled
+// so the images have to go here too (dev 2026-12-11: a lockfile change filled
 // the disk mid-build beside 26 GB of the template's bake).
 func (d *Driver) ReclaimDisk() error {
 	err := errors.Join(d.caches.Sweep(), d.evictCaches(), d.states.Evict())

@@ -63,15 +63,15 @@ describe("a shard's share of the queue", () => {
         await measured(w);
         const out = await w.engine.run(request(), w.inputs(sixteen));
         expect(Object.values(statusOf(out))).toEqual(Array(16).fill('passed'));
-        expect(commandsPerClaim(w).every((n) => n >= 2)).toBe(true);
-        expect(Math.abs(w.stats.rows.get(`${ORG}|${ENV}|${PULL_START_KEY}`)!.p50Ms - 10_000)).toBeLessThanOrEqual(10_000);
+        expect(commandsPerClaim(w)).toEqual([2, 2]);
+        expect(w.stats.rows.get(`${ORG}|${ENV}|${PULL_START_KEY}`)!.p50Ms).toBe(15_000);
     });
 
     it('is taken in one pull once a later pull is known to start slowly', async () => {
         const w = world({ startMs: 10_000, specs: Object.fromEntries(sixteen.map((s) => [s, { ms: MIN }])) }, { queue: true });
         await measured(w, 3 * MIN);
         await w.engine.run(request(), w.inputs(sixteen));
-        expect(commandsPerClaim(w).every((n) => n === 1)).toBe(true);
+        expect(commandsPerClaim(w)).toEqual([1, 1]);
     });
 });
 

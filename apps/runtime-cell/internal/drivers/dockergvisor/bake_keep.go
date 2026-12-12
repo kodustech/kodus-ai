@@ -190,6 +190,30 @@ func (k *keptLoads) finish(ref string, failed bool) {
 	}
 }
 
+// Replace a completed load atomically. Readers may still hold the old record.
+func (k *keptLoads) evict(ref string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.by == nil {
+		k.by = map[string]*keptLoad{}
+	}
+	l := &keptLoad{done: make(chan struct{}), failed: true}
+	if old := k.by[ref]; old != nil {
+		select {
+		case <-old.done:
+			if old.failed {
+				return false
+			}
+			l.repo = old.repo
+		default:
+			return false
+		}
+	}
+	close(l.done)
+	k.by[ref] = l
+	return true
+}
+
 // keptUnready is whether ref is an image the cell is still loading or gave
 // up on: verifyGeneration does not hold a bake to it.
 func (d *Driver) keptUnready(ref string) bool {

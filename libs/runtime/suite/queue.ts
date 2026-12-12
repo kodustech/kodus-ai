@@ -108,3 +108,18 @@ export function splitAtCap(batchInOrder: readonly string[], reported: ReadonlySe
     if (!o.ordered) return { stuck: [], giveBack: left };
     return left.length === 0 ? { stuck: [], giveBack: [] } : { stuck: [left[0]], giveBack: left.slice(1) };
 }
+
+// A smaller plan can change whether a share splits. Try the largest plan first,
+// counting the same ordered batches the store would hand to its first hosts.
+export function queuePlan(entries: readonly Pick<QueueEntry, 'estMs'>[], wanted: number, totalMs: number | undefined, pullStartMs?: number) {
+    for (let shards = Math.max(1, Math.floor(wanted)); ; shards--) {
+        const pull = pullSize({ totalMs, shards, specCount: entries.length, ...(pullStartMs !== undefined ? { pullStartMs } : {}) });
+        let offset = 0;
+        let batches = 0;
+        while (offset < entries.length && batches < shards) {
+            offset += batchSize(entries.slice(offset, offset + pull.maxSpecs), pull);
+            batches++;
+        }
+        if (batches === shards || shards === 1) return { shards, pull };
+    }
+}

@@ -1,4 +1,4 @@
-import { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, QUEUE_MIN_PULL_MS, pullSize, queueEntries, splitAtCap } from './queue';
+import { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, QUEUE_MIN_PULL_MS, pullSize, queuePlan, queueEntries, splitAtCap } from './queue';
 
 const file = (path: string, sizeBytes = 100) => ({ path, sizeBytes });
 
@@ -125,4 +125,10 @@ describe('pullSize', () => {
     it('keeps the defaults with nothing stored', () => {
         expect(pullSize({ totalMs: undefined, shards: 4, specCount: 10 })).toEqual({ targetMs: QUEUE_BATCH_TARGET_MS, maxSpecs: QUEUE_BATCH_MAX_SPECS });
     });
+});
+
+it('fits hosts to the ordered pulls and recomputes the split when the share grows', () => {
+    const entries = Array.from({ length: 12 }, () => ({ estMs: 60_000 }));
+    expect(queuePlan(entries, 8, 720_000)).toEqual({ shards: 6, pull: { targetMs: 60_000, maxSpecs: 8 } });
+    expect(queuePlan(entries, 8, 720_000, 180_000)).toEqual({ shards: 4, pull: { targetMs: 180_000, maxSpecs: 8 } });
 });

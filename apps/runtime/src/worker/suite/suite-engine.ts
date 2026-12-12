@@ -29,8 +29,7 @@ import {
     parseMochawesome,
     perSpecOverheadMs,
     planReruns,
-    pullSize,
-    QUEUE_BATCH_TARGET_MS,
+    queuePlan,
     QUEUE_IDLE_POLL_MS,
     batchCapMs,
     splitAtCap,
@@ -699,12 +698,15 @@ export class SuiteEngine {
             ...(ctx.stats[SHARD_START_KEY] ? { startMs: ctx.stats[SHARD_START_KEY].p50Ms } : {}),
             ...(ctx.stats[SHARD_CLAIM_KEY] ? { claimMs: ctx.stats[SHARD_CLAIM_KEY].p50Ms } : {}),
             ...longestOf(estimateDurations(inputs.specs, ctx.stats)),
-            // The queue's pulls are sized only with a measured runner start (below): their floor bounds the shards that get work.
-            ...(this.d.queue && ctx.stats[SHARD_START_KEY] ? { pullMs: QUEUE_BATCH_TARGET_MS } : {}),
         });
-        const asked = hostsToAsk(wanted, headroom);
-        // Only a measured runner start makes a pull worth its share: without one, small pulls balance better and cost nothing more.
-        if (ctx.stats[SHARD_START_KEY]) ctx.pull = pullSize({ totalMs: estimateTotalMs(inputs.specs, ctx.stats), shards: asked, specCount: inputs.specs.length, ...(ctx.stats[PULL_START_KEY] ? { pullStartMs: ctx.stats[PULL_START_KEY].p50Ms } : {}) });
+        let asked = hostsToAsk(wanted, headroom);
+        // Coverage always claims one spec, so every planned shard can take work.
+        if (this.d.queue && ctx.stats[SHARD_START_KEY] && !this.collectsCoverage(ctx)) {
+            const entries = queueEntries({ specs: inputs.specs, stats: ctx.stats, failedBefore: inputs.order?.failedBefore ?? [], diffCoverage: inputs.order?.diffCoverage ?? {} });
+            const plan = queuePlan(entries, asked, estimateTotalMs(inputs.specs, ctx.stats), ctx.stats[PULL_START_KEY]?.p50Ms);
+            asked = plan.shards;
+            ctx.pull = plan.pull;
+        }
         const shards = Array.from({ length: asked }, (_, i) => i);
         const first = balanceSpecs(inputs.specs, ctx.stats, asked);
         await this.d.runs.savePlan(req.organizationId, req.suiteRunId, first.bins.map((b, i) => ({ shard: i, specs: b.specs })));

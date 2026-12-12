@@ -291,7 +291,7 @@ describe('the environment template step (agent37 profile, docs/runtime/host-prov
     });
 
     // dev 2026-12-11: a rebuild for a new cell base asked before the base's snapshot was ready and agent37 answered try_again.
-    it('records a passing provider error (try_again) as provider_transient, which the store backs off minutes, not half an hour', async () => {
+    it('records try_again as provider_transient and cleans up the host', async () => {
         const w = world();
         w.hosts.boot = async (req: { hostId: string; base: string; from?: string }) => {
             w.hosts.booted.push(req.hostId);

@@ -241,20 +241,17 @@ func TestUnderTheMarginAHostMadeFromATemplateDropsTheTarballsOfImagesItLoaded(t 
 	if _, err := os.Stat(other); err != nil {
 		t.Fatalf("the tarball of an image never loaded was removed: %v", err)
 	}
-	// Still short with the tarballs gone, on a host bound to one org: the bake no claim holds goes too (it used
-	// to stay, and on dev 2026-12-11 a pull request that changed its lockfile could not load its own image beside
-	// the template's 21 GB in Docker: cell_disk_full).
 	c, err := host.catalogFor(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, eligible, _ := c.Lookup(g.ID); eligible {
-		t.Fatalf("the idle bake %s stayed eligible under the margin", g.ID)
+	if _, eligible, _ := c.Lookup(g.ID); !eligible {
+		t.Fatalf("the idle bake %s lost eligibility under the margin", g.ID)
 	}
 	docker.mu.Lock()
 	defer docker.mu.Unlock()
 	for _, ref := range g.Images {
-		if docker.images[ref] {
+		if !host.keptFailed(ref) || docker.images[ref] {
 			t.Fatalf("the idle bake's image %s stayed in Docker under the margin", ref)
 		}
 	}
@@ -329,7 +326,7 @@ func TestABakeImageDroppedForTheDiskIsBuiltByTheNextClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.cfg.BakeAdoptOrg = bakeOrg
-	if d.dropHeldBakeImages(ctx) == 0 {
+	if d.dropBakeImages(ctx) == 0 {
 		t.Fatal("no bake image dropped")
 	}
 	ref := machine("claim-pr", bakeEnv)
@@ -343,10 +340,7 @@ func TestABakeImageDroppedForTheDiskIsBuiltByTheNextClaim(t *testing.T) {
 	}
 }
 
-// The disk watchdog's reclaim rung retires an idle bake under the margin, as the admission check does: a build that
-// fills the disk is stopped by the watchdog (dev 2026-12-11, a lockfile change beside the template's 26 GB bake). Above
-// the margin the sweep's ReclaimDisk keeps it.
-func TestReclaimDiskRetiresAnIdleBakeOnlyUnderTheMargin(t *testing.T) {
+func TestReclaimDiskDropsIdleBakeImagesOnlyUnderTheMargin(t *testing.T) {
 	for _, short := range []bool{false, true} {
 		d, docker := bakeDriver(t)
 		ctx := context.Background()
@@ -377,7 +371,7 @@ func TestReclaimDiskRetiresAnIdleBakeOnlyUnderTheMargin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, eligible, _ := c.Lookup(g.ID); eligible == short {
+		if _, eligible, _ := c.Lookup(g.ID); !eligible {
 			t.Fatalf("short %v: the bake eligible=%v after ReclaimDisk", short, eligible)
 		}
 		docker.mu.Lock()
