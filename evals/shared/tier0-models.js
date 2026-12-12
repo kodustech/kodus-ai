@@ -159,6 +159,7 @@ const TIER0 = {
     // authenticates with the Codex login, so the slot's key is a placeholder.
     'gpt-6.1-sol@sub': { provider: 'openai', doModel: 'gpt-6.1-sol', codexSubscription: true, keyEnvs: [], baseURL: 'http://127.0.0.1:18765/v1' },
     'gpt-6-luna@sub': { provider: 'openai', doModel: 'gpt-6-luna', codexSubscription: true, keyEnvs: [], baseURL: 'http://127.0.0.1:18765/v1' },
+    'gpt-6.3-astra@sub': { provider: 'openai', doModel: 'gpt-6.3-astra', codexSubscription: true, keyEnvs: [], baseURL: 'http://127.0.0.1:18765/v1' },
 
     // Scripted local model (evals/shared/fake-llm-server.js) for the wiring
     // smoke: an org's BYOK openai_compatible endpoint at 127.0.0.1.
