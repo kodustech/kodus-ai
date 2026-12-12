@@ -223,6 +223,49 @@ describe('CreateRepositoriesUseCase', () => {
         ).toHaveBeenCalledTimes(2);
     });
 
+    it('removes one ID across pages and guards the write with the full previous selection', async () => {
+        const persistedRepoIds = Array.from({ length: 5000 }, (_, id) => ({
+            id,
+        }));
+        const { useCase, codeManagementService } = build({ persistedRepoIds });
+        await useCase.execute(
+            { organizationId: 'org-1', teamId: 'team-1' },
+            '4998',
+        );
+        const save =
+            codeManagementService.createOrUpdateIntegrationConfig.mock
+                .calls[0][0];
+        expect(save.expectedRepositories).toEqual(persistedRepoIds);
+        expect(save.configValue).toEqual([
+            ...persistedRepoIds.slice(0, 4998),
+            persistedRepoIds[4999],
+        ]);
+    });
+    it.each(
+        [
+            [{ id: 'a' }],
+            [{ id: 'a' }, { id: 'a' }],
+            [{ id: 'b' }, { id: 'c' }],
+        ].map((persistedRepoIds) => ({ persistedRepoIds })),
+    )(
+        'rejects missing, ambiguous or last repositories: %j',
+        async ({ persistedRepoIds }) => {
+            const { useCase, codeManagementService } = build({
+                persistedRepoIds,
+            });
+            await expect(
+                useCase.execute(
+                    { organizationId: 'org-1', teamId: 'team-1' },
+                    'a',
+                ),
+            ).rejects.toThrow(
+                'Repository selection changed. Reload and try again.',
+            );
+            expect(
+                codeManagementService.createOrUpdateIntegrationConfig,
+            ).not.toHaveBeenCalled();
+        },
+    );
     describe('when the team reviews all repositories', () => {
         it('rejects a save that would remove a repository', async () => {
             const { useCase, codeManagementService } = build({

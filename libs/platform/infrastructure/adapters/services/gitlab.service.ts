@@ -1350,6 +1350,9 @@ export class GitlabService implements Omit<
                 platform: PlatformType.GITLAB,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new BadRequestException('Git connection no longer available.');
+            }
             if (!integration) {
                 return;
             }
@@ -1360,6 +1363,9 @@ export class GitlabService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // Deliberately not awaited (webhook creation must not block the

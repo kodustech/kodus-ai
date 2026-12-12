@@ -172,12 +172,25 @@ export class IntegrationConfigService implements IIntegrationConfigService {
         return this.integrationConfigRepository.delete(uuid);
     }
 
+    replaceRepositoriesIfUnchanged(
+        uuid: string,
+        expected: unknown[],
+        next: unknown[],
+    ) {
+        return this.integrationConfigRepository.replaceRepositoriesIfUnchanged(
+            uuid,
+            expected,
+            next,
+        );
+    }
+
     async createOrUpdateConfig(
         integrationConfigKey: IntegrationConfigKey,
         payload: any,
         integrationId: any,
         organizationAndTeamData: OrganizationAndTeamData,
         type?: 'replace' | 'append',
+        expectedRepositories?: unknown[],
     ): Promise<IntegrationConfigEntity> {
         try {
             if (!integrationId) {
@@ -189,6 +202,28 @@ export class IntegrationConfigService implements IIntegrationConfigService {
                 team: { uuid: organizationAndTeamData.teamId },
                 configKey: integrationConfigKey,
             });
+
+            if (expectedRepositories) {
+                if (
+                    integrationConfigKey !==
+                        IntegrationConfigKey.REPOSITORIES ||
+                    !integrationConfig?.uuid ||
+                    !(await this.replaceRepositoriesIfUnchanged(
+                        integrationConfig.uuid,
+                        expectedRepositories,
+                        payload,
+                    ))
+                ) {
+                    throw new BadRequestException(
+                        'Repository selection changed. Reload and try again.',
+                    );
+                }
+                return IntegrationConfigEntity.create({
+                    uuid: integrationConfig.uuid,
+                    configKey: integrationConfigKey,
+                    configValue: payload,
+                });
+            }
 
             // Implementing append logic for repositories
             if (

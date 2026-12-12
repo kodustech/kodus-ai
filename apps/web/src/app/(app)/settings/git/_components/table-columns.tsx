@@ -15,12 +15,9 @@ import {
 import { magicModal } from "@components/ui/magic-modal";
 import { toast } from "@components/ui/toaster/use-toast";
 import { useReactQueryInvalidateQueries } from "@hooks/use-invalidate-queries";
-import { createOrUpdateRepositories } from "@services/codeManagement/fetch";
+import { removeRepository } from "@services/codeManagement/fetch";
 import { INTEGRATION_CONFIG } from "@services/integrations/integrationConfig";
-import {
-    getIntegrationConfig,
-    type RepositoryRow,
-} from "@services/integrations/integrationConfig/fetch";
+import { type RepositoryRow } from "@services/integrations/integrationConfig/fetch";
 import { PARAMETERS_PATHS } from "@services/parameters";
 import { updateCodeReviewParameterRepositories } from "@services/parameters/fetch";
 import { ParametersConfigKey } from "@services/parameters/types";
@@ -33,20 +30,6 @@ import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side"
 
 import { DeleteModal } from "./_modals/remove-repository-modal";
 
-// Replace takes the complete selection, even when only one search hit is visible.
-export function remainingRepositories<
-    T extends { id: string; connectionId?: string },
->(all: T[], target: { id: string; connectionId?: string }) {
-    const remaining = all.filter((r) => r.id !== target.id);
-    if (
-        !remaining.length ||
-        remaining.length !== all.length - 1 ||
-        all.some((r) => r.connectionId !== target.connectionId)
-    ) {
-        throw new Error("Repository selection changed. Reload and try again.");
-    }
-    return remaining;
-}
 export const createColumns = (
     repositoryCount: number,
 ): DataTableColumnDef<RepositoryRow>[] => [
@@ -85,20 +68,18 @@ export const createColumns = (
 
             const saveSelectedRepositoriesAction = async () => {
                 const { connectionId, id } = row.original;
-                const all = await getIntegrationConfig({
-                    teamId,
-                    connectionId,
-                });
-                const repositoriesWithoutThisOne = remainingRepositories(all, {
-                    id,
-                    connectionId,
-                });
-                await createOrUpdateRepositories(
-                    repositoriesWithoutThisOne,
-                    teamId,
-                    "replace",
-                    connectionId ? { connectionId } : undefined,
-                );
+                try {
+                    if (!connectionId) throw new Error("Missing connection");
+                    await removeRepository(teamId, connectionId, id);
+                } catch {
+                    toast({
+                        variant: "danger",
+                        title: "Could not remove repository",
+                        description:
+                            "Reload the page to check the current selection and try again.",
+                    });
+                    return;
+                }
 
                 await updateCodeReviewParameterRepositories(teamId);
 

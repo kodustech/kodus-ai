@@ -3568,6 +3568,7 @@ export class BitbucketDataCenterService implements Omit<
          * of against each partially-persisted chunk.
          */
         deferWebhooks?: boolean;
+        expectedRepositories?: unknown[];
     }): Promise<void> {
         try {
             const integration = await this.integrationService.findOne({
@@ -3579,6 +3580,9 @@ export class BitbucketDataCenterService implements Omit<
                 platform: PlatformType.BITBUCKET,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new BadRequestException('Git connection no longer available.');
+            }
             if (!integration) return;
 
             await this.integrationConfigService.createOrUpdateConfig(
@@ -3587,6 +3591,9 @@ export class BitbucketDataCenterService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // If repositories are updated, ensure webhooks are generated for

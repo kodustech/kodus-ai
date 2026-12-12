@@ -1372,6 +1372,7 @@ export class ForgejoService implements Omit<
          * of against each partially-persisted chunk.
          */
         deferWebhooks?: boolean;
+        expectedRepositories?: unknown[];
     }): Promise<any> {
         try {
             const integration = await this.integrationService.findOne({
@@ -1383,6 +1384,9 @@ export class ForgejoService implements Omit<
                 platform: PlatformType.FORGEJO,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new BadRequestException('Git connection no longer available.');
+            }
             if (!integration) {
                 return;
             }
@@ -1393,6 +1397,9 @@ export class ForgejoService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // Skipped for an intermediate chunk of a chunked save: the

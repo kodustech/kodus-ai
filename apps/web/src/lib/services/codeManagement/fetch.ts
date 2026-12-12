@@ -35,6 +35,17 @@ export const getRepositories = async (
     return data;
 };
 
+export const removeRepository = (
+    teamId: string,
+    connectionId: string,
+    repositoryId: string,
+) =>
+    axiosAuthorized.post(CODE_MANAGEMENT_API_PATHS.REMOVE_REPOSITORY, {
+        teamId,
+        connectionId,
+        repositoryId,
+    });
+
 export const createOrUpdateRepositories = (
     repositories: Repository[],
     teamId: string,

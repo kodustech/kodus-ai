@@ -33,6 +33,25 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
         private readonly integrationConfigRepository: Repository<IntegrationConfigModel>,
     ) {}
 
+    async replaceRepositoriesIfUnchanged(
+        uuid: string,
+        expected: unknown[],
+        next: unknown[],
+    ): Promise<boolean> {
+        // JSONB equality checks the complete selection in the same UPDATE.
+        const result = await this.integrationConfigRepository.update(
+            {
+                uuid,
+                configKey: IntegrationConfigKey.REPOSITORIES,
+                configValue: Raw(
+                    (alias) => `${alias} = CAST(:expected AS jsonb)`,
+                    { expected: JSON.stringify(expected) },
+                ),
+            },
+            { configValue: next },
+        );
+        return result.affected === 1;
+    }
     async savePrivateChannel(params: {
         integrationId: string;
         channelId: string;

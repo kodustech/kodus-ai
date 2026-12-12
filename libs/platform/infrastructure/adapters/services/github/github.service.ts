@@ -602,6 +602,9 @@ export class GithubService
                 platform: PlatformType.GITHUB,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new BadRequestException('Git connection no longer available.');
+            }
             if (!integration) {
                 return;
             }
@@ -638,6 +641,9 @@ export class GithubService
                     integration?.uuid,
                     params.organizationAndTeamData,
                     params.type,
+                    ...(params.expectedRepositories
+                        ? [params.expectedRepositories]
+                        : []),
                 );
 
             if (params.configKey === IntegrationConfigKey.REPOSITORIES) {

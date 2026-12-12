@@ -263,6 +263,45 @@ export class CodeManagementController {
         return this.createRepositoriesUseCase.execute(body);
     }
 
+    @Post('/repositories/remove')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Delete,
+            resource: ResourceType.GitSettings,
+        }),
+    )
+    @ApiOperation({ summary: 'Remove one repository from a manual selection' })
+    public async removeRepository(
+        @Body()
+        body: {
+            teamId: string;
+            connectionId: string;
+            repositoryId: string | number;
+        },
+    ) {
+        if (
+            typeof body?.teamId !== 'string' ||
+            !body.teamId ||
+            typeof body.connectionId !== 'string' ||
+            !body.connectionId ||
+            !['string', 'number'].includes(typeof body.repositoryId) ||
+            !String(body.repositoryId).trim()
+        ) {
+            throw new BadRequestException(
+                'Team, connection and repository are required.',
+            );
+        }
+        const connectionId = await this.memberListConnection(body.connectionId);
+        const result = await this.createRepositoriesUseCase.execute(
+            { teamId: body.teamId, connectionId },
+            String(body.repositoryId),
+        );
+        if (!result.status) throw new BadRequestException(result.message);
+        return result;
+    }
+
     @Get('/repository-selection')
     @UseGuards(PolicyGuard)
     @AppliesConnectionScope()

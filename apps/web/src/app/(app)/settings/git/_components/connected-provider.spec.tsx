@@ -8,7 +8,6 @@ import { AuthMode } from "src/core/types";
 import { GitConnectedProvider } from "./connected-provider";
 import { packRepositories } from "./repository-index";
 import { GitRepositoriesTable } from "./table";
-import { remainingRepositories } from "./table-columns";
 
 const mockRefresh = jest.fn();
 
@@ -263,19 +262,5 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         });
         expect(screen.getByText("service-2793")).toBeInTheDocument();
         expect(screen.getByText("1 of 5000")).toBeInTheDocument();
-    });
-    it("keeps off-page repositories and rejects stale, mixed or empty replacements", () => {
-        const repos = Array.from({ length: 60 }, (_, i) => makeRepo(i));
-        expect(remainingRepositories(repos, repos[40])).toEqual([
-            ...repos.slice(0, 40),
-            ...repos.slice(41),
-        ]);
-        for (const all of [
-            [repos[40]],
-            repos.slice(0, 3),
-            [...repos, repos[40]],
-            [...repos, { ...makeRepo(70), connectionId: "other" }],
-        ])
-            expect(() => remainingRepositories(all, repos[40])).toThrow();
     });
 });
