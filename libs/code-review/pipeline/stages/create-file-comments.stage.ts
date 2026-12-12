@@ -14,6 +14,7 @@ import {
     calculateCommentStartLine,
 } from '@libs/common/utils/comment-builder.utils';
 import { resolveAddedLineAnchor } from '@libs/common/utils/resolve-added-line-anchor';
+import { resolveGitlabRange } from '@libs/common/utils/gitlab-line-range';
 import { PlatformType } from '@libs/core/domain/enums';
 import {
     CodeReviewConfig,
@@ -451,6 +452,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             for (const suggestion of candidateSuggestions) {
                 let startLine = calculateCommentStartLine(suggestion);
                 let line = calculateCommentEndLine(suggestion);
+                let gitlabRange: Comment['gitlabRange'];
 
                 if (isGitlab && typeof line === 'number') {
                     const patch = patchByFile.get(suggestion.relevantFile);
@@ -489,6 +491,13 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
 
                         startLine = anchor.startLine;
                         line = anchor.line;
+                        // The note cannot be pinned to the defect when the
+                        // range's ends are all GitLab takes, so it highlights
+                        // the range, as GitHub and Azure do.
+                        gitlabRange = resolveGitlabRange(patch, {
+                            startLine,
+                            line,
+                        });
                     }
                 }
 
@@ -506,6 +515,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                     line,
                     side: 'RIGHT',
                     suggestion,
+                    ...(gitlabRange && { gitlabRange }),
                 });
             }
 

@@ -352,4 +352,81 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
             'odd',
         ]);
     });
+
+    describe('GitLab range highlight (#2157)', () => {
+        const patch = [
+            '@@ -4,8 +4,11 @@',
+            ' [*]',
+            ' indent_style = space',
+            ' indent_size = 4',
+            '-end_of_line = lf',
+            ' charset = utf-8',
+            '+max_line_length = 100',
+            '+# added 1',
+            '+# added 2',
+            '+# added 3',
+            ' trim_trailing_whitespace = true',
+        ].join('\n');
+
+        const postedFor = async (
+            platformType: string,
+            lines: { relevantLinesStart: number; relevantLinesEnd: number },
+        ) => {
+            const createLineComments = jest
+                .fn()
+                .mockResolvedValue({
+                    lastAnalyzedCommit: null,
+                    commentResults: [],
+                });
+            mockCommentManagerService.createLineComments = createLineComments;
+
+            await (stage as any).createLineComments(
+                { organizationId: 'org-A', teamId: 'team-1' },
+                { number: 99 },
+                [{ id: 's1', relevantFile: '.editorconfig', ...lines }],
+                { id: 'repo-1', name: 'r' },
+                {},
+                null,
+                true,
+                undefined,
+                [],
+                [{ filename: '.editorconfig', patch }],
+                platformType,
+            );
+
+            return createLineComments.mock.calls[0][3][0];
+        };
+
+        it('hands GitLab the ends of the range, so the note highlights the defect inside it', async () => {
+            const comment = await postedFor('GITLAB', {
+                relevantLinesStart: 8,
+                relevantLinesEnd: 10,
+            });
+
+            expect(comment.start_line).toBe(8);
+            expect(comment.line).toBe(10);
+            expect(comment.gitlabRange).toEqual({
+                start: { line: 8, oldLine: 9, added: true },
+                end: { line: 10, oldLine: 9, added: true },
+            });
+        });
+
+        it('sends no range for a single line', async () => {
+            const comment = await postedFor('GITLAB', {
+                relevantLinesStart: 9,
+                relevantLinesEnd: 9,
+            });
+
+            expect(comment.gitlabRange).toBeUndefined();
+        });
+
+        it('leaves other providers without it', async () => {
+            const comment = await postedFor('GITHUB', {
+                relevantLinesStart: 8,
+                relevantLinesEnd: 10,
+            });
+
+            expect(comment.gitlabRange).toBeUndefined();
+        });
+    });
 });

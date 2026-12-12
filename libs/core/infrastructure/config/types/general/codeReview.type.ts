@@ -347,6 +347,15 @@ export type Comment = {
     start_line?: number | undefined;
     start_side?: string | undefined;
     suggestion?: CodeSuggestion;
+    /**
+     * GitLab only: where the ends of `start_line`..`line` sit in the diff, so
+     * the note highlights the range. Used only while `start_line` and `line`
+     * still match it (a retry that collapses the range drops it).
+     */
+    gitlabRange?: {
+        start: { line: number; oldLine: number; added: boolean };
+        end: { line: number; oldLine: number; added: boolean };
+    };
 };
 
 export type CommentResult = {

@@ -70,4 +70,51 @@ describe('GitlabService — createReviewComment anchor', () => {
 
         expect(position.newLine).toBe(25);
     });
+
+    describe('range highlight', () => {
+        const gitlabRange = {
+            start: { line: 26, oldLine: 20, added: true },
+            end: { line: 30, oldLine: 22, added: true },
+        };
+
+        it('sends the whole range so the defect inside it is highlighted', async () => {
+            const position = await post({
+                path: 'src/report.ts',
+                start_line: 26,
+                line: 30,
+                gitlabRange,
+            });
+
+            expect(position.newLine).toBe(30);
+            expect(position.lineRange).toEqual({
+                start: {
+                    lineCode: expect.stringMatching(/^[0-9a-f]{40}_20_26$/),
+                    newLine: 26,
+                    type: 'new',
+                },
+                end: {
+                    lineCode: expect.stringMatching(/^[0-9a-f]{40}_22_30$/),
+                    newLine: 30,
+                    type: 'new',
+                },
+            });
+        });
+
+        it('drops the range when a retry collapsed it to one line', async () => {
+            const position = await post({
+                path: 'src/report.ts',
+                start_line: 30,
+                line: 30,
+                gitlabRange,
+            });
+
+            expect(position.lineRange).toBeUndefined();
+        });
+
+        it('sends no range for a comment that never had one', async () => {
+            const position = await post({ path: 'src/report.ts', line: 30 });
+
+            expect(position.lineRange).toBeUndefined();
+        });
+    });
 });
