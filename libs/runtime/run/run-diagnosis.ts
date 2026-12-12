@@ -110,7 +110,12 @@ const hostReasonOf = (b: NonNullable<RunDiagnosisInput['bootFailure']>): Diagnos
 
 const phasesOf = (i: RunDiagnosisInput): RunDiagnosisPhases => {
     const out: RunDiagnosisPhases = {};
-    if (i.capacityWaitMs !== undefined) out.queueMs = i.capacityWaitMs;
+    // The queue is everything before the machines' clock starts: the worker's own Run queue and the wait for room. `bootingAt`
+    // is moved to the moment both sides had room (run-orchestrator.ts bootSides), so requested to bootingAt is the whole of it;
+    // `capacityWaitMs` alone left out the Run queue (dev QA 2026-12-11: 2 min shown for a 33 min wait the timeline showed).
+    const queued = i.bootingAt ? Date.parse(i.bootingAt) - Date.parse(i.requestedAt) : NaN;
+    if (Number.isFinite(queued) && queued >= 0) out.queueMs = Math.max(queued, i.capacityWaitMs ?? 0);
+    else if (i.capacityWaitMs !== undefined) out.queueMs = i.capacityWaitMs;
     const build = (['base', 'pr'] as const).reduce((s, side) => s + (i.bootTiming?.[side]?.buildMs ?? 0), 0);
     const booted = i.phaseMs ? i.phaseMs.boot + i.phaseMs.apply : undefined;
     if (build > 0) out.buildMs = build;

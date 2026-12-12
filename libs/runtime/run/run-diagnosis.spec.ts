@@ -13,6 +13,14 @@ describe('diagnoseRun', () => {
         expect(d.phases).toEqual({ queueMs: 60_000, hostBootMs: 110_000, buildMs: 190_000, proofMs: 240_000 });
     });
 
+    it("counts the Run's own queue before the wait for room in the queue phase, as the Run page's timeline does", () => {
+        // 30 min in the worker's Run queue, then 3 min waiting for room: bootingAt is the moment both sides had room.
+        const d = diagnoseRun(base({ capacityWaitMs: 180_000, bootingAt: '2026-01-01T00:33:00.000Z', endedAt: '2026-01-01T00:40:00.000Z' }));
+        expect(d.phases.queueMs).toBe(33 * 60_000);
+        // A Run that never booted keeps the wait it measured.
+        expect(diagnoseRun(base({ capacityWaitMs: 90_000 })).phases.queueMs).toBe(90_000);
+    });
+
     it('explains a partly tested Run that lacked a login and says how to fix it', () => {
         const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }] }));
         expect(d.cause).toBe('not_authenticated');
