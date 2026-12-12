@@ -382,8 +382,7 @@ export function runTokenRefresher(client: RunRepoTokensClient, req: RuntimeRunRe
             return null;
         }
         log?.warn({ msg: 'run.source_ticket_expired', runId: req.runId, refreshed: true });
-        const { prRepoToken: _stale, ...rest } = req;
-        const next = withMemberTokens({ ...rest, repoToken: fresh.repoToken, prRepoToken: fresh.prRepoToken }, fresh);
+        const next = withMemberTokens({ ...req, repoToken: fresh.repoToken, prRepoToken: fresh.prRepoToken }, fresh);
         const workspace = runClaimWorkspace(next);
         return { sealedRepoToken: next.repoToken, sealedPrRepoToken: fresh.prRepoToken, ...(workspace ? { workspace } : {}) };
     };

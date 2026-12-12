@@ -170,9 +170,16 @@ describe('HttpRecipeAuthorClient', () => {
             expect(JSON.parse(f.calls[0].init.body)).toEqual({ sha: SHA, last: failed });
         });
 
+        it('names a refusal in front of the product (no answer of its own) instead of "the product answered 403"', async () => {
+            const waf = answers([403, undefined]);
+            const out = await new HttpRecipeAuthorClient('http://api.test', { secrets, fetch: waf.fn }).author(req);
+            expect(out).toMatchObject({ status: 'unavailable', message: expect.stringMatching(/^the recipe author was refused before it reached the product \(HTTP 403/) });
+        });
+
         it('retries only once, and never without a `last` to drop', async () => {
-            const twice = answers([400, {}], [400, {}]);
-            expect(await new HttpRecipeAuthorClient('http://api.test', { secrets, fetch: twice.fn }).author({ ...req, last })).toEqual({ status: 'unavailable', code: 'llm_unavailable', message: 'the product answered 400' });
+            const nest = { statusCode: 400, message: 'Bad Request' };
+            const twice = answers([400, nest], [400, nest]);
+            expect(await new HttpRecipeAuthorClient('http://api.test', { secrets, fetch: twice.fn }).author({ ...req, last })).toEqual({ status: 'unavailable', code: 'llm_unavailable', message: 'the recipe author answered 400' });
             expect(twice.calls).toHaveLength(2);
             const plain = answers([400, {}]);
             expect(await new HttpRecipeAuthorClient('http://api.test', { secrets, fetch: plain.fn }).author(req)).toMatchObject({ status: 'unavailable' });

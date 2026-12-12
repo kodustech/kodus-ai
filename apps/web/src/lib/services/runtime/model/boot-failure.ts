@@ -28,7 +28,7 @@ export type BootFailureView = {
 };
 
 /** The refusals a Run waits on (no free host, the org's cap): a timed out Run shows them as its card. */
-const CAPACITY_SIGNATURES: ReadonlySet<string> = new Set(["no_capacity", "org_capacity"]);
+export const CAPACITY_SIGNATURES: ReadonlySet<string> = new Set(["no_capacity", "org_capacity"]);
 
 /** A Run that timed out waiting for a host carries the last refusal as its boot card. */
 export const timedOutForCapacity = (

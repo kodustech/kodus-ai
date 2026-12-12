@@ -33,7 +33,7 @@ describe('fresh download tokens for a Run whose source ticket expired', () => {
         const other = sealed('kst_fresh', 'run-2');
         expect(await answering(200, { repoToken: other, prRepoToken: other }).refresh(input)).toMatchObject({ status: 'unavailable', message: expect.stringContaining('do not open for this Run') });
         expect(await answering(409, {}).refresh(input)).toMatchObject({ status: 'unavailable', message: expect.stringContaining('finished') });
-        expect(await answering(429, { code: 'too_many_token_requests' }).refresh(input)).toMatchObject({ status: 'unavailable', message: 'the product answered 429' });
+        expect(await answering(429, { code: 'too_many_token_requests' }).refresh(input)).toMatchObject({ status: 'unavailable', message: 'the run token refresh answered 429' });
         expect(await answering(200, { repoToken: 'plain' }).refresh(input)).toMatchObject({ status: 'unavailable', message: expect.stringContaining('not a set of download tokens') });
     });
 

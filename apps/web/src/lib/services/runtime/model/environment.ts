@@ -7,6 +7,7 @@ import type {
 } from "../contracts";
 import { runStateLabel, setupStepLabel, type Tone } from "../labels";
 import { CELLS_SECTION_ID } from "./blockers";
+import { CAPACITY_SIGNATURES } from "./boot-failure";
 import { machineMinutesBlockerWords } from "./machine-minutes";
 
 // The status of an environment, as screens 2, 3 and 4 say it.
@@ -142,16 +143,16 @@ const NOT_A_SETUP_BOOT: ReadonlySet<string> = new Set([
  * after it. Nothing is booting yet; the steps say "boot" from the moment the
  * acquire was sent.
  */
-export const setupWaitsForMachine = (
-    setup:
-        | {
-              progress?: {
-                  phases?: ReadonlyArray<{ phase: string; state: string }>;
-              };
-          }
-        | undefined,
-) => {
-    const phases = setup?.progress?.phases;
+const setupWaitsForMachine = (env: {
+    state?: string;
+    setup?: {
+        progress?: {
+            phases?: ReadonlyArray<{ phase: string; state: string }>;
+        };
+    };
+}) => {
+    if (env.state !== "setting_up") return false;
+    const phases = env.setup?.progress?.phases;
     const last = phases?.[phases.length - 1];
     return last?.phase === "capacity" && last.state === "started";
 };
@@ -163,8 +164,7 @@ export const setupWaitsForMachine = (
 const machineWaitBlocker = (
     b: { kind: string; signature: string } | undefined,
 ) =>
-    b?.kind === "resources" &&
-    (b.signature === "no_capacity" || b.signature === "org_capacity");
+    b?.kind === "resources" && CAPACITY_SIGNATURES.has(b.signature);
 
 const NO_MACHINE_FREE =
     "Nothing booted and your repository is not the cause: no machine was free for the whole wait. Set up again when fewer setups and Runs are active.";
@@ -283,7 +283,7 @@ export const environmentStatus = (
                     tone: "info",
                     detail: "Waiting for another setup of this organization",
                 };
-            if (env.state === "setting_up" && setupWaitsForMachine(env.setup))
+            if (setupWaitsForMachine(env))
                 return {
                     label: "Waiting for a machine",
                     tone: "info",
@@ -445,19 +445,16 @@ const stepMs = (s: {
     startedAt: string;
     finishedAt?: string;
     capacityWaitMs?: number;
-}) =>
-    Math.max(
-        0,
-        (s.durationMs ??
-            (s.finishedAt
-                ? Math.max(
-                      0,
-                      Date.parse(s.finishedAt) - Date.parse(s.startedAt),
-                  ) || 0
-                : 0)) -
-            // The boot step's wait for a machine is no boot time (QA: "Boot 27 min 22 s" was 27 min of queue).
-            Math.max(0, s.capacityWaitMs ?? 0),
-    );
+}) => {
+    const raw =
+        s.durationMs ??
+        (s.finishedAt
+            ? Math.max(0, Date.parse(s.finishedAt) - Date.parse(s.startedAt)) ||
+              0
+            : 0);
+    // The boot step's wait for a machine is no boot time (QA: "Boot 27 min 22 s" was 27 min of queue).
+    return Math.max(0, raw - Math.max(0, s.capacityWaitMs ?? 0));
+};
 
 /** The boot of the last setup: the boot and ready steps, when recorded. */
 export const environmentBootMs = (
@@ -648,7 +645,7 @@ export const environmentNextStep = (
         };
     }
 
-    if (env.state === "setting_up" && setupWaitsForMachine(env.setup))
+    if (setupWaitsForMachine(env))
         return {
             tone: "info",
             title: "Waiting for a machine",

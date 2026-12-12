@@ -4,7 +4,7 @@ import { Agent, fetch as undiciFetch } from 'undici';
 
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
-import { failureName, postToProduct, PRODUCT_CONNECT_RETRY_MS, unwrapProductBody } from './product-call';
+import { answerFailure, failureName, postToProduct, PRODUCT_CONNECT_RETRY_MS, unwrapProductBody } from './product-call';
 
 /**
  * What the setup's recipe step gets back: Kody's answer, or why there was
@@ -165,7 +165,7 @@ export class HttpRecipeAuthorClient implements RecipeAuthorClient {
         if (res.status === 429 && body?.code === 'llm_quota_exhausted') return unavailable("the organization's model provider has run out of quota");
         // The product ran Kody and the model (or the run) failed: no verdict on the repository.
         if (res.status === 502 && body?.code === 'llm_unavailable') return unavailable('the model call failed');
-        if (!res.ok) return unavailable(`the product answered ${res.status}`);
+        if (!res.ok) return unavailable(answerFailure('the recipe author', res.status, body));
         const parsed = RecipeAuthorResponseSchema.safeParse(unwrapProductBody(body));
         if (!parsed.success) return unavailable('the product answered something that is not a recipe author answer');
         return parsed.data;

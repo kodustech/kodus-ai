@@ -556,17 +556,20 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         if (checked && 'status' in checked) return checked;
         const admission = checked as AdmissionCheck | undefined;
         // The sources first (fetchOf): staging may take minutes, and no cell slot or admission is held meanwhile.
-        let fetch = await this.fetchOf(req, true);
-        // A ticket that expired while the Run waited for room: new tokens, and staged again (nothing was sent to a cell).
-        if ('status' in fetch && (await this.refreshedAfterExpiry(fetch))) fetch = await this.fetchOf(req, true);
+        const fetch = await this.fetchRefreshing(req, true);
         if ('status' in fetch) return fetch;
         const out = await this.sendTimed(req, admission, fetch, readyBy);
         // A link no cell can take (a fleet older than linkSource): the same claim again, its sources staged for the hub.
         if (!needsLinkSource(fetch) || !isBlocked(out) || !out.blockers.some((b) => b.signature === LINK_SOURCE_REFUSED)) return out;
-        let staged = await this.fetchOf(req, false);
-        if ('status' in staged && (await this.refreshedAfterExpiry(staged))) staged = await this.fetchOf(req, false);
+        const staged = await this.fetchRefreshing(req, false);
         if ('status' in staged) return staged;
         return this.sendTimed(req, admission, staged, readyBy);
+    }
+
+    /** fetchOf, and once more after a ticket that expired while the Run waited for room got new tokens (nothing was sent to a cell). */
+    private async fetchRefreshing(req: AcquireRequest, links: boolean): Promise<ClaimFetch | Blocked> {
+        const fetch = await this.fetchOf(req, links);
+        return 'status' in fetch && (await this.refreshedAfterExpiry(fetch)) ? this.fetchOf(req, links) : fetch;
     }
 
     /** The acquire with its fetch, within readyBy when a boot began on an earlier call. */

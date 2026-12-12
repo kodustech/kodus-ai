@@ -64,8 +64,11 @@ export class RuntimeRunRepoTokensUseCase {
         let minted: { repoToken: string; prRepoToken: string };
         let workspace: RunRepoTokensResponse['workspace'];
         try {
-            minted = await this.requests.mintRepoTokens({ organizationId: run.organizationId, teamId: run.teamId, repositoryId: run.repositoryId, repositoryName: run.repositoryName, runId: run.runId });
-            workspace = await this.memberTokens(run);
+            // Independent mints: the members' do not wait for the PR repository's.
+            [minted, workspace] = await Promise.all([
+                this.requests.mintRepoTokens({ organizationId: run.organizationId, teamId: run.teamId, repositoryId: run.repositoryId, repositoryName: run.repositoryName, runId: run.runId }),
+                this.memberTokens(run),
+            ]);
         } catch (e) {
             // The issuer's own refusals are product-authored; anything else may carry request details, so only its name rides along.
             const context = { ...meta, errorName: errorNameOf(e) };

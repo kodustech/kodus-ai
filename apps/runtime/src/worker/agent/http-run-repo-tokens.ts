@@ -3,7 +3,7 @@ import { RUN_REPO_TOKENS_PATH, RunRepoTokensResponseSchema, type RunRepoTokensRe
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
 import { degrade } from '../../shared/observability/degrade';
-import { failureName, postToProduct, unwrapProductBody } from './product-call';
+import { answerFailure, failureName, postToProduct, unwrapProductBody } from './product-call';
 
 /** Fresh sealed download tokens for a Run whose own expired while it waited, or why there are none. */
 export type RunRepoTokensOutcome = ({ status: 'issued' } & RunRepoTokensResponse) | { status: 'unavailable'; message: string };
@@ -57,7 +57,7 @@ export class HttpRunRepoTokensClient implements RunRepoTokensClient {
             return unavailable(`the product did not answer (${failureName(e)})`);
         }
         if (answer.res.status === 409) return unavailable('the product says this Run has finished');
-        if (!answer.res.ok) return unavailable(`the product answered ${answer.res.status}`);
+        if (!answer.res.ok) return unavailable(answerFailure('the run token refresh', answer.res.status, answer.body));
         const parsed = RunRepoTokensResponseSchema.safeParse(unwrapProductBody(answer.body));
         if (!parsed.success) return unavailable('the product answered something that is not a set of download tokens');
         for (const sealed of [parsed.data.repoToken, parsed.data.prRepoToken, ...(parsed.data.workspace ?? []).flatMap((m) => [m.sealedRepoToken, ...(m.sealedPrRepoToken ? [m.sealedPrRepoToken] : [])])]) {
