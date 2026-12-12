@@ -562,7 +562,7 @@ Every `msg` the Runtime TS code writes (`RuntimeLogger`, Nest `Logger`, `HubLog`
 
 | Event | Where |
 | --- | --- |
-| `setup.capacity_waited` | `apps/runtime/src/worker/setup/boot-once.ts:67` |
+| `setup.capacity_waited` | `apps/runtime/src/worker/setup/boot-once.ts:73` |
 | `setup.learn_failed` | `apps/runtime/src/worker/setup/learn-from-failure.ts:65` |
 | `setup.learn_tokens_unavailable` | `apps/runtime/src/worker/setup/setup-tokens.ts:57` |
 | `setup.lessons_failed` | `apps/runtime/src/worker/setup/learn-from-failure.ts:47` |

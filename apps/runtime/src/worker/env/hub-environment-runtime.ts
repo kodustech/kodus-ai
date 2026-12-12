@@ -337,7 +337,7 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
                 return {
                     kind: 'resources',
                     signature: 'no_capacity',
-                    message: `a host of pool ${r.pool} is starting for this Run; the claim was not started yet`,
+                    message: `a host of pool ${r.pool} is starting for this claim; the claim was not started yet`,
                 };
             }
             return {

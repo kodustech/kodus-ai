@@ -2,6 +2,8 @@ import type { RuntimeEnvironmentSetupRequested } from '@libs/runtime/api/domain/
 import type { BuildCacheReport, Claim, EnvironmentRuntime } from '@libs/runtime/environment';
 
 import { testSetupService } from '../../testing/setup-service';
+import { setupBootMsOf } from '@libs/runtime/run';
+
 import { capacityBlocked } from '../env/hub-environment-runtime';
 import { setupLogger } from './setup-scope';
 import { InMemoryEnvironmentSetupStore } from './testing';
@@ -90,6 +92,46 @@ describe('setup boots', () => {
         expect(rec.state).toBe('active');
         expect(keys.slice(0, 3)).toEqual([keys[0], keys[0], keys[0]]);
         expect(rec.boots).toHaveLength(1);
+    });
+
+    // QA: a setup that waited 27 min for a machine showed "Boot 27 min 22 s", and the Runs' boot wait grew from it.
+    it('keeps the wait for a machine apart on the boot step: the boot itself is what is left', async () => {
+        let refusals = 3;
+        let clock = Date.parse('2026-11-06T12:00:00.000Z');
+        const booting = env(ready());
+        const real = booting.acquire.bind(booting);
+        booting.acquire = async (req) => {
+            if (refusals-- > 0) return capacityBlocked({ refused: 'no_capacity', pool: 'pool-a', hostStarting: true });
+            clock += 90_000; // the boot itself, once a machine took it
+            return real(req);
+        };
+        const rec = await testSetupService({ envForSetup: () => booting }, new InMemoryEnvironmentSetupStore(), {
+            capacityWaitMs: 30 * 60_000,
+            now: () => new Date(clock),
+            sleep: async (ms) => void (clock += ms),
+        }).run(cmd('k1'));
+        expect(rec.state).toBe('active');
+        const boot = rec.steps.find((s) => s.name === 'boot')!;
+        expect(boot.capacityWaitMs).toBeGreaterThan(0);
+        expect(boot.durationMs).toBe(boot.capacityWaitMs! + 90_000);
+        expect(setupBootMsOf(rec.steps)).toBe(90_000);
+    });
+
+    // QA: setups that never got a machine read "Boot failed: a host of pool … is starting for this Run".
+    it('a boot that waited the whole wait for a machine says so, never a boot failure of a Run', async () => {
+        let clock = Date.parse('2026-11-06T12:00:00.000Z');
+        const rec = await testSetupService({ envForSetup: () => env(async () => capacityBlocked({ refused: 'no_capacity', pool: 'pool-a', hostStarting: true })) }, new InMemoryEnvironmentSetupStore(), {
+            capacityWaitMs: 30 * 60_000,
+            now: () => new Date(clock),
+            sleep: async (ms) => void (clock += ms),
+        }).run(cmd('k1'));
+        expect(rec.state).toBe('blocked');
+        expect(rec.boots ?? []).toEqual([]);
+        const [blocker] = rec.blockers;
+        expect(blocker).toMatchObject({ kind: 'resources', signature: 'no_capacity' });
+        expect(blocker.message).toMatch(/^no machine was free for (29|30) min, the setup's whole wait for one; nothing booted/);
+        expect(blocker.message).not.toMatch(/\bRun\b/);
+        expect(rec.steps.find((s) => s.name === 'boot')!.capacityWaitMs).toBeGreaterThanOrEqual(29 * 60_000);
     });
 
     it('a cell that sends no timing leaves bootTiming absent', async () => {
