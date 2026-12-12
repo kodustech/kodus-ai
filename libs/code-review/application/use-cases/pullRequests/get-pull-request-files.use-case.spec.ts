@@ -1,4 +1,7 @@
-import { GatewayTimeoutException } from '@nestjs/common';
+import {
+    GatewayTimeoutException,
+    ServiceUnavailableException,
+} from '@nestjs/common';
 import { GetPullRequestFilesUseCase } from './get-pull-request-files.use-case';
 
 const params = {
@@ -77,5 +80,36 @@ describe('PR diff deadline', () => {
         );
         await jest.advanceTimersByTimeAsync(12000);
         await check;
+    });
+    it('returns live files when the snapshot times out', async () => {
+        const { provider, stored, useCase } = setup();
+        provider.getFilesByPullRequestId.mockResolvedValue([
+            { filename: 'live' },
+        ]);
+        stored.findByNumberAndRepositoryId.mockReturnValue(
+            new Promise(() => {}),
+        );
+        const result = useCase.execute(params);
+        await jest.advanceTimersByTimeAsync(12000);
+        expect((await result).files.map((file) => file.filename)).toEqual([
+            'live',
+        ]);
+        expect((await result).commits).toEqual([]);
+    });
+    it('distinguishes an unavailable diff from a confirmed empty one', async () => {
+        const { provider, stored, useCase } = setup();
+        stored.findByNumberAndRepositoryId.mockResolvedValue({
+            files: [{ path: 'missing' }],
+        });
+        provider.getFilesByPullRequestId
+            .mockRejectedValueOnce({ status: 429 })
+            .mockResolvedValueOnce([]);
+        await expect(useCase.execute(params)).rejects.toBeInstanceOf(
+            ServiceUnavailableException,
+        );
+        await expect(useCase.execute(params)).resolves.toEqual({
+            files: [],
+            commits: [],
+        });
     });
 });

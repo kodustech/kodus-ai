@@ -3,6 +3,7 @@ import {
     Inject,
     Injectable,
     NotFoundException,
+    ServiceUnavailableException,
 } from '@nestjs/common';
 
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
@@ -86,7 +87,7 @@ export class GetPullRequestFilesUseCase {
                     },
                 );
             } catch {
-                return [];
+                return null;
             }
         };
         let timer: ReturnType<typeof setTimeout>;
@@ -99,27 +100,30 @@ export class GetPullRequestFilesUseCase {
         const [providerFiles, stored] = await Promise.all([
             Promise.race([live(), timeout]),
             Promise.race([
-                this.pullRequestsService.findByNumberAndRepositoryId(
-                    prNumber,
-                    repositoryId,
-                    organizationAndTeamData,
-                ),
-                timeout.then(() => {
-                    throw new GatewayTimeoutException(
-                        'Timed out loading pull request metadata',
-                    );
-                }),
+                this.pullRequestsService
+                    .findByNumberAndRepositoryId(
+                        prNumber,
+                        repositoryId,
+                        organizationAndTeamData,
+                    )
+                    .catch(() => null),
+                timeout,
             ]),
         ]).finally(() => {
             expired = true;
             clearTimeout(timer);
         });
         if (
-            providerFiles === undefined &&
+            providerFiles == null &&
             !stored?.files?.some((file) => file?.patch)
         ) {
-            throw new GatewayTimeoutException(
-                'Timed out loading pull request files',
+            if (providerFiles === undefined) {
+                throw new GatewayTimeoutException(
+                    'Timed out loading pull request files',
+                );
+            }
+            throw new ServiceUnavailableException(
+                'Pull request files unavailable',
             );
         }
 

@@ -268,9 +268,11 @@ export function ReviewPageClient({
         repositoryId,
         prNumber,
         teamId,
-        // Keep the same query key if the name arrives after fallback started.
-        expiredIdentity === identity ? undefined : repoName,
+        repoName,
         !waitingForName,
+        // A late name should inform the next refetch without starting a
+        // second provider request while the nameless request is running.
+        expiredIdentity === identity,
     );
 
     // Derive these through useMemo so their reference is stable across renders

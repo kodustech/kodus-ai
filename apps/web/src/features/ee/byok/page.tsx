@@ -18,6 +18,24 @@ import { isBYOKSubscriptionPlan } from "./_utils";
 
 const COST_SUMMARY_TIMEOUT_MS = 3_000;
 
+async function costLicense(teamId: string) {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+            resolve(null);
+            controller.abort();
+        }, 2000);
+    });
+    return Promise.race([
+        validateOrganizationLicense({
+            teamId,
+            signal: controller.signal,
+        }).catch(() => null),
+        timeout,
+    ]).finally(() => clearTimeout(timer));
+}
+
 export default async function ByokPage({
     searchParams,
 }: { searchParams?: Promise<{ tab?: string }> } = {}) {
@@ -25,9 +43,7 @@ export default async function ByokPage({
     if (params?.tab === "routing") return <LegacyRoutingRedirect />;
     const selectedTeam = getGlobalSelectedTeamId().catch(() => undefined);
     const license = selectedTeam.then((teamId) =>
-        teamId
-            ? validateOrganizationLicense({ teamId }).catch(() => null)
-            : null,
+        teamId ? costLicense(teamId) : null,
     );
     const [byokConfig, llmConfigStatus, teamId, dateRange] = await Promise.all([
         getBYOK().catch(() => null),
@@ -59,14 +75,16 @@ export default async function ByokPage({
     // Bounded: the whole page waits on this, and for a high-volume org the
     // summary aggregation can run for minutes. Past the deadline the page
     // renders without cost chips instead of streaming a skeleton forever.
-    const summary = await getSummaryTokenUsage(
-        {
-            startDate: dateRange.startDate,
-            endDate: dateRange.endDate,
-            byok: isBYOK,
-        },
-        { signal: AbortSignal.timeout(COST_SUMMARY_TIMEOUT_MS) },
-    ).catch(() => null);
+    const summary = subscription
+        ? await getSummaryTokenUsage(
+              {
+                  startDate: dateRange.startDate,
+                  endDate: dateRange.endDate,
+                  byok: isBYOK,
+              },
+              { signal: AbortSignal.timeout(COST_SUMMARY_TIMEOUT_MS) },
+          ).catch(() => null)
+        : null;
 
     // Per-model cost keyed by BYOKModelConfig.id — the v2 replacement for the
     // removed main/fallback cost pair. Resolved per models[].model.

@@ -251,6 +251,7 @@ export const assignOrDeassignUserLicense = async (params: {
 
 export const validateOrganizationLicense = async (params: {
     teamId: string;
+    signal?: AbortSignal;
     connectionId?: string;
 }): Promise<OrganizationLicense> => {
     if (isSelfHosted) {
@@ -263,7 +264,10 @@ export const validateOrganizationLicense = async (params: {
                 planType?: string;
                 numberOfLicenses?: number;
                 expiresAt?: string;
-            }>(pathToApiUrl("/license/org-status"));
+            }>(
+                pathToApiUrl("/license/org-status"),
+                params.signal ? { signal: params.signal } : undefined,
+            );
 
             if (
                 result?.valid &&
@@ -278,6 +282,7 @@ export const validateOrganizationLicense = async (params: {
                 };
             }
         } catch {
+            params.signal?.throwIfAborted();
             // License endpoint not available or failed, fall back to default
         }
 
@@ -287,6 +292,7 @@ export const validateOrganizationLicense = async (params: {
     const organizationId = await getOrganizationId();
     return billingFetch<OrganizationLicense>(`validate-org-license`, {
         method: "GET",
+        ...(params.signal ? { signal: params.signal } : {}),
         params: {
             organizationId,
             teamId: params.teamId,

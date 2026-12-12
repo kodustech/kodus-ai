@@ -387,6 +387,7 @@ export const usePullRequestFiles = (
     teamId: string | undefined,
     repositoryName?: string,
     enabled = true,
+    keepFallbackKey = false,
 ) => {
     return useQuery({
         queryKey: [
@@ -394,7 +395,7 @@ export const usePullRequestFiles = (
             repositoryId,
             prNumber,
             teamId,
-            repositoryName,
+            keepFallbackKey ? undefined : repositoryName,
         ],
         queryFn: ({ signal }) =>
             axiosAuthorized.fetcher<PullRequestFilesResponse>(
@@ -502,8 +503,8 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
                     ) {
                         const hint = response.headers.get("retry-after");
                         if (hint) {
-                            const delay = /^\d+$/.test(hint)
-                                ? Number(hint) * 1000
+                            const delay = /^\d+(?:\.\d+)?$/.test(hint.trim())
+                                ? Math.ceil(Number(hint) * 1000)
                                 : Date.parse(hint) - Date.now();
                             if (Number.isFinite(delay))
                                 retryAfter = Math.max(0, delay);

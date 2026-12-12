@@ -66,7 +66,9 @@ it("loads only the opened tab, at most three connections at once, and reuses the
     expect(fetchMembers).toHaveBeenCalledTimes(3);
     release();
     await screen.findByText("4/user4");
-    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe(
+        "Could not load PR authors.",
+    );
     expect(screen.getByText("1/user1")).toBeTruthy();
     select("Repositories");
     select("Filters");
