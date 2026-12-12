@@ -127,7 +127,7 @@ describe('TicketService', () => {
     it('refuses another organization’s suite host before pinning memory', async () => {
         const f = fixture();
         f.session.boundKey = 'suite:other/suite-1/0';
-        expect(await f.service.reserve('cell', request)).toMatchObject({ status: 'refused', reason: 'unavailable' });
+        expect(await f.service.reserve('cell', request)).toEqual({ status: 'refused', reason: 'unavailable', retryable: true });
         expect(f.directory.pin).not.toHaveBeenCalled();
     });
 

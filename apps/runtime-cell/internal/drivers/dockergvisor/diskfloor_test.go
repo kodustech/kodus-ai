@@ -193,6 +193,9 @@ func TestUnderTheMarginOnlyTheBuildThatWroteTheMostIsStopped(t *testing.T) {
 	d, docker := bakeDriver(t)
 	d.cfg.DiskMinFreeBytes = 5 << 30
 	d.cfg.MaxBuilds = 2
+	// Simulate an admission reclaim that cannot finish until both builds return.
+	d.bakeCleanup.done = make(chan struct{})
+	defer close(d.bakeCleanup.done)
 	d.hooksForTest().buildDiskEvery = 10 * time.Millisecond
 	work := d.workDir()
 	// The disk is short while the big build's fill is on it.

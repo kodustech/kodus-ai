@@ -1264,7 +1264,7 @@ func (d *Driver) watchBuildDisk(ctx context.Context, out string, reg *registry.R
 				cancel(over)
 				return
 			}
-			if short := d.diskShort(ctx); short != nil {
+			if short := d.checkDiskMargin(ctx, false); short != nil {
 				d.writers.stopLargest(short, d.clock.Now(), 5*every)
 			}
 		}

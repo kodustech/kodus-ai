@@ -34,6 +34,12 @@ import (
 // writes, or nil: either has less than twice the floor free. A disk that
 // cannot be read is nil: the watchdog reads it too.
 func (d *Driver) diskShort(ctx context.Context) error {
+	return d.checkDiskMargin(ctx, true)
+}
+
+// Build monitoring must never wait for Docker image removal. Admission
+// and the periodic sweep can reclaim space before deciding.
+func (d *Driver) checkDiskMargin(ctx context.Context, reclaim bool) error {
 	floor := d.cfg.DiskMinFreeBytes
 	if floor <= 0 {
 		return nil
@@ -56,7 +62,7 @@ func (d *Driver) diskShort(ctx context.Context) error {
 		return "", 0
 	}
 	what, n := short()
-	if what != "" {
+	if what != "" && reclaim {
 		if err := d.waitForBakeReclaim(ctx, func() bool { disk, _ := short(); return disk != "" }); err != nil {
 			return err
 		}
@@ -249,7 +255,12 @@ func (d *Driver) waitForBakeReclaim(ctx context.Context, short func() bool) erro
 		done = make(chan struct{})
 		r.done = done
 		if !d.bg.Go("bake reclaim", func(parent context.Context) error {
-			defer func() { r.mu.Lock(); r.done = nil; close(done); r.mu.Unlock() }()
+			defer func() {
+				r.mu.Lock()
+				r.done = nil
+				close(done)
+				r.mu.Unlock()
+			}()
 			deadline, cancel := context.WithTimeout(parent, bakeReclaimTimeout)
 			defer cancel()
 			if short() {
