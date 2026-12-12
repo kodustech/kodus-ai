@@ -1,5 +1,6 @@
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
 import { isTransientProviderError } from './transient-provider-error';
+import { buildGitlabLineRange } from '@libs/common/utils/gitlab-line-range';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
@@ -2964,6 +2965,16 @@ export class GitlabService implements Omit<
                 suggestionCopyPrompt,
             );
 
+            // Only while the range still is the one resolved from the diff: a
+            // line-mismatch retry that collapses it posts a single-line note.
+            const range = lineComment.gitlabRange;
+            const lineRange =
+                range &&
+                lineComment.start_line === range.start.line &&
+                lineComment.line === range.end.line
+                    ? buildGitlabLineRange(lineComment.path, range)
+                    : undefined;
+
             const discussion = await gitlabAPI.MergeRequestDiscussions.create(
                 repository.id,
                 prNumber,
@@ -2979,8 +2990,10 @@ export class GitlabService implements Omit<
                         // range needs `line_range` with line codes), so a
                         // `start_line` here pinned the note to the top of the
                         // range, above the defect. `line` is the range's last
-                        // line, where GitHub and Azure place the note.
+                        // line, where the note sits; `lineRange` makes GitLab
+                        // highlight the whole range, so the defect is inside it.
                         newLine: lineComment.line,
+                        ...(lineRange && { lineRange }),
                     },
                 },
             );
