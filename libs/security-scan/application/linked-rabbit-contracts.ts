@@ -398,7 +398,15 @@ export class LinkedRabbitContracts {
                     }
                     if (!sandbox) throw lastError;
                     try {
-                        if (scan.contextProfile)
+                        if (
+                            scan.contextProfile &&
+                            (!scan.analyses ||
+                                scan.analyses.some(
+                                    (a) =>
+                                        a === 'supply' ||
+                                        a === 'infrastructure',
+                                ))
+                        )
                             (result.sources ??= []).push(
                                 await readContext(
                                     sandbox,
@@ -409,20 +417,22 @@ export class LinkedRabbitContracts {
                                         fullName: repo.fullName,
                                     },
                                     readSignal,
+                                    scan.analyses,
                                 ),
                             );
-                        result.snapshots.push(
-                            await snapshot(
-                                sandbox,
-                                {
-                                    id: repo.id,
-                                    platform: repo.platform,
-                                    host: repo.host,
-                                    fullName: repo.fullName,
-                                },
-                                readSignal,
-                            ),
-                        );
+                        if (!scan.analyses || scan.analyses.includes('code'))
+                            result.snapshots.push(
+                                await snapshot(
+                                    sandbox,
+                                    {
+                                        id: repo.id,
+                                        platform: repo.platform,
+                                        host: repo.host,
+                                        fullName: repo.fullName,
+                                    },
+                                    readSignal,
+                                ),
+                            );
                     } finally {
                         await sandbox.cleanup();
                     }

@@ -181,6 +181,7 @@ function setup(engineResult: any, scan = scanRecord()) {
         spendLimitConfig as any,
         issuesService as any,
         kodyIssuesManagement as any,
+        { scope: jest.fn(async () => undefined) } as any,
     );
 
     return {
@@ -217,6 +218,29 @@ const finishedResult = (overrides = {}) => ({
 });
 
 describe('SecurityScanJobProcessor', () => {
+    it.each(['supply', 'infrastructure'])(
+        'completes %s without model pricing or issue reconciliation',
+        async (analysis) => {
+            const { processor, scans, pricingResolver, issuesService } = setup(
+                {},
+                scanRecord({
+                    analyses: [analysis],
+                    requestedBy: { userId: 'owner' },
+                    contextProfile: 'repository',
+                }),
+            );
+            await processor.process('job-1');
+            expect(lastUpdate(scans)).toMatchObject({
+                status: SecurityScanStatus.COMPLETED,
+                applicationReport: { sources: expect.any(Array) },
+            });
+            expect(pricingResolver.resolve).not.toHaveBeenCalled();
+            expect(
+                issuesService.resolveUnseenScanFindings,
+            ).not.toHaveBeenCalled();
+            expect(issuesService.upsertScanFinding).not.toHaveBeenCalled();
+        },
+    );
     it('writes no issue from a slice still running after its job timed out', async () => {
         const { processor, issuesService, scans } = setup({});
         let resume!: () => void;

@@ -5,8 +5,10 @@ import { fireEvent, render, screen } from "@testing-library/react";
 
 import {
     ApplicationResults,
+    ContextOptions,
     cyclone,
     sharedPackages,
+    useAnalysisSelection,
 } from "./application-context";
 
 jest.mock("@services/security-scans/fetch", () => ({
@@ -106,4 +108,38 @@ it("preserves edges from scoped parents in a truncated lockfile", () => {
     expect(bom.dependencies).toEqual([
         { ref: parent, dependsOn: ["child@2.0.0"] },
     ]);
+});
+
+it("allows standalone inventories and requires a named cloud environment", () => {
+    function Form() {
+        const choice = useAnalysisSelection();
+        return (
+            <>
+                <ContextOptions choice={choice} disabled={false} />
+                <button disabled={!choice.valid}>
+                    {choice.analyses.join("+") || "empty"}
+                </button>
+            </>
+        );
+    }
+    render(<Form />);
+    for (const [label, result, disabled] of [
+        ["Code Security", "empty", true],
+        ["Supply Chain", "supply", false],
+        ["Infrastructure", "supply+infrastructure", false],
+        ["Cloud Environment", "supply+infrastructure+cloud", true],
+    ] as const) {
+        fireEvent.click(screen.getByLabelText(label));
+        expect((screen.getByText(result) as HTMLButtonElement).disabled).toBe(
+            disabled,
+        );
+    }
+    fireEvent.change(
+        screen.getByPlaceholderText("Environment name from your administrator"),
+        { target: { value: "staging" } },
+    );
+    expect(
+        (screen.getByText("supply+infrastructure+cloud") as HTMLButtonElement)
+            .disabled,
+    ).toBe(false);
 });

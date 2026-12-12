@@ -1,3 +1,4 @@
+import { selection } from '../domain/scan-analyses';
 import { checkProfile } from '../domain/cloud-profile';
 /**
  * A repository's deep scan on a clock: daily or weekly, within a spend limit,
@@ -73,6 +74,7 @@ export interface SaveScheduleInput {
     enabled?: boolean;
     includeLinkedRepositories?: boolean;
     contextProfile?: string;
+    analyses?: import('../domain/scan-analyses').Analysis[];
     requestedBy?: { userId?: string; email?: string };
 }
 
@@ -119,22 +121,25 @@ export class SecurityScanSchedulesUseCase {
                 `cadence must be one of ${SCAN_CADENCES.join(', ')}.`,
             );
         }
-        // A scheduled scan runs with nobody watching: it needs a limit.
-        if (
-            input.budget.maxUsd === undefined &&
-            input.budget.maxTokens === undefined
-        ) {
-            throw new BadRequestException(
-                'A scheduled scan needs a spend limit: each run stops there.',
+        const { code, contextProfile } = selection(input);
+        if (code) {
+            // A scheduled scan runs with nobody watching: it needs a limit.
+            if (
+                input.budget.maxUsd === undefined &&
+                input.budget.maxTokens === undefined
+            ) {
+                throw new BadRequestException(
+                    'A scheduled scan needs a spend limit: each run stops there.',
+                );
+            }
+            // Refused now, as a run would refuse it: a limit the model cannot be
+            // held to, or a picked model that is gone.
+            await this.startSecurityScan.scanModelFor(
+                input.organizationAndTeamData,
+                input.budget,
+                input.modelId,
             );
         }
-        // Refused now, as a run would refuse it: a limit the model cannot be
-        // held to, or a picked model that is gone.
-        await this.startSecurityScan.scanModelFor(
-            input.organizationAndTeamData,
-            input.budget,
-            input.modelId,
-        );
         const repositoryKey = await this.startSecurityScan.repositoryKeyOf(
             input.organizationAndTeamData,
             input.repositoryId,
@@ -164,12 +169,12 @@ export class SecurityScanSchedulesUseCase {
                 'Only the schedule owner can opt in to linked repository review.',
             );
         }
-        if (input.contextProfile && otherOwner)
+        if (contextProfile && otherOwner)
             throw new ForbiddenException(
                 'Only the schedule owner can enable application context.',
             );
         checkProfile(
-            input.contextProfile,
+            contextProfile,
             input.organizationAndTeamData,
             repositoryKey,
             input.requestedBy?.userId,
@@ -190,10 +195,13 @@ export class SecurityScanSchedulesUseCase {
             {
                 teamId: input.organizationAndTeamData.teamId,
                 cadence: input.cadence,
-                budget: input.budget,
+                budget: code ? input.budget : {},
                 mode: input.mode ?? 'incremental',
-                modelId: input.modelId,
-                contextProfile: input.contextProfile ?? undefined,
+                modelId: code ? input.modelId : undefined,
+                ...(input.analyses && { analyses: input.analyses }),
+                contextProfile: input.analyses
+                    ? (contextProfile ?? '')
+                    : (input.contextProfile ?? undefined),
                 // Another editor saving the current opt-in must not re-enable
                 // a schedule whose owner switched it off after the read.
                 includeLinkedRepositories:
@@ -212,8 +220,7 @@ export class SecurityScanSchedulesUseCase {
                 createdBy:
                     existing?.createdBy?.userId &&
                     !(
-                        (input.includeLinkedRepositories ||
-                            input.contextProfile) &&
+                        (input.includeLinkedRepositories || contextProfile) &&
                         !otherOwner
                     )
                         ? undefined
@@ -316,6 +323,7 @@ export class SecurityScanSchedulesUseCase {
                     mode: schedule.mode,
                     modelId: schedule.modelId,
                     scheduleId: schedule.uuid,
+                    ...(schedule.analyses && { analyses: schedule.analyses }),
                     ...(schedule.includeLinkedRepositories && {
                         includeLinkedRepositories: true,
                     }),
@@ -375,6 +383,9 @@ export class SecurityScanSchedulesUseCase {
                         organizationId: schedule.organizationId,
                         repositoryId: schedule.repository.id,
                         scheduleId: schedule.uuid,
+                        ...(schedule.analyses && {
+                            analyses: schedule.analyses,
+                        }),
                     },
                 });
             }

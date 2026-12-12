@@ -181,6 +181,7 @@ export interface SecurityScanRecord {
     scheduleId?: string;
     includeLinkedRepositories?: boolean;
     contextProfile?: string;
+    analyses?: import('../domain/scan-analyses').Analysis[];
     applicationReport?: import('../domain/application-report').ApplicationReport;
     contractReport?: import('./rabbit-contract').RabbitContractReport;
     requestedBy?: { userId?: string; email?: string };

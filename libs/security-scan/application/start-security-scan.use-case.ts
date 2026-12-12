@@ -1,3 +1,4 @@
+import { selection } from '../domain/scan-analyses';
 import { checkProfile } from '../domain/cloud-profile';
 import {
     BadRequestException,
@@ -83,6 +84,7 @@ export interface StartSecurityScanInput {
     scheduleId?: string;
     includeLinkedRepositories?: boolean;
     contextProfile?: string;
+    analyses?: import('../domain/scan-analyses').Analysis[];
 }
 
 export const SCAN_MODEL_NOT_FOUND_MESSAGE =
@@ -170,11 +172,10 @@ export class StartSecurityScanUseCase {
             input.repositoryId,
         );
 
-        const { model, rates } = await this.scanModelFor(
-            orgTeam,
-            input.budget,
-            input.modelId,
-        );
+        const { code, inventory, contextProfile } = selection(input);
+        const { model, rates } = code
+            ? await this.scanModelFor(orgTeam, input.budget, input.modelId)
+            : { model: undefined, rates: undefined };
 
         const { platform, repositoryKey } = await this.keyOf(
             orgTeam,
@@ -206,7 +207,7 @@ export class StartSecurityScanUseCase {
         // starts its own plan: carrying on would keep the areas the last
         // scan's model already concluded.
         const resumed =
-            input.mode === 'full'
+            !code || input.mode === 'full'
                 ? null
                 : await this.resumablePlan(
                       orgTeam.organizationId,
@@ -225,28 +226,34 @@ export class StartSecurityScanUseCase {
         // repository has none (Bitbucket's empty repository), or a provider
         // that answers empty on errors (Bitbucket Cloud does), so its message
         // names both.
-        const defaultBranch = await this.codeManagementService
-            .getDefaultBranch(
-                {
-                    organizationAndTeamData: orgTeam,
-                    repository: { id: repository.id, name: repository.name },
-                    // A fallback name ("main", "master") would be scanned
-                    // as the default; only a confirmed branch is.
-                    strict: true,
-                },
-                platform,
-            )
-            .catch(() => {
-                throw new ServiceUnavailableException(
-                    DEFAULT_BRANCH_UNREADABLE_MESSAGE,
-                );
-            });
-        if (!defaultBranch) {
+        const defaultBranch =
+            !code && !inventory
+                ? (repository.default_branch ?? '')
+                : await this.codeManagementService
+                      .getDefaultBranch(
+                          {
+                              organizationAndTeamData: orgTeam,
+                              repository: {
+                                  id: repository.id,
+                                  name: repository.name,
+                              },
+                              // A fallback name ("main", "master") would be scanned
+                              // as the default; only a confirmed branch is.
+                              strict: true,
+                          },
+                          platform,
+                      )
+                      .catch(() => {
+                          throw new ServiceUnavailableException(
+                              DEFAULT_BRANCH_UNREADABLE_MESSAGE,
+                          );
+                      });
+        if (!defaultBranch && (code || inventory)) {
             throw new ServiceUnavailableException(NO_DEFAULT_BRANCH_MESSAGE);
         }
 
         checkProfile(
-            input.contextProfile,
+            contextProfile,
             orgTeam,
             repositoryKey,
             input.requestedBy?.userId,
@@ -263,21 +270,22 @@ export class StartSecurityScanUseCase {
                     host: repositoryKey.host,
                     defaultBranch,
                 },
-                ...(input.contextProfile && {
-                    contextProfile: input.contextProfile,
-                }),
+                ...(contextProfile && { contextProfile }),
+                ...(input.analyses && { analyses: input.analyses }),
                 ...(input.includeLinkedRepositories && {
                     includeLinkedRepositories: true,
                 }),
                 status: SecurityScanStatus.QUEUED,
-                budget: {
-                    ...(input.budget.maxUsd !== undefined && rates
-                        ? { maxUsd: input.budget.maxUsd }
-                        : {}),
-                    ...(input.budget.maxTokens !== undefined
-                        ? { maxTokens: input.budget.maxTokens }
-                        : {}),
-                },
+                budget: !code
+                    ? {}
+                    : {
+                          ...(input.budget.maxUsd !== undefined && rates
+                              ? { maxUsd: input.budget.maxUsd }
+                              : {}),
+                          ...(input.budget.maxTokens !== undefined
+                              ? { maxTokens: input.budget.maxTokens }
+                              : {}),
+                      },
                 spend: { usd: 0, inputTokens: 0, outputTokens: 0, requests: 0 },
                 units: resumed?.units ?? [],
                 progress: resumed?.progress ?? [],
@@ -288,8 +296,8 @@ export class StartSecurityScanUseCase {
                     // areas found, and the job sights those issues.
                     reported: resumed.reported,
                 }),
-                modelName: model.modelName,
-                ...(input.modelId ? { modelId: input.modelId } : {}),
+                ...(model && { modelName: model.modelName }),
+                ...(code && input.modelId ? { modelId: input.modelId } : {}),
                 mode: input.mode ?? 'incremental',
                 ...(input.scheduleId ? { scheduleId: input.scheduleId } : {}),
                 requestedBy: input.requestedBy,

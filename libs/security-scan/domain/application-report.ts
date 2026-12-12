@@ -29,7 +29,7 @@ export type ApplicationReport = {
     buckets: {
         name: string;
         observed: string;
-        status: 'unknown' | 'match' | 'drift';
+        status: 'unknown' | 'match' | 'drift' | 'observed';
     }[];
 };
 export type Catalog = Map<string, string[]>;

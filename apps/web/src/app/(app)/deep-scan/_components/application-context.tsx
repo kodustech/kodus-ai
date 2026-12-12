@@ -2,46 +2,123 @@
 
 import { useState } from "react";
 import { getSecurityScan } from "@services/security-scans/fetch";
-import type { SecurityScan } from "@services/security-scans/types";
+import {
+    analysisLabel,
+    analysisNames,
+    type Analysis,
+    type SecurityScan,
+} from "@services/security-scans/types";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
+const descriptions: Record<Analysis, string> = {
+    code: "Analyze code with your AI provider.",
+    supply: "Trace packages, advisories and export an SBOM.",
+    infrastructure: "Read Terraform, Docker, Kubernetes and Helm.",
+    cloud: "Read S3 versioning. Add Infrastructure to check drift.",
+};
+export function useAnalysisSelection(initial?: {
+    analyses?: Analysis[];
+    contextProfile?: string;
+}) {
+    const profile = initial?.contextProfile;
+    const [environment, setEnvironment] = useState(
+        profile && profile !== "repository" ? profile : "",
+    );
+    const [analyses, setAnalyses] = useState<Analysis[]>(
+        initial?.analyses ??
+            (profile
+                ? profile === "repository"
+                    ? ["code", "supply", "infrastructure"]
+                    : ["code", "supply", "infrastructure", "cloud"]
+                : ["code"]),
+    );
+    const code = analyses.includes("code");
+    const cloud = analyses.includes("cloud");
+    return {
+        analyses,
+        setAnalyses,
+        code,
+        cloud,
+        environment,
+        setEnvironment,
+        valid:
+            analyses.length > 0 &&
+            (!cloud ||
+                (/^[a-zA-Z0-9_-]{1,48}$/.test(environment) &&
+                    environment !== "repository")),
+        contextProfile: cloud
+            ? environment
+            : analyses.some((a) => a !== "code")
+              ? "repository"
+              : "",
+        linked: analyses.some((a) => a !== "cloud"),
+    };
+}
 export function ContextOptions({
-    value,
-    change,
+    choice,
     disabled,
 }: {
-    value: string;
-    change: (s: string) => void;
+    choice: ReturnType<typeof useAnalysisSelection>;
     disabled: boolean;
 }) {
+    const { analyses, setAnalyses, cloud, environment, setEnvironment } =
+        choice;
     return (
-        <fieldset disabled={disabled} className="flex flex-col gap-2 text-sm">
-            <label>
-                <input
-                    type="checkbox"
-                    checked={!!value}
-                    onChange={(e) =>
-                        change(e.target.checked ? "repository" : "")
-                    }
-                />{" "}
-                Include dependencies and infrastructure
-            </label>
-            {value && (
-                <label>
-                    AWS environment (optional)
+        <fieldset disabled={disabled} className="space-y-2 text-sm">
+            <legend className="text-text-primary font-medium">
+                What do you want to analyze?
+            </legend>
+            {(Object.keys(analysisNames) as Analysis[]).map((id) => {
+                const checked = analyses.includes(id);
+                return (
+                    <label
+                        key={id}
+                        className="flex cursor-pointer items-start gap-2">
+                        <input
+                            className="mt-1"
+                            type="checkbox"
+                            aria-label={analysisNames[id]}
+                            checked={checked}
+                            onChange={() =>
+                                setAnalyses(
+                                    checked
+                                        ? analyses.filter((a) => a !== id)
+                                        : [...analyses, id],
+                                )
+                            }
+                        />
+                        <span>
+                            <span className="font-medium">
+                                {analysisNames[id]}
+                            </span>
+                            <span className="text-text-secondary block text-xs">
+                                {descriptions[id]}
+                            </span>
+                        </span>
+                    </label>
+                );
+            })}
+            {!analyses.length && (
+                <p role="alert">Select at least one analysis.</p>
+            )}
+            {cloud && (
+                <label className="block">
+                    AWS environment
                     <input
+                        required
                         className="mt-1 w-full rounded-md border p-2"
-                        placeholder="Leave blank for repository only"
-                        value={value === "repository" ? "" : value}
+                        placeholder="Environment name from your administrator"
+                        value={environment}
                         maxLength={48}
-                        onChange={(e) =>
-                            change(e.target.value.trim() || "repository")
-                        }
+                        onChange={(e) => setEnvironment(e.target.value.trim())}
                     />
-                    <span className="text-xs">
-                        Use the environment name configured by your
-                        administrator. Reads S3 versioning only.
-                    </span>
+                    {environment && !choice.valid && (
+                        <span role="alert">
+                            Use a configured name with letters, numbers,
+                            underscores or hyphens. The name repository is
+                            reserved.
+                        </span>
+                    )}
                 </label>
             )}
         </fieldset>
@@ -108,9 +185,16 @@ export function sharedPackages(report: Report) {
         }
     return [...users].filter(([, repos]) => repos.size > 1);
 }
-function Result({ scan }: { scan: SecurityScan }) {
+function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
     const [report, set] = useState<Report>();
     const [message, status] = useState("");
+    const supply =
+        (view === "overview" || view === "supply") &&
+        (!scan.analyses || scan.analyses.includes("supply"));
+    const infrastructure =
+        (view === "overview" || view === "infrastructure") &&
+        (!scan.analyses || scan.analyses.includes("infrastructure"));
+    const code = !scan.analyses || scan.analyses.includes("code");
     async function load() {
         status("Loading…");
         try {
@@ -131,15 +215,18 @@ function Result({ scan }: { scan: SecurityScan }) {
                 if (e.currentTarget.open && !report) void load();
             }}>
             <summary className="cursor-pointer py-2">
-                {scan.repository.fullName} · {scan.contextProfile} ·{" "}
+                {scan.repository.fullName} ·{" "}
+                {analysisLabel(scan) || "Application context"}{" "}
+                {scan.contextProfile !== "repository" && scan.contextProfile} ·{" "}
                 {new Date(scan.createdAt).toLocaleString()}
-                {scan.status === "failed" && " · Security scan failed"}
+                {scan.status === "failed" &&
+                    (code ? " · Security scan failed" : " · Scan failed")}
                 {scan.status === "stopped_by_budget" && " · Budget reached"}
             </summary>
             {message}
             {report && (
                 <div className="max-h-96 space-y-3 overflow-auto p-2 break-all">
-                    {scan.status === "failed" && (
+                    {code && scan.status === "failed" && (
                         <p role="status">
                             Only the inventory is available. The security scan
                             failed.
@@ -151,12 +238,14 @@ function Result({ scan }: { scan: SecurityScan }) {
                             not be verified.
                         </p>
                     )}
-                    <p>
-                        {report.catalog
-                            ? "Advisories from the configured exact-version catalog only."
-                            : "No advisory catalog configured."}
-                    </p>
-                    {report.sources.length > 1 && (
+                    {supply && (
+                        <p>
+                            {report.catalog
+                                ? "Advisories from the configured exact-version catalog only."
+                                : "No advisory catalog configured."}
+                        </p>
+                    )}
+                    {supply && report.sources.length > 1 && (
                         <details>
                             <summary className="cursor-pointer">
                                 Shared package versions
@@ -168,109 +257,146 @@ function Result({ scan }: { scan: SecurityScan }) {
                             ))}
                         </details>
                     )}
-                    {report.buckets.map((b) => (
-                        <p key={b.name}>
-                            S3 · {b.name} · versioning {b.observed} · {b.status}
-                            {report.sources.flatMap((s) =>
-                                s.resources
-                                    .filter(
-                                        (r) =>
-                                            r.name === b.name && r.versioning,
-                                    )
-                                    .map(
-                                        (r) =>
-                                            " ← " +
-                                            s.repository.fullName +
-                                            "/" +
-                                            r.path +
-                                            " (" +
-                                            r.versioning +
-                                            ")",
-                                    ),
-                            )}
-                        </p>
-                    ))}
-                    {report.sources.map((s) => (
-                        <section key={s.repository.fullName}>
-                            <strong>
-                                {s.repository.fullName} ·{" "}
-                                {s.repository.revision.slice(0, 8)}
-                            </strong>
-                            <button
-                                type="button"
-                                className="ml-3 underline"
-                                onClick={() => {
-                                    const a = document.createElement("a");
-                                    a.href = URL.createObjectURL(
-                                        new Blob(
-                                            [
-                                                JSON.stringify(
-                                                    cyclone(s),
-                                                    null,
-                                                    2,
-                                                ),
-                                            ],
-                                            { type: "application/json" },
+                    {view !== "supply" &&
+                        report.buckets.map((b) => (
+                            <p key={b.name}>
+                                S3 · {b.name} · versioning {b.observed} ·{" "}
+                                {b.status}
+                                {report.sources.flatMap((s) =>
+                                    s.resources
+                                        .filter(
+                                            (r) =>
+                                                r.name === b.name &&
+                                                r.versioning,
+                                        )
+                                        .map(
+                                            (r) =>
+                                                " ← " +
+                                                s.repository.fullName +
+                                                "/" +
+                                                r.path +
+                                                " (" +
+                                                r.versioning +
+                                                ")",
                                         ),
-                                    );
-                                    a.download = "bom.json";
-                                    a.click();
-                                    setTimeout(
-                                        () => URL.revokeObjectURL(a.href),
-                                        1000,
-                                    );
-                                }}>
-                                Download CycloneDX
-                            </button>
-                            {s.resources.map((r, i) => (
-                                <p key={i}>
-                                    {r.path} → {r.kind} · {r.name}{" "}
-                                    {r.versioning}
-                                </p>
-                            ))}
-                            <details>
-                                <summary className="cursor-pointer">
-                                    {s.packages.length} dependency links ·{" "}
-                                    {
-                                        s.packages.filter(
-                                            (p) => p.advisories.length,
-                                        ).length
-                                    }{" "}
-                                    with advisories
-                                </summary>
-                                {[...s.packages]
-                                    .sort(
-                                        (a, b) =>
-                                            b.advisories.length -
-                                            a.advisories.length,
-                                    )
-                                    .map((p, i) => (
+                                )}
+                            </p>
+                        ))}
+                    {view !== "cloud" &&
+                        report.sources.map((s) => (
+                            <section key={s.repository.fullName}>
+                                <strong>
+                                    {s.repository.fullName} ·{" "}
+                                    {s.repository.revision.slice(0, 8)}
+                                </strong>
+                                {supply && (
+                                    <button
+                                        type="button"
+                                        className="ml-3 underline"
+                                        onClick={() => {
+                                            const a =
+                                                document.createElement("a");
+                                            a.href = URL.createObjectURL(
+                                                new Blob(
+                                                    [
+                                                        JSON.stringify(
+                                                            cyclone(s),
+                                                            null,
+                                                            2,
+                                                        ),
+                                                    ],
+                                                    {
+                                                        type: "application/json",
+                                                    },
+                                                ),
+                                            );
+                                            a.download = "bom.json";
+                                            a.click();
+                                            setTimeout(
+                                                () =>
+                                                    URL.revokeObjectURL(a.href),
+                                                1000,
+                                            );
+                                        }}>
+                                        Download CycloneDX
+                                    </button>
+                                )}
+                                {infrastructure && (
+                                    <p>
+                                        {s.resources.length} infrastructure
+                                        resources
+                                    </p>
+                                )}
+                                {infrastructure &&
+                                    s.resources.map((r, i) => (
                                         <p key={i}>
-                                            {p.path} · {p.parent} → {p.name}@
-                                            {p.version}{" "}
-                                            {p.advisories.join(", ")}
+                                            {r.path} → {r.kind} · {r.name}{" "}
+                                            {r.versioning}
                                         </p>
                                     ))}
-                            </details>
-                        </section>
-                    ))}
+                                {supply && (
+                                    <details>
+                                        <summary className="cursor-pointer">
+                                            {s.packages.length} dependency links
+                                            ·{" "}
+                                            {
+                                                s.packages.filter(
+                                                    (p) => p.advisories.length,
+                                                ).length
+                                            }{" "}
+                                            with advisories
+                                        </summary>
+                                        {[...s.packages]
+                                            .sort(
+                                                (a, b) =>
+                                                    b.advisories.length -
+                                                    a.advisories.length,
+                                            )
+                                            .map((p, i) => (
+                                                <p key={i}>
+                                                    {p.path} · {p.parent} →{" "}
+                                                    {p.name}@{p.version}{" "}
+                                                    {p.advisories.join(", ")}
+                                                </p>
+                                            ))}
+                                    </details>
+                                )}
+                            </section>
+                        ))}
                 </div>
             )}
         </details>
     );
 }
-export function ApplicationResults({ scans }: { scans: SecurityScan[] }) {
+type ReportView = "overview" | Exclude<Analysis, "code">;
+export function ApplicationResults({
+    scans,
+    view = "overview",
+}: {
+    scans: SecurityScan[];
+    view?: ReportView;
+}) {
     const reports = scans.filter(
         (s) =>
             s.contextProfile &&
+            (view === "overview" ||
+                (s.analyses?.includes(view) ??
+                    (view !== "cloud" || s.contextProfile !== "repository"))) &&
             ["completed", "stopped_by_budget", "failed"].includes(s.status),
     );
-    if (!reports.length) return null;
+    if (!reports.length)
+        return view === "overview" ? null : (
+            <p>No {analysisNames[view]} reports yet.</p>
+        );
     return (
         <section className="rounded-lg border p-4 text-sm">
-            <h3 className="font-medium">Application context</h3>
+            <h3 className="font-medium">
+                {view === "overview"
+                    ? "Application context"
+                    : analysisNames[view]}
+            </h3>
             {reports.map((scan) => (
-                <Result key={scan.uuid} scan={scan} />
+                <Result view={view} key={scan.uuid} scan={scan} />
             ))}
         </section>
     );

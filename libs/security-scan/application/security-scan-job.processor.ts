@@ -1,3 +1,4 @@
+import { selection } from '../domain/scan-analyses';
 import { buildReport, readContext } from './application-context';
 import { fingerprintOf, ownFingerprintOf } from '../domain/finding-fingerprint';
 import { Inject, Injectable } from '@nestjs/common';
@@ -323,41 +324,20 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
     ): Promise<Record<string, unknown>> {
         const sliceStartedAt = Date.now();
 
-        const { model, rates } = await resolveScanModel({
-            organizationAndTeamData: orgTeam,
-            permissionValidationService: this.permissionValidationService,
-            pricingResolver: this.pricingResolver,
-            pricingOverrides: (await this.spendLimitConfig.getConfig(orgTeam))
-                ?.modelPricing,
-            modelId: scan.modelId,
-        });
-
-        // The organization's model may have been disconnected since the start.
-        if (!model.slot) {
-            throw new ScanFailure(SCAN_NEEDS_BYOK_MESSAGE);
-        }
-        // Priced at start, the model may have lost its price since: a USD cap
-        // it cannot compute would never stop the scan.
-        const budgetError = validateBudget(scan.budget, !!rates);
-        if (budgetError) {
-            throw new ScanFailure(budgetError);
-        }
-        // The lenses stop short of the limit by a small reserve: the end of
-        // the scan folds duplicate issues within the rest of it, so a scan
-        // stopped by its limit still folds them, and the limit still holds.
-        const meter = new ScanBudgetMeter(
-            withFoldingReserve(scan.budget),
-            rates,
-            carriedSpend(scan),
-            model.contextWindowTokens,
-        );
-        // On record before each request leaves: a worker that dies with
-        // requests in flight leaves them charged to the next slice.
-        meter.beforeEachRequest((committed) =>
-            this.scans.raiseCommittedSpend(scan.uuid, committed, jobId),
-        );
-        onMeter(meter);
-
+        const { code, inventory } = selection(scan);
+        const finishInventory = async (
+            report: NonNullable<SecurityScanRecord['applicationReport']>,
+            commitSha?: string,
+        ) => {
+            signal?.throwIfAborted();
+            await this.ownedUpdate(scan, jobId, {
+                status: SecurityScanStatus.COMPLETED,
+                finishedAt: new Date().toISOString(),
+                applicationReport: report,
+                ...(commitSha && { commitSha }),
+            });
+            return { inventory: true, partial: report.partial };
+        };
         let linked:
             Awaited<ReturnType<LinkedRabbitContracts['prepare']>> | undefined;
         if (scan.includeLinkedRepositories || scan.contextProfile) {
@@ -381,6 +361,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             }
         }
 
+        if (!code && !inventory)
+            return finishInventory(await buildReport(scan, [], false, signal));
         const cloneParams = await this.codeManagementService.getCloneParams(
             {
                 repository: {
@@ -469,22 +451,32 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 ? await buildReport(
                       scan,
                       [
-                          await readContext(
-                              sandbox,
-                              {
-                                  id: scan.repository.id,
-                                  platform: scan.repository.platform,
-                                  host: scan.repository.host,
-                                  fullName: scan.repository.fullName,
-                              },
-                              signal,
-                          ),
+                          ...(!inventory
+                              ? []
+                              : [
+                                    await readContext(
+                                        sandbox,
+                                        {
+                                            id: scan.repository.id,
+                                            platform: scan.repository.platform,
+                                            host: scan.repository.host,
+                                            fullName: scan.repository.fullName,
+                                        },
+                                        signal,
+                                        scan.analyses,
+                                    ),
+                                ]),
                           ...(linked?.sources ?? []),
                       ],
                       linked?.partial ?? false,
                       signal,
                   )
                 : undefined;
+        if (!code)
+            return finishInventory(
+                applicationReport ?? scan.applicationReport,
+                commitSha,
+            );
         const contractReport =
             linked &&
             (await this.linkedContracts.compare(scan, sandbox, linked, signal));
@@ -508,6 +500,41 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     : {}),
             });
         }
+
+        const { model, rates } = await resolveScanModel({
+            organizationAndTeamData: orgTeam,
+            permissionValidationService: this.permissionValidationService,
+            pricingResolver: this.pricingResolver,
+            pricingOverrides: (await this.spendLimitConfig.getConfig(orgTeam))
+                ?.modelPricing,
+            modelId: scan.modelId,
+        });
+
+        // The organization's model may have been disconnected since the start.
+        if (!model.slot) {
+            throw new ScanFailure(SCAN_NEEDS_BYOK_MESSAGE);
+        }
+        // Priced at start, the model may have lost its price since: a USD cap
+        // it cannot compute would never stop the scan.
+        const budgetError = validateBudget(scan.budget, !!rates);
+        if (budgetError) {
+            throw new ScanFailure(budgetError);
+        }
+        // The lenses stop short of the limit by a small reserve: the end of
+        // the scan folds duplicate issues within the rest of it, so a scan
+        // stopped by its limit still folds them, and the limit still holds.
+        const meter = new ScanBudgetMeter(
+            withFoldingReserve(scan.budget),
+            rates,
+            carriedSpend(scan),
+            model.contextWindowTokens,
+        );
+        // On record before each request leaves: a worker that dies with
+        // requests in flight leaves them charged to the next slice.
+        meter.beforeEachRequest((committed) =>
+            this.scans.raiseCommittedSpend(scan.uuid, committed, jobId),
+        );
+        onMeter(meter);
 
         const repositoryKey = {
             platform: scan.repository.platform,

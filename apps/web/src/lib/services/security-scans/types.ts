@@ -1,3 +1,12 @@
+export type Analysis = "code" | "supply" | "infrastructure" | "cloud";
+export const analysisNames: Record<Analysis, string> = {
+    code: "Code Security",
+    supply: "Supply Chain",
+    infrastructure: "Infrastructure",
+    cloud: "Cloud Environment",
+};
+export const analysisLabel = (scan: { analyses?: Analysis[] }) =>
+    scan.analyses?.map((a) => analysisNames[a]).join(" · ");
 export type SecurityScanStatus =
     | "queued"
     | "running"
@@ -82,6 +91,7 @@ export type SecurityScan = {
     modelId?: string;
     includeLinkedRepositories?: boolean;
     contextProfile?: string;
+    analyses?: Analysis[];
     applicationReport?: {
         partial: boolean;
         catalog: boolean;
@@ -129,6 +139,7 @@ export type StartSecurityScanPayload = {
     modelId?: string;
     includeLinkedRepositories?: boolean;
     contextProfile?: string;
+    analyses?: Analysis[];
 } & SecurityScanBudget;
 
 export type ScanCadence = "daily" | "weekly";
@@ -143,6 +154,7 @@ export type SecurityScanSchedule = {
     modelId?: string;
     includeLinkedRepositories?: boolean;
     contextProfile?: string;
+    analyses?: Analysis[];
     enabled: boolean;
     nextRunAt: string;
     lastRunAt?: string;
@@ -158,6 +170,7 @@ export type SaveScanSchedulePayload = {
     modelId?: string;
     includeLinkedRepositories?: boolean;
     contextProfile?: string;
+    analyses?: Analysis[];
     enabled?: boolean;
 } & SecurityScanBudget;
 

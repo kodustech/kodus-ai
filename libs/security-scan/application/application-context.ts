@@ -48,6 +48,7 @@ export async function readContext(
     sandbox: SandboxInstance,
     repo: Omit<ContractRepository, 'revision'>,
     signal?: AbortSignal,
+    analyses?: SecurityScanRecord['analyses'],
 ): Promise<Source> {
     const deadline = AbortSignal.timeout(45000);
     const readSignal = signal ? AbortSignal.any([deadline, signal]) : deadline;
@@ -88,6 +89,13 @@ export async function readContext(
             if (
                 !/(^|\/)(package-lock\.json|pnpm-lock\.yaml|Dockerfile(\..*)?|[^/]+\.(tf|ya?ml))$/.test(
                     path,
+                )
+            )
+                continue;
+            if (
+                analyses &&
+                !analyses.includes(
+                    priority(path) <= 1 ? 'supply' : 'infrastructure',
                 )
             )
                 continue;
@@ -194,7 +202,11 @@ export async function buildReport(
         }
     }
     signal?.throwIfAborted();
+    const compare = !scan.analyses || scan.analyses.includes('infrastructure');
     const buckets = compareBuckets(sources, observations);
+    if (!compare)
+        for (const bucket of buckets)
+            if (bucket.observed !== 'unknown') bucket.status = 'observed';
     if (partial) for (const b of buckets) b.status = 'unknown';
     return {
         sources,

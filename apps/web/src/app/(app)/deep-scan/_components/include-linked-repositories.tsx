@@ -4,10 +4,12 @@ import { isTeamsOrEnterprisePlan } from "src/features/ee/byok/_utils";
 import { useSubscriptionContext } from "src/features/ee/subscription/_providers/subscription-context";
 
 export const IncludeLinkedRepositories = ({
+    code,
     checked,
     disabled,
     onChange,
 }: {
+    code: boolean;
     checked: boolean;
     disabled: boolean;
     onChange: (checked: boolean) => void;
@@ -22,7 +24,9 @@ export const IncludeLinkedRepositories = ({
                 disabled={disabled}
                 onChange={(event) => onChange(event.target.checked)}
             />
-            Review RabbitMQ contracts in linked repositories
+            {code
+                ? "Review RabbitMQ contracts in linked repositories"
+                : "Include linked repositories in this inventory"}
         </label>
     );
 };

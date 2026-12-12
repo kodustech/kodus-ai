@@ -91,6 +91,8 @@ export class SecurityScanModel extends CoreDocument {
     public includeLinkedRepositories?: boolean;
     @Prop({ type: String })
     public contextProfile?: string;
+    @Prop({ type: [String], default: undefined })
+    public analyses?: import('../domain/scan-analyses').Analysis[];
 
     @Prop({ type: Object })
     public applicationReport?: import('../domain/application-report').ApplicationReport;

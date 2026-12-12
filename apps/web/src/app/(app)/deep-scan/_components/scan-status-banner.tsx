@@ -2,6 +2,7 @@
 
 import type { PropsWithChildren, ReactNode } from "react";
 import {
+    analysisLabel,
     isSecurityScanActive,
     type SecurityScan,
 } from "@services/security-scans/types";
@@ -124,8 +125,11 @@ export const ScanStatusBanner = ({
             : last.status === "cancelled"
               ? undefined
               : [
-                    formatScanOutcome(last.outcome),
-                    formatScanSpend(last),
+                    last.analyses?.includes("code") !== false &&
+                        formatScanOutcome(last.outcome),
+                    analysisLabel(last),
+                    last.analyses?.includes("code") !== false &&
+                        formatScanSpend(last),
                     last.status === "stopped_by_budget" &&
                     last.coverage?.unitsSkippedByBudget
                         ? `${last.coverage.unitsSkippedByBudget} areas not reached; run it again to continue`
@@ -166,11 +170,16 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
                     </p>
                     <span className="text-text-secondary text-xs">
                         {[
-                            total
-                                ? `${done} of ${total} areas`
-                                : "mapping the repository",
-                            formatScanSpend(scan),
-                            formatScanOutcome(scan.outcome),
+                            scan.analyses?.includes("code") === false
+                                ? "Collecting inventory"
+                                : total
+                                  ? `${done} of ${total} areas`
+                                  : "mapping the repository",
+                            analysisLabel(scan),
+                            scan.analyses?.includes("code") !== false &&
+                                formatScanSpend(scan),
+                            scan.analyses?.includes("code") !== false &&
+                                formatScanOutcome(scan.outcome),
                             `started ${ago(scan.startedAt ?? scan.createdAt)}`,
                         ]
                             .filter(Boolean)

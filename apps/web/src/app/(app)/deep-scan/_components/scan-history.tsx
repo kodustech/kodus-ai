@@ -9,9 +9,10 @@ import {
     SheetHeader,
     SheetTitle,
 } from "@components/ui/sheet";
-import type {
-    SecurityScan,
-    SecurityScanStatus,
+import {
+    analysisLabel,
+    type SecurityScan,
+    type SecurityScanStatus,
 } from "@services/security-scans/types";
 import { formatDistanceToNow } from "date-fns";
 import {
@@ -104,9 +105,12 @@ const ScanRow = ({ scan }: { scan: SecurityScan }) => (
                 {scan.status === "failed" && scan.error
                     ? scan.error
                     : [
-                          formatScanSpend(scan),
+                          analysisLabel(scan),
+                          scan.analyses?.includes("code") !== false &&
+                              formatScanSpend(scan),
                           formatScanCoverage(scan.coverage),
-                          formatScanOutcome(scan.outcome),
+                          scan.analyses?.includes("code") !== false &&
+                              formatScanOutcome(scan.outcome),
                           scan.contractReport &&
                               `${scan.contractReport.findings.length} linked contract findings${scan.contractReport.partial ? " (partial coverage)" : ""}`,
                       ]

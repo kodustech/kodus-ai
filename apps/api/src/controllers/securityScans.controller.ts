@@ -1,4 +1,8 @@
 import {
+    ANALYSES,
+    type Analysis,
+} from '@libs/security-scan/domain/scan-analyses';
+import {
     BadRequestException,
     Body,
     Controller,
@@ -29,6 +33,9 @@ import {
     IsPositive,
     IsString,
     Matches,
+    IsArray,
+    ArrayNotEmpty,
+    ArrayUnique,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -115,6 +122,12 @@ export class StartSecurityScanDto {
     @IsOptional()
     @Matches(/^[a-zA-Z0-9_-]{0,48}$/)
     contextProfile?: string;
+    @IsOptional()
+    @IsArray()
+    @ArrayNotEmpty()
+    @ArrayUnique()
+    @IsIn(ANALYSES, { each: true })
+    analyses?: Analysis[];
 }
 
 export class SaveSecurityScanScheduleDto {
@@ -170,6 +183,12 @@ export class SaveSecurityScanScheduleDto {
     @IsOptional()
     @Matches(/^[a-zA-Z0-9_-]{0,48}$/)
     contextProfile?: string;
+    @IsOptional()
+    @IsArray()
+    @ArrayNotEmpty()
+    @ArrayUnique()
+    @IsIn(ANALYSES, { each: true })
+    analyses?: Analysis[];
 
     @ApiPropertyOptional({
         description:
@@ -301,6 +320,7 @@ export class SecurityScansController {
             modelId: body.modelId,
             includeLinkedRepositories: body.includeLinkedRepositories,
             contextProfile: body.contextProfile,
+            analyses: body.analyses,
         });
     }
 
@@ -372,6 +392,7 @@ export class SecurityScansController {
             modelId: body.modelId,
             includeLinkedRepositories: body.includeLinkedRepositories,
             contextProfile: body.contextProfile,
+            analyses: body.analyses,
             enabled: body.enabled,
             requestedBy: {
                 userId: this.request.user?.uuid,

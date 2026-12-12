@@ -21,6 +21,7 @@ export interface SecurityScanSchedule {
     modelId?: string;
     includeLinkedRepositories?: boolean;
     contextProfile?: string;
+    analyses?: import('../domain/scan-analyses').Analysis[];
     enabled: boolean;
     nextRunAt: string;
     lastRunAt?: string;

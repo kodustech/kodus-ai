@@ -1,8 +1,8 @@
 # Application context in DeepScan
 
-In the dashboard, enable **Include dependencies and infrastructure** on a run or schedule. Leave the environment blank for repository analysis only. To include linked repositories, also enable linked RabbitMQ review. Open **Application context** on the DeepScan page after the run completes. Each source shows its revision, dependency links and a CycloneDX 1.5 download. Shared versions are grouped across repositories.
+Select one or more analyses for a run or a repository’s schedule. Only **Code Security** uses BYOK, a spend limit and issue reconciliation. **Supply Chain** shows dependency links, shared versions and a CycloneDX 1.5 download per source. **Infrastructure** inventories declared resources. **Cloud Environment** reads S3 versioning in a configured AWS environment. Combine it with Infrastructure to compare observations with declarations. Cloud alone checks repository access without cloning the repository.
 
-Existing schedules keep their current behavior. The API accepts `contextProfile` on starts and schedule saves. Use `repository` for repository analysis, a configured environment name for AWS, or an empty string to disable context on an existing schedule. Omission on a schedule edit preserves the stored selection.
+Starts and schedule saves accept a nonempty, unique `analyses` array drawn from `code`, `supply`, `infrastructure` and `cloud`. A cloud selection requires a configured environment name in `contextProfile`. Each repository has one schedule with a shared cadence for the selected analyses. Legacy runs without `analyses` include code and retain the inventory implied by their profile. Open a report in Overview or the corresponding analysis view to see coverage and revisions.
 
 ## Coverage
 

@@ -6,6 +6,7 @@ import { Page } from "@components/ui/page";
 import { useIssues } from "@services/issues/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { useSecurityScans } from "@services/security-scans/hooks";
+import { analysisNames, type Analysis } from "@services/security-scans/types";
 import { FolderIcon } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { useAuth } from "src/core/providers/auth.provider";
@@ -54,6 +55,7 @@ export default function DeepScanPage() {
     );
     useRefreshIssuesAsScansProgress(allScans, isFetched);
 
+    const [view, setView] = useState<Analysis | "overview">("overview");
     const [status, setStatus] = useState<FindingsStatusFilter>("open");
     const [severity, setSeverity] = useState<SeverityLevel | null>(null);
 
@@ -129,6 +131,17 @@ export default function DeepScanPage() {
         [findings, status, severity],
     );
 
+    const showCode = view==="code" || (view==="overview" && (findings.length>0 || !scans.length || scans.some(scan=>scan.analyses?.includes("code")!==false)));
+    const repositoryFilter = repositories.length>0 && (<RepositoryCombobox
+                            options={repositories}
+                            value={selectedRepository}
+                            onChange={(next) => setRepositoryId(next || null)}
+                            placeholder="Repository"
+                            allLabel="All repositories"
+                            size="sm"
+                            icon={<FolderIcon />}
+                            className="w-72 max-w-full"
+                        />);
     return (
         <Page.Root>
             <Page.Header>
@@ -138,11 +151,8 @@ export default function DeepScanPage() {
                         <Badge>Alpha</Badge>
                     </div>
                     <p className="text-text-secondary max-w-2xl text-sm">
-                        Finds broken access control, injection, XSS, SSRF, data
-                        exposure, leaked secrets and unsafe settings in a
-                        repository&apos;s default branch, with your
-                        organization&apos;s model, within a spend limit if you
-                        set one.
+                        Choose one or more analyses per run or schedule. Only
+                        Code Security uses your organization&apos;s AI model.
                     </p>
                     <p className="text-text-tertiary max-w-2xl text-xs">
                         Deep scan is an experimental alpha, free on every plan
@@ -159,46 +169,53 @@ export default function DeepScanPage() {
             </Page.Header>
 
             <Page.Content>
-                <ScanStatusBanner scans={scans} filtered={!!repositoryId} />
+                <nav aria-label="Analysis" className="flex flex-wrap gap-2">
+                    {Object.entries({
+                        overview: "Overview",
+                        ...analysisNames,
+                    }).map(([id, name]) => (
+                        <button
+                            key={id}
+                            type="button"
+                            aria-pressed={view === id}
+                            onClick={() => setView(id as typeof view)}
+                            className="hover:bg-card-lv2 aria-pressed:bg-card-lv3 rounded-md px-3 py-2 text-sm aria-pressed:font-semibold">
+                            {name}
+                        </button>
+                    ))}
+                </nav>
+                {view === "overview" && (
+                    <ScanStatusBanner scans={scans} filtered={!!repositoryId} />
+                )}
+                {!showCode && repositoryFilter}
+                {showCode && <>
+                        <SeveritySummary
+                            findings={findings}
+                            selected={severity}
+                            onSelect={(next) => {
+                                setSeverity(next);
+                                if (next) setStatus("open");
+                            }}
+                        />
 
-                <SeveritySummary
-                    findings={findings}
-                    selected={severity}
-                    onSelect={(next) => {
-                        setSeverity(next);
-                        if (next) setStatus("open");
-                    }}
-                />
-
-                <FindingsList
-                    repositoryFilter={
-                        repositories.length > 0 && (
-                            <RepositoryCombobox
-                                options={repositories}
-                                value={selectedRepository}
-                                onChange={(next) =>
-                                    setRepositoryId(next || null)
-                                }
-                                placeholder="Repository"
-                                allLabel="All repositories"
-                                size="sm"
-                                icon={<FolderIcon />}
-                                className="w-72 max-w-full"
-                            />
-                        )
-                    }
-                    findings={findings}
-                    shown={shown}
-                    loading={isLoading}
-                    status={status}
-                    onStatusChange={setStatus}
-                    severity={severity}
-                />
-                <ApplicationResults scans={scans} />
-                <LinkedContractFindings
-                    scans={allScans}
-                    selection={selectedRepository}
-                />
+                        <FindingsList
+                            repositoryFilter={repositoryFilter}
+findings={findings}
+                            shown={shown}
+                            loading={isLoading}
+                            status={status}
+                            onStatusChange={setStatus}
+                            severity={severity}
+                        />
+                        <LinkedContractFindings
+                            scans={allScans}
+                            selection={selectedRepository}
+                        />
+                    </>
+                )}
+                {view !== "code" && (
+                    <ApplicationResults key={view} scans={scans} view={view} />
+                )}
             </Page.Content>
 
             <IssueDetailsRightSheet issues={shown} />

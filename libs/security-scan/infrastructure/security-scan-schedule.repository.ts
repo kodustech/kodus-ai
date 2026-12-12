@@ -18,6 +18,7 @@ export type SecurityScanScheduleSettings = Pick<
     | 'modelId'
     | 'teamId'
     | 'contextProfile'
+    | 'analyses'
     | 'includeLinkedRepositories'
 > & {
     /**
@@ -115,6 +116,9 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                                 id: repository.id,
                             },
                             teamId: settings.teamId,
+                            ...(settings.analyses && {
+                                analyses: settings.analyses,
+                            }),
                             ...(settings.contextProfile !== undefined && {
                                 contextProfile: settings.contextProfile,
                             }),
@@ -145,9 +149,14 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                             ? {}
                             : { $setOnInsert: { enabled: true } }),
                         // Back to the Deep scan routing when no model is picked.
-                        ...(settings.modelId
-                            ? {}
-                            : { $unset: { modelId: '' } }),
+                        $unset: {
+                            ...(!settings.modelId && { modelId: '' }),
+                            // An explicit legacy profile replaces a previous multi-analysis selection.
+                            ...(!settings.analyses &&
+                                settings.contextProfile !== undefined && {
+                                    analyses: '',
+                                }),
+                        },
                     },
                     { upsert: true, returnDocument: 'after' },
                 )
@@ -287,6 +296,7 @@ function toSchedule(doc: any): SecurityScanSchedule {
         budget: doc.budget ?? {},
         mode: doc.mode ?? 'incremental',
         ...(doc.modelId ? { modelId: doc.modelId } : {}),
+        ...(doc.analyses?.length && { analyses: doc.analyses }),
         ...(doc.contextProfile && { contextProfile: doc.contextProfile }),
         ...(doc.includeLinkedRepositories && {
             includeLinkedRepositories: true,
