@@ -44,7 +44,9 @@ export class CodeReviewSettingLogController {
     ) {}
 
     // No user JWT: kodus-service-billing calls it, signed with the shared
-    // billing secret like the /billing/events callbacks.
+    // billing secret like the /billing/events callbacks. Billing now sends
+    // seat changes to /billing/events/user-status-changed and falls back here
+    // only when that route is not deployed; drop this one once both are out.
     @Post('/status-change')
     @Public()
     @UseGuards(BillingSignatureGuard)
