@@ -1,7 +1,7 @@
 import { GitlabService } from './gitlab.service';
 
 describe('GitlabService — createReviewComment anchor', () => {
-    const makeService = (create: jest.Mock) => {
+    const makeService = (create: jest.Mock, latestHead = 'head') => {
         const service = Object.create(GitlabService.prototype) as GitlabService;
 
         Object.defineProperty(service, 'logger', {
@@ -17,11 +17,13 @@ describe('GitlabService — createReviewComment anchor', () => {
         jest.spyOn(internals, 'formatBodyForGitLab').mockReturnValue('body');
         jest.spyOn(internals, 'instanceGitlabApi').mockReturnValue({
             MergeRequests: {
-                allDiffVersions: jest
-                    .fn()
-                    .mockResolvedValue([
-                        { base_commit_sha: 'base', start_commit_sha: 'start' },
-                    ]),
+                allDiffVersions: jest.fn().mockResolvedValue([
+                    {
+                        base_commit_sha: 'base',
+                        start_commit_sha: 'start',
+                        head_commit_sha: latestHead,
+                    },
+                ]),
             },
             MergeRequestDiscussions: { create },
         });
@@ -29,11 +31,14 @@ describe('GitlabService — createReviewComment anchor', () => {
         return service;
     };
 
-    const post = async (lineComment: Record<string, unknown>) => {
+    const post = async (
+        lineComment: Record<string, unknown>,
+        latestHead = 'head',
+    ) => {
         const create = jest
             .fn()
             .mockResolvedValue({ id: 'd1', notes: [{ id: 1 }] });
-        await makeService(create).createReviewComment({
+        await makeService(create, latestHead).createReviewComment({
             organizationAndTeamData: { organizationId: 'o', teamId: 't' },
             repository: { id: 7 },
             prNumber: 63,
@@ -108,6 +113,22 @@ describe('GitlabService — createReviewComment anchor', () => {
                 gitlabRange,
             });
 
+            expect(position.lineRange).toBeUndefined();
+        });
+
+        it('drops the range when a push moved the merge request past the reviewed commit', async () => {
+            const position = await post(
+                {
+                    path: 'src/report.ts',
+                    start_line: 26,
+                    line: 30,
+                    gitlabRange,
+                },
+                'newer-head',
+            );
+
+            expect(position.newLine).toBe(30);
+            expect(position.headSha).toBe('head');
             expect(position.lineRange).toBeUndefined();
         });
 

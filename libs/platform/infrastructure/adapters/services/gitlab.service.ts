@@ -2967,11 +2967,17 @@ export class GitlabService implements Omit<
 
             // Only while the range still is the one resolved from the diff: a
             // line-mismatch retry that collapses it posts a single-line note.
+            // And only while the merge request's latest version is the commit
+            // that was reviewed: a push during the review moves the line codes
+            // away from the lines the range was resolved on, and GitLab does
+            // not validate them, so the note keeps its single line instead.
             const range = lineComment.gitlabRange;
             const lineRange =
                 range &&
                 lineComment.start_line === range.start.line &&
-                lineComment.line === range.end.line
+                lineComment.line === range.end.line &&
+                !!commit?.sha &&
+                versions[0].head_commit_sha === commit.sha
                     ? buildGitlabLineRange(lineComment.path, range)
                     : undefined;
 
@@ -5957,7 +5963,10 @@ export class GitlabService implements Omit<
         params: RepositoryArchiveRequest,
     ): Promise<RepositoryArchiveAnswer> {
         const projectId = String(params.repository?.id ?? '');
-        if (!/^[1-9]\d{0,19}$/.test(projectId) || !COMMIT_SHA_PATTERN.test(params.sha)) {
+        if (
+            !/^[1-9]\d{0,19}$/.test(projectId) ||
+            !COMMIT_SHA_PATTERN.test(params.sha)
+        ) {
             throw new RepositoryDownloadTokenError(
                 'invalid_repository_id',
                 'A source archive needs the numeric GitLab project id and a full commit SHA',
@@ -6027,10 +6036,14 @@ export class GitlabService implements Omit<
     ): Record<string, string> {
         if (gitlabAuthDetail?.accessToken) {
             if (gitlabAuthDetail.authMode === AuthMode.TOKEN) {
-                return { 'PRIVATE-TOKEN': decrypt(gitlabAuthDetail.accessToken) };
+                return {
+                    'PRIVATE-TOKEN': decrypt(gitlabAuthDetail.accessToken),
+                };
             }
             if (gitlabAuthDetail.authMode === AuthMode.OAUTH) {
-                return { Authorization: `Bearer ${gitlabAuthDetail.accessToken}` };
+                return {
+                    Authorization: `Bearer ${gitlabAuthDetail.accessToken}`,
+                };
             }
         }
         throw new RepositoryDownloadTokenError(
