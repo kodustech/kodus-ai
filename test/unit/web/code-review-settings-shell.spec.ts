@@ -1,6 +1,6 @@
 import {
     mergeFormattedCodeReviewConfigForScope,
-    shouldHydrateCodeReviewForm,
+    buildCodeReviewSettingsScopeKey,
     shouldResetCodeReviewFormForScopeChange,
 } from '../../../apps/web/src/app/(app)/settings/code-review/_utils/settings-shell';
 
@@ -92,25 +92,14 @@ describe('code review settings shell helpers', () => {
         ).toBe(true);
     });
 
-    it('hydrates only when the scope-language baseline changes', () => {
-        expect(
-            shouldHydrateCodeReviewForm(
-                'team-1::global::root::english',
-                'team-1::global::root::english',
-            ),
-        ).toBe(false);
-        expect(
-            shouldHydrateCodeReviewForm(
-                'team-1::global::root::english',
-                'team-1::repo-1::root::english',
-            ),
-        ).toBe(true);
-        expect(
-            shouldHydrateCodeReviewForm(
-                'team-1::global::root::english',
-                'team-1::global::root::portuguese',
-            ),
-        ).toBe(true);
+    it('resets when switching teams or directories within a repository', () => {
+        const from = buildCodeReviewSettingsScopeKey('team', 'repo', 'src');
+        for (const to of [
+            buildCodeReviewSettingsScopeKey('other', 'repo', 'src'),
+            buildCodeReviewSettingsScopeKey('team', 'repo', 'lib'),
+        ]) {
+            expect(shouldResetCodeReviewFormForScopeChange(from, to)).toBe(true);
+        }
     });
 
     it('merges saved values into the global scope without dropping shell flags', () => {
