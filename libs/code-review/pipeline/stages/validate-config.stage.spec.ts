@@ -1503,17 +1503,33 @@ describe('ValidateConfigStage — custom agents plan gate', () => {
                     ],
                 },
             ]);
+            const lookup = jest.spyOn(stage as any, 'readAzureLabels');
             const result = await stage.execute({
                 ...context,
+                pullRequest: {
+                    ...context.pullRequest,
+                    body: 'canary-private-body',
+                },
                 platformType: PlatformType.AZURE_REPOS,
             });
             if (needed) {
-                expect(getPullRequest).toHaveBeenCalledWith(
-                    expect.objectContaining({
-                        prNumber: 7,
-                        includeLabels: true,
-                    }),
-                );
+                const identity = {
+                    organizationAndTeamData: {
+                        organizationId: 'org-1',
+                        teamId: 'team-1',
+                        integrationId: undefined,
+                    },
+                    repository: {
+                        id: 'repo-1',
+                        name: 'repo',
+                        fullName: undefined,
+                    },
+                    prNumber: 7,
+                };
+                expect(lookup.mock.calls).toStrictEqual([[identity]]);
+                expect(getPullRequest.mock.calls).toStrictEqual([
+                    [{ ...identity, includeLabels: true }],
+                ]);
                 expect(result.pullRequest.tags).toEqual(['bug']);
                 expect(
                     selectCustomAgents(

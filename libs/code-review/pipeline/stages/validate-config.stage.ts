@@ -261,7 +261,21 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                     ),
                 )
             ) {
-                const labels = await this.readAzureLabels(context);
+                const { organizationId, teamId, integrationId } =
+                    context.organizationAndTeamData;
+                const labels = await this.readAzureLabels({
+                    organizationAndTeamData: {
+                        organizationId,
+                        teamId,
+                        integrationId,
+                    },
+                    repository: {
+                        id: context.repository.id,
+                        name: context.repository.name,
+                        fullName: context.repository.fullName,
+                    },
+                    prNumber: context.pullRequest.number,
+                });
                 context = this.updateContext(context, (draft) => {
                     draft.pullRequest.tags = labels;
                     draft.pullRequest.labelsUnavailable = labels === undefined;
@@ -297,15 +311,13 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
     }
 
     private async readAzureLabels(
-        context: CodeReviewPipelineContext,
+        request: Parameters<CodeManagementService['getPullRequest']>[0],
     ): Promise<string[] | undefined> {
         // Retry one missing snapshot. A successful empty list is definitive.
         for (let attempt = 0; attempt < 2; attempt++) {
             try {
                 const live = await this.codeManagementService.getPullRequest({
-                    organizationAndTeamData: context.organizationAndTeamData,
-                    repository: context.repository,
-                    prNumber: context.pullRequest.number,
+                    ...request,
                     includeLabels: true,
                 });
                 if (Array.isArray(live?.labels)) return live.labels;
@@ -318,8 +330,8 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                 'Azure labels unavailable after retry. Skipping label-dependent agents.',
             context: this.stageName,
             metadata: {
-                prNumber: context.pullRequest.number,
-                repositoryId: context.repository.id,
+                prNumber: request.prNumber,
+                repositoryId: request.repository.id,
             },
         });
         return undefined;
