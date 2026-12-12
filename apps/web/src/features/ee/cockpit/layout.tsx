@@ -11,10 +11,10 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@components/ui/alert";
 import { Page } from "@components/ui/page";
 import { TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
-import { getCockpitMetricsVisibility } from "@services/organizationParameters/fetch";
-import { getReviewedPullRequestCount } from "@services/pull-requests/fetch";
-import { getOrganizationReleaseTrack } from "@services/organizations/release-track";
 import { FEATURE_KEYS } from "@libs/feature-gate/domain/feature-keys";
+import { getCockpitMetricsVisibility } from "@services/organizationParameters/fetch";
+import { getOrganizationReleaseTrack } from "@services/organizations/release-track";
+import { getReviewedPullRequestCount } from "@services/pull-requests/fetch";
 import { isFeatureEnabled } from "src/core/feature-gate/resolver";
 import type { CookieName } from "src/core/utils/cookie";
 import { captureGateHit } from "src/core/utils/gate-hit";
@@ -191,13 +191,17 @@ async function CockpitLayoutBody({
         );
     }
 
-    const [analyticsResult, metricsVisibility, readable] =
-        await analyticsPromise;
-    const codeAreasEnabled = await isFeatureEnabled({
-        feature: FEATURE_KEYS.conditionalPrApproval,
-        identifier: "organization",
-        releaseTrack: await getOrganizationReleaseTrack(),
-    });
+    const [[analyticsResult, metricsVisibility, readable], codeAreasEnabled] =
+        await Promise.all([
+            analyticsPromise,
+            getOrganizationReleaseTrack().then((releaseTrack) =>
+                isFeatureEnabled({
+                    feature: FEATURE_KEYS.conditionalPrApproval,
+                    identifier: "organization",
+                    releaseTrack,
+                }),
+            ),
+        ]);
 
     const data = extractApiData(analyticsResult);
     const hasAnalyticsData = data?.hasData;

@@ -373,39 +373,39 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                             return [];
                         })) ?? [];
 
-                const allFetchedPrKeys = new Set<string>();
-                pullRequestsList.forEach((pr) => {
-                    if (pr.repository?.id && pr.number) {
-                        allFetchedPrKeys.add(
-                            `${pr.repository.id}_${pr.number}`,
-                        );
-                    }
-                });
-
-                let filteredPullRequestsList = pullRequestsList;
-                let allowedPrKeys: Set<string> | null = null;
-
-                if (authorPolicyConfig) {
-                    filteredPullRequestsList = pullRequestsList.filter((pr) =>
-                        shouldIncludeAuthorByPolicy({
+                // Only hydrate rows that can be displayed. Keep the execution
+                // scan intact so rejected rows still advance the cursor.
+                const prMap = new Map<string, IPullRequests>();
+                for (const pr of pullRequestsList) {
+                    if (!pr.repository?.id || !pr.number) continue;
+                    if (
+                        authorPolicyConfig &&
+                        !shouldIncludeAuthorByPolicy({
                             policy: authorPolicy,
-                            authorId: pr?.user?.id,
-                            config: authorPolicyConfig(pr.repository?.id),
-                        }),
-                    );
-
-                    allowedPrKeys = new Set(
-                        filteredPullRequestsList
-                            .filter((pr) => pr.repository?.id && pr.number)
-                            .map((pr) => `${pr.repository.id}_${pr.number}`),
-                    );
+                            authorId: pr.user?.id,
+                            config: authorPolicyConfig(pr.repository.id),
+                        })
+                    )
+                        continue;
+                    if (!matchesPullRequestState(pr, prState)) continue;
+                    if (needsAttention && !isOpenPullRequest(pr)) continue;
+                    if (author) {
+                        try {
+                            if (!this.matchesAuthorFilter(author, pr)) continue;
+                        } catch (error) {
+                            // A malformed identity must not discard the rest of the page.
+                            this.logger.error({
+                                message: 'Error filtering pull request author',
+                                context: GetEnrichedPullRequestsUseCase.name,
+                                error,
+                            });
+                            continue;
+                        }
+                    }
+                    prMap.set(`${pr.repository.id}_${pr.number}`, pr);
                 }
 
-                if (
-                    allowedPrKeys &&
-                    allFetchedPrKeys.size > 0 &&
-                    allowedPrKeys.size === 0
-                ) {
+                if (!prMap.size) {
                     accumulatedExecutions += executionsBatch.length;
                     // Every row here was read and rejected, so the resume point
                     // is the end of the batch.
@@ -418,28 +418,16 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                     continue;
                 }
 
-                const filteredPrCriteria = allowedPrKeys
-                    ? prCriteria.filter((criteria) =>
-                          allowedPrKeys.has(
-                              `${criteria.repositoryId}_${criteria.number}`,
-                          ),
-                      )
-                    : prCriteria;
+                const filteredPrCriteria = prCriteria.filter(
+                    ({ repositoryId, number }) =>
+                        prMap.has(`${repositoryId}_${number}`),
+                );
+                const filteredExecutionUuids = executionsBatch
+                    .filter((e) =>
+                        prMap.has(`${e.repositoryId}_${e.pullRequestNumber}`),
+                    )
+                    .map((e) => e.uuid);
 
-                const filteredExecutionUuids = allowedPrKeys
-                    ? executionsBatch
-                          .filter(
-                              (execution) =>
-                                  execution.pullRequestNumber != null &&
-                                  execution.repositoryId != null &&
-                                  allowedPrKeys.has(
-                                      `${execution.repositoryId}_${execution.pullRequestNumber}`,
-                                  ),
-                          )
-                          .map((execution) => execution.uuid)
-                    : executionsBatch.map((execution) => execution.uuid);
-
-                // PERF: Fetch counts and timeline only for PRs that passed author policy.
                 const [suggestionCountsMap, codeReviewsList] =
                     await Promise.all([
                         this.pullRequestsService
@@ -482,14 +470,6 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                             }),
                     ]);
 
-                // Map results for O(1) access
-                const prMap = new Map<string, IPullRequests>();
-                filteredPullRequestsList.forEach((pr) => {
-                    if (pr.repository?.id && pr.number) {
-                        prMap.set(`${pr.repository.id}_${pr.number}`, pr);
-                    }
-                });
-
                 const codeReviewMap = new Map<string, any[]>();
                 codeReviewsList.forEach((cr) => {
                     const execId = (cr.automationExecution as any)?.uuid;
@@ -513,43 +493,12 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                     };
 
                     const prKey = `${execution.repositoryId}_${execution.pullRequestNumber}`;
-                    const wasFetchedFromMongo = allFetchedPrKeys.has(prKey);
-                    if (
-                        authorPolicyConfig &&
-                        wasFetchedFromMongo &&
-                        allowedPrKeys &&
-                        !allowedPrKeys.has(prKey)
-                    ) {
-                        continue;
-                    }
-
                     const pullRequest = prMap.get(prKey);
                     const codeReviewExecutions =
                         codeReviewMap.get(execution.uuid) || [];
 
                     try {
-                        if (!pullRequest) {
-                            // EXPECTED on the dashboard read: a Postgres
-                            // execution row whose Mongo PR doc was pruned (or
-                            // never persisted — e.g. an env whose Mongo was
-                            // reset) simply has no enrichment. This fired once
-                            // PER execution inside the loop → thousands of
-                            // identical warns. It is not an anomaly, so it stays
-                            // at `debug` (available when debugging, off the logs
-                            // table) instead of `warn`.
-                            this.logger.debug({
-                                message: 'Pull request not found in MongoDB',
-                                context: GetEnrichedPullRequestsUseCase.name,
-                                metadata: {
-                                    prNumber: execution.pullRequestNumber,
-                                    repositoryId: execution.repositoryId,
-                                    organizationId,
-                                },
-                            });
-                            continue;
-                        }
-
-                        // Repository name and code review filters moved to Postgres query
+                        if (!pullRequest) continue;
 
                         const codeReviewTimeline = codeReviewExecutions.map(
                             (cre) => ({
@@ -629,28 +578,9 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                         // with the badge — the old "delivered crit/high" filter
                         // counted a different (and merged/resolved-inclusive) set.
                         if (needsAttention) {
-                            if (
-                                !isOpenPullRequest(pullRequest) ||
-                                !((suggestionsCount?.unresolved ?? 0) > 0)
-                            ) {
+                            if (!((suggestionsCount?.unresolved ?? 0) > 0)) {
                                 continue;
                             }
-                        }
-
-                        // Author filter: "me" (current user) or a free-text name
-                        // search matched against the PR author's git identity.
-                        if (
-                            author &&
-                            !this.matchesAuthorFilter(author, pullRequest)
-                        ) {
-                            continue;
-                        }
-
-                        // The PR's own state, independent of how Kody's run
-                        // went. Same predicate `needsAttention` already uses,
-                        // so "open" means one thing across the whole screen.
-                        if (!matchesPullRequestState(pullRequest, prState)) {
-                            continue;
                         }
 
                         const executionData = execution.dataExecution;

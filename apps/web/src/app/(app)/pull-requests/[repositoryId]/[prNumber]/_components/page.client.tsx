@@ -247,12 +247,30 @@ export function ReviewPageClient({
         ? repoFullName.split("/").pop()
         : repoFullName;
 
-    // Get full file diffs from Git provider
+    // A nameless request makes the API enumerate repositories. Only use
+    // that fallback once both sources settle or the metadata budget expires.
+    const pendingName =
+        !repoName && (suggestionsLoading || (!runPages && !lastFetchFailed));
+    const identity = JSON.stringify([teamId, repositoryId, prNumber]);
+    const [expiredIdentity, setExpiredIdentity] = useState<string>();
+    useEffect(() => {
+        if (!pendingName || !teamId) return;
+        const timer = setTimeout(() => setExpiredIdentity(identity), 3000);
+        return () => clearTimeout(timer);
+    }, [pendingName, identity, teamId]);
+    const waitingForName = pendingName && expiredIdentity !== identity;
+
     const {
         data: filesData,
         isLoading: filesLoading,
         error: filesError,
-    } = usePullRequestFiles(repositoryId, prNumber, teamId, repoName);
+    } = usePullRequestFiles(
+        repositoryId,
+        prNumber,
+        teamId,
+        repoName,
+        !waitingForName,
+    );
 
     // Derive these through useMemo so their reference is stable across renders
     // while the underlying query data is unchanged. Without it, `?? []` (and
@@ -311,7 +329,10 @@ export function ReviewPageClient({
                 prLevelSuggestions={prLevelSuggestions}
                 patchFiles={patchFiles}
                 commits={commits}
-                patchesLoading={filesLoading}
+                commitsUnavailable={
+                    !!filesData?.data?.commitsUnavailable || !!filesError
+                }
+                patchesLoading={waitingForName || filesLoading}
                 patchesError={filesError}
                 prNumber={prNumber}
                 repositoryId={repositoryId}
@@ -362,6 +383,7 @@ function ReviewLayout({
     prLevelSuggestions,
     patchFiles,
     commits,
+    commitsUnavailable,
     patchesLoading,
     patchesError,
     prNumber,
@@ -375,6 +397,7 @@ function ReviewLayout({
     prLevelSuggestions: any[];
     patchFiles: PullRequestFile[];
     commits: PullRequestCommit[];
+    commitsUnavailable: boolean;
     patchesLoading: boolean;
     patchesError?: Error | null;
     prNumber: number;
@@ -448,9 +471,20 @@ function ReviewLayout({
                 patchFiles,
                 prNumber,
                 repositoryName,
-                commitsCount: commits.length,
+                commitsCount:
+                    commitsUnavailable || patchesLoading
+                        ? undefined
+                        : commits.length,
             }),
-        [execution, patchFiles, prNumber, repositoryName, commits.length],
+        [
+            execution,
+            patchFiles,
+            prNumber,
+            repositoryName,
+            commits.length,
+            commitsUnavailable,
+            patchesLoading,
+        ],
     );
 
     // File tree + right-sidebar both want the diff-file metadata and a flat
@@ -695,7 +729,9 @@ function ReviewLayout({
                             <DecisionCard
                                 repositoryId={repositoryId}
                                 prNumber={prNumber}
-                                repositoryName={repositoryName?.split("/").pop()}
+                                repositoryName={repositoryName
+                                    ?.split("/")
+                                    .pop()}
                             />
 
                             {activeTab === "review" && (
@@ -726,9 +762,16 @@ function ReviewLayout({
                                 </ErrorBoundary>
                             )}
 
-                            {activeTab === "commits" && (
-                                <CommitsList commits={commits} />
-                            )}
+                            {activeTab === "commits" &&
+                                (patchesLoading ? (
+                                    <p role="status">Loading commits…</p>
+                                ) : commitsUnavailable ? (
+                                    <p role="status">
+                                        Commit history is unavailable.
+                                    </p>
+                                ) : (
+                                    <CommitsList commits={commits} />
+                                ))}
 
                             {activeTab === "runtime" && (
                                 <ErrorBoundary FallbackComponent={PanelError}>

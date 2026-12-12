@@ -271,3 +271,119 @@ describe('AutomationExecutionRepository.hasPullRequestExecutionWithDataKey', () 
         expect(queryBuilder.getExists).toHaveBeenCalled();
     });
 });
+
+describe('CLI history count', () => {
+    it.each([
+        [0, 0, 0, 0],
+        [0, 1, 1, 0],
+        [2, 1, 3, 0],
+        [0, 2, 3, 1],
+        [4, 0, 3, 1],
+        [2, 2, 6, 1],
+    ])(
+        'offset %i with %i rows gives %i using %i counts',
+        async (skip, rows, total, counts) => {
+            const { repository, queryBuilder } = makeRepository();
+            const getRawOne = jest
+                .fn()
+                .mockResolvedValue({ cnt: String(total) });
+            const page = {
+                ...queryBuilder,
+                addOrderBy: jest.fn().mockReturnThis(),
+                limit: jest.fn().mockReturnThis(),
+                offset: jest.fn().mockReturnThis(),
+            };
+            const leftJoin = jest.fn().mockReturnThis();
+            const clone = jest.fn().mockReturnValue(page);
+            Object.assign(queryBuilder, {
+                leftJoin,
+                clone,
+                getRawOne,
+            });
+            queryBuilder.getMany.mockResolvedValue(
+                Array.from({ length: rows }, (_, i) => ({ uuid: String(i) })),
+            );
+            const result =
+                await repository.findCliReviewExecutionsByOrganization({
+                    organizationAndTeamData: {
+                        organizationId: 'org',
+                        teamId: 'team',
+                    },
+                    repositoryId: 'repo',
+                    userEmail: 'user@example.com',
+                    since: new Date(0),
+                    skip,
+                    take: 2,
+                });
+            expect(result.total).toBe(total);
+            expect(result.data).toHaveLength(rows);
+            expect(getRawOne).toHaveBeenCalledTimes(counts);
+            expect(leftJoin.mock.calls).toEqual([
+                ['automation_execution.teamAutomation', 'teamAutomation'],
+                ['teamAutomation.team', 'team'],
+                ['team.organization', 'organization'],
+            ]);
+            expect(queryBuilder.where.mock.calls).toEqual([
+                ['automation_execution.origin = :origin', { origin: 'cli' }],
+            ]);
+            expect(
+                queryBuilder.andWhere.mock.calls.map(([sql, params]) => [
+                    sql.replace(/\s+/g, ' '),
+                    params,
+                ]),
+            ).toEqual([
+                [
+                    `(organization.uuid = :organizationId OR "automation_execution"."dataExecution"->'organizationAndTeamData'->>'organizationId' = :organizationId::text)`,
+                    { organizationId: 'org' },
+                ],
+                [
+                    `(team.uuid = :teamId OR "automation_execution"."dataExecution"->'organizationAndTeamData'->>'teamId' = :teamId::text)`,
+                    { teamId: 'team' },
+                ],
+                [
+                    'automation_execution.repositoryId = :repositoryId',
+                    { repositoryId: 'repo' },
+                ],
+                [
+                    `"automation_execution"."dataExecution"->>'userEmail' = :userEmail`,
+                    { userEmail: 'user@example.com' },
+                ],
+                [
+                    'automation_execution.createdAt >= :since',
+                    { since: new Date(0) },
+                ],
+            ]);
+            expect(queryBuilder.select.mock.calls).toEqual([
+                [
+                    [
+                        'automation_execution.uuid',
+                        'automation_execution.createdAt',
+                        'automation_execution.updatedAt',
+                        'automation_execution.status',
+                        'automation_execution.errorMessage',
+                        'automation_execution.origin',
+                        'automation_execution.repositoryId',
+                        'automation_execution.dataExecution',
+                        'teamAutomation.uuid',
+                        'team.uuid',
+                        'team.name',
+                    ],
+                ],
+                ...(counts ? [['COUNT(*)', 'cnt']] : []),
+            ]);
+            expect(clone).toHaveBeenCalledTimes(1);
+            expect(
+                queryBuilder.andWhere.mock.invocationCallOrder.at(-1),
+            ).toBeLessThan(clone.mock.invocationCallOrder[0]);
+            expect(page.orderBy.mock.calls).toEqual([
+                ['automation_execution.createdAt', 'DESC'],
+            ]);
+            expect(page.addOrderBy.mock.calls).toEqual([
+                ['automation_execution.uuid', 'ASC'],
+            ]);
+            expect(page.offset.mock.calls).toEqual([[skip]]);
+            expect(page.limit.mock.calls).toEqual([[2]]);
+            expect(page.getMany).toHaveBeenCalledTimes(1);
+        },
+    );
+});

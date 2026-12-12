@@ -147,9 +147,45 @@ const buildUseCase = () => {
 };
 
 const idsOf = (response) =>
-    response.data.map((row) => row.executionId ?? row.automationExecution?.uuid);
+    response.data.map(
+        (row) => row.executionId ?? row.automationExecution?.uuid,
+    );
 
 describe('GetEnrichedPullRequestsUseCase — paging across post-query filters', () => {
+    it('skips count and timeline reads for batches rejected by author', async () => {
+        const { useCase } = buildUseCase();
+        const page = await useCase.execute({
+            teamId: 't1',
+            limit: 30,
+            author: 'different-user',
+        });
+        expect(page.data).toEqual([]);
+        expect(
+            useCase.pullRequestsService.findManyByNumbersAndRepositoryIds,
+        ).toHaveBeenCalled();
+        expect(
+            useCase.pullRequestsService
+                .findSuggestionCountsByNumbersAndRepositoryIds,
+        ).not.toHaveBeenCalled();
+        expect(
+            useCase.codeReviewExecutionService.findManyByAutomationExecutionIds,
+        ).not.toHaveBeenCalled();
+    });
+
+    it('hydrates only existing PRs while keeping every eligible execution', async () => {
+        const { useCase } = buildUseCase();
+        const page = await useCase.execute({ teamId: 't1', limit: 30 });
+        expect(page.data).toHaveLength(30);
+        expect(
+            useCase.pullRequestsService
+                .findSuggestionCountsByNumbersAndRepositoryIds.mock.calls[0][0],
+        ).toHaveLength(15);
+        expect(
+            useCase.codeReviewExecutionService.findManyByAutomationExecutionIds
+                .mock.calls[0][0],
+        ).toEqual(idsOf(page).slice(0, 15));
+    });
+
     it('looks up the live head only for an explanation and logs provider failures without dropping history', async () => {
         const { useCase } = buildUseCase();
         const failure = Object.assign(new Error('provider unavailable'), {
@@ -291,7 +327,11 @@ describe('GetEnrichedPullRequestsUseCase — paging across post-query filters', 
     it('does not serve the same execution on two consecutive pages', async () => {
         const { useCase } = buildUseCase();
 
-        const first = await useCase.execute({ teamId: 't1', limit: 30, page: 1 });
+        const first = await useCase.execute({
+            teamId: 't1',
+            limit: 30,
+            page: 1,
+        });
         const firstIds = idsOf(first);
         expect(firstIds).toHaveLength(30);
 
@@ -331,7 +371,11 @@ describe('GetEnrichedPullRequestsUseCase — paging across post-query filters', 
     it('reports the cursor of the last execution READ, not the last emitted', async () => {
         const { useCase } = buildUseCase();
 
-        const page = await useCase.execute({ teamId: 't1', limit: 30, page: 1 });
+        const page = await useCase.execute({
+            teamId: 't1',
+            limit: 30,
+            page: 1,
+        });
 
         // The 30th surviving row is exec-058 (every other execution is
         // dropped), and the page stops there — exec-059 was never read. So the

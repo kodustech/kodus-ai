@@ -334,6 +334,7 @@ export interface PullRequestFilesResponse {
     data: {
         files: PullRequestFile[];
         commits?: PullRequestCommit[];
+        commitsUnavailable?: boolean;
     };
     statusCode: number;
     type: string;

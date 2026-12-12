@@ -19,16 +19,13 @@ import {
 import { getGlobalSelectedTeamId } from "src/core/utils/get-global-selected-team-id";
 import { getCurrentPathnameOnServerComponents } from "src/core/utils/headers";
 import { safeArray } from "src/core/utils/safe-array";
-import {
-    getOrganizationMembers,
-    MEMBERS_UNAVAILABLE,
-} from "src/features/ee/subscription/_services/billing/fetch";
 import { getAutoLicenseAssignmentConfig } from "src/lib/services/organizationParameters/fetch";
 
 import { GitProviders } from "./_components/_providers";
 import { AddConnectionButton } from "./_components/add-connection";
+import { AuthorFilters } from "./_components/author-filters";
 import { GitConnectedProvider } from "./_components/connected-provider";
-import { IgnoredUsersCard } from "./_components/ignored-users-card";
+import { inBatches } from "./_components/in-batches";
 import { connectionLabel } from "./_constants";
 
 // Ancillary reads fall back, but a session redirect still has to happen.
@@ -38,23 +35,6 @@ const orFallback =
         unstable_rethrow(error);
         return fallback;
     };
-
-// A few connections at a time, each reading its members and hooks.
-const CONNECTIONS_READ_AT_ONCE = 3;
-const inBatches = async <T, R>(
-    items: T[],
-    read: (item: T) => Promise<R>,
-): Promise<R[]> => {
-    const results: R[] = [];
-    for (let i = 0; i < items.length; i += CONNECTIONS_READ_AT_ONCE) {
-        results.push(
-            ...(await Promise.all(
-                items.slice(i, i + CONNECTIONS_READ_AT_ONCE).map(read),
-            )),
-        );
-    }
-    return results;
-};
 
 const MANUAL_SELECTION: RepositorySelection = {
     mode: "manual",
@@ -91,22 +71,6 @@ export default async function GitSettings() {
     }
 
     const connections = safeArray(connectionsResult);
-
-    const toMemberOptions = (
-        raw: Awaited<ReturnType<typeof getOrganizationMembers>>,
-    ) =>
-        raw.status === "ok"
-            ? raw.members.map((member) => {
-                  const normalizedName =
-                      member.name?.trim() ||
-                      member.displayName?.trim() ||
-                      member.username?.trim() ||
-                      member.login?.trim() ||
-                      "Unknown member";
-
-                  return { id: member.id.toString(), name: normalizedName };
-              })
-            : [];
 
     // An ancillary read: when it fails, the table says the status could not
     // be loaded rather than showing the healthy "no failures" (#2003 review).
@@ -145,41 +109,42 @@ export default async function GitSettings() {
             );
 
     // Git ids differ per provider and host, so with several connections
-    // each one reads its own members, webhook failures, and repository selection.
+    // each one reads its own webhook failures, and repository selection.
     const byConnection = severalConnections
         ? await inBatches(gitConnections, async (connection) => {
-              const [members, webhooks, selectionState] = await Promise.all([
-                  getOrganizationMembers({
-                      teamId,
-                      connectionId: connection.connectionId,
-                  })
-                      .catch(orFallback(MEMBERS_UNAVAILABLE))
-                      .then(toMemberOptions),
+              const [webhooks, selectionState] = await Promise.all([
                   readWebhookFailures(connection.connectionId),
                   readRepositorySelection(connection.connectionId),
               ]);
-              return { members, webhooks, selectionState };
+              return { webhooks, selectionState };
           })
         : [];
 
-    const [organizationMembersRaw, singleWebhooks, singleSelectionState] =
+    const [singleWebhooks, singleSelectionState] =
         !severalConnections && gitConnection
             ? await Promise.all([
-                  getOrganizationMembers({ teamId }).catch(
-                      orFallback(MEMBERS_UNAVAILABLE),
-                  ),
                   readWebhookFailures(),
                   readRepositorySelection(gitConnection.connectionId),
               ])
             : [
-                  MEMBERS_UNAVAILABLE,
                   { failures: {}, unavailable: false },
                   { selection: MANUAL_SELECTION, unavailable: false },
               ];
     const repositorySelection = singleSelectionState.selection;
 
-    const organizationMembers = toMemberOptions(organizationMembersRaw);
-    const membersByConnection = byConnection.map((entry) => entry.members);
+    // Partition once instead of scanning every repository for each connection.
+    const repositoriesByConnection = new Map<
+        string | undefined,
+        typeof connectedRepositories
+    >();
+    if (severalConnections) {
+        for (const repository of connectedRepositories) {
+            const { connectionId } = repository as { connectionId?: string };
+            const group = repositoriesByConnection.get(connectionId);
+            if (group) group.push(repository);
+            else repositoriesByConnection.set(connectionId, [repository]);
+        }
+    }
 
     const hasFilters = [
         autoLicenseAssignmentConfig,
@@ -269,15 +234,9 @@ export default async function GitSettings() {
                             <div className="flex flex-col gap-5">
                                 {gitConnections.map((connection, index) => {
                                     const connectionRepositories =
-                                        connectedRepositories.filter(
-                                            (repository) =>
-                                                (
-                                                    repository as {
-                                                        connectionId?: string;
-                                                    }
-                                                ).connectionId ===
-                                                connection.connectionId,
-                                        );
+                                        repositoriesByConnection.get(
+                                            connection.connectionId,
+                                        ) ?? [];
 
                                     const connectionSelectionState =
                                         byConnection[index]?.selectionState ?? {
@@ -337,32 +296,22 @@ export default async function GitSettings() {
                     <TabsContent
                         value="filters"
                         className="max-w-3xl gap-5 pt-5">
-                        {severalConnections ? (
-                            gitConnections.map((connection, index) => (
-                                <IgnoredUsersCard
-                                    key={connection.connectionId}
-                                    connectionId={connection.connectionId}
-                                    connectionName={connectionLabel(
-                                        connection,
-                                        gitConnections,
-                                    )}
-                                    platformName={connection.platformName}
-                                    organizationMembers={
-                                        membersByConnection[index] ?? []
-                                    }
-                                    autoLicenseAssignmentConfig={
-                                        autoLicenseAssignmentConfig
-                                    }
-                                />
-                            ))
-                        ) : (
-                            <IgnoredUsersCard
-                                organizationMembers={organizationMembers}
-                                autoLicenseAssignmentConfig={
-                                    autoLicenseAssignmentConfig
-                                }
-                            />
-                        )}
+                        <AuthorFilters
+                            teamId={teamId}
+                            config={autoLicenseAssignmentConfig}
+                            connections={
+                                severalConnections
+                                    ? gitConnections.map((connection) => ({
+                                          connectionId: connection.connectionId,
+                                          connectionName: connectionLabel(
+                                              connection,
+                                              gitConnections,
+                                          ),
+                                          platformName: connection.platformName,
+                                      }))
+                                    : [{}]
+                            }
+                        />
                     </TabsContent>
                 </Tabs>
             </Page.Content>

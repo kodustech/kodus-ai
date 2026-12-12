@@ -276,7 +276,12 @@ export function PullRequestsPageClient() {
         // This view mounts usePullRequestExecutionSSE (above), which invalidates
         // the query on every execution_updated event — so skip the redundant
         // 30s first-page poll.
-        { pageSize: 30, poll: false, withTotal: wantsExactFilteredTotal },
+        {
+            pageSize: 30,
+            enabled: !!teamId,
+            poll: false,
+            withTotal: wantsExactFilteredTotal,
+        },
     );
 
     const groupedPullRequests = useMemo(() => {
