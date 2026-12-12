@@ -230,7 +230,7 @@ describe('a run that did not approve because the PR already had an approval', ()
         const data = { approvalDecision: stored };
         expect(currentApprovalDecision(data)?.kind).toBe('approve');
         const view = projectPrDecision(execution(data));
-        expect(view.decision).toMatchObject({
+        expect(view.decision).toEqual({
             kind: 'approve',
             reason: stored.reason,
             matchedPolicy: { id: 'p1', name: 'Docs title rule' },

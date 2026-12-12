@@ -1612,9 +1612,10 @@ describe('a newest run that did not complete (#2950)', () => {
         const [filter, written] =
             deps.automationExecutionService.update.mock.calls.at(-1);
         expect(filter).toEqual({ uuid: 'exec-skipped' });
-        expect(written.dataExecution.approvalRecheck).toMatchObject({
+        expect(written.dataExecution.approvalRecheck).toEqual({
             kind: 'hold',
             reason: 'The latest review did not complete.',
+            decidedAt: expect.any(String),
         });
     });
 
