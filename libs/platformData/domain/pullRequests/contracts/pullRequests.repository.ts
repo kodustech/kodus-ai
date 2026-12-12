@@ -363,6 +363,7 @@ export interface IPullRequestsRepository {
          * their place, one repository at a time.
          */
         pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
+        includeAgentComments?: boolean,
     ): Promise<IPullRequestWithDeliveredSuggestions[]>;
     findPullRequestsWithoutDeliveredSuggestionsForApproval(
         organizationId: string,

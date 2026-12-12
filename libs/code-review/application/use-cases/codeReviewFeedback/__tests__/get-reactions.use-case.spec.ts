@@ -1,3 +1,4 @@
+import { GithubService } from '@libs/platform/infrastructure/adapters/services/github/github.service';
 import { GetReactionsUseCase } from '../get-reactions.use-case';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
@@ -15,7 +16,8 @@ import {
     createSampleReactionResult,
 } from './fixtures';
 
-// Azure's reaction counter is real; only its unrelated Enterprise/MCP edge is isolated.
+// The reaction counters are real. No OAuth signing or MCP calls are needed.
+jest.mock('@octokit/auth-app', () => ({ createAppAuth: jest.fn() }));
 jest.mock('@libs/mcp-server/services/mcp-manager.service', () => ({
     MCPManagerService: class {},
 }));
@@ -32,6 +34,7 @@ jest.mock('@libs/core/log/logger', () => ({
 describe('GetReactionsUseCase', () => {
     let useCase: GetReactionsUseCase;
     let codeManagementService: {
+        getAllCommentsInPullRequest: jest.Mock;
         getPullRequestReviewComment: jest.Mock;
         countReactions: jest.Mock;
     };
@@ -43,6 +46,7 @@ describe('GetReactionsUseCase', () => {
 
     beforeEach(() => {
         codeManagementService = {
+            getAllCommentsInPullRequest: jest.fn(),
             getPullRequestReviewComment: jest.fn().mockResolvedValue([]),
             countReactions: jest.fn().mockResolvedValue([]),
         };
@@ -80,6 +84,7 @@ describe('GetReactionsUseCase', () => {
             [1, 2],
             [PullRequestState.MERGED, PullRequestState.CLOSED],
             undefined,
+            true,
         );
         expect(result).toEqual([]);
     });
@@ -99,6 +104,74 @@ describe('GetReactionsUseCase', () => {
         ).not.toHaveBeenCalled();
         expect(result).toEqual([]);
     });
+
+    it('keeps the first GitHub OAuth vote on a summary with no inline comments', async () => {
+        const pr = createSamplePullRequestWithSuggestions();
+        pr.suggestions = [
+            { ...pr.suggestions[0], id: 'summary', prLevel: true },
+        ];
+        pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+            [pr],
+        );
+        codeManagementService.getAllCommentsInPullRequest.mockResolvedValue([
+            { id: 100, reactions: { 'total_count': 1, '+1': 1, '-1': 0 } },
+        ]);
+        const github = Object.create(GithubService.prototype);
+        github.getGithubAuthDetails = async () => ({ authMode: 'oauth' });
+        codeManagementService.countReactions.mockImplementation(
+            github.countReactions.bind(github),
+        );
+        expect(await useCase.execute(orgAndTeam, [42])).toMatchObject([
+            {
+                suggestionId: 'summary',
+                reactions: { thumbsUp: 1, thumbsDown: 0 },
+            },
+        ]);
+        expect(
+            codeManagementService.getPullRequestReviewComment,
+        ).not.toHaveBeenCalled();
+    });
+
+    it.each([PlatformType.GITHUB, PlatformType.FORGEJO])(
+        '%s keeps votes separate when a summary and an inline comment share an id',
+        async (provider) => {
+            const pr = createSamplePullRequestWithSuggestions({ provider });
+            pr.suggestions.push({
+                ...pr.suggestions[0],
+                id: 'summary',
+                prLevel: true,
+            });
+            pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+                [pr],
+            );
+            codeManagementService.getPullRequestReviewComment.mockResolvedValue(
+                [{ id: 100 }],
+            );
+            codeManagementService.getAllCommentsInPullRequest.mockResolvedValue(
+                [{ id: 100 }, { id: 999 }],
+            );
+            codeManagementService.countReactions.mockImplementation(
+                ({ comments, prLevel }) =>
+                    comments.map(({ id }) =>
+                        createSampleReactionResult({
+                            comment: { id },
+                            reactions: {
+                                thumbsUp: prLevel ? 1 : 0,
+                                thumbsDown: prLevel ? 0 : 1,
+                            },
+                        }),
+                    ),
+            );
+            const result = await useCase.execute(orgAndTeam, [42]);
+            expect(result).toMatchObject([
+                {
+                    suggestionId: 'suggestion-001',
+                    reactions: { thumbsDown: 1 },
+                },
+                { suggestionId: 'summary', reactions: { thumbsUp: 1 } },
+            ]);
+        },
+    );
 
     it('links a comment whose first identifier is not the stored one (Forgejo)', async () => {
         // Forgejo's adapter fills threadId with the review id, so the first

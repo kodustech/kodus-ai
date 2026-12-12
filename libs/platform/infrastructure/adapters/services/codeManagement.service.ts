@@ -1238,6 +1238,7 @@ export class CodeManagementService implements ICodeManagementService {
     async countReactions(
         params: {
             organizationAndTeamData: OrganizationAndTeamData;
+            prLevel?: boolean;
             comments: any[];
             pr: any;
         },

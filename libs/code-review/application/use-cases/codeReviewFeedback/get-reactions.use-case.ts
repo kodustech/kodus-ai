@@ -10,7 +10,10 @@ import { IPullRequestWithDeliveredSuggestions } from '@libs/platformData/domain/
 import { ReactionSyncAbortedError } from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import { ICollectedReaction } from '@libs/code-review/domain/codeReviewFeedback/interfaces/codeReviewFeedback.interface';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
-import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import {
+    parsePlatformType,
+    PlatformType,
+} from '@libs/core/domain/enums/platform-type.enum';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { isRateLimitError } from '@libs/core/workflow/domain/errors/rate-limit.error';
@@ -81,6 +84,7 @@ export class GetReactionsUseCase implements IUseCase {
                 automationExecutionsPRs,
                 [PullRequestState.MERGED, PullRequestState.CLOSED],
                 pullRequestRefs,
+                true,
             );
 
         if (!pullRequests?.length) {
@@ -128,21 +132,11 @@ export class GetReactionsUseCase implements IUseCase {
             },
         });
 
-        const reactionsPromises = pullRequests.map((pr) =>
-            limit(async (): Promise<ICollectedReaction[]> => {
-                if (aborted) {
-                    return [];
-                }
-
-                // Checked here rather than mid-PR so a PR is either processed
-                // whole or not started — a half-processed PR would report
-                // fewer reactions than it has and the caller would treat that
-                // as a real count.
-                if (Date.now() > deadline) {
-                    prsSkippedByDeadline += 1;
-                    return [];
-                }
-
+        const reactionsPromises = pullRequests.map((original) => {
+            const readBatch = async (
+                pr: IPullRequestWithDeliveredSuggestions,
+                separateSummary: boolean,
+            ): Promise<ICollectedReaction[]> => {
                 try {
                     if (!pr.suggestions?.length) {
                         return [];
@@ -152,16 +146,24 @@ export class GetReactionsUseCase implements IUseCase {
                         pr.suggestions.map((s) => [s.comment?.id, s]),
                     );
 
-                    const comments =
-                        await this.codeManagementService.getPullRequestReviewComment(
-                            {
-                                organizationAndTeamData,
-                                filters: {
-                                    repository: pr.repository,
-                                    pullRequestNumber: pr.number,
-                                },
-                            },
-                        );
+                    const comments = separateSummary
+                        ? await this.codeManagementService.getAllCommentsInPullRequest(
+                              {
+                                  organizationAndTeamData,
+                                  repository: pr.repository,
+                                  prNumber: pr.number,
+                                  failOnError: true,
+                              },
+                          )
+                        : await this.codeManagementService.getPullRequestReviewComment(
+                              {
+                                  organizationAndTeamData,
+                                  filters: {
+                                      repository: pr.repository,
+                                      pullRequestNumber: pr.number,
+                                  },
+                              },
+                          );
 
                     const reactionCommentIdToSuggestion = new Map();
                     const linkSuggestion = (key: unknown, suggestion: any) => {
@@ -191,9 +193,7 @@ export class GetReactionsUseCase implements IUseCase {
                                       comment?.id,
                                   ];
                             const suggestion = candidateIds
-                                .filter(
-                                    (id) => id !== undefined && id !== null,
-                                )
+                                .filter((id) => id !== undefined && id !== null)
                                 .map((id) => suggestionsByCommentId.get(id))
                                 .find((found) => found !== undefined);
 
@@ -233,6 +233,7 @@ export class GetReactionsUseCase implements IUseCase {
                         await this.codeManagementService.countReactions({
                             organizationAndTeamData,
                             comments: commentsLinkedToSuggestions,
+                            ...(separateSummary && { prLevel: true }),
                             pr: {
                                 pull_number: pr.number,
                                 repository: pr.repository,
@@ -332,8 +333,49 @@ export class GetReactionsUseCase implements IUseCase {
                     });
                     return [];
                 }
-            }),
-        );
+            };
+
+            return limit(async (): Promise<ICollectedReaction[]> => {
+                if (aborted) {
+                    return [];
+                }
+
+                // Checked here rather than mid-PR so a PR is either processed
+                // whole or not started — a half-processed PR would report
+                // fewer reactions than it has and the caller would treat that
+                // as a real count.
+                if (Date.now() > deadline) {
+                    prsSkippedByDeadline += 1;
+                    return [];
+                }
+
+                // GitHub and Forgejo list issue and review comments separately.
+                // Their numeric ids can collide, so each list needs its own lookup.
+                const provider = parsePlatformType(original.provider);
+                if (
+                    (provider !== PlatformType.GITHUB &&
+                        provider !== PlatformType.FORGEJO) ||
+                    !original.suggestions?.some((s) => s.prLevel)
+                ) {
+                    return readBatch(original, false);
+                }
+                const inline = original.suggestions.filter((s) => !s.prLevel);
+                const summaries = original.suggestions.filter((s) => s.prLevel);
+                const results = await readBatch(
+                    { ...original, suggestions: inline },
+                    false,
+                );
+                if (!aborted) {
+                    results.push(
+                        ...(await readBatch(
+                            { ...original, suggestions: summaries },
+                            true,
+                        )),
+                    );
+                }
+                return results;
+            });
+        });
 
         const reactionsResults = await Promise.all(reactionsPromises);
         const flattenedReactions = reactionsResults.flat();

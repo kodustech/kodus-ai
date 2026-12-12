@@ -569,12 +569,14 @@ export class PullRequestsService implements IPullRequestsService {
         prNumbers: number[],
         status: string | string[],
         pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
+        includeAgentComments = false,
     ): Promise<IPullRequestWithDeliveredSuggestions[]> {
         return this.pullRequestsRepository.findPullRequestsWithDeliveredSuggestions(
             organizationId,
             prNumbers,
             status,
             pullRequestRefs,
+            includeAgentComments,
         );
     }
 

@@ -7922,11 +7922,12 @@ This is an experimental feature that generates committable changes. Review the d
         const githubAuthDetail = await this.getGithubAuthDetails(
             params.organizationAndTeamData,
         );
-        const isOAuth = githubAuthDetail?.authMode === 'oauth';
+        // addThumbsReactions seeds review comments only, never issue comments.
+        const seeded = !params.prLevel && githubAuthDetail?.authMode === 'oauth';
 
         return comments
             .filter((comment) => {
-                if (!isOAuth) return comment.reactions.total_count > 0;
+                if (!seeded) return comment.reactions.total_count > 0;
 
                 const adjustedThumbsUp =
                     comment.reactions[GitHubReaction.THUMBS_UP] - 1;
@@ -7936,13 +7937,13 @@ This is an experimental feature that generates committable changes. Review the d
             })
             .map((comment) => ({
                 reactions: {
-                    thumbsUp: isOAuth
+                    thumbsUp: seeded
                         ? Math.max(
                               0,
                               comment.reactions[GitHubReaction.THUMBS_UP] - 1,
                           )
                         : comment.reactions[GitHubReaction.THUMBS_UP],
-                    thumbsDown: isOAuth
+                    thumbsDown: seeded
                         ? Math.max(
                               0,
                               comment.reactions[GitHubReaction.THUMBS_DOWN] - 1,

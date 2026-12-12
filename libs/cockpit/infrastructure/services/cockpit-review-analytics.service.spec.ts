@@ -213,8 +213,11 @@ describe('CockpitReviewAnalyticsService — implementation rate by custom agent'
         expect(sql).toMatch(/s\."suggestionDeliveryStatus" = 'sent'/);
         expect(sql).toMatch(/AND pr\.repo_full_name = \$4/);
         // Undecided suggestions are counted apart, not in the denominator.
-        expect(sql).toMatch(
-            /COUNT\(\*\) FILTER \(WHERE NOT \(COALESCE\(s\."suggestionImplementationCheckOutcome", ''\) = 'unmeasured'[\s\S]*AS sent/,
+        expect(sql).toContain('COUNT(*) FILTER (WHERE NOT s.undecided)');
+        expect(sql).toContain('s."suggestionImplementationCheckOutcome"');
+        expect(sql).toContain('s."raw"->>\'singleCommentId\'');
+        expect(sql).toContain(
+            'f."suggestion_id" = s.target_id AND s.target_row = 1',
         );
         expect(sql).toMatch(/AS not_measured/);
         expect(sql).toMatch(

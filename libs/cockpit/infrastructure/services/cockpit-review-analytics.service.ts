@@ -229,23 +229,33 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
 
         // Same scope and denominator as the other rates: `sent` leaves out
         // what the check could not decide, counted apart as `not_measured`.
-        // Votes count every delivered finding, like the feedback charts.
+        // One feedback record per posted comment. A summary's children
+        // still count individually for implementation, but share one vote.
         const rows = (await this.ds.query(
-            `SELECT
-                s."customAgentId" AS agent_id,
+            `WITH scoped AS (
+                SELECT s."customAgentId", s."customAgentName", s."suggestionCreatedAt",
+                       s."suggestionImplementationStatus", ${UNDECIDED} AS undecided,
+                       COALESCE(s."raw"->>'singleCommentId', s."suggestion_id") AS target_id,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY s."customAgentId", COALESCE(s."raw"->>'singleCommentId', s."suggestion_id")
+                           ORDER BY s."suggestion_id"
+                       ) AS target_row
+                  FROM "analytics"."suggestions_mv" s
+                  JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+                 WHERE ${where}
+                   AND s."customAgentId" IS NOT NULL
+            )
+            SELECT s."customAgentId" AS agent_id,
                 (array_agg(s."customAgentName" ORDER BY s."suggestionCreatedAt" DESC NULLS LAST)
                     FILTER (WHERE s."customAgentName" IS NOT NULL))[1] AS agent_name,
-                COUNT(*) FILTER (WHERE NOT ${UNDECIDED})::int AS sent,
+                COUNT(*) FILTER (WHERE NOT s.undecided)::int AS sent,
                 COUNT(*) FILTER (WHERE s."suggestionImplementationStatus" ${IMPLEMENTED})::int AS implemented,
-                COUNT(*) FILTER (WHERE ${UNDECIDED})::int AS not_measured,
+                COUNT(*) FILTER (WHERE s.undecided)::int AS not_measured,
                 COALESCE(SUM(f."thumbs_up"), 0)::int AS thumbs_up,
                 COALESCE(SUM(f."thumbs_down"), 0)::int AS thumbs_down
-              FROM "analytics"."suggestions_mv" s
-              JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+              FROM scoped s
               LEFT JOIN "analytics"."suggestion_feedback" f
-                     ON f."suggestion_id" = s."suggestion_id"
-             WHERE ${where}
-               AND s."customAgentId" IS NOT NULL
+                     ON f."suggestion_id" = s.target_id AND s.target_row = 1
              GROUP BY s."customAgentId"
              ORDER BY sent DESC, agent_id`,
             params,

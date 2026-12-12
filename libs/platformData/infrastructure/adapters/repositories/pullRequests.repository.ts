@@ -1991,6 +1991,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         prNumbers: number[],
         status: string | string[],
         pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
+        includeAgentComments = false,
     ): Promise<IPullRequestWithDeliveredSuggestions[]> {
         const statusFilter = Array.isArray(status) ? { $in: status } : status;
 
@@ -2011,12 +2012,61 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                             'url': 1,
                             'repository.id': 1,
                             'repository.name': 1,
+                            ...(includeAgentComments && {
+                                'prLevelSuggestions.id': 1,
+                                'prLevelSuggestions.comment': 1,
+                                'prLevelSuggestions.deliveryStatus': 1,
+                                'prLevelSuggestions.customAgent.id': 1,
+                            }),
                             'files.suggestions.id': 1,
                             'files.suggestions.deliveryStatus': 1,
                             'files.suggestions.comment': 1,
                             'approvalReasonDeliveryFailure': 1,
                         },
                     },
+                    // A summary is one reaction target, even with N file findings.
+                    // Keep it out of the approval reader that shares this query.
+                    ...(includeAgentComments
+                        ? [
+                              {
+                                  $set: {
+                                      files: {
+                                          $concatArrays: [
+                                              { $ifNull: ['$files', []] },
+                                              [
+                                                  {
+                                                      suggestions: {
+                                                          $filter: {
+                                                              input: {
+                                                                  $ifNull: [
+                                                                      '$prLevelSuggestions',
+                                                                      [],
+                                                                  ],
+                                                              },
+                                                              as: 'summary',
+                                                              cond: {
+                                                                  $ne: [
+                                                                      {
+                                                                          $ifNull:
+                                                                              [
+                                                                                  '$$summary.customAgent.id',
+                                                                                  null,
+                                                                              ],
+                                                                      },
+                                                                      null,
+                                                                  ],
+                                                              },
+                                                          },
+                                                      },
+                                                  },
+                                              ],
+                                          ],
+                                      },
+                                      prLevelSuggestions: '$$REMOVE',
+                                  },
+                              },
+                          ]
+                        : []),
                     {
                         $unwind: '$files',
                     },
@@ -2052,6 +2102,20 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                                     id: '$files.suggestions.id',
                                     deliveryStatus:
                                         '$files.suggestions.deliveryStatus',
+                                    ...(includeAgentComments && {
+                                        // Only the PR projection above includes customAgent.
+                                        prLevel: {
+                                            $ne: [
+                                                {
+                                                    $ifNull: [
+                                                        '$files.suggestions.customAgent.id',
+                                                        null,
+                                                    ],
+                                                },
+                                                null,
+                                            ],
+                                        },
+                                    }),
                                     comment: '$files.suggestions.comment',
                                 },
                             },
