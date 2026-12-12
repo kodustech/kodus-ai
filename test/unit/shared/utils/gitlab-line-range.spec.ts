@@ -81,3 +81,21 @@ describe('buildGitlabLineRange', () => {
         });
     });
 });
+
+// The QA fixture's bulk-reassign finding: a new file, range 34-43, with the
+// defect on its first line (34). The note used to sit on 43 and miss it.
+describe('a range over a new file (QA #2157, bulk-reassign 34-43)', () => {
+    const newFile = [
+        '@@ -0,0 +1,50 @@',
+        ...Array.from({ length: 50 }, (_, i) => `+line ${i + 1}`),
+    ].join('\n');
+
+    it('highlights from the defect on line 34 to the end of the range', () => {
+        expect(
+            resolveGitlabRange(newFile, { startLine: 34, line: 43 }),
+        ).toEqual({
+            start: { line: 34, oldLine: 0, added: true },
+            end: { line: 43, oldLine: 0, added: true },
+        });
+    });
+});
