@@ -319,7 +319,7 @@ it('serializes initial selection for simultaneous steps on a single receipt', as
 });
 
 it('holds the permit until stream cancellation', async () => {
-    process.env.API_KODUS_PROVIDER_MAX_CONCURRENT_SILK = '1';
+    process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
     const calls = mockProvider(200);
     const request = gatewayFetch(
         { ...offer, routes: [{ ...primary }] },

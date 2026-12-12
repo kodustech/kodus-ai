@@ -6,6 +6,12 @@ export type KodusCreditCharge = {
     /** Catalog id, e.g. `anthropic/claude-sonnet-5`. */
     model: string;
     upstream?: string;
+    pricing?: {
+        inputPerMillion: number;
+        outputPerMillion: number;
+        cacheReadPerMillion?: number;
+        cacheWritePerMillion?: number;
+    };
     area?: string;
     route?: string;
     tokens: {

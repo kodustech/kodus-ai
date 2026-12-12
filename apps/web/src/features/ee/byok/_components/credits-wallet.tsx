@@ -752,6 +752,7 @@ type RunRow = {
     prNumber?: number;
     startedAt: string;
     models: string[];
+    rates: string[];
     tokens: number;
     cost: number;
     pending: boolean;
@@ -795,6 +796,10 @@ export const CreditsLedgerDrawer = ({
             const key = c.correlationId ?? c.spanId;
             const existing = byRun.get(key);
             const served = c.upstream ? `${c.model} (${c.upstream})` : c.model;
+            const p = c.pricing;
+            const rates = p
+                ? [`${served} · $${c.amountUsd} · USD per 1M tokens · input ${p.inputPerMillion} · cache read ${p.cacheReadPerMillion ?? p.inputPerMillion} · cache write ${p.cacheWritePerMillion ?? p.inputPerMillion} · output ${p.outputPerMillion}`]
+                : [];
             const tokens = c.tokens.input + c.tokens.output;
             if (!existing) {
                 byRun.set(key, {
@@ -802,11 +807,13 @@ export const CreditsLedgerDrawer = ({
                     prNumber: c.prNumber,
                     startedAt: c.spanAt,
                     models: [served],
+                    rates,
                     tokens,
                     cost: c.amountUsd,
                     pending: c.status === "pending",
                 });
             } else {
+                existing.rates.push(...rates);
                 existing.tokens += tokens;
                 existing.cost += c.amountUsd;
                 existing.pending = existing.pending || c.status === "pending";
@@ -966,6 +973,14 @@ export const CreditsLedgerDrawer = ({
                                                 </td>
                                                 <td className="text-text-secondary max-w-48 truncate py-2 pr-4">
                                                     {run.models.join(", ")}
+                                                    {run.rates.length > 0 && (
+                                                        <details className="text-xs whitespace-normal">
+                                                            <summary className="cursor-pointer">Rates</summary>
+                                                            {run.rates.map((rate, i) => (
+                                                                <div key={i}>{rate}</div>
+                                                            ))}
+                                                        </details>
+                                                    )}
                                                 </td>
                                                 <td className="text-text-primary py-2 pr-4 text-right font-mono">
                                                     {formatTokens(run.tokens)}
