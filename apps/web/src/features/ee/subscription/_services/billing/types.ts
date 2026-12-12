@@ -180,6 +180,12 @@ export type OrganizationLicense =
     | OrganizationLicenseSelfHosted
     | OrganizationLicenseLicensedSelfHosted;
 
+/** The org-wide read (no team): the best plan in the organization. */
+export type OrganizationWideLicense = OrganizationLicense & {
+    /** Set when the plan is a Git connection's own, not a workspace's. */
+    connectionId?: string;
+};
+
 type PlanOrAddonPricing = {
     amount: number;
     priceId: string;

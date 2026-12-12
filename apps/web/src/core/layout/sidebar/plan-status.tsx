@@ -27,7 +27,8 @@ import {
 import { cn } from "src/core/utils/components";
 import { isSelfHosted } from "src/core/utils/self-hosted";
 import { useHasAiKey } from "src/features/ee/subscription/_hooks/use-has-ai-key";
-import { useSubscriptionStatus } from "src/features/ee/subscription/_hooks/use-subscription-status";
+import { useOrganizationSubscriptionStatus } from "src/features/ee/subscription/_hooks/use-subscription-status";
+import { useOrganizationPlan } from "src/features/ee/subscription/_providers/subscription-context";
 import {
     PLAN_BAR_TONE,
     PLAN_BORDER_TONE,
@@ -62,12 +63,14 @@ const daysLabel = (days: number) =>
 
 type Seats = { used: number; total: number };
 
+// No seat line when the holders are unknown: a count from another pool would
+// be a guess.
 const seatsFrom = (
     total: number | undefined,
-    users: Array<unknown> | undefined,
+    users: Array<unknown> | null,
 ): Seats | undefined =>
-    typeof total === "number" && total > 0
-        ? { used: users?.length ?? 0, total }
+    typeof total === "number" && total > 0 && users
+        ? { used: users.length, total }
         : undefined;
 
 /**
@@ -76,9 +79,14 @@ const seatsFrom = (
  * trial, seats in use on a paid plan, the license clock on self-hosted
  * Enterprise, or what to do when nothing is active. Collapsed, a tile in the
  * tier's tone keeps it, with the rest in a tooltip.
+ *
+ * The tier is the organization's best plan (the org-wide read), the one the
+ * Cockpit, SSO and activity-log gates open on: with several Git connections,
+ * a plan bought for any of them shows here.
  */
 export const SidebarPlanStatus = ({ collapsed }: { collapsed: boolean }) => {
-    const subscription = useSubscriptionStatus();
+    const subscription = useOrganizationSubscriptionStatus();
+    const seatHolders = useOrganizationPlan().usersWithAssignedLicense;
     const hasKey = useHasAiKey();
 
     switch (subscription.status) {
@@ -290,10 +298,7 @@ export const SidebarPlanStatus = ({ collapsed }: { collapsed: boolean }) => {
             const enterprise = subscription.planType.startsWith("enterprise");
             const tier = enterprise ? "Enterprise" : "Teams";
             const tone = enterprise ? "info" : "secondary";
-            const seats = seatsFrom(
-                subscription.numberOfLicenses,
-                subscription.usersWithAssignedLicense,
-            );
+            const seats = seatsFrom(subscription.numberOfLicenses, seatHolders);
             const billing = subscription.byok ? "BYOK" : "Managed";
 
             return collapsed ? (
@@ -327,10 +332,7 @@ export const SidebarPlanStatus = ({ collapsed }: { collapsed: boolean }) => {
             );
 
         case "licensed-self-hosted": {
-            const seats = seatsFrom(
-                subscription.numberOfLicenses,
-                subscription.usersWithAssignedLicense,
-            );
+            const seats = seatsFrom(subscription.numberOfLicenses, seatHolders);
             const days = subscription.daysRemaining;
             const licenseLabel =
                 typeof days !== "number"
