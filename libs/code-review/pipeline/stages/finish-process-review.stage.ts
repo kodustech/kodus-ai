@@ -37,12 +37,26 @@ import {
     COMMENT_MANAGER_SERVICE_TOKEN,
     ICommentManagerService,
 } from '@libs/code-review/domain/contracts/CommentManagerService.contract';
+import { currentApprovalDecision } from '@libs/code-review/domain/approval/pr-decision-view';
 import { Inject } from '@nestjs/common';
 
 type ApprovalAttempt = {
     approved: boolean;
     unconfirmed?: Exclude<UnconfirmedApproval, 'unknown'>;
 };
+
+/**
+ * Kody's own earlier decision on this PR was an approval, so its comment says
+ * approved and the approval on the PR is the one it made. An approval that a
+ * person gave, or that outlived a later hold note, is not Kody's to claim.
+ */
+function previousRunApproved(context: CodeReviewPipelineContext): boolean {
+    return (
+        currentApprovalDecision(
+            context.pipelineMetadata?.lastExecution?.dataExecution,
+        )?.kind === 'approve'
+    );
+}
 
 @Injectable()
 export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -295,9 +309,10 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     ...context.approvalDecision,
                     kind: 'hold',
                     reason,
-                    ...(unconfirmed === 'already-approved' && {
-                        alreadyApproved: true as const,
-                    }),
+                    ...(unconfirmed === 'already-approved' &&
+                        previousRunApproved(context) && {
+                            alreadyApproved: true as const,
+                        }),
                 };
             });
             try {

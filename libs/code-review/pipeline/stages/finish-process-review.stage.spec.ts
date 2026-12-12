@@ -129,6 +129,15 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
         stage = module.get(RequestChangesOrApproveStage);
     });
 
+    const lastRun = (decision: Record<string, unknown>) => ({
+        lastExecution: {
+            uuid: 'prev',
+            dataExecution: {
+                approvalDecision: { reason: 'Earlier.', ...decision },
+            },
+        },
+    });
+
     const namedContext = (over: Record<string, unknown> = {}) =>
         makeContext({
             codeReviewConfig: {
@@ -302,12 +311,28 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
         codeManagement.getReviewStatusByPullRequest.mockResolvedValue(
             PullRequestReviewState.APPROVED,
         );
-        const result = await (stage as any).executeStage(namedContext());
+        const result = await (stage as any).executeStage(
+            namedContext({ pipelineMetadata: lastRun({ kind: 'approve' }) }),
+        );
         expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
         expect(result.approvalDecision.reason).toBe(
             'The PR already has an approval, so Kody did not approve again.',
         );
         expect(result.approvalDecision.alreadyApproved).toBe(true);
+    });
+
+    it.each([
+        ["a hold note followed Kody's approval", { kind: 'out-of-scope' }],
+        ['only a person approved after a hold', { kind: 'hold' }],
+    ])("does not call the approval Kody's when %s", async (_name, previous) => {
+        codeManagement.getReviewStatusByPullRequest.mockResolvedValue(
+            PullRequestReviewState.APPROVED,
+        );
+        const result = await (stage as any).executeStage(
+            namedContext({ pipelineMetadata: lastRun(previous) }),
+        );
+        expect(result.approvalDecision.kind).toBe('hold');
+        expect(result.approvalDecision.alreadyApproved).toBeUndefined();
     });
 
     it('does not say the PR changed when its current state cannot be read', async () => {
