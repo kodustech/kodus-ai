@@ -80,3 +80,30 @@ it("keeps a saved inventory accessible when the model fails without claiming sec
     ).toBeTruthy();
     expect(getSecurityScan).toHaveBeenCalledWith("one");
 });
+
+it("preserves edges from scoped parents in a truncated lockfile", () => {
+    const parent = "@scope/parent@1.0.0";
+    const bom = cyclone({
+        repository: { fullName: "org/app", revision: "abc" },
+        partial: true,
+        resources: [],
+        packages: [
+            {
+                name: "child",
+                version: "2.0.0",
+                path: "pnpm-lock.yaml",
+                advisories: [],
+                parent,
+            },
+        ],
+    });
+    expect(bom.components).toContainEqual({
+        "type": "library",
+        "name": "@scope/parent",
+        "version": "1.0.0",
+        "bom-ref": parent,
+    });
+    expect(bom.dependencies).toEqual([
+        { ref: parent, dependsOn: ["child@2.0.0"] },
+    ]);
+});

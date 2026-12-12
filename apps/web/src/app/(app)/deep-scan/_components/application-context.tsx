@@ -62,6 +62,19 @@ export function cyclone(source: Report["sources"][number]) {
             version,
             "bom-ref": ref,
         });
+        // A partial inventory may include a package as a parent only.
+        // Split at the last @ so scoped npm names retain their namespace.
+        if (parent !== "root" && !components.has(parent)) {
+            const at = parent.lastIndexOf("@");
+            if (at > 0 && at < parent.length - 1) {
+                components.set(parent, {
+                    "type": "library",
+                    "name": parent.slice(0, at),
+                    "version": parent.slice(at + 1),
+                    "bom-ref": parent,
+                });
+            }
+        }
         const children = dependencies.get(parent) ?? new Set<string>();
         children.add(ref);
         dependencies.set(parent, children);
