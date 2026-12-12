@@ -217,6 +217,18 @@ const riskHoldCleared = (
     current?.status === 'assessed' &&
     !current.riskIdentified;
 
+/**
+ * The same value with every model justification (`rationale`) left out, so two
+ * results that differ only in how the model worded them compare equal.
+ */
+function withoutRationale<T>(value: T): T {
+    return JSON.parse(
+        JSON.stringify(value ?? null, (key, v) =>
+            key === 'rationale' ? undefined : v,
+        ),
+    );
+}
+
 @Injectable()
 export class CheckIfPRCanBeApprovedCronProvider {
     private readonly directoryFilesByReviewedHead = new Map<
@@ -1611,7 +1623,13 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     heavy: data.heavy,
                     previousEligibility: data.approvalPolicyEligibility,
                 });
-            if (Object.keys(eligibility).length) {
+            if (
+                Object.keys(eligibility).length &&
+                !isDeepStrictEqual(
+                    withoutRationale(data.approvalPolicyEligibility),
+                    withoutRationale(eligibility),
+                )
+            ) {
                 data.approvalPolicyEligibility = eligibility;
                 await this.automationExecutionService.update(
                     { uuid: latest.uuid },
@@ -2607,7 +2625,13 @@ export class CheckIfPRCanBeApprovedCronProvider {
             }),
         );
         const { decidedAt: _decidedAt, ...stored } = data.approvalRecheck ?? {};
-        if (data.approvalRecheck && isDeepStrictEqual(stored, next)) return;
+        // The model words an "insufficient-context" justification differently
+        // on every pass: the verdict is what decides whether to rewrite.
+        if (
+            data.approvalRecheck &&
+            isDeepStrictEqual(withoutRationale(stored), withoutRationale(next))
+        )
+            return;
         try {
             data.approvalRecheck = {
                 ...next,

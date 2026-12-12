@@ -1586,3 +1586,132 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
         });
     });
 });
+
+describe('recordRecheck (#2948)', () => {
+    const decisionWith = (rationale: string, status = 'unavailable') =>
+        ({
+            kind: 'hold',
+            reason: 'No approval policy matched.',
+            policies: [
+                {
+                    policyId: 'p1',
+                    policyName: 'Ticket gate',
+                    status,
+                    reason: 'instruction-unavailable',
+                    rationale,
+                },
+            ],
+        }) as any;
+
+    const run = async (first: any, second: any) => {
+        const deps = buildDeps();
+        const provider = buildProvider(deps);
+        const execution = { uuid: 'run-1', dataExecution: {} as any };
+        await (provider as any).recordRecheck(execution, first);
+        const afterFirst = execution.dataExecution.approvalRecheck.decidedAt;
+        deps.automationExecutionService.update.mockClear();
+        await new Promise((r) => setTimeout(r, 5));
+        await (provider as any).recordRecheck(execution, second);
+        return {
+            updates: deps.automationExecutionService.update.mock.calls.length,
+            moved:
+                execution.dataExecution.approvalRecheck.decidedAt !==
+                afterFirst,
+            stored: execution.dataExecution.approvalRecheck.policies[0],
+        };
+    };
+
+    it('same verdict, same text: no rewrite (control)', async () => {
+        const r = await run(decisionWith('A'), decisionWith('A'));
+        expect(r.updates).toBe(0);
+    });
+
+    it('same verdict, reworded rationale: must not rewrite', async () => {
+        const r = await run(decisionWith('A'), decisionWith('B'));
+        expect(r).toMatchObject({ updates: 0, moved: false });
+    });
+
+    it('different verdict: still rewrites', async () => {
+        const r = await run(
+            decisionWith('A'),
+            decisionWith('B', 'not-matched'),
+        );
+        expect(r.updates).toBe(1);
+    });
+
+    it('a pass whose verdict did not change writes nothing, whatever the model said', async () => {
+        const deps = buildDeps();
+        const finalPr = {
+            number: 7,
+            title: 'A change',
+            body: '',
+            user: { login: 'ana' },
+            labels: [],
+            head: { sha: 'sha-1' },
+            base: { sha: 'base-1' },
+        };
+        const held = (text: string) => ({
+            decision: {
+                kind: 'hold',
+                reason: 'No approval policy matched.',
+                policies: [
+                    {
+                        policyId: 'p1',
+                        policyName: 'Ticket gate',
+                        status: 'unavailable',
+                        reason: 'instruction-unavailable',
+                        rationale: text,
+                    },
+                ],
+            },
+            eligibility: {
+                k1: { status: 'unavailable', key: 'k1', rationale: text },
+            },
+        });
+        const evaluate = jest.fn().mockResolvedValue(held('first wording'));
+        const provider = buildProvider(deps, true, { evaluate });
+        const execution: any = {
+            uuid: 'exec-1',
+            status: AutomationStatus.PARTIAL_ERROR,
+            dataExecution: {
+                reviewApprovalBlocked: false,
+                lastAnalyzedCommit: 'sha-1',
+                approvalReviewSummary: {
+                    complete: true,
+                    lineFindings: 0,
+                    prFindings: 0,
+                },
+                approvalDecision: {
+                    reviewedHeadSha: 'sha-1',
+                    reviewedBaseSha: 'base-1',
+                    reviewedMetadataKey: approvalPrMetadataKey(finalPr),
+                },
+            },
+        };
+        deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+            execution,
+        );
+        deps.codeManagementService.getPullRequest.mockResolvedValue(finalPr);
+        deps.codeManagementService.getReviewStatusByPullRequest.mockResolvedValue(
+            'PENDING',
+        );
+        const pass = () =>
+            (provider as any).approveByNamedPolicy({
+                organizationAndTeamData: ORG_DATA,
+                pr: { ...basePr(), suggestions: [] },
+                codeReviewConfig: { pullRequestApprovalActive: true },
+                teamAutomationId: 'ta-1',
+            });
+
+        await pass();
+        const firstWrites =
+            deps.automationExecutionService.update.mock.calls.length;
+        expect(firstWrites).toBeGreaterThan(0);
+
+        evaluate.mockResolvedValue(held('second wording'));
+        await pass();
+        expect(
+            deps.automationExecutionService.update.mock.calls.length,
+        ).toBe(firstWrites);
+    });
+});
