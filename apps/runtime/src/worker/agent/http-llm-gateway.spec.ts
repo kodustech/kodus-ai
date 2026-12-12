@@ -60,6 +60,13 @@ describe('HttpLlmGateway', () => {
         expect(err.message).not.toContain(TOKEN);
     });
 
+    it('names a 403 the product did not write as a refusal in front of the API, and keeps the product\'s own wording', async () => {
+        const waf = fakeFetch(403, undefined);
+        await expect(new HttpLlmGateway('http://api.test', { secrets, fetch: waf.fn }).complete(req)).rejects.toThrow("the LLM gateway was refused before it reached the product (HTTP 403 with no answer of the product's: a load balancer, proxy or firewall in front of the API refused the request)");
+        const product = fakeFetch(500, { statusCode: 500, message: 'Internal server error' });
+        await expect(new HttpLlmGateway('http://api.test', { secrets, fetch: product.fn }).complete(req)).rejects.toThrow(/^the LLM gateway answered 500$/);
+    });
+
     it('maps a network failure to LlmUnavailableError without the token', async () => {
         const fn: FetchLike = async () => {
             throw new TypeError(`fetch failed for ${TOKEN}`);
