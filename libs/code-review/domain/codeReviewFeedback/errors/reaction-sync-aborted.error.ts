@@ -29,3 +29,11 @@ export class ReactionSyncAbortedError extends RateLimitError {
         this.partialReactions = params.partialReactions;
     }
 }
+
+/** The normal queue retry policy applies. No provider reset was reported. */
+export class ReactionSyncDeadlineError extends Error {
+    constructor(readonly partialReactions: ICollectedReaction[]) {
+        super('Reaction sync timed out before all comments could be read');
+        this.name = 'ReactionSyncDeadlineError';
+    }
+}

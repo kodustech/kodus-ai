@@ -3,7 +3,10 @@ import { GetReactionsUseCase } from '../get-reactions.use-case';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { AzureReposService } from '@libs/platform/infrastructure/adapters/services/azureRepos/azureRepos.service';
-import { ReactionSyncAbortedError } from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
+import {
+    ReactionSyncAbortedError,
+    ReactionSyncDeadlineError,
+} from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import {
     isRateLimitError,
@@ -151,6 +154,33 @@ describe('GetReactionsUseCase', () => {
         },
     );
 
+    it('reports an incomplete run if a provider hangs during counting', async () => {
+        const controller = new AbortController();
+        const timeout = jest
+            .spyOn(AbortSignal, 'timeout')
+            .mockReturnValue(controller.signal);
+        try {
+            pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+                [createSamplePullRequestWithSuggestions()],
+            );
+            codeManagementService.getPullRequestReviewComment.mockResolvedValue(
+                [createSampleComment({ id: 100 })],
+            );
+            codeManagementService.countReactions.mockImplementation(
+                () =>
+                    new Promise(() => queueMicrotask(() => controller.abort())),
+            );
+            await expect(
+                useCase.execute(orgAndTeam, [42]),
+            ).rejects.toBeInstanceOf(ReactionSyncDeadlineError);
+            expect(
+                codeManagementService.countReactions.mock.calls[0][0].signal,
+            ).toBe(controller.signal);
+        } finally {
+            timeout.mockRestore();
+        }
+    });
+
     it('does not start the summary list after the inline read consumes the deadline', async () => {
         const pr = createSamplePullRequestWithSuggestions();
         pr.suggestions.push({
@@ -169,7 +199,9 @@ describe('GetReactionsUseCase', () => {
                     return [];
                 },
             );
-            expect(await useCase.execute(orgAndTeam, [42])).toEqual([]);
+            await expect(
+                useCase.execute(orgAndTeam, [42]),
+            ).rejects.toBeInstanceOf(ReactionSyncDeadlineError);
             expect(
                 codeManagementService.getAllCommentsInPullRequest,
             ).not.toHaveBeenCalled();
@@ -1019,10 +1051,15 @@ describe('GetReactionsUseCase', () => {
                         return [createSampleReactionResult()];
                     },
                 );
-                const result = await useCase.execute(
-                    orgAndTeam,
-                    prs.map((pr) => pr.number),
-                );
+                const error = await useCase
+                    .execute(
+                        orgAndTeam,
+                        prs.map((pr) => pr.number),
+                    )
+                    .catch((e) => e);
+                expect(error).toBeInstanceOf(ReactionSyncDeadlineError);
+                const result = (error as ReactionSyncDeadlineError)
+                    .partialReactions;
                 expect(
                     codeManagementService.getPullRequestReviewComment,
                 ).toHaveBeenCalledTimes(10);

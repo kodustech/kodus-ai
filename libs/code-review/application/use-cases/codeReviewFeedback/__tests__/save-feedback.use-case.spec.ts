@@ -1,5 +1,8 @@
 import { SaveCodeReviewFeedbackUseCase } from '../save-feedback.use-case';
-import { ReactionSyncAbortedError } from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
+import {
+    ReactionSyncAbortedError,
+    ReactionSyncDeadlineError,
+} from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import { isRateLimitError } from '@libs/core/workflow/domain/errors/rate-limit.error';
 import { createSampleFeedbackEntity } from './fixtures';
 
@@ -188,6 +191,16 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
         await expect(useCase.execute(payload)).rejects.toThrow(
             'Database write failed',
         );
+    });
+
+    it('persists completed votes and rethrows a deadline for the queue to retry', async () => {
+        const partial = collectedReaction();
+        const error = new ReactionSyncDeadlineError([partial]);
+        getReactionsUseCase.execute.mockRejectedValue(error);
+        await expect(useCase.execute(payload)).rejects.toBe(error);
+        expect(
+            codeReviewFeedbackService.bulkUpsertReactions.mock.calls,
+        ).toStrictEqual([[[partial]]]);
     });
 
     describe('when the run is aborted by a provider rate limit', () => {

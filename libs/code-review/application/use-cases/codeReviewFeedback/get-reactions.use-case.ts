@@ -8,7 +8,10 @@ import {
     IPullRequestsService,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { IPullRequestWithDeliveredSuggestions } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
-import { ReactionSyncAbortedError } from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
+import {
+    ReactionSyncAbortedError,
+    ReactionSyncDeadlineError,
+} from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import { ICollectedReaction } from '@libs/code-review/domain/codeReviewFeedback/interfaces/codeReviewFeedback.interface';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import {
@@ -104,18 +107,24 @@ export class GetReactionsUseCase implements IUseCase {
         let aborted = false;
         let resetAt: Date | undefined;
 
-        let prsSkippedByDeadline = 0;
+        let readsSkippedByDeadline = 0;
         const deadline = Date.now() + RUN_BUDGET_MS;
         const withinBudget = async <T>(
             read: (signal: AbortSignal) => Promise<T>,
         ) => {
             const remaining = deadline - Date.now();
             if (remaining <= 0) {
-                prsSkippedByDeadline++;
+                readsSkippedByDeadline++;
                 return undefined;
             }
             const signal = AbortSignal.timeout(remaining);
-            return raceWithAbortSignal(read(signal), signal);
+            try {
+                return await raceWithAbortSignal(read(signal), signal);
+            } catch (error) {
+                if (!signal.aborted) throw error;
+                readsSkippedByDeadline++;
+                return undefined;
+            }
         };
 
         // Observation only — these separate the three ways a PR can end up
@@ -368,7 +377,7 @@ export class GetReactionsUseCase implements IUseCase {
                 // fewer reactions than it has and the caller would treat that
                 // as a real count.
                 if (Date.now() > deadline) {
-                    prsSkippedByDeadline += 1;
+                    readsSkippedByDeadline += 1;
                     return [];
                 }
 
@@ -439,6 +448,22 @@ export class GetReactionsUseCase implements IUseCase {
             });
         }
 
+        if (readsSkippedByDeadline > 0) {
+            this.logger.warn({
+                message: 'Reaction sync stopped on its own time budget',
+                context: GetReactionsUseCase.name,
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                    teamId: organizationAndTeamData.teamId,
+                    totalPRs: pullRequests.length,
+                    readsSkippedByDeadline,
+                    budgetMs: RUN_BUDGET_MS,
+                    collectedReactions: flattenedReactions.length,
+                },
+            });
+            throw new ReactionSyncDeadlineError(flattenedReactions);
+        }
+
         const prsWithoutReactions = pullRequests.filter((pr, index) => {
             return reactionsResults[index].length === 0;
         });
@@ -471,21 +496,6 @@ export class GetReactionsUseCase implements IUseCase {
                             suggestionsCount: pr.suggestions?.length || 0,
                         }),
                     ),
-                },
-            });
-        }
-
-        if (prsSkippedByDeadline > 0) {
-            this.logger.warn({
-                message: 'Reaction sync stopped on its own time budget',
-                context: GetReactionsUseCase.name,
-                metadata: {
-                    organizationId: organizationAndTeamData.organizationId,
-                    teamId: organizationAndTeamData.teamId,
-                    totalPRs: pullRequests.length,
-                    prsSkippedByDeadline,
-                    budgetMs: RUN_BUDGET_MS,
-                    collectedReactions: flattenedReactions.length,
                 },
             });
         }

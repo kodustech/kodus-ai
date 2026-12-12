@@ -2,7 +2,10 @@ import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable } from '@nestjs/common';
 
 import { CODE_REVIEW_FEEDBACK_SERVICE_TOKEN } from '@libs/code-review/domain/codeReviewFeedback/contracts/codeReviewFeedback.service.contract';
-import { ReactionSyncAbortedError } from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
+import {
+    ReactionSyncAbortedError,
+    ReactionSyncDeadlineError,
+} from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import { ICollectedReaction } from '@libs/code-review/domain/codeReviewFeedback/interfaces/codeReviewFeedback.interface';
 import { CodeReviewFeedbackService } from '@libs/code-review/infrastructure/adapters/services/codeReviewFeedback.service';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
@@ -46,7 +49,10 @@ export class SaveCodeReviewFeedbackUseCase implements IUseCase {
             );
 
             let reactions: ICollectedReaction[];
-            let abortedError: ReactionSyncAbortedError | undefined;
+            let abortedError:
+                | ReactionSyncAbortedError
+                | ReactionSyncDeadlineError
+                | undefined;
 
             try {
                 reactions = await this.getReactions(
@@ -58,7 +64,10 @@ export class SaveCodeReviewFeedbackUseCase implements IUseCase {
                     payload.pullRequestRefs,
                 );
             } catch (error) {
-                if (!(error instanceof ReactionSyncAbortedError)) {
+                if (
+                    !(error instanceof ReactionSyncAbortedError) &&
+                    !(error instanceof ReactionSyncDeadlineError)
+                ) {
                     throw error;
                 }
                 // Salva o que deu tempo de coletar e só então propaga, para o
@@ -123,7 +132,7 @@ export class SaveCodeReviewFeedbackUseCase implements IUseCase {
                     if (abortedError) {
                         this.logger.error({
                             message:
-                                'Failed to persist partial reactions after a rate-limit abort',
+                                'Failed to persist partial reactions after an incomplete sync',
                             context: SaveCodeReviewFeedbackUseCase.name,
                             error: writeError,
                             metadata: {
