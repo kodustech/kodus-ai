@@ -15,6 +15,9 @@
 export const KODUS_UPSTREAMS = {
     // Fireworks serves open models (DeepSeek, Kimi, GLM) over the OpenAI
     // protocol; the kodus module pins the endpoint (see asUpstream).
+    silk: 'openai_compatible',
+    wafer: 'openai_compatible',
+    refuseless: 'openai_compatible',
     fireworks: 'openai_compatible',
     anthropic: 'anthropic',
     openai: 'openai',

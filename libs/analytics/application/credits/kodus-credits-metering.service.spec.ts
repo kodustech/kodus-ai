@@ -393,3 +393,19 @@ describe('sweepOrganization — debiting', () => {
         expect(charges[0].status).toBe('debited');
     });
 });
+
+it('bills the serving quote once after a route is disabled and never guesses a missing quote',async()=>{
+    const model='deepseek-v4.1-flash-1017';
+    const usage=span('served',{model,cacheRead:500000});
+    const kodusReceipt={selection:model,upstream:'refuseless',model:'deepseek-v4.1-flash-fast',fallback:true,verifiedAt:minutesAgo(11).toISOString(),
+        pricing:{inputPerMillion:0.01,cacheReadPerMillion:0.002,outputPerMillion:0.08}};
+    const {service,charges,debit}=harness({spans:[
+        {...usage,attributes:{...usage.attributes,kodusReceipt}},
+        span('missing',{model}),
+    ]});
+    await service.sweepOrganization('org-1',NOW);
+    await service.sweepOrganization('org-1',NOW);
+    expect(charges[0]).toMatchObject({receipt:kodusReceipt,amountUsd:0.014,status:'debited'});
+    expect(charges[1].status).toBe('unpriced');
+    expect(debit).toHaveBeenCalledTimes(1);
+});

@@ -95,6 +95,7 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
                         'attributes.teamId': 1,
                         'attributes.prNumber': 1,
                         'attributes.tu': 1,
+                        'attributes.kodusReceipt': 1,
                     },
                 },
             ])

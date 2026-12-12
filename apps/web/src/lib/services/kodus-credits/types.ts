@@ -5,6 +5,7 @@ export type KodusCreditCharge = {
     prNumber?: number;
     /** Catalog id, e.g. `anthropic/claude-sonnet-5`. */
     model: string;
+    upstream?: string;
     area?: string;
     route?: string;
     tokens: {

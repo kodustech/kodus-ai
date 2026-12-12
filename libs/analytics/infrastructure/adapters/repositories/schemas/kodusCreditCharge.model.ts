@@ -43,6 +43,9 @@ export class KodusCreditChargeModel extends CoreDocument {
     @Prop({ type: String, required: true })
     modelId: string;
 
+    @Prop({type:Object})
+    receipt?: import('@libs/llm/providers/kodus/receipt').Receipt;
+
     @Prop({ type: String })
     area?: string;
 

@@ -794,13 +794,14 @@ export const CreditsLedgerDrawer = ({
         for (const c of chargesQuery.data ?? []) {
             const key = c.correlationId ?? c.spanId;
             const existing = byRun.get(key);
+            const served = c.upstream ? `${c.model} (${c.upstream})` : c.model;
             const tokens = c.tokens.input + c.tokens.output;
             if (!existing) {
                 byRun.set(key, {
                     key,
                     prNumber: c.prNumber,
                     startedAt: c.spanAt,
-                    models: [c.model],
+                    models: [served],
                     tokens,
                     cost: c.amountUsd,
                     pending: c.status === "pending",
@@ -809,8 +810,8 @@ export const CreditsLedgerDrawer = ({
                 existing.tokens += tokens;
                 existing.cost += c.amountUsd;
                 existing.pending = existing.pending || c.status === "pending";
-                if (!existing.models.includes(c.model))
-                    existing.models.push(c.model);
+                if (!existing.models.includes(served))
+                    existing.models.push(served);
                 if (c.spanAt < existing.startedAt)
                     existing.startedAt = c.spanAt;
             }
@@ -842,7 +843,7 @@ export const CreditsLedgerDrawer = ({
                                 : "—"}
                         </span>
                         . Debits are per token at the provider&apos;s list
-                        price; top-ups include the {credits.markupPct}% platform
+                        price. Top-ups include the {credits.markupPct}% platform
                         fee.
                     </SheetDescription>
                 </SheetHeader>

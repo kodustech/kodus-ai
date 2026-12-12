@@ -1,3 +1,5 @@
+import { inspectRoutes } from '@libs/llm/providers/kodus/gateway';
+import { kodusUpstreamKey } from '@libs/llm/providers/kodus';
 import pLimit from 'p-limit';
 
 import {
@@ -60,6 +62,14 @@ export class KodusCreditsSweepCronProvider {
         }
 
         try {
+            if (process.env.API_KODUS_PROVIDER_MODELS) {
+                await inspectRoutes(kodusUpstreamKey).catch(() =>
+                    this.logger.warn({
+                        message: 'Gateway directory check failed',
+                        context: KodusCreditsSweepCronProvider.name,
+                    }),
+                );
+            }
             const orgs =
                 await this.metering.listOrganizationsWithKodusCredential();
             if (orgs.length === 0) {
