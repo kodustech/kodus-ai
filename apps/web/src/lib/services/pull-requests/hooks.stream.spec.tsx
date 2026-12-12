@@ -82,3 +82,41 @@ it("isolates a late repository name from the failed fallback lookup", async () =
     ]);
     client.clear();
 });
+
+it("waits for the fallback to settle before fetching a distinct named diff", async () => {
+    const client = new QueryClient();
+    const fetcher = jest.mocked(axiosAuthorized.fetcher);
+    let finish!: () => void;
+    fetcher
+        .mockReset()
+        .mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    finish = () => resolve({ data: "fallback" });
+                }),
+        )
+        .mockResolvedValueOnce({ data: "named" });
+    const { result, rerender } = renderHook(
+        ({ name }: { name?: string }) =>
+            usePullRequestFiles("repo", 1, "team", name),
+        {
+            initialProps: { name: undefined as string | undefined },
+            wrapper: ({ children }: { children: ReactNode }) => (
+                <QueryClientProvider client={client}>
+                    {children}
+                </QueryClientProvider>
+            ),
+        },
+    );
+    rerender({ name: "late" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    expect(result.current.isLoading).toBe(true);
+    finish();
+    await waitFor(() => expect(result.current.data).toEqual({ data: "named" }));
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+        "/files",
+        "/files/late",
+    ]);
+    client.clear();
+});

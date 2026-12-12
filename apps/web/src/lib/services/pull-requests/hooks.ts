@@ -388,28 +388,37 @@ export const usePullRequestFiles = (
     repositoryName?: string,
     enabled = true,
 ) => {
-    return useQuery({
-        queryKey: [
-            "pull-request-files",
-            repositoryId,
-            prNumber,
-            teamId,
-            repositoryName,
-        ],
-        queryFn: ({ signal }) =>
+    const ready = enabled && !!repositoryId && !!prNumber && !!teamId;
+    const options = (name: string | undefined) => ({
+        queryKey: ["pull-request-files", repositoryId, prNumber, teamId, name],
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
             axiosAuthorized.fetcher<PullRequestFilesResponse>(
                 PULL_REQUEST_API.GET_FILES({
                     repositoryId: repositoryId!,
                     prNumber: prNumber!,
                     teamId: teamId!,
-                    repositoryName,
+                    repositoryName: name,
                 }),
                 { signal, timeout: 20_000 },
             ),
-        enabled: enabled && !!repositoryId && !!prNumber && !!teamId,
         retry: false,
         staleTime: 5 * 60 * 1000,
     });
+    // Stay subscribed while the fallback settles. Dropping the observer
+    // aborts the browser fetch but leaves the Git provider doing work.
+    const fallback = useQuery({
+        ...options(undefined),
+        enabled: ready && !repositoryName,
+    });
+    const named = useQuery({
+        ...options(repositoryName),
+        enabled: ready && !!repositoryName && !fallback.isFetching,
+    });
+    if (!repositoryName) return fallback;
+    if (ready && fallback.isFetching && !named.data) {
+        return { ...named, isLoading: true };
+    }
+    return named;
 };
 
 /** The approval decision, policy results and risk of the PR's latest run. */
