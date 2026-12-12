@@ -20,6 +20,7 @@ import z from 'zod';
 
 import type { ContextAugmentationsMap } from '@libs/ai-engine/infrastructure/adapters/services/context/interfaces/code-review-context-pack.interface';
 import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
+import type { GitlabRange } from '@libs/common/utils/gitlab-line-range';
 
 import { CreateSandboxParams } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import {
@@ -352,10 +353,7 @@ export type Comment = {
      * the note highlights the range. Used only while `start_line` and `line`
      * still match it (a retry that collapses the range drops it).
      */
-    gitlabRange?: {
-        start: { line: number; oldLine: number; added: boolean };
-        end: { line: number; oldLine: number; added: boolean };
-    };
+    gitlabRange?: GitlabRange;
 };
 
 export type CommentResult = {
