@@ -69,6 +69,14 @@ export function inventoryEvidence(
     };
 }
 
+export function inventoryReviewSchema(fields: Exclude<Analysis, 'code'>[]) {
+    return z.object(
+        Object.fromEntries(
+            fields.map((key) => [key, z.string().trim().min(1).max(800)]),
+        ),
+    );
+}
+
 export async function reviewInventory(
     report: ApplicationReport,
     analyses: Analysis[],
@@ -77,11 +85,7 @@ export async function reviewInventory(
     signal?: AbortSignal,
 ): Promise<NonNullable<ApplicationReport['review']>> {
     const fields = analyses.filter((a) => a !== 'code');
-    const schema = z.object(
-        Object.fromEntries(
-            fields.map((key) => [key, z.string().trim().min(1).max(800)]),
-        ),
-    );
+    const schema = inventoryReviewSchema(fields);
     signal?.throwIfAborted();
     const maxOutputTokens =
         slot.maxOutputTokens && slot.maxOutputTokens > 0
