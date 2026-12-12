@@ -307,6 +307,7 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
         expect(result.approvalDecision.reason).toBe(
             'The PR already has an approval, so Kody did not approve again.',
         );
+        expect(result.approvalDecision.alreadyApproved).toBe(true);
     });
 
     it('does not say the PR changed when its current state cannot be read', async () => {

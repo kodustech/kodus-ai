@@ -218,6 +218,41 @@ describe('the approval check re-deciding on the same run', () => {
     });
 });
 
+describe('a run that did not approve because the PR already had an approval', () => {
+    const stored = {
+        kind: 'hold',
+        reason: 'The PR already has an approval, so Kody did not approve again.',
+        alreadyApproved: true,
+        matchedPolicy: { id: 'p1', name: 'Docs title rule' },
+    };
+
+    it('shows the PR as approved on the card and the list alike', () => {
+        const data = { approvalDecision: stored };
+        expect(currentApprovalDecision(data)?.kind).toBe('approve');
+        const view = projectPrDecision(execution(data));
+        expect(view.decision).toMatchObject({
+            kind: 'approve',
+            reason: stored.reason,
+            matchedPolicy: { id: 'p1', name: 'Docs title rule' },
+        });
+    });
+
+    it('lets a later re-check decide', () => {
+        const data = {
+            approvalDecision: stored,
+            approvalRecheck: { kind: 'hold', reason: 'Held again.' },
+        };
+        expect(currentApprovalDecision(data)?.kind).toBe('hold');
+    });
+
+    it('leaves an ordinary hold a hold', () => {
+        const hold = { kind: 'hold', reason: 'Held.' };
+        expect(currentApprovalDecision({ approvalDecision: hold })?.kind).toBe(
+            'hold',
+        );
+    });
+});
+
 describe('reviewedHeadSha', () => {
     const hold = { kind: 'hold', reason: 'Held.' };
 

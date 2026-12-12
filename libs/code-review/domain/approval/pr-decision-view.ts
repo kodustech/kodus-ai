@@ -113,11 +113,16 @@ export function currentApprovalDecision(
     data: Record<string, any> | null | undefined,
 ): Partial<ApprovalDecision> | undefined {
     const recheck = data?.approvalRecheck;
-    return (
+    const stored = (
         recheck && typeof recheck === 'object'
             ? recheck
             : data?.approvalDecision
     ) as Partial<ApprovalDecision> | undefined;
+    // The run did not approve because the PR already had an approval: the PR
+    // is approved, and that is what the app says too.
+    return stored?.kind === 'hold' && stored.alreadyApproved === true
+        ? { ...stored, kind: 'approve' }
+        : stored;
 }
 
 /** Stored executions are not schema-validated on read, so every field is checked. */

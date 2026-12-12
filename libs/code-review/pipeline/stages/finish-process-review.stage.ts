@@ -295,6 +295,9 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     ...context.approvalDecision,
                     kind: 'hold',
                     reason,
+                    ...(unconfirmed === 'already-approved' && {
+                        alreadyApproved: true as const,
+                    }),
                 };
             });
             try {

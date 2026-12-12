@@ -1586,3 +1586,41 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
         });
     });
 });
+
+describe('a newest run that did not complete (#2950)', () => {
+    const run = async (status: AutomationStatus, dataExecution: any) => {
+        const deps = buildDeps();
+        deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+            { uuid: 'exec-skipped', status, dataExecution },
+        );
+        deps.codeManagementService.getReviewStatusByPullRequest.mockResolvedValue(
+            'PENDING',
+        );
+        const provider = buildProvider(deps, true, { evaluate: jest.fn() });
+        const approved = await (provider as any).approveByNamedPolicy({
+            organizationAndTeamData: ORG_DATA,
+            pr: { ...basePr(), suggestions: [] },
+            codeReviewConfig: { pullRequestApprovalActive: true },
+            teamAutomationId: 'ta-1',
+        });
+        return { approved, deps };
+    };
+
+    it('records the hold the comment carries, even on a run that stored no data', async () => {
+        const { approved, deps } = await run(AutomationStatus.SKIPPED, null);
+        expect(approved).toBe(false);
+        const [filter, written] =
+            deps.automationExecutionService.update.mock.calls.at(-1);
+        expect(filter).toEqual({ uuid: 'exec-skipped' });
+        expect(written.dataExecution.approvalRecheck).toMatchObject({
+            kind: 'hold',
+            reason: 'The latest review did not complete.',
+        });
+    });
+
+    it('never writes onto a run that is still in progress', async () => {
+        const { approved, deps } = await run(AutomationStatus.IN_PROGRESS, {});
+        expect(approved).toBe(false);
+        expect(deps.automationExecutionService.update).not.toHaveBeenCalled();
+    });
+});

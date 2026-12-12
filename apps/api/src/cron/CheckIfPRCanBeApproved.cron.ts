@@ -1492,6 +1492,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         repositoryId: pr.repository.id,
                     },
                 );
+            // A skipped or failed newest run is judged too, so the card and the
+            // list say what the comment says. Never a run still in progress:
+            // the pipeline writes that run's own data.
+            if (
+                latest &&
+                latest.status !== AutomationStatus.PENDING &&
+                latest.status !== AutomationStatus.IN_PROGRESS
+            )
+                judged = latest;
             if (!latest || !reviewExecutionAllowsApproval(latest))
                 return hold('The latest review did not complete.');
             const data = latest.dataExecution;
@@ -2593,8 +2602,9 @@ export class CheckIfPRCanBeApprovedCronProvider {
         execution: { uuid?: string; dataExecution?: any } | null | undefined,
         decision: ApprovalDecision,
     ): Promise<void> {
-        const data = execution?.dataExecution;
-        if (!execution?.uuid || !data) return;
+        if (!execution?.uuid) return;
+        // A skipped run may have stored no data at all.
+        const data = (execution.dataExecution ??= {});
         // Through JSON, so what is compared is what the database stores.
         const next = JSON.parse(
             JSON.stringify({
