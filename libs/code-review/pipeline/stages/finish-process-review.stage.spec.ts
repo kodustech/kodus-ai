@@ -131,10 +131,10 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
 
     const lastRun = (decision: Record<string, unknown>) => ({
         lastExecution: {
+            // Production shape: the previous run's dataExecution, flattened
+            // (codeReviewHandlerService: { ...lastExecutionData, uuid }).
             uuid: 'prev',
-            dataExecution: {
-                approvalDecision: { reason: 'Earlier.', ...decision },
-            },
+            approvalDecision: { reason: 'Earlier.', ...decision },
         },
     });
 

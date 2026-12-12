@@ -52,9 +52,8 @@ type ApprovalAttempt = {
  */
 function previousRunApproved(context: CodeReviewPipelineContext): boolean {
     return (
-        currentApprovalDecision(
-            context.pipelineMetadata?.lastExecution?.dataExecution,
-        )?.kind === 'approve'
+        currentApprovalDecision(context.pipelineMetadata?.lastExecution)
+            ?.kind === 'approve'
     );
 }
 
