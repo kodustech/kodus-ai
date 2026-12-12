@@ -338,6 +338,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 platformType,
                 (error) => promptReplyErrors.push(error),
                 pullRequest?.head?.sha,
+                context.fullPrFiles,
             );
 
         // Save pull request suggestions — comments already posted at this point
@@ -420,6 +421,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         platformType?: PlatformType,
         onPromptReplyError?: (error: Error) => void,
         reviewedCommit?: string,
+        fullPrFiles?: FileChange[],
     ) {
         try {
             // Skip suggestions pointing at files deleted in this PR — posting
@@ -446,6 +448,13 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             const isGitlab = platformType === PlatformType.GITLAB;
             const patchByFile = new Map(
                 changedFiles.map((file) => [file.filename, file.patch]),
+            );
+            // GitLab checks a range's line codes against the merge request's
+            // base-to-head diff, not the diff since the last reviewed commit
+            // that `changedFiles` holds on an incremental review. Without the
+            // full diff the note keeps its single line.
+            const fullPatchByFile = new Map(
+                (fullPrFiles ?? []).map((file) => [file.filename, file.patch]),
             );
 
             const lineComments: Comment[] = [];
@@ -494,10 +503,10 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                         // The note cannot be pinned to the defect when the
                         // range's ends are all GitLab takes, so it highlights
                         // the range, as GitHub and Azure do.
-                        gitlabRange = resolveGitlabRange(patch, {
-                            startLine,
-                            line,
-                        });
+                        gitlabRange = resolveGitlabRange(
+                            fullPatchByFile.get(suggestion.relevantFile) ?? '',
+                            { startLine, line },
+                        );
                     }
                 }
 

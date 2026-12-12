@@ -371,13 +371,12 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         const postedFor = async (
             platformType: string,
             lines: { relevantLinesStart: number; relevantLinesEnd: number },
+            fullPrFiles: unknown = [{ filename: '.editorconfig', patch }],
         ) => {
-            const createLineComments = jest
-                .fn()
-                .mockResolvedValue({
-                    lastAnalyzedCommit: null,
-                    commentResults: [],
-                });
+            const createLineComments = jest.fn().mockResolvedValue({
+                lastAnalyzedCommit: null,
+                commentResults: [],
+            });
             mockCommentManagerService.createLineComments = createLineComments;
 
             await (stage as any).createLineComments(
@@ -392,6 +391,9 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
                 [],
                 [{ filename: '.editorconfig', patch }],
                 platformType,
+                undefined,
+                undefined,
+                fullPrFiles,
             );
 
             return createLineComments.mock.calls[0][3][0];
@@ -427,6 +429,32 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
             });
 
             expect(comment.gitlabRange).toBeUndefined();
+        });
+
+        it('sends no range on an incremental review without the full diff', async () => {
+            const comment = await postedFor(
+                'GITLAB',
+                { relevantLinesStart: 8, relevantLinesEnd: 10 },
+                null,
+            );
+
+            expect(comment.start_line).toBe(8);
+            expect(comment.line).toBe(10);
+            expect(comment.gitlabRange).toBeUndefined();
+        });
+
+        it("counts old lines on the merge request's diff, not the incremental one", async () => {
+            const fullPatch = patch.replace(
+                '@@ -4,8 +4,11 @@',
+                '@@ -40,8 +4,11 @@',
+            );
+            const comment = await postedFor(
+                'GITLAB',
+                { relevantLinesStart: 8, relevantLinesEnd: 10 },
+                [{ filename: '.editorconfig', patch: fullPatch }],
+            );
+
+            expect(comment.gitlabRange.start.oldLine).toBe(45);
         });
     });
 });

@@ -88,12 +88,12 @@ describe('GitlabService — createReviewComment anchor', () => {
             expect(position.newLine).toBe(30);
             expect(position.lineRange).toEqual({
                 start: {
-                    lineCode: expect.stringMatching(/^[0-9a-f]{40}_20_26$/),
+                    lineCode: '1a0751732708db992f4e2a8edf327d25008aae0d_20_26',
                     newLine: 26,
                     type: 'new',
                 },
                 end: {
-                    lineCode: expect.stringMatching(/^[0-9a-f]{40}_22_30$/),
+                    lineCode: '1a0751732708db992f4e2a8edf327d25008aae0d_22_30',
                     newLine: 30,
                     type: 'new',
                 },
