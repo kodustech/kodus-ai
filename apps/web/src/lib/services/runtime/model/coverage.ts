@@ -39,7 +39,7 @@ const UNCOVERED_REASON: Record<RunUncovered["reason"], string> = {
         "The same failure was observed on both versions. This path was exercised but could not be cleared.",
     not_reached: "No request reached it during the test.",
     inconclusive:
-        "The base version answered differently between attempts, so no comparison holds.",
+        "Kody could not get a comparison that holds on both versions. Open the evidence for why.",
     unverified: "Kody could not verify the result.",
     blocker: "Something the app needs was missing.",
 };
@@ -87,7 +87,7 @@ const UNDECIDED_REASON: Partial<Record<ProbeVerdict["verdict"], string>> = {
 
 const reasonLabel = (reason: RunUncovered["reason"], baseLabel: string) =>
     reason === "inconclusive"
-        ? `${baseLabel} answered differently between attempts, so no comparison holds.`
+        ? `Kody could not get a comparison that holds on ${baseLabel} and this PR. Open the evidence for why.`
         : UNCOVERED_REASON[reason];
 
 const environmentHref = (environmentId: string) =>
@@ -132,6 +132,16 @@ export const untestedReason = (
         return {
             detail: [
                 `Not tested: Kody could not prepare the probe, so it never sent it: ${uncovered.probeNotSent}`,
+            ],
+            action: {
+                href: environmentHref(environmentId),
+                label: "Open the environment",
+            },
+        };
+    if (uncovered.reason === "inconclusive" && uncovered.inconclusiveCause === "route_not_served")
+        return {
+            detail: [
+                `Not tested: ${baseLabel} and this PR both answered 404 to a route the changed code declares, so the app Kody booted does not serve it. The recipe may start an older build or another app: set the environment up again, and if it still answers 404, check the recipe's start command.`,
             ],
             action: {
                 href: environmentHref(environmentId),

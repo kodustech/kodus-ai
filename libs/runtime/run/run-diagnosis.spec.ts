@@ -39,6 +39,14 @@ describe('diagnoseRun', () => {
         expect(both.cause).toBe('not_authenticated');
     });
 
+    it('explains a partly tested Run whose routes the booted app did not serve, and sends the developer to the setup', () => {
+        const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'route_not_served' }] }));
+        expect(d.cause).toBe('route_not_served');
+        expect(d.causeText).toContain('does not serve it');
+        expect(d.fix).toContain('Set the environment up again');
+        expect(ReportDiagnosisSchema.safeParse(d).success).toBe(true);
+    });
+
     it('explains a partly tested Run whose probe Kody could not prepare and never sent, with what it could not prepare', () => {
         const why = 'login password (E2E_PASSWORD of web) is shorter than 8 characters: too short to mask in an answer without damaging it';
         const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'probe_not_sent', probeNotSent: why }] }));

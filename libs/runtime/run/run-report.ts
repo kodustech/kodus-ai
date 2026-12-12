@@ -258,8 +258,11 @@ export const NO_PROBE_CAUSE_WORDS: Record<NoProbeCause, string> = {
  * could not play a browser round and named why (`browserRefusal`, BROWSER_REFUSAL_WORDS). probe_not_sent: the worker
  * could not prepare the probe planned for it on main (a role or the recipe's login it could not read, a given request
  * that did not answer 2xx), so it was never sent and nothing was compared; `probeNotSent` says what it could not prepare.
+ * route_not_served: base and the PR both answered 404 or 405 to every round of a route the changed code declares, so
+ * the app Kody booted does not serve it (a recipe that starts an older build or another app, or a path prefix the
+ * probe missed); setting the environment up again or fixing the recipe's start command is the fix, not the PR.
  */
-export const INCONCLUSIVE_CAUSES = ['not_authenticated', 'browser_not_played', 'probe_not_sent'] as const;
+export const INCONCLUSIVE_CAUSES = ['not_authenticated', 'browser_not_played', 'probe_not_sent', 'route_not_served'] as const;
 export type InconclusiveCause = (typeof INCONCLUSIVE_CAUSES)[number];
 
 /** The longest `probeNotSent` an uncovered entry carries. */

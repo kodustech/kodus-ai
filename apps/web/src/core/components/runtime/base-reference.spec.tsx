@@ -98,7 +98,7 @@ describe.each(["release/2026", undefined])(
                 inconclusive,
             );
             expect(plainText(unknown[0].detail)).toContain(
-                `${label} answered differently between attempts`,
+                `could not get a comparison that holds on ${label} and this PR`,
             );
             render(<RunCoverageList runId={run.runId} rows={rows} />);
             fireEvent.click(

@@ -20,6 +20,7 @@ export const DIAGNOSIS_CAUSES = [
     'not_authenticated',
     'browser_not_played',
     'probe_not_sent',
+    'route_not_served',
     'pr_egress_denied',
     'nothing_to_test',
     'capacity_timeout',
@@ -166,6 +167,8 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             const notSent = i.uncovered?.find((u) => u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent);
             if (notSent?.probeNotSent)
                 return { verdict: 'Partly tested', cause: 'probe_not_sent', causeText: `Kody could not prepare a check, so it never sent it: ${notSent.probeNotSent}`.slice(0, 400), fix: "Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again." };
+            if (i.uncovered?.some((u) => u.inconclusiveCause === 'route_not_served'))
+                return { verdict: 'Partly tested', cause: 'route_not_served', causeText: 'main and this pull request both answered 404 to a route the changed code declares: the app Kody booted does not serve it', fix: "Set the environment up again; if it still answers 404, check that the recipe's start command boots this app at its current main." };
             if (i.prEgressDenied) return { verdict: 'Partly tested', cause: 'pr_egress_denied', causeText: `this pull request did not boot because the egress proxy denied it ${i.prEgressDenied.hosts.join(', ')}`, fix: 'Approve those hosts for the repository, then run again.' };
             return { verdict: 'Partly tested', cause: 'partly_tested', causeText: 'some entry points had no check or no conclusive result', fix: "Open the Run's uncovered list: each entry says why and what to add." };
         }
