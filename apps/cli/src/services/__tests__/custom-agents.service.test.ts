@@ -411,18 +411,7 @@ describe('customAgentsService', () => {
 
             expect(
                 api.save.mock.calls[0][1].configValue.customAgents,
-            ).toContainEqual(
-                expect.objectContaining({
-                    id: 'triage',
-                    prConditions: [
-                        {
-                            field: 'label',
-                            operator: 'is-one-of',
-                            values: ['bug'],
-                        },
-                    ],
-                }),
-            );
+            ).toContainEqual(sibling);
         },
     );
 

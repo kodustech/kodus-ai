@@ -261,27 +261,14 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                     ),
                 )
             ) {
-                try {
-                    const live =
-                        await this.codeManagementService.getPullRequest({
-                            organizationAndTeamData:
-                                context.organizationAndTeamData,
-                            repository: context.repository,
-                            prNumber: context.pullRequest.number,
-                            includeLabels: true,
-                        });
-                    if (live?.labels) {
-                        context = this.updateContext(context, (draft) => {
-                            draft.pullRequest.tags = live.labels;
-                        });
-                    }
-                } catch {
-                    this.logger.warn({
-                        message:
-                            'Could not refresh Azure labels for custom agents',
-                        context: this.stageName,
-                    });
-                }
+                const labels = await this.readAzureLabels(context);
+                context = this.updateContext(context, (draft) => {
+                    draft.pullRequest.tags = labels;
+                    draft.pullRequest.labelsUnavailable = labels === undefined;
+                    // A command snapshot can carry stale labels as well as tags.
+                    if ('labels' in draft.pullRequest)
+                        delete draft.pullRequest.labels;
+                });
             }
 
             return this.updateContext(context, (draft) => {
@@ -307,6 +294,35 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                 };
             });
         }
+    }
+
+    private async readAzureLabels(
+        context: CodeReviewPipelineContext,
+    ): Promise<string[] | undefined> {
+        // Retry one missing snapshot. A successful empty list is definitive.
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const live = await this.codeManagementService.getPullRequest({
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    repository: context.repository,
+                    prNumber: context.pullRequest.number,
+                    includeLabels: true,
+                });
+                if (Array.isArray(live?.labels)) return live.labels;
+            } catch {
+                // The provider may throw or return a snapshot without labels.
+            }
+        }
+        this.logger.warn({
+            message:
+                'Azure labels unavailable after retry. Skipping label-dependent agents.',
+            context: this.stageName,
+            metadata: {
+                prNumber: context.pullRequest.number,
+                repositoryId: context.repository.id,
+            },
+        });
+        return undefined;
     }
 
     /** Re-resolve after shared risk; the same plan and credit gates still apply. */

@@ -1,4 +1,7 @@
-import { selectCustomAgents } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
+import {
+    customAgentPrConditionSkipReason,
+    selectCustomAgents,
+} from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 import { PlatformType } from '@libs/core/domain/enums';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ValidateConfigStage } from './validate-config.stage';
@@ -1434,6 +1437,49 @@ describe('ValidateConfigStage — custom agents plan gate', () => {
             message: "Custom agents are not on this organization's plan.",
         });
     });
+
+    it.each([
+        [null, { labels: ['bug'] }, ['bug'], undefined, 2],
+        [{ labels: [] }, null, [], 'condition 1: label is-one-of', 1],
+        [{}, null, undefined, 'condition 1: label lookup unavailable', 2],
+    ] as const)(
+        'distinguishes Azure response %j and retry %j',
+        async (first, second, tags, reason, calls) => {
+            validateOrganizationLicense.mockResolvedValue(TEAMS);
+            getPullRequest
+                .mockResolvedValueOnce(first)
+                .mockResolvedValueOnce(second);
+            const context = buildContext(undefined, [
+                {
+                    ...agent,
+                    prConditions: [
+                        {
+                            field: 'label',
+                            operator: 'is-one-of',
+                            values: ['bug'],
+                        },
+                    ],
+                },
+            ]);
+            const result = await stage.execute({
+                ...context,
+                platformType: PlatformType.AZURE_REPOS,
+                pullRequest: {
+                    ...context.pullRequest,
+                    tags: ['bug'],
+                    labels: ['bug'],
+                } as any,
+            });
+            expect(getPullRequest).toHaveBeenCalledTimes(calls);
+            expect(result.pullRequest.tags).toEqual(tags);
+            expect(
+                customAgentPrConditionSkipReason(
+                    result.codeReviewConfig.customAgents[0],
+                    result.pullRequest,
+                ),
+            ).toBe(reason);
+        },
+    );
 
     it.each([
         ['label', TEAMS, true],

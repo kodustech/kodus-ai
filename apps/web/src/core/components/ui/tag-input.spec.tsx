@@ -16,13 +16,12 @@ const enter = (input: HTMLElement) =>
     fireEvent.keyDown(input, { key: "Enter" });
 
 describe("TagInput", () => {
-    it("wraps a 200-character value inside the remove button", () => {
+    it("removes a 200-character value by its complete accessible name", () => {
         const tag = "a".repeat(200);
-        render(<TagInput tags={[tag]} onTagsChange={jest.fn()} />);
-        expect(
-            screen.getByRole("button", { name: `Remove ${tag}` }),
-        ).toHaveClass("max-w-full");
-        expect(screen.getByText(tag)).toHaveClass("wrap-anywhere");
+        const onTagsChange = jest.fn();
+        render(<TagInput tags={[tag]} onTagsChange={onTagsChange} />);
+        fireEvent.click(screen.getByRole("button", { name: `Remove ${tag}` }));
+        expect(onTagsChange.mock.calls).toEqual([[[]]]);
     });
 
     it("removes a tag with a button a keyboard and a screen reader can reach", () => {

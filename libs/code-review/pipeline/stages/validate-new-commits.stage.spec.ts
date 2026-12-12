@@ -267,9 +267,7 @@ describe('ValidateNewCommitsStage', () => {
 
             const result = await stage.execute(context);
 
-            expect(result.statusInfo?.status).not.toBe(
-                AutomationStatus.SKIPPED,
-            );
+            expect(result.statusInfo).toBeUndefined();
             expect(result.pipelineMetadata?.forceFullRerun).toBe(true);
         },
     );
