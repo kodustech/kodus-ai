@@ -732,7 +732,9 @@ function resolveDecisionTypeNote(
 const MAX_DECISION_TEXT = 600;
 
 const clipDecisionText = (text: string) =>
-    text.length > MAX_DECISION_TEXT ? `${text.slice(0, MAX_DECISION_TEXT)}…` : text;
+    text.length > MAX_DECISION_TEXT
+        ? `${truncateKeepingSurrogatePairs(text, MAX_DECISION_TEXT)}…`
+        : text;
 
 /** The finder and verifier never raise an entry's problem again; the Kody
  *  Rules judge reports what it sees, because its findings go through the

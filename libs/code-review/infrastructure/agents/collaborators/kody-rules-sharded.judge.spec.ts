@@ -999,6 +999,19 @@ describe('#1826 — the file shard receives the PR intent', () => {
         expect(user).not.toContain('x'.repeat(1001));
     });
 
+    it('never cuts the intent description inside a surrogate pair (#2807)', async () => {
+        // 999 ASCII characters, then an emoji whose high surrogate is the
+        // 1,000th UTF-16 unit: a cut at 1,000 would leave it alone.
+        const body = 'x'.repeat(999) + '\u{1F525}' + 'x'.repeat(100);
+        const user = await captureFileUser({
+            prTitle: 'fix: slider',
+            prBody: body,
+        });
+
+        expect(user).toContain(`Description: ${'x'.repeat(999)}\n…`);
+        expect(user).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    });
+
     it('keeps a description at exactly the budget whole and unmarked', async () => {
         const body = 'y'.repeat(1000);
         const user = await captureFileUser({

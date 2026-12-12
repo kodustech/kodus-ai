@@ -37,6 +37,7 @@ import {
     fileMatchesRulePath,
 } from '@libs/common/utils/kody-rules/file-patterns';
 import { reviewUnitKey } from '@libs/common/utils/kody-rules/review-unit';
+import { truncateKeepingSurrogatePairs } from '@libs/common/utils/truncate-text';
 import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import {
     IKodyRule,
@@ -787,7 +788,7 @@ function intentLines(prTitle?: string, prBody?: string): string[] {
     const description = !body
         ? '(empty)'
         : body.length > INTENT_BUDGET_CHARS
-          ? `${body.slice(0, INTENT_BUDGET_CHARS)}\n… (description truncated at ${INTENT_BUDGET_CHARS} characters)`
+          ? `${truncateKeepingSurrogatePairs(body, INTENT_BUDGET_CHARS)}\n… (description truncated at ${INTENT_BUDGET_CHARS} characters)`
           : body;
     return [
         `<PR title=${JSON.stringify(title)}>`,
