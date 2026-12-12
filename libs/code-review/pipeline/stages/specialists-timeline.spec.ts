@@ -1,4 +1,5 @@
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
+import { CodeReviewExecutionService } from '@libs/automation/infrastructure/adapters/services/codeReviewExecution.service';
 import type {
     AgentProgressEvent,
     SpecialistAgentEntry,
@@ -322,5 +323,265 @@ describe('SpecialistsTimeline', () => {
                 status: 'stopped',
             }),
         ]);
+    });
+
+    it('keeps the shared row IN_PROGRESS across batch boundaries when batchTotal > 1 so monotonic CodeReviewExecutionService accepts batch 2 (#48)', async () => {
+        const persisted = new Map<string, any>();
+        let seq = 1;
+        const repo = {
+            create: jest.fn(async (data: any) => {
+                const row = { uuid: `row-${seq++}`, ...data };
+                persisted.set(row.uuid, row);
+                return row;
+            }),
+            findOne: jest.fn(async ({ uuid }: any) => {
+                const row = persisted.get(uuid);
+                return row ? { ...row } : null;
+            }),
+            update: jest.fn(async (filter: any, data: any) => {
+                const row = persisted.get(filter.uuid);
+                if (!row) return null;
+                if (filter.status && row.status !== filter.status) return null;
+                Object.assign(row, data);
+                return { ...row };
+            }),
+            find: jest.fn(),
+            findManyByAutomationExecutionIds: jest.fn(),
+            delete: jest.fn(),
+            existsByAutomationExecutionAndStageStatus: jest.fn(),
+        };
+        const codeReviewExecutionService = new CodeReviewExecutionService(
+            repo as any,
+        );
+
+        const statusesSeen: AutomationStatus[] = [];
+        const t = new SpecialistsTimeline({
+            create: async (label, metadata) => {
+                const created = await codeReviewExecutionService.create({
+                    automationExecution: { uuid: 'exec-1' },
+                    status: AutomationStatus.IN_PROGRESS,
+                    message: label,
+                    stageName: 'AgentReview::specialists',
+                    metadata,
+                } as any);
+                statusesSeen.push(created!.status);
+                return created?.uuid;
+            },
+            update: async (uuid, data) => {
+                const updated = await codeReviewExecutionService.updateById(
+                    uuid,
+                    data as any,
+                );
+                if (updated) {
+                    statusesSeen.push(updated.status);
+                }
+                return Boolean(updated);
+            },
+        });
+
+        await t.record(
+            event('started', {
+                batchIndex: 1,
+                batchTotal: 2,
+                specialists: [done('lens-a', 'running', 0, 1)],
+            }),
+        );
+        await t.record(
+            event('completed', {
+                batchIndex: 1,
+                batchTotal: 2,
+                specialists: [done('lens-a', 'success', 1, 1)],
+            }),
+        );
+
+        // After batch 1 of 2 finishes, the persisted row must STILL be IN_PROGRESS with no finishedAt.
+        const midRow = persisted.get('row-1');
+        expect(midRow.status).toBe(AutomationStatus.IN_PROGRESS);
+        expect(midRow.finishedAt).toBeUndefined();
+
+        await t.record(
+            event('started', {
+                batchIndex: 2,
+                batchTotal: 2,
+                specialists: [done('lens-a', 'running', 0, 2)],
+            }),
+        );
+        expect(persisted.get('row-1').status).toBe(
+            AutomationStatus.IN_PROGRESS,
+        );
+        expect(persisted.get('row-1').message).toBe(
+            'Specialist Agents — running 1 agents',
+        );
+
+        await t.record(
+            event('completed', {
+                batchIndex: 2,
+                batchTotal: 2,
+                specialists: [done('lens-a', 'success', 2, 2)],
+            }),
+        );
+
+        const finalRow = persisted.get('row-1');
+        expect(finalRow.status).toBe(AutomationStatus.SUCCESS);
+        expect(finalRow.finishedAt).toBeInstanceOf(Date);
+        expect(finalRow.message).toBe(
+            'Specialist Agents — 1 ran · 3 findings',
+        );
+        expect(statusesSeen).toEqual([
+            AutomationStatus.IN_PROGRESS,
+            AutomationStatus.IN_PROGRESS,
+            AutomationStatus.IN_PROGRESS,
+            AutomationStatus.SUCCESS,
+        ]);
+    });
+
+    it('stays IN_PROGRESS when batch 1 of 2 is stopped by generalist and finishes PARTIAL_ERROR after batch 2 (#48)', async () => {
+        const { writer, calls } = fakeWriter();
+        const t = new SpecialistsTimeline(writer);
+
+        await t.record(
+            event('started', {
+                batchIndex: 1,
+                batchTotal: 2,
+                specialists: [done('lens-a', 'running', 0, 1)],
+            }),
+        );
+        await t.record(
+            event('error', {
+                batchIndex: 1,
+                batchTotal: 2,
+                specialistsStoppedByGeneralist: true,
+            }),
+        );
+
+        expect(calls[calls.length - 1]).toMatchObject({
+            op: 'update',
+            status: AutomationStatus.IN_PROGRESS,
+        });
+
+        await t.record(
+            event('started', {
+                batchIndex: 2,
+                batchTotal: 2,
+                specialists: [done('lens-a', 'running', 0, 2)],
+            }),
+        );
+        await t.record(
+            event('completed', {
+                batchIndex: 2,
+                batchTotal: 2,
+                specialists: [done('lens-a', 'success', 2, 2)],
+            }),
+        );
+
+        expect(calls[calls.length - 1]).toMatchObject({
+            status: AutomationStatus.PARTIAL_ERROR,
+            label: 'Specialist Agents — 1 ran · 2 findings · 1 batch stopped because the Generalist Agent failed',
+        });
+    });
+
+    it('finalizes as SUCCESS on stage exit when a later batch had zero lens work (#48)', async () => {
+        const { writer, calls } = fakeWriter();
+        const t = new SpecialistsTimeline(writer);
+
+        await t.record(
+            event('started', {
+                batchIndex: 1,
+                batchTotal: 2,
+                specialists: [done('lens-a', 'running', 0, 1)],
+            }),
+        );
+        await t.record(
+            event('completed', {
+                batchIndex: 1,
+                batchTotal: 2,
+                specialists: [done('lens-a', 'success', 2, 1)],
+            }),
+        );
+        // Batch 2 had no patch text so it never emitted a specialist event.
+        await t.closePending(
+            AutomationStatus.ERROR,
+            'Agent finished without a terminal status',
+        );
+
+        expect(calls[calls.length - 1]).toMatchObject({
+            op: 'update',
+            status: AutomationStatus.SUCCESS,
+            label: 'Specialist Agents — 1 ran · 2 findings',
+        });
+    });
+
+    it('retries the settled SUCCESS summary on closePending after a transient update failure instead of marking ERROR (#48)', async () => {
+        let failFinalWrite = true;
+        const updates: Array<{ status: AutomationStatus; metadata: any }> = [];
+        const t = new SpecialistsTimeline({
+            create: jest.fn().mockResolvedValue('row-1'),
+            update: jest.fn(async (_uuid, data) => {
+                if (failFinalWrite) {
+                    failFinalWrite = false;
+                    return false;
+                }
+                updates.push({ status: data.status, metadata: data.metadata });
+                return true;
+            }),
+        });
+
+        await t.record(
+            event('started', {
+                specialists: [done('lens-a', 'running')],
+            }),
+        );
+        await t.record(
+            event('completed', {
+                specialists: [done('lens-a', 'success', 2)],
+            }),
+        );
+        await t.closePending(
+            AutomationStatus.ERROR,
+            'Agent finished without a terminal status',
+        );
+
+        expect(updates).toHaveLength(1);
+        expect(updates[0].status).toBe(AutomationStatus.SUCCESS);
+        expect(updates[0].metadata.label).toBe(
+            'Specialist Agents — 1 ran · 2 findings',
+        );
+        expect(updates[0].metadata.specialists).toEqual([
+            expect.objectContaining({
+                label: 'lens-a',
+                status: 'success',
+                kept: 2,
+            }),
+        ]);
+    });
+
+    it('marks PARTIAL_ERROR (not SUCCESS) when batch 1 succeeded and batch 2 failed before starting lenses (#48)', async () => {
+        const { writer, calls } = fakeWriter();
+        const t = new SpecialistsTimeline(writer);
+
+        await t.record(
+            event('started', {
+                batchIndex: 1,
+                batchTotal: 2,
+                specialists: [done('lens-a', 'running', 0, 1)],
+            }),
+        );
+        await t.record(
+            event('completed', {
+                batchIndex: 1,
+                batchTotal: 2,
+                specialists: [done('lens-a', 'success', 2, 1)],
+            }),
+        );
+        await t.closePending(
+            AutomationStatus.ERROR,
+            'Agent review failed before completing',
+        );
+
+        expect(calls[calls.length - 1]).toMatchObject({
+            op: 'update',
+            status: AutomationStatus.PARTIAL_ERROR,
+            label: 'Specialist Agents — 1 ran · 2 findings (Agent review failed before completing)',
+        });
     });
 });

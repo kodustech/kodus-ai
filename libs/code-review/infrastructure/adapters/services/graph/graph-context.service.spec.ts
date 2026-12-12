@@ -1,3 +1,7 @@
+import { execSync } from 'child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { homedir, tmpdir } from 'os';
+import { join } from 'path';
 import type { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import type { IRepositoryService } from '@libs/code-review/domain/contracts/RepositoryService.contract';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
@@ -186,8 +190,47 @@ describe('GraphContextService', () => {
         expect(sandbox.run).not.toHaveBeenCalled();
     });
 
-    it('handles renamed files by parsing head path and extracting base path from git and DB', async () => {
+    it('handles renamed files without leaving stale pre-rename symbols in the DB or git baseline (#49)', async () => {
         const { service, astGraphRepo } = makeService();
+        astGraphRepo.exportSubgraphJsonString.mockResolvedValue(
+            JSON.stringify({
+                schema_version: '1.0',
+                nodes: [
+                    {
+                        kind: 'Function',
+                        name: 'greet',
+                        qualified_name: 'src/old-name.ts::greet',
+                        file_path: 'src/old-name.ts',
+                        line_start: 1,
+                        line_end: 3,
+                    },
+                    {
+                        kind: 'Function',
+                        name: 'caller',
+                        qualified_name: 'src/caller.ts::caller',
+                        file_path: 'src/caller.ts',
+                        line_start: 1,
+                        line_end: 3,
+                    },
+                ],
+                edges: [
+                    {
+                        kind: 'CALLS',
+                        source_qualified: 'src/caller.ts::caller',
+                        target_qualified: 'src/old-name.ts::greet',
+                        file_path: 'src/caller.ts',
+                        line: 2,
+                    },
+                    {
+                        kind: 'CALLS',
+                        source_qualified: 'src/old-name.ts::greet',
+                        target_qualified: 'src/helper.ts::fmt',
+                        file_path: 'src/old-name.ts',
+                        line: 2,
+                    },
+                ],
+            }),
+        );
         const sandbox = makeSandbox();
         const renamed = [
             makeFile('src/new-name.ts', {
@@ -200,9 +243,29 @@ describe('GraphContextService', () => {
 
         expect(astGraphRepo.exportSubgraphJsonString).toHaveBeenCalledWith(
             'repo-uuid-1',
-            expect.arrayContaining(['src/old-name.ts', 'src/new-name.ts']),
+            ['src/new-name.ts'],
             'base-sha',
         );
+        const baseGraphWrite = sandbox.writeFile.mock.calls.find(([p]) =>
+            (p as string).endsWith('base-graph.json'),
+        );
+        expect(baseGraphWrite).toBeDefined();
+        const writtenBaseGraph = JSON.parse(baseGraphWrite![1] as string);
+        expect(
+            writtenBaseGraph.nodes.map((n: any) => n.file_path),
+        ).not.toContain('src/old-name.ts');
+        expect(
+            writtenBaseGraph.edges.some(
+                (e: any) =>
+                    e.file_path === 'src/old-name.ts' ||
+                    e.source_qualified === 'src/old-name.ts::greet' ||
+                    e.target_qualified === 'src/old-name.ts::greet',
+            ),
+        ).toBe(false);
+        expect(writtenBaseGraph.nodes.map((n: any) => n.file_path)).toContain(
+            'src/caller.ts',
+        );
+
         const contextCmd = sandbox.run.mock.calls
             .map(([cmd]) => cmd as string)
             .find((cmd) => cmd.includes('kodus-graph context'));
@@ -216,7 +279,7 @@ describe('GraphContextService', () => {
         const gitShowCmd = sandbox.run.mock.calls
             .map(([cmd]) => cmd as string)
             .find((cmd) => cmd.includes('git show'));
-        expect(gitShowCmd).toContain("'src/old-name.ts'");
+        expect(gitShowCmd ?? '').not.toContain("'src/old-name.ts'");
         const diffWrite = sandbox.writeFile.mock.calls.find(([p]) =>
             (p as string).endsWith('pr.diff'),
         );
@@ -224,7 +287,7 @@ describe('GraphContextService', () => {
         expect(diffWrite?.[1]).toContain('+++ b/src/new-name.ts');
     });
 
-    it('filters removed and non-code files out of head CLI args on mixed PRs while keeping base paths for git history', async () => {
+    it('filters removed and non-code files out of both head CLI args and git base extraction on mixed PRs (#49)', async () => {
         const { service } = makeService();
         const sandbox = makeSandbox();
         const mixed = [
@@ -247,7 +310,7 @@ describe('GraphContextService', () => {
             .map(([cmd]) => cmd as string)
             .find((cmd) => cmd.includes('git show'));
         expect(gitShowCmd).toContain("'src/active.ts'");
-        expect(gitShowCmd).toContain("'src/deleted.ts'");
+        expect(gitShowCmd).not.toContain("'src/deleted.ts'");
         expect(gitShowCmd).not.toContain("'README.md'");
     });
 
@@ -338,5 +401,259 @@ describe('GraphContextService', () => {
         await expect(
             service.generateContextLegacy(unreadableSandbox, files),
         ).rejects.toThrow('context.xml could not be read');
+    });
+
+    it('preserves a renamed-away path in base graph when another file renames into it (swap/reuse) (#49)', async () => {
+        const { service, astGraphRepo } = makeService();
+        astGraphRepo.exportSubgraphJsonString.mockResolvedValue(
+            JSON.stringify({
+                schema_version: '1.0',
+                nodes: [
+                    {
+                        kind: 'Function',
+                        name: 'alpha',
+                        qualified_name: 'src/a.ts::alpha',
+                        file_path: 'src/a.ts',
+                    },
+                    {
+                        kind: 'Function',
+                        name: 'beta',
+                        qualified_name: 'src/b.ts::beta',
+                        file_path: 'src/b.ts',
+                    },
+                ],
+                edges: [],
+            }),
+        );
+        const sandbox = makeSandbox();
+        // src/a.ts -> src/c.ts, while src/b.ts -> src/a.ts: src/a.ts still exists at HEAD, src/b.ts does not.
+        const swap = [
+            makeFile('src/c.ts', {
+                status: 'renamed',
+                previous_filename: 'src/a.ts',
+            }),
+            makeFile('src/a.ts', {
+                status: 'renamed',
+                previous_filename: 'src/b.ts',
+            }),
+        ];
+
+        await service.generateContext(sandbox, swap, 'repo-uuid-1', 'main');
+
+        const baseGraphWrite = sandbox.writeFile.mock.calls.find(([p]) =>
+            (p as string).endsWith('base-graph.json'),
+        );
+        const writtenBaseGraph = JSON.parse(baseGraphWrite![1] as string);
+        expect(writtenBaseGraph.nodes.map((n: any) => n.file_path)).toEqual([
+            'src/a.ts',
+        ]);
+    });
+
+    it('keeps a reused path in legacy git base extraction when a.ts is renamed to b.ts and a new added a.ts reuses it (#49)', async () => {
+        const { service } = makeService();
+        const sandbox = makeSandbox();
+        const reused = [
+            makeFile('src/b.ts', {
+                status: 'renamed',
+                previous_filename: 'src/a.ts',
+            }),
+            makeFile('src/a.ts', {
+                status: 'added',
+            }),
+        ];
+
+        await service.generateContextLegacy(sandbox, reused, 'main');
+
+        const gitShowCmd = sandbox.run.mock.calls
+            .map(([cmd]) => cmd as string)
+            .find((cmd) => cmd.includes('git show'));
+        expect(gitShowCmd).toContain("'src/a.ts'");
+    });
+
+    it('strips pipeline-removed file paths passed via removedFilePaths from the DB base graph (#49)', async () => {
+        const { service, astGraphRepo } = makeService();
+        astGraphRepo.exportSubgraphJsonString.mockResolvedValue(
+            JSON.stringify({
+                schema_version: '1.0',
+                nodes: [
+                    {
+                        kind: 'Function',
+                        name: 'caller',
+                        qualified_name: 'src/caller.ts::caller',
+                        file_path: 'src/caller.ts',
+                    },
+                    {
+                        kind: 'Function',
+                        name: 'deadHelper',
+                        qualified_name: 'src/deleted.ts::deadHelper',
+                        file_path: 'src/deleted.ts',
+                    },
+                ],
+                edges: [
+                    {
+                        kind: 'CALLS',
+                        source_qualified: 'src/caller.ts::caller',
+                        target_qualified: 'src/deleted.ts::deadHelper',
+                        file_path: 'src/caller.ts',
+                    },
+                ],
+            }),
+        );
+        const sandbox = makeSandbox();
+
+        await service.generateContext(
+            sandbox,
+            [makeFile('src/caller.ts')],
+            'repo-uuid-1',
+            'main',
+            ['src/deleted.ts'],
+        );
+
+        const baseGraphWrite = sandbox.writeFile.mock.calls.find(([p]) =>
+            (p as string).endsWith('base-graph.json'),
+        );
+        const writtenBaseGraph = JSON.parse(baseGraphWrite![1] as string);
+        expect(writtenBaseGraph.nodes.map((n: any) => n.file_path)).toEqual([
+            'src/caller.ts',
+        ]);
+        expect(writtenBaseGraph.edges).toEqual([]);
+    });
+
+    it('produces zero stale pre-rename nodes when exercised against real kodus-graph CLI (#49)', async () => {
+        const bunBin = join(homedir(), '.bun', 'bin', 'kodus-graph');
+        if (!existsSync(bunBin)) {
+            return;
+        }
+        const dir = mkdtempSync(join(tmpdir(), 'kodus-graph-rename-'));
+        try {
+            mkdirSync(join(dir, 'src'), { recursive: true });
+            writeFileSync(
+                join(dir, 'src/old-name.ts'),
+                'export function greet(name: string) { return `hi ${name}`; }\n',
+            );
+            writeFileSync(
+                join(dir, 'src/caller.ts'),
+                'import { greet } from "./old-name";\nexport function run() { return greet("world"); }\n',
+            );
+            const env = {
+                ...process.env,
+                PATH: `${join(homedir(), '.bun', 'bin')}:${process.env.PATH ?? ''}`,
+            };
+            execSync(
+                'kodus-graph parse --files src/old-name.ts src/caller.ts --repo-dir . --out db-base.json',
+                { cwd: dir, env, stdio: 'pipe' },
+            );
+            const dbSubgraphJson = readFileSync(
+                join(dir, 'db-base.json'),
+                'utf8',
+            );
+
+            // Simulate HEAD after rename + caller update
+            rmSync(join(dir, 'src/old-name.ts'));
+            writeFileSync(
+                join(dir, 'src/new-name.ts'),
+                'export function greet(name: string) { return `hello ${name}`; }\n',
+            );
+            writeFileSync(
+                join(dir, 'src/caller.ts'),
+                'import { greet } from "./new-name";\nexport function run() { return greet("world"); }\n',
+            );
+
+            const { service, astGraphRepo } = makeService();
+            astGraphRepo.exportSubgraphJsonString.mockResolvedValue(
+                dbSubgraphJson,
+            );
+            const realSandbox = {
+                type: 'local',
+                sandboxId: 'local-real',
+                repoDir: dir,
+                run: async (cmd: string) => {
+                    try {
+                        const stdout = execSync(cmd, {
+                            cwd: dir,
+                            env,
+                            encoding: 'utf8',
+                            stdio: ['pipe', 'pipe', 'pipe'],
+                        });
+                        return { stdout, stderr: '', exitCode: 0 };
+                    } catch (err: any) {
+                        return {
+                            stdout: String(err.stdout ?? ''),
+                            stderr: String(err.stderr ?? ''),
+                            exitCode:
+                                typeof err.status === 'number' ? err.status : 1,
+                        };
+                    }
+                },
+                readFile: async (filePath: string) =>
+                    readFileSync(filePath, 'utf8'),
+                writeFile: async (filePath: string, content: string) => {
+                    mkdirSync(filePath.slice(0, filePath.lastIndexOf('/')), {
+                        recursive: true,
+                    });
+                    writeFileSync(filePath, content, 'utf8');
+                },
+                cleanup: jest.fn(),
+                remoteCommands: {
+                    grep: jest.fn(),
+                    read: jest.fn(),
+                    listDir: jest.fn(),
+                },
+            } as unknown as SandboxInstance;
+
+            const changed = [
+                makeFile('src/new-name.ts', {
+                    status: 'renamed',
+                    previous_filename: 'src/old-name.ts',
+                    patch: '@@ -1 +1 @@\n-export function greet(name: string) { return `hi ${name}`; }\n+export function greet(name: string) { return `hello ${name}`; }',
+                }),
+                makeFile('src/caller.ts', {
+                    status: 'modified',
+                    patch: '@@ -1 +1 @@\n-import { greet } from "./old-name";\n+import { greet } from "./new-name";',
+                }),
+            ];
+
+            const xml = await service.generateContext(
+                realSandbox,
+                changed,
+                'repo-uuid-1',
+                'main',
+            );
+
+            expect(xml).toContain('<CallGraph>');
+            expect(xml).not.toContain('src/old-name.ts');
+
+            // Also verify the JSON merged graph produced from the sanitized base-graph.json has 0 stale nodes.
+            execSync(
+                'kodus-graph context --files src/new-name.ts src/caller.ts --graph .kodus-graph/base-graph.json --repo-dir . --format json --out .kodus-graph/merged-check.json',
+                { cwd: dir, env, stdio: 'pipe' },
+            );
+            const merged = JSON.parse(
+                readFileSync(
+                    join(dir, '.kodus-graph/merged-check.json'),
+                    'utf8',
+                ),
+            );
+            const mergedPaths = new Set(
+                merged.graph.nodes.map((n: any) => n.file_path),
+            );
+            expect(mergedPaths.has('src/old-name.ts')).toBe(false);
+            expect(mergedPaths.has('src/new-name.ts')).toBe(true);
+            expect(mergedPaths.has('src/caller.ts')).toBe(true);
+            expect(
+                merged.graph.edges.some(
+                    (e: any) =>
+                        e.file_path === 'src/old-name.ts' ||
+                        String(e.source_qualified ?? '').startsWith(
+                            'src/old-name.ts::',
+                        ) ||
+                        String(e.target_qualified ?? '').startsWith(
+                            'src/old-name.ts::',
+                        ),
+                ),
+            ).toBe(false);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
 });

@@ -579,6 +579,20 @@ export class AutomationCodeReviewService implements Omit<
                 ? message
                 : undefined;
 
+            await this.automationExecutionService.updateCodeReview(
+                { uuid: entity.uuid },
+                {
+                    status,
+                    dataExecution: { ...entity.dataExecution, ...data },
+                    errorMessage,
+                },
+                message,
+                stageName,
+            );
+
+            // Sweep remaining IN_PROGRESS child stage logs AFTER the parent
+            // execution transitions to terminal so no new IN_PROGRESS trace
+            // can pass the parent status guard after the sweep.
             if (
                 isTerminalAutomationStatus(status) &&
                 entity.uuid &&
@@ -594,7 +608,7 @@ export class AutomationCodeReviewService implements Omit<
                 } catch (finalizeError) {
                     this.logger.warn({
                         message:
-                            'Failed to reconcile in-progress stage logs before finalizing execution',
+                            'Failed to reconcile in-progress stage logs after finalizing execution',
                         context: AutomationCodeReviewService.name,
                         error:
                             finalizeError instanceof Error
@@ -604,17 +618,6 @@ export class AutomationCodeReviewService implements Omit<
                     });
                 }
             }
-
-            await this.automationExecutionService.updateCodeReview(
-                { uuid: entity.uuid },
-                {
-                    status,
-                    dataExecution: { ...entity.dataExecution, ...data },
-                    errorMessage,
-                },
-                message,
-                stageName,
-            );
             return true;
         } catch (error) {
             this.logger.error({

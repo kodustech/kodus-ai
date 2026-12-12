@@ -33,12 +33,17 @@ export interface AgentTimelineRowData {
     finishedAt?: Date;
 }
 
+export type AgentTimelineCreateResult =
+    | string
+    | { rowId?: string; status?: AutomationStatus }
+    | undefined;
+
 export interface AgentTimelineRowWriter {
-    /** Creates the row and resolves its uuid, or undefined if unavailable. */
+    /** Creates the row and resolves its uuid (or { rowId, status }), or undefined if unavailable. */
     create(
         stageName: string,
         data: AgentTimelineRowData,
-    ): Promise<string | undefined>;
+    ): Promise<AgentTimelineCreateResult>;
     update(uuid: string, data: AgentTimelineRowData): Promise<boolean | void>;
 }
 
@@ -58,6 +63,7 @@ interface TrackedRow {
     label: string;
     metadata: Record<string, unknown>;
     toolCalls: Array<{ tool: string; args: string }>;
+    pendingTerminal?: AgentTimelineRowData;
 }
 
 export function customAgentSlugOf(
@@ -320,24 +326,39 @@ export class AgentTimelineTracker {
         };
 
         if (!existing?.rowId) {
-            const rowId = await this.writer.create(stageName, payload);
+            const created = await this.writer.create(stageName, payload);
+            const rowId =
+                typeof created === 'string' ? created : created?.rowId;
+            const persistedStatus =
+                typeof created === 'object' && created?.status
+                    ? created.status
+                    : nextStatus;
+            const pendingTerminal =
+                isTerminal && !isTerminalAutomationStatus(persistedStatus)
+                    ? payload
+                    : undefined;
             this.rows.set(stageName, {
                 rowId,
-                status: nextStatus,
+                status: persistedStatus,
                 label,
                 metadata,
                 toolCalls,
+                pendingTerminal,
             });
             return;
         }
 
         const updated = await this.writer.update(existing.rowId, payload);
         if (updated === false) {
+            if (isTerminal) {
+                existing.pendingTerminal = payload;
+            }
             return;
         }
         existing.status = nextStatus;
         existing.label = label;
         existing.metadata = metadata;
+        existing.pendingTerminal = undefined;
     }
 
     private async applyClosePending(
@@ -351,6 +372,23 @@ export class AgentTimelineTracker {
             if (!entry.rowId) {
                 entry.status = status;
                 continue;
+            }
+            if (entry.pendingTerminal) {
+                try {
+                    const retried = await this.writer.update(
+                        entry.rowId,
+                        entry.pendingTerminal,
+                    );
+                    if (retried !== false) {
+                        entry.status = entry.pendingTerminal.status;
+                        entry.label = entry.pendingTerminal.message;
+                        entry.metadata = entry.pendingTerminal.metadata;
+                        entry.pendingTerminal = undefined;
+                        continue;
+                    }
+                } catch {
+                    // Fall through to fallback cleanup below.
+                }
             }
             const message = entry.label ? `${entry.label} (${reason})` : reason;
             const metadata: Record<string, unknown> = {
@@ -371,6 +409,7 @@ export class AgentTimelineTracker {
                 entry.status = status;
                 entry.label = message;
                 entry.metadata = metadata;
+                entry.pendingTerminal = undefined;
             } catch {
                 // Best effort — continue closing remaining tracked rows.
             }

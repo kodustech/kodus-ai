@@ -375,6 +375,67 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 }),
             });
 
+            // Close the TOCTOU window where an in-flight IN_PROGRESS trace
+            // passed the parent status guard right before finalization swept
+            // logs and transitioned the parent to a terminal status.
+            if (
+                stageLog?.uuid &&
+                !isTerminalAutomationStatus(automationExecution.status) &&
+                typeof this.automationExecutionRepository.findById ===
+                    'function'
+            ) {
+                const latestParent =
+                    await this.automationExecutionRepository.findById(
+                        updatedAutomationExecution.uuid,
+                    );
+                if (
+                    latestParent &&
+                    isTerminalAutomationStatus(latestParent.status)
+                ) {
+                    let closedOrphan = false;
+                    try {
+                        const closed =
+                            await this.codeReviewExecutionService.updateById(
+                                stageLog.uuid,
+                                {
+                                    status: latestParent.status,
+                                    message:
+                                        latestParent.errorMessage ||
+                                        'Review already finished',
+                                    finishedAt: new Date(),
+                                },
+                            );
+                        closedOrphan = Boolean(closed);
+                    } catch {
+                        closedOrphan = false;
+                    }
+                    // If the compensating close failed, return the stageLog so
+                    // the tracker retains its uuid for retry without emitting a
+                    // stale IN_PROGRESS parent event.
+                    if (!closedOrphan) {
+                        return {
+                            execution: latestParent,
+                            stageLog,
+                        };
+                    }
+                    return null;
+                }
+            }
+
+            // Sweep lingering IN_PROGRESS child stage logs BEFORE emitting the
+            // terminal execution event so a PR list refetch triggered by SSE
+            // never observes stale IN_PROGRESS stages alongside a finished run.
+            if (
+                isTerminalAutomationStatus(automationExecution.status) &&
+                typeof this.codeReviewExecutionService.find === 'function'
+            ) {
+                await this.finalizeInProgressStageLogs(
+                    updatedAutomationExecution.uuid,
+                    automationExecution.status,
+                    message,
+                );
+            }
+
             this.emitExecutionUpdate(updatedAutomationExecution);
 
             return {
@@ -484,9 +545,25 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 'uuid' | 'createdAt' | 'updatedAt'
             >
         >,
-    ): Promise<void> {
+    ): Promise<boolean> {
         try {
-            await this.codeReviewExecutionService.updateById(uuid, data);
+            const updated = await this.codeReviewExecutionService.updateById(
+                uuid,
+                data,
+            );
+            if (!updated) {
+                return false;
+            }
+            // updateById returns the existing terminal row when rejecting a
+            // non-terminal status regression; report false since nothing wrote.
+            if (
+                data.status !== undefined &&
+                !isTerminalAutomationStatus(data.status) &&
+                isTerminalAutomationStatus(updated.status)
+            ) {
+                return false;
+            }
+            return true;
         } catch (error) {
             this.logger.error({
                 message: 'Error updating stage log',
@@ -494,6 +571,7 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 context: AutomationExecutionService.name,
                 metadata: { uuid, data },
             });
+            return false;
         }
     }
 

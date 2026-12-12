@@ -43,6 +43,7 @@ export class GraphContextService {
         changedFiles: FileChange[],
         repoId: string,
         baseBranch?: string,
+        removedFilePaths?: readonly string[],
     ): Promise<string> {
         if (!sandbox?.run) {
             this.logger.warn({
@@ -62,7 +63,12 @@ export class GraphContextService {
             return '';
         }
 
-        const baseFilePaths = extractBaseFilePaths(changedFiles);
+        const headFileSet = new Set(filePaths);
+        const obsoleteBasePaths = extractObsoleteBasePaths(
+            changedFiles,
+            headFileSet,
+            removedFilePaths,
+        );
 
         try {
             this.logger.log({
@@ -95,20 +101,18 @@ export class GraphContextService {
                     baseBranch,
                 );
             }
-            const subgraphFiles = Array.from(
-                new Set([...baseFilePaths, ...filePaths]),
-            );
             await this.writeBaseGraphToSandbox(
                 sandbox,
                 repoId,
-                subgraphFiles,
+                filePaths,
+                obsoleteBasePaths,
                 repo.astGraphSha ?? undefined,
             );
 
             const diffPath = await this.writeDiffToSandbox(
                 sandbox,
                 changedFiles,
-                new Set(filePaths),
+                headFileSet,
             );
             this.logger.log({
                 message: `[KODUS-GRAPH] Step 4/4: Generating prompt context with base graph...`,
@@ -229,7 +233,8 @@ export class GraphContextService {
             return '';
         }
 
-        const baseFilePaths = extractBaseFilePaths(changedFiles);
+        const headFileSet = new Set(filePaths);
+        const baseFilePaths = extractBaseFilePaths(changedFiles, headFileSet);
 
         try {
             await this.installCli(sandbox);
@@ -237,7 +242,7 @@ export class GraphContextService {
             const diffPath = await this.writeDiffToSandbox(
                 sandbox,
                 changedFiles,
-                new Set(filePaths),
+                headFileSet,
             );
 
             let baseGraphPath: string | undefined;
@@ -389,14 +394,19 @@ export class GraphContextService {
         sandbox: SandboxInstance,
         repoId: string,
         changedFiles: string[],
+        obsoleteBasePaths: ReadonlySet<string>,
         sha?: string,
     ): Promise<void> {
         // Filtered subgraph: only nodes in changed files + direct neighbors.
         // ~99% reduction vs full export (e.g. ~500 nodes instead of 50k+).
-        const jsonStr = await this.astGraphRepo.exportSubgraphJsonString(
+        const rawJsonStr = await this.astGraphRepo.exportSubgraphJsonString(
             repoId,
             changedFiles,
             sha,
+        );
+        const jsonStr = stripObsoleteBasePathsFromGraphJson(
+            rawJsonStr,
+            obsoleteBasePaths,
         );
         const baseGraphPath = `${sandbox.repoDir}/${BASE_GRAPH_PATH}`;
 
@@ -608,11 +618,26 @@ function extractHeadFilePaths(changedFiles: FileChange[]): string[] {
     return paths;
 }
 
-function extractBaseFilePaths(changedFiles: FileChange[]): string[] {
+/**
+ * Paths that existed in the base branch AND still exist at HEAD.
+ * Excludes removed files and pre-rename `previous_filename` paths (unless
+ * another file now occupies that path at HEAD) because `kodus-graph` merges
+ * baseline nodes for every file NOT in `--files`, which would otherwise leave
+ * stale pre-rename/deleted symbols in the merged graph.
+ */
+function extractBaseFilePaths(
+    changedFiles: FileChange[],
+    headFileSet: ReadonlySet<string>,
+): string[] {
     const seen = new Set<string>();
     const paths: string[] = [];
     const add = (filePath?: string) => {
-        if (!filePath || !isGraphAnalyzableFile(filePath) || seen.has(filePath)) {
+        if (
+            !filePath ||
+            !headFileSet.has(filePath) ||
+            !isGraphAnalyzableFile(filePath) ||
+            seen.has(filePath)
+        ) {
             return;
         }
         seen.add(filePath);
@@ -620,14 +645,117 @@ function extractBaseFilePaths(changedFiles: FileChange[]): string[] {
     };
     for (const file of changedFiles || []) {
         if (!file) continue;
+        // Include a renamed-away base path when another HEAD file reuses it
+        // (even if the HEAD file is `added`), matching DB baseline semantics.
         if (file.previous_filename) {
             add(file.previous_filename);
         }
-        if (file.status !== 'added' && file.filename) {
+        if (file.status !== 'added' && file.status !== 'removed') {
             add(file.filename);
         }
     }
     return paths;
+}
+
+/**
+ * Analyzable base paths that no longer exist at HEAD (removed files and
+ * `previous_filename` of renamed files, excluding any path reused at HEAD).
+ */
+function extractObsoleteBasePaths(
+    changedFiles: FileChange[],
+    headFileSet: ReadonlySet<string>,
+    removedFilePaths?: readonly string[],
+): Set<string> {
+    const obsolete = new Set<string>();
+    const addObsolete = (filePath?: string) => {
+        if (
+            filePath &&
+            isGraphAnalyzableFile(filePath) &&
+            !headFileSet.has(filePath)
+        ) {
+            obsolete.add(filePath);
+        }
+    };
+    for (const file of changedFiles || []) {
+        if (!file) continue;
+        if (file.previous_filename) {
+            addObsolete(file.previous_filename);
+        }
+        if (file.status === 'removed') {
+            addObsolete(file.filename);
+        }
+    }
+    for (const removed of removedFilePaths || []) {
+        addObsolete(removed);
+    }
+    return obsolete;
+}
+
+/**
+ * Remove nodes/edges for obsolete base paths from an exported DB subgraph JSON.
+ * 1-hop neighbor expansion on modified callers can pull renamed-away or deleted
+ * files back into `base-graph.json`; stripping them prevents stale symbols from
+ * surviving `kodus-graph`'s `mergeGraphs`.
+ */
+function stripObsoleteBasePathsFromGraphJson(
+    jsonStr: string,
+    obsoleteBasePaths: ReadonlySet<string>,
+): string {
+    if (obsoleteBasePaths.size === 0) {
+        return jsonStr;
+    }
+    try {
+        const parsed = JSON.parse(jsonStr);
+        if (
+            !parsed ||
+            typeof parsed !== 'object' ||
+            !Array.isArray(parsed.nodes) ||
+            !Array.isArray(parsed.edges)
+        ) {
+            return jsonStr;
+        }
+        const removedQualifiedNames = new Set<string>();
+        const nodes = parsed.nodes.filter((node: any) => {
+            if (
+                node &&
+                typeof node.file_path === 'string' &&
+                obsoleteBasePaths.has(node.file_path)
+            ) {
+                if (typeof node.qualified_name === 'string') {
+                    removedQualifiedNames.add(node.qualified_name);
+                }
+                return false;
+            }
+            return true;
+        });
+        const edges = parsed.edges.filter((edge: any) => {
+            if (!edge) return false;
+            if (
+                typeof edge.file_path === 'string' &&
+                obsoleteBasePaths.has(edge.file_path)
+            ) {
+                return false;
+            }
+            if (
+                (typeof edge.source_qualified === 'string' &&
+                    removedQualifiedNames.has(edge.source_qualified)) ||
+                (typeof edge.target_qualified === 'string' &&
+                    removedQualifiedNames.has(edge.target_qualified))
+            ) {
+                return false;
+            }
+            return true;
+        });
+        if (
+            nodes.length === parsed.nodes.length &&
+            edges.length === parsed.edges.length
+        ) {
+            return jsonStr;
+        }
+        return JSON.stringify({ ...parsed, nodes, edges });
+    } catch {
+        return jsonStr;
+    }
 }
 
 function isTimeoutError(error: unknown): boolean {

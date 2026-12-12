@@ -3917,15 +3917,22 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                         );
                     const uuid = result?.stageLog?.uuid;
                     if (uuid && isTerminalAutomationStatus(data.status)) {
-                        await this.automationExecutionService.updateStageLog(
-                            uuid,
-                            {
-                                status: data.status,
-                                message: data.message,
-                                metadata: data.metadata,
-                                finishedAt: data.finishedAt ?? new Date(),
-                            },
-                        );
+                        const finalized =
+                            await this.automationExecutionService.updateStageLog(
+                                uuid,
+                                {
+                                    status: data.status,
+                                    message: data.message,
+                                    metadata: data.metadata,
+                                    finishedAt: data.finishedAt ?? new Date(),
+                                },
+                            );
+                        if (finalized === false) {
+                            return {
+                                rowId: uuid,
+                                status: AutomationStatus.IN_PROGRESS,
+                            };
+                        }
                     }
                     return uuid;
                 },
@@ -4068,6 +4075,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 context.sandboxHandle?.baseBranch ||
                 context.pullRequest?.base?.ref ||
                 context.repository?.defaultBranch;
+            const removedFilePaths = extractRemovedPathsFromContext(context);
             const callGraph =
                 repo?.astGraphStatus === AstGraphStatus.READY
                     ? await this.graphContext.generateContext(
@@ -4075,6 +4083,9 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                           changedFiles,
                           repo.uuid,
                           baseBranch,
+                          ...(removedFilePaths.length > 0
+                              ? [removedFilePaths]
+                              : []),
                       )
                     : await this.graphContext.generateContextLegacy(
                           context.sandboxHandle,
@@ -4462,3 +4473,32 @@ const CHECK_DROPS = new Set<PriorityStatus | undefined>([
     PriorityStatus.DISCARDED_BY_SAFEGUARD,
     PriorityStatus.DISCARDED_BY_VERIFY_ERROR,
 ]);
+
+/**
+ * Derive obsolete base paths from `FetchChangedFilesStage` context fields:
+ * `ignoredFiles` minus `ignoredFileChanges` yields `status === 'removed'` paths,
+ * and `ignoredFileChanges[].previous_filename` captures files renamed into an
+ * ignored path whose pre-rename path is absent from `changedFiles`.
+ */
+function extractRemovedPathsFromContext(
+    context: CodeReviewPipelineContext,
+): string[] {
+    if (
+        !Array.isArray(context.ignoredFiles) ||
+        !Array.isArray(context.ignoredFileChanges)
+    ) {
+        return [];
+    }
+    const nonRemovedIgnored = new Set(
+        context.ignoredFileChanges.map((f) => f.filename).filter(Boolean),
+    );
+    const obsolete = new Set(
+        context.ignoredFiles.filter((p) => p && !nonRemovedIgnored.has(p)),
+    );
+    for (const ignoredChange of context.ignoredFileChanges) {
+        if (ignoredChange?.previous_filename) {
+            obsolete.add(ignoredChange.previous_filename);
+        }
+    }
+    return [...obsolete];
+}

@@ -249,3 +249,81 @@ describe('AutomationExecutionRepository.hasPullRequestExecutionWithDataKey', () 
         expect(queryBuilder.getExists).toHaveBeenCalled();
     });
 });
+
+describe('AutomationExecutionRepository.update (#47)', () => {
+    it('guards non-terminal status updates against overwriting terminal rows and reloads by uuid', async () => {
+        const update = jest.fn().mockResolvedValue({ affected: 1 });
+        const findOne = jest.fn().mockResolvedValue({
+            uuid: 'exec-1',
+            status: AutomationStatus.IN_PROGRESS,
+        });
+        const repo = new AutomationExecutionRepository({
+            update,
+            findOne,
+        } as any);
+
+        const updated = await repo.update(
+            { uuid: 'exec-1' },
+            { status: AutomationStatus.IN_PROGRESS },
+        );
+
+        expect(update).toHaveBeenCalledWith(
+            expect.objectContaining({
+                uuid: 'exec-1',
+                status: expect.objectContaining({
+                    _type: 'not',
+                }),
+            }),
+            { status: AutomationStatus.IN_PROGRESS },
+        );
+        expect(findOne).toHaveBeenCalledWith({
+            where: { uuid: 'exec-1' },
+        });
+        expect(updated?.status).toBe(AutomationStatus.IN_PROGRESS);
+    });
+
+    it('uses UPDATE RETURNING for non-uuid filters so it reloads the exact updated row', async () => {
+        const qb = {
+            update: jest.fn().mockReturnThis(),
+            set: jest.fn().mockReturnThis(),
+            where: jest.fn().mockReturnThis(),
+            returning: jest.fn().mockReturnThis(),
+            execute: jest.fn().mockResolvedValue({
+                affected: 1,
+                raw: [
+                    {
+                        uuid: 'exec-2',
+                        pullRequestNumber: 7,
+                        repositoryId: 'repo-1',
+                        status: AutomationStatus.IN_PROGRESS,
+                    },
+                ],
+            }),
+        };
+        const findOne = jest.fn().mockResolvedValue({
+            uuid: 'exec-2',
+            pullRequestNumber: 7,
+            repositoryId: 'repo-1',
+            status: AutomationStatus.IN_PROGRESS,
+        });
+        const repo = new AutomationExecutionRepository({
+            createQueryBuilder: jest.fn().mockReturnValue(qb),
+            findOne,
+        } as any);
+
+        const updated = await repo.update(
+            {
+                pullRequestNumber: 7,
+                repositoryId: 'repo-1',
+                status: AutomationStatus.PENDING,
+            },
+            { status: AutomationStatus.IN_PROGRESS },
+        );
+
+        expect(qb.returning).toHaveBeenCalledWith('*');
+        expect(findOne).toHaveBeenCalledWith({
+            where: { uuid: 'exec-2' },
+        });
+        expect(updated?.uuid).toBe('exec-2');
+    });
+});
