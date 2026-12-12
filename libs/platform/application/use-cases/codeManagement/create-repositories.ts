@@ -154,6 +154,7 @@ export class CreateRepositoriesUseCase implements IUseCase {
             const selectedRepoIds: string[] = (params.repositories ?? []).map(
                 (repo: { id: string | number }) => String(repo.id),
             );
+            const selectedIds = new Set(selectedRepoIds);
             void this.telemetry.repositoriesSelected({
                 organizationId,
                 teamId,
@@ -164,7 +165,7 @@ export class CreateRepositoriesUseCase implements IUseCase {
                     (id) => !previouslyPersistedRepoIds.has(id),
                 ).length,
                 removedCount: [...previouslyPersistedRepoIds].filter(
-                    (id) => !selectedRepoIds.includes(id),
+                    (id) => !selectedIds.has(id),
                 ).length,
             });
 
@@ -196,6 +197,9 @@ export class CreateRepositoriesUseCase implements IUseCase {
             if (teams && teams?.length > 1) {
                 this.savePlatformConfig(teamId, organizationId);
             }
+
+            // A removal has no new repositories to register, backfill or index.
+            if (removeRepositoryId !== undefined) return { status: true };
 
             const repositories = params.repositories || [];
             const reposToBackfill = repositories.filter(

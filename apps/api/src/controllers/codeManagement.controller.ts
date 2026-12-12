@@ -281,13 +281,19 @@ export class CodeManagementController {
             repositoryId: string | number;
         },
     ) {
+        const repositoryId =
+            typeof body?.repositoryId === 'string' ||
+            typeof body?.repositoryId === 'number'
+                ? String(body.repositoryId)
+                      .replace(/\p{Cf}/gu, '')
+                      .trim()
+                : '';
         if (
             typeof body?.teamId !== 'string' ||
             !body.teamId ||
             typeof body.connectionId !== 'string' ||
             !body.connectionId ||
-            !['string', 'number'].includes(typeof body.repositoryId) ||
-            !String(body.repositoryId).trim()
+            !repositoryId
         ) {
             throw new BadRequestException(
                 'Team, connection and repository are required.',
@@ -296,7 +302,7 @@ export class CodeManagementController {
         const connectionId = await this.memberListConnection(body.connectionId);
         const result = await this.createRepositoriesUseCase.execute(
             { teamId: body.teamId, connectionId },
-            String(body.repositoryId),
+            repositoryId,
         );
         if (!result.status) throw new BadRequestException(result.message);
         return result;

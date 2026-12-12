@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { CreateRepositoriesUseCase } from '../create-repositories';
@@ -227,7 +228,8 @@ describe('CreateRepositoriesUseCase', () => {
         const persistedRepoIds = Array.from({ length: 5000 }, (_, id) => ({
             id,
         }));
-        const { useCase, codeManagementService } = build({ persistedRepoIds });
+        const { useCase, codeManagementService, repositoryConnectionService } =
+            build({ persistedRepoIds });
         await useCase.execute(
             { organizationId: 'org-1', teamId: 'team-1' },
             '4998',
@@ -235,6 +237,13 @@ describe('CreateRepositoriesUseCase', () => {
         const save =
             codeManagementService.createOrUpdateIntegrationConfig.mock
                 .calls[0][0];
+        await flushSetImmediate();
+        expect(
+            repositoryConnectionService.registerRepositoryRecords,
+        ).not.toHaveBeenCalled();
+        expect(
+            repositoryConnectionService.startHistoricalBackfill,
+        ).not.toHaveBeenCalled();
         expect(save.expectedRepositories).toEqual(persistedRepoIds);
         expect(save.configValue).toEqual([
             ...persistedRepoIds.slice(0, 4998),
@@ -258,9 +267,10 @@ describe('CreateRepositoriesUseCase', () => {
                     { organizationId: 'org-1', teamId: 'team-1' },
                     'a',
                 ),
-            ).rejects.toThrow(
-                'Repository selection changed. Reload and try again.',
-            );
+            ).rejects.toMatchObject({
+                constructor: ConflictException,
+                message: 'Repository selection changed. Reload and try again.',
+            });
             expect(
                 codeManagementService.createOrUpdateIntegrationConfig,
             ).not.toHaveBeenCalled();
