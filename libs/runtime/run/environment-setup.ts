@@ -35,6 +35,13 @@ export interface EnvironmentSetupStep {
      * when it did not come up; `running` marks the phase it stopped in.
      */
     phases?: BootPhases;
+    /**
+     * The boot step only: how long its acquire waited for a machine (room on a
+     * cell, a host being made for it) before the boot itself began. Part of
+     * durationMs, which runs from the step's start; the boot is durationMs less
+     * this. Absent: no wait, or recorded before the wait was kept apart.
+     */
+    capacityWaitMs?: number;
 }
 
 export interface EnvironmentSetupBlocker {
@@ -380,9 +387,12 @@ export interface EnvironmentLearnRecord {
 export const setupLearnScopeId = (key: string) => uuidV4ShapeFrom(nulJoinedHex(['kody-runtime/setup-learn', key]));
 
 /** How long the setup's last finished boot took (ms): the boot step that is done, the latest one; undefined when none has a duration. */
-export function setupBootMsOf(steps: readonly Pick<EnvironmentSetupStep, 'name' | 'state' | 'durationMs'>[] | undefined): number | undefined {
+export function setupBootMsOf(steps: readonly Pick<EnvironmentSetupStep, 'name' | 'state' | 'durationMs' | 'capacityWaitMs'>[] | undefined): number | undefined {
     const boot = [...(steps ?? [])].reverse().find((s) => s.name === 'boot' && s.state === 'done' && typeof s.durationMs === 'number' && s.durationMs > 0);
-    return boot ? Math.round(boot.durationMs!) : undefined;
+    if (!boot) return undefined;
+    // The time the setup waited for a machine is no boot time: a Run's boot wait (readyTimeoutMinutes) is measured from it.
+    const ms = Math.round(boot.durationMs! - Math.max(0, boot.capacityWaitMs ?? 0));
+    return ms > 0 ? ms : undefined;
 }
 
 export function servingSetup(record: EnvironmentSetupRecord | null | undefined): EnvironmentSetupRecord | null {

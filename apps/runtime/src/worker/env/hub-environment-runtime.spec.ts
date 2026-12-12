@@ -626,6 +626,8 @@ describe('acquire when no cell may take the claim', () => {
         const starting = (await blockedBy({ refused: 'no_capacity', pool: 'agent37-eu-perrun', hostStarting: true }).env.acquire(acquireReq)) as any;
         expect(starting).toMatchObject({ status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity' }] });
         expect(starting.blockers[0].message).toContain('pool agent37-eu-perrun is starting');
+        // The same refusal answers a setup's acquire: its words never say "Run".
+        expect(starting.blockers[0].message).not.toMatch(/\bRun\b/);
         // The fleet holds the host back while the environment's template builds: the Run says what it waits for.
         const preparing = (await blockedBy({ refused: 'no_capacity', pool: 'agent37-eu-perrun', hostStarting: true, awaitingTemplate: true }).env.acquire(acquireReq)) as any;
         expect(preparing).toMatchObject({ status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity' }] });

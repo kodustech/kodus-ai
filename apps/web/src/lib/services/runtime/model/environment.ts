@@ -7,6 +7,7 @@ import type {
 } from "../contracts";
 import { runStateLabel, setupStepLabel, type Tone } from "../labels";
 import { CELLS_SECTION_ID } from "./blockers";
+import { CAPACITY_SIGNATURES } from "./boot-failure";
 import { machineMinutesBlockerWords } from "./machine-minutes";
 
 // The status of an environment, as screens 2, 3 and 4 say it.
@@ -136,6 +137,38 @@ const NOT_A_SETUP_BOOT: ReadonlySet<string> = new Set([
     "isolation_unavailable",
 ]);
 
+/**
+ * A setup whose boot is only waiting for a machine: the cell's live progress
+ * says room was refused (the hub's `capacity` phase, ADR-070) and nothing came
+ * after it. Nothing is booting yet; the steps say "boot" from the moment the
+ * acquire was sent.
+ */
+const setupWaitsForMachine = (env: {
+    state?: string;
+    setup?: {
+        progress?: {
+            phases?: ReadonlyArray<{ phase: string; state: string }>;
+        };
+    };
+}) => {
+    if (env.state !== "setting_up") return false;
+    const phases = env.setup?.progress?.phases;
+    const last = phases?.[phases.length - 1];
+    return last?.phase === "capacity" && last.state === "started";
+};
+
+/**
+ * A setup that waited for a machine the whole wait and never got one (the
+ * runtime-worker's capacityTimedOut): nothing booted, so no boot failure.
+ */
+const machineWaitBlocker = (
+    b: { kind: string; signature: string } | undefined,
+) =>
+    b?.kind === "resources" && CAPACITY_SIGNATURES.has(b.signature);
+
+const NO_MACHINE_FREE =
+    "Nothing booted and your repository is not the cause: no machine was free for the whole wait. Set up again when fewer setups and Runs are active.";
+
 /** Setup blockers the product raises before it asks for a machine (signature `setup:<kind>`). */
 const NOT_STARTED_KINDS: ReadonlySet<string> = new Set([
     "resources",
@@ -244,13 +277,19 @@ export const environmentStatus = (
         }
         case "setup_requested":
         case "setting_up":
-            return waitsForAnotherSetup(env, organization)
-                ? {
-                      label: "Waiting",
-                      tone: "info",
-                      detail: "Waiting for another setup of this organization",
-                  }
-                : { label: "Setting up", tone: "info" };
+            if (waitsForAnotherSetup(env, organization))
+                return {
+                    label: "Waiting",
+                    tone: "info",
+                    detail: "Waiting for another setup of this organization",
+                };
+            if (setupWaitsForMachine(env))
+                return {
+                    label: "Waiting for a machine",
+                    tone: "info",
+                    detail: "Nothing is booting yet: every machine that can take this setup is busy.",
+                };
+            return { label: "Setting up", tone: "info" };
         case "blocked": {
             const blockers = env.setup?.blockers ?? [];
             const missing = blockers.filter(
@@ -286,6 +325,12 @@ export const environmentStatus = (
                     label: "No suitable machine",
                     tone: "warning",
                     detail: NO_SUITABLE_CELL,
+                };
+            if (machineWaitBlocker(first))
+                return {
+                    label: "No machine free",
+                    tone: "warning",
+                    detail: NO_MACHINE_FREE,
                 };
             if (first?.kind === "recipe_invalid")
                 return {
@@ -399,11 +444,17 @@ const stepMs = (s: {
     durationMs?: number;
     startedAt: string;
     finishedAt?: string;
-}) =>
-    s.durationMs ??
-    (s.finishedAt
-        ? Math.max(0, Date.parse(s.finishedAt) - Date.parse(s.startedAt)) || 0
-        : 0);
+    capacityWaitMs?: number;
+}) => {
+    const raw =
+        s.durationMs ??
+        (s.finishedAt
+            ? Math.max(0, Date.parse(s.finishedAt) - Date.parse(s.startedAt)) ||
+              0
+            : 0);
+    // The boot step's wait for a machine is no boot time (QA: "Boot 27 min 22 s" was 27 min of queue).
+    return Math.max(0, raw - Math.max(0, s.capacityWaitMs ?? 0));
+};
 
 /** The boot of the last setup: the boot and ready steps, when recorded. */
 export const environmentBootMs = (
@@ -594,6 +645,14 @@ export const environmentNextStep = (
         };
     }
 
+    if (setupWaitsForMachine(env))
+        return {
+            tone: "info",
+            title: "Waiting for a machine",
+            detail: "Nothing is booting yet: every machine that can take this setup is busy. The setup starts as soon as one is free; this page updates by itself.",
+            action: link("Watch the steps", ENVIRONMENT_SECTION.setup),
+        };
+
     if (isEnvironmentBusy(env))
         return {
             tone: "info",
@@ -662,6 +721,13 @@ export const environmentNextStep = (
                     label: "Go to hosts",
                     href: `/runtime/environments#${CELLS_SECTION_ID}`,
                 },
+            };
+        if (machineWaitBlocker(first))
+            return {
+                tone: "warning",
+                title: "No machine free",
+                detail: NO_MACHINE_FREE,
+                action: { kind: "setup" },
             };
         const proven = setup?.learn?.proven;
         if (

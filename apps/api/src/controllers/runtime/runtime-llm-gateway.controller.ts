@@ -4,6 +4,7 @@ import { ApiExcludeController } from '@nestjs/swagger';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import { RuntimeLlmGatewayUseCase } from '@libs/runtime/api/application/use-cases/llm-gateway.use-case';
 import { RuntimeRecipeAuthorUseCase } from '@libs/runtime/api/application/use-cases/recipe-author.use-case';
+import { RuntimeRunRepoTokensUseCase } from '@libs/runtime/api/application/use-cases/run-repo-tokens.use-case';
 import { RuntimeSetupRepoTokensUseCase } from '@libs/runtime/api/application/use-cases/setup-repo-tokens.use-case';
 import { RuntimeTestPlannerUseCase } from '@libs/runtime/api/application/use-cases/test-planner.use-case';
 import { RuntimeModelTurnGatewayUseCase } from '@libs/runtime/api/application/use-cases/model-turn-gateway.use-case';
@@ -15,7 +16,8 @@ import { RuntimePlannerSourceUseCase } from '@libs/runtime/api/application/use-c
  * agent running here with the org's key, and POST /internal/runtime/plan —
  * Kody plans a Run's probes (ADR-069), the same way, and POST
  * /internal/runtime/setup-repo-tokens — new download tokens for the next boot
- * of a setup. Not user routes: the only credential
+ * of a setup, and POST /internal/runtime/run-repo-tokens — new ones for a Run
+ * whose own expired while it waited for room. Not user routes: the only credential
  * is the Run or setup token the product signed (`Authorization: Bearer
  * <token>`), checked by each use case, hence @Public.
  */
@@ -30,6 +32,7 @@ export class RuntimeLlmGatewayController {
         @Optional() private readonly modelTurn?: RuntimeModelTurnGatewayUseCase,
         @Optional() private readonly plannerSource?: RuntimePlannerSourceUseCase,
         @Optional() private readonly setupRepoTokens?: RuntimeSetupRepoTokensUseCase,
+        @Optional() private readonly runRepoTokens?: RuntimeRunRepoTokensUseCase,
     ) {}
 
     @Post('llm')
@@ -62,6 +65,14 @@ export class RuntimeLlmGatewayController {
     refreshSetupRepoTokens(@Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
         if (!this.setupRepoTokens) throw new ServiceUnavailableException('Runtime setup repository tokens unavailable');
         return this.setupRepoTokens.execute({ authorization, body });
+    }
+
+    @Post('run-repo-tokens')
+    @HttpCode(200)
+    // Body: RunRepoTokensRequestSchema (strict), validated by the use case before the Run token's scope.
+    refreshRunRepoTokens(@Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+        if (!this.runRepoTokens) throw new ServiceUnavailableException('Runtime run repository tokens unavailable');
+        return this.runRepoTokens.execute({ authorization, body });
     }
 
     @Post('plan')

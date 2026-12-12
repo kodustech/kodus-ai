@@ -236,9 +236,11 @@ async function writtenRecipe(run: SetupRun): Promise<WrittenRecipe | undefined> 
     if (revision) return reauthoredRecipe(run, booted!, priorVersion!, revision, kept);
     if (booted && (prior!.sha === sha || !author || !llmToken)) return kept(KEPT_LABEL);
     if (!author || !llmToken) return undefined;
+    // The manifests, lockfiles or Dockerfiles changed since the recipe booted: the product does not answer it as is.
+    const inputsChanged = !!booted && buildInputsChanged(previous, rec);
     const out: RecipeAuthorOutcome = await step('recipe:author', () =>
         author
-            .author({ organizationId: cmd.organizationId, llmToken, setupKey: cmd.key, sha, attempt: 'author-0', ...(prior ? { last: prior.last } : {}) })
+            .author({ organizationId: cmd.organizationId, llmToken, setupKey: cmd.key, sha, attempt: 'author-0', ...(prior ? { last: prior.last } : {}), ...(inputsChanged ? { inputsChanged: true as const } : {}) })
             .catch((e: Error): RecipeAuthorOutcome => ({ status: 'unavailable', code: 'llm_unavailable', message: (e?.message ?? String(e)).slice(0, 200) })),
     );
     if (out.status === 'submitted') {
@@ -246,6 +248,10 @@ async function writtenRecipe(run: SetupRun): Promise<WrittenRecipe | undefined> 
             ? 'written by Kody (reused from the last setup that booted: it passes the checks at this commit, no model call)'
             : prior?.last.failure
               ? `written by Kody (rewritten after the last setup's recipe failed on ${prior.last.failure.signature})`
+              : inputsChanged
+                ? recipeDigest(out.recipe, out.files) === recipeDigest(booted!.recipe, booted!.files)
+                    ? 'written by Kody (checked again: the build inputs changed since the last recipe booted, and it still holds)'
+                    : 'written by Kody (rewritten: the build inputs changed since the last recipe booted)'
               : prior
                 ? "written by Kody (rewritten: the last setup's recipe no longer passes the checks at this commit)"
                 : 'written by Kody';
@@ -266,6 +272,14 @@ async function writtenRecipe(run: SetupRun): Promise<WrittenRecipe | undefined> 
     // No answer is no verdict: a recipe that booted is kept, as without the product, and the step says it was not checked here.
     if (booted) return kept(`${KEPT_LABEL}; not checked at this commit: ${out.message}`);
     return { status: 'unavailable', message: out.message };
+}
+
+/**
+ * The build inputs at this setup's commit (resolve-ref.ts, from the product's digest) differ from the last setup's. Both
+ * must be known: a digest the product could not compute is never "changed" (a missing one would ask Kody on every setup).
+ */
+export function buildInputsChanged(previous: Pick<EnvironmentSetupRecord, 'buildInputsDigest'> | undefined, rec: Pick<EnvironmentSetupRecord, 'buildInputsDigest'>): boolean {
+    return !!previous?.buildInputsDigest && !!rec.buildInputsDigest && previous.buildInputsDigest !== rec.buildInputsDigest;
 }
 
 /**

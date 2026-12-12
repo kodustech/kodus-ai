@@ -95,7 +95,7 @@ describe('HttpRunPlanClient', () => {
             for (const status of [502, 504, 408]) {
                 let calls = 0;
                 const f: FetchLike = async () => (calls++, refused(status));
-                await expect(client(f, []).plan(call)).rejects.toThrow(`the test planner answered ${status}`);
+                await expect(client(f, []).plan(call)).rejects.toThrow(`a gateway in front of the test planner answered ${status}, with no answer of the product's`);
                 expect(calls).toBe(1);
             }
         });
@@ -120,6 +120,23 @@ describe('HttpRunPlanClient', () => {
                 await expect(client(f, []).plan(call)).rejects.toBeInstanceOf(LlmUnavailableError);
                 expect(calls).toBe(1);
             }
+        });
+
+        // QA, 2026-12: a web application firewall in front of the API answered 403 with its own HTML page; the Run said
+        // "llm unavailable" and no log named the refusal, so it read as a model outage.
+        it('names a 4xx nobody in the product wrote as a refusal in front of the API, logs it, and never sends the round again', async () => {
+            const log: any[] = [];
+            let calls = 0;
+            const firewall: FetchLike = async () => (calls++, { status: 403, ok: false, headers: { get: () => null }, json: async () => { throw new SyntaxError('Unexpected token <'); } });
+            const err = await client(firewall, [], log).plan(call).catch((e) => e);
+            expect(err).toBeInstanceOf(LlmUnavailableError);
+            expect(err.message).toBe("the test planner was refused before it reached the product (HTTP 403 with no answer of the product's: a load balancer, proxy or firewall in front of the API refused the request)");
+            expect(calls).toBe(1);
+            expect(log).toEqual([expect.objectContaining({ msg: 'run.plan.refused', runId: 'run-1', round: 1, status: 403, productAnswer: false })]);
+
+            // The product's own 403 keeps its plain wording.
+            const product: FetchLike = async () => refused(403, undefined, { statusCode: 403, message: 'Forbidden' });
+            await expect(client(product, []).plan(call)).rejects.toThrow(/^the test planner answered 403$/);
         });
 
         it('stops short of the Run deadline, keeping the reserve for the tests', async () => {
@@ -218,14 +235,14 @@ describe('HttpRunPlanClient', () => {
             const slept: number[] = [];
             let calls = 0;
             const f: FetchLike = async () => (calls++, refused(429, '3600'));
-            await expect(client(f, slept).plan(call)).rejects.toThrow('the test planner answered 429');
+            await expect(client(f, slept).plan(call)).rejects.toThrow('the test planner was refused before it reached the product (HTTP 429');
             expect(calls).toBe(1);
             expect(slept).toEqual([]);
 
             let again = 0;
             const g: FetchLike = async () => (again++, refused(429, '40'));
             const deadline = clock.t + 5 * 60_000 + 30_000;
-            await expect(client(g, slept).plan({ ...call, deadline })).rejects.toThrow('answered 429');
+            await expect(client(g, slept).plan({ ...call, deadline })).rejects.toThrow('(HTTP 429');
             expect(again).toBe(1);
         });
 

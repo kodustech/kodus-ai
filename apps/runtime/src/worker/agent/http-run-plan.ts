@@ -4,7 +4,7 @@ import { type CanaryVault, CanaryLeakError, containsCanary } from '../canary/can
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
-import { failureName, neverReached, postToProduct, unwrapProductBody } from './product-call';
+import { answerFailure, failureName, neverReached, postToProduct, productWrote, unwrapProductBody } from './product-call';
 
 export interface RunPlanCall {
     runId: string;
@@ -199,7 +199,11 @@ export class HttpRunPlanClient implements RunPlanClient {
             }
             // A 400 is the product refusing the request this worker built (a contract mismatch), not an unreachable LLM: name it so.
             if (res.status === 400) throw new RunPlanRequestRefusedError(refusalDetail(body));
-            if (!res.ok) throw new LlmUnavailableError(`the test planner answered ${res.status}`);
+            if (!res.ok) {
+                const failure = answerFailure('the test planner', res.status, body);
+                this.opts.log?.warn({ msg: 'run.plan.refused', runId: call.runId, round: call.body.round, status: res.status, productAnswer: productWrote(body), failure });
+                throw new LlmUnavailableError(failure);
+            }
             const parsed = RunPlanResponseSchema.safeParse(unwrapProductBody(body));
             if (!parsed.success) throw new LlmUnavailableError('the test planner answered something that is not a plan');
             return parsed.data;

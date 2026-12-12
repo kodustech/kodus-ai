@@ -61,7 +61,7 @@ interface BootAttempt {
  * shows the wait in the claim's progress (phase capacity), which the
  * setup's live view reads.
  */
-export async function acquireForSetup(deps: SetupDeps, env: EnvironmentRuntime, req: Parameters<EnvironmentRuntime['acquire']>[0], signal?: AbortSignal, noCapacityWait = false) {
+export async function acquireForSetup(deps: SetupDeps, env: EnvironmentRuntime, req: Parameters<EnvironmentRuntime['acquire']>[0], signal?: AbortSignal, noCapacityWait = false): Promise<SetupAcquired> {
     if (noCapacityWait) return env.acquire(req);
     const r = await acquireWaitingForRoom(env, req, {
         until: deps.now().getTime() + (deps.opts.capacityWaitMs ?? SETUP_CAPACITY_WAIT_MS),
@@ -69,9 +69,14 @@ export async function acquireForSetup(deps: SetupDeps, env: EnvironmentRuntime, 
         ...(deps.opts.sleep ? { sleep: deps.opts.sleep } : {}),
         signal,
     });
-    if (r.rounds > 1) setupLogger.log({ msg: 'setup.capacity_waited', environmentId: req.environmentId, waitedMs: r.waitedMs, rounds: r.rounds });
-    return r.claim;
+    if (r.rounds <= 1) return r.claim;
+    setupLogger.log({ msg: 'setup.capacity_waited', environmentId: req.environmentId, waitedMs: r.waitedMs, rounds: r.rounds });
+    // Journaled with the claim (the boot step's output), so a replay reads the same wait; an older checkpoint has none.
+    return r.waitedMs > 0 ? { ...r.claim, capacityWaitMs: r.waitedMs } : r.claim;
 }
+
+/** A setup's acquire answer, with how long it waited for a machine before it (absent: no wait). */
+export type SetupAcquired = (Claim | Blocked) & { capacityWaitMs?: number };
 
 /**
  * One boot of the recipe in hand, its ready check, the bake and the
@@ -186,6 +191,8 @@ async function acquireBoot(run: SetupRun, b: BootAttempt, again: boolean): Promi
         }, run.cancellationSignal?.(), execution.noCapacityWait),
     ).finally(() => watch.stop());
     if (execution.noCapacityWait && isCapacityWait(claim)) throw new AdmissionCapacityLostError();
+    // The wait for a machine is not boot time: kept apart on the step, so Boot and the Runs' boot wait (setupBootMsOf) leave it out.
+    if (claim.capacityWaitMs) b.step.capacityWaitMs = claim.capacityWaitMs;
     // The boot's last progress stays on the record (journaled: a replay reads the same). Progress is best
     // effort (the hub's own answers null when unreachable): one that throws is no progress, not a failed boot.
     const progress = await step(b.named(again ? 'boot:refetch:progress' : 'boot:progress'), async () => (await env.progress?.({ organizationId: cmd.organizationId, idempotencyKey: bootKey }).catch(() => null)) ?? null);
@@ -230,7 +237,7 @@ async function bootAgainAfterExpiredDownload(run: SetupRun, b: BootAttempt, acqu
 /** A boot the cell blocked: its cell, its failure bundle and any held machines on the record, and the setup blocked on it. */
 async function recordBlockedBoot(run: SetupRun, b: BootAttempt, claim: Blocked): Promise<void> {
     const { rec, journal } = run;
-    const first = claim.blockers[0];
+    const first = capacityTimedOut(claim, b.step.capacityWaitMs) ?? claim.blockers[0];
     // A boot that failed after its build left that cell its state: the next setup goes there.
     if (claim.cellId) rec.buildCellId = claim.cellId;
     if (first?.bundle) rec.failureBundle = first.bundle;
@@ -244,6 +251,18 @@ async function recordBlockedBoot(run: SetupRun, b: BootAttempt, claim: Blocked):
         ...(alias ? { alias } : {}),
     });
     rec.boots = withSetupBoot(rec.boots, b.step, 'failed', first?.signature ?? 'setup:could_not_boot');
+}
+
+/**
+ * A boot that waited for a machine the whole wait and never got one: nothing booted, so it is no boot failure and its
+ * words are about the wait, not the hub's last refusal alone (QA: "a host of pool … is starting for this Run", said of a setup, read as the
+ * cause of a failed boot). Same kind and signature, so the card stays the capacity one.
+ */
+export function capacityTimedOut(claim: Blocked, waitedMs: number | undefined): Blocked['blockers'][number] | undefined {
+    if (!isCapacityWait(claim)) return undefined;
+    const first = claim.blockers[0];
+    const waited = waitedMs && waitedMs > 0 ? `${Math.max(1, Math.round(waitedMs / 60_000))} min, the setup's whole wait for one` : "the setup's whole wait for one";
+    return { ...first, message: `no machine was free for ${waited}; nothing booted and the repository is not the cause (last answer: ${first.message})` };
 }
 
 /** A boot that came up: where, with what exposed and how long it took. */

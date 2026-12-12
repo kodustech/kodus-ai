@@ -25,6 +25,8 @@ import type { AgentPlan } from '../agent/runtime-agent';
 // not_authenticated): on dev (2026-12-02) a plan made before the recipe's role
 // was used was taken again after the role existed, its two probes refused
 // again, and the reuse skipped the reconnaissance that would have named it.
+// The same holds for a probe answered 404 on every round (route_not_served): a
+// plan made against an app that did not serve the route is asked again.
 
 /** Earlier Runs of the same PR read for a plan, newest first. */
 export const PLAN_REUSE_RUNS = 3;
@@ -83,7 +85,7 @@ function declaresGaps(run: RuntimeRunProjection, plan: AgentPlan): boolean {
 
 /** A Run in which a probe was refused on every round (the app wanted a credential the plan did not send): its plan is asked again. */
 function refusedProbes(run: RuntimeRunProjection): boolean {
-    return (run.uncovered ?? []).some((u) => u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated');
+    return (run.uncovered ?? []).some((u) => u.reason === 'inconclusive' && (u.inconclusiveCause === 'not_authenticated' || u.inconclusiveCause === 'route_not_served'));
 }
 
 export class StepPastPlans implements PastPlans {

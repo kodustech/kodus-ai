@@ -4,7 +4,7 @@ import { Agent, fetch as undiciFetch } from 'undici';
 
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
-import { failureName, postToProduct, PRODUCT_CONNECT_RETRY_MS, unwrapProductBody } from './product-call';
+import { answerFailure, failureName, postToProduct, PRODUCT_CONNECT_RETRY_MS, unwrapProductBody } from './product-call';
 
 /**
  * What the setup's recipe step gets back: Kody's answer, or why there was
@@ -52,6 +52,8 @@ export interface RecipeAuthorRequestInput {
     last?: RecipeAuthorLast;
     /** `last` booted but predates a revision of the author's instructions it must get: Kody writes it again (recipe-author-version.ts). */
     reauthor?: { from: number; to: number };
+    /** `last` booted, but the build inputs changed since: Kody checks it again instead of the product answering it as is. */
+    inputsChanged?: true;
 }
 
 export interface RecipeAuthorClient {
@@ -146,7 +148,7 @@ export class HttpRecipeAuthorClient implements RecipeAuthorClient {
         // asked again without `attempt`, then without `last` (Kody writes from the repository alone). A
         // product with no `attempt` does not deduplicate: there, an answer lost on the way is not asked
         // again, and a repeat it ignored the field on may run Kody twice.
-        const bodies = ladder({ sha: req.sha, ...(req.attempt ? { attempt: req.attempt } : {}), ...(req.last ? { last: req.last } : {}), ...(req.last && req.reauthor ? { reauthor: req.reauthor } : {}) });
+        const bodies = ladder({ sha: req.sha, ...(req.attempt ? { attempt: req.attempt } : {}), ...(req.last ? { last: req.last } : {}), ...(req.last && req.reauthor ? { reauthor: req.reauthor } : {}), ...(req.last && !req.last.failure && req.inputsChanged ? { inputsChanged: true as const } : {}) });
         let answer: Awaited<ReturnType<typeof reaching>>;
         try {
             answer = await reaching(bodies[0]);
@@ -163,26 +165,26 @@ export class HttpRecipeAuthorClient implements RecipeAuthorClient {
         if (res.status === 429 && body?.code === 'llm_quota_exhausted') return unavailable("the organization's model provider has run out of quota");
         // The product ran Kody and the model (or the run) failed: no verdict on the repository.
         if (res.status === 502 && body?.code === 'llm_unavailable') return unavailable('the model call failed');
-        if (!res.ok) return unavailable(`the product answered ${res.status}`);
+        if (!res.ok) return unavailable(answerFailure('the recipe author', res.status, body));
         const parsed = RecipeAuthorResponseSchema.safeParse(unwrapProductBody(body));
         if (!parsed.success) return unavailable('the product answered something that is not a recipe author answer');
         return parsed.data;
     }
 }
 
-type RecipeAuthorBody = { sha: string; attempt?: string; last?: RecipeAuthorLast; reauthor?: { from: number; to: number } };
+type RecipeAuthorBody = { sha: string; attempt?: string; last?: RecipeAuthorLast; reauthor?: { from: number; to: number }; inputsChanged?: true };
 
 /** The product is still writing this attempt's recipe (a concurrent call with the same attempt). */
 const inProgress = (answer: { res: { status: number }; body: any }) => answer.res.status === 409 && answer.body?.code === 'author_in_progress';
 
 /**
  * The request, then what an older product takes after each 400: without
- * `reauthor` (it answers the last recipe as is, `reused`), without `attempt`,
+ * `reauthor` and `inputsChanged` (it answers the last recipe as is, `reused`), without `attempt`,
  * then without `last` either.
  */
 const ladder = (body: RecipeAuthorBody): RecipeAuthorBody[] => {
     const out = [body];
-    if (body.reauthor) out.push({ sha: body.sha, ...(body.attempt ? { attempt: body.attempt } : {}), ...(body.last ? { last: body.last } : {}) });
+    if (body.reauthor || body.inputsChanged) out.push({ sha: body.sha, ...(body.attempt ? { attempt: body.attempt } : {}), ...(body.last ? { last: body.last } : {}) });
     if (body.attempt) out.push({ sha: body.sha, ...(body.last ? { last: body.last } : {}) });
     if (body.last) out.push({ sha: body.sha });
     return out;

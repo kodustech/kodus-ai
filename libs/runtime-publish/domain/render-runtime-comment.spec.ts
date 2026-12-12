@@ -799,6 +799,14 @@ describe('renderCheckOutput (screen 9: the check is never mute)', () => {
             'Fails on main too: the recipe is outdated. This is not a bug in the pull request. The review is not affected.',
         ],
         [
+            // kr-shop-billing #3/#4 in QA: a source ticket that expired while the Run waited for a machine read "Fails on main too: the platform failed".
+            'could not boot: a Kodus-side failure is not "fails on main too"',
+            { state: 'could_not_boot', verdictState: 'could_not_boot', paths: [], uncovered: [], bootFailure: { failsOnBase: true, kind: 'platform' } },
+            'neutral',
+            'Could not boot',
+            `Kody could not boot the environment because of a problem on Kodus's side, so nothing was tested. This is not a bug in the pull request. The review is not affected. [Run again](${RUN_URL}#run-again)`,
+        ],
+        [
             'skipped on request only',
             { state: 'skipped', verdictState: undefined, paths: [], uncovered: [], skipReason: 'on_request_only' },
             'skipped',

@@ -664,7 +664,10 @@ export async function publish(
         // Run has no request at hand; its projection says when it was requested.
         const requestedAt = req.requestedAt ?? current?.requestedAt ?? at;
         const diagnosis = diagnosisOf(current, state, verdict?.verdictState, requestedAt, at, ctx.bootMs);
-        deps.log?.info({ msg: 'run.diagnosis', runId: req.runId, state, cause: diagnosis.cause, verdict: diagnosis.verdict, causeText: diagnosis.causeText, fix: diagnosis.fix, phases: diagnosis.phases, notes: diagnosis.notes.map((n) => n.code) });
+        // An errored Run's causeText names only its closed cause ("llm unavailable"): the line carries the reason it
+        // ended with (free of canaries, and of credential patterns here), so an operator reads which call failed and how without the database.
+        const failure = state === 'errored' && reason ? { reason: redactPatterns(reason).text.slice(0, 500) } : {};
+        deps.log?.info({ msg: 'run.diagnosis', runId: req.runId, state, cause: diagnosis.cause, verdict: diagnosis.verdict, causeText: diagnosis.causeText, fix: diagnosis.fix, phases: diagnosis.phases, notes: diagnosis.notes.map((n) => n.code), ...failure });
         const report = redactDeep(
                   buildReport({
                       req: { requestedAt, trigger: req.trigger, headSha: req.headSha },

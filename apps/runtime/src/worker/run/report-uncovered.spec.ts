@@ -48,7 +48,7 @@ describe('uncoveredOf', () => {
         expect(out).toEqual([
             { entryPoint: 'PATCH /order/:orderId', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' },
             { entryPoint: 'POST /order', reason: 'inconclusive' },
-            { entryPoint: 'GET /x', reason: 'inconclusive' },
+            { entryPoint: 'GET /x', reason: 'inconclusive', inconclusiveCause: 'route_not_served' },
         ]);
         const outcome = decideRunVerdict({ entryPoints: ['PATCH /order/:orderId'], probes: [refused] });
         expect(outcome.verdictState).toBe('partly_tested');
@@ -60,6 +60,23 @@ describe('uncoveredOf', () => {
         expect(comment).toContain('Add a role');
         expect(comment).not.toContain('could not establish a reliable comparison');
         expect(renderCheckOutput(report, {}).summary).toContain('not authenticated');
+    });
+
+    // Behavior: a route the changed code declares that both sides answered 404 on every round says the booted app does not serve it (QA 12/12: a recipe proven before the server existed), not "check the Run details".
+    it('says the booted app does not serve the route when both sides answered 404 or 405 on every round, and points at the setup', () => {
+        const notServed = { ...probe('GET /products', 'inconclusive'), reason: 'the request was refused before the handler on both sides (status 404): the probe needs the served path' };
+        const noMethod = { ...probe('DELETE /products', 'inconclusive'), reason: 'the request was refused before the handler on both sides (status 405): the probe needs the served path' };
+        const out = uncoveredOf([notServed, noMethod], ['GET /products', 'DELETE /products']);
+        expect(out.map((u) => u.inconclusiveCause)).toEqual(['route_not_served', 'route_not_served']);
+        const outcome = decideRunVerdict({ entryPoints: ['GET /products'], probes: [notServed] });
+        const built = buildReport({ req: { requestedAt: '2026-12-12T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: outcome.verdictState, verdictState: outcome.verdictState, probes: [notServed], steps: [], uncovered: outcome.uncoveredEntryPoints });
+        const report = { ...built, uncovered: [out[0]] };
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        const comment = renderReportComment(report, { settings: 'https://app.example/settings' });
+        expect(comment).toContain('the app Kody booted does not serve it');
+        expect(comment).toContain('[set it up again](https://app.example/settings)');
+        expect(comment).not.toContain('could not establish a reliable comparison');
+        expect(renderCheckOutput(report, {}).summary).toContain('not served by the booted app');
     });
 
     // Behavior: the same 4xx on both sides is real coverage of a validator the PR changed, but only with evidence the changed lines ran.
