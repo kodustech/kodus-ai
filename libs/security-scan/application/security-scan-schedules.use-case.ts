@@ -1,3 +1,4 @@
+import { checkProfile } from '../domain/cloud-profile';
 /**
  * A repository's deep scan on a clock: daily or weekly, within a spend limit,
  * incremental by default, so each run pays only for what changed since the
@@ -71,6 +72,7 @@ export interface SaveScheduleInput {
     /** Omitted: the schedule keeps its state (a new one starts enabled). */
     enabled?: boolean;
     includeLinkedRepositories?: boolean;
+    contextProfile?: string;
     requestedBy?: { userId?: string; email?: string };
 }
 
@@ -162,6 +164,16 @@ export class SecurityScanSchedulesUseCase {
                 'Only the schedule owner can opt in to linked repository review.',
             );
         }
+        if (input.contextProfile && otherOwner)
+            throw new ForbiddenException(
+                'Only the schedule owner can enable application context.',
+            );
+        checkProfile(
+            input.contextProfile,
+            input.organizationAndTeamData,
+            repositoryKey,
+            input.requestedBy?.userId,
+        );
         const next =
             existing && existing.cadence === input.cadence
                 ? undefined
@@ -181,6 +193,7 @@ export class SecurityScanSchedulesUseCase {
                 budget: input.budget,
                 mode: input.mode ?? 'incremental',
                 modelId: input.modelId,
+                contextProfile: input.contextProfile ?? undefined,
                 // Another editor saving the current opt-in must not re-enable
                 // a schedule whose owner switched it off after the read.
                 includeLinkedRepositories:
@@ -198,7 +211,11 @@ export class SecurityScanSchedulesUseCase {
                 // under an identity that did not authorize it.
                 createdBy:
                     existing?.createdBy?.userId &&
-                    !(input.includeLinkedRepositories && !otherOwner)
+                    !(
+                        (input.includeLinkedRepositories ||
+                            input.contextProfile) &&
+                        !otherOwner
+                    )
                         ? undefined
                         : input.requestedBy,
             },
@@ -302,9 +319,14 @@ export class SecurityScanSchedulesUseCase {
                     ...(schedule.includeLinkedRepositories && {
                         includeLinkedRepositories: true,
                     }),
-                    requestedBy: schedule.includeLinkedRepositories
-                        ? schedule.createdBy
-                        : { email: 'schedule' },
+                    ...(schedule.contextProfile && {
+                        contextProfile: schedule.contextProfile,
+                    }),
+                    requestedBy:
+                        schedule.includeLinkedRepositories ||
+                        schedule.contextProfile
+                            ? schedule.createdBy
+                            : { email: 'schedule' },
                 });
                 await this.schedules.recordRun(schedule.uuid, {
                     lastRunAt,

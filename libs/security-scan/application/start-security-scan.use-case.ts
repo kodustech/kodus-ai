@@ -1,3 +1,4 @@
+import { checkProfile } from '../domain/cloud-profile';
 import {
     BadRequestException,
     ConflictException,
@@ -81,6 +82,7 @@ export interface StartSecurityScanInput {
     /** The schedule starting it, when one does. */
     scheduleId?: string;
     includeLinkedRepositories?: boolean;
+    contextProfile?: string;
 }
 
 export const SCAN_MODEL_NOT_FOUND_MESSAGE =
@@ -243,6 +245,12 @@ export class StartSecurityScanUseCase {
             throw new ServiceUnavailableException(NO_DEFAULT_BRANCH_MESSAGE);
         }
 
+        checkProfile(
+            input.contextProfile,
+            orgTeam,
+            repositoryKey,
+            input.requestedBy?.userId,
+        );
         const scan = await this.scans
             .create({
                 organizationId: orgTeam.organizationId,
@@ -255,6 +263,9 @@ export class StartSecurityScanUseCase {
                     host: repositoryKey.host,
                     defaultBranch,
                 },
+                ...(input.contextProfile && {
+                    contextProfile: input.contextProfile,
+                }),
                 ...(input.includeLinkedRepositories && {
                     includeLinkedRepositories: true,
                 }),

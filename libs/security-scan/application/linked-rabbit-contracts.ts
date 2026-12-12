@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { readContext } from './application-context';
 import { randomUUID } from 'node:crypto';
 
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
@@ -52,7 +53,11 @@ type Key = Pick<ContractRepository, 'id' | 'platform' | 'host'>;
 export const sameContractRepo = (a: Key, b: Key) =>
     a.id === b.id && a.platform === b.platform && a.host === b.host;
 type Snapshot = ReturnType<typeof readRabbitEndpoints>;
-type LinkedSnapshots = { snapshots: Snapshot[]; partial: boolean };
+type LinkedSnapshots = {
+    sources?: import('../domain/application-report').Source[];
+    snapshots: Snapshot[];
+    partial: boolean;
+};
 
 function repositoryPath(url: string) {
     return new URL(url).pathname.replace(/\/?$/, '').replace(/\.git$/i, '');
@@ -393,6 +398,19 @@ export class LinkedRabbitContracts {
                     }
                     if (!sandbox) throw lastError;
                     try {
+                        if (scan.contextProfile)
+                            (result.sources ??= []).push(
+                                await readContext(
+                                    sandbox,
+                                    {
+                                        id: repo.id,
+                                        platform: repo.platform,
+                                        host: repo.host,
+                                        fullName: repo.fullName,
+                                    },
+                                    readSignal,
+                                ),
+                            );
                         result.snapshots.push(
                             await snapshot(
                                 sandbox,

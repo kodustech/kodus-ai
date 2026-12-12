@@ -1,0 +1,180 @@
+import { STSClient, AssumeRoleCommand } from '@aws-sdk/client-sts';
+import { S3Client, GetBucketVersioningCommand } from '@aws-sdk/client-s3';
+import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
+import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
+import {
+    compareBuckets,
+    inventory,
+    type ApplicationReport,
+    type Catalog,
+    type Source,
+} from '../domain/application-report';
+import type { ContractRepository } from '../domain/rabbit-contract';
+import { checkProfile } from '../domain/cloud-profile';
+import type { SecurityScanRecord } from '../domain/security-scan.types';
+
+// Local exact-version index. Private package names never leave the worker.
+function catalog(): Catalog {
+    const result: Catalog = new Map();
+    try {
+        for (const [key, ids] of Object.entries(
+            JSON.parse(process.env.DEEP_SCAN_NPM_ADVISORIES || '{}'),
+        )) {
+            if (
+                !Array.isArray(ids) ||
+                !ids.every(
+                    (id) => typeof id === 'string' && /^[\w-]{1,64}$/.test(id),
+                )
+            )
+                return new Map();
+            result.set(key, ids.slice(0, 8));
+        }
+    } catch {
+        return new Map();
+    }
+    return result;
+}
+export async function readContext(
+    sandbox: SandboxInstance,
+    repo: Omit<ContractRepository, 'revision'>,
+    signal?: AbortSignal,
+): Promise<Source> {
+    const deadline = AbortSignal.timeout(45000);
+    const readSignal = signal ? AbortSignal.any([deadline, signal]) : deadline;
+    const files = new Map<string, string>();
+    let revision = '',
+        partial = false;
+    try {
+        const dir = shSingleQuote(sandbox.repoDir);
+        const git = (args: string) =>
+            sandbox.run('git -C ' + dir + ' ' + args, {
+                timeoutMs: 15000,
+                signal: readSignal,
+            });
+        revision = (await git('rev-parse HEAD')).stdout.trim();
+        if (!/^[a-f0-9]{40,64}$/.test(revision)) throw Error();
+        const tree = await git('ls-tree -rlz ' + revision);
+        if (tree.exitCode !== 0) throw Error();
+        const entries = tree.stdout.split('\0');
+        partial = entries.pop() !== '';
+        let remaining = 4000000;
+        for (const line of entries) {
+            const match =
+                /^100\d{3} blob ([a-f0-9]{40,64})\s+(\d+)\t(.+)$/.exec(line);
+            if (!match) {
+                partial = true;
+                continue;
+            }
+            const [, hash, size, path] = match;
+            if (
+                !/(^|\/)(package-lock\.json|pnpm-lock\.yaml|Dockerfile(\..*)?|[^/]+\.(tf|ya?ml))$/.test(
+                    path,
+                )
+            )
+                continue;
+            if (
+                files.size >= 60 ||
+                path.length > 200 ||
+                Number(size) > remaining
+            ) {
+                partial = true;
+                continue;
+            }
+            remaining -= Number(size);
+            readSignal.throwIfAborted();
+            const blob = await git(
+                'cat-file blob ' + hash + ' | base64 | tr -d "\\n"',
+            );
+            const bytes = Buffer.from(blob.stdout, 'base64');
+            if (blob.exitCode || bytes.length !== Number(size)) {
+                partial = true;
+                continue;
+            }
+            files.set(path, bytes.toString('utf8'));
+        }
+    } catch {
+        signal?.throwIfAborted();
+        partial = true;
+    }
+    const source = inventory({ ...repo, revision }, files, catalog());
+    source.partial ||= partial;
+    return source;
+}
+
+export async function buildReport(
+    scan: SecurityScanRecord,
+    sources: Source[],
+    partial: boolean,
+    signal?: AbortSignal,
+): Promise<ApplicationReport> {
+    const profile = checkProfile(
+        scan.contextProfile,
+        scan,
+        scan.repository,
+        scan.requestedBy?.userId,
+    );
+    const observations = new Map<string, string>();
+    if (profile) {
+        const { region, roleArn, externalId, buckets } = profile;
+        for (const name of buckets) observations.set(name, 'unknown');
+        const timeout = AbortSignal.timeout(20000);
+        const abortSignal = signal
+            ? AbortSignal.any([timeout, signal])
+            : timeout;
+        const sts = new STSClient({ region, maxAttempts: 2 });
+        let s3: S3Client | undefined;
+        try {
+            const { Credentials: c } = await sts.send(
+                new AssumeRoleCommand({
+                    RoleArn: roleArn,
+                    ExternalId: externalId,
+                    RoleSessionName: 'deep-scan',
+                    DurationSeconds: 900,
+                }),
+                { abortSignal },
+            );
+            if (!c?.AccessKeyId || !c.SecretAccessKey || !c.SessionToken)
+                throw Error();
+            s3 = new S3Client({
+                region,
+                maxAttempts: 2,
+                credentials: {
+                    accessKeyId: c.AccessKeyId,
+                    secretAccessKey: c.SecretAccessKey,
+                    sessionToken: c.SessionToken,
+                },
+            });
+            for (const Bucket of buckets) {
+                if (abortSignal.aborted) break;
+                const result = await s3
+                    .send(
+                        new GetBucketVersioningCommand({
+                            Bucket,
+                            ExpectedBucketOwner: roleArn.split(':')[4],
+                        }),
+                        { abortSignal },
+                    )
+                    .catch(() => undefined);
+                if (result)
+                    observations.set(Bucket, result.Status ?? 'Disabled');
+            }
+        } catch {
+            partial = true;
+        } finally {
+            sts.destroy();
+            s3?.destroy();
+        }
+    }
+    signal?.throwIfAborted();
+    const buckets = compareBuckets(sources, observations);
+    if (partial) for (const b of buckets) b.status = 'unknown';
+    return {
+        sources,
+        buckets,
+        catalog: catalog().size > 0,
+        partial:
+            partial ||
+            sources.some((s) => s.partial) ||
+            buckets.some((b) => b.status === 'unknown'),
+    };
+}

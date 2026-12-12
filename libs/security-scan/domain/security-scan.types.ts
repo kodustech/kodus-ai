@@ -180,6 +180,8 @@ export interface SecurityScanRecord {
     /** The schedule that started it, when a schedule did. */
     scheduleId?: string;
     includeLinkedRepositories?: boolean;
+    contextProfile?: string;
+    applicationReport?: import('../domain/application-report').ApplicationReport;
     contractReport?: import('./rabbit-contract').RabbitContractReport;
     requestedBy?: { userId?: string; email?: string };
     error?: string;

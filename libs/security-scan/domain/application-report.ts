@@ -1,0 +1,235 @@
+import * as yaml from 'js-yaml';
+import { parseToObject } from 'hcl2-parser';
+import type { ContractRepository } from './rabbit-contract';
+
+type Component = {
+    name: string;
+    version: string;
+    path: string;
+    parent: string;
+    advisories: string[];
+};
+type Declaration = {
+    path: string;
+    kind: string;
+    name: string;
+    versioning?: string;
+};
+export type Source = {
+    repository: ContractRepository;
+    packages: Component[];
+    resources: Declaration[];
+    partial: boolean;
+};
+export type ApplicationReport = {
+    sources: Source[];
+    partial: boolean;
+    catalog: boolean;
+    buckets: {
+        name: string;
+        observed: string;
+        status: 'unknown' | 'match' | 'drift';
+    }[];
+};
+export type Catalog = Map<string, string[]>;
+const valid = (s: unknown): s is string =>
+    typeof s === 'string' && /^[\w@./:+-]{1,160}$/.test(s);
+
+export function inventory(
+    repository: ContractRepository,
+    files: Map<string, string>,
+    catalog: Catalog,
+): Source {
+    const source: Source = {
+        repository,
+        packages: [],
+        resources: [],
+        partial: false,
+    };
+    function add(path: string, parent: string, name: string, version: string) {
+        if (
+            !valid(name) ||
+            !valid(version) ||
+            !valid(parent) ||
+            source.packages.length >= 1500
+        ) {
+            source.partial = true;
+            return;
+        }
+        source.packages.push({
+            path,
+            parent,
+            name,
+            version,
+            advisories: catalog.get(name + '@' + version) ?? [],
+        });
+    }
+    function declare(
+        path: string,
+        kind: string,
+        name: string,
+        versioning?: string,
+    ) {
+        if (!valid(kind) || !valid(name) || source.resources.length >= 300) {
+            source.partial = true;
+            return;
+        }
+        source.resources.push({ path, kind, name, versioning });
+    }
+    // Bound work even if a YAML alias repeats the same dependency map.
+    let remaining = 10000;
+    for (const [path, body] of files) {
+        if (remaining <= 0) {
+            source.partial = true;
+            break;
+        }
+        try {
+            if (path.endsWith('package-lock.json')) {
+                const packages = JSON.parse(body).packages;
+                if (!packages?.['']) throw Error();
+                for (const [location, pkg] of Object.entries<any>(packages)) {
+                    const deps = {
+                        ...pkg.dependencies,
+                        ...pkg.optionalDependencies,
+                        ...(!location && pkg.devDependencies),
+                    };
+                    for (const name of Object.keys(deps)) {
+                        if (--remaining <= 0 || location.length > 512)
+                            throw Error();
+                        let dir = location;
+                        let entry;
+                        while (true) {
+                            const key =
+                                (dir ? dir + '/' : '') + 'node_modules/' + name;
+                            if (Object.hasOwn(packages, key)) {
+                                entry = packages[key];
+                                break;
+                            }
+                            if (!dir) break;
+                            dir = dir
+                                .split('/node_modules/')
+                                .slice(0, -1)
+                                .join('/node_modules/');
+                        }
+                        if (!entry) {
+                            source.partial = true;
+                            continue;
+                        }
+                        const parent = location
+                            ? (pkg.name ??
+                                  location.split('node_modules/').pop()) +
+                              '@' +
+                              pkg.version
+                            : 'root';
+                        add(path, parent, entry.name ?? name, entry.version);
+                    }
+                }
+            } else if (path.endsWith('pnpm-lock.yaml')) {
+                const lock = yaml.load(body) as any;
+                if (!lock.importers || !lock.snapshots) throw Error();
+                for (const [key, pkg] of [
+                    ...Object.entries<any>(lock.importers),
+                    ...Object.entries<any>(lock.snapshots),
+                ]) {
+                    if (--remaining <= 0) throw Error();
+                    const parent = Object.hasOwn(lock.importers, key)
+                        ? 'root'
+                        : key.split('(')[0];
+                    for (const [name, ref] of Object.entries<any>({
+                        ...pkg.dependencies,
+                        ...pkg.devDependencies,
+                        ...pkg.optionalDependencies,
+                    })) {
+                        if (--remaining <= 0) throw Error();
+                        const version = String(ref?.version ?? ref).split(
+                            '(',
+                        )[0];
+                        if (!/^\d+\.\d+\.\d+/.test(version)) {
+                            source.partial = true;
+                            continue;
+                        }
+                        add(path, parent, name, version);
+                    }
+                }
+            } else if (path.endsWith('.tf')) {
+                const [doc, error] = parseToObject(body);
+                if (error || !doc) throw Error();
+                for (const [kind, blocks] of Object.entries<any>(
+                    doc.resource ?? {},
+                )) {
+                    for (const [label, values] of Object.entries<any>(blocks)) {
+                        for (const value of values) {
+                            const name = value.bucket;
+                            if (kind === 'aws_s3_bucket_versioning') {
+                                const ref =
+                                    /^\$\{aws_s3_bucket\.([\w-]+)\.(?:id|bucket)\}$/.exec(
+                                        name,
+                                    );
+                                const bucket = ref
+                                    ? doc.resource.aws_s3_bucket?.[ref[1]]?.[0]
+                                          ?.bucket
+                                    : name;
+                                const status =
+                                    value.versioning_configuration?.[0]?.status;
+                                if (
+                                    !['Enabled', 'Suspended'].includes(status)
+                                ) {
+                                    source.partial = true;
+                                    continue;
+                                }
+                                declare(path, kind, bucket, status);
+                            } else
+                                declare(
+                                    path,
+                                    kind,
+                                    kind === 'aws_s3_bucket' ? name : label,
+                                );
+                        }
+                    }
+                }
+            } else if (/(^|\/)Dockerfile(\.|$)/.test(path)) {
+                for (const m of body.matchAll(
+                    /^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)/gim,
+                ))
+                    declare(path, 'image', m[1]);
+            } else {
+                for (const doc of yaml.loadAll(body) as any[]) {
+                    if (doc?.apiVersion && doc.kind)
+                        declare(path, doc.kind, doc.metadata?.name);
+                    else if (path.endsWith('Chart.yaml'))
+                        declare(path, 'Helm', doc?.name);
+                }
+            }
+        } catch {
+            source.partial = true;
+        }
+    }
+    return source;
+}
+
+export function compareBuckets(
+    sources: Source[],
+    observations: Map<string, string>,
+): ApplicationReport['buckets'] {
+    return [...observations].map(([name, observed]) => {
+        const expected = new Set(
+            sources.flatMap((s) =>
+                s.resources
+                    .filter((r) => r.name === name && r.versioning)
+                    .map((r) => r.versioning),
+            ),
+        );
+        return {
+            name,
+            observed,
+            status:
+                observed === 'unknown' ||
+                expected.size !== 1 ||
+                sources.some((s) => s.partial)
+                    ? 'unknown'
+                    : expected.has(observed)
+                      ? 'match'
+                      : 'drift',
+        };
+    });
+}

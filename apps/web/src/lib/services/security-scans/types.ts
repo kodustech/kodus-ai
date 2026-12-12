@@ -81,6 +81,29 @@ export type SecurityScan = {
     /** The model picked for this scan; the Deep scan routing's when unset. */
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    contextProfile?: string;
+    applicationReport?: {
+        partial: boolean;
+        catalog: boolean;
+        buckets: { name: string; observed: string; status: string }[];
+        sources: {
+            repository: { fullName: string; revision: string };
+            partial: boolean;
+            packages: {
+                name: string;
+                version: string;
+                path: string;
+                parent: string;
+                advisories: string[];
+            }[];
+            resources: {
+                kind: string;
+                name: string;
+                path: string;
+                versioning?: string;
+            }[];
+        }[];
+    };
     contractReport?: {
         partial: boolean;
         repositoriesReviewed?: number;
@@ -105,6 +128,7 @@ export type StartSecurityScanPayload = {
     mode?: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    contextProfile?: string;
 } & SecurityScanBudget;
 
 export type ScanCadence = "daily" | "weekly";
@@ -118,6 +142,7 @@ export type SecurityScanSchedule = {
     mode: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    contextProfile?: string;
     enabled: boolean;
     nextRunAt: string;
     lastRunAt?: string;
@@ -132,6 +157,7 @@ export type SaveScanSchedulePayload = {
     mode?: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    contextProfile?: string;
     enabled?: boolean;
 } & SecurityScanBudget;
 

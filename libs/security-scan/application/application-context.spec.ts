@@ -1,0 +1,109 @@
+import { STSClient } from '@aws-sdk/client-sts';
+import { S3Client } from '@aws-sdk/client-s3';
+import { readContext, buildReport } from './application-context';
+import type { SecurityScanRecord } from '../domain/security-scan.types';
+import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
+
+const repository = {
+    id: 'id',
+    host: 'github.com',
+    platform: 'GITHUB',
+    fullName: 'example/service',
+};
+const scan = {
+    organizationId: 'org',
+    teamId: 'team',
+    requestedBy: { userId: 'user' },
+    repository,
+    contextProfile: 'dev',
+} as SecurityScanRecord;
+
+it('only reads regular Git blobs and propagates cancellation', async () => {
+    const body = 'FROM node:24';
+    const hash = 'a'.repeat(40);
+    const run = jest
+        .fn()
+        .mockResolvedValueOnce({ exitCode: 0, stdout: hash })
+        .mockResolvedValueOnce({
+            exitCode: 0,
+            stdout:
+                '100644 blob ' +
+                hash +
+                '  ' +
+                body.length +
+                '\tDockerfile\0' +
+                '120000 blob ' +
+                hash +
+                '  20\tfoo.tf\0',
+        })
+        .mockResolvedValueOnce({
+            exitCode: 0,
+            stdout: Buffer.from(body).toString('base64'),
+        });
+    const sandbox = { repoDir: '/repo', run } as unknown as SandboxInstance;
+    const output = await readContext(sandbox, repository);
+    expect(output.resources).toEqual([
+        { path: 'Dockerfile', name: 'node:24', kind: 'image' },
+    ]);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(output.partial).toBe(true);
+    await expect(
+        buildReport(
+            { ...scan, contextProfile: 'repository' },
+            [output],
+            false,
+            AbortSignal.abort(),
+        ),
+    ).rejects.toThrow();
+});
+it('uses temporary credentials and marks denied S3 reads unknown', async () => {
+    const old = process.env.DEEP_SCAN_AWS_PROFILES;
+    const sts = jest
+        .spyOn(STSClient.prototype, 'send')
+        .mockImplementation(async () => ({
+            Credentials: {
+                AccessKeyId: 'key',
+                SecretAccessKey: 'secret',
+                SessionToken: 'token',
+            },
+        }));
+    const s3 = jest
+        .spyOn(S3Client.prototype, 'send')
+        .mockImplementationOnce(async () => ({ Status: 'Enabled' }))
+        .mockImplementationOnce(async () => {
+            throw Error('denied');
+        });
+    try {
+        process.env.DEEP_SCAN_AWS_PROFILES = JSON.stringify([
+            {
+                organizationId: 'org',
+                teamId: 'team',
+                repositoryId: 'id',
+                host: 'github.com',
+                platform: 'GITHUB',
+                name: 'dev',
+                roleArn: 'arn:aws:iam::123456789012:role/demo',
+                externalId: 'tenant-specific-id',
+                region: 'us-east-1',
+                buckets: ['first', 'second'],
+            },
+        ]);
+        const result = await buildReport(scan, [], false);
+        expect(sts.mock.calls[0][0]).toMatchObject({
+            input: { ExternalId: 'tenant-specific-id', DurationSeconds: 900 },
+        });
+        expect(s3.mock.calls[0][0]).toMatchObject({
+            input: { Bucket: 'first', ExpectedBucketOwner: '123456789012' },
+        });
+        expect(result.buckets).toMatchObject([
+            { observed: 'Enabled', status: 'unknown' },
+            { observed: 'unknown', status: 'unknown' },
+        ]);
+        expect(result.partial).toBe(true);
+        expect(JSON.stringify(result)).not.toContain('secret');
+    } finally {
+        jest.restoreAllMocks();
+        if (old === undefined) delete process.env.DEEP_SCAN_AWS_PROFILES;
+        else process.env.DEEP_SCAN_AWS_PROFILES = old;
+    }
+});

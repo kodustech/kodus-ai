@@ -39,6 +39,7 @@ import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { extractRejectionMessage } from "src/core/utils/extract-error-message";
 import { hasPermission } from "src/core/utils/permission-map";
 
+import { ContextOptions } from "../../../deep-scan/_components/application-context";
 import { IncludeLinkedRepositories } from "../../../deep-scan/_components/include-linked-repositories";
 import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
 import { useScanModels } from "../../../deep-scan/_components/use-scan-models";
@@ -107,6 +108,7 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
 
     const [repositoryId, setRepositoryId] = useState("");
     const [mode, setMode] = useState<SecurityScanMode>("incremental");
+    const [contextProfile, setContextProfile] = useState("");
     const [includeLinkedRepositories, setIncludeLinkedRepositories] =
         useState(false);
     const [modelId, setModelId] = useState(ROUTING_MODEL);
@@ -145,6 +147,7 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                 repositoryId,
                 mode,
                 includeLinkedRepositories,
+                contextProfile: contextProfile || undefined,
                 ...(modelId === ROUTING_MODEL ? {} : { modelId }),
                 ...(limitValue === undefined
                     ? {}
@@ -241,6 +244,11 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                             )}
                     </FormControl.Root>
 
+                    <ContextOptions
+                        value={contextProfile}
+                        change={setContextProfile}
+                        disabled={submitting}
+                    />
                     <IncludeLinkedRepositories
                         checked={includeLinkedRepositories}
                         disabled={submitting}

@@ -1,0 +1,126 @@
+import { inventory, compareBuckets } from './application-report';
+import { checkProfile } from './cloud-profile';
+
+const repo = {
+    id: '1',
+    platform: 'GITHUB',
+    host: 'github.com',
+    fullName: 'example/app',
+    revision: 'a'.repeat(40),
+};
+it('traces a transitive advisory and correlates S3 across two repositories', () => {
+    const app = inventory(
+        repo,
+        new Map([
+            [
+                'package-lock.json',
+                JSON.stringify({
+                    packages: {
+                        '': { dependencies: { a: '1' } },
+                        'node_modules/a': {
+                            version: '1.0.0',
+                            dependencies: { b: '2' },
+                        },
+                        'node_modules/b': { version: '2.0.0' },
+                    },
+                }),
+            ],
+            ['Dockerfile', 'FROM node:24'],
+            [
+                'service.yaml',
+                'apiVersion: v1\nkind: Service\nmetadata:\n  name: app',
+            ],
+            ['Chart.yaml', 'name: example'],
+        ]),
+        new Map([['b@2.0.0', ['TEST-1']]]),
+    );
+    expect(app.packages).toMatchObject([
+        { parent: 'root', name: 'a' },
+        { parent: 'a@1.0.0', name: 'b', advisories: ['TEST-1'] },
+    ]);
+    expect(app.resources.map((r) => r.kind)).toEqual([
+        'image',
+        'Service',
+        'Helm',
+    ]);
+    const infra = inventory(
+        { ...repo, id: '2', fullName: 'example/infra' },
+        new Map([
+            [
+                'main.tf',
+                `
+resource "aws_s3_bucket" "example" { bucket = "example-bucket" }
+resource "aws_s3_bucket_versioning" "version" {
+ bucket = aws_s3_bucket.example.id
+ versioning_configuration { status = "Enabled" }
+}`,
+            ],
+        ]),
+        new Map(),
+    );
+    expect(infra.partial).toBe(false);
+    for (const [observed, status] of [
+        ['Enabled', 'match'],
+        ['Suspended', 'drift'],
+        ['unknown', 'unknown'],
+    ]) {
+        expect(
+            compareBuckets(
+                [app, infra],
+                new Map([
+                    ['example-bucket', observed],
+                    ['other', 'Disabled'],
+                ]),
+            ),
+        ).toMatchObject([{ status }, { status: 'unknown' }]);
+    }
+});
+it('reports broken input without discarding other evidence', () => {
+    const s = inventory(
+        repo,
+        new Map([
+            ['broken.tf', 'resource {'],
+            [
+                'pnpm-lock.yaml',
+                'importers:\n  .:\n    dependencies:\n      lib: {version: 1.0.0}\nsnapshots:\n  lib@1.0.0: {}',
+            ],
+        ]),
+        new Map(),
+    );
+    expect(s.partial).toBe(true);
+    expect(s.packages[0]).toMatchObject({
+        parent: 'root',
+        name: 'lib',
+        version: '1.0.0',
+    });
+});
+it('requires a unique profile bound to the exact team and repository', () => {
+    const org = { organizationId: 'o', teamId: 't' };
+    const previous = process.env.DEEP_SCAN_AWS_PROFILES;
+    try {
+        process.env.DEEP_SCAN_AWS_PROFILES = JSON.stringify([
+            {
+                ...org,
+                repositoryId: repo.id,
+                host: repo.host,
+                platform: repo.platform,
+                name: 'dev',
+                roleArn: 'arn:aws:iam::123456789012:role/test',
+                externalId: 'test-external-id',
+                region: 'us-east-1',
+                buckets: ['demo'],
+            },
+        ]);
+        expect(checkProfile('dev', org, repo, 'u')?.name).toBe('dev');
+        expect(() =>
+            checkProfile('dev', { ...org, teamId: 'other' }, repo, 'u'),
+        ).toThrow();
+        expect(() =>
+            checkProfile('dev', org, { ...repo, host: 'other' }, 'u'),
+        ).toThrow();
+        expect(() => checkProfile('dev', org, repo, undefined)).toThrow();
+    } finally {
+        if (previous === undefined) delete process.env.DEEP_SCAN_AWS_PROFILES;
+        else process.env.DEEP_SCAN_AWS_PROFILES = previous;
+    }
+});

@@ -186,3 +186,26 @@ describe('linked evidence after a permission change', () => {
         ).rejects.toThrow('Security scan not found');
     });
 });
+
+it('withholds joint application evidence after access to a linked source is revoked', async () => {
+    const { scans, useCase } = setup();
+    const applicationReport = {
+        sources: [{ repository }, { repository: { ...repository, id: '456' } }],
+    };
+    const record = {
+        organizationId: 'org',
+        repository,
+        contextProfile: 'repository',
+        applicationReport,
+    };
+    scans.findById.mockResolvedValue(record);
+    expect(
+        (await useCase.get('org', id, undefined, null)).applicationReport,
+    ).toBe(applicationReport);
+    expect(
+        (await useCase.get('org', id, ['123'], null)).applicationReport,
+    ).toBeUndefined();
+    expect(
+        (await useCase.get('org', id, undefined, ['123'])).applicationReport,
+    ).toBeUndefined();
+});

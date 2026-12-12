@@ -86,7 +86,8 @@ export class GetSecurityScansUseCase {
             scope,
             Number.isFinite(limit) ? Math.min(Math.max(limit, 1), 100) : 20,
         );
-        if (!records.some((r) => r.contractReport)) return records;
+        if (!records.some((r) => r.contractReport || r.applicationReport))
+            return records;
         const issues = await this.repositoryScope(
             organizationId,
             issueRepositoryIds ?? undefined,
@@ -115,7 +116,7 @@ export class GetSecurityScansUseCase {
         ) {
             throw new NotFoundException('Security scan not found.');
         }
-        if (!scan.contractReport) return scan;
+        if (!scan.contractReport && !scan.applicationReport) return scan;
         const issues = await this.repositoryScope(
             organizationId,
             issueRepositoryIds ?? undefined,
@@ -129,7 +130,7 @@ export class GetSecurityScansUseCase {
         issues: ScanRepositoryKey[] | undefined,
     ) {
         const report = scan.contractReport;
-        if (!report) return scan;
+
         // Each scope as a set of identities: one lookup per finding side.
         const keyOf = (r: { id: string; platform: string; host: string }) =>
             JSON.stringify([r.platform, r.host, r.id]);
@@ -138,6 +139,19 @@ export class GetSecurityScansUseCase {
             .map((allowed) => new Set(allowed.map(keyOf)));
         const visible = (repo: ScanRepositoryKey) =>
             allowedSets.every((allowed) => allowed.has(keyOf(repo)));
+        if (
+            scan.applicationReport &&
+            (!visible(scan.repository) ||
+                scan.applicationReport.sources.some(
+                    (s) => !visible(s.repository),
+                ) ||
+                (scan.contextProfile !== 'repository' &&
+                    (scope !== undefined || issues !== undefined)))
+        ) {
+            const { applicationReport: _hidden, ...rest } = scan;
+            scan = rest;
+        }
+        if (!report) return scan;
         if (!visible(scan.repository)) {
             const { contractReport: _contractReport, ...rest } = scan;
             return rest;

@@ -495,3 +495,18 @@ describe('SecurityScanSchedulesUseCase', () => {
         expect(got.map((s) => s.uuid)).toEqual(['sch-1', 'sch-2']);
     });
 });
+
+it('starts application context only for an opted-in schedule with its owner', async () => {
+    const { useCase, schedules, start } = setup();
+    const createdBy = { userId: 'owner' };
+    schedules.findDue.mockResolvedValue([
+        schedule({ contextProfile: 'dev', createdBy }),
+    ]);
+    expect(await useCase.runDue(now)).toBe(1);
+    expect(start.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+            contextProfile: 'dev',
+            requestedBy: createdBy,
+        }),
+    );
+});

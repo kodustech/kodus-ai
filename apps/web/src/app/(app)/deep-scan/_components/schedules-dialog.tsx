@@ -61,6 +61,7 @@ import {
     isNoKnownPriceMessage,
     parseScanLimit,
 } from "../../issues/_components/security-scan/format";
+import { ContextOptions } from "./application-context";
 import { IncludeLinkedRepositories } from "./include-linked-repositories";
 import { useScanModels } from "./use-scan-models";
 
@@ -455,6 +456,9 @@ const Composer = ({
     const [mode, setMode] = useState<SecurityScanMode>(
         schedule?.mode ?? "incremental",
     );
+    const [contextProfile, setContextProfile] = useState(
+        schedule?.contextProfile ?? "",
+    );
     const [includeLinkedRepositories, setIncludeLinkedRepositories] = useState(
         schedule?.includeLinkedRepositories ?? false,
     );
@@ -496,6 +500,7 @@ const Composer = ({
                     : { maxUsd: limit }),
                 mode,
                 includeLinkedRepositories,
+                contextProfile: contextProfile || "",
                 ...(modelId === ROUTING_MODEL ? {} : { modelId }),
             });
             await onSaved();
@@ -560,6 +565,11 @@ const Composer = ({
                 </Slot>
             </div>
 
+            <ContextOptions
+                value={contextProfile}
+                change={setContextProfile}
+                disabled={saving}
+            />
             <IncludeLinkedRepositories
                 checked={includeLinkedRepositories}
                 disabled={saving}

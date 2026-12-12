@@ -28,6 +28,7 @@ import {
     IsOptional,
     IsPositive,
     IsString,
+    Matches,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -111,6 +112,9 @@ export class StartSecurityScanDto {
     @IsOptional()
     @IsBoolean()
     includeLinkedRepositories?: boolean;
+    @IsOptional()
+    @Matches(/^[a-zA-Z0-9_-]{0,48}$/)
+    contextProfile?: string;
 }
 
 export class SaveSecurityScanScheduleDto {
@@ -163,6 +167,9 @@ export class SaveSecurityScanScheduleDto {
     @IsOptional()
     @IsBoolean()
     includeLinkedRepositories?: boolean;
+    @IsOptional()
+    @Matches(/^[a-zA-Z0-9_-]{0,48}$/)
+    contextProfile?: string;
 
     @ApiPropertyOptional({
         description:
@@ -293,6 +300,7 @@ export class SecurityScansController {
             mode: body.mode,
             modelId: body.modelId,
             includeLinkedRepositories: body.includeLinkedRepositories,
+            contextProfile: body.contextProfile,
         });
     }
 
@@ -363,6 +371,7 @@ export class SecurityScansController {
             mode: body.mode,
             modelId: body.modelId,
             includeLinkedRepositories: body.includeLinkedRepositories,
+            contextProfile: body.contextProfile,
             enabled: body.enabled,
             requestedBy: {
                 userId: this.request.user?.uuid,
@@ -453,7 +462,11 @@ export class SecurityScansController {
             scanId: id,
         });
         // A mutation response must not reveal joint evidence under a write grant.
-        const { contractReport: _contractReport, ...record } = cancelled;
+        const {
+            applicationReport: _applicationReport,
+            contractReport: _contractReport,
+            ...record
+        } = cancelled;
         return record;
     }
 

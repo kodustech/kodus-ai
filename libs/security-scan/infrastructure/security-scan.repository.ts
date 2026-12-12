@@ -443,7 +443,12 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             })
             // The plan and the per-unit progress can be large; the list does
             // not show them.
-            .select({ units: 0, progress: 0, reported: 0 })
+            .select({
+                units: 0,
+                progress: 0,
+                reported: 0,
+                applicationReport: 0,
+            })
             .sort({ createdAt: -1 })
             .limit(limit)
             .exec();
@@ -554,6 +559,8 @@ function toRecord(doc: any): SecurityScanRecord {
         ...(o.mode ? { mode: o.mode } : {}),
         ...(o.scheduleId ? { scheduleId: o.scheduleId } : {}),
         ...(o.includeLinkedRepositories && { includeLinkedRepositories: true }),
+        ...(o.contextProfile && { contextProfile: o.contextProfile }),
+        ...(o.applicationReport && { applicationReport: o.applicationReport }),
         ...(o.contractReport && { contractReport: o.contractReport }),
         requestedBy: o.requestedBy,
         error: o.error,

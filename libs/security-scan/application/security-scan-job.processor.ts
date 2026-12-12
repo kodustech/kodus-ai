@@ -1,3 +1,4 @@
+import { buildReport, readContext } from './application-context';
 import { fingerprintOf, ownFingerprintOf } from '../domain/finding-fingerprint';
 import { Inject, Injectable } from '@nestjs/common';
 
@@ -359,7 +360,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
 
         let linked:
             Awaited<ReturnType<LinkedRabbitContracts['prepare']>> | undefined;
-        if (scan.includeLinkedRepositories) {
+        if (scan.includeLinkedRepositories || scan.contextProfile) {
             if (!this.linkedContracts)
                 throw new ScanFailure('Linked contract review is unavailable.');
             const scope = await this.linkedContracts.scope(scan);
@@ -371,7 +372,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     'The scan owner no longer has access to the selected repository.',
                 );
             }
-            if (!scan.contractReport) {
+            if (scan.includeLinkedRepositories && !scan.contractReport) {
                 linked = await this.linkedContracts.prepare(
                     scan,
                     scope,
@@ -463,16 +464,39 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 };
             }
         }
+        const applicationReport =
+            scan.contextProfile && !scan.applicationReport
+                ? await buildReport(
+                      scan,
+                      [
+                          await readContext(
+                              sandbox,
+                              {
+                                  id: scan.repository.id,
+                                  platform: scan.repository.platform,
+                                  host: scan.repository.host,
+                                  fullName: scan.repository.fullName,
+                              },
+                              signal,
+                          ),
+                          ...(linked?.sources ?? []),
+                      ],
+                      linked?.partial ?? false,
+                      signal,
+                  )
+                : undefined;
         const contractReport =
             linked &&
             (await this.linkedContracts.compare(scan, sandbox, linked, signal));
         if (
             (commitSha && commitSha !== scan.commitSha) ||
             stalePlan ||
+            applicationReport ||
             contractReport
         ) {
             await this.ownedUpdate(scan, jobId, {
                 ...(commitSha ? { commitSha } : {}),
+                ...(applicationReport && { applicationReport }),
                 ...(contractReport && { contractReport }),
                 ...(stalePlan
                     ? {

@@ -1,0 +1,35 @@
+# Application context in DeepScan
+
+In the dashboard, enable **Include dependencies and infrastructure** on a run or schedule. Leave the environment blank for repository analysis only. To include linked repositories, also enable linked RabbitMQ review. Open **Application context** on the DeepScan page after the run completes. Each source shows its revision, dependency links and a CycloneDX 1.5 download. Shared versions are grouped across repositories.
+
+Existing schedules keep their current behavior. The API accepts `contextProfile` on starts and schedule saves. Use `repository` for repository analysis, a configured environment name for AWS, or an empty string to disable context on an existing schedule. Omission on a schedule edit preserves the stored selection.
+
+## Coverage
+
+- npm package-lock v2/v3 and pnpm lockfiles with importers and snapshots. The graph includes development dependencies. Peer contexts and workspace importers are collapsed, and unresolved links can leave the inventory incomplete. The SBOM represents lockfile evidence, not installed or deployed packages.
+- The worker accepts an optional local exact-version advisory index in `DEEP_SCAN_NPM_ADVISORIES`, e.g. `{"example-package@1.2.3":["EXAMPLE-001"]}`. Operators supply and refresh the index from published advisories. The worker shows up to eight IDs per package and sends no package names to an external service. Without this index the report explicitly shows that advisory checking is unavailable.
+- Terraform resource labels, Dockerfile base images, Kubernetes manifest identities and Helm Chart.yaml names. Templates are not rendered. No infrastructure tools or installation scripts run during collection.
+- Each checkout allows 60 matching files, 4 MB of input, 1,500 dependency links and 300 declarations. Limits, unreadable inputs and ambiguous comparisons mark coverage partial. The context step is independent of LLM spend and reads the current checkout even in incremental mode.
+
+## Optional AWS environments
+
+Configure the same JSON array in `DEEP_SCAN_AWS_PROFILES` on the API and worker. Replace every example value. Use a distinct external ID per organization. Keep the configuration out of repositories and frontend bundles.
+
+```json
+[{
+  "name": "staging",
+  "organizationId": "organization-uuid",
+  "teamId": "team-uuid",
+  "platform": "GITHUB",
+  "host": "github.com",
+  "repositoryId": "123",
+  "region": "us-east-1",
+  "roleArn": "arn:aws:iam::123456789012:role/DeepScanRead",
+  "externalId": "replace-with-unique-tenant-id",
+  "buckets": ["example-staging"]
+}]
+```
+
+Use the exact platform, host and ID recorded on the scan. The worker identity needs permission to assume the configured role. Restrict the target role to that identity and external ID, with only `s3:GetBucketVersioning` for the listed buckets. Sessions last 15 minutes. The worker checks the expected owner against the role account. No bucket discovery, object reads or writes are needed.
+
+Only configured buckets (up to 20 per profile) are read. Versioning comparisons require a literal bucket name or a same-file reference to a named Terraform bucket and an explicit Enabled or Suspended status. Missing evidence, denied reads and conflicts yield unknown. Cloud reports require organization-wide scan and issue read access. Repository-only reports require both permissions on every included source.

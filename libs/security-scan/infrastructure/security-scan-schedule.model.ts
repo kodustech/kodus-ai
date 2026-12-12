@@ -33,6 +33,8 @@ export class SecurityScanScheduleModel extends CoreDocument {
 
     @Prop({ type: Boolean })
     public includeLinkedRepositories?: boolean;
+    @Prop({ type: String })
+    public contextProfile?: string;
 
     @Prop({ type: Boolean, default: true })
     public enabled: boolean;

@@ -17,6 +17,7 @@ export type SecurityScanScheduleSettings = Pick<
     | 'mode'
     | 'modelId'
     | 'teamId'
+    | 'contextProfile'
     | 'includeLinkedRepositories'
 > & {
     /**
@@ -114,6 +115,9 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                                 id: repository.id,
                             },
                             teamId: settings.teamId,
+                            ...(settings.contextProfile !== undefined && {
+                                contextProfile: settings.contextProfile,
+                            }),
                             cadence: settings.cadence,
                             budget: settings.budget,
                             mode: settings.mode,
@@ -283,6 +287,7 @@ function toSchedule(doc: any): SecurityScanSchedule {
         budget: doc.budget ?? {},
         mode: doc.mode ?? 'incremental',
         ...(doc.modelId ? { modelId: doc.modelId } : {}),
+        ...(doc.contextProfile && { contextProfile: doc.contextProfile }),
         ...(doc.includeLinkedRepositories && {
             includeLinkedRepositories: true,
         }),

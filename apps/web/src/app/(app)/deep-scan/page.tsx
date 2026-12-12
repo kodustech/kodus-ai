@@ -17,6 +17,7 @@ import { safeArray } from "src/core/utils/safe-array";
 import { IssueDetailsRightSheet } from "../issues/_components/issue-details-right-sheet";
 import { RunSecurityScanButton } from "../issues/_components/security-scan/run-security-scan-dialog";
 import { useRefreshIssuesAsScansProgress } from "../issues/_components/security-scan/use-refresh-issues-as-scans-progress";
+import { ApplicationResults } from "./_components/application-context";
 import {
     FindingsList,
     selectShownFindings,
@@ -193,6 +194,7 @@ export default function DeepScanPage() {
                     onStatusChange={setStatus}
                     severity={severity}
                 />
+                <ApplicationResults scans={scans} />
                 <LinkedContractFindings
                     scans={allScans}
                     selection={selectedRepository}
