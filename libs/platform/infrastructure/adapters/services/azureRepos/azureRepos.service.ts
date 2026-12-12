@@ -6311,6 +6311,7 @@ export class AzureReposService implements Omit<
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
         prNumber: number;
+        includeLabels?: boolean;
     }): Promise<PullRequest | null> {
         const { organizationAndTeamData, repository, prNumber } = params;
 
@@ -6356,6 +6357,27 @@ export class AzureReposService implements Omit<
                 organizationAndTeamData,
             );
 
+            if (params.includeLabels) {
+                try {
+                    pr.labels =
+                        await this.azureReposRequestHelper.getPullRequestLabels(
+                            {
+                                orgName: authDetails.orgName,
+                                token: authDetails.token,
+                                projectId,
+                                repositoryId: repository.id,
+                                prId: prNumber,
+                            },
+                        );
+                } catch {
+                    // Keep the snapshot usable, with labels unknown.
+                    this.logger.warn({
+                        message: 'Could not read Azure pull request labels',
+                        context: this.getPullRequest.name,
+                        metadata: { repositoryId: repository.id, prNumber },
+                    });
+                }
+            }
             return pr;
         } catch (error) {
             this.logger.error({

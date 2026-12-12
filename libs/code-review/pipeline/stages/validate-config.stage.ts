@@ -66,7 +66,10 @@ import {
     ultraTrioRefusalMessage,
     ULTRA_REFUSAL_NOT_POSTED,
 } from '@libs/ee/ultra-review/ultra-review-messages';
-import { unknownCustomAgentReply } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
+import {
+    customAgentCandidates,
+    unknownCustomAgentReply,
+} from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 import {
     CUSTOM_AGENTS_BETA_REQUIRED,
     CUSTOM_AGENTS_PLAN_REQUIRED,
@@ -242,6 +245,43 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                             cadenceResult.automaticReviewStatus;
                     }
                 });
+            }
+
+            // Azure webhooks omit labels. Read them after plan and cadence
+            // checks, before risk routing and agent selection share this PR.
+            if (
+                context.platformType === PlatformType.AZURE_REPOS &&
+                context.origin !== 'cli' &&
+                !context.onlyCustomAgent &&
+                customAgentCandidates(
+                    context.codeReviewConfig.customAgents,
+                ).some((agent) =>
+                    agent.prConditions?.some(
+                        (condition) => condition.field === 'label',
+                    ),
+                )
+            ) {
+                try {
+                    const live =
+                        await this.codeManagementService.getPullRequest({
+                            organizationAndTeamData:
+                                context.organizationAndTeamData,
+                            repository: context.repository,
+                            prNumber: context.pullRequest.number,
+                            includeLabels: true,
+                        });
+                    if (live?.labels) {
+                        context = this.updateContext(context, (draft) => {
+                            draft.pullRequest.tags = live.labels;
+                        });
+                    }
+                } catch {
+                    this.logger.warn({
+                        message:
+                            'Could not refresh Azure labels for custom agents',
+                        context: this.stageName,
+                    });
+                }
             }
 
             return this.updateContext(context, (draft) => {

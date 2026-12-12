@@ -15,7 +15,10 @@ import { PullRequestReviewState } from '@libs/platform/domain/platformIntegratio
  */
 describe('AzureReposService.getPullRequestByNumber — body/description normalization (issue #1045)', () => {
     let service: AzureReposService;
-    let azureReposRequestHelper: { getPullRequestDetails: jest.Mock };
+    let azureReposRequestHelper: {
+        getPullRequestLabels: jest.Mock;
+        getPullRequestDetails: jest.Mock;
+    };
 
     const stubRepository = {
         id: 'repo-uuid-123',
@@ -31,6 +34,7 @@ describe('AzureReposService.getPullRequestByNumber — body/description normaliz
     beforeEach(() => {
         azureReposRequestHelper = {
             getPullRequestDetails: jest.fn(),
+            getPullRequestLabels: jest.fn(),
         };
 
         service = new AzureReposService(
@@ -164,6 +168,35 @@ describe('AzureReposService.getPullRequestByNumber — body/description normaliz
         expect(result?.base?.sha).toBe('target-commit');
         // The ref keeps its existing shape (the `refs/heads/` prefix stripped).
         expect(result?.head?.ref).toBe('feature/anchors');
+    });
+
+    it('keeps the PR snapshot usable when Azure labels are unavailable', async () => {
+        azureReposRequestHelper.getPullRequestDetails.mockResolvedValue({
+            pullRequestId: 248,
+            title: 'Change',
+            repository: stubRepository,
+        });
+        azureReposRequestHelper.getPullRequestLabels
+            .mockResolvedValueOnce(['bug'])
+            .mockRejectedValueOnce(new Error('Unavailable'));
+        const params = {
+            organizationAndTeamData: stubOrg,
+            repository: stubRepository,
+            prNumber: 248,
+        };
+        await service.getPullRequest(params);
+        expect(
+            azureReposRequestHelper.getPullRequestLabels,
+        ).not.toHaveBeenCalled();
+        await expect(
+            service.getPullRequest({ ...params, includeLabels: true }),
+        ).resolves.toMatchObject({ labels: ['bug'] });
+        const snapshot = await service.getPullRequest({
+            ...params,
+            includeLabels: true,
+        });
+        expect(snapshot?.title).toBe('Change');
+        expect(snapshot?.labels).toBeUndefined();
     });
 
     it('normalizes a missing source commit to an empty sha, not an invented one', async () => {

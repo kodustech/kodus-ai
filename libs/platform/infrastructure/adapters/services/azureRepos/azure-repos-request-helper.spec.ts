@@ -406,3 +406,25 @@ describe('AzureReposRequestHelper.getRepositoryContentFile — branch or tag', (
         expect(axiosInstance.get).toHaveBeenCalledTimes(1);
     });
 });
+
+it('reads Azure label names from the separate PR labels endpoint', async () => {
+    const helper = new AzureReposRequestHelper();
+    const get = jest
+        .fn()
+        .mockResolvedValue({
+            data: { count: 2, value: [{ name: 'bug' }, { name: 'urgent' }] },
+        });
+    jest.spyOn(helper as any, 'azureRequest').mockResolvedValue({ get });
+    await expect(
+        helper.getPullRequestLabels({
+            orgName: 'org',
+            token: 'token',
+            projectId: 'project',
+            repositoryId: 'repo',
+            prId: 248,
+        }),
+    ).resolves.toEqual(['bug', 'urgent']);
+    expect(get).toHaveBeenCalledWith(
+        '/project/_apis/git/repositories/repo/pullRequests/248/labels?api-version=7.1',
+    );
+});

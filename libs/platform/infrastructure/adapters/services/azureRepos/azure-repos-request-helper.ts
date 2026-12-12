@@ -143,6 +143,20 @@ export class AzureReposRequestHelper {
         return data?.value;
     }
 
+    async getPullRequestLabels(params: {
+        orgName: string;
+        token: string;
+        projectId: string;
+        repositoryId: string;
+        prId: number;
+    }): Promise<string[]> {
+        const instance = await this.azureRequest(params);
+        const { data } = await instance.get(
+            `/${params.projectId}/_apis/git/repositories/${params.repositoryId}/pullRequests/${params.prId}/labels?api-version=7.1`,
+        );
+        return data.value.map((label: { name: string }) => label.name);
+    }
+
     async getPullRequestDetails(params: {
         orgName: string;
         token: string;

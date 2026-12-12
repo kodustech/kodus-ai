@@ -382,6 +382,50 @@ describe('customAgentsService', () => {
         ]);
     });
 
+    it.each(['disable', 'update'])(
+        '%s preserves the conditions of other agents at the same level (#2974)',
+        async (command) => {
+            const current = config();
+            const sibling = agent({
+                id: 'triage',
+                name: 'Triage',
+                prConditions: [
+                    { field: 'label', operator: 'is-one-of', values: ['bug'] },
+                ],
+            });
+            current.configValue.configs!.customAgents!.value!.push(sibling);
+            api.getCodeReviewConfig
+                .mockReset()
+                .mockResolvedValueOnce(current)
+                .mockResolvedValue(saved(current));
+
+            if (command === 'disable') {
+                await customAgentsService.setEnabled('security', false, {});
+            } else {
+                await customAgentsService.update(
+                    'security',
+                    { instructions: 'Review authentication.' },
+                    {},
+                );
+            }
+
+            expect(
+                api.save.mock.calls[0][1].configValue.customAgents,
+            ).toContainEqual(
+                expect.objectContaining({
+                    id: 'triage',
+                    prConditions: [
+                        {
+                            field: 'label',
+                            operator: 'is-one-of',
+                            values: ['bug'],
+                        },
+                    ],
+                }),
+            );
+        },
+    );
+
     it('turns an agent off', async () => {
         await customAgentsService.setEnabled('security', false, {});
 
