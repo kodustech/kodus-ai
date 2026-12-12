@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { calculateBackoffIntervalExact } from '@libs/common/utils/polling/exponential-backoff';
+import { NO_RATIONALE_FROM_MODEL } from '@libs/code-review/domain/approval/assess-policy-eligibility';
 import { usesNamedApprovalPolicies } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { REVIEW_SETTINGS_HOLD_REASON } from '@libs/code-review/domain/approval/unavailable-review-settings';
 import { createLogger } from '@libs/core/log/logger';
@@ -225,7 +226,11 @@ const riskHoldCleared = (
 function withRationalePresence<T>(value: T): T {
     return JSON.parse(
         JSON.stringify(value ?? null, (key, v) =>
-            key === 'rationale' ? Boolean(v) || undefined : v,
+            key === 'rationale'
+                ? v === NO_RATIONALE_FROM_MODEL
+                    ? 'none'
+                    : Boolean(v) || undefined
+                : v,
         ),
     );
 }

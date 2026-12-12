@@ -1,3 +1,4 @@
+import { NO_RATIONALE_FROM_MODEL } from '@libs/code-review/domain/approval/assess-policy-eligibility';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
@@ -1648,6 +1649,24 @@ describe('recordRecheck (#2948)', () => {
         const r = await run(at('sha-1', 'A'), at('sha-2', 'B'));
         expect(r.updates).toBe(1);
         expect(r.stored.rationale).toBe('B');
+    });
+
+    it('a real justification replaces the "no justification" placeholder', async () => {
+        const r = await run(
+            decisionWith(NO_RATIONALE_FROM_MODEL),
+            decisionWith('No Jira ticket is linked.'),
+        );
+        expect(r.updates).toBe(1);
+        expect(r.stored.rationale).toBe('No Jira ticket is linked.');
+    });
+
+    it('the placeholder replacing a real justification is written too', async () => {
+        const r = await run(
+            decisionWith('No Jira ticket is linked.'),
+            decisionWith(NO_RATIONALE_FROM_MODEL),
+        );
+        expect(r.updates).toBe(1);
+        expect(r.stored.rationale).toBe(NO_RATIONALE_FROM_MODEL);
     });
 
     it('a justification that appears after a failed call is written', async () => {
