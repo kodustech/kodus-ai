@@ -139,7 +139,7 @@ export default function DeepScanPage() {
                 scans.some(
                     (scan) => scan.analyses?.includes("code") !== false,
                 )));
-    const repositoryFilter = repositories.length > 0 && (
+    const repositoryPicker = repositories.length > 0 && (
         <RepositoryCombobox
             options={repositories}
             value={selectedRepository}
@@ -196,7 +196,7 @@ export default function DeepScanPage() {
                 {view === "overview" && (
                     <ScanStatusBanner scans={scans} filtered={!!repositoryId} />
                 )}
-                {!showCode && repositoryFilter}
+                {!showCode && repositoryPicker}
                 {showCode && (
                     <>
                         <SeveritySummary
@@ -209,7 +209,7 @@ export default function DeepScanPage() {
                         />
 
                         <FindingsList
-                            repositoryFilter={repositoryFilter}
+                            repositoryFilter={repositoryPicker}
                             findings={findings}
                             shown={shown}
                             loading={isLoading}
