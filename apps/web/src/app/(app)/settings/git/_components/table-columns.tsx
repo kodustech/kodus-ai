@@ -16,8 +16,11 @@ import { magicModal } from "@components/ui/magic-modal";
 import { toast } from "@components/ui/toaster/use-toast";
 import { useReactQueryInvalidateQueries } from "@hooks/use-invalidate-queries";
 import { createOrUpdateRepositories } from "@services/codeManagement/fetch";
-import type { Repository } from "@services/codeManagement/types";
 import { INTEGRATION_CONFIG } from "@services/integrations/integrationConfig";
+import {
+    getIntegrationConfig,
+    type RepositoryRow,
+} from "@services/integrations/integrationConfig/fetch";
 import { PARAMETERS_PATHS } from "@services/parameters";
 import { updateCodeReviewParameterRepositories } from "@services/parameters/fetch";
 import { ParametersConfigKey } from "@services/parameters/types";
@@ -30,7 +33,23 @@ import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side"
 
 import { DeleteModal } from "./_modals/remove-repository-modal";
 
-export const columns: DataTableColumnDef<Repository>[] = [
+// Replace takes the complete selection, even when only one search hit is visible.
+export function remainingRepositories<
+    T extends { id: string; connectionId?: string },
+>(all: T[], target: { id: string; connectionId?: string }) {
+    const remaining = all.filter((r) => r.id !== target.id);
+    if (
+        !remaining.length ||
+        remaining.length !== all.length - 1 ||
+        all.some((r) => r.connectionId !== target.connectionId)
+    ) {
+        throw new Error("Repository selection changed. Reload and try again.");
+    }
+    return remaining;
+}
+export const createColumns = (
+    repositoryCount: number,
+): DataTableColumnDef<RepositoryRow>[] => [
     {
         id: "name",
         header: ({ column }) => (
@@ -54,7 +73,7 @@ export const columns: DataTableColumnDef<Repository>[] = [
         id: "actions",
         meta: { align: "right" },
 
-        cell: ({ row, table }) => {
+        cell: function RepositoryActions({ row }) {
             const router = useRouter();
             const { teamId } = useSelectedTeamId();
             const { generateQueryKey, resetQueries, invalidateQueries } =
@@ -65,15 +84,15 @@ export const columns: DataTableColumnDef<Repository>[] = [
             );
 
             const saveSelectedRepositoriesAction = async () => {
-                const repositoriesWithoutThisOne = table
-                    .getRowModel()
-                    .rows.map((r) => r.original)
-                    .filter((r) => r.id !== row.original.id);
-
-                // The connection's own list: with several, the save names it.
-                const { connectionId } = row.original as {
-                    connectionId?: string;
-                };
+                const { connectionId, id } = row.original;
+                const all = await getIntegrationConfig({
+                    teamId,
+                    connectionId,
+                });
+                const repositoriesWithoutThisOne = remainingRepositories(all, {
+                    id,
+                    connectionId,
+                });
                 await createOrUpdateRepositories(
                     repositoriesWithoutThisOne,
                     teamId,
@@ -145,10 +164,7 @@ export const columns: DataTableColumnDef<Repository>[] = [
                     <DropdownMenuContent align="end">
                         <DropdownMenuItem
                             leftIcon={<Trash2Icon />}
-                            disabled={
-                                !canDelete ||
-                                table.getRowModel().rows.length === 1
-                            }
+                            disabled={!canDelete || repositoryCount === 1}
                             className="text-danger"
                             onClick={async () => {
                                 magicModal.show(() => (

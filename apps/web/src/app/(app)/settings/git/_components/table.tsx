@@ -1,15 +1,17 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@components/ui/alert";
 import { DataTable } from "@components/ui/data-table";
 import type { WebhookCreationFailure } from "@services/codeManagement/webhookCreationFailures";
-import type { getIntegrationConfig } from "@services/integrations/integrationConfig/fetch";
+import type { RepositoryRow } from "@services/integrations/integrationConfig/fetch";
+import type { SortingState } from "@tanstack/react-table";
 import { SearchIcon, TriangleAlert } from "lucide-react";
-import type { AwaitedReturnType } from "src/core/types";
 
-import { columns } from "./table-columns";
+import { createColumns } from "./table-columns";
 
+const PAGE_SIZE = 25;
+const firstPage = { pageIndex: 0, pageSize: PAGE_SIZE };
 const SEARCH_THRESHOLD = 5;
 
 export const GitRepositoriesTable = ({
@@ -19,7 +21,7 @@ export const GitRepositoriesTable = ({
     webhookFailuresUnavailable,
     reviewsAllRepositories,
 }: {
-    repositories: AwaitedReturnType<typeof getIntegrationConfig>;
+    repositories: RepositoryRow[];
     platformName: string;
     webhookFailures?: Record<string, WebhookCreationFailure>;
     webhookFailuresUnavailable?: boolean;
@@ -51,15 +53,55 @@ export const GitRepositoriesTable = ({
 
     const showSearch = repositories.length >= SEARCH_THRESHOLD;
     const trimmedQuery = query.trim().toLowerCase();
-    const matchingCount = useMemo(() => {
-        if (!trimmedQuery) return repositories.length;
-        return repositories.filter((repo) =>
-            `${repo.organizationName}/${repo.name}`
-                .toLowerCase()
-                .includes(trimmedQuery),
-        ).length;
-    }, [repositories, trimmedQuery]);
-
+    // The server-rendered input can receive keystrokes before hydration.
+    const captureInitialQuery = useCallback(
+        (input: HTMLInputElement | null) => {
+            if (input) setQuery(input.value);
+        },
+        [],
+    );
+    const [sorting, setSorting] = useState<SortingState>([]);
+    const [pagination, setPagination] = useState(firstPage);
+    const columns = useMemo(
+        () =>
+            createColumns(repositories.length).filter(
+                (column) => !reviewsAllRepositories || column.id !== "actions",
+            ),
+        [repositories.length, reviewsAllRepositories],
+    );
+    const index = useMemo(
+        () =>
+            repositories.map((repo) => ({
+                repo,
+                label: `${repo.organizationName}/${repo.name}`.toLowerCase(),
+            })),
+        [repositories],
+    );
+    const ordered = useMemo(() => {
+        if (!sorting.length) return index;
+        const compare = new Intl.Collator("en", { numeric: true }).compare;
+        const direction = sorting[0].desc ? -1 : 1;
+        return [...index].sort((a, b) => direction * compare(a.label, b.label));
+    }, [index, sorting]);
+    const matches = useMemo(
+        () =>
+            trimmedQuery
+                ? ordered.filter((r) => r.label.includes(trimmedQuery))
+                : ordered,
+        [ordered, trimmedQuery],
+    );
+    const matchingCount = matches.length;
+    const pageIndex = Math.min(
+        pagination.pageIndex,
+        Math.max(0, Math.ceil(matchingCount / PAGE_SIZE) - 1),
+    );
+    const rows = useMemo(
+        () =>
+            matches
+                .slice(pageIndex * PAGE_SIZE, (pageIndex + 1) * PAGE_SIZE)
+                .map((entry) => entry.repo),
+        [matches, pageIndex],
+    );
     const hasAlerts = webhookFailuresUnavailable || withoutWebhook.length > 0;
 
     return (
@@ -126,8 +168,12 @@ export const GitRepositoriesTable = ({
                         <SearchIcon className="text-text-tertiary size-3.5 shrink-0" />
                         <input
                             type="search"
-                            value={query}
-                            onChange={(e) => setQuery(e.target.value)}
+                            ref={captureInitialQuery}
+                            defaultValue={query}
+                            onChange={(e) => {
+                                setQuery(e.target.value);
+                                setPagination(firstPage);
+                            }}
                             placeholder="Find repository"
                             aria-label="Find repository"
                             className="text-text-primary placeholder:text-text-tertiary w-full bg-transparent text-xs outline-none"
@@ -143,17 +189,21 @@ export const GitRepositoriesTable = ({
 
             <div className="[&_tbody_tr:hover]:bg-card-lv2/50 [&_td]:border-card-lv2 [&_th]:bg-card-lv2/40 [&_th]:text-text-tertiary [&_[data-slot=pagination]]:border-card-lv2 [&_[data-slot=pagination]]:border-t [&_[data-slot=pagination]]:px-5 [&_[data-slot=pagination]]:py-3 [&_td]:h-12 [&_th]:h-10 [&_th]:text-xs [&_th]:font-medium [&>div]:gap-0">
                 <DataTable
-                    columns={
-                        reviewsAllRepositories
-                            ? columns.filter(
-                                  (column) => column.id !== "actions",
-                              )
-                            : columns
-                    }
-                    data={repositories}
-                    pageSize={25}
-                    state={{ globalFilter: trimmedQuery }}
-                    onGlobalFilterChange={setQuery}
+                    columns={columns}
+                    data={rows}
+                    pageSize={PAGE_SIZE}
+                    manualPagination
+                    manualSorting
+                    rowCount={matchingCount}
+                    state={{
+                        pagination: { ...pagination, pageIndex },
+                        sorting,
+                    }}
+                    onPaginationChange={setPagination}
+                    onSortingChange={(next) => {
+                        setSorting(next);
+                        setPagination(firstPage);
+                    }}
                     EmptyComponent={
                         <span className="text-text-secondary text-sm">
                             {trimmedQuery

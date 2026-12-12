@@ -7,7 +7,7 @@ import {
     type RepositorySelection,
 } from "@services/codeManagement/repositorySelection";
 import { getWebhookCreationFailures } from "@services/codeManagement/webhookCreationFailures";
-import { getIntegrationConfig } from "@services/integrations/integrationConfig/fetch";
+import { getRepositoryRows } from "@services/integrations/integrationConfig/fetch";
 import { getConnections } from "@services/setup/fetch";
 import { ErrorCard } from "src/core/components/ui/error-card";
 import {
@@ -26,6 +26,7 @@ import { AddConnectionButton } from "./_components/add-connection";
 import { AuthorFilters } from "./_components/author-filters";
 import { GitConnectedProvider } from "./_components/connected-provider";
 import { inBatches } from "./_components/in-batches";
+import { packRepositories } from "./_components/repository-index";
 import { connectionLabel } from "./_constants";
 
 // Ancillary reads fall back, but a session redirect still has to happen.
@@ -46,9 +47,8 @@ export default async function GitSettings() {
     const teamId = await getGlobalSelectedTeamId();
 
     let connectionsResult: Awaited<ReturnType<typeof getConnections>> = [];
-    let connectedRepositories: Awaited<
-        ReturnType<typeof getIntegrationConfig>
-    > = [];
+    let connectedRepositories: Awaited<ReturnType<typeof getRepositoryRows>> =
+        [];
     let autoLicenseAssignmentConfig: Awaited<
         ReturnType<typeof getAutoLicenseAssignmentConfig>
     > = undefined;
@@ -61,7 +61,7 @@ export default async function GitSettings() {
             autoLicenseAssignmentConfig,
         ] = await Promise.all([
             getConnections(teamId),
-            getIntegrationConfig({ teamId }),
+            getRepositoryRows(teamId),
             getAutoLicenseAssignmentConfig().catch(orFallback(undefined)),
         ]);
     } catch (err) {
@@ -139,7 +139,7 @@ export default async function GitSettings() {
     >();
     if (severalConnections) {
         for (const repository of connectedRepositories) {
-            const { connectionId } = repository as { connectionId?: string };
+            const { connectionId } = repository;
             const group = repositoriesByConnection.get(connectionId);
             if (group) group.push(repository);
             else repositoriesByConnection.set(connectionId, [repository]);
@@ -249,9 +249,9 @@ export default async function GitSettings() {
                                             key={connection.connectionId}
                                             connection={connection}
                                             connections={gitConnections}
-                                            repositories={
-                                                connectionRepositories
-                                            }
+                                            repositoryIndex={packRepositories(
+                                                connectionRepositories,
+                                            )}
                                             webhookFailures={
                                                 byConnection[index]?.webhooks
                                                     .failures
@@ -275,7 +275,9 @@ export default async function GitSettings() {
                             <div className="flex flex-col gap-5">
                                 <GitConnectedProvider
                                     connection={gitConnection}
-                                    repositories={connectedRepositories}
+                                    repositoryIndex={packRepositories(
+                                        connectedRepositories,
+                                    )}
                                     webhookFailures={singleWebhooks.failures}
                                     webhookFailuresUnavailable={
                                         singleWebhooks.unavailable
