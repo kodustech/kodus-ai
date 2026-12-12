@@ -1,5 +1,13 @@
 /** @jest-environment jsdom */
-import { cyclone, sharedPackages } from "./application-context";
+import { getSecurityScan } from "@services/security-scans/fetch";
+import type { SecurityScan } from "@services/security-scans/types";
+import { fireEvent, render, screen } from "@testing-library/react";
+
+import {
+    ApplicationResults,
+    cyclone,
+    sharedPackages,
+} from "./application-context";
 
 jest.mock("@services/security-scans/fetch", () => ({
     getSecurityScan: jest.fn(),
@@ -45,4 +53,30 @@ it("exports a dependency graph and links identical versions across repositories"
             buckets: [],
         }),
     ).toEqual([["b@2", new Set(["org/app", "org/other"])]]);
+});
+
+it("keeps a saved inventory accessible when the model fails without claiming security coverage", async () => {
+    const scan = {
+        uuid: "one",
+        createdAt: "2026-12-01",
+        repository: { fullName: "example/repo" },
+        status: "failed",
+        contextProfile: "repository",
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        applicationReport: {
+            catalog: false,
+            partial: false,
+            buckets: [],
+            sources: [],
+        },
+    });
+    render(<ApplicationResults scans={[scan]} />);
+    const detail = screen.getByText(/Security scan failed/).closest("details")!;
+    fireEvent.click(detail.querySelector("summary")!);
+    expect(
+        await screen.findByText(/Only the inventory is available/),
+    ).toBeTruthy();
+    expect(getSecurityScan).toHaveBeenCalledWith("one");
 });

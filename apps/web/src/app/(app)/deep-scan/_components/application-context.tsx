@@ -120,10 +120,18 @@ function Result({ scan }: { scan: SecurityScan }) {
             <summary className="cursor-pointer py-2">
                 {scan.repository.fullName} · {scan.contextProfile} ·{" "}
                 {new Date(scan.createdAt).toLocaleString()}
+                {scan.status === "failed" && " · Security scan failed"}
+                {scan.status === "stopped_by_budget" && " · Budget reached"}
             </summary>
             {message}
             {report && (
                 <div className="max-h-96 space-y-3 overflow-auto p-2 break-all">
+                    {scan.status === "failed" && (
+                        <p role="status">
+                            Only the inventory is available. The security scan
+                            failed.
+                        </p>
+                    )}
                     {report.partial && (
                         <p>
                             Partial coverage. Some files or comparisons could
@@ -242,7 +250,7 @@ export function ApplicationResults({ scans }: { scans: SecurityScan[] }) {
     const reports = scans.filter(
         (s) =>
             s.contextProfile &&
-            ["completed", "stopped_by_budget"].includes(s.status),
+            ["completed", "stopped_by_budget", "failed"].includes(s.status),
     );
     if (!reports.length) return null;
     return (
