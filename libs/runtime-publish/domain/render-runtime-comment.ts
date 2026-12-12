@@ -1232,6 +1232,11 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
             const alias = report.bootFailure?.alias;
             const where = alias && REPOSITORY_ALIAS_PATTERN.test(alias) ? ` in ${alias}` : '';
             const cause = kind ? `: ${BLOCKER_LABEL[kind]}${where}` : '';
+            // Kodus's own steps failed (staging the source, its ticket expired while the Run waited for a machine, the cell's
+            // agent): main "failing too" is no fact about main, and read as a bug there. Said as Kodus's, with Run again.
+            if (kind === 'platform') {
+                return `Kody could not boot the environment because of a problem on Kodus's side${where}, so nothing was tested. This is not a bug in the pull request. The review is not affected. ${link('Run again', links.run && `${links.run}#run-again`)}`;
+            }
             return report.bootFailure?.failsOnBase === false
                 ? `The environment did not boot${cause}. This is not a bug in the pull request. The review is not affected.`
                 : `Fails on main too${cause}. This is not a bug in the pull request. The review is not affected.`;
