@@ -1150,8 +1150,9 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		// runsc applies a container's seccomp profile (--oci-seccomp, which the
 		// cell requires for the sandboxes): buildkitd mounts and unshares, which
 		// Docker's default profile refuses, so the builder asks for none, as it
-		// had before runsc applied profiles. gVisor and the capability drops
-		// below still hold it.
+		// had before runsc applied profiles. Only runsc provides gVisor.
+		// Under runc the builder relies on rootless user namespaces, capability
+		// drops and BuildKit's per-step process sandbox inside the fleet VM.
 		"--security-opt", "seccomp=unconfined",
 		// Its own open-file limit: a container inherits dockerd's, and a host
 		// may keep that low (an agent37 host's init and dockerd run with 4096,
@@ -1160,7 +1161,7 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		"--ulimit", "nofile=" + BuilderNofile + ":" + BuilderNofile,
 	}
 	if b.Runtime == "runc" {
-		// A builder outside gVisor (a template host's, -gvisor-template-build-runtime):
+		// A runc builder on a setup or an org-bound fleet host:
 		// rootlesskit makes / a shared mount, which Docker's default AppArmor profile
 		// refuses ("failed to share mount point: /: permission denied", measured
 		// 2026-12-02). The rootless user namespace and the capability drops still hold it.

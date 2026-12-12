@@ -74,6 +74,8 @@ systemctl list-jobs >/dev/null || die "hostinit does not answer on $SOCK"
 log "3/8 the entrypoint: no desktop, hostinit, dockerd"
 install -m 0755 -o root -g root "$PKG/entrypoint.sh" /usr/local/bin/agent37-entrypoint.sh
 
+# Record the VM prerequisites for rootless BuildKit without changing sysctls.
+log "builder kernel=$(uname -r) user.max_user_namespaces=$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo unavailable) kernel.unprivileged_userns_clone=$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo absent)"
 log "4/8 the builder image (rootless BuildKit with the two patches of apps/runtime-cell/builder-image)"
 docker build -q -t "$BUILDER" "$PKG/builder-image" >/dev/null || die "the builder image did not build"
 log "   the browser runner image (apps/runtime-cell/browser-runner: Playwright and agent-browser on Chromium)"
