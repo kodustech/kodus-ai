@@ -41,6 +41,7 @@ export interface PullRequestCommitDto {
 export interface GetPullRequestFilesResult {
     files: PullRequestFileDto[];
     commits: PullRequestCommitDto[];
+    commitsUnavailable?: boolean;
 }
 
 /**
@@ -106,13 +107,14 @@ export class GetPullRequestFilesUseCase {
                         repositoryId,
                         organizationAndTeamData,
                     )
-                    .catch(() => null),
+                    .catch(() => undefined),
                 timeout,
             ]),
         ]).finally(() => {
             expired = true;
             clearTimeout(timer);
         });
+        const commitsUnavailable = stored === undefined;
         if (
             providerFiles == null &&
             !stored?.files?.some((file) => file?.patch)
@@ -141,6 +143,7 @@ export class GetPullRequestFilesUseCase {
                     previous_filename: f.previous_filename,
                 })),
                 commits,
+                ...(commitsUnavailable && { commitsUnavailable: true }),
             };
         }
 

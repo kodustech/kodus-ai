@@ -387,7 +387,6 @@ export const usePullRequestFiles = (
     teamId: string | undefined,
     repositoryName?: string,
     enabled = true,
-    keepFallbackKey = false,
 ) => {
     return useQuery({
         queryKey: [
@@ -395,7 +394,7 @@ export const usePullRequestFiles = (
             repositoryId,
             prNumber,
             teamId,
-            keepFallbackKey ? undefined : repositoryName,
+            repositoryName,
         ],
         queryFn: ({ signal }) =>
             axiosAuthorized.fetcher<PullRequestFilesResponse>(

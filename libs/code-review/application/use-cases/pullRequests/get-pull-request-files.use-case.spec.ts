@@ -94,7 +94,19 @@ describe('PR diff deadline', () => {
         expect((await result).files.map((file) => file.filename)).toEqual([
             'live',
         ]);
-        expect((await result).commits).toEqual([]);
+        expect((await result).commitsUnavailable).toBe(true);
+    });
+    it('marks commits unavailable on a snapshot error while preserving live files', async () => {
+        const { provider, stored, useCase } = setup();
+        provider.getFilesByPullRequestId.mockResolvedValue([
+            { filename: 'live' },
+        ]);
+        stored.findByNumberAndRepositoryId.mockRejectedValue(
+            new Error('storage unavailable'),
+        );
+        const result = await useCase.execute(params);
+        expect(result.files.map((file) => file.filename)).toEqual(['live']);
+        expect(result.commitsUnavailable).toBe(true);
     });
     it('distinguishes an unavailable diff from a confirmed empty one', async () => {
         const { provider, stored, useCase } = setup();

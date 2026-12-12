@@ -2,7 +2,7 @@
 import type { ReactNode } from "react";
 import { fetchEventSource } from "@microsoft/fetch-event-source";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { renderHook, waitFor } from "@testing-library/react";
 import { axiosAuthorized } from "src/core/utils/axios";
 
 import { usePullRequestExecutionSSE, usePullRequestFiles } from "./hooks";
@@ -55,7 +55,7 @@ it("backs off the Reviews stream, respects rate limits and stops on auth failure
     ).rejects.toThrow();
 });
 
-it("uses a late repository name on refetch without duplicating the fallback request", async () => {
+it("isolates a late repository name from the failed fallback lookup", async () => {
     const client = new QueryClient();
     const fetcher = jest.mocked(axiosAuthorized.fetcher);
     fetcher
@@ -63,7 +63,7 @@ it("uses a late repository name on refetch without duplicating the fallback requ
         .mockResolvedValueOnce({ data: [] });
     const { result, rerender } = renderHook(
         ({ name }: { name?: string }) =>
-            usePullRequestFiles("repo", 1, "team", name, true, true),
+            usePullRequestFiles("repo", 1, "team", name, true),
         {
             initialProps: { name: undefined as string | undefined },
             wrapper: ({ children }: { children: ReactNode }) => (
@@ -75,10 +75,7 @@ it("uses a late repository name on refetch without duplicating the fallback requ
     );
     await waitFor(() => expect(result.current.isError).toBe(true));
     rerender({ name: "late" });
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    await act(async () => {
-        await result.current.refetch();
-    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
         "/files",
         "/files/late",

@@ -270,9 +270,6 @@ export function ReviewPageClient({
         teamId,
         repoName,
         !waitingForName,
-        // A late name should inform the next refetch without starting a
-        // second provider request while the nameless request is running.
-        expiredIdentity === identity,
     );
 
     // Derive these through useMemo so their reference is stable across renders
@@ -332,6 +329,9 @@ export function ReviewPageClient({
                 prLevelSuggestions={prLevelSuggestions}
                 patchFiles={patchFiles}
                 commits={commits}
+                commitsUnavailable={
+                    !!filesData?.data?.commitsUnavailable || !!filesError
+                }
                 patchesLoading={waitingForName || filesLoading}
                 patchesError={filesError}
                 prNumber={prNumber}
@@ -383,6 +383,7 @@ function ReviewLayout({
     prLevelSuggestions,
     patchFiles,
     commits,
+    commitsUnavailable,
     patchesLoading,
     patchesError,
     prNumber,
@@ -396,6 +397,7 @@ function ReviewLayout({
     prLevelSuggestions: any[];
     patchFiles: PullRequestFile[];
     commits: PullRequestCommit[];
+    commitsUnavailable: boolean;
     patchesLoading: boolean;
     patchesError?: Error | null;
     prNumber: number;
@@ -469,9 +471,20 @@ function ReviewLayout({
                 patchFiles,
                 prNumber,
                 repositoryName,
-                commitsCount: commits.length,
+                commitsCount:
+                    commitsUnavailable || patchesLoading
+                        ? undefined
+                        : commits.length,
             }),
-        [execution, patchFiles, prNumber, repositoryName, commits.length],
+        [
+            execution,
+            patchFiles,
+            prNumber,
+            repositoryName,
+            commits.length,
+            commitsUnavailable,
+            patchesLoading,
+        ],
     );
 
     // File tree + right-sidebar both want the diff-file metadata and a flat
@@ -749,9 +762,16 @@ function ReviewLayout({
                                 </ErrorBoundary>
                             )}
 
-                            {activeTab === "commits" && (
-                                <CommitsList commits={commits} />
-                            )}
+                            {activeTab === "commits" &&
+                                (patchesLoading ? (
+                                    <p role="status">Loading commits…</p>
+                                ) : commitsUnavailable ? (
+                                    <p role="status">
+                                        Commit history is unavailable.
+                                    </p>
+                                ) : (
+                                    <CommitsList commits={commits} />
+                                ))}
 
                             {activeTab === "runtime" && (
                                 <ErrorBoundary FallbackComponent={PanelError}>
