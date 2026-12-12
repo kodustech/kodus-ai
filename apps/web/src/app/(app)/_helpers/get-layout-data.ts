@@ -4,7 +4,6 @@ import { getLLMConfigStatus } from "@services/organizationParameters/fetch";
 import { getOrganizationName } from "@services/organizations/fetch";
 import { getOrganizationReleaseTrack } from "@services/organizations/release-track";
 import { getPermissions } from "@services/permissions/fetch";
-import { getConnections } from "@services/setup/fetch";
 import { getTeams } from "@services/teams/fetch";
 import { auth } from "src/core/config/auth";
 import { FEATURE_FLAGS } from "src/core/config/feature-flags";
@@ -14,6 +13,7 @@ import type { AwaitedReturnType } from "src/core/types";
 import { isSelfHosted } from "src/core/utils/self-hosted";
 import {
     getUsersWithLicense,
+    getWorkspaceConnectionLicenses,
     validateOrganizationLicense,
     validateOrganizationWideLicense,
 } from "src/features/ee/subscription/_services/billing/fetch";
@@ -167,9 +167,8 @@ const readOrganizationWidePlan = async (teamId: string) => {
  * The org-wide answer names the connection, not its workspace, and billing
  * reads a connection's seats under the workspace it is given: asked under
  * another workspace, it answers with that workspace's pool. So the seats are
- * kept only when the connection is one of the selected workspace's; a
- * connection of another workspace (or one this member is not granted) leaves
- * them unknown.
+ * kept only when billing lists the connection under the selected workspace;
+ * another workspace's connection, or a failed lookup, leaves them unknown.
  */
 const readConnectionSeats = async (
     teamId: string,
@@ -177,16 +176,16 @@ const readConnectionSeats = async (
     signal: AbortSignal,
 ): Promise<SeatHolders | null> => {
     const [workspaceConnections, seats] = await Promise.all([
-        getConnections(teamId, { signal }).catch(() => []),
+        getWorkspaceConnectionLicenses({ teamId, signal }).catch(() => null),
         getUsersWithLicense({ teamId, connectionId, signal })
             .then(heldSeats)
             .catch(() => null),
     ]);
-    const isWorkspaceConnection = workspaceConnections.some(
-        (connection) =>
-            connection.category === "CODE_MANAGEMENT" &&
-            connection.connectionId === connectionId,
-    );
+    const isWorkspaceConnection =
+        workspaceConnections?.primaryConnectionId === connectionId ||
+        !!workspaceConnections?.connections?.some(
+            (connection) => connection.connectionId === connectionId,
+        );
     return isWorkspaceConnection ? seats : null;
 };
 

@@ -76,9 +76,24 @@ const appLayout = (
 
 const healthRow = { ruleId: "rule-1", state: "healthy" };
 
+/** The org-wide health request for the 30 days up to 2026-12-12. */
+const healthRequest = [
+    "/api/proxy/api/review-analytics/tables/kody-rules-health",
+    {
+        params: {
+            organizationId: "org-1",
+            startDate: "2026-11-12",
+            endDate: "2026-12-12",
+        },
+    },
+];
+
 describe("Kody Rules' Cockpit-tier features read the organization's plan", () => {
+    afterEach(() => jest.useRealTimers());
+
     beforeEach(() => {
         jest.clearAllMocks();
+        jest.useFakeTimers({ now: new Date("2026-12-12T12:00:00Z") });
         (useFetch as jest.Mock).mockImplementation(
             (_url: string, _config: unknown, enabled: boolean) => ({
                 data: enabled ? [healthRow] : undefined,
@@ -94,13 +109,7 @@ describe("Kody Rules' Cockpit-tier features read the organization's plan", () =>
 
         expect(result.current.enabled).toBe(true);
         expect(result.current.byRuleId?.get("rule-1")).toEqual(healthRow);
-        expect(useFetch).toHaveBeenCalledWith(
-            expect.stringContaining(
-                "/review-analytics/tables/kody-rules-health",
-            ),
-            expect.anything(),
-            true,
-        );
+        expect(useFetch).toHaveBeenCalledWith(...healthRequest, true);
     });
 
     it("hides rule health when no plan in the organization has the Cockpit", () => {
@@ -113,11 +122,7 @@ describe("Kody Rules' Cockpit-tier features read the organization's plan", () =>
             isLoading: false,
             byRuleId: null,
         });
-        expect(useFetch).toHaveBeenCalledWith(
-            expect.any(String),
-            expect.anything(),
-            false,
-        );
+        expect(useFetch).toHaveBeenCalledWith(...healthRequest, false);
     });
 
     it("offers the auto-pause toggle on Teams bought for a non-primary connection", () => {

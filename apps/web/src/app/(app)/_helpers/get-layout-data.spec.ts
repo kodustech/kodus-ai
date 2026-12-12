@@ -1,10 +1,10 @@
 import { getOrganizationReleaseTrack } from "@services/organizations/release-track";
 import { getRuntimeEntitlement } from "@services/runtime/entitlement";
-import { getConnections } from "@services/setup/fetch";
 import { isFeatureEnabled } from "src/core/feature-gate/resolver";
 
 import {
     getUsersWithLicense,
+    getWorkspaceConnectionLicenses,
     validateOrganizationLicense,
     validateOrganizationWideLicense,
 } from "src/features/ee/subscription/_services/billing/fetch";
@@ -24,10 +24,10 @@ jest.mock("@services/organizations/release-track", () => ({ getOrganizationRelea
 jest.mock("@services/runtime/entitlement", () => ({ getRuntimeEntitlement: jest.fn() }));
 jest.mock("@services/permissions/fetch", () => ({ getPermissions: jest.fn(async () => ({})) }));
 jest.mock("@services/teams/fetch", () => ({ getTeams: jest.fn(async () => []) }));
-jest.mock("@services/setup/fetch", () => ({ getConnections: jest.fn(async () => []) }));
 jest.mock("src/core/feature-gate/resolver", () => ({ isFeatureEnabled: jest.fn(async () => false) }));
 jest.mock("src/features/ee/subscription/_services/billing/fetch", () => ({
     getUsersWithLicense: jest.fn(async () => []),
+    getWorkspaceConnectionLicenses: jest.fn(async () => null),
     validateOrganizationLicense: jest.fn(async () => ({})),
     validateOrganizationWideLicense: jest.fn(async () => null),
 }));
@@ -104,12 +104,11 @@ describe("the app layout's plans", () => {
             async ({ connectionId }: { connectionId?: string }) =>
                 connectionId ? connectionSeats : workspaceSeats,
         );
-        // The selected workspace's Git connections: its primary and conn-2.
-        (getConnections as jest.Mock).mockResolvedValue([
-            { category: "CODE_MANAGEMENT", connectionId: "conn-1" },
-            { category: "CODE_MANAGEMENT", connectionId: "conn-2" },
-            { category: "PROJECT_MANAGEMENT" },
-        ]);
+        // Billing's connections of the selected workspace: its primary and conn-2.
+        (getWorkspaceConnectionLicenses as jest.Mock).mockResolvedValue({
+            primaryConnectionId: "conn-1",
+            connections: [{ connectionId: "conn-2" }],
+        });
     });
 
     it("reads the organization's best plan with no team, and the seats of the connection that bills it", async () => {
@@ -130,7 +129,8 @@ describe("the app layout's plans", () => {
             connectionId: "conn-2",
             signal: expect.any(AbortSignal),
         });
-        expect(getConnections).toHaveBeenCalledWith("team-1", {
+        expect(getWorkspaceConnectionLicenses).toHaveBeenCalledWith({
+            teamId: "team-1",
             signal: expect.any(AbortSignal),
         });
         expect(data.organizationLicense).toBe(free);
@@ -189,7 +189,9 @@ describe("the app layout's plans", () => {
         (validateOrganizationWideLicense as jest.Mock).mockResolvedValue(
             teamsOnConnection,
         );
-        (getConnections as jest.Mock).mockRejectedValue(new Error("down"));
+        (getWorkspaceConnectionLicenses as jest.Mock).mockRejectedValue(
+            new Error("down"),
+        );
 
         const data = await getLayoutData("team-1");
 

@@ -284,6 +284,25 @@ export const getUsersWithLicense = async (params: {
     });
 };
 
+/**
+ * The Git connections a workspace holds a licence row for in billing, and its
+ * primary. One billing read, with no call to the Git providers. Server-side
+ * only: billing's `/connections` takes the service token.
+ */
+export const getWorkspaceConnectionLicenses = async (params: {
+    teamId: string;
+    signal?: AbortSignal;
+}): Promise<{
+    primaryConnectionId: string | null;
+    connections: Array<{ connectionId: string }>;
+}> => {
+    const organizationId = await getOrganizationId();
+    return billingFetch(`connections`, {
+        params: { organizationId, teamId: params.teamId },
+        signal: params.signal,
+    });
+};
+
 export type PruneSeatsResult = {
     status: "ok" | "members_unavailable";
     candidates: string[];

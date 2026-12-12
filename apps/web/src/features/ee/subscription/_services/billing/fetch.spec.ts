@@ -222,6 +222,24 @@ describe("the license reads", () => {
         expect(billingFetchMock().mock.calls[0][1].signal).toBe(signal);
     });
 
+    it("lists a workspace's Git connections from billing, under the team", async () => {
+        const answer = {
+            primaryConnectionId: "conn-1",
+            connections: [{ connectionId: "conn-2" }],
+        };
+        billingFetchMock().mockResolvedValue(answer);
+        const { getWorkspaceConnectionLicenses } = await import("./fetch");
+        const signal = new AbortController().signal;
+
+        await expect(
+            getWorkspaceConnectionLicenses({ teamId: "team-1", signal }),
+        ).resolves.toBe(answer);
+        expect(billingFetchMock()).toHaveBeenCalledWith("connections", {
+            params: { organizationId: "org-1", teamId: "team-1" },
+            signal,
+        });
+    });
+
     it("still asks for the workspace's plan when given a team", async () => {
         billingFetchMock().mockResolvedValue({ valid: true });
         const { validateOrganizationLicense } = await import("./fetch");
