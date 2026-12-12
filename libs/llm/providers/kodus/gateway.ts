@@ -289,7 +289,19 @@ export function gatewayFetch(
             init?.signal?.throwIfAborted();
             const pending = selecting.get(scope);
             if (pending) {
-                await pending;
+                const signal = init?.signal;
+                if (!signal) {
+                    await pending;
+                    continue;
+                }
+                const cancelled = Promise.withResolvers<never>();
+                const abort = () => cancelled.reject(signal.reason);
+                signal.addEventListener('abort', abort, { once: true });
+                try {
+                    await Promise.race([pending, cancelled.promise]);
+                } finally {
+                    signal.removeEventListener('abort', abort);
+                }
                 continue;
             }
             const lock = Promise.withResolvers<void>();

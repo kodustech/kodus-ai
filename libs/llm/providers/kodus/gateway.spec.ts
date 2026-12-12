@@ -280,7 +280,9 @@ it.each([408, 500, 502, 503, 504])(
                 { ...offer, routes: offer.routes.map((r) => ({ ...r })) },
                 () => 'k',
             )('', payload),
-        ).rejects.toThrow('Unconfirmed');
+        ).rejects.toThrow(
+            new Error('Unconfirmed Kodus completion HTTP ' + status),
+        );
         expect(calls()).toHaveLength(1);
     },
 );
@@ -294,7 +296,14 @@ it('coalesces failed directory reads but retries the next lookup', async () => {
         () => 'k',
     );
     await Promise.all(
-        [1, 2].map(() => expect(request('', payload)).rejects.toThrow()),
+        [1, 2].map(() =>
+            expect(request('', payload)).rejects.toThrow(
+                new Error(
+                    'No available Kodus route within the verified price limit for ' +
+                        offer.id,
+                ),
+            ),
+        ),
     );
     expect(mock).toHaveBeenCalledTimes(1);
     await request('', payload);
@@ -332,4 +341,31 @@ it('holds the permit until stream cancellation', async () => {
     await first.body?.cancel();
     await second;
     expect(calls()).toHaveLength(2);
+});
+
+it('aborts a waiting step while its leader is still selecting a route', async () => {
+    const calls = mockProvider(200);
+    const provider = global.fetch;
+    const gate = Promise.withResolvers<void>();
+    global.fetch = async (url, init) => {
+        await gate.promise;
+        return provider(url, init);
+    };
+    const request = gatewayFetch(
+        { ...offer, routes: [{ ...primary }] },
+        () => 'k',
+    );
+    const controller = new AbortController();
+    await kodusCall.run({ requests: 0, durationMs: 0 }, async () => {
+        const leader = request('', payload);
+        const waiter = request('', { ...payload, signal: controller.signal });
+        controller.abort();
+        try {
+            await expect(waiter).rejects.toBe(controller.signal.reason);
+        } finally {
+            gate.resolve();
+        }
+        expect((await leader).status).toBe(200);
+        expect(calls()).toHaveLength(1);
+    });
 });

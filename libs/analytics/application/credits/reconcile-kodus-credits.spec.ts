@@ -47,7 +47,16 @@ it('attributes receiptless legacy Fireworks usage by its stored model ID', async
             },
         ],
     );
-    expect(rows).toMatchObject([{ upstream: 'fireworks', matched: true }]);
+    expect(rows).toEqual([
+        {
+            upstream: 'fireworks',
+            invoice: 100000,
+            journal: 100000,
+            debited: 100000,
+            unsettled: 0,
+            matched: true,
+        },
+    ]);
 });
 
 it('flags itemized supplier differences even when the total matches', async () => {
@@ -72,7 +81,12 @@ it('flags itemized supplier differences even when the total matches', async () =
         reconcile([{ upstream: 'silk', usd: 0.1, breakdown }], charges);
     expect((await run())[0].matched).toBe(true);
     breakdown.input.tokens++;
-    expect((await run())[0]).toMatchObject({
+    expect((await run())[0]).toEqual({
+        upstream: 'silk',
+        invoice: 100000,
+        journal: 100000,
+        debited: 100000,
+        unsettled: 0,
         matched: false,
         differences: ['input'],
     });
