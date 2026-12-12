@@ -1628,7 +1628,21 @@ describe('recordRecheck (#2948)', () => {
 
     it('same verdict, reworded rationale: must not rewrite', async () => {
         const r = await run(decisionWith('A'), decisionWith('B'));
-        expect(r).toMatchObject({ updates: 0, moved: false });
+        expect(r.updates).toBe(0);
+        expect(r.moved).toBe(false);
+        expect(r.stored.rationale).toBe('A');
+    });
+
+    it('same verdict on a changed PR: refreshes the justification', async () => {
+        const at = (sha: string, text: string) => ({
+            ...decisionWith(text),
+            reviewedHeadSha: sha,
+            reviewedBaseSha: 'base-1',
+            reviewedMetadataKey: 'meta-1',
+        });
+        const r = await run(at('sha-1', 'A'), at('sha-2', 'B'));
+        expect(r.updates).toBe(1);
+        expect(r.stored.rationale).toBe('B');
     });
 
     it('different verdict: still rewrites', async () => {
@@ -1706,12 +1720,13 @@ describe('recordRecheck (#2948)', () => {
         await pass();
         const firstWrites =
             deps.automationExecutionService.update.mock.calls.length;
-        expect(firstWrites).toBeGreaterThan(0);
+        // The eligibility cache, then the re-check record.
+        expect(firstWrites).toBe(2);
 
         evaluate.mockResolvedValue(held('second wording'));
         await pass();
-        expect(
-            deps.automationExecutionService.update.mock.calls.length,
-        ).toBe(firstWrites);
+        expect(deps.automationExecutionService.update.mock.calls.length).toBe(
+            firstWrites,
+        );
     });
 });

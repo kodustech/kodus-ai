@@ -2621,6 +2621,12 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 matchedPolicy: decision.matchedPolicy,
                 heldBy: decision.heldBy,
                 requiresHumanApproval: decision.requiresHumanApproval,
+                // What the verdict was reached on: a changed PR or policy
+                // refreshes the stored justification even when the verdict
+                // stays the same.
+                reviewedHeadSha: decision.reviewedHeadSha,
+                reviewedBaseSha: decision.reviewedBaseSha,
+                reviewedMetadataKey: decision.reviewedMetadataKey,
                 policies: decision.policies,
             }),
         );
