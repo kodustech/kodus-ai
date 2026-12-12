@@ -48,6 +48,9 @@ jest.mock('nuqs', () => ({
 }));
 jest.mock('@services/parameters/use-code-review-scopes', () => ({
     useCodeReviewScopes: () => scopes,
+    useCodeReviewScopesQuery: (enabled: boolean) => ({
+        data: enabled ? scopes : undefined,
+    }),
     directoryScopeLabel: (directory: { paths: string[] }) => directory.paths[0],
 }));
 jest.mock('@services/parameters/hooks', () => ({
@@ -217,6 +220,8 @@ const Harness = ({
 };
 
 beforeAll(() => {
+    jest.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(300);
+
     Element.prototype.scrollIntoView = jest.fn();
     window.matchMedia = jest.fn().mockReturnValue({
         matches: false,

@@ -19,15 +19,6 @@ import {
 import NextLink from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-    Command,
-    CommandEmpty,
-    CommandGroup,
-    CommandInput,
-    CommandItem,
-    CommandList,
-    CommandSeparator,
-} from "@components/ui/command";
-import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
@@ -61,7 +52,6 @@ import {
     BookOpenCheckIcon,
     Building2Icon,
     ChartColumnIcon,
-    CheckIcon,
     ChevronRightIcon,
     ChevronsUpDownIcon,
     CogIcon,
@@ -109,6 +99,7 @@ import { UserNav } from "../navbar/_components/user-nav";
 import { useMainNavItems } from "../navbar/use-main-nav-items";
 import { SIDEBAR_COLLAPSED_COOKIE } from "./collapsed-cookie";
 import { SidebarPlanStatus } from "./plan-status";
+import { ScopeList } from "./scope-list";
 import { useScopeTools, type ScopeTarget } from "./scope-tools";
 
 /**
@@ -1005,93 +996,18 @@ const ScopeSelector = ({
                 align="start"
                 side="right"
                 className="max-h-none w-[22rem] overflow-visible p-0">
-                <Command>
-                    <CommandInput placeholder="Search repositories and directories…" />
-                    <CommandList>
-                        {isLoading || (isError && !scopes) ? (
-                            <div
-                                role="status"
-                                className="text-text-secondary p-3 text-xs">
-                                {isLoading
-                                    ? "Loading repositories…"
-                                    : "Could not load repositories. Reopen to retry."}
-                            </div>
-                        ) : (
-                            <CommandEmpty>No repository matches.</CommandEmpty>
-                        )}
-                        <CommandGroup heading="Scope">
-                            <ScopeItem
-                                value="global"
-                                icon={GlobeIcon}
-                                label="Global"
-                                sublabel="applies to every repository"
-                                count={countFor({ repositoryId: "global" })}
-                                selected={isCurrent({ repositoryId: "global" })}
-                                onSelect={() =>
-                                    goToScope({ repositoryId: "global" })
-                                }
-                            />
-                        </CommandGroup>
-                        <CommandGroup heading="Repositories">
-                            {repositories.map((item) => (
-                                <div key={item.id}>
-                                    <ScopeItem
-                                        value={`repo-${item.id}`}
-                                        keywords={[item.name]}
-                                        icon={FolderIcon}
-                                        label={item.name}
-                                        sublabel={
-                                            item.isSelected
-                                                ? undefined
-                                                : "Inherits Global"
-                                        }
-                                        count={countFor({
-                                            repositoryId: item.id,
-                                        })}
-                                        selected={isCurrent({
-                                            repositoryId: item.id,
-                                        })}
-                                        onSelect={() =>
-                                            goToScope({
-                                                repositoryId: item.id,
-                                            })
-                                        }
-                                    />
-                                    {item.directories.map((dir) => (
-                                        <ScopeItem
-                                            key={dir.id}
-                                            value={`dir-${dir.id}`}
-                                            keywords={[
-                                                item.name,
-                                                ...(dir.paths ?? []),
-                                            ]}
-                                            icon={FolderTreeIcon}
-                                            label={item.name}
-                                            sublabel={directoryScopeLabel(dir)}
-                                            indent
-                                            count={countFor({
-                                                repositoryId: item.id,
-                                                directoryId: dir.id,
-                                            })}
-                                            selected={isCurrent({
-                                                repositoryId: item.id,
-                                                directoryId: dir.id,
-                                            })}
-                                            onSelect={() =>
-                                                goToScope({
-                                                    repositoryId: item.id,
-                                                    directoryId: dir.id,
-                                                })
-                                            }
-                                        />
-                                    ))}
-                                </div>
-                            ))}
-                        </CommandGroup>
-                    </CommandList>
+                <div className="bg-card-lv2 text-text-primary flex flex-col overflow-hidden rounded-xl">
+                    <ScopeList
+                        repositories={repositories}
+                        isLoading={isLoading}
+                        isError={isError && !scopes}
+                        countFor={countFor}
+                        isCurrent={isCurrent}
+                        onSelect={goToScope}
+                    />
                     {(addDirectory || canReadRepositories) && (
                         <>
-                            <CommandSeparator className="bg-card-lv3" />
+                            <div className="bg-card-lv3 h-px" />
                             <div className="p-1">
                                 {addDirectory && (
                                     <button
@@ -1123,62 +1039,11 @@ const ScopeSelector = ({
                             </div>
                         </>
                     )}
-                </Command>
+                </div>
             </PopoverContent>
         </Popover>
     );
 };
-
-const ScopeItem = ({
-    value,
-    keywords,
-    icon: Icon,
-    label,
-    sublabel,
-    indent,
-    count,
-    selected,
-    onSelect,
-}: {
-    value: string;
-    keywords?: string[];
-    icon: LucideIcon;
-    label: string;
-    sublabel?: string;
-    indent?: boolean;
-    count?: React.ReactNode;
-    selected: boolean;
-    onSelect: () => void;
-}) => (
-    <CommandItem
-        value={value}
-        keywords={keywords}
-        onSelect={onSelect}
-        aria-current={selected ? "true" : undefined}
-        className={cn("min-h-8 gap-2 py-1.5 text-[13px]", indent && "pl-8")}>
-        <Icon className="text-text-tertiary size-4 shrink-0" aria-hidden />
-        <span className="flex min-w-0 flex-1 items-baseline gap-2">
-            {/* The 70% cap only makes room for a path beside it. */}
-            <span
-                title={label}
-                className={cn("truncate", sublabel && "max-w-[70%] shrink-0")}>
-                {middleEllipsis(label, sublabel ? 24 : 40)}
-            </span>
-            {sublabel && (
-                <span className="text-text-tertiary min-w-0 truncate font-mono text-[11px]">
-                    {sublabel}
-                </span>
-            )}
-        </span>
-        {count}
-        {selected && (
-            <CheckIcon
-                className="text-primary-light size-4 shrink-0"
-                aria-hidden
-            />
-        )}
-    </CommandItem>
-);
 
 const OrganizationGroup = () => {
     const featureFlags = useFeatureFlags();
