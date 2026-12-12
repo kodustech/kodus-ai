@@ -131,17 +131,26 @@ export default function DeepScanPage() {
         [findings, status, severity],
     );
 
-    const showCode = view==="code" || (view==="overview" && (findings.length>0 || !scans.length || scans.some(scan=>scan.analyses?.includes("code")!==false)));
-    const repositoryFilter = repositories.length>0 && (<RepositoryCombobox
-                            options={repositories}
-                            value={selectedRepository}
-                            onChange={(next) => setRepositoryId(next || null)}
-                            placeholder="Repository"
-                            allLabel="All repositories"
-                            size="sm"
-                            icon={<FolderIcon />}
-                            className="w-72 max-w-full"
-                        />);
+    const showCode =
+        view === "code" ||
+        (view === "overview" &&
+            (findings.length > 0 ||
+                !scans.length ||
+                scans.some(
+                    (scan) => scan.analyses?.includes("code") !== false,
+                )));
+    const repositoryFilter = repositories.length > 0 && (
+        <RepositoryCombobox
+            options={repositories}
+            value={selectedRepository}
+            onChange={(next) => setRepositoryId(next || null)}
+            placeholder="Repository"
+            allLabel="All repositories"
+            size="sm"
+            icon={<FolderIcon />}
+            className="w-72 max-w-full"
+        />
+    );
     return (
         <Page.Root>
             <Page.Header>
@@ -188,7 +197,8 @@ export default function DeepScanPage() {
                     <ScanStatusBanner scans={scans} filtered={!!repositoryId} />
                 )}
                 {!showCode && repositoryFilter}
-                {showCode && <>
+                {showCode && (
+                    <>
                         <SeveritySummary
                             findings={findings}
                             selected={severity}
@@ -200,7 +210,7 @@ export default function DeepScanPage() {
 
                         <FindingsList
                             repositoryFilter={repositoryFilter}
-findings={findings}
+                            findings={findings}
                             shown={shown}
                             loading={isLoading}
                             status={status}
