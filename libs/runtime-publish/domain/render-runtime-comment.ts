@@ -355,7 +355,7 @@ const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
             : u.reason === 'inconclusive' && u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent
               ? `the probe was not sent: ${quoteSpan(u.probeNotSent)}`
               : u.reason === 'inconclusive' && u.inconclusiveCause === 'route_not_served'
-                ? 'main and this PR both answered 404 to a route the changed code declares; the app Kody booted does not serve it'
+                ? 'main and this PR both answered 404 or 405 to a route the changed code declares; the app Kody booted does not serve it'
                 : UNCOVERED_LABEL[u.reason];
 
 /**
@@ -1019,7 +1019,7 @@ const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: 
     // Worded per cause by probeNotSentReasons: the entry points alone do not say what the worker could not prepare.
     probe_not_sent: (list, many) => `Kody did not send the probe${many ? 's' : ''} for ${list}: it could not prepare ${many ? 'them' : 'it'}. Check the Run details before trying again.`,
     route_not_served: (list, many, links) =>
-        `Main and this PR both answered 404 to ${list}, which the changed code declares, so the app Kody booted does not serve ${many ? 'them' : 'it'} and nothing was compared. The environment's recipe may start an older build or another app: ${link('set it up again', links.settings)}, and if ${many ? 'they' : 'it'} still ${many ? 'answer' : 'answers'} 404, check the recipe's start command.`,
+        `Main and this PR both answered 404 or 405 to ${list}, which the changed code declares, so the app Kody booted does not serve ${many ? 'them' : 'it'} and nothing was compared. The environment's recipe may start an older build or another app: ${link('set it up again', links.settings)}, and if ${many ? 'they' : 'it'} still ${many ? 'answer' : 'answers'} 404 or 405, check the recipe's start command.`,
     unverified: (list, many) => `${list} ${many ? 'were' : 'was'} reported as tested without a probe to back it, so ${many ? 'they do' : 'it does'} not count.`,
     not_reached: (list, many, links) =>
         `The Run stopped before it tested ${list}. ${link('Run again', links.run && `${links.run}#run-again`)} to test ${many ? 'them' : 'it'}.`,

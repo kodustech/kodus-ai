@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, HttpException, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, HttpException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { InMemoryRunTargetStore } from '@libs/runtime-publish/testing';
 
@@ -33,7 +33,7 @@ class CountingCounter implements SetupCallCounter {
 const bearer = (r: ReturnType<typeof run>, patch: Record<string, unknown> = {}) =>
     `Bearer ${signRunToken({ runId: r.runId, attempt: r.attempt, organizationId: r.organizationId, teamId: r.teamId, repositoryId: r.repositoryId, prNumber: r.prNumber, exp: NOW.getTime() / 1000 + 3_600, ...patch } as any, SECRET)}`;
 
-async function setup(opts: { state?: ReturnType<typeof run>['state']; workspace?: boolean } = {}) {
+async function setup(opts: { state?: ReturnType<typeof run>['state']; workspace?: boolean; environment?: null } = {}) {
     const r = run({ state: opts.state ?? 'booting' });
     const rows = new InMemoryEnvironmentRepositories([{ environmentId: 'env-1', organizationId: ORG }]);
     const at = '2026-10-29T10:00:00.000Z';
@@ -41,7 +41,7 @@ async function setup(opts: { state?: ReturnType<typeof run>['state']; workspace?
         { environmentId: 'env-1', organizationId: ORG, repositoryId: REPO, repositoryName: 'acme/shop', fullName: 'acme/shop', role: 'primary', alias: 'shop', triggers: true, pairBranches: false, createdAt: at, updatedAt: at },
         { environmentId: 'env-1', organizationId: ORG, repositoryId: 'repo-billing', repositoryName: 'billing', fullName: 'acme/billing', role: 'member', alias: 'billing', triggers: true, pairBranches: false, createdAt: at, updatedAt: at },
     );
-    const environments = { findByRepository: async () => null, get: async () => ENV } as any;
+    const environments = { findByRepository: async () => null, get: async () => (opts.environment === null ? null : ENV) } as any;
     const issued: Array<{ repositoryId: string }> = [];
     const builder = new RuntimeRunRequestBuilder(
         {} as any,
@@ -99,9 +99,18 @@ describe('fresh download tokens for a Run whose own expired', () => {
         expect(openSealed(out.workspace![0].sealedPrRepoToken!, s.r.runId)).toMatch(/^token-repo-billing-/);
     });
 
+    it('refuses a multi-repository Run whose environment is gone instead of handing out the PR repository\'s tokens alone', async () => {
+        const s = await setup({ workspace: true, environment: null });
+        await expect(s.uc.execute({ authorization: bearer(s.r), body: body(s.r) })).rejects.toBeInstanceOf(NotFoundException);
+    });
+
     it('refuses a missing or foreign token, another attempt, and a finished Run, and mints nothing', async () => {
         const s = await setup();
         await expect(s.uc.execute({ authorization: undefined, body: body(s.r) })).rejects.toBeInstanceOf(UnauthorizedException);
+        // A valid token of another Run for this Run's scope.
+        await expect(s.uc.execute({ authorization: bearer(s.r, { runId: 'run-other' }), body: body(s.r) })).rejects.toBeInstanceOf(ForbiddenException);
+        // Another org's Run answers 404, never 403, so ids cannot be probed across tenants.
+        await expect(s.uc.execute({ authorization: bearer(s.r, { organizationId: 'org-other' }), body: body(s.r) })).rejects.toBeInstanceOf(NotFoundException);
         await expect(s.uc.execute({ authorization: bearer(s.r), body: { v: 1, scope: { runId: s.r.runId, attempt: 2 } } })).rejects.toBeInstanceOf(ForbiddenException);
         const done = await setup({ state: 'regression' as any });
         await expect(done.uc.execute({ authorization: bearer(done.r), body: body(done.r) })).rejects.toBeInstanceOf(ConflictException);

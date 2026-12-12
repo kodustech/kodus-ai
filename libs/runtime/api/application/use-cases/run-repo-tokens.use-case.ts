@@ -1,4 +1,4 @@
-import { BadGatewayException, BadRequestException, HttpException, HttpStatus, Inject, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, HttpException, HttpStatus, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
 import { RUN_REPO_TOKENS_CALLS_MAX, RUN_REPO_TOKENS_TOO_MANY, RunRepoTokensRequestSchema, type RunRepoTokensResponse } from '@libs/runtime/run/run-repo-tokens';
@@ -86,9 +86,11 @@ export class RuntimeRunRepoTokensUseCase {
     /** Fresh tokens of every other repository a multi-repository Run pinned (its stored target); none for a Run of one. */
     private async memberTokens(run: { runId: string; organizationId: string; environmentId: string }) {
         const target = await this.enqueuer?.storedTarget(run.runId);
-        if (!target?.workspace?.some((r) => r.source !== 'pull_request') || target.organizationId !== run.organizationId) return undefined;
-        const env = await this.environments?.get(run.organizationId, run.environmentId);
-        if (!env) return undefined;
+        if (!target?.workspace?.some((r) => r.source !== 'pull_request')) return undefined;
+        // A Run with other repositories whose target or environment cannot be read gets no tokens at all: tokens for the PR
+        // repository alone would boot it without its members' sources.
+        const env = target.organizationId === run.organizationId ? await this.environments?.get(run.organizationId, run.environmentId) : undefined;
+        if (!env) throw new NotFoundException("This Run's other repositories cannot be read: its environment is gone");
         return this.requests.mintMemberTokens({ env, runId: run.runId, refs: target.workspace });
     }
 }

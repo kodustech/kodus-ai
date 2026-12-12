@@ -141,7 +141,7 @@ export const untestedReason = (
     if (uncovered.reason === "inconclusive" && uncovered.inconclusiveCause === "route_not_served")
         return {
             detail: [
-                `Not tested: ${baseLabel} and this PR both answered 404 to a route the changed code declares, so the app Kody booted does not serve it. The recipe may start an older build or another app: set the environment up again, and if it still answers 404, check the recipe's start command.`,
+                `Not tested: ${baseLabel} and this PR both answered 404 or 405 to a route the changed code declares, so the app Kody booted does not serve it. The recipe may start an older build or another app: set the environment up again, and if it still answers 404 or 405, check the recipe's start command.`,
             ],
             action: {
                 href: environmentHref(environmentId),

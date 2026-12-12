@@ -338,14 +338,14 @@ async function takeWarm(p: StoredPool, demand: Demand, warm: WarmRow[], d: Recon
  * workflow tears it down on its next read. A warm host still booting is left alone: it holds no claim to give back yet.
  */
 async function reclaimWarm(p: StoredPool, warm: WarmRow[], waiting: number, d: ReconcileDeps): Promise<void> {
-    let freed = 0;
-    for (const w of [...warm]) {
-        if (freed >= waiting) break;
+    const freed = new Set<WarmRow>();
+    for (const w of warm) {
+        if (freed.size >= waiting) break;
         if (w.state !== 'ready' || !(await d.store.expireWarmHost(w.hostId, w.boundKey))) continue;
-        warm.splice(warm.indexOf(w), 1);
-        freed++;
+        freed.add(w);
         d.log('fleet.warm.reclaimed', { poolId: p.poolId, hostId: w.hostId, waiting });
     }
+    if (freed.size) warm.splice(0, warm.length, ...warm.filter((w) => !freed.has(w)));
 }
 
 /**
