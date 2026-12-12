@@ -28,19 +28,26 @@ export const GitRepositoriesTable = ({
 }) => {
     const [query, setQuery] = useState("");
 
-    const withoutWebhook = Object.entries(webhookFailures ?? {}).map(
-        ([repositoryId, failure]) => ({
+    const { withoutWebhook, permissionErrors } = useMemo(() => {
+        const failures = Object.entries(webhookFailures ?? {});
+        const names = new Map<string, string>();
+        if (failures.length) {
+            for (const repo of repositories)
+                names.set(String(repo.id), repo.name);
+        }
+        const withoutWebhook = failures.map(([repositoryId, failure]) => ({
             repositoryId,
-            name:
-                repositories.find((repo) => String(repo.id) === repositoryId)
-                    ?.name ?? repositoryId,
+            name: names.get(repositoryId) ?? repositoryId,
             reason: failure?.reason,
             kind: failure?.kind,
-        }),
-    );
-    const permissionErrors = withoutWebhook.filter(
-        (entry) => entry.kind === "permission",
-    ).length;
+        }));
+        return {
+            withoutWebhook,
+            permissionErrors: withoutWebhook.filter(
+                (entry) => entry.kind === "permission",
+            ).length,
+        };
+    }, [repositories, webhookFailures]);
 
     const showSearch = repositories.length >= SEARCH_THRESHOLD;
     const trimmedQuery = query.trim().toLowerCase();

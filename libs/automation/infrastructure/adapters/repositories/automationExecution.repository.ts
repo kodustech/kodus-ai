@@ -804,25 +804,9 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                 );
             }
 
-            let total = 0;
-            if (includeTotal) {
-                // COUNT(*) instead of getCount()'s COUNT(DISTINCT uuid). The
-                // teamAutomation/team/organization joins are LEFT JOINs onto
-                // ManyToOne relations, so each automation_execution still yields
-                // exactly one row (one match or null) — no fan-out, so
-                // COUNT(*) === COUNT(DISTINCT uuid) without the disk-spilling sort.
-                const countRow = await queryBuilder
-                    .clone()
-                    .select('COUNT(*)', 'cnt')
-                    .getRawOne<{ cnt: string }>();
-                total = Number(countRow?.cnt ?? 0);
-
-                if (total === 0) {
-                    return { data: [], total: 0 };
-                }
-            }
-
+            // Keep ordering and pagination off the optional COUNT query.
             const executions = await queryBuilder
+                .clone()
                 .orderBy('automation_execution.createdAt', order)
                 // Deterministic tiebreaker, mirroring the ordering the previous
                 // DISTINCT-pagination wrapper produced (createdAt, uuid).
@@ -834,6 +818,28 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                 .offset(skip)
                 .limit(take)
                 .getMany();
+
+            let total = 0;
+            // A short page proves the exact total, except an empty page
+            // beyond the first (the offset may overshoot the last row).
+            if (
+                includeTotal &&
+                take > 0 &&
+                executions.length < take &&
+                (skip === 0 || executions.length > 0)
+            ) {
+                total = skip + executions.length;
+            } else if (includeTotal) {
+                // COUNT(*) instead of getCount()'s COUNT(DISTINCT uuid). The
+                // teamAutomation/team/organization joins are LEFT JOINs onto
+                // ManyToOne relations, so each automation_execution still yields
+                // exactly one row (one match or null) — no fan-out, so
+                // COUNT(*) === COUNT(DISTINCT uuid) without the disk-spilling sort.
+                const countRow = await queryBuilder
+                    .select('COUNT(*)', 'cnt')
+                    .getRawOne<{ cnt: string }>();
+                total = Number(countRow?.cnt ?? 0);
+            }
 
             const mapped =
                 (mapSimpleModelsToEntities(

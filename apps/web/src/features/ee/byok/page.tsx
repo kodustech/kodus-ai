@@ -23,20 +23,20 @@ export default async function ByokPage({
 }: { searchParams?: Promise<{ tab?: string }> } = {}) {
     const params = await searchParams;
     if (params?.tab === "routing") return <LegacyRoutingRedirect />;
+    const selectedTeam = getGlobalSelectedTeamId().catch(() => undefined);
+    const license = selectedTeam.then((teamId) =>
+        teamId
+            ? validateOrganizationLicense({ teamId }).catch(() => null)
+            : null,
+    );
     const [byokConfig, llmConfigStatus, teamId, dateRange] = await Promise.all([
         getBYOK().catch(() => null),
         getLLMConfigStatus().catch(() => null),
-        getGlobalSelectedTeamId().catch(() => undefined),
+        selectedTeam,
         getSelectedDateRange(),
     ]);
 
-    // Per-model cost for the configured models. Scoped to the SAME date range +
-    // BYOK flag the Costs screen uses, so the chip value matches the Costs
-    // screen it deep-links to (the chip==Costs invariant). Best-effort: a
-    // failed fetch just renders the models without a cost chip.
-    // The catalog only needs `byokConfig`, so it must not queue behind the
-    // license → usage chain. Kicked off here and awaited at the end, it
-    // overlaps the two requests below instead of adding a fourth round-trip.
+    // Resolve the catalog independently of billing.
     const hasKodus = (byokConfig?.credentials ?? []).some(
         (c) => c.provider === "kodus",
     );
@@ -53,9 +53,7 @@ export default async function ByokPage({
               .catch(() => undefined)
         : Promise.resolve(undefined);
 
-    const subscription = teamId
-        ? await validateOrganizationLicense({ teamId }).catch(() => null)
-        : null;
+    const subscription = await license;
     const isBYOK = subscription ? isBYOKSubscriptionPlan(subscription) : false;
 
     // Bounded: the whole page waits on this, and for a high-volume org the

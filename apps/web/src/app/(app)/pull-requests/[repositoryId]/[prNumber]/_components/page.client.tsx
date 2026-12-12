@@ -247,12 +247,31 @@ export function ReviewPageClient({
         ? repoFullName.split("/").pop()
         : repoFullName;
 
-    // Get full file diffs from Git provider
+    // A nameless request makes the API enumerate repositories. Only use
+    // that fallback once both sources settle or the metadata budget expires.
+    const pendingName =
+        !repoName && (suggestionsLoading || (!runPages && !lastFetchFailed));
+    const identity = JSON.stringify([teamId, repositoryId, prNumber]);
+    const [expiredIdentity, setExpiredIdentity] = useState<string>();
+    useEffect(() => {
+        if (!pendingName || !teamId) return;
+        const timer = setTimeout(() => setExpiredIdentity(identity), 3000);
+        return () => clearTimeout(timer);
+    }, [pendingName, identity, teamId]);
+    const waitingForName = pendingName && expiredIdentity !== identity;
+
     const {
         data: filesData,
         isLoading: filesLoading,
         error: filesError,
-    } = usePullRequestFiles(repositoryId, prNumber, teamId, repoName);
+    } = usePullRequestFiles(
+        repositoryId,
+        prNumber,
+        teamId,
+        // Keep the same query key if the name arrives after fallback started.
+        expiredIdentity === identity ? undefined : repoName,
+        !waitingForName,
+    );
 
     // Derive these through useMemo so their reference is stable across renders
     // while the underlying query data is unchanged. Without it, `?? []` (and
@@ -311,7 +330,7 @@ export function ReviewPageClient({
                 prLevelSuggestions={prLevelSuggestions}
                 patchFiles={patchFiles}
                 commits={commits}
-                patchesLoading={filesLoading}
+                patchesLoading={waitingForName || filesLoading}
                 patchesError={filesError}
                 prNumber={prNumber}
                 repositoryId={repositoryId}
@@ -695,7 +714,9 @@ function ReviewLayout({
                             <DecisionCard
                                 repositoryId={repositoryId}
                                 prNumber={prNumber}
-                                repositoryName={repositoryName?.split("/").pop()}
+                                repositoryName={repositoryName
+                                    ?.split("/")
+                                    .pop()}
                             />
 
                             {activeTab === "review" && (
