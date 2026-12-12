@@ -82,7 +82,7 @@ export function buildGitlabLineRange(path: string, range: GitlabRange) {
     const point = (end: GitlabRangeEnd) => ({
         lineCode: `${fileHash}_${end.oldLine}_${end.line}`,
         newLine: end.line,
-        ...(end.added ? { type: 'new' } : { oldLine: end.oldLine }),
+        ...(end.added ? { type: 'new' as const } : { oldLine: end.oldLine }),
     });
     return { start: point(range.start), end: point(range.end) };
 }
