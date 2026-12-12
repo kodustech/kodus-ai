@@ -1239,6 +1239,7 @@ export class CodeManagementService implements ICodeManagementService {
         params: {
             organizationAndTeamData: OrganizationAndTeamData;
             prLevel?: boolean;
+            summaryIds?: (number | string)[];
             comments: any[];
             pr: any;
         },

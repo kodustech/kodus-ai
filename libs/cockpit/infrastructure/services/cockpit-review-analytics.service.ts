@@ -548,10 +548,19 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
      * category and made the card total disagree with the breakdown.
      */
     private feedbackScope(q: CockpitRangeQuery, params: unknown[]): string {
-        return `FROM "analytics"."suggestion_feedback" f
-                JOIN "analytics"."suggestions_mv" s ON s."suggestion_id" = f."suggestion_id"
-                JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
-               WHERE ${this.closedPrWhere(q, params)}`;
+        // Grouped findings share one vote. Never assign a summary vote to
+        // an arbitrary child's category, since the children can differ.
+        return `FROM (
+                    SELECT DISTINCT f."suggestion_id", f."thumbs_up", f."thumbs_down",
+                           pr.parsed_closed_at,
+                           CASE WHEN s."raw"->>'singleCommentId' IS NOT NULL
+                                THEN 'custom_agent' ELSE s."label" END AS category
+                      FROM "analytics"."suggestion_feedback" f
+                      JOIN "analytics"."suggestions_mv" s
+                        ON COALESCE(s."raw"->>'singleCommentId', s."suggestion_id") = f."suggestion_id"
+                      JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+                     WHERE ${this.closedPrWhere(q, params)}
+                ) f`;
     }
 
     async getNegativeFeedbackByCategory(
@@ -562,7 +571,7 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
 
         const rows = (await this.ds.query(
             `SELECT
-                COALESCE(s."label", 'Uncategorized') AS category,
+                COALESCE(f.category, 'Uncategorized') AS category,
                 SUM(f."thumbs_up")::int AS thumbs_up,
                 SUM(f."thumbs_down")::int AS thumbs_down
              ${scope}
@@ -591,12 +600,12 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
 
         const rows = (await this.ds.query(
             `SELECT
-                to_char(date_trunc('week', pr.parsed_closed_at), 'YYYY-MM-DD') AS week_start,
+                to_char(date_trunc('week', f.parsed_closed_at), 'YYYY-MM-DD') AS week_start,
                 SUM(f."thumbs_up")::int AS thumbs_up,
                 SUM(f."thumbs_down")::int AS thumbs_down
              ${scope}
-             GROUP BY date_trunc('week', pr.parsed_closed_at)
-             ORDER BY date_trunc('week', pr.parsed_closed_at) ASC`,
+             GROUP BY date_trunc('week', f.parsed_closed_at)
+             ORDER BY date_trunc('week', f.parsed_closed_at) ASC`,
             params,
         )) as Array<{
             week_start: string;

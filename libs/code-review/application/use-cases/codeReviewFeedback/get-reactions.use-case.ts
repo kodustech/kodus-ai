@@ -1,3 +1,4 @@
+import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable } from '@nestjs/common';
 import pLimit from 'p-limit';
@@ -103,8 +104,16 @@ export class GetReactionsUseCase implements IUseCase {
         let aborted = false;
         let resetAt: Date | undefined;
 
-        const deadline = Date.now() + RUN_BUDGET_MS;
         let prsSkippedByDeadline = 0;
+        const deadline = Date.now() + RUN_BUDGET_MS;
+        const withinBudget = async <T>(read: () => Promise<T>) => {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+                prsSkippedByDeadline++;
+                return undefined;
+            }
+            return raceWithAbortSignal(read(), AbortSignal.timeout(remaining));
+        };
 
         // Observation only — these separate the three ways a PR can end up
         // with no reactions, which used to be indistinguishable in the logs:
@@ -147,13 +156,15 @@ export class GetReactionsUseCase implements IUseCase {
                     );
 
                     const comments = separateSummary
-                        ? await this.codeManagementService.getAllCommentsInPullRequest(
-                              {
-                                  organizationAndTeamData,
-                                  repository: pr.repository,
-                                  prNumber: pr.number,
-                                  failOnError: true,
-                              },
+                        ? await withinBudget(() =>
+                              this.codeManagementService.getAllCommentsInPullRequest(
+                                  {
+                                      organizationAndTeamData,
+                                      repository: pr.repository,
+                                      prNumber: pr.number,
+                                      failOnError: true,
+                                  },
+                              ),
                           )
                         : await this.codeManagementService.getPullRequestReviewComment(
                               {
@@ -229,16 +240,24 @@ export class GetReactionsUseCase implements IUseCase {
                         return [];
                     }
 
-                    const reactionsInComments =
-                        await this.codeManagementService.countReactions({
+                    const count = () =>
+                        this.codeManagementService.countReactions({
                             organizationAndTeamData,
                             comments: commentsLinkedToSuggestions,
                             ...(separateSummary && { prLevel: true }),
+                            ...(pr.suggestions.some((s) => s.prLevel) && {
+                                summaryIds: pr.suggestions
+                                    .filter((s) => s.prLevel)
+                                    .map((s) => s.comment.id),
+                            }),
                             pr: {
                                 pull_number: pr.number,
                                 repository: pr.repository,
                             },
                         });
+                    const reactionsInComments = separateSummary
+                        ? await withinBudget(count)
+                        : await count();
 
                     totalReactionsFound += reactionsInComments?.length ?? 0;
 

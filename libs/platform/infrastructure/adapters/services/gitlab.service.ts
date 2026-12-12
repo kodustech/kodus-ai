@@ -4342,7 +4342,12 @@ export class GitlabService implements Omit<
                     thumbsUp: 0,
                     thumbsDown: 0,
                 };
-                return reactions.thumbsUp > 0 || reactions.thumbsDown > 0;
+                return (
+                    reactions.thumbsUp > 0 ||
+                    reactions.thumbsDown > 0 ||
+                    (comment.notes[0].reactions &&
+                        params.summaryIds?.includes(comment.notes[0].id))
+                );
             })
             .map((comment) => ({
                 reactions: comment.notes[0].reactions || {

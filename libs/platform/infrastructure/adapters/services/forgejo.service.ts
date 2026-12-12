@@ -5390,6 +5390,7 @@ export class ForgejoService implements Omit<
     }
 
     async countReactions(params: {
+        prLevel?: boolean;
         organizationAndTeamData: OrganizationAndTeamData;
         comments: Array<{ id?: number; pull_request_review_id?: number }>;
         pr: {
@@ -5488,7 +5489,8 @@ export class ForgejoService implements Omit<
                                 }
                             }
 
-                            if (thumbsUp === 0 && thumbsDown === 0) {
+                            if (result?.error) return null;
+                            if (!params.prLevel && thumbsUp === 0 && thumbsDown === 0) {
                                 return null;
                             }
 

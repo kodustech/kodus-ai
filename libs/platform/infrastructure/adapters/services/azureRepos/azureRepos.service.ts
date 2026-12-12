@@ -4165,6 +4165,7 @@ export class AzureReposService implements Omit<
     }
 
     async countReactions(params: {
+        summaryIds?: (number | string)[];
         comments: any[];
         pr: any;
     }): Promise<any[] | null> {
@@ -4177,7 +4178,7 @@ export class AzureReposService implements Omit<
             const commentsWithNumberOfReactions = comments
                 .filter(
                     (comment: any) =>
-                        comment.replies && comment.replies.length > 0,
+                        Array.isArray(comment.replies) && (comment.replies.length > 0 || params.summaryIds?.includes(comment.threadId)),
                 )
                 .map((comment: any) => {
                     comment.totalReactions = 0;
@@ -4232,7 +4233,7 @@ export class AzureReposService implements Omit<
 
             const reactionsInComments: ReactionsInComments[] =
                 commentsWithNumberOfReactions
-                    .filter((comment) => comment.totalReactions > 0)
+                    .filter((comment) => comment.totalReactions > 0 || params.summaryIds?.includes(comment.threadId))
                     .map((comment: any) => ({
                         reactions: {
                             thumbsUp: comment.thumbsUp,

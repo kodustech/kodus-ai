@@ -172,7 +172,9 @@ export class SaveCodeReviewFeedbackUseCase implements IUseCase {
         stored: ICollectedReaction['reactions'] | undefined,
     ): boolean {
         if (!stored) {
-            return true;
+            return !!(
+                reaction.reactions?.thumbsUp || reaction.reactions?.thumbsDown
+            );
         }
 
         return (

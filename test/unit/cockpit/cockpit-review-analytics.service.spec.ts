@@ -477,7 +477,11 @@ describe('CockpitReviewAnalyticsService', () => {
             // (joined), not by the reaction's own timestamp
             expect(sql).toContain('"analytics"."suggestion_feedback" f');
             expect(sql).toContain(
-                `JOIN "analytics"."suggestions_mv" s ON s."suggestion_id" = f."suggestion_id"`,
+                `ON COALESCE(s."raw"->>'singleCommentId', s."suggestion_id") = f."suggestion_id"`,
+            );
+            expect(sql).toContain('SELECT DISTINCT f."suggestion_id"');
+            expect(sql).toContain(
+                `THEN 'custom_agent' ELSE s."label" END AS category`,
             );
             expect(sql).toContain(`pr."status" = 'closed'`);
             expect(sql).toContain(`HAVING SUM(f."thumbs_up")`);

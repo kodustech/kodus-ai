@@ -85,26 +85,28 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
         expect(result).toEqual([reaction]);
     });
 
-    it('should refresh a stored reaction whose count moved', async () => {
-        // Stored at 1 thumbs up, provider now reports 4
-        codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([
-            createSampleFeedbackEntity({
-                suggestionId: 'suggestion-001',
-                reactions: { thumbsUp: 1, thumbsDown: 0 },
-            }),
-        ]);
-        const refreshed = collectedReaction({
-            reactions: { thumbsUp: 4, thumbsDown: 0 },
-        });
-        getReactionsUseCase.execute.mockResolvedValue([refreshed]);
+    it.each([0, 4])(
+        'refreshes a stored reaction when the count moves to %i',
+        async (thumbsUp) => {
+            codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([
+                createSampleFeedbackEntity({
+                    suggestionId: 'suggestion-001',
+                    reactions: { thumbsUp: 1, thumbsDown: 0 },
+                }),
+            ]);
+            const refreshed = collectedReaction({
+                reactions: { thumbsUp, thumbsDown: 0 },
+            });
+            getReactionsUseCase.execute.mockResolvedValue([refreshed]);
 
-        const result = await useCase.execute(payload);
+            const result = await useCase.execute(payload);
 
-        expect(
-            codeReviewFeedbackService.bulkUpsertReactions,
-        ).toHaveBeenCalledWith([refreshed]);
-        expect(result).toEqual([refreshed]);
-    });
+            expect(
+                codeReviewFeedbackService.bulkUpsertReactions,
+            ).toHaveBeenCalledWith([refreshed]);
+            expect(result).toEqual([refreshed]);
+        },
+    );
 
     it('should not write when the stored count already matches', async () => {
         codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([

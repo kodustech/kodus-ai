@@ -247,7 +247,15 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
                     const toSha = platformPr?.head?.sha || payload.commitSha;
                     const resolved = await implementationFiles({
                         manager: this.pullRequestManagerService,
-                        payload,
+                        payload: {
+                            organizationAndTeamData:
+                                payload.organizationAndTeamData,
+                            repository: {
+                                id: payload.repository.id,
+                                name: payload.repository.name,
+                                fullName: payload.repository.fullName,
+                            },
+                        },
                         fromSha,
                         toSha,
                         suggestionsToCheck,

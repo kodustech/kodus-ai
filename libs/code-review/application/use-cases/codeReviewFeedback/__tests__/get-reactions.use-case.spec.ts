@@ -105,31 +105,70 @@ describe('GetReactionsUseCase', () => {
         expect(result).toEqual([]);
     });
 
-    it('keeps the first GitHub OAuth vote on a summary with no inline comments', async () => {
+    it.each([0, 1])(
+        'syncs %i GitHub OAuth votes on a summary with no inline comments',
+        async (votes) => {
+            const pr = createSamplePullRequestWithSuggestions();
+            pr.suggestions = [
+                { ...pr.suggestions[0], id: 'summary', prLevel: true },
+            ];
+            pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+                [pr],
+            );
+            codeManagementService.getAllCommentsInPullRequest.mockResolvedValue(
+                [
+                    {
+                        id: 100,
+                        reactions: {
+                            'total_count': votes,
+                            '+1': votes,
+                            '-1': 0,
+                        },
+                    },
+                ],
+            );
+            const github = Object.create(GithubService.prototype);
+            github.getGithubAuthDetails = async () => ({ authMode: 'oauth' });
+            codeManagementService.countReactions.mockImplementation(
+                github.countReactions.bind(github),
+            );
+            expect(await useCase.execute(orgAndTeam, [42])).toMatchObject([
+                {
+                    suggestionId: 'summary',
+                    reactions: { thumbsUp: votes, thumbsDown: 0 },
+                },
+            ]);
+            expect(
+                codeManagementService.getPullRequestReviewComment,
+            ).not.toHaveBeenCalled();
+        },
+    );
+
+    it('does not start the summary list after the inline read consumes the deadline', async () => {
         const pr = createSamplePullRequestWithSuggestions();
-        pr.suggestions = [
-            { ...pr.suggestions[0], id: 'summary', prLevel: true },
-        ];
+        pr.suggestions.push({
+            ...pr.suggestions[0],
+            id: 'summary',
+            prLevel: true,
+        });
         pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
             [pr],
         );
-        codeManagementService.getAllCommentsInPullRequest.mockResolvedValue([
-            { id: 100, reactions: { 'total_count': 1, '+1': 1, '-1': 0 } },
-        ]);
-        const github = Object.create(GithubService.prototype);
-        github.getGithubAuthDetails = async () => ({ authMode: 'oauth' });
-        codeManagementService.countReactions.mockImplementation(
-            github.countReactions.bind(github),
-        );
-        expect(await useCase.execute(orgAndTeam, [42])).toMatchObject([
-            {
-                suggestionId: 'summary',
-                reactions: { thumbsUp: 1, thumbsDown: 0 },
-            },
-        ]);
-        expect(
-            codeManagementService.getPullRequestReviewComment,
-        ).not.toHaveBeenCalled();
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(100);
+        try {
+            codeManagementService.getPullRequestReviewComment.mockImplementation(
+                async () => {
+                    clock.mockReturnValue(300000);
+                    return [];
+                },
+            );
+            expect(await useCase.execute(orgAndTeam, [42])).toEqual([]);
+            expect(
+                codeManagementService.getAllCommentsInPullRequest,
+            ).not.toHaveBeenCalled();
+        } finally {
+            clock.mockRestore();
+        }
     });
 
     it.each([PlatformType.GITHUB, PlatformType.FORGEJO])(
@@ -163,12 +202,26 @@ describe('GetReactionsUseCase', () => {
                     ),
             );
             const result = await useCase.execute(orgAndTeam, [42]);
-            expect(result).toMatchObject([
-                {
-                    suggestionId: 'suggestion-001',
-                    reactions: { thumbsDown: 1 },
+            const common = {
+                organizationId: orgAndTeam.organizationId,
+                comment: { id: 100, pullRequestReviewId: undefined },
+                pullRequest: {
+                    id: 'pr-id-001',
+                    number: 42,
+                    repository: { id: 'repo-id-001', fullName: 'org/my-repo' },
                 },
-                { suggestionId: 'summary', reactions: { thumbsUp: 1 } },
+            };
+            expect(result).toStrictEqual([
+                {
+                    ...common,
+                    suggestionId: 'suggestion-001',
+                    reactions: { thumbsUp: 0, thumbsDown: 1 },
+                },
+                {
+                    ...common,
+                    suggestionId: 'summary',
+                    reactions: { thumbsUp: 1, thumbsDown: 0 },
+                },
             ]);
         },
     );
@@ -180,10 +233,17 @@ describe('GetReactionsUseCase', () => {
         const pr = createSamplePullRequestWithSuggestions({
             provider: PlatformType.FORGEJO,
         });
-        pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue([pr]);
+        pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+            [pr],
+        );
 
-        const comment = createSampleComment({ id: 100, threadId: 'review-999' });
-        codeManagementService.getPullRequestReviewComment.mockResolvedValue([comment]);
+        const comment = createSampleComment({
+            id: 100,
+            threadId: 'review-999',
+        });
+        codeManagementService.getPullRequestReviewComment.mockResolvedValue([
+            comment,
+        ]);
 
         const reaction = createSampleReactionResult({
             comment: { id: 100, pull_request_review_id: 'pr-review-999' },
@@ -215,9 +275,9 @@ describe('GetReactionsUseCase', () => {
             pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
                 [pr],
             );
-            codeManagementService.getPullRequestReviewComment.mockResolvedValue([
-                comment,
-            ]);
+            codeManagementService.getPullRequestReviewComment.mockResolvedValue(
+                [comment],
+            );
             codeManagementService.countReactions.mockResolvedValue([
                 createSampleReactionResult({ comment: { id: 9999 } }),
             ]);

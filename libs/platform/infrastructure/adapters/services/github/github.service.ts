@@ -7923,10 +7923,16 @@ This is an experimental feature that generates committable changes. Review the d
             params.organizationAndTeamData,
         );
         // addThumbsReactions seeds review comments only, never issue comments.
-        const seeded = !params.prLevel && githubAuthDetail?.authMode === 'oauth';
+        const seeded =
+            !params.prLevel && githubAuthDetail?.authMode === 'oauth';
 
         return comments
             .filter((comment) => {
+                if (params.prLevel)
+                    return (
+                        Number.isInteger(comment.reactions?.['+1']) &&
+                        Number.isInteger(comment.reactions?.['-1'])
+                    );
                 if (!seeded) return comment.reactions.total_count > 0;
 
                 const adjustedThumbsUp =
