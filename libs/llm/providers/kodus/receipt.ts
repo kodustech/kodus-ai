@@ -16,6 +16,7 @@ export type CallScope = {
     receipt?: Receipt;
     requests: number;
     durationMs: number;
+    firstTokenMs?: number;
 };
 export const kodusCall = new AsyncLocalStorage<CallScope>();
 

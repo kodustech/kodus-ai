@@ -493,6 +493,9 @@ export class ObservabilityService
                 kodusReceipt: scope.receipt,
                 kodusRequests: scope.requests,
                 kodusResponseMs: scope.durationMs,
+                ...(scope.firstTokenMs != null && {
+                    kodusFirstTokenMs: scope.firstTokenMs,
+                }),
                 ...(scope.durationMs > 0 && {
                     kodusOutputTokensPerSecond: Math.round(
                         ((usage.outputTokens ?? 0) * 1000) / scope.durationMs,

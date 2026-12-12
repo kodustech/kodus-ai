@@ -1,9 +1,21 @@
-import { createLogger } from '@libs/core/log/logger';
+import {
+    alertRoute,
+    degraded,
+    observe,
+    measureStream,
+    type Sample,
+} from './health';
 import { runWithKodusPlatformLimiter } from '../../byok-limiter';
 import { kodusCall, type Receipt } from './receipt';
-import { endpoints, type Offering, type Route, type Vendor } from './routes';
+import {
+    endpoints,
+    enabledOffering,
+    offerings,
+    type Offering,
+    type Route,
+    type Vendor,
+} from './routes';
 
-const logger = createLogger('KodusGateway');
 const transient = new Set([408, 429, 500, 502, 503, 504]);
 const circuits = new Map<Route, { failures: number; retryAt: number }>();
 const catalogs = new Map<
@@ -77,18 +89,19 @@ async function verify(route: Route, key: string) {
                 !Number.isFinite(live[i]) || Math.abs(rate - live[i]) > 1e-10,
         )
     ) {
+        alertRoute(route, 'rate changed or missing', {
+            expected: rates(route),
+            observed: live,
+        });
         throw new Error('Unverified provider rate');
     }
     return new Date(cached.until - 60_000).toISOString();
 }
 
 function failed(route: Route, reason: string) {
-    logger.warn({
-        message: 'Kodus inference route unavailable',
-        context: 'gatewayFetch',
-        metadata: { upstream: route.upstream, model: route.model, reason },
-    });
     const failures = (circuits.get(route)?.failures ?? 0) + 1;
+    if (failures >= 5 || reason === 'price unavailable')
+        alertRoute(route, reason);
     circuits.set(route, {
         failures,
         retryAt: failures >= 5 ? Date.now() + 60_000 : 0,
@@ -114,7 +127,17 @@ export function gatewayFetch(
             };
         const scope = kodusCall.getStore();
         const pinned = scope?.receipt;
-        for (const route of offering.routes.slice(0, 2)) {
+        // Prefer the alternate only for a new span. Keep the original price
+        // anchor, and the primary as a last resort if the alternate fails.
+        const candidates = offering.routes.slice(0, 2);
+        if (
+            !pinned &&
+            candidates.length === 2 &&
+            degraded(candidates[0]) &&
+            !degraded(candidates[1])
+        )
+            candidates.reverse();
+        for (const route of candidates) {
             const { upstream, model } = route;
             if (
                 pinned &&
@@ -137,7 +160,7 @@ export function gatewayFetch(
                     try {
                         verifiedAt = await verify(route, key);
                     } catch {
-                        failed(route, 'price unavailable or changed');
+                        failed(route, 'price unavailable');
                         return null;
                     }
                     signal?.throwIfAborted();
@@ -178,8 +201,30 @@ export function gatewayFetch(
                     circuits.delete(route);
                     // For non-streamed requests hold the shared concurrency permit until
                     // the provider finishes the body, even when it flushes headers early.
-                    if (reply.ok && !body.stream && reply.body) {
+                    const record = (sample: Sample) => {
+                        observe(route, sample);
+                        if (scope) {
+                            scope.durationMs += sample.elapsedMs;
+                            if (sample.firstTokenMs != null)
+                                scope.firstTokenMs ??= sample.firstTokenMs;
+                        }
+                    };
+                    if (reply.ok && body.stream) {
+                        reply = measureStream(reply, started, record);
+                    } else if (reply.ok && reply.body) {
                         const bytes = await reply.arrayBuffer();
+                        let outputTokens = 0;
+                        try {
+                            outputTokens =
+                                JSON.parse(new TextDecoder().decode(bytes))
+                                    ?.usage?.completion_tokens ?? 0;
+                        } catch {
+                            /* the SDK handles malformed responses */
+                        }
+                        record({
+                            outputTokens,
+                            elapsedMs: Date.now() - started,
+                        });
                         reply = new Response(bytes, {
                             status: reply.status,
                             headers: reply.headers,
@@ -194,8 +239,6 @@ export function gatewayFetch(
                         };
                         scope.receipt ??= receipt;
                         scope.requests++;
-                        if (!body.stream)
-                            scope.durationMs += Date.now() - started;
                     }
                     return reply;
                 },
@@ -209,4 +252,39 @@ export function gatewayFetch(
                 offering.id,
         );
     };
+}
+
+// The credits cron checks enabled routes even when no reviews are running.
+// This only calls model directories, never the paid completions endpoint.
+export async function inspectRoutes(keyFor: (vendor: Vendor) => string) {
+    return Promise.all(
+        offerings
+            .filter((o) => enabledOffering(o.id))
+            .map(async (o) => {
+                const healthy = await Promise.all(
+                    o.routes.map(async (route) => {
+                        const key = keyFor(route.upstream);
+                        if (!key || !withinCap(o.routes[0], route))
+                            return false;
+                        try {
+                            await verify(route, key);
+                            return true;
+                        } catch {
+                            alertRoute(route, 'price unavailable');
+                            return false;
+                        }
+                    }),
+                );
+                const available = healthy.filter(Boolean).length;
+                if (available < 2)
+                    alertRoute(
+                        o.routes[0],
+                        available
+                            ? 'no eligible secondary'
+                            : 'no verified route',
+                        { selection: o.id },
+                    );
+                return { selection: o.id, available };
+            }),
+    );
 }

@@ -1,0 +1,37 @@
+import { reconcile } from '../../../../scripts/analytics/reconcile-kodus-credits';
+
+const statement = [{ upstream: 'silk', usd: 0.3 }];
+const charge = {
+    receipt: { upstream: 'silk' },
+    amountUsd: 0.1,
+    status: 'debited',
+};
+
+it('matches the invoice and debits at journal precision', async () => {
+    expect(
+        await reconcile(statement, [charge, { ...charge, amountUsd: 0.2 }]),
+    ).toEqual([
+        {
+            upstream: 'silk',
+            invoice: 300000,
+            journal: 300000,
+            debited: 300000,
+            unsettled: 0,
+            matched: true,
+        },
+    ]);
+});
+it('flags differences, pending debits and missing statements', async () => {
+    const rows = await reconcile(statement, [
+        { ...charge, amountUsd: 0.3, status: 'pending' },
+        { ...charge, receipt: undefined, status: 'unpriced' },
+    ]);
+    expect(rows.map((r) => r.matched)).toEqual([false, false]);
+    expect((await reconcile(statement, [charge]))[0].matched).toBe(false);
+});
+it('rejects duplicate suppliers and invalid amounts', async () => {
+    await expect(reconcile([...statement, ...statement], [])).rejects.toThrow();
+    await expect(
+        reconcile([{ upstream: 'silk', usd: -1 }], []),
+    ).rejects.toThrow();
+});

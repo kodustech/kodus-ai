@@ -1,5 +1,6 @@
 import { generateText } from 'ai';
-import { gatewayFetch, withinCap } from './gateway';
+import { observe, measureStream } from './health';
+import { gatewayFetch, inspectRoutes, withinCap } from './gateway';
 import { kodusCall, legacyReceipt, readReceipt } from './receipt';
 import { offerings, type Route } from './routes';
 import { kodusModule } from './index';
@@ -218,4 +219,54 @@ it('requests streaming usage and never replays a stream after response headers',
     ).toBe(true);
     await response.body?.cancel();
     expect(calls()).toHaveLength(1);
+});
+
+it('checks coverage without issuing completions', async () => {
+    const calls = mockProvider(200);
+    expect(await inspectRoutes(() => 'k')).toEqual([
+        { selection: offer.id, available: 2 },
+    ]);
+    expect(calls()).toHaveLength(0);
+});
+
+it('prefers the verified alternate for one minute after sustained slow replies', async () => {
+    const calls = mockProvider(200);
+    const routes = offer.routes.map((r) => ({ ...r }));
+    const request = gatewayFetch({ ...offer, routes }, () => 'k');
+    for (let i = 0; i < 3; i++)
+        observe(routes[0], { elapsedMs: 8000, outputTokens: 200 });
+    await request('', payload);
+    expect(calls()[0][0]).toContain('refuseless');
+    jest.advanceTimersByTime(61000);
+    await request('', payload);
+    expect(calls()[1][0]).toContain('silkcompute');
+});
+
+it('measures fragmented SSE without changing the bytes', async () => {
+    const done = jest.fn();
+    const chunks = [
+        'data: {"choices":[{"delta":{"role":"assistant"}}]}\n',
+        'data: {"choices":[{"delta":{"con',
+        'tent":"abc"}}]}\n',
+        'data: {"usage":{"completion_tokens":12}}\ndata: [DONE]\n',
+    ];
+    const stream = new ReadableStream({
+        start(controller) {
+            for (const chunk of chunks)
+                controller.enqueue(new TextEncoder().encode(chunk));
+            controller.close();
+        },
+    });
+    expect(
+        await measureStream(
+            new Response(stream),
+            Date.now() - 255,
+            done,
+        ).text(),
+    ).toBe(chunks.join(''));
+    expect(done).toHaveBeenCalledWith({
+        elapsedMs: 255,
+        firstTokenMs: 255,
+        outputTokens: 12,
+    });
 });
