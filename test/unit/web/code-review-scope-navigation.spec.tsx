@@ -207,7 +207,6 @@ const Harness = ({
                         initialParameters={{}}
                         initialModelData={{
                             llmConfigStatus: null,
-                            byokModels: [],
                         }}
                     >
                         <ConfigProbe />

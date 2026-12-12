@@ -26,6 +26,7 @@ type Option = {
     keywords: string[];
     label: string;
     sublabel?: string;
+    duplicateIndex?: number;
 };
 
 function optionsFor(repositories: CodeReviewScope[]) {
@@ -55,6 +56,19 @@ function optionsFor(repositories: CodeReviewScope[]) {
                 sublabel: directoryScopeLabel(dir),
             });
         }
+    }
+    // Keep colliding abbreviations distinguishable, even in filtered results.
+    const seen = new Map<string, { first: Option; count: number }>();
+    for (const option of options) {
+        const key = JSON.stringify([
+            middleEllipsis(option.label, option.sublabel ? 24 : 40),
+            option.sublabel,
+        ]);
+        const previous = seen.get(key);
+        if (previous) {
+            previous.first.duplicateIndex = 1;
+            option.duplicateIndex = ++previous.count;
+        } else seen.set(key, { first: option, count: 1 });
     }
     return options;
 }
@@ -205,7 +219,8 @@ export function ScopeList({
                     className="relative"
                     style={{ height: virtual.getTotalSize() }}>
                     {virtual.getVirtualItems().map(({ index, start, key }) => {
-                        const { target, label, sublabel } = matches[index];
+                        const { target, label, sublabel, duplicateIndex } =
+                            matches[index];
                         const Icon = target.directoryId
                             ? FolderTreeIcon
                             : target.repositoryId === "global"
@@ -224,6 +239,11 @@ export function ScopeList({
                                 <div
                                     id={id + "-" + index}
                                     role="option"
+                                    title={
+                                        sublabel
+                                            ? label + " · " + sublabel
+                                            : label
+                                    }
                                     aria-selected={active === index}
                                     aria-current={isCurrent(target)}
                                     aria-posinset={index + 1}
@@ -260,6 +280,16 @@ export function ScopeList({
                                             </span>
                                         )}
                                     </span>
+                                    {duplicateIndex && (
+                                        <span
+                                            className="text-text-secondary shrink-0 font-mono text-xs"
+                                            title={
+                                                target.directoryId ??
+                                                target.repositoryId
+                                            }>
+                                            #{duplicateIndex}
+                                        </span>
+                                    )}
                                     {countFor(target)}
                                     {isCurrent(target) && (
                                         <CheckIcon

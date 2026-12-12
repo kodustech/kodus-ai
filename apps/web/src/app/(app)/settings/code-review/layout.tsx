@@ -1,9 +1,7 @@
 import { Suspense } from "react";
 import { cookies } from "next/headers";
-import {
-    getLLMConfigStatus,
-    getLLMProviderModels,
-} from "@services/organizationParameters/fetch";
+import { unstable_rethrow } from "next/navigation";
+import { getLLMConfigStatus } from "@services/organizationParameters/fetch";
 import {
     getDefaultCodeReviewParameterNoCache,
     getFormattedCodeReviewParameterNoCache,
@@ -26,6 +24,11 @@ import { getTeamsCached } from "../../_helpers/get-layout-data";
  * fetch instead of taking the route down.
  */
 const SERVER_FETCH_TIMEOUT_MS = 5_000;
+
+function unavailable(error: unknown) {
+    unstable_rethrow(error);
+    return null;
+}
 
 export default function Layout({ children }: React.PropsWithChildren) {
     return (
@@ -61,19 +64,15 @@ async function SettingsShellServer({ children }: React.PropsWithChildren) {
     const isClientNavigation = await isClientNavigationOnServerComponents();
     const timeout = () => AbortSignal.timeout(SERVER_FETCH_TIMEOUT_MS);
 
-    // One wave. The BYOK model catalog depends on the LLM status (which
-    // provider), so it chains off that promise instead of holding the wave.
-    const llmConfigStatusPromise = getLLMConfigStatus().catch(() => null);
-
+    // The model selector reads llmConfigStatus.models directly.
     const [
         initialLLMConfigStatus,
         initialShellConfig,
         initialDefaultConfig,
         initialPlatformConfig,
         initialLanguageConfig,
-        initialByokModels,
     ] = await Promise.all([
-        llmConfigStatusPromise,
+        getLLMConfigStatus({ signal: timeout() }).catch(unavailable),
         isClientNavigation
             ? Promise.resolve(null)
             : getFormattedCodeReviewParameterNoCache(initialTeamId, {
@@ -82,26 +81,24 @@ async function SettingsShellServer({ children }: React.PropsWithChildren) {
                   // it after hydration and shows its status.
                   includeFileOverlay: false,
                   signal: timeout(),
-              }).catch(() => null),
+              }).catch(unavailable),
         getDefaultCodeReviewParameterNoCache({ signal: timeout() }).catch(
-            () => null,
+            unavailable,
         ),
         getPlatformConfigParameterNoCache(initialTeamId, {
             signal: timeout(),
-        }).catch(() => null),
+        }).catch(unavailable),
         getTeamParametersNoCache<{
             uuid: string;
             configKey: string;
             configValue: string;
-        }>({
-            key: ParametersConfigKey.LANGUAGE_CONFIG,
-            teamId: initialTeamId,
-        }).catch(() => null),
-        llmConfigStatusPromise.then((status) =>
-            status?.byok?.configured && status.byok.providerId
-                ? getLLMProviderModels(status.byok.providerId).catch(() => [])
-                : [],
-        ),
+        }>(
+            {
+                key: ParametersConfigKey.LANGUAGE_CONFIG,
+                teamId: initialTeamId,
+            },
+            { signal: timeout() },
+        ).catch(unavailable),
     ]);
 
     // Anything missing here is seeded as undefined rather than blanking the
@@ -118,7 +115,6 @@ async function SettingsShellServer({ children }: React.PropsWithChildren) {
             }}
             initialModelData={{
                 llmConfigStatus: initialLLMConfigStatus,
-                byokModels: initialByokModels,
             }}>
             {children}
         </SettingsLayout>

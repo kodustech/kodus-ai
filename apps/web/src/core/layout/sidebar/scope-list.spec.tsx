@@ -55,7 +55,7 @@ describe("ScopeList", () => {
         expect(screen.getAllByRole("option").length).toBeLessThan(30);
         expect(
             screen.getByRole("option", { selected: true }),
-        ).toHaveTextContent("Global");
+        ).toHaveAccessibleName("Global applies to every repository");
         fireEvent.keyDown(input, { key: "End" });
         const last = screen.getByRole("option", { selected: true });
         expect(input).toHaveAttribute("aria-activedescendant", last.id);
@@ -76,10 +76,32 @@ describe("ScopeList", () => {
             directoryId: "dir99",
         });
         fireEvent.change(input, { target: { value: "zzzzz" } });
-        expect(screen.getByRole("status")).toHaveTextContent(
+        expect(screen.getByRole("status").textContent).toBe(
             "No repository matches.",
         );
         fireEvent.keyDown(input, { key: "Enter" });
         expect(onSelect).toHaveBeenCalledTimes(1);
+    });
+    it("distinguishes identical abbreviations and keeps each target intact", () => {
+        const onSelect = jest.fn();
+        const repositories = ["alpha", "beta"].map((id) => ({
+            id,
+            name: "payments-reconciliation-" + id + "-very-long-common-suffix",
+            isSelected: false,
+            directories: [],
+        }));
+        render(
+            <ScopeList
+                repositories={repositories}
+                countFor={() => null}
+                isCurrent={() => false}
+                onSelect={onSelect}
+                isLoading={false}
+                isError={false}
+            />,
+        );
+        expect(screen.getByText("#1")).toBeInTheDocument();
+        fireEvent.click(screen.getByText("#2"));
+        expect(onSelect).toHaveBeenCalledWith({ repositoryId: "beta" });
     });
 });
