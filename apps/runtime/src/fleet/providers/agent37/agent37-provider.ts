@@ -30,7 +30,7 @@ const SIZES: Record<string, { cpu: number; memoryGb: number; usdPerHour: number 
     '4x32': { cpu: 4, memoryGb: 32, usdPerHour: 0.0877 },
     '8x64': { cpu: 8, memoryGb: 64, usdPerHour: 0.1753 },
 };
-/** Compute rate of each instance type over `vm`'s, whose list prices SIZES holds: performance is 4x the default rate, vm 2.5x. */
+/** https://www.agent37.com/pricing lists compute separately from disk: performance is 4x the default rate, vm 2.5x. */
 const TYPE_RATE: Record<string, number> = { vm: 1, performance: 4 / 2.5 };
 /** Disk: $0.09 per GB per month. */
 const DISK_USD_PER_GB_HOUR = 0.09 / 730;

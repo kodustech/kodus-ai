@@ -365,6 +365,14 @@ describe('the dynamic spec queue in the first pass', () => {
             expect(w.cell.acquires.some((a) => a.shard === 62)).toBe(false);
         });
 
+        it('sends the unstarted tail to a fresh host after the runner crashes twice mid-pull', async () => {
+            const w = world({ specs: { 'a-hang.cy.ts': { ms: 5_000 }, 'b.cy.ts': { pr: ['crash', 'crash', 'pass'] }, 'c.cy.ts': {} } }, { queue: true, cfg: { maxShards: 1 } });
+            await withStats(w);
+            const out = await w.engine.run(request(), w.inputs(names));
+            expect(w.cell.starts.map((s) => s.specs)).toEqual([names, names.slice(1), names.slice(1)]);
+            expect(out.firstPass.map(({ spec, shard, status }) => [spec, shard, status])).toEqual([[names[0], 0, 'passed'], [names[1], 62, 'passed'], [names[2], 62, 'passed']]);
+        });
+
         // A spec a finished command leaves out on a host that reported the others is not worth a boot and a build: a living shard
         // runs it again, and only one that is left out on every attempt goes to the fresh host.
         it('runs a spec the runner left out again on a living shard, and sends it to the fresh host only past its attempts', async () => {

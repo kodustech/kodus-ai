@@ -338,8 +338,9 @@ type Driver struct {
 	buildSlots chan struct{}
 	// dataRoot is Docker's data root, read once for the disk margin;
 	// writers the builds running, which the margin weighs (build.go).
-	dataRoot dataRootCache
-	writers  buildWriters
+	dataRoot    dataRootCache
+	bakeCleanup bakeReclaim
+	writers     buildWriters
 	// pinned is what a bake took from a clean setup machine
 	// (PinBakeSource) until the bake is done with it, past the machine's
 	// Destroy.

@@ -132,3 +132,7 @@ it('fits hosts to the ordered pulls and recomputes the split when the share grow
     expect(queuePlan(entries, 8, 720_000)).toEqual({ shards: 6, pull: { targetMs: 60_000, maxSpecs: 8 } });
     expect(queuePlan(entries, 8, 720_000, 180_000)).toEqual({ shards: 4, pull: { targetMs: 180_000, maxSpecs: 8 } });
 });
+
+it.each([NaN, Infinity, -Infinity])('uses a single host for invalid demand %s', (wanted) => {
+    expect(queuePlan([{ estMs: 60_000 }, { estMs: 60_000 }], wanted, 120_000).shards).toBe(1);
+});

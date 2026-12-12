@@ -56,13 +56,10 @@ func (d *Driver) diskShort(ctx context.Context) error {
 		return "", 0
 	}
 	what, n := short()
-	if what != "" && d.reclaimKeptImages() > 0 {
-		// A host made from a template holds its bakes' images twice: loaded in
-		// Docker and as the template's tarballs. The copies Docker holds go
-		// before a workload is refused or a build stopped.
-		what, n = short()
-	}
-	if what != "" && d.dropBakeImages(ctx) > 0 {
+	if what != "" {
+		if err := d.waitForBakeReclaim(ctx, func() bool { disk, _ := short(); return disk != "" }); err != nil {
+			return err
+		}
 		what, n = short()
 	}
 	if what != "" {
@@ -235,4 +232,44 @@ func (d *Driver) dropBakeImages(ctx context.Context) int {
 		d.log().Info("bake.image.dropped_for_disk", "image", ref)
 	}
 	return dropped
+}
+
+// Admissions and the watchdog share one removal. Each waiter keeps its own
+// deadline and reads free space again when the driver finishes.
+type bakeReclaim struct {
+	mu   sync.Mutex
+	done chan struct{}
+}
+
+func (d *Driver) waitForBakeReclaim(ctx context.Context, short func() bool) error {
+	r := &d.bakeCleanup
+	r.mu.Lock()
+	done := r.done
+	if done == nil {
+		done = make(chan struct{})
+		r.done = done
+		if !d.bg.Go("bake reclaim", func(parent context.Context) error {
+			defer func() { r.mu.Lock(); r.done = nil; close(done); r.mu.Unlock() }()
+			deadline, cancel := context.WithTimeout(parent, bakeReclaimTimeout)
+			defer cancel()
+			if short() {
+				d.reclaimKeptImages()
+				if short() {
+					d.dropBakeImages(deadline)
+				}
+			}
+			return nil
+		}) {
+			r.done = nil
+			r.mu.Unlock()
+			return context.Canceled
+		}
+	}
+	r.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-done:
+		return nil
+	}
 }
