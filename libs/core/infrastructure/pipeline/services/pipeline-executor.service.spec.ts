@@ -63,7 +63,7 @@ describe('PipelineExecutor', () => {
 
         await executor.execute(context, [mockStage], 'TestPipeline');
 
-        expect(log.mock.calls.length).toBeGreaterThan(1);
+        expect(log).toHaveBeenCalledTimes(3);
         const logged = JSON.stringify(log.mock.calls);
         expect(logged).not.toContain('MODEL-JUSTIFICATION');
         expect(logged).toContain('run-1');
