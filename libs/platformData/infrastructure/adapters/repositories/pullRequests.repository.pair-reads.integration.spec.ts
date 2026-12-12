@@ -94,7 +94,7 @@ let available = false;
         });
 
         it('reads a delivered agent summary once for reactions only, even without inline findings', async () => {
-            await model.collection.insertOne({
+            const { insertedId } = await model.collection.insertOne({
                 ...pr('summary', 99, []),
                 files: [],
                 prLevelSuggestions: [
@@ -118,11 +118,20 @@ let available = false;
                     include,
                 );
             expect(await read(false)).toEqual([]);
-            expect(await read(true)).toMatchObject([
+            expect(await read(true)).toStrictEqual([
                 {
+                    _id: insertedId,
+                    url: null,
+                    number: 99,
+                    organizationId: ORG,
+                    status: 'open',
+                    provider: 'github',
+                    repository: { id: 'summary', name: 'repo-summary' },
+                    approvalReasonDeliveryFailure: null,
                     suggestions: [
                         {
                             id: 'summary-id',
+                            deliveryStatus: 'sent',
                             prLevel: true,
                             comment: { id: 123 },
                         },

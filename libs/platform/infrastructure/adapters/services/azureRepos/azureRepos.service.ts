@@ -4171,6 +4171,7 @@ export class AzureReposService implements Omit<
     }): Promise<any[] | null> {
         try {
             const { comments, pr } = params;
+            const summaryIds = new Set(params.summaryIds);
 
             const thumbsUpText = '👍';
             const thumbsDownText = '👎';
@@ -4178,7 +4179,7 @@ export class AzureReposService implements Omit<
             const commentsWithNumberOfReactions = comments
                 .filter(
                     (comment: any) =>
-                        Array.isArray(comment.replies) && (comment.replies.length > 0 || params.summaryIds?.includes(comment.threadId)),
+                        Array.isArray(comment.replies) && (comment.replies.length > 0 || summaryIds.has(comment.threadId)),
                 )
                 .map((comment: any) => {
                     comment.totalReactions = 0;
@@ -4233,7 +4234,7 @@ export class AzureReposService implements Omit<
 
             const reactionsInComments: ReactionsInComments[] =
                 commentsWithNumberOfReactions
-                    .filter((comment) => comment.totalReactions > 0 || params.summaryIds?.includes(comment.threadId))
+                    .filter((comment) => comment.totalReactions > 0 || summaryIds.has(comment.threadId))
                     .map((comment: any) => ({
                         reactions: {
                             thumbsUp: comment.thumbsUp,

@@ -473,18 +473,30 @@ describe('CockpitReviewAnalyticsService', () => {
                 await service.getNegativeFeedbackByCategory(baseQuery);
 
             const [sql, params] = query.mock.calls[0];
-            // feedback is scoped to suggestions on closed PRs in the window
-            // (joined), not by the reaction's own timestamp
-            expect(sql).toContain('"analytics"."suggestion_feedback" f');
-            expect(sql).toContain(
-                `ON COALESCE(s."raw"->>'singleCommentId', s."suggestion_id") = f."suggestion_id"`,
-            );
-            expect(sql).toContain('SELECT DISTINCT f."suggestion_id"');
-            expect(sql).toContain(
-                `THEN 'custom_agent' ELSE s."label" END AS category`,
-            );
-            expect(sql).toContain(`pr."status" = 'closed'`);
-            expect(sql).toContain(`HAVING SUM(f."thumbs_up")`);
+            const compact = (query: string) => query.trim().replace(/\s+/g, ' ');
+            expect(compact(sql)).toBe(compact(`
+                SELECT COALESCE(f.category, 'Uncategorized') AS category,
+                       SUM(f."thumbs_up")::int AS thumbs_up,
+                       SUM(f."thumbs_down")::int AS thumbs_down
+                FROM (
+                    SELECT DISTINCT f."suggestion_id", f."thumbs_up", f."thumbs_down",
+                           pr.parsed_closed_at,
+                           CASE WHEN s."raw"->>'singleCommentId' IS NOT NULL
+                                THEN 'custom_agent' ELSE s."label" END AS category
+                    FROM "analytics"."suggestion_feedback" f
+                    JOIN "analytics"."suggestions_mv" s
+                      ON COALESCE(s."raw"->>'singleCommentId', s."suggestion_id") = f."suggestion_id"
+                    JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+                    WHERE pr."organizationId" = $1 AND s."organizationId" = $1
+                      AND pr."closedAt" IS NOT NULL AND pr."closedAt" <> ''
+                      AND pr."status" = 'closed'
+                      AND pr."parsed_closed_at" BETWEEN $2::timestamptz AND $3::timestamptz
+                      AND s."suggestionDeliveryStatus" = 'sent'
+                ) f
+                GROUP BY COALESCE(f.category, 'Uncategorized')
+                HAVING SUM(f."thumbs_up") + SUM(f."thumbs_down") > 0
+                ORDER BY thumbs_down DESC
+            `));
             expect(params).toEqual(['org-1', '2026-03-01', '2026-06-01']);
             expect(rows).toEqual([
                 { category: 'Code Style', thumbsUp: 1, thumbsDown: 19 },

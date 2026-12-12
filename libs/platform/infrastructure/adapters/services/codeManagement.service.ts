@@ -1237,6 +1237,7 @@ export class CodeManagementService implements ICodeManagementService {
 
     async countReactions(
         params: {
+            signal?: AbortSignal;
             organizationAndTeamData: OrganizationAndTeamData;
             prLevel?: boolean;
             summaryIds?: (number | string)[];
@@ -1403,6 +1404,7 @@ export class CodeManagementService implements ICodeManagementService {
 
     async getAllCommentsInPullRequest(
         params: {
+            signal?: AbortSignal;
             organizationAndTeamData: OrganizationAndTeamData;
             repository: { name: string; id: string; fullName?: string };
             prNumber: number;

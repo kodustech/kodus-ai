@@ -132,8 +132,15 @@ describe('GetReactionsUseCase', () => {
             codeManagementService.countReactions.mockImplementation(
                 github.countReactions.bind(github),
             );
-            expect(await useCase.execute(orgAndTeam, [42])).toMatchObject([
+            expect(await useCase.execute(orgAndTeam, [42])).toStrictEqual([
                 {
+                    organizationId: orgAndTeam.organizationId,
+                    comment: { id: 100, pullRequestReviewId: undefined },
+                    pullRequest: {
+                        id: undefined,
+                        number: 42,
+                        repository: { id: 'repo-id-001', fullName: 'my-repo' },
+                    },
                     suggestionId: 'summary',
                     reactions: { thumbsUp: votes, thumbsDown: 0 },
                 },
@@ -1000,39 +1007,38 @@ describe('GetReactionsUseCase', () => {
                 prs,
             );
 
-            // First concurrency window resolves normally, then time jumps past
-            // the budget so everything still queued is dropped unstarted.
-            const realNow = Date.now;
-            let callCount = 0;
-            codeManagementService.getPullRequestReviewComment.mockImplementation(
-                async () => {
-                    callCount += 1;
-                    if (callCount === 10) {
-                        const jumped = realNow() + 10 * 60 * 1000;
-                        jest.spyOn(Date, 'now').mockImplementation(
-                            () => jumped,
-                        );
-                    }
-                    return [createSampleComment({ id: 100 })];
-                },
-            );
-            codeManagementService.countReactions.mockResolvedValue([
-                createSampleReactionResult(),
-            ]);
-
-            const result = await useCase.execute(
-                orgAndTeam,
-                prs.map((pr) => pr.number),
-            );
-
-            expect(
-                codeManagementService.getPullRequestReviewComment.mock.calls
-                    .length,
-            ).toBeLessThan(30);
-            // Partial work survives — it is handed back, not thrown away
-            expect(result.length).toBeGreaterThan(0);
-
-            jest.spyOn(Date, 'now').mockRestore();
+            const clock = jest.spyOn(Date, 'now').mockReturnValue(100);
+            try {
+                codeManagementService.getPullRequestReviewComment.mockResolvedValue(
+                    [createSampleComment({ id: 100 })],
+                );
+                codeManagementService.countReactions.mockImplementation(
+                    async () => {
+                        // Let exactly one count finish before the remaining budget expires.
+                        clock.mockReturnValue(600000);
+                        return [createSampleReactionResult()];
+                    },
+                );
+                const result = await useCase.execute(
+                    orgAndTeam,
+                    prs.map((pr) => pr.number),
+                );
+                expect(
+                    codeManagementService.getPullRequestReviewComment,
+                ).toHaveBeenCalledTimes(10);
+                expect(
+                    codeManagementService.countReactions,
+                ).toHaveBeenCalledTimes(1);
+                expect(
+                    codeManagementService.countReactions.mock.calls[0][0].signal
+                        .aborted,
+                ).toBe(false);
+                expect(result.map((r) => r.suggestionId)).toEqual([
+                    'suggestion-001',
+                ]);
+            } finally {
+                clock.mockRestore();
+            }
         });
     });
 });

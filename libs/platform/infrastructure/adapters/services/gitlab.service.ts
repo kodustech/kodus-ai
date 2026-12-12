@@ -4237,6 +4237,7 @@ export class GitlabService implements Omit<
 
     async countReactions(params: any) {
         const { comments, pr, organizationAndTeamData } = params;
+        const summaryIds = new Set(params.summaryIds);
 
         const gitlabAuthDetail = await this.getAuthDetails(
             organizationAndTeamData,
@@ -4254,7 +4255,7 @@ export class GitlabService implements Omit<
                         // Whatever is still queued when the first rate-limit
                         // lands would hit the same exhausted bucket, so it
                         // drains without issuing a request.
-                        if (rateLimited) {
+                        if (rateLimited || params.signal?.aborted) {
                             return comment;
                         }
 
@@ -4346,7 +4347,7 @@ export class GitlabService implements Omit<
                     reactions.thumbsUp > 0 ||
                     reactions.thumbsDown > 0 ||
                     (comment.notes[0].reactions &&
-                        params.summaryIds?.includes(comment.notes[0].id))
+                        summaryIds.has(comment.notes[0].id))
                 );
             })
             .map((comment) => ({

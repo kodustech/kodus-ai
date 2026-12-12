@@ -106,13 +106,16 @@ export class GetReactionsUseCase implements IUseCase {
 
         let prsSkippedByDeadline = 0;
         const deadline = Date.now() + RUN_BUDGET_MS;
-        const withinBudget = async <T>(read: () => Promise<T>) => {
+        const withinBudget = async <T>(
+            read: (signal: AbortSignal) => Promise<T>,
+        ) => {
             const remaining = deadline - Date.now();
             if (remaining <= 0) {
                 prsSkippedByDeadline++;
                 return undefined;
             }
-            return raceWithAbortSignal(read(), AbortSignal.timeout(remaining));
+            const signal = AbortSignal.timeout(remaining);
+            return raceWithAbortSignal(read(signal), signal);
         };
 
         // Observation only — these separate the three ways a PR can end up
@@ -155,26 +158,28 @@ export class GetReactionsUseCase implements IUseCase {
                         pr.suggestions.map((s) => [s.comment?.id, s]),
                     );
 
-                    const comments = separateSummary
-                        ? await withinBudget(() =>
-                              this.codeManagementService.getAllCommentsInPullRequest(
+                    const comments = await withinBudget((signal) =>
+                        separateSummary
+                            ? this.codeManagementService.getAllCommentsInPullRequest(
                                   {
+                                      signal,
                                       organizationAndTeamData,
                                       repository: pr.repository,
                                       prNumber: pr.number,
                                       failOnError: true,
                                   },
-                              ),
-                          )
-                        : await this.codeManagementService.getPullRequestReviewComment(
-                              {
-                                  organizationAndTeamData,
-                                  filters: {
-                                      repository: pr.repository,
-                                      pullRequestNumber: pr.number,
+                              )
+                            : this.codeManagementService.getPullRequestReviewComment(
+                                  {
+                                      signal,
+                                      organizationAndTeamData,
+                                      filters: {
+                                          repository: pr.repository,
+                                          pullRequestNumber: pr.number,
+                                      },
                                   },
-                              },
-                          );
+                              ),
+                    );
 
                     const reactionCommentIdToSuggestion = new Map();
                     const linkSuggestion = (key: unknown, suggestion: any) => {
@@ -240,8 +245,9 @@ export class GetReactionsUseCase implements IUseCase {
                         return [];
                     }
 
-                    const count = () =>
+                    const count = (signal: AbortSignal) =>
                         this.codeManagementService.countReactions({
+                            signal,
                             organizationAndTeamData,
                             comments: commentsLinkedToSuggestions,
                             ...(separateSummary && { prLevel: true }),
@@ -255,9 +261,7 @@ export class GetReactionsUseCase implements IUseCase {
                                 repository: pr.repository,
                             },
                         });
-                    const reactionsInComments = separateSummary
-                        ? await withinBudget(count)
-                        : await count();
+                    const reactionsInComments = await withinBudget(count);
 
                     totalReactionsFound += reactionsInComments?.length ?? 0;
 

@@ -7577,6 +7577,7 @@ This is an experimental feature that generates committable changes. Review the d
         const comments = await octokit.paginate(
             octokit.pulls.listReviewComments,
             {
+                ...(params.signal && { request: { signal: params.signal } }),
                 owner: this.ownerOf(filters?.repository, githubAuthDetail),
                 repo: filters?.repository?.name ?? filters?.repository,
                 pull_number: filters?.pullRequestNumber,
@@ -7966,7 +7967,11 @@ This is an experimental feature that generates committable changes. Review the d
                     number: pr.pull_number,
                     repository: {
                         id: pr.repository_id,
-                        fullName: pr.repository,
+                        fullName:
+                            typeof pr.repository === 'string'
+                                ? pr.repository
+                                : (pr.repository?.fullName ??
+                                  pr.repository?.name),
                     },
                 },
             }));
@@ -8977,6 +8982,7 @@ This is an experimental feature that generates committable changes. Review the d
     }
 
     async getAllCommentsInPullRequest(params: {
+        signal?: AbortSignal;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
         prNumber: number;
@@ -8994,6 +9000,7 @@ This is an experimental feature that generates committable changes. Review the d
             const comments = await octokit.paginate(
                 octokit.issues.listComments,
                 {
+                    ...(params.signal && { request: { signal: params.signal } }),
                     owner: this.ownerOf(repository, githubAuthDetail),
                     repo: repository.name,
                     issue_number: prNumber,

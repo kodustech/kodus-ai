@@ -575,7 +575,7 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
                 SUM(f."thumbs_up")::int AS thumbs_up,
                 SUM(f."thumbs_down")::int AS thumbs_down
              ${scope}
-             GROUP BY category
+             GROUP BY COALESCE(f.category, 'Uncategorized')
              HAVING SUM(f."thumbs_up") + SUM(f."thumbs_down") > 0
              ORDER BY thumbs_down DESC`,
             params,
