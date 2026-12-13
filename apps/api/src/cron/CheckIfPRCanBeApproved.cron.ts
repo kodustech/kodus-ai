@@ -2858,6 +2858,23 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 latest.status === AutomationStatus.IN_PROGRESS
             )
                 return;
+            if (decision.kind === 'hold') {
+                // Holds written before the approval gates (changed-file
+                // lookup, missing head, settings) say nothing about an
+                // approval that already stands, and a run that never decided
+                // belongs to a repo where automatic approval is off: the
+                // note stays a comment, it must not become a badge.
+                const data = latest.dataExecution as any;
+                if (!data?.approvalDecision && !data?.approvalRecheck) return;
+                const status = await runWithBoundedTimeout(
+                    this.codeManagementService.getReviewStatusByPullRequest(
+                        request,
+                    ),
+                    FINAL_PROVIDER_TIMEOUT_MS,
+                    'approval status before recording a hold',
+                );
+                if (status === PullRequestReviewState.APPROVED) return;
+            }
             await this.recordRecheck(latest, decision);
         } catch (error) {
             this.logger.warn({

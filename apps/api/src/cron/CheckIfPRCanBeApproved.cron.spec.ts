@@ -1741,10 +1741,56 @@ describe('postConditionalApprovalReason records the note it delivered', () => {
     });
 
     it('does not write again for a note it already recorded', async () => {
-        const run = { uuid: 'run-2', status: 'success', dataExecution: {} };
+        const run = {
+            uuid: 'run-2',
+            status: 'success',
+            dataExecution: { approvalDecision: { kind: 'approve' } },
+        };
         const { deps, post } = setup(run);
         await post();
         await post();
+        expect(deps.automationExecutionService.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not turn a hold into the card when the PR already has an approval', async () => {
+        const run = {
+            uuid: 'run-2',
+            status: 'success',
+            dataExecution: { approvalDecision: { kind: 'approve' } },
+        };
+        const { deps, post } = setup(run);
+        deps.codeManagementService.getReviewStatusByPullRequest.mockResolvedValue(
+            'APPROVED',
+        );
+        await post();
+        // The note is still posted; only the stored decision stays as it was.
+        expect(
+            deps.codeManagementService.createIssueComment,
+        ).toHaveBeenCalled();
+        expect(deps.automationExecutionService.update).not.toHaveBeenCalled();
+        expect(run.dataExecution).toEqual({
+            approvalDecision: { kind: 'approve' },
+        });
+    });
+
+    it('does not record a hold for a run that never decided (approval is off)', async () => {
+        const run = { uuid: 'run-2', status: 'success', dataExecution: {} };
+        const { deps, post } = setup(run);
+        await post();
+        expect(deps.automationExecutionService.update).not.toHaveBeenCalled();
+    });
+
+    it('still records an approval note on an approved PR', async () => {
+        const run = {
+            uuid: 'run-2',
+            status: 'success',
+            dataExecution: { approvalDecision: { kind: 'hold', reason: 'x' } },
+        };
+        const { deps, post } = setup(run);
+        deps.codeManagementService.getReviewStatusByPullRequest.mockResolvedValue(
+            'APPROVED',
+        );
+        await post(request, { kind: 'approve', reason: 'All met.' } as any);
         expect(deps.automationExecutionService.update).toHaveBeenCalledTimes(1);
     });
 
