@@ -185,6 +185,13 @@ export interface PullRequestExecution {
         matchedPolicy?: { id: string; name: string };
         heldBy?: "risk";
     };
+    /** The decision the PR stands on: its newest finished run that decided. */
+    prApprovalDecision?: {
+        kind: "approve" | "hold" | "out-of-scope" | "disabled";
+        reason: string;
+        matchedPolicy?: { id: string; name: string };
+        heldBy?: "risk";
+    };
     approvalReasonDeliveryFailure?: {
         decision: "hold" | "approve";
         reason: string;

@@ -130,6 +130,7 @@ const buildUseCase = (
         },
         automationExecutionService: {
             findPullRequestExecutionsByOrganizationAndTeam: findExecutions,
+            findStandingApprovalDecisions: jest.fn().mockResolvedValue([]),
         },
         pullRequestsService: {
             findManyByNumbersAndRepositoryIds: jest.fn(
@@ -359,5 +360,78 @@ describe('GetEnrichedPullRequestsUseCase — open pull requests resolved up fron
         await useCase.execute({ teamId: 't1', limit: 30, status: 'error' });
 
         expect(findOpenPullRequestKeys).not.toHaveBeenCalled();
+    });
+});
+
+describe('GetEnrichedPullRequestsUseCase — the decision a PR stands on', () => {
+    const stand = (useCase: any, found: unknown) => {
+        const lookup = jest.fn().mockImplementation(async () => {
+            if (found instanceof Error) throw found;
+            return found;
+        });
+        useCase.automationExecutionService.findStandingApprovalDecisions =
+            lookup;
+        return lookup;
+    };
+    const run = (useCase: any) =>
+        useCase.execute({ teamId: 't1', limit: 30, needsAttention: true });
+    const rowOf = (page: any, n: number) =>
+        page.data.find((pr: any) => pr.prNumber === n);
+
+    it('gives each row the decision of the PR\'s newest run that decided', async () => {
+        const { useCase } = buildUseCase();
+        const lookup = stand(useCase, [
+            {
+                repositoryId: 'repo-1',
+                pullRequestNumber: needsAttentionNumbers[0],
+                approvalDecision: { kind: 'approve', reason: 'All met.' },
+            },
+        ]);
+
+        const page = await run(useCase);
+
+        expect(lookup).toHaveBeenCalledTimes(1);
+        expect(lookup.mock.calls[0][0].pullRequests).toEqual(
+            keysOf(needsAttentionNumbers).map((k) => ({
+                repositoryId: k.repositoryId,
+                pullRequestNumber: k.number,
+            })),
+        );
+        expect(rowOf(page, needsAttentionNumbers[0]).prApprovalDecision).toEqual(
+            expect.objectContaining({ kind: 'approve', reason: 'All met.' }),
+        );
+        expect(
+            rowOf(page, needsAttentionNumbers[1]).prApprovalDecision,
+        ).toBeUndefined();
+    });
+
+    it('reads the re-check over the review\'s own decision', async () => {
+        const { useCase } = buildUseCase();
+        stand(useCase, [
+            {
+                repositoryId: 'repo-1',
+                pullRequestNumber: needsAttentionNumbers[0],
+                approvalDecision: { kind: 'approve', reason: 'All met.' },
+                approvalRecheck: { kind: 'hold', reason: 'Target branch changed.' },
+            },
+        ]);
+        const page = await run(useCase);
+        expect(rowOf(page, needsAttentionNumbers[0]).prApprovalDecision).toEqual(
+            expect.objectContaining({
+                kind: 'hold',
+                reason: 'Target branch changed.',
+            }),
+        );
+    });
+
+    it('still lists the PRs when the lookup fails', async () => {
+        const { useCase } = buildUseCase();
+        stand(useCase, new Error('db down'));
+        const page = await run(useCase);
+        expect(numbersOf(page)).toEqual(needsAttentionNumbers);
+        expect(
+            rowOf(page, needsAttentionNumbers[0]).prApprovalDecision,
+        ).toBeUndefined();
+        expect(useCase.logger.warn).toHaveBeenCalledTimes(1);
     });
 });

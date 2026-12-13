@@ -50,7 +50,6 @@ import { RuntimeExecutionStep } from "./pr-runtime";
 import { latestReviewMode, ReviewModeTag } from "./review-mode-tag";
 import { getSpecialists, SpecialistAgentsTable } from "./specialist-agents";
 import type { PullRequestExecutionGroup } from "./types";
-import { standingApprovalDecision } from "./standing-approval";
 
 /** The Runtime state of one row: what the viewer may read, and the page's answer for this PR. */
 export interface PrRowRuntime {
@@ -435,7 +434,15 @@ const isAutomationStartMessage = (message: string) => {
 
 export const PrListItem = ({ group, runtime }: PrListItemProps) => {
     const { latest, executions, reviewCount } = group;
-    const approval = standingApprovalDecision(executions);
+    // What the PR stands on, from the server: its newest finished run that
+    // decided, the same the PR page's card reads. A review still running has
+    // not decided; a failed lookup leaves this row's own run.
+    const reviewRunning =
+        latest.automationExecution?.status === "in_progress" ||
+        latest.automationExecution?.status === "pending";
+    const approval = reviewRunning
+        ? undefined
+        : (latest.prApprovalDecision ?? latest.approvalDecision);
     const grid = PR_ROW_GRID;
     const timezone = useGetTimezone();
     const prefetchReview = usePrefetchPullRequestReview();

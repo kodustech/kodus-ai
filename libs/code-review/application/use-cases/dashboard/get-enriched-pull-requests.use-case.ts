@@ -353,6 +353,13 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                         repositoryId: e.repositoryId!,
                     }));
 
+                // Beside the PR fetch: one query for the whole batch.
+                const standingApprovals = this.loadStandingApprovals(
+                    { organizationId, teamId },
+                    prCriteria,
+                    teamAutomationIds,
+                );
+
                 // PERF: Fetch PR basics first so author-policy filtering can reduce
                 // downstream heavy queries (suggestion aggregation + code review logs).
                 const pullRequestsList =
@@ -372,6 +379,8 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                             });
                             return [];
                         })) ?? [];
+
+                const standingByPr = await standingApprovals;
 
                 const allFetchedPrKeys = new Set<string>();
                 pullRequestsList.forEach((pr) => {
@@ -671,6 +680,9 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                                     matchedPolicy: approval.matchedPolicy,
                                     heldBy: approval.heldBy,
                                 },
+                            }),
+                            ...(standingByPr.get(prKey) && {
+                                prApprovalDecision: standingByPr.get(prKey),
                             }),
                             url: pullRequest.url,
                             baseBranchRef: pullRequest.baseBranchRef,
@@ -1015,6 +1027,59 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
      * and filters as it always did, so this can make a request faster but
      * never change its answer.
      */
+    /**
+     * The approval decision each PR stands on: its newest finished run that
+     * recorded one, the same selection the PR page's card reads. A row's own
+     * run says nothing when it was skipped or failed before deciding, and a
+     * page of the list holds only some of a PR's runs. A failed lookup leaves
+     * the rows with their own decision.
+     */
+    private async loadStandingApprovals(
+        organizationAndTeamData: { organizationId: string; teamId: string },
+        pullRequests: Array<{ number: number; repositoryId: string }>,
+        teamAutomationIds: string[] | undefined,
+    ): Promise<
+        Map<string, NonNullable<EnrichedPullRequestResponse['prApprovalDecision']>>
+    > {
+        const byPr = new Map<
+            string,
+            NonNullable<EnrichedPullRequestResponse['prApprovalDecision']>
+        >();
+        if (!pullRequests.length) return byPr;
+        try {
+            const found =
+                await this.automationExecutionService.findStandingApprovalDecisions(
+                    {
+                        organizationAndTeamData,
+                        pullRequests: pullRequests.map((pr) => ({
+                            repositoryId: pr.repositoryId,
+                            pullRequestNumber: pr.number,
+                        })),
+                        teamAutomationIds,
+                    },
+                );
+            for (const row of found) {
+                const decision = currentApprovalDecision(row);
+                if (!decision?.kind) continue;
+                byPr.set(`${row.repositoryId}_${row.pullRequestNumber}`, {
+                    kind: decision.kind,
+                    reason: decision.reason ?? '',
+                    matchedPolicy: decision.matchedPolicy,
+                    heldBy: decision.heldBy,
+                });
+            }
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not read the standing approval decisions; the list shows each run\'s own',
+                context: GetEnrichedPullRequestsUseCase.name,
+                error,
+                metadata: { organizationId: organizationAndTeamData.organizationId },
+            });
+        }
+        return byPr;
+    }
+
     private async findOpenPullRequestKeys(params: {
         organizationId: string;
         repositoryIds?: string[];

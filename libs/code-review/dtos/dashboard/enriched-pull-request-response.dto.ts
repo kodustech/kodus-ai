@@ -30,6 +30,15 @@ export interface EnrichedPullRequestResponse {
         ApprovalDecision,
         'kind' | 'reason' | 'matchedPolicy' | 'heldBy'
     >;
+    /**
+     * The decision the PR stands on: its newest finished run that recorded
+     * one, the same the PR page's card reads. `approvalDecision` is this row's
+     * own run, which says nothing when that run was skipped or failed.
+     */
+    prApprovalDecision?: Pick<
+        ApprovalDecision,
+        'kind' | 'reason' | 'matchedPolicy' | 'heldBy'
+    >;
     url: string;
     baseBranchRef: string;
     headBranchRef: string;
