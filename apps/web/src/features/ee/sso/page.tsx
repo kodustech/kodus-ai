@@ -1,27 +1,24 @@
 import { LockedFeatureOverlay } from "@components/system/locked-feature-overlay";
-import { planCtaTarget } from "@components/system/plan-cta-target";
 import { LockedFeatureUnlocks } from "@components/system/locked-feature-unlocks";
 import { LockedPagePreview } from "@components/system/locked-page-preview";
+import { planCtaTarget } from "@components/system/plan-cta-target";
 import { getSSOConfig } from "@services/ssoConfig/fetch";
 import { auth } from "src/core/config/auth";
 import { captureGateHit } from "src/core/utils/gate-hit";
-import { getGlobalSelectedTeamId } from "src/core/utils/get-global-selected-team-id";
 import { isEnterprisePlan } from "src/features/ee/byok/_utils";
-import { validateOrganizationLicense } from "src/features/ee/subscription/_services/billing/fetch";
+import { validateOrganizationWideLicense } from "src/features/ee/subscription/_services/billing/fetch";
 import { SSOConfig, SSOProtocol } from "src/lib/auth/types";
 
 import { ClientSsoOrganizationSettingsPage } from "./_page-component";
 
 export default async function SsoOrganizationSettingsPage() {
-    // auth() is independent of the team id, so resolve both in parallel; the
-    // license still depends on teamId and runs next.
-    const [teamId, jwtPayload] = await Promise.all([
-        getGlobalSelectedTeamId(),
+    // The plan is the organization's, read org-wide like the API's
+    // `EnterpriseTierGuard`: an Enterprise plan on any Git connection opens
+    // SSO for the whole organization.
+    const [jwtPayload, license] = await Promise.all([
         auth(),
+        validateOrganizationWideLicense().catch(() => null),
     ]);
-    const license = await validateOrganizationLicense({ teamId }).catch(
-        () => null,
-    );
 
     // SSO is enterprise-only (trials get a preview). Mirrors the padlock on
     // SSO in the sidebar's Organization group (core/layout/sidebar) — the

@@ -60,6 +60,14 @@ To change what the pool does (a bigger class, `network.allow`, a warm host), edi
 
 These dev bases start the cell with `-dev` (personal-token downloads), so the hub must accept dev cells: `RUNTIME_DEV_ALLOW_INSECURE_CELLS` defaults to `1` in `docker-compose.dev.yml`. Customer code runs only on the pilot base without `-dev` (`docs/runtime/pilot-runbook.md` sections 9 and 10).
 
+### PR builds under runc
+
+Use an organization-bound VM. For rootless [BuildKit with upstream OverlayFS](https://github.com/moby/buildkit/blob/master/docs/rootless.md), use Linux 5.11 or newer (Ubuntu also ships backports). This is the storage driver's baseline. The VM must allow nested user namespaces, with `CONFIG_USER_NS=y`, `user.max_user_namespaces` above zero and `kernel.unprivileged_userns_clone=1` where that switch exists. Check the kernel and sysctls on the running VM. A saved disk does not pin its kernel. Base setup logs these values without changing host policy.
+
+The VM separates organizations. The rootless builder drops capabilities and each RUN has its own process namespace. Docker's seccomp, AppArmor and system path masks are disabled for the builder. Treat a VM compromise as exposure of the cell's identity, active claim secrets (including build secrets passed by environment), and any credentials on disk. Revoke the identity and grants and replace the VM.
+
+The hub uses the enrolled binding at reservation and acquire. A cell cannot choose the organization through hello. Only a seeding setup gets a registry config in the builder (`cache_grant.go`). The hub scopes signed grants to repositories under the organization and environment. PR writes are limited to the PR SHA. Keep any separately configured static host credentials off these VMs. The builder's log is untrusted diagnostic text. `ReadBuilderLog` accepts a regular file without following links, keeps at most 1 MiB and counts warnings and errors for diagnostics.
+
 ## Build a new cell base
 
 A cell (Go) fix reaches the pool only through a new template. `scripts/runtime/dev-agent37/build-cell-base.sh` builds one from this tree:

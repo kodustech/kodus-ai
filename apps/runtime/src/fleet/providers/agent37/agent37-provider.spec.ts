@@ -99,6 +99,12 @@ describe('the agent37 adapter', () => {
         expect(host).toEqual({ providerId: host.providerId, state: 'running', tags: { installation: 'it', pool: 'agent37-us-perrun', host: 'host-1' } });
     });
 
+    it('creates the class\'s instance type: performance holds its cores', async () => {
+        const { a37, provider } = make();
+        await provider.create(request('host-p', classOf({ type: 'performance' })));
+        expect(a37.calls.find((c) => c.method === 'POST' && c.path === '/v1/instances')!.body.type).toBe('performance');
+    });
+
     it('starts from the class cell base when the environment has no template, and refuses a class with neither', async () => {
         const { a37, provider } = make();
         await provider.create({ ...request(), from: undefined });
@@ -216,6 +222,8 @@ describe('the agent37 adapter', () => {
         const { provider } = make();
         expect(provider.describe(cls)).toEqual({ vcpu: 4, memoryMb: 16_384, diskGb: 100, usdPerHour: 0.0616 });
         expect(provider.describe(classOf({ size: '8x64', diskGb: 60 }))).toEqual({ vcpu: 8, memoryMb: 65_536, diskGb: 60, usdPerHour: 0.1827 });
+        // performance: 4x the default compute rate, vm's 2.5x, the disk at the same rate.
+        expect(provider.describe(classOf({ size: '8x64', diskGb: 60, type: 'performance' }))).toEqual({ vcpu: 8, memoryMb: 65_536, diskGb: 60, usdPerHour: 0.2879 });
         expect(() => provider.describe(parseHostPool({ kind: 'HostPool', name: 'f', scope: 'kodus', provider: 'fake', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'f', provider: 'fake' } }).hostClass)).toThrow(ProviderError);
     });
 

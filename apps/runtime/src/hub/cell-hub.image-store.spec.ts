@@ -7,7 +7,7 @@ import { InMemoryRunStreamStore } from '@libs/runtime/run/testing';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
 import { createCa } from './ca/x509';
-import { CellCredential, CellHub, CellUnavailableError } from './cell-hub';
+import { CellCredential, CellHub, CellUnavailableError, ClaimScopeError } from './cell-hub';
 import { claimIdFor } from './claims/claim.service';
 import { InMemoryHubStore, InMemoryImageStoreBook } from './testing';
 
@@ -62,8 +62,9 @@ function setup(opts: { provider?: FakeImageStoreProvider; poolHasStore?: boolean
         return { sock, ...h };
     };
     type Conn = Awaited<ReturnType<typeof connect>>;
-    const acquire = async (c: Conn, over: { side: 'base' | 'pr'; key: string; org?: string }) => {
-        const p = hub.acquire('cell-a', {
+    type Request = { side: 'base' | 'pr'; key: string; org?: string };
+    const requestClaim = (over: Request) =>
+        hub.acquire('cell-a', {
             organizationId: over.org ?? 'org-a',
             environmentId: 'shop',
             runId: 'run-1',
@@ -75,6 +76,8 @@ function setup(opts: { provider?: FakeImageStoreProvider; poolHasStore?: boolean
             repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
             repoToken: 'tok',
         });
+    const acquire = async (c: Conn, over: Request) => {
+        const p = requestClaim(over);
         await tick();
         await tick();
         const req = c.sock.last('claim.acquire');
@@ -83,7 +86,7 @@ function setup(opts: { provider?: FakeImageStoreProvider; poolHasStore?: boolean
         await p;
         return req;
     };
-    return { hub, store, book, provider, connect, acquire };
+    return { hub, store, book, provider, connect, requestClaim, acquire };
 }
 
 const WITH_STORE = [...FEATURES, 'imageStore'];
@@ -122,14 +125,18 @@ describe('the shared image store at the hub', () => {
         expect(ctx.provider.grants).toEqual([]);
     });
 
-    it('sends nothing for a pool with no store, or a host bound to another org, and the claim still becomes ready', async () => {
+    it('starts the claim without a grant when the pool has no store', async () => {
         const noStore = setup({ poolHasStore: false });
         const a = await noStore.connect(WITH_STORE, 'run:org-a/run-1');
         expect((await noStore.acquire(a, { side: 'pr', key: 'run-1:pr' })).body.imageStore).toBeUndefined();
+    });
 
+    it('refuses a host bound to another organization before issuing a grant or sending a claim', async () => {
         const other = setup();
         const b = await other.connect(WITH_STORE, 'run:org-z/run-1');
-        expect((await other.acquire(b, { side: 'pr', key: 'run-1:pr' })).body.imageStore).toBeUndefined();
+        await expect(other.requestClaim({ side: 'pr', key: 'run-1:pr' })).rejects.toThrow(ClaimScopeError);
+        expect(b.sock.last('claim.acquire')).toBeUndefined();
+        expect(other.provider.grants).toEqual([]);
     });
 
     // The store only makes things faster: no store failure fails a Run.

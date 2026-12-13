@@ -2,7 +2,7 @@ import { SETUP_REPO_TOKENS_PATH, SetupRepoTokensResponseSchema, type SetupRepoTo
 
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
-import { failureName, postToProduct, unwrapProductBody } from './product-call';
+import { answerFailure, failureName, postToProduct, unwrapProductBody } from './product-call';
 
 /** Fresh sealed download tokens for one more boot of a setup (a repair, a learn boot), or why there are none. */
 export type SetupRepoTokensOutcome = ({ status: 'issued' } & SetupRepoTokensResponse) | { status: 'unavailable'; message: string };
@@ -56,7 +56,7 @@ export class HttpSetupRepoTokensClient implements SetupRepoTokensClient {
             return unavailable(`the product did not answer (${failureName(e)})`);
         }
         if (answer.res.status === 409) return unavailable('the product says this setup has finished');
-        if (!answer.res.ok) return unavailable(`the product answered ${answer.res.status}`);
+        if (!answer.res.ok) return unavailable(answerFailure('the setup token refresh', answer.res.status, answer.body));
         const parsed = SetupRepoTokensResponseSchema.safeParse(unwrapProductBody(answer.body));
         if (!parsed.success) return unavailable('the product answered something that is not a set of download tokens');
         for (const sealed of [parsed.data.repoToken, ...(parsed.data.workspace ?? []).map((m) => m.sealedRepoToken)]) {

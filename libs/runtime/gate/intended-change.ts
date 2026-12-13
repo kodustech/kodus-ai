@@ -845,7 +845,8 @@ export function decideNewQueryParam<D extends GateDecision>(
 }
 
 /** The status codes and quoted names a description states: a number as a whole token, a key in backticks, a message in quotes. */
-const namesStatus = (description: string, status: string) => new RegExp(`(?<![\\w.])${escapeRegExp(status)}(?![\\w.])`).test(description);
+// A sentence may end on the status (`answering 400.`); `400.5` or `v400.x` is not the status.
+const namesStatus = (description: string, status: string) => new RegExp(`(?<![\\w.])${escapeRegExp(status)}(?!\\w|\\.\\w)`).test(description);
 const backticked = (description: string) => new Set([...description.matchAll(/`([^`\n]{1,64})`/g)].map((m) => m[1].trim()));
 const quotes = (description: string, literal: string) => ['"', "'", '`', '“'].some((q) => description.includes(`${q}${literal}${q === '“' ? '”' : q}`));
 const namesWord = (description: string, word: string) => new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(word)}(?![A-Za-z0-9_])`, 'i').test(description);
@@ -906,6 +907,116 @@ export function decideDescribedRefusal<D extends GateDecision>(
             reason: `the PR answers ${status} as ${b.file}:${row.line} adds it and its description states: a described refusal, not a regression`,
             intendedChange: [{ field: 'status', base: base[0].fields.status!, pr: status!, file: b.file, line: row.line }],
         } as D;
+    }
+    return decision;
+}
+
+/** A body field: what a status that changed carries with it (another outcome answers another body). */
+const isBodyField = (f: string) => f === 'json' || f === 'lines' || JSON_FIELD.test(f) || f.startsWith('html.') || f.startsWith('body.');
+
+/** `key: value`, `key=value` or `"key": value` in backticks: a key of 3 characters or more and its JSON scalar value. */
+function namedKeyValues(description: string): Array<{ key: string; value: string | number | boolean | null }> {
+    const out: Array<{ key: string; value: string | number | boolean | null }> = [];
+    for (const span of backticked(description)) {
+        const m = /^["']?([A-Za-z_][A-Za-z0-9_-]{2,63})["']?\s*[:=]\s*(.+)$/.exec(span);
+        if (!m) continue;
+        const raw = m[2].trim();
+        const json = parsedJson(raw);
+        const value = json.ok ? json.value : /^[A-Za-z0-9_.-]{1,64}$/.test(raw) ? raw : undefined;
+        if (value === undefined || (value !== null && typeof value === 'object')) continue;
+        out.push({ key: m[1], value: value as string | number | boolean | null });
+    }
+    return out;
+}
+
+/** Whether the request carries `key` with exactly `value`: in its JSON body at any depth, or as a query parameter. */
+function requestCarries(request: { path?: string; body?: string }, key: string, value: string | number | boolean | null): boolean {
+    const at = request.path?.indexOf('?') ?? -1;
+    if (at >= 0 && new URLSearchParams(request.path!.slice(at + 1)).getAll(key).includes(String(value))) return true;
+    const body = request.body ? parsedJson(request.body) : undefined;
+    if (!body?.ok) return false;
+    const walk = (v: unknown): boolean => {
+        if (Array.isArray(v)) return v.some(walk);
+        if (!isObject(v)) return false;
+        return Object.entries(v).some(([k, x]) => (k === key && x === value) || walk(x));
+    };
+    return walk(body.value);
+}
+
+const COMPARE = '(?:[<>]=?|[!=]==?)';
+const OPERAND = `(?:"([^"\\n]{1,64})"|'([^'\\n]{1,64})'|([A-Za-z0-9_.-]{1,64}))`;
+/** The value a row compares `key` against (`quantity < 0`, `0 <= quantity`, `status === "open"`), as written; undefined when it compares none. */
+function comparison(key: string): (code: string) => string | undefined {
+    const k = `(?<![A-Za-z0-9_$])${escapeRegExp(key)}(?![A-Za-z0-9_$])`;
+    const after = new RegExp(`${k}\\s*${COMPARE}\\s*${OPERAND}`);
+    const before = new RegExp(`${OPERAND}\\s*${COMPARE}\\s*${k}`);
+    return (code) => {
+        const m = after.exec(code) ?? before.exec(code);
+        return m ? (m[1] ?? m[2] ?? m[3]) : undefined;
+    };
+}
+
+/**
+ * A request main refused and the PR now serves, as the PR's description
+ * says, is the change it means, not a regression (kr-shop-billing #2:
+ * "take lines with `quantity: 0` instead of answering 400"). It decides from
+ * the description and the diff together, never from the intent author's
+ * turn, whose request may not be the app's (a body it guessed from the
+ * prose). A `behavior_change` finding is marked the PR's intended change
+ * only when all of these hold, and is otherwise returned unchanged:
+ *
+ * - every healthy base round answered the same 4xx and every healthy PR round
+ *   the same 2xx, and every other differing field is the body that outcome
+ *   carries (the PR answers another outcome, whose body says nothing next to
+ *   main's error);
+ * - the description names main's status as a token, and names in backticks a
+ *   `key: value` (3 characters or more for the key) the probe's request
+ *   carries with that very value, in its JSON body or its query;
+ * - one change block of the diff (a test or a document explains nothing)
+ *   removes a row that compares the key against another value and adds a row
+ *   that compares it against that very value (`quantity < 1` becomes
+ *   `quantity < 0`): the diff moves the check on that key to that value.
+ *
+ * A request served that the description does not name, another value of the
+ * key, a status other than the one main answered, a 5xx or a diff that does
+ * not touch the key keeps the finding. The rows may be in any file of the
+ * diff, as for `decideDescribedAdditions`: the check often lives in a module
+ * the route only calls, and here the description names the request.
+ */
+export function decideDescribedAcceptance<D extends GateDecision>(
+    decision: D,
+    steps: GateStep[],
+    opts: { diff: readonly IntendedChangeDiffFile[]; description?: string; request: { path?: string; body?: string } },
+): D {
+    if (decision.kind !== 'verdict' || decision.verdict !== 'finding' || decision.findingKind !== 'behavior_change' || decision.intendedChange) return decision;
+    const description = opts.description;
+    const differing = decision.differingFields;
+    if (!description || !differing.includes('status') || !differing.every((f) => f === 'status' || isBodyField(f))) return decision;
+    const observer = healthyObserver(steps);
+    const base = observer.filter((s) => s.side === 'base').sort((a, b) => a.round - b.round);
+    const pr = observer.filter((s) => s.side === 'pr').sort((a, b) => a.round - b.round);
+    if (!base.length || !pr.length) return decision;
+    const mainSays = base[0].fields.status;
+    const prSays = pr[0].fields.status;
+    if (!is4xx(mainSays) || !base.every((s) => s.fields.status === mainSays)) return decision;
+    if (!is2xx(prSays) || !pr.every((s) => s.fields.status === prSays)) return decision;
+    if (!namesStatus(description, mainSays!)) return decision;
+    const named = namedKeyValues(description).filter((kv) => requestCarries(opts.request, kv.key, kv.value));
+    if (!named.length) return decision;
+    const blocks = changeBlocksOf(opts.diff);
+    for (const { key, value } of named) {
+        const literal = typeof value === 'string' ? value : JSON.stringify(value);
+        const compares = comparison(key);
+        for (const b of blocks) {
+            if (!b.removed.some((r) => compares(r) !== undefined) || b.removed.some((r) => compares(r) === literal)) continue;
+            const row = b.added.find((a) => compares(a.text) === literal);
+            if (!row) continue;
+            return {
+                ...decision,
+                reason: `main refused this request (${mainSays}) and the PR serves it (${prSays}), as its description states for \`${key}: ${literal}\` and ${b.file}:${row.line} changes the check: a described acceptance, not a regression`,
+                intendedChange: [{ field: 'status', base: mainSays!, pr: prSays!, file: b.file, line: row.line }],
+            } as D;
+        }
     }
     return decision;
 }

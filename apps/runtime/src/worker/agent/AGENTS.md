@@ -37,10 +37,11 @@ The runtime-worker's clients of the product's model and planner endpoints, and t
 
 ## Module map
 
-Files (11, tests apart): `http-llm-gateway.ts`, `http-model-turn.ts`, `http-recipe-author.ts`, `http-run-plan.ts`, `http-setup-repo-tokens.ts`, `llm-gateway.ts`, `model-turn-frames.ts`, `plan-recon.ts`, `product-call.ts`, `runtime-agent.ts`, `worker-plan-client.ts`
+Files (12, tests apart): `http-llm-gateway.ts`, `http-model-turn.ts`, `http-recipe-author.ts`, `http-run-plan.ts`, `http-run-repo-tokens.ts`, `http-setup-repo-tokens.ts`, `llm-gateway.ts`, `model-turn-frames.ts`, `plan-recon.ts`, `product-call.ts`, `runtime-agent.ts`, `worker-plan-client.ts`
 
 Imports these Runtime modules:
 
+- [`apps/runtime/src/shared/observability`](../../shared/observability/AGENTS.md)
 - [`apps/runtime/src/worker/canary`](../canary/AGENTS.md)
 - [`apps/runtime/src/worker/run`](../run/AGENTS.md)
 - [`apps/runtime/src/worker/secrets`](../secrets/AGENTS.md)

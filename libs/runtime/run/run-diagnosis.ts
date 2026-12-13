@@ -20,6 +20,7 @@ export const DIAGNOSIS_CAUSES = [
     'not_authenticated',
     'browser_not_played',
     'probe_not_sent',
+    'route_not_served',
     'pr_egress_denied',
     'nothing_to_test',
     'capacity_timeout',
@@ -110,7 +111,12 @@ const hostReasonOf = (b: NonNullable<RunDiagnosisInput['bootFailure']>): Diagnos
 
 const phasesOf = (i: RunDiagnosisInput): RunDiagnosisPhases => {
     const out: RunDiagnosisPhases = {};
-    if (i.capacityWaitMs !== undefined) out.queueMs = i.capacityWaitMs;
+    // The queue is everything before the machines' clock starts: the worker's own Run queue and the wait for room. `bootingAt`
+    // is moved to the moment both sides had room (run-orchestrator.ts bootSides), so requested to bootingAt is the whole of it;
+    // `capacityWaitMs` alone left out the Run queue (dev QA 2026-12-11: 2 min shown for a 33 min wait the timeline showed).
+    const queued = i.bootingAt ? Date.parse(i.bootingAt) - Date.parse(i.requestedAt) : NaN;
+    if (Number.isFinite(queued) && queued >= 0) out.queueMs = Math.max(queued, i.capacityWaitMs ?? 0);
+    else if (i.capacityWaitMs !== undefined) out.queueMs = i.capacityWaitMs;
     const build = (['base', 'pr'] as const).reduce((s, side) => s + (i.bootTiming?.[side]?.buildMs ?? 0), 0);
     const booted = i.phaseMs ? i.phaseMs.boot + i.phaseMs.apply : undefined;
     if (build > 0) out.buildMs = build;
@@ -161,6 +167,8 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             const notSent = i.uncovered?.find((u) => u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent);
             if (notSent?.probeNotSent)
                 return { verdict: 'Partly tested', cause: 'probe_not_sent', causeText: `Kody could not prepare a check, so it never sent it: ${notSent.probeNotSent}`.slice(0, 400), fix: "Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again." };
+            if (i.uncovered?.some((u) => u.inconclusiveCause === 'route_not_served'))
+                return { verdict: 'Partly tested', cause: 'route_not_served', causeText: 'main and this pull request both answered 404 or 405 to a route the changed code declares: the app Kody booted does not serve it', fix: "Set the environment up again; if it still answers 404 or 405, check that the recipe's start command boots this app at its current main." };
             if (i.prEgressDenied) return { verdict: 'Partly tested', cause: 'pr_egress_denied', causeText: `this pull request did not boot because the egress proxy denied it ${i.prEgressDenied.hosts.join(', ')}`, fix: 'Approve those hosts for the repository, then run again.' };
             return { verdict: 'Partly tested', cause: 'partly_tested', causeText: 'some entry points had no check or no conclusive result', fix: "Open the Run's uncovered list: each entry says why and what to add." };
         }

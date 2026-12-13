@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { calculateBackoffIntervalExact } from '@libs/common/utils/polling/exponential-backoff';
+import { NO_RATIONALE_FROM_MODEL } from '@libs/code-review/domain/approval/assess-policy-eligibility';
 import { usesNamedApprovalPolicies } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { REVIEW_SETTINGS_HOLD_REASON } from '@libs/code-review/domain/approval/unavailable-review-settings';
 import { createLogger } from '@libs/core/log/logger';
@@ -216,6 +217,23 @@ const riskHoldCleared = (
     reviewedDecision?.heldBy === 'risk' &&
     current?.status === 'assessed' &&
     !current.riskIdentified;
+
+/**
+ * The same value with each model justification (`rationale`) reduced to
+ * whether there is one: a reword compares equal, but a missing justification
+ * that appears (or goes away) is a change the card shows.
+ */
+function withRationalePresence<T>(value: T): T {
+    return JSON.parse(
+        JSON.stringify(value ?? null, (key, v) =>
+            key === 'rationale'
+                ? v === NO_RATIONALE_FROM_MODEL
+                    ? 'none'
+                    : Boolean(v) || undefined
+                : v,
+        ),
+    );
+}
 
 @Injectable()
 export class CheckIfPRCanBeApprovedCronProvider {
@@ -1624,7 +1642,13 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     heavy: data.heavy,
                     previousEligibility: data.approvalPolicyEligibility,
                 });
-            if (Object.keys(eligibility).length) {
+            if (
+                Object.keys(eligibility).length &&
+                !isDeepStrictEqual(
+                    withRationalePresence(data.approvalPolicyEligibility),
+                    withRationalePresence(eligibility),
+                )
+            ) {
                 data.approvalPolicyEligibility = eligibility;
                 await this.automationExecutionService.update(
                     { uuid: latest.uuid },
@@ -2619,11 +2643,26 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 matchedPolicy: decision.matchedPolicy,
                 heldBy: decision.heldBy,
                 requiresHumanApproval: decision.requiresHumanApproval,
+                // What the verdict was reached on: a changed PR or policy
+                // refreshes the stored justification even when the verdict
+                // stays the same.
+                reviewedHeadSha: decision.reviewedHeadSha,
+                reviewedBaseSha: decision.reviewedBaseSha,
+                reviewedMetadataKey: decision.reviewedMetadataKey,
                 policies: decision.policies,
             }),
         );
         const { decidedAt: _decidedAt, ...stored } = data.approvalRecheck ?? {};
-        if (data.approvalRecheck && isDeepStrictEqual(stored, next)) return;
+        // The model words an "insufficient-context" justification differently
+        // on every pass: the verdict is what decides whether to rewrite.
+        if (
+            data.approvalRecheck &&
+            isDeepStrictEqual(
+                withRationalePresence(stored),
+                withRationalePresence(next),
+            )
+        )
+            return;
         try {
             data.approvalRecheck = {
                 ...next,

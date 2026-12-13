@@ -106,4 +106,58 @@ describe("SidebarPlanStatus", () => {
             "Teams plan · Managed · 12 of 25 seats in use",
         );
     });
+
+    // Several Git connections (#2715): the workspace's plan is its primary
+    // connection's, while Teams was bought for another one. The panel names
+    // the organization's best plan, the one the Cockpit, SSO and activity
+    // logs open on, with that plan's own seats.
+    const renderOrganizationPlan = (
+        organization: React.ComponentProps<
+            typeof SubscriptionProvider
+        >["organization"],
+    ) => {
+        const free = fixtures.get("free") as PlanFixture;
+        return render(
+            <TooltipProvider>
+                <SubscriptionProvider
+                    license={free.license}
+                    usersWithAssignedLicense={free.usersWithAssignedLicense}
+                    organization={organization}>
+                    <SidebarPlanStatus collapsed />
+                </SubscriptionProvider>
+            </TooltipProvider>,
+        );
+    };
+    const teams = fixtures.get("teams") as PlanFixture;
+
+    it("shows the organization's best plan, not the primary connection's", () => {
+        renderOrganizationPlan({
+            license: teams.license,
+            usersWithAssignedLicense: teams.usersWithAssignedLicense,
+        });
+        expect(screen.getByRole("link")).toHaveAccessibleName(
+            "Teams plan · Managed · 12 of 25 seats in use",
+        );
+    });
+
+    it("leaves the seat count out when that plan's seats cannot be told", () => {
+        renderOrganizationPlan({
+            license: teams.license,
+            usersWithAssignedLicense: null,
+        });
+        expect(screen.getByRole("link")).toHaveAccessibleName(
+            "Teams plan · Managed",
+        );
+    });
+
+    it("says the plan is unconfirmed, not Free, when billing did not answer", () => {
+        renderOrganizationPlan({
+            license: fixtures.get("inactive")
+                ?.license as PlanFixture["license"],
+            usersWithAssignedLicense: null,
+        });
+        expect(screen.getByRole("link")).toHaveAccessibleName(
+            "Plan not confirmed · billing didn't answer",
+        );
+    });
 });

@@ -53,7 +53,7 @@ Everything the runtime-hub does with a claim: acquire, the cell's outcome, relea
 
 ## Module map
 
-Files (19, tests apart): `cell-memory.ts`, `claim-deadlines.ts`, `claim-egress.service.ts`, `claim-image.service.ts`, `claim-lease.ts`, `claim-preview.service.ts`, `claim-progress.ts`, `claim-secret-tokens.ts`, `claim.service.ts`, `image-store-providers.ts`, `image-store.service.ts`, `machine-minutes.ts`, `org-secret-refs.ts`, `pg-claim-token-accessors.ts`, `pg-image-store.book.ts`, `pg-machine-minutes.store.ts`, `step-dispatcher.ts`, `ticket.service.ts`, `tool-layers.ts`
+Files (20, tests apart): `cell-memory.ts`, `claim-deadlines.ts`, `claim-egress.service.ts`, `claim-image.service.ts`, `claim-lease.ts`, `claim-preview.service.ts`, `claim-progress.ts`, `claim-scope.ts`, `claim-secret-tokens.ts`, `claim.service.ts`, `image-store-providers.ts`, `image-store.service.ts`, `machine-minutes.ts`, `org-secret-refs.ts`, `pg-claim-token-accessors.ts`, `pg-image-store.book.ts`, `pg-machine-minutes.store.ts`, `step-dispatcher.ts`, `ticket.service.ts`, `tool-layers.ts`
 
 Imports these Runtime modules:
 

@@ -1,7 +1,7 @@
 import { InMemoryRunProjectionStore } from '@libs/runtime/run/testing';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
-import { canaryKeyFrom, hubEnvironments, RunDependenciesFactory } from './run-deps.factory';
+import { canaryKeyFrom, hubEnvironments, RunDependenciesFactory, runTokenRefresher } from './run-deps.factory';
 
 const options = (over: Partial<ConstructorParameters<typeof RunDependenciesFactory>[0]> = {}) => ({
     allowUnrenewedClaims: true,
@@ -141,5 +141,39 @@ describe('lease renewal of a Run', () => {
         expect(new RunDependenciesFactory(options()).forRun(req).leases).toBeUndefined();
         const env = { renew: async () => ({ status: 'gone' as const }) };
         expect(new RunDependenciesFactory(options({ environment: () => env as any })).forStop(req).leases).toBeUndefined();
+    });
+});
+
+describe('fresh tokens for a Run whose source ticket expired while it waited', () => {
+    const base = { runId: 'r1', attempt: 3, correlationId: 'c', organizationId: 'o', repository: { id: 'repo', name: 'shop', fullName: 'acme/shop' }, pullRequest: { number: 1, headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40) }, environment: { imageId: 'img', expose: [] }, repoToken: 'sealed:v1:old', prRepoToken: 'sealed:v1:old-pr', runToken: 'sealed:v1:run' } as any;
+    const issued = { status: 'issued' as const, repoToken: 'sealed:v1:new', prRepoToken: 'sealed:v1:new-pr' };
+
+    it("gives the Run's environment a refresher that asks with the Run token, and only when the worker has a client", () => {
+        const contexts: any[] = [];
+        const client = { refresh: jest.fn(async () => issued) };
+        new RunDependenciesFactory(options({ environment: (ctx) => (contexts.push(ctx), {}) as any, runRepoTokens: client })).forRun(base);
+        new RunDependenciesFactory(options({ environment: (ctx) => (contexts.push(ctx), {}) as any })).forRun(base);
+        expect(typeof contexts[0].refreshTokens).toBe('function');
+        expect(contexts[1].refreshTokens).toBeUndefined();
+    });
+
+    it("answers the PR repository's two new tokens, and a multi-repository Run's members with theirs", async () => {
+        const client = { refresh: jest.fn(async () => ({ ...issued, workspace: [{ repositoryId: 'repo-billing', sealedRepoToken: 'sealed:v1:bill', sealedPrRepoToken: 'sealed:v1:bill-pr' }] })) };
+        const workspace = [
+            { repositoryId: 'repo', fullName: 'acme/shop', alias: 'shop', role: 'primary', source: 'pull_request', baseSha: 'b'.repeat(40), headSha: 'a'.repeat(40) },
+            { repositoryId: 'repo-billing', fullName: 'acme/billing', alias: 'billing', role: 'member', source: 'default_branch', baseSha: 'c'.repeat(40), headSha: 'c'.repeat(40), sealedRepoToken: 'sealed:v1:old-bill', sealedPrRepoToken: 'sealed:v1:old-bill-pr' },
+        ];
+        const fresh = await runTokenRefresher(client, { ...base, workspace })();
+        expect(client.refresh).toHaveBeenCalledWith({ runId: 'r1', attempt: 3, runToken: 'sealed:v1:run' });
+        expect(fresh).toMatchObject({ sealedRepoToken: 'sealed:v1:new', sealedPrRepoToken: 'sealed:v1:new-pr' });
+        expect(fresh!.workspace!.primary).toMatchObject({ base: { sealedToken: 'sealed:v1:new' }, pr: { sealedToken: 'sealed:v1:new-pr' } });
+        expect(fresh!.workspace!.members[0]).toMatchObject({ alias: 'billing', base: { sealedToken: 'sealed:v1:bill' }, pr: { sealedToken: 'sealed:v1:bill-pr' } });
+    });
+
+    it('none to be had: null, and the log says why (never a token)', async () => {
+        const warn = jest.fn();
+        const fresh = await runTokenRefresher({ refresh: async () => ({ status: 'unavailable' as const, message: 'the product answered 429' }) }, base, { info: jest.fn(), warn })();
+        expect(fresh).toBeNull();
+        expect(warn).toHaveBeenCalledWith({ msg: 'run.source_tokens_unavailable', runId: 'r1', error: 'the product answered 429' });
     });
 });

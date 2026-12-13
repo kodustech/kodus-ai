@@ -8,6 +8,7 @@ import {
     CURRENT_SEARCH_HEADER,
 } from "./core/utils/headers";
 import { handleAuthenticated } from "./core/utils/permissions";
+import { CHECKOUT_RETURN_PATH } from "./features/ee/subscription/_utils/checkout-return";
 
 // Public routes that don't need authentication
 const publicPaths = [
@@ -160,6 +161,13 @@ export const proxy = auth(async (req) => {
         return NextResponse.redirect(new URL("/settings", req.url), {
             status: 302,
         });
+    }
+
+    // Stripe returns here, but the setup layout redirects onboarded orgs to /.
+    // Route to the subscription page before that layout runs so its checkout
+    // refresh can read the new plan after billing's webhook lands.
+    if (pathname === "/setup/subscription/success") {
+        return NextResponse.redirect(new URL(CHECKOUT_RETURN_PATH, req.url));
     }
 
     return handleAuthenticated(req, pathname, session, next);

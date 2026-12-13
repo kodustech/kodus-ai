@@ -53,6 +53,12 @@ export interface ApprovalPolicyResult {
      */
     rationale?: string;
     /**
+     * Identity of what the eligibility verdict was reached on (instruction,
+     * model and PR evidence). A different key means a different judgment, so
+     * the stored justification is refreshed even when the verdict is the same.
+     */
+    evidenceKey?: string;
+    /**
      * What a failed file condition found (paths, line counts). For the app
      * only: the comment keeps the fixed wording (#2400).
      */
@@ -317,6 +323,7 @@ export async function evaluateApprovalPolicies(
             }
             if (judgment.rationale)
                 results[index].rationale = judgment.rationale;
+            if (judgment.key) results[index].evidenceKey = judgment.key;
             if (judgment.status !== 'eligible') {
                 results[index].status =
                     judgment.status === 'ineligible'

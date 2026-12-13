@@ -74,4 +74,12 @@ describe('setupBootMsOf', () => {
         expect(setupBootMsOf([{ name: 'boot', state: 'failed', durationMs: 5 }])).toBeUndefined();
         expect(setupBootMsOf(undefined)).toBeUndefined();
     });
+
+    it('leaves out the time the boot waited for a machine (QA: 27 min of a 28 min boot were the queue)', () => {
+        // The boot step runs from before the acquire, so its duration holds the wait for room; a Run's boot wait is not.
+        expect(setupBootMsOf([{ name: 'boot', state: 'done', durationMs: 1_642_000, capacityWaitMs: 1_630_763 }])).toBe(11_237);
+        expect(setupBootMsOf([{ name: 'boot', state: 'done', durationMs: 90_000, capacityWaitMs: 0 }])).toBe(90_000);
+        // A wait recorded as long as the whole step leaves no boot time to measure.
+        expect(setupBootMsOf([{ name: 'boot', state: 'done', durationMs: 60_000, capacityWaitMs: 60_000 }])).toBeUndefined();
+    });
 });

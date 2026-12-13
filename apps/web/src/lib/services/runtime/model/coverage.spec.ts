@@ -105,7 +105,7 @@ describe("coverageRows", () => {
         });
         const [row] = coverageRows(buildRunPaths(run, []), run);
         expect(row.mark).toBe("untested");
-        expect(plainText(row.detail)).toMatch(/differently between attempts/);
+        expect(plainText(row.detail)).toMatch(/could not get a comparison that holds on main and this PR/);
     });
 
     it("another blocker kind links to the environment", () => {
@@ -159,6 +159,23 @@ describe("report facts in plain words", () => {
             href: "/runtime/environments/env-1",
             label: "Open the environment",
         });
+    });
+
+    it("says the booted app does not serve a route both versions answered 404, and links to the environment", () => {
+        const reason = untestedReason(
+            { entryPoint: "GET /products", reason: "inconclusive", inconclusiveCause: "route_not_served" },
+            "env-1",
+        );
+        const text = plainText(reason.detail);
+        expect(text).toContain("the app Kody booted does not serve it");
+        expect(text).toContain("set the environment up again");
+        expect(text).not.toContain("answered differently between attempts");
+        expect(reason.action).toEqual({ href: "/runtime/environments/env-1", label: "Open the environment" });
+    });
+
+    it("does not claim the base varied for an inconclusive check with no named cause", () => {
+        const text = plainText(untestedReason({ entryPoint: "GET /a", reason: "inconclusive" }, "env-1").detail);
+        expect(text).not.toContain("answered differently between attempts");
     });
 
     it("says what the worker could not prepare when the probe was never sent, and links to the environment", () => {
