@@ -2873,7 +2873,14 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     FINAL_PROVIDER_TIMEOUT_MS,
                     'approval status before recording a hold',
                 );
-                if (status === PullRequestReviewState.APPROVED) return;
+                // GitLab, Azure, Bitbucket and Forgejo return null when the
+                // read fails (a 429 on the same call that just failed), so an
+                // unknown status is not proof that nothing is approved.
+                if (
+                    status == null ||
+                    status === PullRequestReviewState.APPROVED
+                )
+                    return;
             }
             await this.recordRecheck(latest, decision);
         } catch (error) {

@@ -1773,6 +1773,44 @@ describe('postConditionalApprovalReason records the note it delivered', () => {
         });
     });
 
+    it.each([null, undefined])(
+        'does not record a hold when the provider cannot say whether the PR is approved (%s)',
+        async (unknown) => {
+            const run = {
+                uuid: 'run-2',
+                status: 'success',
+                dataExecution: { approvalDecision: { kind: 'approve' } },
+            };
+            const { deps, post } = setup(run);
+            deps.codeManagementService.getReviewStatusByPullRequest.mockResolvedValue(
+                unknown,
+            );
+            await post();
+            expect(
+                deps.automationExecutionService.update,
+            ).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each(['NONE', 'DISMISSED'])(
+        'still records a hold when the PR status is %s',
+        async (state) => {
+            const run = {
+                uuid: 'run-2',
+                status: 'success',
+                dataExecution: { approvalDecision: { kind: 'approve' } },
+            };
+            const { deps, post } = setup(run);
+            deps.codeManagementService.getReviewStatusByPullRequest.mockResolvedValue(
+                state,
+            );
+            await post();
+            expect(
+                deps.automationExecutionService.update,
+            ).toHaveBeenCalledTimes(1);
+        },
+    );
+
     it('does not record a hold for a run that never decided (approval is off)', async () => {
         const run = { uuid: 'run-2', status: 'success', dataExecution: {} };
         const { deps, post } = setup(run);
