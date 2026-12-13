@@ -812,6 +812,61 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
             },
         );
 
+        it.each([
+            [
+                'no analyzed commit',
+                undefined,
+                'sha-1',
+                'Run a complete PR review before automatic approval.',
+            ],
+            [
+                'no analyzed commit and a real push',
+                undefined,
+                'sha-2',
+                'The PR changed after it was reviewed.',
+            ],
+            [
+                'another analyzed commit',
+                'sha-0',
+                'sha-1',
+                'The PR changed after it was reviewed.',
+            ],
+        ])(
+            'holds with the right reason: %s',
+            async (_label, analyzed, liveHead, reason) => {
+                const deps = buildDeps();
+                const latest = execution(AutomationStatus.SUCCESS, false);
+                (latest.dataExecution as any).lastAnalyzedCommit = analyzed;
+                deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                    latest,
+                );
+                deps.codeManagementService.getPullRequest.mockResolvedValue({
+                    ...finalPr,
+                    head: { sha: liveHead },
+                });
+                const provider = buildProvider(deps, true, {
+                    evaluate: jest
+                        .fn()
+                        .mockResolvedValue({ decision, eligibility: {} }),
+                });
+
+                const approved = await (provider as any).approveByNamedPolicy({
+                    organizationAndTeamData: ORG_DATA,
+                    pr: { ...basePr(), suggestions: [] },
+                    codeReviewConfig: { pullRequestApprovalActive: true },
+                    teamAutomationId: 'ta-1',
+                });
+
+                expect(approved).toBe(false);
+                const written =
+                    deps.automationExecutionService.update.mock.calls.at(-1)[1];
+                expect(written.dataExecution.approvalRecheck).toMatchObject({
+                    kind: 'hold',
+                    reason,
+                });
+            },
+        );
+
         it('approves when the final execution is a summary-only PARTIAL_ERROR', async () => {
             const deps = buildDeps();
             const finalPr = {
@@ -1671,7 +1726,9 @@ describe('postConditionalApprovalReason records the note it delivered', () => {
         };
         const { deps, post } = setup(run);
         await post();
-        expect(deps.codeManagementService.createIssueComment).toHaveBeenCalled();
+        expect(
+            deps.codeManagementService.createIssueComment,
+        ).toHaveBeenCalled();
         expect(run.dataExecution).toEqual({
             approvalDecision: { kind: 'approve', reason: 'All met.' },
             approvalRecheck: expect.objectContaining({

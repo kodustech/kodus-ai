@@ -890,7 +890,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                                     this.postConditionalApprovalReason(
                                                         {
                                                             organizationAndTeamData,
-                                                            teamAutomationId: teamAutomation.uuid,
+                                                            teamAutomationId:
+                                                                teamAutomation.uuid,
                                                             repository: {
                                                                 id: repository.id,
                                                                 name: repository.name,
@@ -1052,7 +1053,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                                 await this.postConditionalApprovalReason(
                                                     {
                                                         organizationAndTeamData,
-                                                        teamAutomationId: teamAutomation.uuid,
+                                                        teamAutomationId:
+                                                            teamAutomation.uuid,
                                                         repository: {
                                                             id: repository.id,
                                                             name: repository.name,
@@ -1102,7 +1104,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                             await this.postConditionalApprovalReason(
                                                 {
                                                     organizationAndTeamData,
-                                                    teamAutomationId: teamAutomation.uuid,
+                                                    teamAutomationId:
+                                                        teamAutomation.uuid,
                                                     repository: {
                                                         id: repository.id,
                                                         name: repository.name,
@@ -1553,10 +1556,20 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 );
             if (
                 live.head.sha !== reviewed.reviewedHeadSha ||
-                live.base.sha !== reviewed.reviewedBaseSha ||
-                this.getLastAnalyzedCommitSha(data.lastAnalyzedCommit) !==
-                    reviewed.reviewedHeadSha
+                live.base.sha !== reviewed.reviewedBaseSha
             )
+                return hold('The PR changed after it was reviewed.');
+            // The review stored its decision but never recorded the commit it
+            // analyzed (finalizing failed): the PR did not change, the review
+            // did not complete.
+            const analyzedSha = this.getLastAnalyzedCommitSha(
+                data.lastAnalyzedCommit,
+            );
+            if (!analyzedSha)
+                return hold(
+                    'Run a complete PR review before automatic approval.',
+                );
+            if (analyzedSha !== reviewed.reviewedHeadSha)
                 return hold('The PR changed after it was reviewed.');
             if (summary.prFindings > 0)
                 return hold(
