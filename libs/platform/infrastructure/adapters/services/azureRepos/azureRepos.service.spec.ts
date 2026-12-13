@@ -184,17 +184,31 @@ describe('AzureReposService.getPullRequestByNumber — body/description normaliz
             repository: stubRepository,
             prNumber: 248,
         };
-        await service.getPullRequest(params);
-        expect(
-            azureReposRequestHelper.getPullRequestLabels,
-        ).not.toHaveBeenCalled();
-        await expect(
-            service.getPullRequest({ ...params, includeLabels: true }),
-        ).resolves.toMatchObject({ labels: ['bug'] });
-        const snapshot = await service.getPullRequest({
+        const approval = await service.getPullRequest({
             ...params,
             includeLabels: true,
         });
+        expect(approval?.labels).toBeUndefined();
+        expect(
+            azureReposRequestHelper.getPullRequestLabels,
+        ).not.toHaveBeenCalled();
+        const agentRequest = { ...params, includeAgentLabels: true };
+        const labeled = await service.getPullRequest(agentRequest);
+        expect(labeled?.labels).toEqual(['bug']);
+        expect(
+            azureReposRequestHelper.getPullRequestLabels.mock.calls,
+        ).toStrictEqual([
+            [
+                {
+                    orgName: 'fake-org',
+                    token: 'fake-token',
+                    projectId: stubRepository.project.id,
+                    repositoryId: stubRepository.id,
+                    prId: 248,
+                },
+            ],
+        ]);
+        const snapshot = await service.getPullRequest(agentRequest);
         expect(snapshot?.title).toBe('Change');
         expect(snapshot?.labels).toBeUndefined();
     });

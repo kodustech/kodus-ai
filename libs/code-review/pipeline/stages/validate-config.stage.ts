@@ -318,7 +318,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
             try {
                 const live = await this.codeManagementService.getPullRequest({
                     ...request,
-                    includeLabels: true,
+                    includeAgentLabels: true,
                 });
                 if (Array.isArray(live?.labels)) return live.labels;
             } catch {

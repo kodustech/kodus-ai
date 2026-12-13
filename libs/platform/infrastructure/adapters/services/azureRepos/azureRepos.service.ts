@@ -6312,6 +6312,8 @@ export class AzureReposService implements Omit<
         repository: Partial<Repository>;
         prNumber: number;
         includeLabels?: boolean;
+        // Azure agent routing only. Approval snapshots must stay label-independent.
+        includeAgentLabels?: boolean;
     }): Promise<PullRequest | null> {
         const { organizationAndTeamData, repository, prNumber } = params;
 
@@ -6357,7 +6359,7 @@ export class AzureReposService implements Omit<
                 organizationAndTeamData,
             );
 
-            if (params.includeLabels) {
+            if (params.includeAgentLabels) {
                 try {
                     pr.labels =
                         await this.azureReposRequestHelper.getPullRequestLabels(

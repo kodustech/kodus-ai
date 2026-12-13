@@ -1528,7 +1528,7 @@ describe('ValidateConfigStage — custom agents plan gate', () => {
                 };
                 expect(lookup.mock.calls).toStrictEqual([[identity]]);
                 expect(getPullRequest.mock.calls).toStrictEqual([
-                    [{ ...identity, includeLabels: true }],
+                    [{ ...identity, includeAgentLabels: true }],
                 ]);
                 expect(result.pullRequest.tags).toEqual(['bug']);
                 expect(
