@@ -15,6 +15,11 @@ import { COMMENT_MANAGER_SERVICE_TOKEN } from '@libs/code-review/domain/contract
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { RequestChangesOrApproveStage } from './finish-process-review.stage';
 import { OwnChangeRequestService } from '../services/own-change-request.service';
+import {
+    currentApprovalDecision,
+    newestDecidedRun,
+    projectPrDecision,
+} from '../../domain/approval/pr-decision-view';
 
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
@@ -72,7 +77,9 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
     let hostApproved: boolean;
     // Newest first, as the repository returns them.
     let runs: Array<{ status: string; dataExecution: any }>;
-    let executions: { findPullRequestExecutionsByOrganizationAndTeam: jest.Mock };
+    let executions: {
+        findPullRequestExecutionsByOrganizationAndTeam: jest.Mock;
+    };
 
     beforeEach(async () => {
         hostApproved = false;
@@ -1109,6 +1116,174 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
                 codeManagement.requestChangesPullRequest,
             ).not.toHaveBeenCalled();
             expect(ownChangeRequest.record).not.toHaveBeenCalled();
+        });
+    });
+
+    // The PR comment, the PR page's card and the list are one decision told
+    // three ways. This runs the real stage over a timeline of runs and reads
+    // the card and the list the way the app does, so a fix to one surface that
+    // leaves another behind shows up here, not in review.
+    describe('the comment, the card and the list agree along a PR timeline', () => {
+        type Step =
+            | {
+                  review: 'approve' | 'no-match';
+                  status?: 'success' | 'partial_error';
+                  unanalyzed?: true;
+              }
+            | { skipped: true }
+            | { inProgress: true }
+            | { personApproves: true };
+
+        type Said = 'approved' | 'held';
+        const said = (kind?: string): Said =>
+            kind === 'approve' ? 'approved' : 'held';
+
+        let comment: Said | undefined;
+
+        const apply = async (step: Step) => {
+            if ('personApproves' in step) {
+                hostApproved = true;
+                return;
+            }
+            if ('skipped' in step) {
+                runs.unshift({ status: 'skipped', dataExecution: {} });
+                return;
+            }
+            if ('inProgress' in step) {
+                runs.unshift({ status: 'in_progress', dataExecution: {} });
+                return;
+            }
+            // Production hands the stage the newest SUCCESS run, flattened.
+            const success = runs.find((r) => r.status === 'success');
+            const lastExecution = success
+                ? { uuid: 'success', ...success.dataExecution }
+                : undefined;
+            commentManager.postApprovalReason.mockClear();
+            const result = await (stage as any).executeStage(
+                namedContext({
+                    pipelineMetadata: { lastExecution },
+                    ...(step.review === 'no-match' && {
+                        approvalDecision: {
+                            kind: 'out-of-scope',
+                            reason: 'No approval policy matched.',
+                        },
+                    }),
+                }),
+            );
+            // The note on the PR is whatever the stage last posted; when it
+            // posts none (the approval was already there), the old note stands.
+            const posted = commentManager.postApprovalReason.mock.calls.at(-1);
+            if (posted) comment = said(posted[4]);
+            runs.unshift({
+                status: step.status ?? 'success',
+                dataExecution: {
+                    approvalDecision: result.approvalDecision,
+                    // A run whose finalizing failed never recorded its commit.
+                    ...(step.unanalyzed ? {} : { lastAnalyzedCommit: 'head' }),
+                },
+            });
+        };
+
+        const surfaces = () => {
+            const data = newestDecidedRun(runs)?.dataExecution;
+            return {
+                comment,
+                card: said(
+                    projectPrDecision({ uuid: 'u', dataExecution: data })
+                        .decision?.kind,
+                ),
+                list: said(currentApprovalDecision(data)?.kind),
+            };
+        };
+
+        beforeEach(() => {
+            comment = undefined;
+        });
+
+        it.each<[string, Step[], Said]>([
+            [
+                'R1 approves, R2 is skipped',
+                [{ review: 'approve' }, { skipped: true }],
+                'approved',
+            ],
+            [
+                'R1 approves, R2 is skipped, R3 finds the approval already there',
+                [
+                    { review: 'approve' },
+                    { skipped: true },
+                    { review: 'approve' },
+                ],
+                'approved',
+            ],
+            [
+                'R1 approves in a partial run, R2 finds the approval already there',
+                [
+                    { review: 'approve', status: 'partial_error' },
+                    { review: 'approve' },
+                ],
+                'approved',
+            ],
+            [
+                'an approval that was already there keeps saying approved on every later push',
+                [
+                    { review: 'approve' },
+                    { review: 'approve' },
+                    { review: 'approve' },
+                ],
+                'approved',
+            ],
+            [
+                'R1 approves, R2 (partial) matches no policy and keeps the approval, R3 matches',
+                [
+                    { review: 'approve' },
+                    { review: 'no-match', status: 'partial_error' },
+                    { review: 'approve' },
+                ],
+                'held',
+            ],
+            [
+                'the same, when R2 never recorded its analyzed commit',
+                [
+                    { review: 'approve' },
+                    { review: 'no-match', unanalyzed: true },
+                    { review: 'approve' },
+                ],
+                'held',
+            ],
+            [
+                'R1 holds, a person approves, R2 matches a policy',
+                [
+                    { review: 'no-match' },
+                    { personApproves: true },
+                    { review: 'approve' },
+                ],
+                'held',
+            ],
+            [
+                'R1 holds, R2 approves',
+                [{ review: 'no-match' }, { review: 'approve' }],
+                'approved',
+            ],
+            [
+                'a review running now changes nothing yet',
+                [{ review: 'approve' }, { inProgress: true }],
+                'approved',
+            ],
+        ])('%s', async (_name, steps, expected) => {
+            for (const step of steps) {
+                await apply(step);
+                const now = surfaces();
+                // After every step the three surfaces tell the same story.
+                if (now.comment) {
+                    expect(now.card).toBe(now.comment);
+                    expect(now.list).toBe(now.comment);
+                }
+            }
+            expect(surfaces()).toEqual({
+                comment: expected,
+                card: expected,
+                list: expected,
+            });
         });
     });
 });
