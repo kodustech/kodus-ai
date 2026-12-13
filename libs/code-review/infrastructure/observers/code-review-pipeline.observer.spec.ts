@@ -768,14 +768,21 @@ describe('CodeReviewPipelineObserver', () => {
             expect.objectContaining({
                 uuid: 'exec-1',
             }),
-            expect.objectContaining({ status: AutomationStatus.SUCCESS }),
+            expect.objectContaining({ status: AutomationStatus.IN_PROGRESS }),
             '',
             'TestStage',
             undefined,
         );
         expect(
             mockAutomationExecutionService.updateStageLog,
-        ).not.toHaveBeenCalled();
+        ).toHaveBeenCalledWith(
+            'stage-log-uuid',
+            expect.objectContaining({
+                status: AutomationStatus.SUCCESS,
+                message: '',
+                finishedAt: expect.any(Date),
+            }),
+        );
     });
 
     it('should update stage log on error using ID from map', async () => {
@@ -964,7 +971,7 @@ describe('CodeReviewPipelineObserver', () => {
             mockAutomationExecutionService.findLatestStageLog,
         ).not.toHaveBeenCalled();
 
-        // Verify fallback to updateCodeReview
+        // Verify fallback keeps parent IN_PROGRESS and finalizes only the child stage log
         expect(
             mockAutomationExecutionService.updateCodeReview,
         ).toHaveBeenCalledWith(
@@ -972,10 +979,20 @@ describe('CodeReviewPipelineObserver', () => {
                 pullRequestNumber: 123,
                 repositoryId: 'repo-1',
             }),
-            expect.objectContaining({ status: AutomationStatus.SUCCESS }),
+            expect.objectContaining({ status: AutomationStatus.IN_PROGRESS }),
             '',
             'TestStage',
             undefined,
+        );
+        expect(
+            mockAutomationExecutionService.updateStageLog,
+        ).toHaveBeenCalledWith(
+            'stage-log-uuid',
+            expect.objectContaining({
+                status: AutomationStatus.SUCCESS,
+                message: '',
+                finishedAt: expect.any(Date),
+            }),
         );
     });
 

@@ -283,6 +283,43 @@ describe('AgentReviewStage — losses the run records (#2066)', () => {
 
         expect(kinds(result)).toEqual([]);
     });
+
+    it('passes deleted files and ignored-rename sources from context to GraphContextService.generateContext (#49)', async () => {
+        const generateContext = jest
+            .fn()
+            .mockResolvedValue('<CallGraph><Summary /></CallGraph>');
+        const { stage } = makeStage({
+            generateContext,
+            findByExternalId: jest.fn().mockResolvedValue({
+                uuid: 'repo-uuid-1',
+                astGraphStatus: 'ready',
+            }),
+        });
+
+        await run(
+            stage,
+            makeContext({
+                sandboxHandle: sandbox(),
+                changedFiles: [{ filename: 'src/caller.ts', status: 'modified' }],
+                ignoredFiles: ['src/deleted.ts', 'docs/ignored.ts'],
+                ignoredFileChanges: [
+                    {
+                        filename: 'docs/ignored.ts',
+                        status: 'renamed',
+                        previous_filename: 'src/renamed-into-ignored.ts',
+                    },
+                ],
+            }),
+        );
+
+        expect(generateContext).toHaveBeenCalledWith(
+            expect.anything(),
+            [{ filename: 'src/caller.ts', status: 'modified' }],
+            'repo-uuid-1',
+            'main',
+            ['src/deleted.ts', 'src/renamed-into-ignored.ts'],
+        );
+    });
 });
 
 describe('AgentReviewStage — warnings recorded by earlier stages', () => {

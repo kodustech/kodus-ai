@@ -701,12 +701,36 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
             ? { uuid: executionUuid }
             : { pullRequestNumber, repositoryId };
 
-        await this.automationExecutionService.updateCodeReview(
+        // Keep the parent execution IN_PROGRESS when creating a fallback
+        // child stage log mid-pipeline, then finalize only the child row so an
+        // intermediate stage never locks the parent execution terminal.
+        const created = await this.automationExecutionService.updateCodeReview(
             filter,
-            { status },
+            { status: AutomationStatus.IN_PROGRESS },
             message,
             stageName,
             metadataToSend,
         );
+        const createdUuid = created?.stageLog?.uuid;
+        if (createdUuid) {
+            const updateData: any = { status, message };
+            if (
+                [
+                    AutomationStatus.SUCCESS,
+                    AutomationStatus.ERROR,
+                    AutomationStatus.PARTIAL_ERROR,
+                    AutomationStatus.SKIPPED,
+                ].includes(status)
+            ) {
+                updateData.finishedAt = new Date();
+            }
+            if (metadataToSend) {
+                updateData.metadata = metadataToSend;
+            }
+            await this.automationExecutionService.updateStageLog(
+                createdUuid,
+                updateData,
+            );
+        }
     }
 }

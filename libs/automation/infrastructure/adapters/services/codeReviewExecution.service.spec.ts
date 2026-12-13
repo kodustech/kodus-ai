@@ -193,3 +193,314 @@ describe('AutomationExecutionService — finalizeInProgressStageLogs', () => {
         expect(withoutLabelCall.metadata).toBeUndefined();
     });
 });
+
+describe('AutomationExecutionService — updateStageLog boolean persistence outcome (#46)', () => {
+    it('returns true when updateById persists a row, false when it returns null, and false when it throws', async () => {
+        const codeReviewExecutionService = {
+            updateById: jest
+                .fn()
+                .mockResolvedValueOnce({
+                    uuid: 'log-1',
+                    status: AutomationStatus.SUCCESS,
+                })
+                .mockResolvedValueOnce(null)
+                .mockRejectedValueOnce(new Error('transient db timeout')),
+        };
+        const service = new AutomationExecutionService(
+            {} as any,
+            codeReviewExecutionService as any,
+            { emit: jest.fn() } as any,
+        );
+
+        await expect(
+            service.updateStageLog('log-1', {
+                status: AutomationStatus.SUCCESS,
+            }),
+        ).resolves.toBe(true);
+        await expect(
+            service.updateStageLog('log-missing', {
+                status: AutomationStatus.SUCCESS,
+            }),
+        ).resolves.toBe(false);
+        await expect(
+            service.updateStageLog('log-err', {
+                status: AutomationStatus.SUCCESS,
+            }),
+        ).resolves.toBe(false);
+    });
+
+    it('returns false when real CodeReviewExecutionService.updateById rejects a non-terminal regression on a terminal row (#46)', async () => {
+        const repo = {
+            create: jest.fn(),
+            update: jest.fn(),
+            find: jest.fn(),
+            findOne: jest.fn().mockResolvedValue({
+                uuid: 'log-done',
+                status: AutomationStatus.SUCCESS,
+            }),
+            findManyByAutomationExecutionIds: jest.fn(),
+            delete: jest.fn(),
+            existsByAutomationExecutionAndStageStatus: jest.fn(),
+        };
+        const codeReviewExecutionService = new CodeReviewExecutionService(
+            repo as any,
+        );
+        const service = new AutomationExecutionService(
+            {} as any,
+            codeReviewExecutionService as any,
+            { emit: jest.fn() } as any,
+        );
+
+        await expect(
+            service.updateStageLog('log-done', {
+                status: AutomationStatus.IN_PROGRESS,
+                message: 'late investigating event',
+            }),
+        ).resolves.toBe(false);
+        expect(repo.update).not.toHaveBeenCalled();
+    });
+});
+
+describe('AutomationExecutionService — updateCodeReview guards finished parent executions (#47)', () => {
+    it('does not reopen a terminal parent execution or insert an orphan child log when an in-flight IN_PROGRESS trace arrives late', async () => {
+        const parentRow = {
+            uuid: 'exec-ultra-1',
+            status: AutomationStatus.PARTIAL_ERROR,
+        };
+        const ormRepo = {
+            update: jest.fn(async (where: any, data: any) => {
+                // Simulate Postgres evaluating WHERE uuid = $1 AND status NOT IN (...)
+                if (where.uuid !== parentRow.uuid) {
+                    return { affected: 0 };
+                }
+                if (where.status && typeof where.status === 'object') {
+                    // TypeORM Not(In([...])) operator
+                    const excluded: string[] =
+                        where.status._value?._value ?? [];
+                    if (excluded.includes(parentRow.status)) {
+                        return { affected: 0 };
+                    }
+                } else if (
+                    typeof where.status === 'string' &&
+                    where.status !== parentRow.status
+                ) {
+                    return { affected: 0 };
+                }
+                if (data.status) {
+                    parentRow.status = data.status;
+                }
+                return { affected: 1 };
+            }),
+            findOne: jest.fn(async () => ({ ...parentRow })),
+        };
+        const { AutomationExecutionRepository } = await import(
+            '../repositories/automationExecution.repository'
+        );
+        const repo = new AutomationExecutionRepository(ormRepo as any);
+        const codeReviewExecutionService = {
+            create: jest.fn(),
+        };
+        const eventEmitter = { emit: jest.fn() };
+        const service = new AutomationExecutionService(
+            repo as any,
+            codeReviewExecutionService as any,
+            eventEmitter as any,
+        );
+
+        const result = await service.updateCodeReview(
+            { uuid: 'exec-ultra-1' },
+            { status: AutomationStatus.IN_PROGRESS },
+            'Generalist Agent — investigating...',
+            'AgentReview::generalist',
+        );
+
+        expect(result).toBeNull();
+        expect(parentRow.status).toBe(AutomationStatus.PARTIAL_ERROR);
+        expect(codeReviewExecutionService.create).not.toHaveBeenCalled();
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('closes a child stage log immediately if the parent became terminal between update and child create (#47)', async () => {
+        const repo = {
+            update: jest.fn().mockResolvedValue({
+                uuid: 'exec-race-1',
+                status: AutomationStatus.IN_PROGRESS,
+            }),
+            findById: jest.fn().mockResolvedValue({
+                uuid: 'exec-race-1',
+                status: AutomationStatus.PARTIAL_ERROR,
+                errorMessage: 'Review completed with partial errors',
+            }),
+        };
+        const codeReviewExecutionService = {
+            create: jest.fn().mockResolvedValue({
+                uuid: 'orphan-log-1',
+                status: AutomationStatus.IN_PROGRESS,
+            }),
+            updateById: jest.fn().mockResolvedValue({
+                uuid: 'orphan-log-1',
+                status: AutomationStatus.PARTIAL_ERROR,
+            }),
+        };
+        const eventEmitter = { emit: jest.fn() };
+        const service = new AutomationExecutionService(
+            repo as any,
+            codeReviewExecutionService as any,
+            eventEmitter as any,
+        );
+
+        const result = await service.updateCodeReview(
+            { uuid: 'exec-race-1' },
+            { status: AutomationStatus.IN_PROGRESS },
+            'Generalist Agent — investigating...',
+            'AgentReview::generalist',
+        );
+
+        expect(result).toBeNull();
+        expect(codeReviewExecutionService.updateById).toHaveBeenCalledWith(
+            'orphan-log-1',
+            expect.objectContaining({
+                status: AutomationStatus.PARTIAL_ERROR,
+                finishedAt: expect.any(Date),
+            }),
+        );
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('returns the stageLog without emitting IN_PROGRESS if the compensating close fails (#47)', async () => {
+        const repo = {
+            update: jest.fn().mockResolvedValue({
+                uuid: 'exec-race-2',
+                status: AutomationStatus.IN_PROGRESS,
+            }),
+            findById: jest.fn().mockResolvedValue({
+                uuid: 'exec-race-2',
+                status: AutomationStatus.SUCCESS,
+            }),
+        };
+        const codeReviewExecutionService = {
+            create: jest.fn().mockResolvedValue({
+                uuid: 'orphan-log-2',
+                status: AutomationStatus.IN_PROGRESS,
+            }),
+            updateById: jest.fn().mockRejectedValue(new Error('transient db')),
+        };
+        const eventEmitter = { emit: jest.fn() };
+        const service = new AutomationExecutionService(
+            repo as any,
+            codeReviewExecutionService as any,
+            eventEmitter as any,
+        );
+
+        const result = await service.updateCodeReview(
+            { uuid: 'exec-race-2' },
+            { status: AutomationStatus.IN_PROGRESS },
+            'Generalist Agent — investigating...',
+            'AgentReview::generalist',
+        );
+
+        expect(result?.stageLog?.uuid).toBe('orphan-log-2');
+        expect(result?.execution.status).toBe(AutomationStatus.SUCCESS);
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('sweeps IN_PROGRESS stage logs before emitting the terminal execution event (#47)', async () => {
+        const order: string[] = [];
+        const repo = {
+            update: jest.fn().mockResolvedValue({
+                uuid: 'exec-term-1',
+                status: AutomationStatus.SUCCESS,
+                dataExecution: {
+                    organizationAndTeamData: { organizationId: 'org-1' },
+                },
+            }),
+        };
+        const codeReviewExecutionService = {
+            create: jest.fn().mockResolvedValue({
+                uuid: 'log-done-1',
+                status: AutomationStatus.SUCCESS,
+            }),
+            find: jest.fn().mockResolvedValue([
+                {
+                    uuid: 'log-lingering-1',
+                    status: AutomationStatus.IN_PROGRESS,
+                    message: 'Generalist Agent — investigating...',
+                },
+            ]),
+            update: jest.fn(async () => {
+                order.push('sweep');
+                return { uuid: 'log-lingering-1' };
+            }),
+        };
+        const eventEmitter = {
+            emit: jest.fn(() => {
+                order.push('emit');
+            }),
+        };
+        const service = new AutomationExecutionService(
+            repo as any,
+            codeReviewExecutionService as any,
+            eventEmitter as any,
+        );
+
+        await service.updateCodeReview(
+            { uuid: 'exec-term-1' },
+            { status: AutomationStatus.SUCCESS },
+            'Code review finished',
+            'Kody Review Finished',
+        );
+
+        expect(order).toEqual(['sweep', 'emit']);
+    });
+
+    it('uses conditional status filter on orphan child compensation and preserves concurrent terminal child status (#47)', async () => {
+        const repo = {
+            update: jest.fn().mockResolvedValue({
+                uuid: 'exec-race-3',
+                status: AutomationStatus.PENDING,
+            }),
+            findById: jest.fn().mockResolvedValue({
+                uuid: 'exec-race-3',
+                status: AutomationStatus.ERROR,
+                errorMessage: 'Watchdog timeout',
+            }),
+        };
+        const codeReviewExecutionService = {
+            create: jest.fn().mockResolvedValue({
+                uuid: 'orphan-pending-1',
+                status: AutomationStatus.PENDING,
+            }),
+            update: jest.fn().mockResolvedValue(null),
+            findOne: jest.fn().mockResolvedValue({
+                uuid: 'orphan-pending-1',
+                status: AutomationStatus.SUCCESS,
+            }),
+        };
+        const eventEmitter = { emit: jest.fn() };
+        const service = new AutomationExecutionService(
+            repo as any,
+            codeReviewExecutionService as any,
+            eventEmitter as any,
+        );
+
+        const result = await service.updateCodeReview(
+            { uuid: 'exec-race-3' },
+            { status: AutomationStatus.PENDING },
+            'Queued',
+            'AgentReview::generalist',
+        );
+
+        expect(codeReviewExecutionService.update).toHaveBeenCalledWith(
+            { uuid: 'orphan-pending-1', status: AutomationStatus.PENDING },
+            expect.objectContaining({
+                status: AutomationStatus.ERROR,
+                finishedAt: expect.any(Date),
+            }),
+        );
+        expect(codeReviewExecutionService.findOne).toHaveBeenCalledWith({
+            uuid: 'orphan-pending-1',
+        });
+        expect(result).toBeNull();
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+});

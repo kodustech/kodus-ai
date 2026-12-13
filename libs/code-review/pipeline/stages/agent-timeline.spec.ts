@@ -799,7 +799,7 @@ describe('AgentReviewStage — flushes and closes timeline before stage exit', (
 
         expect(updates).toEqual([
             { uuid: 'row-1', status: AutomationStatus.SUCCESS },
-            { uuid: 'row-1', status: AutomationStatus.ERROR },
+            { uuid: 'row-1', status: AutomationStatus.SUCCESS },
         ]);
     });
 
@@ -878,5 +878,146 @@ describe('AgentReviewStage — flushes and closes timeline before stage exit', (
         expect(
             automationExecutionService.updateCodeReview,
         ).not.toHaveBeenCalled();
+    });
+
+    it('propagates false from real AutomationExecutionService.updateStageLog so closePending retries closing a row after a transient updateById failure (#46)', async () => {
+        const { AutomationExecutionService } = await import(
+            '@libs/automation/infrastructure/adapters/services/automationExecution.service'
+        );
+        let failFirstUpdate = true;
+        const updateById = jest.fn(async (uuid: string, data: any) => {
+            if (failFirstUpdate) {
+                failFirstUpdate = false;
+                throw new Error('transient connection reset');
+            }
+            return { uuid, ...data };
+        });
+        const automationExecutionService = new AutomationExecutionService(
+            {
+                update: jest.fn().mockResolvedValue({
+                    uuid: '11111111-2222-3333-4444-555555555555',
+                    status: AutomationStatus.IN_PROGRESS,
+                }),
+            } as any,
+            {
+                create: jest.fn().mockResolvedValue({
+                    uuid: 'log-retry-1',
+                    status: AutomationStatus.IN_PROGRESS,
+                }),
+                updateById,
+            } as any,
+            { emit: jest.fn() } as any,
+        );
+
+        const { stage, reviewOrchestrator } = makeStage(
+            automationExecutionService,
+        );
+        reviewOrchestrator.execute.mockImplementation(async (input: any) => {
+            input.onAgentProgress?.({
+                agentName: 'kodus-generalist-review-agent',
+                agentCategory: 'generalist',
+                status: 'started',
+            });
+            input.onAgentProgress?.({
+                agentName: 'kodus-generalist-review-agent',
+                agentCategory: 'generalist',
+                status: 'completed',
+                findings: 1,
+                durationMs: 1000,
+            });
+            return {
+                suggestions: [],
+                agentResults: [],
+                failures: [],
+                incomplete: [],
+                warnings: [],
+            };
+        });
+
+        await (stage as any).executeStage(makeContext());
+
+        // First call was the transient failure on 'completed'; second call is closePending retrying.
+        expect(updateById).toHaveBeenCalledTimes(2);
+        expect(updateById).toHaveBeenNthCalledWith(
+            1,
+            'log-retry-1',
+            expect.objectContaining({ status: AutomationStatus.SUCCESS }),
+        );
+        expect(updateById).toHaveBeenNthCalledWith(
+            2,
+            'log-retry-1',
+            expect.objectContaining({
+                status: AutomationStatus.SUCCESS,
+                finishedAt: expect.any(Date),
+            }),
+        );
+    });
+
+    it('keeps aggregate row non-terminal for closePending retry when first event is completed and terminal updateStageLog fails (#46)', async () => {
+        const { AutomationExecutionService } = await import(
+            '@libs/automation/infrastructure/adapters/services/automationExecution.service'
+        );
+        let failFirstUpdate = true;
+        const updateById = jest.fn(async (uuid: string, data: any) => {
+            if (failFirstUpdate) {
+                failFirstUpdate = false;
+                return null;
+            }
+            return { uuid, ...data };
+        });
+        const automationExecutionService = new AutomationExecutionService(
+            {
+                update: jest.fn().mockResolvedValue({
+                    uuid: '11111111-2222-3333-4444-555555555555',
+                    status: AutomationStatus.IN_PROGRESS,
+                }),
+            } as any,
+            {
+                create: jest.fn().mockResolvedValue({
+                    uuid: 'log-agg-1',
+                    status: AutomationStatus.IN_PROGRESS,
+                }),
+                updateById,
+            } as any,
+            { emit: jest.fn() } as any,
+        );
+
+        const { stage, reviewOrchestrator } = makeStage(
+            automationExecutionService,
+        );
+        reviewOrchestrator.execute.mockImplementation(async (input: any) => {
+            // Chunk runner emits 'completed' directly for the aggregate row without a prior 'started'.
+            input.onAgentProgress?.({
+                agentName: 'kodus-generalist-review-agent',
+                agentCategory: 'generalist',
+                status: 'completed',
+                findings: 2,
+                durationMs: 2500,
+            });
+            return {
+                suggestions: [],
+                agentResults: [],
+                failures: [],
+                incomplete: [],
+                warnings: [],
+            };
+        });
+
+        await (stage as any).executeStage(makeContext());
+
+        expect(updateById).toHaveBeenCalledTimes(2);
+        expect(updateById).toHaveBeenNthCalledWith(
+            1,
+            'log-agg-1',
+            expect.objectContaining({ status: AutomationStatus.SUCCESS }),
+        );
+        expect(updateById).toHaveBeenNthCalledWith(
+            2,
+            'log-agg-1',
+            expect.objectContaining({
+                status: AutomationStatus.SUCCESS,
+                finishedAt: expect.any(Date),
+            }),
+        );
     });
 });

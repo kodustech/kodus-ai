@@ -27,6 +27,17 @@ import { createNestedConditions } from '@libs/core/infrastructure/repositories/m
 import { AutomationExecutionModel } from './schemas/automationExecution.model';
 import { TeamAutomationModel } from './schemas/teamAutomation.model';
 
+const TERMINAL_AUTOMATION_STATUSES: readonly AutomationStatus[] = [
+    AutomationStatus.SUCCESS,
+    AutomationStatus.ERROR,
+    AutomationStatus.PARTIAL_ERROR,
+    AutomationStatus.SKIPPED,
+];
+
+const isTerminalStatus = (status: unknown): boolean =>
+    typeof status === 'string' &&
+    TERMINAL_AUTOMATION_STATUSES.includes(status as AutomationStatus);
+
 @Injectable()
 export class AutomationExecutionRepository implements IAutomationExecutionRepository {
     private readonly logger = createLogger(AutomationExecutionRepository.name);
@@ -93,6 +104,58 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
         try {
             const conditions = this.getFilterConditions(filter);
 
+            if (data.status !== undefined) {
+                if (isTerminalStatus(conditions.status)) {
+                    return null;
+                }
+                if (conditions.status === undefined) {
+                    // Atomically prevent late status writes (progress or
+                    // competing completions/watchdog) from overwriting an
+                    // already-terminal parent execution.
+                    conditions.status = Not(
+                        In([...TERMINAL_AUTOMATION_STATUSES]),
+                    );
+                }
+            }
+
+            if (
+                conditions.uuid === undefined &&
+                typeof this.automationExecutionRepository.createQueryBuilder ===
+                    'function'
+            ) {
+                const qbResult = await this.automationExecutionRepository
+                    .createQueryBuilder()
+                    .update(AutomationExecutionModel)
+                    .set(data as any)
+                    .where(conditions)
+                    .returning('*')
+                    .execute();
+
+                if (!qbResult.affected) {
+                    this.logger.warn({
+                        message: 'No automation execution found for update',
+                        context: AutomationExecutionRepository.name,
+                        metadata: { filter },
+                    });
+                    return null;
+                }
+
+                const returnedRow = Array.isArray(qbResult.raw)
+                    ? qbResult.raw[0]
+                    : undefined;
+                if (returnedRow) {
+                    const hydrated = returnedRow.uuid
+                        ? await this.automationExecutionRepository.findOne({
+                              where: { uuid: returnedRow.uuid },
+                          })
+                        : returnedRow;
+                    return mapSimpleModelToEntity(
+                        hydrated ?? returnedRow,
+                        AutomationExecutionEntity,
+                    );
+                }
+            }
+
             const updateResult =
                 await this.automationExecutionRepository.update(
                     conditions,
@@ -108,10 +171,18 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                 return null;
             }
 
-            // 3. Fetch the updated entity to return it. This ensures you get the fresh data.
+            // Reload by primary key when available; otherwise update the status
+            // filter so a status transition does not miss the row it just wrote.
+            const reloadConditions: FindOptionsWhere<AutomationExecutionModel> =
+                conditions.uuid !== undefined
+                    ? { uuid: conditions.uuid }
+                    : data.status !== undefined
+                      ? { ...conditions, status: data.status }
+                      : conditions;
+
             const updatedEntity =
                 await this.automationExecutionRepository.findOne({
-                    where: conditions,
+                    where: reloadConditions,
                 });
 
             return mapSimpleModelToEntity(

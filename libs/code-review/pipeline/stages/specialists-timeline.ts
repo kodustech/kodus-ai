@@ -27,7 +27,7 @@ export interface SpecialistsRowWriter {
             metadata: Record<string, unknown>;
             finishedAt?: Date;
         },
-    ): Promise<void>;
+    ): Promise<boolean | void>;
 }
 
 export interface SpecialistsRow {
@@ -42,11 +42,14 @@ const batchOf = (e: SpecialistAgentEntry) => e.batchIndex ?? 1;
  * The row for the lenses as they stand. `stoppedBatches` are the batches whose
  * generalist failed, which stops that batch's lenses: their entries stay
  * listed as stopped but leave the count, and the row reads stopped only when
- * no batch is left.
+ * no batch is left. When `expectedBatches > 1` and fewer than `expectedBatches`
+ * batches have settled, the row stays IN_PROGRESS so monotonic persistence does
+ * not lock the shared row before later batches start.
  */
 export function summarizeSpecialists(
     entries: SpecialistAgentEntry[],
     stoppedBatches: ReadonlySet<number> = new Set(),
+    expectedBatches = 1,
 ): SpecialistsRow {
     const title = 'Specialist Agents';
     const live = entries.filter((e) => !stoppedBatches.has(batchOf(e)));
@@ -62,6 +65,50 @@ export function summarizeSpecialists(
     }
     const total = lenses.size;
 
+    const batchStatuses = new Map<number, SpecialistAgentEntry[]>();
+    for (const e of entries) {
+        const b = batchOf(e);
+        batchStatuses.set(b, [...(batchStatuses.get(b) ?? []), e]);
+    }
+    const settledBatches = new Set<number>(stoppedBatches);
+    for (const [b, batchEntries] of batchStatuses) {
+        if (
+            batchEntries.length > 0 &&
+            batchEntries.every((e) => e.status !== 'running')
+        ) {
+            settledBatches.add(b);
+        }
+    }
+    const hasRemainingBatches =
+        expectedBatches > 1 && settledBatches.size < expectedBatches;
+
+    if (live.some((e) => e.status === 'running')) {
+        return {
+            status: AutomationStatus.IN_PROGRESS,
+            label: `${title} — running ${total} agents`,
+            specialists: listed,
+        };
+    }
+
+    const findings = live.reduce((sum, e) => sum + (e.kept ?? 0), 0);
+    const stopped = stoppedBatches.size;
+    const stoppedText =
+        stopped > 0
+            ? ` · ${stopped} ${stopped === 1 ? 'batch' : 'batches'} stopped because the Generalist Agent failed`
+            : '';
+
+    if (hasRemainingBatches) {
+        const progressLabel =
+            total === 0
+                ? `${title} — ${settledBatches.size}/${expectedBatches} batches complete${stoppedText}`
+                : `${title} — ${settledBatches.size}/${expectedBatches} batches complete · ${findings} ${findings === 1 ? 'finding' : 'findings'}${stoppedText}`;
+        return {
+            status: AutomationStatus.IN_PROGRESS,
+            label: progressLabel,
+            specialists: listed,
+        };
+    }
+
     if (stoppedBatches.size > 0 && total === 0) {
         return {
             status: AutomationStatus.SKIPPED,
@@ -76,18 +123,10 @@ export function summarizeSpecialists(
             specialists: listed,
         };
     }
-    if (live.some((e) => e.status === 'running')) {
-        return {
-            status: AutomationStatus.IN_PROGRESS,
-            label: `${title} — running ${total} agents`,
-            specialists: listed,
-        };
-    }
 
     const ran = [...lenses.values()].filter((list) =>
         list.every((e) => e.status === 'success'),
     ).length;
-    const findings = live.reduce((sum, e) => sum + (e.kept ?? 0), 0);
     // A stopped batch's files went without lenses: never a full success.
     const status =
         ran === total && stoppedBatches.size === 0
@@ -96,11 +135,6 @@ export function summarizeSpecialists(
               ? AutomationStatus.ERROR
               : AutomationStatus.PARTIAL_ERROR;
     const ranText = ran === total ? `${total} ran` : `${ran} of ${total} ran`;
-    const stopped = stoppedBatches.size;
-    const stoppedText =
-        stopped > 0
-            ? ` · ${stopped} ${stopped === 1 ? 'batch' : 'batches'} stopped because the Generalist Agent failed`
-            : '';
     return {
         status,
         label: `${title} — ${ranText} · ${findings} ${findings === 1 ? 'finding' : 'findings'}${stoppedText}`,
@@ -113,6 +147,8 @@ export class SpecialistsTimeline {
     private lastStatus?: AutomationStatus;
     private lastLabel = 'Specialist Agents';
     private lastSpecialists: SpecialistAgentEntry[] = [];
+    private pendingTerminal?: SpecialistsRow;
+    private expectedBatches = 1;
     private closed = false;
     private readonly entries = new Map<string, SpecialistAgentEntry>();
     private readonly stoppedBatches = new Set<number>();
@@ -149,8 +185,16 @@ export class SpecialistsTimeline {
     }
 
     private async write(event: AgentProgressEvent): Promise<void> {
+        if (event.batchTotal && event.batchTotal > this.expectedBatches) {
+            this.expectedBatches = event.batchTotal;
+        }
         for (const e of event.specialists ?? []) {
-            this.entries.set(`${e.label}#${e.batchIndex ?? 1}`, e);
+            const batchIndex = e.batchIndex ?? event.batchIndex ?? 1;
+            const entry =
+                e.batchIndex === undefined && event.batchIndex !== undefined
+                    ? { ...e, batchIndex }
+                    : e;
+            this.entries.set(`${e.label}#${batchIndex}`, entry);
         }
         if (event.specialistsStoppedByGeneralist) {
             this.stoppedBatches.add(event.batchIndex ?? 1);
@@ -158,6 +202,7 @@ export class SpecialistsTimeline {
         const row = summarizeSpecialists(
             [...this.entries.values()],
             this.stoppedBatches,
+            this.expectedBatches,
         );
         const metadata = {
             visibility: 'secondary',
@@ -177,7 +222,7 @@ export class SpecialistsTimeline {
                 return;
             }
         }
-        await this.writer.update(this.rowId, {
+        const updated = await this.writer.update(this.rowId, {
             status: row.status,
             message: row.label,
             metadata,
@@ -185,9 +230,16 @@ export class SpecialistsTimeline {
                 finishedAt: new Date(),
             }),
         });
+        if (updated === false) {
+            if (row.status !== AutomationStatus.IN_PROGRESS) {
+                this.pendingTerminal = row;
+            }
+            return;
+        }
         this.lastStatus = row.status;
         this.lastLabel = row.label;
         this.lastSpecialists = row.specialists;
+        this.pendingTerminal = undefined;
     }
 
     private async applyClosePending(
@@ -200,13 +252,99 @@ export class SpecialistsTimeline {
         ) {
             return;
         }
+        if (this.pendingTerminal) {
+            try {
+                const retried = await this.writer.update(this.rowId, {
+                    status: this.pendingTerminal.status,
+                    message: this.pendingTerminal.label,
+                    metadata: {
+                        visibility: 'secondary',
+                        label: this.pendingTerminal.label,
+                        specialists: this.pendingTerminal.specialists,
+                    },
+                    finishedAt: new Date(),
+                });
+                if (retried !== false) {
+                    this.lastStatus = this.pendingTerminal.status;
+                    this.lastLabel = this.pendingTerminal.label;
+                    this.lastSpecialists = this.pendingTerminal.specialists;
+                    this.pendingTerminal = undefined;
+                    return;
+                }
+            } catch {
+                // Fall through to settled/fallback cleanup below.
+            }
+        }
+        const entries = [...this.entries.values()];
+        const hasRunningLive = entries.some(
+            (entry) =>
+                !this.stoppedBatches.has(batchOf(entry)) &&
+                entry.status === 'running',
+        );
+
+        // If every recorded lens already finished (e.g. a later batch had no
+        // lens work), finalize from the settled summary unless the pass was
+        // abandoned or errored before the remaining batches ran.
+        if (
+            !hasRunningLive &&
+            (entries.length > 0 || this.stoppedBatches.size > 0)
+        ) {
+            const settled = summarizeSpecialists(
+                entries,
+                this.stoppedBatches,
+                1,
+            );
+            const settledBatchIds = new Set<number>(this.stoppedBatches);
+            for (const entry of entries) {
+                settledBatchIds.add(batchOf(entry));
+            }
+            const hasUnsettledBatches =
+                settledBatchIds.size < this.expectedBatches;
+            const abandonedMidReview =
+                hasUnsettledBatches && status === AutomationStatus.SKIPPED;
+            const failedBeforeRemainingBatches =
+                hasUnsettledBatches &&
+                status === AutomationStatus.ERROR &&
+                reason !== 'Agent finished without a terminal status';
+
+            let finalStatus = settled.status;
+            let finalLabel = settled.label;
+            if (abandonedMidReview) {
+                finalStatus = status;
+                finalLabel = `${settled.label} (${reason})`;
+            } else if (failedBeforeRemainingBatches) {
+                finalStatus =
+                    settled.status === AutomationStatus.SUCCESS
+                        ? AutomationStatus.PARTIAL_ERROR
+                        : settled.status;
+                finalLabel = `${settled.label} (${reason})`;
+            }
+            const updated = await this.writer.update(this.rowId, {
+                status: finalStatus,
+                message: finalLabel,
+                metadata: {
+                    visibility: 'secondary',
+                    label: finalLabel,
+                    specialists: settled.specialists,
+                },
+                finishedAt: new Date(),
+            });
+            if (updated === false) {
+                return;
+            }
+            this.lastStatus = finalStatus;
+            this.lastLabel = finalLabel;
+            this.lastSpecialists = settled.specialists;
+            return;
+        }
+
         const label = `${this.lastLabel} (${reason})`;
         const finalizedSpecialists = this.lastSpecialists.map((entry) =>
             entry.status === 'running'
                 ? { ...entry, status: 'stopped' as const }
                 : entry,
         );
-        await this.writer.update(this.rowId, {
+        const updated = await this.writer.update(this.rowId, {
             status,
             message: label,
             metadata: {
@@ -216,6 +354,9 @@ export class SpecialistsTimeline {
             },
             finishedAt: new Date(),
         });
+        if (updated === false) {
+            return;
+        }
         this.lastStatus = status;
         this.lastLabel = label;
         this.lastSpecialists = finalizedSpecialists;

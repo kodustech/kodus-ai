@@ -52,7 +52,7 @@ export interface IAutomationExecutionService extends IAutomationExecutionReposit
                 'uuid' | 'createdAt' | 'updatedAt'
             >
         >,
-    ): Promise<void>;
+    ): Promise<boolean>;
 
     finalizeInProgressStageLogs(
         executionUuid: string,
