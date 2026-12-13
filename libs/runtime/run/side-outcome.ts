@@ -12,6 +12,7 @@ import { concretePin, type GateStep, healthyStep, machineLostStep } from '@libs/
 /** What one side of a probe or of the boot turned out to be. Closed: adding a kind is a compile error until SIDE_PAIR_RULES classifies it. */
 export const SIDE_OUTCOME_KINDS = [
     'answered',
+    'app_crashed',
     'machine_lost',
     'booted_cold_in_time',
     'booted',
@@ -70,23 +71,27 @@ export interface ProbeProof {
 
 /**
  * `may_regress`: the pair can back a regression, and also a pass (a pair that observed both sides settles either way).
+ * `regress_only`: it can back a regression and never a pass (a PR whose app crashed answered nothing to compare).
  * `may_pass`: it can back "same on both sides", never a regression. `never_decisive`: whatever the verdict says, it is inconclusive.
  */
-export type PairClass = 'may_regress' | 'may_pass' | 'never_decisive';
+export type PairClass = 'may_regress' | 'regress_only' | 'may_pass' | 'never_decisive';
 
 const row = (overrides: Partial<Record<SideOutcomeKind, PairClass>>): Record<SideOutcomeKind, PairClass> =>
     Object.fromEntries(SIDE_OUTCOME_KINDS.map((k) => [k, overrides[k] ?? 'never_decisive'])) as Record<SideOutcomeKind, PairClass>;
 
 /**
  * The one table both the Runtime (sealProbeVerdict) and the publisher (isProvedFinding) read. A kind added to SIDE_OUTCOME_KINDS
- * without a row is a compile error. machine_lost is never decisive in this wave: a lost machine cannot back a finding. A round
- * can carry the cell's read of the service that exited (GateStep.exited: exit code, log tail), which names the cause (`app_exited`)
- * but does not make the side decisive: an exit 137 is as much the host's memory as the PR's (follow-up: a cell-side app-died field).
+ * without a row is a compile error. machine_lost is never decisive: a lost machine cannot back a finding. A round can carry the
+ * cell's read of the service that exited (GateStep.exited: exit code, log tail), which names the cause (`app_exited`) but does not
+ * make the side decisive: an exit 137 is as much the host's memory as the PR's. Only a PR whose app exited by itself with an
+ * application error code in every round (`app_crashed`, at least two rounds) is decisive, and only next to a main that answered.
  * A base that booted and a PR that did not are decisive only because proveBoot gives boot_failed to a PR only when a base
  * built the same way (cold, from the recipe) booted: a base from prepared images never ran the build or the cold start the PR did.
  */
 export const SIDE_PAIR_RULES: Record<SideOutcomeKind, Record<SideOutcomeKind, PairClass>> = {
-    answered: row({ answered: 'may_regress' }),
+    // A PR whose app exits with an error every round, next to a main that answered the same requests, is the PR's crash.
+    answered: row({ answered: 'may_regress', app_crashed: 'regress_only' }),
+    app_crashed: row({}),
     machine_lost: row({}),
     booted_cold_in_time: row({ boot_failed: 'may_regress' }),
     booted: row({ boot_failed: 'may_regress' }),
@@ -107,9 +112,12 @@ export const PROOF_BACKED_VERDICTS: ReadonlySet<Verdict> = new Set<Verdict>(['fi
 /** Whether a pair of kinds allows a verdict to stand: a finding needs may_regress, a pass needs may_pass or may_regress. */
 export function pairAllows(cls: PairClass, verdict: Verdict): boolean {
     if (!PROOF_BACKED_VERDICTS.has(verdict)) return true;
-    if (verdict === 'finding') return cls === 'may_regress';
+    if (verdict === 'finding') return cls === 'may_regress' || cls === 'regress_only';
     return cls === 'may_regress' || cls === 'may_pass';
 }
+
+/** A round whose app the cell read as exited by itself with an application error code, the machine not out of memory. */
+const crashedOnItsOwn = (s: GateStep) => !!s.exited && s.exited.exitCode >= 1 && s.exited.exitCode <= 125 && s.vmHealth !== 'oom' && !s.timedOut;
 
 /**
  * One side of a probe from the observer's steps. `steps` are the probe's steps of both sides (the pin of `latest` is the first
@@ -126,6 +134,11 @@ export function proveSideFromSteps(side: ProbeSide, steps: GateStep[], claim: { 
     const pin = concretePin(pinnedImageId, observer);
     const healthy = mine.filter(healthyStep);
     if (healthy.length === 0) {
+        // Every round, the app exited on its own with an error code (1-125: its own exit, not a kill signal such as 137 for memory,
+        // and no OOM read): the PR's app crashed, a record the pair table can stand behind (QA 2026-12-13: exit 1 after GET /orders).
+        if (mine.every(crashedOnItsOwn) && mine.length >= 2) {
+            return proved({ side, kind: 'app_crashed', claimId: claim.claimId.slice(0, 128), imageId: concretePin(pinnedImageId, observer).slice(0, 128), rounds: mine.length, healthyRounds: 0 });
+        }
         // The cell read a service that exited after the reset: the app's death is on record, so it is said, never "not recorded".
         if (mine.some((s) => s.exited)) return unproved('machine_lost', 'app_exited');
         return mine.every(machineLostStep) ? unproved('machine_lost', 'app_death_not_recorded') : unproved('stopped', 'all_rounds_unhealthy');
@@ -209,5 +222,5 @@ export const reportProofOf = (proof: ProbeProof | undefined): ReportProof => ({
 
 /** Whether a stored path's proof backs a finding: the same table as sealProbeVerdict. */
 export function isProvedRegression(proof: ReportProof | undefined): boolean {
-    return proof?.base?.side === 'base' && proof.pr?.side === 'pr' && pairClassOfKinds(proof.base.kind, proof.pr.kind) === 'may_regress';
+    return proof?.base?.side === 'base' && proof.pr?.side === 'pr' && pairAllows(pairClassOfKinds(proof.base.kind, proof.pr.kind), 'finding');
 }

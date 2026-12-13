@@ -32,7 +32,7 @@ describe('isProvedFinding reads the Runtime\'s pair table', () => {
                 const stored = isProvedFinding(finding(proofOf(base, pr)));
                 const sealed = sealProbeVerdict({ verdict: 'finding' as const, reason: 'x' }, { base: proved(side('base', base)), pr: proved(side('pr', pr)) });
                 expect(stored).toBe(sealed.verdict === 'finding');
-                expect(stored).toBe(SIDE_PAIR_RULES[base][pr] === 'may_regress');
+                expect(stored).toBe(SIDE_PAIR_RULES[base][pr] === 'may_regress' || SIDE_PAIR_RULES[base][pr] === 'regress_only');
             }
         }
     });

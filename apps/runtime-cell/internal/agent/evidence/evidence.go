@@ -367,6 +367,8 @@ func requestFailureClass(err error) string {
 	var hostname x509.HostnameError
 	var tlsRecord tls.RecordHeaderError
 	var netErr net.Error
+	var tlsAlert tls.AlertError
+	var opErr *net.OpError
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "canceled"
@@ -386,9 +388,37 @@ func requestFailureClass(err error) string {
 		return "eof"
 	case errors.As(err, &netErr) && netErr.Timeout():
 		return "timeout"
+	case errors.As(err, &tlsAlert):
+		return "tls_alert"
+	case errors.Is(err, syscall.EPIPE):
+		return "broken_pipe"
+	case errors.As(err, &opErr) && opErr.Op == "proxyconnect":
+		return "proxy"
 	}
 	return "other"
 }
+
+// errorChain names the types down a request error's chain (and an errno or TLS alert by its name), never a message: the
+// messages above the dial carry the grant's URL. It is what tells an "other" apart on a host no one can open.
+func errorChain(err error) string {
+	var parts []string
+	for e := err; e != nil && len(parts) < 8; e = errors.Unwrap(e) {
+		switch v := e.(type) {
+		case syscall.Errno:
+			parts = append(parts, "errno:"+errnoName(v))
+		case tls.AlertError:
+			parts = append(parts, "tls.alert:"+strings.ReplaceAll(v.Error(), " ", "_"))
+		case *net.OpError:
+			parts = append(parts, "net.OpError:"+v.Op)
+		default:
+			parts = append(parts, fmt.Sprintf("%T", e))
+		}
+	}
+	return strings.Join(parts, ">")
+}
+
+// errnoName is an errno's symbolic text from the closed set the OS defines, with no address in it.
+func errnoName(e syscall.Errno) string { return strings.ReplaceAll(e.Error(), " ", "_") }
 
 // uploadRequest is the grant's request: a PUT of the body, or with a form a
 // multipart POST of its fields (in a stable order) and then the file, last,
@@ -463,7 +493,7 @@ func (e *Collector) put(ctx context.Context, g *protocol.UploadGrant, ct protoco
 	resp, err := nc.Do(hreq)
 	if err != nil {
 		// The error names the URL, which carries the grant's signature: only its class is kept.
-		return fmt.Errorf("%w: request failed (%s)", errUpload, requestFailureClass(err))
+		return fmt.Errorf("%w: request failed (%s; %s)", errUpload, requestFailureClass(err), errorChain(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {

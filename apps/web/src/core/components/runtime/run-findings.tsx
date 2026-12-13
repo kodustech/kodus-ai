@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { Button } from "@components/ui/button";
 import type {
@@ -21,8 +21,8 @@ import {
     findingHeadline,
     findingProof,
     findingSideStatus,
-    statusLabel,
     leafSentence,
+    statusLabel,
 } from "@services/runtime/model/finding-headline";
 import type { Finding, FindingSide } from "@services/runtime/model/findings";
 import { hasLaneEvents } from "@services/runtime/model/replay-lanes";
@@ -129,6 +129,30 @@ const HttpOrExecAnswer = ({
 export const findingAnchorId = (probeId: string) =>
     `finding-${probeId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
 
+/** The browser step (0-based) a URL asks for on this finding: `?step=4#finding-…` (1-based, like the page). */
+export const linkedStepOf = (href: string, probeId: string) => {
+    const url = new URL(href);
+    if (url.hash.slice(1) !== findingAnchorId(probeId)) return undefined;
+    const n = Number(url.searchParams.get("step"));
+    return Number.isInteger(n) && n >= 1 ? n - 1 : undefined;
+};
+
+const onHashChange = (change: () => void) => {
+    window.addEventListener("hashchange", change);
+    return () => window.removeEventListener("hashchange", change);
+};
+
+/**
+ * The step a link from the PR comment asked for, so the recordings open at the
+ * step that failed. Nothing on the server: the URL's fragment never reaches it.
+ */
+export const useLinkedStep = (probeId: string) =>
+    useSyncExternalStore(
+        onHashChange,
+        () => linkedStepOf(window.location.href, probeId),
+        () => undefined,
+    );
+
 /**
  * The evidence of a finding, by kind: an HTTP answer or a command's exit
  * code on each side, attempt by attempt; a browser probe (ADR-071) adds its
@@ -228,11 +252,11 @@ const WhereChanged = ({
                             row.kind === "del" &&
                                 "bg-danger/[0.08] text-danger",
                             row.hit &&
-                                "bg-danger/[0.14] font-semibold ring-1 ring-inset ring-danger/25",
+                                "bg-danger/[0.14] ring-danger/25 font-semibold ring-1 ring-inset",
                         )}>
                         <span
                             aria-hidden
-                            className="text-text-tertiary w-8 shrink-0 select-none text-right">
+                            className="text-text-tertiary w-8 shrink-0 text-right select-none">
                             {row.line ?? ""}
                         </span>
                         <span aria-hidden className="w-3 shrink-0 select-none">
@@ -342,10 +366,7 @@ const ComparisonAnswer = ({
 };
 
 function richTextToPlain(sentences: ReturnType<typeof whatHappened>): string {
-    return sentences
-        .map(plainText)
-        .join(" ")
-        .trim();
+    return sentences.map(plainText).join(" ").trim();
 }
 
 function buildFixPrompt(
@@ -381,7 +402,9 @@ function buildFixPrompt(
     if (failedBrowserStep) {
         lines.push(
             `Failed browser step: ${failedBrowserStep.label}` +
-                (failedBrowserStep.error ? ` (${failedBrowserStep.error})` : ""),
+                (failedBrowserStep.error
+                    ? ` (${failedBrowserStep.error})`
+                    : ""),
         );
     }
     const consoleErrors =
@@ -431,11 +454,7 @@ const CopyPromptButton = ({
             size="xs"
             variant="helper"
             leftIcon={
-                copied ? (
-                    <CheckIcon className="text-success" />
-                ) : (
-                    <CopyIcon />
-                )
+                copied ? <CheckIcon className="text-success" /> : <CopyIcon />
             }
             onClick={copy}>
             {copied ? "Copied prompt" : "Copy prompt"}
@@ -474,6 +493,7 @@ export const FindingCard = ({
 }) => {
     const chip = chipOf(finding);
     const titleId = `finding-title-${finding.probeId}`;
+    const linkedStep = useLinkedStep(finding.probeId);
     const baseLabel = finding.baseLabel ?? baseVersionLabel();
     // A regression is a state, so it earns the one stroke; new behavior the PR announced does not.
     const real = !finding.intended && !finding.matchesExpectation;
@@ -572,15 +592,16 @@ export const FindingCard = ({
                     </p>
                 ) : browserLanes ? (
                     <BrowserEvidence
-                        key={finding.probeId}
+                        key={`${finding.probeId}-${linkedStep ?? ""}`}
                         runId={runId}
                         lanes={browserLanes}
                         baseLabel={baseLabel}
+                        focusStep={linkedStep}
                     />
                 ) : (
                     <section
                         aria-label="Base and pull request comparison"
-                        className="border-card-lv3/55 grid overflow-hidden rounded-xl border sm:grid-cols-2 sm:divide-x sm:divide-card-lv3/45">
+                        className="border-card-lv3/55 sm:divide-card-lv3/45 grid overflow-hidden rounded-xl border sm:grid-cols-2 sm:divide-x">
                         <ComparisonAnswer
                             side={finding.base}
                             label={`Base · ${baseLabel}`}
@@ -637,9 +658,9 @@ export const FindingCard = ({
                         </p>
                         <ul className="bg-card-lv2 flex flex-col gap-1 rounded-xl p-4 font-mono text-xs">
                             {[
-                                ...(
-                                    finding.leafChanges?.undescribed ?? []
-                                ).map((l) => ({ l, described: false })),
+                                ...(finding.leafChanges?.undescribed ?? []).map(
+                                    (l) => ({ l, described: false }),
+                                ),
                                 ...(finding.leafChanges?.described ?? []).map(
                                     (l) => ({ l, described: true }),
                                 ),
@@ -669,12 +690,14 @@ export const FindingCard = ({
 
             {hasTechnicalDetails && (
                 <details className="group/details border-card-lv3/45 border-t">
-                    <summary className="hover:bg-card-lv2/30 focus-visible:bg-card-lv2/50 focus-visible:ring-primary-light/40 text-text-secondary flex cursor-pointer list-none items-center gap-2 px-5 py-3 text-xs font-medium outline-none transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
+                    <summary className="hover:bg-card-lv2/30 focus-visible:bg-card-lv2/50 focus-visible:ring-primary-light/40 text-text-secondary flex cursor-pointer list-none items-center gap-2 px-5 py-3 text-xs font-medium transition-colors outline-none focus:outline-none focus-visible:ring-1 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
                         <ChevronRightIcon
                             aria-hidden
                             className="text-text-tertiary size-4 transition-transform group-open/details:rotate-90"
                         />
-                        {focused ? "Attempts and logs" : "Attempts, diff and logs"}
+                        {focused
+                            ? "Attempts and logs"
+                            : "Attempts, diff and logs"}
                     </summary>
                     <div className="border-card-lv3/35 bg-background/35 flex flex-col gap-4 border-t px-5 py-4">
                         {!finding.boot && (

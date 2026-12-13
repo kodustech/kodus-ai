@@ -366,6 +366,18 @@ describe('renderReportComment (screen 7)', () => {
         expect(body).not.toContain('**Could not test**');
     });
 
+    it("says the PR's app crashes on the request when every PR round's app exited with an error and main answered (QA 2026-12-13)", () => {
+        const side = (s: 'base' | 'pr', kind: 'answered' | 'app_crashed') => ({ side: s, kind, claimId: 'c', imageId: 'i', rounds: 2, healthyRounds: kind === 'answered' ? 2 : 0 });
+        const body = renderReportComment(
+            report({
+                paths: [{ entryPoint: 'GET /orders', probeId: 'orders-list', verdict: 'finding', findingKind: 'pr_destabilizes_machine', intent: 'unintended', base: { status: 200 }, proof: { base: side('base', 'answered'), pr: side('pr', 'app_crashed') } }],
+                uncovered: [],
+            }),
+            links,
+        );
+        expect(body).toContain("- ❌ **Regression** `GET /orders`: this PR's app crashes when it gets this request, in every round; main answered 200.");
+    });
+
     it('puts the boot error under the not-tested note when the boot did not decide a regression', () => {
         const body = renderReportComment(
             report({
@@ -666,7 +678,7 @@ describe('browser probe paths (ADR-071)', () => {
     it('says how many steps passed on each side, which step fails and how much of the screen changed', () => {
         const body = renderReportComment(browserReport([failingStep]), links);
         expect(body).toContain(
-            `- ❌ **Regression** \`GET /\` (reaches \`public/app.js\`): browser steps 4/4 passed on main, 3/4 on this PR; step 4 \`expectText #orders\` fails on this PR; 1.3% of the screen changed. [Screenshots and video](${RUN_URL})`,
+            `- ❌ **Regression** \`GET /\` (reaches \`public/app.js\`): browser steps 4/4 passed on main, 3/4 on this PR; step 4 \`expectText #orders\` fails on this PR; 1.3% of the screen changed. [Watch step 4](${RUN_URL}?step=4#finding-orders-page)`,
         );
         expect(body).toContain('| 🔴 Regression | `GET /` (reaches `public/app.js`) | 4/4 steps | 3/4 steps |');
         expect(body).not.toContain('step.3.value');
@@ -676,7 +688,7 @@ describe('browser probe paths (ADR-071)', () => {
     it('a step that reads differently on both sides names the step, never the value', () => {
         const body = renderReportComment(browserReport([valueDiffers]), links);
         expect(body).toContain(
-            `- ❌ **Regression** \`GET /\` (reaches \`public/index.html\`): browser steps 3/3 passed on main, 3/3 on this PR; step 2 \`getAttribute #place\` differs. [Screenshots and video](${RUN_URL})`,
+            `- ❌ **Regression** \`GET /\` (reaches \`public/index.html\`): browser steps 3/3 passed on main, 3/3 on this PR; step 2 \`getAttribute #place\` differs. [Watch step 2](${RUN_URL}?step=2#finding-order-button)`,
         );
         expect(body).toContain('| 🔴 Regression | `GET /` (reaches `public/index.html`) | 3/3 steps | 3/3 steps |');
     });
@@ -743,8 +755,16 @@ describe('browser probe paths (ADR-071)', () => {
 
     it('the confirmed suggestion reply names the steps and links to the screenshots', () => {
         expect(renderSuggestionReply(failingStep, links)).toBe(
-            `**Ran it: confirmed.** I sent \`GET /\` (reaches \`public/app.js\`) to main and to this pull request: 4/4 steps on main, 3/4 steps here. [Screenshots and video](${RUN_URL})`,
+            `**Ran it: confirmed.** I sent \`GET /\` (reaches \`public/app.js\`) to main and to this pull request: 4/4 steps on main, 3/4 steps here. [Watch step 4](${RUN_URL}?step=4#finding-orders-page)`,
         );
+    });
+
+    it('links the step that differs to its finding on the Run page, with an id the page can match', () => {
+        const odd = { ...failingStep, probeId: 'orders page/2 "x"' };
+        expect(renderSuggestionReply(odd, links)).toContain(`[Watch step 4](${RUN_URL}?step=4#finding-orders-page-2--x-)`);
+        // A browser path with no step that differs keeps the plain link to the Run.
+        const same = { ...failingStep, browserStep: undefined };
+        expect(renderSuggestionReply(same, links)).toContain(`[Screenshots and video](${RUN_URL})`);
     });
 
     it('renders the demo-shop comment', () => {

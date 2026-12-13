@@ -49,8 +49,9 @@ describe("browser evidence (ADR-071)", () => {
 
     it("puts each side's steps on its own video's clock", () => {
         const view = buildBrowserEvidence(browserLanes())!;
-        expect(view.video.base.marks[0]).toEqual({ index: 0, at: 0.01 });
-        expect(view.video.pr.marks[3]).toEqual({ index: 3, at: 1.09 });
+        expect(view.video.base.marks[0]).toMatchObject({ index: 0, at: 0.01 });
+        expect(view.video.pr.marks[3]).toMatchObject({ index: 3, at: 1.09 });
+        expect(view.video.pr.marks[3].end).toBeGreaterThanOrEqual(view.video.pr.marks[3].at);
         expect(stepAt(view.video.pr.marks, 0.9)).toBe(2);
         expect(stepAt(view.video.pr.marks, 5)).toBe(3);
         expect(view.downloads.pr).toEqual({

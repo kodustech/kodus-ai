@@ -12,9 +12,15 @@ import {
     regressionView,
 } from "@services/runtime/model/__fixtures__/run-detail";
 import { buildFindings } from "@services/runtime/model/findings";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+    fireEvent,
+    render,
+    renderHook,
+    screen,
+    within,
+} from "@testing-library/react";
 
-import { RunFindingsView } from "./run-findings";
+import { RunFindingsView, useLinkedStep } from "./run-findings";
 
 jest.mock("@services/runtime/queries", () => ({
     useFindingFeedback: jest.fn(),
@@ -236,4 +242,38 @@ describe("progressive disclosure of the findings", () => {});
 
 describe("new behavior that matches what the PR expected", () => {
     const announced = () => buildFindings(newRouteRun(), newRouteView().steps);
+});
+
+describe("a link from the PR comment to a browser step", () => {
+    afterEach(() => window.history.replaceState(null, "", "/"));
+
+    it("reads the 1-based step when the link points at this finding", () => {
+        window.history.replaceState(
+            null,
+            "",
+            "/runtime/runs/r?step=4#finding-orders-page",
+        );
+        expect(
+            renderHook(() => useLinkedStep("orders-page")).result.current,
+        ).toBe(3);
+    });
+
+    it("ignores it for another finding, or a step that is not a number", () => {
+        window.history.replaceState(
+            null,
+            "",
+            "/runtime/runs/r?step=4#finding-orders-page",
+        );
+        expect(
+            renderHook(() => useLinkedStep("other")).result.current,
+        ).toBeUndefined();
+        window.history.replaceState(
+            null,
+            "",
+            "/runtime/runs/r?step=x#finding-orders-page",
+        );
+        expect(
+            renderHook(() => useLinkedStep("orders-page")).result.current,
+        ).toBeUndefined();
+    });
 });

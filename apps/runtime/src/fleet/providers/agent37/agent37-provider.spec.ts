@@ -19,9 +19,10 @@ const classOf = (agent37: Record<string, unknown> = {}): HostClass =>
     }).hostClass;
 const cls = classOf();
 
-const make = () => {
+const make = (platformHosts?: string[]) => {
     const a37 = new RecordedAgent37();
     const provider = new Agent37HostProvider({
+        ...(platformHosts ? { platformHosts } : {}),
         apiUrl: 'https://api.agent37.com',
         execUrl: 'https://sandbox.agent37.app',
         instanceDomain: 'agent37.app',
@@ -133,6 +134,18 @@ describe('the agent37 adapter', () => {
         expect(a37.calls.find((c) => c.method === 'POST' && c.path === '/v1/instances')!.body.network).toEqual({ allow: ['hub.kodus.io', '*.npmjs.org', 'registry.npmjs.org', 'github.com'] });
         const many = Array.from({ length: 100 }, (_, i) => `h${i}.example.com`);
         await expect(provider.create({ ...request('host-2', net), egressHosts: many })).rejects.toMatchObject({ kind: 'invalid_class', code: 'network_policy_too_long' });
+    });
+
+    it("the platform's hosts (the evidence bucket) join every policy, even when the pool's list forgot them", async () => {
+        const { a37, provider } = make(['kodus-evidence.s3.us-east-1.amazonaws.com']);
+        const net = classOf({ network: { allow: ['hub.kodus.io'] } });
+        await provider.create({ ...request('host-1', net), egressHosts: ['github.com'] });
+        expect(a37.calls.find((c) => c.method === 'POST' && c.path === '/v1/instances')!.body.network).toEqual({
+            allow: ['hub.kodus.io', 'kodus-evidence.s3.us-east-1.amazonaws.com', 'github.com'],
+        });
+        // A class with no policy stays open: nothing to add to.
+        await provider.create(request('host-2'));
+        expect(a37.calls.filter((c) => c.method === 'POST' && c.path === '/v1/instances')[1]!.body.network).toBe('allow-all');
     });
 
     it('an asleep host is one whose dead-man fired: failed, so the fleet destroys it; only an explicit stop is resumable', async () => {

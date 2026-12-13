@@ -187,6 +187,47 @@ describe("BrowserEvidence", () => {
         expect(pr.currentTime).toBeCloseTo(1.09);
     });
 
+    it("opens at the step a link asked for: that chip selected and both recordings at it", async () => {
+        render(
+            <BrowserEvidence
+                runId="run-1"
+                lanes={browserLanes()}
+                focusStep={1}
+            />,
+        );
+        await flush();
+        const chips = within(
+            screen.getByRole("region", { name: "Steps" }),
+        ).getAllByRole("button");
+        expect(chips[1]).toHaveAttribute("aria-pressed", "true");
+        expect(chips[3]).toHaveAttribute("aria-pressed", "false");
+        const rec = screen.getByRole("region", { name: "Recordings" });
+        expect(
+            within(rec).getByRole("button", {
+                name: "Go to step 2 in both recordings",
+            }),
+        ).toHaveAttribute("aria-current", "step");
+        const pr = within(rec).getByLabelText(
+            "Recording of this PR",
+        ) as HTMLVideoElement;
+        expect(pr.currentTime).toBeGreaterThanOrEqual(0);
+    });
+
+    it("ignores a linked step the probe never had", async () => {
+        render(
+            <BrowserEvidence
+                runId="run-1"
+                lanes={browserLanes()}
+                focusStep={40}
+            />,
+        );
+        await flush();
+        const chips = within(
+            screen.getByRole("region", { name: "Steps" }),
+        ).getAllByRole("button");
+        expect(chips[3]).toHaveAttribute("aria-pressed", "true");
+    });
+
     it("lists the page's console and network per side, and offers the trace and HAR downloads", async () => {
         render(<BrowserEvidence runId="run-1" lanes={browserLanes()} />);
         await flush();

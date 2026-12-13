@@ -646,9 +646,21 @@ const sharesRoute = (p: ReportPath, all: readonly ReportPath[]) => all.some((q) 
 const isBrowserPath = (p: ReportPath) =>
     !!(p.base?.browser || p.pr?.browser || p.browserStep || p.pixelDiffPercent !== undefined);
 
-/** The link to a path's evidence on the Run page; nothing when the comment has no dashboard URL, as a bare label reads as part of the sentence. */
-const evidenceLink = (p: ReportPath, links: RuntimeLinks) =>
-    links.run ? link(isBrowserPath(p) ? 'Screenshots and video' : 'Command and output', links.run) : '';
+/** The finding's id on the Run page (apps/web run-findings.tsx findingAnchorId): the two must stay the same. */
+export const findingAnchor = (probeId: string) => `finding-${probeId.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+
+/**
+ * The link to a path's evidence on the Run page; nothing when the comment has no dashboard URL, as a bare label
+ * reads as part of the sentence. A browser step that differs opens the finding with both recordings at that step.
+ */
+const evidenceLink = (p: ReportPath, links: RuntimeLinks) => {
+    if (!links.run) return '';
+    if (p.browserStep) {
+        const step = p.browserStep.index + 1;
+        return link(`Watch step ${step}`, `${links.run}?step=${step}#${findingAnchor(p.probeId)}`);
+    }
+    return link(isBrowserPath(p) ? 'Screenshots and video' : 'Command and output', links.run);
+};
 
 const withEvidence = (sentence: string, p: ReportPath, links: RuntimeLinks) => {
     const evidence = evidenceLink(p, links);
@@ -834,6 +846,10 @@ const pathLine = (p: ReportPath, links: RuntimeLinks, all: readonly ReportPath[]
     const base = formatObserved(p.base);
     const pr = formatObserved(p.pr);
     if (p.findingKind === 'pr_destabilizes_machine') {
+        // The cell read the app exit by itself with an error in every round: the PR's app crashes on this request.
+        if (p.proof?.pr?.kind === 'app_crashed') {
+            return withEvidence(`${where}: this PR's app crashes when it gets this request, in every round; main answered ${base}.`, p, links);
+        }
         return withEvidence(`${where}: the machine fails on this PR (${pr}) and stays up on main.`, p, links);
     }
     if (isNewEndpointError(p) || isNewEndpoint(p)) {

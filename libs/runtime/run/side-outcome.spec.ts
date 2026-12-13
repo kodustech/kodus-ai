@@ -12,6 +12,7 @@ import {
     proveBoot,
     proveSideFromSteps,
     proved,
+    isProvedRegression,
     reportProofOf,
     SIDE_OUTCOME_KINDS,
     SIDE_PAIR_RULES,
@@ -50,7 +51,9 @@ const proofOf = (steps: GateStep[], pinned = IMAGE): ProbeProof => ({
 const probe = (over: Partial<ProbeVerdict> = {}): ProbeVerdict => ({ probeId: 'p1', entryPoint: 'GET /a', verdict: 'finding', findingKind: 'behavior_change', intent: 'unintended', reason: 'x', ...over });
 
 // The cells a pair may regress or pass on, written out once and independent of the table's own construction.
-const DECISIVE_CELLS = new Set(['answered|answered', 'booted_cold_in_time|boot_failed', 'booted|boot_failed']);
+const DECISIVE_CELLS = new Set(['answered|answered', 'answered|app_crashed', 'booted_cold_in_time|boot_failed', 'booted|boot_failed']);
+/** Pairs that back a regression only, never a pass: the PR side answered nothing to compare. */
+const REGRESS_ONLY_CELLS = new Set(['answered|app_crashed']);
 const proofWithKinds = (base: SideOutcomeKind, pr: SideOutcomeKind) => provedPair(base, pr);
 
 describe('SIDE_PAIR_RULES', () => {
@@ -58,7 +61,8 @@ describe('SIDE_PAIR_RULES', () => {
         for (const base of SIDE_OUTCOME_KINDS) {
             for (const pr of SIDE_OUTCOME_KINDS) {
                 const cls = pairClassOfKinds(base, pr);
-                expect(['may_regress', 'may_pass', 'never_decisive']).toContain(cls);
+                expect(['may_regress', 'regress_only', 'may_pass', 'never_decisive']).toContain(cls);
+                expect(cls === 'regress_only').toBe(REGRESS_ONLY_CELLS.has(`${base}|${pr}`));
                 expect(cls !== 'never_decisive').toBe(DECISIVE_CELLS.has(`${base}|${pr}`));
             }
         }
@@ -111,6 +115,22 @@ describe('proveSideFromSteps', () => {
         expect(proveSideFromSteps('pr', [step('pr', 1, {}, { transport: 'lost', exited })], claim, IMAGE)).toEqual(unproved('machine_lost', 'app_exited'));
     });
 
+    it("an app that exits on its own with an error code in every round is proved crashed (QA 2026-12-13: exit 1 after GET /orders)", () => {
+        const crash = { name: 'app', exitCode: 1, logTail: ['error: column qty does not exist'] };
+        const prSteps = [step('pr', 1, {}, { vmHealth: 'unreachable', exited: crash }), step('pr', 2, {}, { vmHealth: 'unreachable', exited: crash })];
+        expect(proveSideFromSteps('pr', [step('base', 1, { status: '200' }), ...prSteps], claim, IMAGE)).toMatchObject({ proved: true, proof: { side: 'pr', kind: 'app_crashed', rounds: 2, healthyRounds: 0 } });
+    });
+
+    it('a kill signal (137, 143), an OOM, or a round with no exit read is never proved crashed: the host may have done it', () => {
+        const exit = (exitCode: number) => ({ name: 'app', exitCode, logTail: [] });
+        for (const code of [137, 143, 0, 255]) {
+            expect(proveSideFromSteps('pr', [step('pr', 1, {}, { vmHealth: 'unreachable', exited: exit(code) }), step('pr', 2, {}, { vmHealth: 'unreachable', exited: exit(code) })], claim, IMAGE)).toEqual(unproved('machine_lost', 'app_exited'));
+        }
+        expect(proveSideFromSteps('pr', [step('pr', 1, {}, { vmHealth: 'oom', exited: exit(1) }), step('pr', 2, {}, { vmHealth: 'unreachable', exited: exit(1) })], claim, IMAGE)).toEqual(unproved('machine_lost', 'app_exited'));
+        // One round with no exit on record: not every round says the app died.
+        expect(proveSideFromSteps('pr', [step('pr', 1, {}, { vmHealth: 'unreachable', exited: exit(1) }), step('pr', 2, {}, { vmHealth: 'unreachable' })], claim, IMAGE)).toEqual(unproved('machine_lost', 'app_exited'));
+    });
+
     it.each(['oom', 'crashed', 'unreachable'] as const)('a machine lost as %s is never proved: no record says the app itself died', (vmHealth) => {
         expect(proveSideFromSteps('pr', [step('pr', 1, {}, { vmHealth }), step('pr', 2, {}, { vmHealth })], claim, IMAGE)).toEqual(unproved('machine_lost', 'app_death_not_recorded'));
         expect(proveSideFromSteps('pr', [step('pr', 1, {}, { timedOut: true })], claim, IMAGE)).toEqual(unproved('machine_lost', 'app_death_not_recorded'));
@@ -161,7 +181,7 @@ describe('sealProbeVerdict: every pair of kinds, every verdict, every intent', (
                     for (const intent of intents) {
                         const p = probe({ verdict, intent });
                         const sealed = sealProbeVerdict(p, proofWithKinds(base, pr));
-                        const pairOk = DECISIVE_CELLS.has(`${base}|${pr}`);
+                        const pairOk = DECISIVE_CELLS.has(`${base}|${pr}`) && (!REGRESS_ONLY_CELLS.has(`${base}|${pr}`) || verdict === 'finding');
                         const stands = !decisive.has(verdict) || pairOk;
                         if (stands) {
                             expect(sealed).toBe(p);
@@ -284,8 +304,8 @@ describe('decideRunVerdict over sealed probes', () => {
                     for (const intent of [undefined, 'intended', 'unintended'] as const) {
                         const out = decideRunVerdict({ entryPoints: ['GET /a'], probes: [probe({ verdict, intent, proof: proofWithKinds(base, pr) })] });
                         expect(STATES).toContain(out.verdictState);
-                        if (out.verdictState === 'regression') expect(pairClassOfKinds(base, pr)).toBe('may_regress');
-                        if (out.verdictState === 'no_regressions') expect(DECISIVE_CELLS.has(`${base}|${pr}`)).toBe(true);
+                        if (out.verdictState === 'regression') expect(['may_regress', 'regress_only']).toContain(pairClassOfKinds(base, pr));
+                        if (out.verdictState === 'no_regressions') expect(DECISIVE_CELLS.has(`${base}|${pr}`) && !REGRESS_ONLY_CELLS.has(`${base}|${pr}`)).toBe(true);
                     }
                 }
             }
@@ -343,6 +363,20 @@ describe('the positive corpus: what the gate decides on real steps is sealed wit
         const lost = [step('base', 1, { status: '200' }), step('base', 2, { status: '200' }), step('pr', 1, {}, { vmHealth: 'oom' }), step('pr', 2, {}, { vmHealth: 'oom' })];
         expect(gate(lost)).toMatchObject({ verdict: 'finding', findingKind: 'pr_destabilizes_machine' });
         expect(seal(lost, gate)).toMatchObject({ verdict: 'inconclusive', reason: 'unproven: pr app_death_not_recorded' });
+    });
+
+    it("a PR whose app exits with an error in every round, while main answers, stays a regression", () => {
+        const crash = { name: 'app', exitCode: 1, logTail: [] };
+        const steps = [step('base', 1, { status: '200' }), step('base', 2, { status: '200' }), step('pr', 1, {}, { vmHealth: 'unreachable', exited: crash }), step('pr', 2, {}, { vmHealth: 'unreachable', exited: crash })];
+        expect(seal(steps, gate)).toMatchObject({ verdict: 'finding', findingKind: 'pr_destabilizes_machine' });
+    });
+});
+
+describe('isProvedRegression', () => {
+    it('a crash of the PR app next to a main that answered backs the regression the publisher shows', () => {
+        const proof = reportProofOf(provedPair('answered', 'app_crashed'));
+        expect(isProvedRegression(proof)).toBe(true);
+        expect(isProvedRegression(reportProofOf(provedPair('app_crashed', 'answered')))).toBe(false);
     });
 });
 

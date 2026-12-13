@@ -65,6 +65,8 @@ export interface Agent37ProviderOptions {
     apiKey: string;
     /** This installation's tag: list finds its hosts by it, destroy refuses any other. */
     installation: string;
+    /** Hosts every host with a network policy opens: the platform's own endpoints (RUNTIME_FLEET_HOST_ALLOW). */
+    platformHosts?: readonly string[];
     fetch?: typeof fetch;
     timeoutMs?: number;
 }
@@ -72,10 +74,15 @@ export interface Agent37ProviderOptions {
 type Instance = { id: string; name?: string | null; status: string; metadata?: Record<string, string> | null; resources?: { memory?: number } | null; status_reason?: string | null; past_due?: boolean };
 type Agent37Class = Extract<HostClass, { provider: 'agent37' }>['agent37'];
 
-/** The host's agent37 network policy: the class's entries plus the claim hosts, each once, lowercased; over agent37's limit is refused, never sent open or cut. */
-export function networkOf(c: Agent37Class, egressHosts: readonly string[] | undefined): { allow: string[] } | 'allow-all' {
+/**
+ * The host's agent37 network policy: the class's entries, the platform's own hosts (the evidence bucket a cell
+ * uploads to: RUNTIME_FLEET_HOST_ALLOW) and the claim hosts, each once, lowercased; over agent37's limit is refused,
+ * never sent open or cut. The platform hosts come from the fleet's config, not the pool, so re-applying a pool file
+ * that forgot them cannot cut the uploads off.
+ */
+export function networkOf(c: Agent37Class, egressHosts: readonly string[] | undefined, platformHosts: readonly string[] = []): { allow: string[] } | 'allow-all' {
     if (!c.network) return 'allow-all';
-    const allow = [...new Set([...c.network.allow, ...(egressHosts ?? [])].map((h) => h.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean))];
+    const allow = [...new Set([...c.network.allow, ...platformHosts, ...(egressHosts ?? [])].map((h) => h.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean))];
     if (allow.length > AGENT37_ALLOW_MAX) throw new ProviderError('invalid_class', 'network_policy_too_long');
     return { allow };
 }
@@ -142,7 +149,7 @@ export class Agent37HostProvider implements HostProvider {
             name: `kodus-${req.hostId}`.slice(0, 63),
             metadata: { [META.installation]: req.tags.installation, [META.pool]: req.tags.pool, [META.host]: req.tags.host },
             ...(req.bootstrap ? { env: enrollEnv(req.bootstrap) } : {}),
-            network: networkOf(c, req.egressHosts),
+            network: networkOf(c, req.egressHosts, this.opts.platformHosts),
             // The dead-man: asleep once nobody extended it for the ttl, deleted by agent37 after deleteAfterSleepSeconds asleep.
             auto_sleep: true,
             idle_timeout_seconds: c.ttlSeconds,
