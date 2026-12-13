@@ -1018,16 +1018,6 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
     }
 
     /**
-     * The organization's open pull requests — only those with an unresolved
-     * delivered suggestion when `unresolvedOnly` — as keys the execution query
-     * can filter on.
-     *
-     * `undefined` means "do not narrow": there are more open PRs than is
-     * worth sending as a filter, or the lookup failed. The caller then scans
-     * and filters as it always did, so this can make a request faster but
-     * never change its answer.
-     */
-    /**
      * The approval decision each PR stands on: its newest finished run that
      * recorded one, the same selection the PR page's card reads. A row's own
      * run says nothing when it was skipped or failed before deciding, and a
@@ -1039,7 +1029,10 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
         pullRequests: Array<{ number: number; repositoryId: string }>,
         teamAutomationIds: string[] | undefined,
     ): Promise<
-        Map<string, NonNullable<EnrichedPullRequestResponse['prApprovalDecision']>>
+        Map<
+            string,
+            NonNullable<EnrichedPullRequestResponse['prApprovalDecision']>
+        >
     > {
         const byPr = new Map<
             string,
@@ -1071,15 +1064,27 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
         } catch (error) {
             this.logger.warn({
                 message:
-                    'Could not read the standing approval decisions; the list shows each run\'s own',
+                    "Could not read the standing approval decisions; the list shows each run's own",
                 context: GetEnrichedPullRequestsUseCase.name,
                 error,
-                metadata: { organizationId: organizationAndTeamData.organizationId },
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                },
             });
         }
         return byPr;
     }
 
+    /**
+     * The organization's open pull requests — only those with an unresolved
+     * delivered suggestion when `unresolvedOnly` — as keys the execution query
+     * can filter on.
+     *
+     * `undefined` means "do not narrow": there are more open PRs than is
+     * worth sending as a filter, or the lookup failed. The caller then scans
+     * and filters as it always did, so this can make a request faster but
+     * never change its answer.
+     */
     private async findOpenPullRequestKeys(params: {
         organizationId: string;
         repositoryIds?: string[];
