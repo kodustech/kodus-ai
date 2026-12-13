@@ -351,6 +351,7 @@
             "apps/web/src/core/components/runtime/kody-attempts.spec.tsx",
             "apps/web/src/core/components/runtime/machine-host-price.spec.tsx",
             "apps/web/src/core/components/runtime/machine-minute-limit.spec.tsx",
+            "apps/web/src/core/components/runtime/proof-player.spec.tsx",
             "apps/web/src/core/components/runtime/repository-runtime-settings.spec.tsx",
             "apps/web/src/core/components/runtime/repository-select.spec.tsx",
             "apps/web/src/core/components/runtime/run-cost.spec.tsx",

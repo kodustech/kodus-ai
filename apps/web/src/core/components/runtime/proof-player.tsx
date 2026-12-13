@@ -39,6 +39,10 @@ export const formatClock = (seconds: number) => {
 };
 
 /** The chapters of the side that leads: each step from its start to the next one's (the last to the recording's end). */
+/** A step's start in the recording, or a dash when the recording has no mark for it: never a made-up 0:00. */
+export const clockOf = (at: number | undefined) =>
+    at === undefined ? "–" : formatClock(at);
+
 export const chaptersOf = (
     marks: BrowserEvidenceView["video"]["pr"]["marks"],
     duration: number,
@@ -250,6 +254,16 @@ export const ProofPlayer = ({
                                         controls={false}
                                         onLoadedMetadata={(e) => {
                                             e.currentTarget.playbackRate = rate;
+                                            // A video loads after the seek on arrival, and mounts fresh when the view
+                                            // changes: it opens on the step shown, as the other one does.
+                                            const mark = view.video[
+                                                side
+                                            ].marks.find(
+                                                (m) => m.index === current,
+                                            );
+                                            if (mark)
+                                                e.currentTarget.currentTime =
+                                                    mark.at;
                                             if (side === lead)
                                                 setDuration(
                                                     e.currentTarget.duration,
@@ -458,10 +472,10 @@ export const ProofPlayer = ({
                                         )}
                                     </span>
                                     <span className="text-text-tertiary shrink-0 font-mono">
-                                        {formatClock(
+                                        {clockOf(
                                             view.video[lead].marks.find(
                                                 (m) => m.index === c.index,
-                                            )?.at ?? 0,
+                                            )?.at,
                                         )}
                                     </span>
                                 </button>

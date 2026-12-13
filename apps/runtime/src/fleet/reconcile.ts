@@ -147,9 +147,9 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
             left--;
         }
         if (waiting > 0) d.log('fleet.pool.waiting_for_room', { poolId: p.poolId, waiting, started: made });
-        // A Run's host that has no machine yet holds no slot of the account: with none left it waits for room too (its workflow's
-        // create is refused, QA 2026-12-13: a warm host held the slot while two Runs' hosts waited 14 minutes and timed out).
-        const starved = waiting + (left <= 0 ? reserved : 0);
+        // A Run's host that has no machine yet holds no slot of the account: those past the room left wait for room too (its
+        // workflow's create is refused, QA 2026-12-13: a warm host held the slot while two Runs' hosts waited 14 minutes and timed out).
+        const starved = waiting + Math.max(0, reserved - Math.max(0, left));
         // A warm host is a guess about the next Run; demand that waits for room is a real one. Every ready warm host this demand
         // could use was bound above, so a warm host still idle serves none of it and only holds the room it waits for.
         if (starved > 0 && warm.length) await reclaimWarm(p, warm, starved, d);

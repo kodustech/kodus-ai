@@ -47,13 +47,13 @@ func TestRequestFailureClassIsFromAClosedSet(t *testing.T) {
 
 // An upload that failed with no known class still says what failed, by type only (QA 2026-12-13: every upload from the
 // hosts logged "request failed (other)" and nothing more, so the cause could not be read anywhere).
-func TestAFailedUploadNamesTheErrorChainButNotTheURL(t *testing.T) {
+func TestAFailedUploadNamesItsFactsButNotTheURL(t *testing.T) {
 	err := &url.Error{Op: "Post", URL: "https://bucket.example/?X-Amz-Signature=SECRET", Err: &net.OpError{Op: "write", Net: "tcp", Err: os.NewSyscallError("write", syscall.EPIPE)}}
 	if got := requestFailureClass(err); got != "broken_pipe" {
 		t.Fatalf("class: got %s", got)
 	}
-	chain := errorChain(err)
-	if !strings.Contains(chain, "*url.Error>net.OpError:write>*os.SyscallError>errno:broken_pipe") {
+	chain := failureFacts(err)
+	if chain != "op=write errno=EPIPE" {
 		t.Fatalf("chain: %s", chain)
 	}
 	if strings.Contains(chain, "SECRET") || strings.Contains(chain, "bucket.example") {
@@ -66,7 +66,7 @@ func TestATLSAlertAndAProxyFailureHaveTheirOwnClass(t *testing.T) {
 	if got := requestFailureClass(alert); got != "tls_alert" {
 		t.Fatalf("alert: got %s", got)
 	}
-	if chain := errorChain(alert); !strings.Contains(chain, "tls.alert:") {
+	if chain := failureFacts(alert); chain != "tls_alert=40" {
 		t.Fatalf("alert chain: %s", chain)
 	}
 	proxy := &url.Error{Op: "Post", URL: "https://x/", Err: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("x")}}

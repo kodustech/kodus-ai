@@ -207,10 +207,39 @@ describe("BrowserEvidence", () => {
                 name: "Go to step 2 in both recordings",
             }),
         ).toHaveAttribute("aria-current", "step");
-        const pr = within(rec).getByLabelText(
-            "Recording of this PR",
+        const [base, pr] = [
+            within(rec).getByLabelText("Recording of base version"),
+            within(rec).getByLabelText("Recording of this PR"),
+        ] as HTMLVideoElement[];
+        // The videos load after the seek on arrival: each opens on step 2 of its own clock when it does.
+        fireEvent.loadedMetadata(base);
+        fireEvent.loadedMetadata(pr);
+        expect(base.currentTime).toBeCloseTo(0.57);
+        expect(pr.currentTime).toBeCloseTo(0.58);
+    });
+
+    it("keeps both recordings on the step shown when the view changes", async () => {
+        render(<BrowserEvidence runId="run-1" lanes={browserLanes()} />);
+        await flush();
+        const rec = screen.getByRole("region", { name: "Recordings" });
+        fireEvent.click(
+            within(rec).getByRole("button", {
+                name: "Go to step 4 in both recordings",
+            }),
+        );
+        fireEvent.click(within(rec).getByRole("button", { name: "This PR" }));
+        expect(
+            within(rec).queryByLabelText("Recording of base version"),
+        ).toBeNull();
+        fireEvent.click(
+            within(rec).getByRole("button", { name: "Side by side" }),
+        );
+        await flush();
+        const base = within(rec).getByLabelText(
+            "Recording of base version",
         ) as HTMLVideoElement;
-        expect(pr.currentTime).toBeGreaterThanOrEqual(0);
+        fireEvent.loadedMetadata(base);
+        expect(base.currentTime).toBeCloseTo(1.08);
     });
 
     it("ignores a linked step the probe never had", async () => {

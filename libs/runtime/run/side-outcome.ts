@@ -116,8 +116,12 @@ export function pairAllows(cls: PairClass, verdict: Verdict): boolean {
     return cls === 'may_regress' || cls === 'may_pass';
 }
 
-/** A round whose app the cell read as exited by itself with an application error code, the machine not out of memory. */
-const crashedOnItsOwn = (s: GateStep) => !!s.exited && s.exited.exitCode >= 1 && s.exited.exitCode <= 125 && s.vmHealth !== 'oom' && !s.timedOut;
+/**
+ * A round whose app the cell read as exited by itself with an application error code, the machine not out of memory, after
+ * the probe was sent: an app the ready check already found dead (exitedBeforeProbe) never got this request.
+ */
+const crashedOnItsOwn = (s: GateStep) =>
+    !!s.exited && s.exited.exitCode >= 1 && s.exited.exitCode <= 125 && s.vmHealth !== 'oom' && !s.timedOut && !s.exitedBeforeProbe;
 
 /**
  * One side of a probe from the observer's steps. `steps` are the probe's steps of both sides (the pin of `latest` is the first
@@ -137,7 +141,10 @@ export function proveSideFromSteps(side: ProbeSide, steps: GateStep[], claim: { 
         // Every round, the app exited on its own with an error code (1-125: its own exit, not a kill signal such as 137 for memory,
         // and no OOM read): the PR's app crashed, a record the pair table can stand behind (QA 2026-12-13: exit 1 after GET /orders).
         if (mine.every(crashedOnItsOwn) && mine.length >= 2) {
-            return proved({ side, kind: 'app_crashed', claimId: claim.claimId.slice(0, 128), imageId: concretePin(pinnedImageId, observer).slice(0, 128), rounds: mine.length, healthyRounds: 0 });
+            const pin = concretePin(pinnedImageId, observer);
+            // A crashed round carries no image unless the cell named one: one that names another image is not this PR's.
+            if (mine.some((s) => s.imageId && s.imageId !== pin)) return unproved('image_mismatch', 'image_not_pinned');
+            return proved({ side, kind: 'app_crashed', claimId: claim.claimId.slice(0, 128), imageId: pin.slice(0, 128), rounds: mine.length, healthyRounds: 0 });
         }
         // The cell read a service that exited after the reset: the app's death is on record, so it is said, never "not recorded".
         if (mine.some((s) => s.exited)) return unproved('machine_lost', 'app_exited');

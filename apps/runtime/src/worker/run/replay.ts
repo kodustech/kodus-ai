@@ -277,7 +277,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
         if (readiness.exited) {
             const lost = { code: 'transport_lost' as const, stepId, services: [readiness.exited] };
             if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'ready', error: { ...envErrorEvidence(lost), reason: exitedMessage(args.ready, readiness.exited) } });
-            return { gate: toGateStep({ probe, side, round, stepId, result: lost, afterReset: true }), leaked: false };
+            return { gate: toGateStep({ probe, side, round, stepId, result: lost, afterReset: true, exitedBeforeProbe: true }), leaked: false };
         }
     }
     // The data the probe needs, made on this side's fresh machine (contracts/probe-given.ts). A given

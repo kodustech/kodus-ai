@@ -513,7 +513,7 @@ describe('loadFleetConfig', () => {
         expect(platformHostsOf(undefined)).toEqual([]);
         expect(platformHostsOf(' Kodus-Evidence.s3.us-east-1.amazonaws.com. , kodus-evidence.s3.us-east-1.amazonaws.com,')).toEqual(['kodus-evidence.s3.us-east-1.amazonaws.com']);
         for (const bad of ['https://bucket.s3.amazonaws.com', 'bucket.s3.amazonaws.com:443', 'bucket.s3.amazonaws.com/x', 'localhost', '*.amazonaws.com']) {
-            expect(() => platformHostsOf(bad)).toThrow(/RUNTIME_FLEET_HOST_ALLOW/);
+            expect(() => platformHostsOf(bad)).toThrow(new Error('RUNTIME_FLEET_HOST_ALLOW must be host names separated by commas (no scheme, port or path)'));
         }
         const env = { RUNTIME_DATABASE_URL: 'postgres://u:p@db:5432/kodus_runtime', RUNTIME_SECRET_SEAL_KEY: Buffer.alloc(32, 7).toString('base64') };
         expect(loadFleetConfig({ ...env, RUNTIME_FLEET_HOST_ALLOW: 'b.s3.us-east-1.amazonaws.com' }).platformHosts).toEqual(['b.s3.us-east-1.amazonaws.com']);

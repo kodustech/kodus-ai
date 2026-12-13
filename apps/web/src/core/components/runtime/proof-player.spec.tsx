@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { chaptersOf, formatClock } from "./proof-player";
+import { chaptersOf, clockOf, formatClock } from "./proof-player";
 
 describe("ProofPlayer chapters", () => {
     it("cuts the recording in one chapter per step, the last to its end", () => {
@@ -21,5 +21,10 @@ describe("ProofPlayer chapters", () => {
         expect(formatClock(0)).toBe("0:00");
         expect(formatClock(99.7)).toBe("1:39");
         expect(formatClock(Number.NaN)).toBe("0:00");
+    });
+
+    it("shows a dash for a step the recording has no mark for, never 0:00", () => {
+        expect(clockOf(undefined)).toBe("–");
+        expect(clockOf(0)).toBe("0:00");
     });
 });

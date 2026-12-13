@@ -272,7 +272,7 @@ describe('warm hosts: the reconcile pass', () => {
         expect(warmStarts(w)).toEqual([]);
     });
 
-    it('keeps the slot of a Run host with no machine yet from warm hosts and spares while the account still has room', async () => {
+    it('keeps the slot of a Run host with no machine yet from warm hosts while the account still has room', async () => {
         const w = world();
         const quotas = jest.spyOn(w.provider, 'quotas');
         const answer = (room: { canStart: boolean; activeHosts: number; maxActiveHosts: number | null }) => ({ ...room, classAvailable: true, startsRemaining: { minute: 12, hour: 60, day: 200 } });
@@ -282,6 +282,23 @@ describe('warm hosts: the reconcile pass', () => {
         // The Run's host waits for its template, no machine: the one slot left is kept for it, not spent on a warm host.
         await reconcileOnce(w.rd);
         await reconcileOnce(w.rd);
+        expect(warmStarts(w)).toEqual([]);
+    });
+
+    it("gives an idle warm host back when the room left is smaller than the Runs' hosts still without a machine", async () => {
+        const w = world();
+        const quotas = jest.spyOn(w.provider, 'quotas');
+        const answer = (room: { canStart: boolean; activeHosts: number; maxActiveHosts: number | null }) => ({ ...room, classAvailable: true, startsRemaining: { minute: 12, hour: 60, day: 200 } });
+        quotas.mockResolvedValue(answer({ canStart: true, activeHosts: 0, maxActiveHosts: 2 }));
+        run(w, 'r-1', 'org-a', 'env-1');
+        run(w, 'r-2', 'org-b', 'env-1');
+        await reconcileOnce(w.rd);
+        expect(runStarts(w)).toHaveLength(2);
+        // Two Runs' hosts have no machine; the warm host takes one of the two slots, so one slot is left for two.
+        const idle = readyWarm(w, 'org-a', 'env-2');
+        quotas.mockResolvedValue(answer({ canStart: true, activeHosts: 1, maxActiveHosts: 2 }));
+        await reconcileOnce(w.rd);
+        expect(w.store.hosts.get(idle.hostId)!.state).toBe('terminating');
         expect(warmStarts(w)).toEqual([]);
     });
 

@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -398,27 +399,40 @@ func requestFailureClass(err error) string {
 	return "other"
 }
 
-// errorChain names the types down a request error's chain (and an errno or TLS alert by its name), never a message: the
-// messages above the dial carry the grant's URL. It is what tells an "other" apart on a host no one can open.
-func errorChain(err error) string {
-	var parts []string
-	for e := err; e != nil && len(parts) < 8; e = errors.Unwrap(e) {
-		switch v := e.(type) {
-		case syscall.Errno:
-			parts = append(parts, "errno:"+errnoName(v))
-		case tls.AlertError:
-			parts = append(parts, "tls.alert:"+strings.ReplaceAll(v.Error(), " ", "_"))
-		case *net.OpError:
-			parts = append(parts, "net.OpError:"+v.Op)
-		default:
-			parts = append(parts, fmt.Sprintf("%T", e))
+// failureFacts reads, with errors.As only, the few closed-set facts that tell an "other" apart on a host no one can open:
+// the network operation, the errno and the TLS alert. Each value is checked against a fixed list; no message, address or
+// URL of the error is ever read, since the messages above the dial carry the grant's signed URL.
+func failureFacts(err error) string {
+	var facts []string
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && knownNetOps[opErr.Op] {
+		facts = append(facts, "op="+opErr.Op)
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		if name, ok := knownErrnos[errno]; ok {
+			facts = append(facts, "errno="+name)
+		} else {
+			facts = append(facts, "errno="+strconv.Itoa(int(errno)))
 		}
 	}
-	return strings.Join(parts, ">")
+	var alert tls.AlertError
+	if errors.As(err, &alert) {
+		facts = append(facts, "tls_alert="+strconv.Itoa(int(alert)))
+	}
+	if len(facts) == 0 {
+		return "no_facts"
+	}
+	return strings.Join(facts, " ")
 }
 
-// errnoName is an errno's symbolic text from the closed set the OS defines, with no address in it.
-func errnoName(e syscall.Errno) string { return strings.ReplaceAll(e.Error(), " ", "_") }
+var knownNetOps = map[string]bool{"dial": true, "read": true, "write": true, "proxyconnect": true, "close": true}
+
+var knownErrnos = map[syscall.Errno]string{
+	syscall.ECONNREFUSED: "ECONNREFUSED", syscall.ECONNRESET: "ECONNRESET", syscall.EPIPE: "EPIPE",
+	syscall.ETIMEDOUT: "ETIMEDOUT", syscall.EHOSTUNREACH: "EHOSTUNREACH", syscall.ENETUNREACH: "ENETUNREACH",
+	syscall.ECONNABORTED: "ECONNABORTED",
+}
 
 // uploadRequest is the grant's request: a PUT of the body, or with a form a
 // multipart POST of its fields (in a stable order) and then the file, last,
@@ -493,7 +507,7 @@ func (e *Collector) put(ctx context.Context, g *protocol.UploadGrant, ct protoco
 	resp, err := nc.Do(hreq)
 	if err != nil {
 		// The error names the URL, which carries the grant's signature: only its class is kept.
-		return fmt.Errorf("%w: request failed (%s; %s)", errUpload, requestFailureClass(err), errorChain(err))
+		return fmt.Errorf("%w: request failed (%s; %s)", errUpload, requestFailureClass(err), failureFacts(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {

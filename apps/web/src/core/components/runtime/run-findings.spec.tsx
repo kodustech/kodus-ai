@@ -20,7 +20,11 @@ import {
     within,
 } from "@testing-library/react";
 
-import { RunFindingsView, useLinkedStep } from "./run-findings";
+import {
+    findingAnchorId,
+    RunFindingsView,
+    useLinkedStep,
+} from "./run-findings";
 
 jest.mock("@services/runtime/queries", () => ({
     useFindingFeedback: jest.fn(),
@@ -43,7 +47,13 @@ jest.mock("next/link", () => ({
 }));
 // Its media hook reads the API client (next-auth); browser-evidence.spec.tsx covers it.
 jest.mock("./browser-evidence", () => ({
-    BrowserEvidence: () => <div role="region" aria-label="Browser evidence" />,
+    BrowserEvidence: ({ focusStep }: { focusStep?: number }) => (
+        <div
+            role="region"
+            aria-label="Browser evidence"
+            data-focus-step={focusStep}
+        />
+    ),
 }));
 jest.mock("./evidence-link", () => ({
     EvidenceLink: ({ children }: { children: ReactNode }) => (
@@ -246,6 +256,25 @@ describe("new behavior that matches what the PR expected", () => {
 
 describe("a link from the PR comment to a browser step", () => {
     afterEach(() => window.history.replaceState(null, "", "/"));
+
+    it("opens the linked finding's browser evidence at that step (0-based)", () => {
+        const [finding] = findings();
+        window.history.replaceState(
+            null,
+            "",
+            `/runtime/runs/r?step=2#${findingAnchorId(finding.probeId)}`,
+        );
+        render(
+            <RunFindingsView
+                focused
+                runId="run-2"
+                findings={[{ ...finding, lanes: browserLanes() }]}
+            />,
+        );
+        expect(
+            screen.getByRole("region", { name: "Browser evidence" }),
+        ).toHaveAttribute("data-focus-step", "1");
+    });
 
     it("reads the 1-based step when the link points at this finding", () => {
         window.history.replaceState(

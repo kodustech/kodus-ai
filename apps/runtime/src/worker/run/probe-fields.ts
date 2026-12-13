@@ -38,6 +38,8 @@ export function toGateStep(args: {
     readyStatus?: number;
     /** The round got past its reset (GateStep.afterReset). */
     afterReset?: boolean;
+    /** The ready check found the app exited before the probe was sent (GateStep.exitedBeforeProbe). */
+    exitedBeforeProbe?: boolean;
     /** The probe's given requests failed on this round (worker/run/given.ts): the probe was never sent. */
     given?: { failure: string; imageId: string };
 }): GateStep {
@@ -78,6 +80,7 @@ export function toGateStep(args: {
             ...exitedOf(result),
             ...(result.code === 'transport_lost' && result.browserRefusal ? { browserRefusal: result.browserRefusal } : {}),
             ...(args.afterReset ? { afterReset: true } : {}),
+            ...(args.exitedBeforeProbe ? { exitedBeforeProbe: true } : {}),
             ...(result.code === 'cell_unavailable' ? { cellFault: true } : {}),
             ...(args.readyStatus !== undefined ? { readyStatus: args.readyStatus } : {}),
         };

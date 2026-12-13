@@ -51,6 +51,8 @@ export interface GateStep {
     browserRefusal?: BrowserRefusal;
     /** The round got past its machine.reset: a round whose reset failed never asked whether the app answered. */
     afterReset?: boolean;
+    /** The app was found exited by the ready check, before this round's probe was sent: the request did not cause it. */
+    exitedBeforeProbe?: boolean;
     /** The round got no answer because the cell could not be reached (cell_unavailable): the platform's fault, never the app not answering. */
     cellFault?: boolean;
 }
