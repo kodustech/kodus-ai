@@ -160,10 +160,11 @@ const TagInput: React.FC<TagInputProps> = ({
                             size="xs"
                             variant="helper"
                             disabled={disabled}
+                            className="max-w-full"
                             aria-label={`Remove ${tag}`}
                             onClick={() => removeTag(tag)}>
-                            {tag}
-                            <X className="text-danger -mr-1 h-4 w-4" />
+                            <span className="min-w-0 wrap-anywhere">{tag}</span>
+                            <X className="text-danger -mr-1 h-4 w-4 shrink-0" />
                         </Button>
                     ))}
                 </div>

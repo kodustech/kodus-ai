@@ -70,6 +70,7 @@ export type PullRequestType = {
     repository: Repository;
     isDraft: boolean;
     tags?: string[];
+    labelsUnavailable?: boolean;
     stats: {
         total_additions: number;
         total_deletions: number;

@@ -1193,6 +1193,8 @@ export class CodeManagementService implements ICodeManagementService {
             repository: Partial<Repository>;
             prNumber: number;
             includeLabels?: boolean;
+            // Azure agent routing only. Approval snapshots must stay label-independent.
+            includeAgentLabels?: boolean;
         },
         type?: PlatformType,
     ): Promise<PullRequest | null> {
