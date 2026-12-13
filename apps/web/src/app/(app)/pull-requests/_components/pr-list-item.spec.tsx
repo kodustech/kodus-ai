@@ -404,7 +404,10 @@ describe("PrListItem — approval badge", () => {
 
     it("shows the PR's decision, not the held one of the row's own run", () => {
         renderRow(
-            row("success", { approvalDecision: hold, prApprovalDecision: approve }),
+            row("success", {
+                approvalDecision: hold,
+                prApprovalDecision: approve,
+            }),
         );
         expect(screen.getByText("Auto-approved")).toBeInTheDocument();
         expect(screen.queryByText("Approval held")).not.toBeInTheDocument();

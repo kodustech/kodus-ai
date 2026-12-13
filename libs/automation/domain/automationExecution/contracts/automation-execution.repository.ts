@@ -63,7 +63,10 @@ export interface IAutomationExecutionRepository {
      */
     findStandingApprovalDecisions(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        pullRequests: Array<{ repositoryId: string; pullRequestNumber: number }>;
+        pullRequests: Array<{
+            repositoryId: string;
+            pullRequestNumber: number;
+        }>;
         teamAutomationIds?: string[];
     }): Promise<
         Array<{

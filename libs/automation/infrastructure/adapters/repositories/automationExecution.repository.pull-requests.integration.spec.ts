@@ -811,7 +811,13 @@ type Seeded = { uuid: string; createdAt: string };
             // 8805: no run ever decided. 8806: another repository, same number.
             await run(8805, 10, 'skipped');
             await run(8806, 10, 'success', { approvalDecision: approve });
-            await run(8806, 11, 'success', { approvalDecision: hold }, REPO_WEB);
+            await run(
+                8806,
+                11,
+                'success',
+                { approvalDecision: hold },
+                REPO_WEB,
+            );
             // 8807: a stored value that is not an object does not count.
             await run(8807, 10, 'success', { approvalDecision: null });
 

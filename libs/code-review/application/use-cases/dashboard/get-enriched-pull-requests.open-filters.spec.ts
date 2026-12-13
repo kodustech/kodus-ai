@@ -378,7 +378,7 @@ describe('GetEnrichedPullRequestsUseCase — the decision a PR stands on', () =>
     const rowOf = (page: any, n: number) =>
         page.data.find((pr: any) => pr.prNumber === n);
 
-    it('gives each row the decision of the PR\'s newest run that decided', async () => {
+    it("gives each row the decision of the PR's newest run that decided", async () => {
         const { useCase } = buildUseCase();
         const lookup = stand(useCase, [
             {
@@ -397,7 +397,9 @@ describe('GetEnrichedPullRequestsUseCase — the decision a PR stands on', () =>
                 pullRequestNumber: k.number,
             })),
         );
-        expect(rowOf(page, needsAttentionNumbers[0]).prApprovalDecision).toEqual(
+        expect(
+            rowOf(page, needsAttentionNumbers[0]).prApprovalDecision,
+        ).toEqual(
             expect.objectContaining({ kind: 'approve', reason: 'All met.' }),
         );
         expect(
@@ -405,18 +407,23 @@ describe('GetEnrichedPullRequestsUseCase — the decision a PR stands on', () =>
         ).toBeUndefined();
     });
 
-    it('reads the re-check over the review\'s own decision', async () => {
+    it("reads the re-check over the review's own decision", async () => {
         const { useCase } = buildUseCase();
         stand(useCase, [
             {
                 repositoryId: 'repo-1',
                 pullRequestNumber: needsAttentionNumbers[0],
                 approvalDecision: { kind: 'approve', reason: 'All met.' },
-                approvalRecheck: { kind: 'hold', reason: 'Target branch changed.' },
+                approvalRecheck: {
+                    kind: 'hold',
+                    reason: 'Target branch changed.',
+                },
             },
         ]);
         const page = await run(useCase);
-        expect(rowOf(page, needsAttentionNumbers[0]).prApprovalDecision).toEqual(
+        expect(
+            rowOf(page, needsAttentionNumbers[0]).prApprovalDecision,
+        ).toEqual(
             expect.objectContaining({
                 kind: 'hold',
                 reason: 'Target branch changed.',

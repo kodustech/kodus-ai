@@ -312,27 +312,45 @@ describe('newestDecidedRun', () => {
             approvalRecheck: { kind: 'hold', reason: 'h' },
         });
         expect(
-            newestDecidedRun([run('success', {}), recheck, run('success', decided)]),
+            newestDecidedRun([
+                run('success', {}),
+                recheck,
+                run('success', decided),
+            ]),
         ).toBe(recheck);
     });
 
     it('passes over runs that decided nothing, whatever their status', () => {
         const older = run('partial_error', decided);
         expect(
-            newestDecidedRun([run('skipped'), run('error'), run('success'), older]),
+            newestDecidedRun([
+                run('skipped'),
+                run('error'),
+                run('success'),
+                older,
+            ]),
         ).toBe(older);
     });
 
     it('never takes a run still pending or running', () => {
         const older = run('success', decided);
         expect(
-            newestDecidedRun([run('in_progress', decided), run('pending', decided), older]),
+            newestDecidedRun([
+                run('in_progress', decided),
+                run('pending', decided),
+                older,
+            ]),
         ).toBe(older);
     });
 
     it('ignores a stored value that is not an object', () => {
         expect(
-            newestDecidedRun([run('success', { approvalDecision: null, approvalRecheck: 'x' })]),
+            newestDecidedRun([
+                run('success', {
+                    approvalDecision: null,
+                    approvalRecheck: 'x',
+                }),
+            ]),
         ).toBeUndefined();
     });
 });

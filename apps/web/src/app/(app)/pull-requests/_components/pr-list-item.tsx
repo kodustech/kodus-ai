@@ -743,8 +743,7 @@ export const PrListItem = ({ group, runtime }: PrListItemProps) => {
                                     className="whitespace-nowrap">
                                     {approval.kind === "approve"
                                         ? "Auto-approved"
-                                        : approval.heldBy ===
-                                            "risk"
+                                        : approval.heldBy === "risk"
                                           ? "Held by risk"
                                           : "Approval held"}
                                 </Badge>

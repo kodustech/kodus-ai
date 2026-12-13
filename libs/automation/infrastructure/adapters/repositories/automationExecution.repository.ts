@@ -631,7 +631,10 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
 
     async findStandingApprovalDecisions(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        pullRequests: Array<{ repositoryId: string; pullRequestNumber: number }>;
+        pullRequests: Array<{
+            repositoryId: string;
+            pullRequestNumber: number;
+        }>;
         teamAutomationIds?: string[];
     }): Promise<
         Array<{
@@ -677,9 +680,12 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                     'automation_execution.repositoryId',
                     'automation_execution.pullRequestNumber',
                 ])
-                .andWhere('automation_execution.repositoryId IN (:...repositoryIds)', {
-                    repositoryIds,
-                })
+                .andWhere(
+                    'automation_execution.repositoryId IN (:...repositoryIds)',
+                    {
+                        repositoryIds,
+                    },
+                )
                 .andWhere(
                     'automation_execution.pullRequestNumber IN (:...pullRequestNumbers)',
                     { pullRequestNumbers },

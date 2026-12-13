@@ -65,7 +65,10 @@ describe('AutomationCodeReviewService — approvalDecision of a run with no anal
     const hold = { kind: 'hold', reason: 'No approval policy matched.' };
 
     it('keeps the decision when lastAnalyzedCommit is null', () => {
-        const data = build({ lastAnalyzedCommit: null, approvalDecision: hold });
+        const data = build({
+            lastAnalyzedCommit: null,
+            approvalDecision: hold,
+        });
         expect(data.approvalDecision).toEqual(hold);
         expect(data).not.toHaveProperty('lastAnalyzedCommit');
         expect(data).not.toHaveProperty('commentId');
