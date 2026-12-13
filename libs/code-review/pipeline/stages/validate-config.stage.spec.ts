@@ -1,3 +1,5 @@
+import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
+import { PipelineExecutor } from '@libs/core/infrastructure/pipeline/services/pipeline-executor.service';
 import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
 import {
     customAgentPrConditionSkipReason,
@@ -147,6 +149,60 @@ describe('ValidateConfigStage — v2 routing', () => {
         }).compile();
 
         stage = module.get<ValidateConfigStage>(ValidateConfigStage);
+    });
+
+    it('keeps model routing and marks labels unavailable in the next stage after Azure retries', async () => {
+        mockOrganizationParametersService.findByKey.mockResolvedValue({
+            configValue: v2({
+                taskOverrides: { codeReview: 'm-B' },
+                defaultModelId: 'm-A',
+            }),
+        });
+        mockCodeManagementService.getPullRequest = jest
+            .fn()
+            .mockRejectedValue(new AzureLabelReadError());
+        const context = buildContext(undefined);
+        context.statusInfo = { status: AutomationStatus.IN_PROGRESS };
+        context.platformType = PlatformType.AZURE_REPOS;
+        context.codeReviewConfig.customAgents = [
+            {
+                id: 'triage',
+                name: 'Triage',
+                enabled: true,
+                prConditions: [
+                    { field: 'label', operator: 'is-one-of', values: ['bug'] },
+                ],
+            },
+        ] as any;
+        const next = jest.fn(async (ctx: CodeReviewPipelineContext) => ctx);
+        const result =
+            await new PipelineExecutor<CodeReviewPipelineContext>().execute(
+                context,
+                [
+                    stage,
+                    {
+                        stageName: 'Next',
+                        visibility: stage.visibility,
+                        execute: next,
+                    },
+                ],
+            );
+        expect(mockCodeManagementService.getPullRequest).toHaveBeenCalledTimes(
+            2,
+        );
+        expect(result.errors ?? []).toEqual([]);
+        expect(next).toHaveBeenCalledTimes(1);
+        const [received] = next.mock.calls[0];
+        expect(received.codeReviewConfig.resolvedModelSlot?.model).toBe(
+            'gpt-5-mini',
+        );
+        expect(received.pullRequest.labelsUnavailable).toBe(true);
+        expect(
+            customAgentPrConditionSkipReason(
+                received.codeReviewConfig.customAgents[0],
+                received.pullRequest,
+            ),
+        ).toBe('condition 1: label lookup unavailable');
     });
 
     it('routes the codeReview task to the taskOverride model (ciphertext preserved)', async () => {
@@ -1437,28 +1493,6 @@ describe('ValidateConfigStage — custom agents plan gate', () => {
             status: 'skipped',
             message: "Custom agents are not on this organization's plan.",
         });
-    });
-
-    it('propagates persistent Azure label outages after retry', async () => {
-        validateOrganizationLicense.mockResolvedValue(TEAMS);
-        getPullRequest
-            .mockRejectedValueOnce(new AzureLabelReadError())
-            .mockRejectedValueOnce(new AzureLabelReadError());
-        const context = buildContext(undefined, [
-            {
-                ...agent,
-                prConditions: [
-                    { field: 'label', operator: 'is-one-of', values: ['bug'] },
-                ],
-            },
-        ]);
-        await expect(
-            stage.execute({
-                ...context,
-                platformType: PlatformType.AZURE_REPOS,
-            }),
-        ).rejects.toThrow(AzureLabelReadError);
-        expect(getPullRequest).toHaveBeenCalledTimes(2);
     });
 
     it.each([

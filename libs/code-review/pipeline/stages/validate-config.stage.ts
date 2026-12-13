@@ -291,7 +291,6 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                     cadenceResult.automaticReviewStatus;
             });
         } catch (error) {
-            if (error instanceof AzureLabelReadError) throw error;
             this.logger.error({
                 message: `Error in ValidateConfigStage for PR#${context?.pullRequest?.number}`,
                 error,
@@ -315,6 +314,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
     private async readAzureLabels(
         request: Parameters<CodeManagementService['getPullRequest']>[0],
     ): Promise<string[] | undefined> {
+        let providerUnavailable = false;
         // Retry one missing snapshot. A successful empty list is definitive.
         for (let attempt = 0; attempt < 2; attempt++) {
             try {
@@ -324,8 +324,9 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                 });
                 if (Array.isArray(live?.labels)) return live.labels;
             } catch (error) {
-                if (error instanceof AzureLabelReadError && attempt === 1)
-                    throw error;
+                // The executor continues with the pre-stage context on throw.
+                // Exhaust the local retry and preserve model and credit gates.
+                providerUnavailable ||= error instanceof AzureLabelReadError;
             }
         }
         this.logger.warn({
@@ -335,6 +336,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
             metadata: {
                 prNumber: request.prNumber,
                 repositoryId: request.repository.id,
+                providerUnavailable,
             },
         });
         return undefined;
