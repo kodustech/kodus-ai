@@ -702,6 +702,61 @@ describe('GetReactionsUseCase', () => {
                 }),
             );
 
+        it.each([
+            { perRepo: 1, every: 3, reads: 9 },
+            { perRepo: 2, every: 4, reads: 12 },
+        ])(
+            'counts intermittent 429s across batches of $perRepo PRs per repository',
+            async ({ perRepo, every, reads }) => {
+                const prs = manyPrs(60);
+                const refs = prs.map((pr, i) => ({
+                    repositoryId: String(Math.floor(i / perRepo)),
+                    number: pr.number,
+                }));
+                const lookup =
+                    pullRequestService.findPullRequestsWithDeliveredSuggestions;
+                lookup.mockImplementation(async (_org, numbers: number[]) =>
+                    numbers.map((n) => ({
+                        ...prs[n - 1],
+                        repository: {
+                            ...prs[n - 1].repository,
+                            id: refs[n - 1].repositoryId,
+                        },
+                    })),
+                );
+                const latestReset = new Date('2026-08-20T00:05:00.000Z');
+                let calls = 0;
+                codeManagementService.getPullRequestReviewComment.mockImplementation(
+                    async () => {
+                        calls++;
+                        if (calls === every) {
+                            throw new RateLimitError({
+                                resetAt: latestReset,
+                                message: 'First rate window',
+                            });
+                        }
+                        if (calls % every === 0) throw rateLimitError();
+                        return [createSampleComment({ id: 100 })];
+                    },
+                );
+                codeManagementService.countReactions.mockResolvedValue([
+                    createSampleReactionResult(),
+                ]);
+                const error = await useCase
+                    .execute(
+                        orgAndTeam,
+                        prs.map((pr) => pr.number),
+                        refs,
+                    )
+                    .catch((e) => e);
+                expect(error).toBeInstanceOf(ReactionSyncAbortedError);
+                expect(error.resetAt).toEqual(latestReset);
+                expect(error.partialReactions).toHaveLength(reads - 3);
+                expect(calls).toBe(reads);
+                expect(lookup).toHaveBeenCalledTimes(reads / perRepo);
+            },
+        );
+
         it('should tolerate rate limits below the abort threshold', async () => {
             const prs = manyPrs(3);
             pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
