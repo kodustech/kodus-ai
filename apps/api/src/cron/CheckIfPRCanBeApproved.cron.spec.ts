@@ -1625,3 +1625,94 @@ describe('a newest run that did not complete (#2950)', () => {
         expect(deps.automationExecutionService.update).not.toHaveBeenCalled();
     });
 });
+
+/**
+ * Every note the check posts has to leave the stored decision saying the same,
+ * or the PR page and the list keep an older decision than the comment.
+ */
+describe('postConditionalApprovalReason records the note it delivered', () => {
+    const request = {
+        organizationAndTeamData: { organizationId: 'org-1', teamId: 'team-1' },
+        repository: { id: 'repo-1', name: 'api' },
+        prNumber: 7,
+        teamAutomationId: 'ta-1',
+    };
+    const hold = {
+        kind: 'hold',
+        reason: 'The target branch changed after this PR was reviewed.',
+    } as any;
+
+    const setup = (latest: any) => {
+        const deps = buildDeps();
+        deps.codeManagementService.createIssueComment = jest
+            .fn()
+            .mockResolvedValue({ id: 1 });
+        deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+            latest,
+        );
+        const provider = buildProvider(deps);
+        const post = (req: any = request, decision = hold) =>
+            (provider as any).postConditionalApprovalReason(
+                req,
+                'GITHUB',
+                decision,
+            );
+        return { deps, post };
+    };
+
+    it('records a hold on the newest finished run, which the card reads', async () => {
+        const run = {
+            uuid: 'run-2',
+            status: 'skipped',
+            dataExecution: {
+                approvalDecision: { kind: 'approve', reason: 'All met.' },
+            },
+        };
+        const { deps, post } = setup(run);
+        await post();
+        expect(deps.codeManagementService.createIssueComment).toHaveBeenCalled();
+        expect(run.dataExecution).toEqual({
+            approvalDecision: { kind: 'approve', reason: 'All met.' },
+            approvalRecheck: expect.objectContaining({
+                kind: 'hold',
+                reason: hold.reason,
+                decidedAt: expect.any(String),
+            }),
+        });
+        expect(deps.automationExecutionService.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not write again for a note it already recorded', async () => {
+        const run = { uuid: 'run-2', status: 'success', dataExecution: {} };
+        const { deps, post } = setup(run);
+        await post();
+        await post();
+        expect(deps.automationExecutionService.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a run that is still going alone', async () => {
+        const run = { uuid: 'run-3', status: 'in_progress', dataExecution: {} };
+        const { deps, post } = setup(run);
+        await post();
+        expect(deps.automationExecutionService.update).not.toHaveBeenCalled();
+    });
+
+    it('records nothing when the note was not delivered', async () => {
+        const run = { uuid: 'run-2', status: 'success', dataExecution: {} };
+        const { deps, post } = setup(run);
+        deps.codeManagementService.createIssueComment.mockResolvedValue(null);
+        await post();
+        expect(deps.automationExecutionService.update).not.toHaveBeenCalled();
+    });
+
+    it('records nothing without the automation to look the run up in', async () => {
+        const run = { uuid: 'run-2', status: 'success', dataExecution: {} };
+        const { deps, post } = setup(run);
+        const { teamAutomationId: _drop, ...bare } = request;
+        await post(bare);
+        expect(
+            deps.automationExecutionService.findLatestExecutionByFilters,
+        ).not.toHaveBeenCalled();
+        expect(deps.automationExecutionService.update).not.toHaveBeenCalled();
+    });
+});

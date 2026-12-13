@@ -872,6 +872,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                                     this.postConditionalApprovalReason(
                                                         {
                                                             organizationAndTeamData,
+                                                            teamAutomationId: teamAutomation.uuid,
                                                             repository: {
                                                                 id: repository.id,
                                                                 name: repository.name,
@@ -1033,6 +1034,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                                 await this.postConditionalApprovalReason(
                                                     {
                                                         organizationAndTeamData,
+                                                        teamAutomationId: teamAutomation.uuid,
                                                         repository: {
                                                             id: repository.id,
                                                             name: repository.name,
@@ -1082,6 +1084,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                             await this.postConditionalApprovalReason(
                                                 {
                                                     organizationAndTeamData,
+                                                    teamAutomationId: teamAutomation.uuid,
                                                     repository: {
                                                         id: repository.id,
                                                         name: repository.name,
@@ -1403,6 +1406,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } = input;
         const request = {
             organizationAndTeamData,
+            teamAutomationId,
             repository: pr.repository,
             prNumber: pr.number,
         };
@@ -1769,6 +1773,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             await this.postConditionalApprovalReason(
                 {
                     organizationAndTeamData,
+                    teamAutomationId,
                     repository: pr.repository,
                     prNumber: pr.number,
                 },
@@ -1790,6 +1795,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
         const codeManagementRequestData = {
             organizationAndTeamData,
+            teamAutomationId,
             repository: {
                 id: repository?.id,
                 name: repository?.name,
@@ -2641,6 +2647,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             organizationAndTeamData: OrganizationAndTeamData;
             repository: { id: string; name: string };
             prNumber: number;
+            teamAutomationId?: string;
         },
         platformType: PlatformType,
         decision: ApprovalDecision,
@@ -2733,6 +2740,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 }
             }
             await this.recordApprovalReasonDelivery(request, null, guard);
+            await this.recordDeliveredNote(request, decision);
         } catch (error) {
             this.logger.warn({
                 message: 'Could not post conditional approval reason',
@@ -2764,6 +2772,51 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 },
                 guard,
             );
+        }
+    }
+
+    /**
+     * The comment now says this, so the PR page and the list must too: they
+     * read the newest finished run's decision. Every note the check posts
+     * passes through here, so none can leave the stored decision behind. The
+     * write is a no-op when that run already holds the same decision.
+     */
+    private async recordDeliveredNote(
+        request: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            repository: { id: string; name: string };
+            prNumber: number;
+            teamAutomationId?: string;
+        },
+        decision: ApprovalDecision,
+    ): Promise<void> {
+        if (!request.teamAutomationId) return;
+        try {
+            const latest =
+                await this.automationExecutionService.findLatestExecutionByFilters(
+                    {
+                        teamAutomation: { uuid: request.teamAutomationId },
+                        pullRequestNumber: request.prNumber,
+                        repositoryId: request.repository.id,
+                    },
+                );
+            if (
+                !latest ||
+                latest.status === AutomationStatus.PENDING ||
+                latest.status === AutomationStatus.IN_PROGRESS
+            )
+                return;
+            await this.recordRecheck(latest, decision);
+        } catch (error) {
+            this.logger.warn({
+                message: 'Could not record the approval note on the run',
+                context: CheckIfPRCanBeApprovedCronProvider.name,
+                error,
+                metadata: {
+                    repositoryId: request.repository.id,
+                    prNumber: request.prNumber,
+                },
+            });
         }
     }
 
