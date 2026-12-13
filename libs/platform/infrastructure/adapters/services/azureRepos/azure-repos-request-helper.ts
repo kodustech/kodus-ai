@@ -168,9 +168,19 @@ export class AzureReposRequestHelper {
                 label: 'Azure PR labels',
                 maxAttempts: 2,
             });
+            const values = labels.data?.value;
+            if (
+                !Array.isArray(values) ||
+                values.some(
+                    (label) =>
+                        typeof label?.name !== 'string' || !label.name.trim(),
+                )
+            ) {
+                return { ...data, agentLabels: undefined };
+            }
             return {
                 ...data,
-                agentLabels: labels.data.value.map(
+                agentLabels: values.map(
                     (label: { name: string }) => label.name,
                 ),
             };
@@ -184,7 +194,7 @@ export class AzureReposRequestHelper {
             ) {
                 throw new AzureLabelReadError();
             }
-            return data;
+            return { ...data, agentLabels: undefined };
         }
     }
 

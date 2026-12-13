@@ -454,3 +454,30 @@ it('keeps Azure credentials out of retryable label errors', async () => {
         token,
     );
 });
+
+it.each([
+    { value: [], expected: [] },
+    { value: [{ name: 'bug' }, {}], expected: undefined },
+    { value: [{ name: '  ' }], expected: undefined },
+    { value: null, expected: undefined },
+])(
+    'distinguishes Azure labels $value from missing data',
+    async ({ value, expected }) => {
+        const helper = new AzureReposRequestHelper();
+        const get = jest
+            .fn()
+            .mockResolvedValueOnce({ data: { pullRequestId: 248 } })
+            .mockResolvedValueOnce({ data: { value } });
+        jest.spyOn(helper as any, 'azureRequest').mockResolvedValue({ get });
+        await expect(
+            helper.getPullRequestDetails({
+                orgName: 'org',
+                token: 'token',
+                projectId: 'project',
+                repositoryId: 'repo',
+                prId: 248,
+                includeAgentLabels: true,
+            }),
+        ).resolves.toStrictEqual({ pullRequestId: 248, agentLabels: expected });
+    },
+);
