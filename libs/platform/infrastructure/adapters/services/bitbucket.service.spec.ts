@@ -29,6 +29,21 @@ describe('BitbucketService — deterministic logic', () => {
     });
 
     describe('countReactions', () => {
+        it('clears a summary vote only for a successfully listed empty thread', async () => {
+            const result = await service.countReactions({
+                pr: buildPr(),
+                summaryIds: ['summary', 'unknown'],
+                comments: [
+                    { id: 'summary', replies: [] },
+                    { id: 'unknown' },
+                    { id: 'inline', replies: [] },
+                ],
+            });
+            expect(result.map((r) => [r.comment.id, r.reactions])).toEqual([
+                ['summary', { thumbsUp: 0, thumbsDown: 0 }],
+            ]);
+        });
+
         it('excludes comments without replies and comments with an empty replies array (length > 0 boundary)', async () => {
             const pr = buildPr();
             const comments = [
@@ -335,7 +350,11 @@ describe('BitbucketService — deterministic logic', () => {
                 organizationAndTeamData: {} as any,
             });
 
-            expect(body.startsWith('Essa sugestão foi útil? Responda com 👍 ou 👎')).toBe(true);
+            expect(
+                body.startsWith(
+                    'Essa sugestão foi útil? Responda com 👍 ou 👎',
+                ),
+            ).toBe(true);
         });
 
         it('renders only the footer when includeFooter is true and everything else is empty', async () => {

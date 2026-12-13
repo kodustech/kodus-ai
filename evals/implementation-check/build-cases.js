@@ -83,7 +83,7 @@ function changedFiles(parts, base = {}) {
     return [...byFile].map(([filename, { before, after }]) => ({ filename, status: 'modified', patch: githubPatch(before, after) }));
 }
 
-function build() {
+function build(withSnapshots = false) {
     const cases = [];
     for (const [id, s] of Object.entries(SUGGESTIONS)) {
         for (const edit of Object.keys(s.edits)) {
@@ -130,6 +130,7 @@ function build() {
             checks: `${s.language}, after a base merge that also changed the file: ${KINDS[m.edit].checks}`,
             kind: kindOf(m.suggestion),
             edit: `merged-${m.edit}`,
+            ...(withSnapshots ? { snapshots: { reviewed: before, head: after } } : {}),
             diffSource: 'contents',
             suggestions: [savedSuggestion(m.suggestion)],
             changedFiles: [{ filename: s.file, status: 'modified', patch: githubPatch(before, after) }],
