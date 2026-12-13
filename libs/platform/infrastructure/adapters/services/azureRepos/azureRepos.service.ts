@@ -1,3 +1,4 @@
+import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
@@ -6338,6 +6339,7 @@ export class AzureReposService implements Omit<
                     token: authDetails.token,
                     projectId,
                     repositoryId: repository.id,
+                    ...(params.includeAgentLabels && { includeAgentLabels: true }),
                     prId: prNumber,
                 });
 
@@ -6359,29 +6361,10 @@ export class AzureReposService implements Omit<
                 organizationAndTeamData,
             );
 
-            if (params.includeAgentLabels) {
-                try {
-                    pr.labels =
-                        await this.azureReposRequestHelper.getPullRequestLabels(
-                            {
-                                orgName: authDetails.orgName,
-                                token: authDetails.token,
-                                projectId,
-                                repositoryId: repository.id,
-                                prId: prNumber,
-                            },
-                        );
-                } catch {
-                    // Keep the snapshot usable, with labels unknown.
-                    this.logger.warn({
-                        message: 'Could not read Azure pull request labels',
-                        context: this.getPullRequest.name,
-                        metadata: { repositoryId: repository.id, prNumber },
-                    });
-                }
-            }
+            if (params.includeAgentLabels) pr.labels = pullRequest.agentLabels;
             return pr;
         } catch (error) {
+            if (error instanceof AzureLabelReadError) throw error;
             this.logger.error({
                 message: `Error getting pull request details for #${prNumber} in repository ${repository.name}`,
                 context: this.getPullRequest.name,

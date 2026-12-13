@@ -1,3 +1,4 @@
+import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
 import {
     customAgentPrConditionSkipReason,
     selectCustomAgents,
@@ -1436,6 +1437,28 @@ describe('ValidateConfigStage — custom agents plan gate', () => {
             status: 'skipped',
             message: "Custom agents are not on this organization's plan.",
         });
+    });
+
+    it('propagates persistent Azure label outages after retry', async () => {
+        validateOrganizationLicense.mockResolvedValue(TEAMS);
+        getPullRequest
+            .mockRejectedValueOnce(new AzureLabelReadError())
+            .mockRejectedValueOnce(new AzureLabelReadError());
+        const context = buildContext(undefined, [
+            {
+                ...agent,
+                prConditions: [
+                    { field: 'label', operator: 'is-one-of', values: ['bug'] },
+                ],
+            },
+        ]);
+        await expect(
+            stage.execute({
+                ...context,
+                platformType: PlatformType.AZURE_REPOS,
+            }),
+        ).rejects.toThrow(AzureLabelReadError);
+        expect(getPullRequest).toHaveBeenCalledTimes(2);
     });
 
     it.each([

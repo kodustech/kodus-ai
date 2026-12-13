@@ -16,7 +16,6 @@ import { PullRequestReviewState } from '@libs/platform/domain/platformIntegratio
 describe('AzureReposService.getPullRequestByNumber — body/description normalization (issue #1045)', () => {
     let service: AzureReposService;
     let azureReposRequestHelper: {
-        getPullRequestLabels: jest.Mock;
         getPullRequestDetails: jest.Mock;
     };
 
@@ -34,7 +33,6 @@ describe('AzureReposService.getPullRequestByNumber — body/description normaliz
     beforeEach(() => {
         azureReposRequestHelper = {
             getPullRequestDetails: jest.fn(),
-            getPullRequestLabels: jest.fn(),
         };
 
         service = new AzureReposService(
@@ -171,14 +169,15 @@ describe('AzureReposService.getPullRequestByNumber — body/description normaliz
     });
 
     it('keeps the PR snapshot usable when Azure labels are unavailable', async () => {
-        azureReposRequestHelper.getPullRequestDetails.mockResolvedValue({
+        const details = {
             pullRequestId: 248,
             title: 'Change',
             repository: stubRepository,
-        });
-        azureReposRequestHelper.getPullRequestLabels
-            .mockResolvedValueOnce(['bug'])
-            .mockRejectedValueOnce(new Error('Unavailable'));
+        };
+        azureReposRequestHelper.getPullRequestDetails
+            .mockResolvedValueOnce(details)
+            .mockResolvedValueOnce({ ...details, agentLabels: ['bug'] })
+            .mockResolvedValueOnce(details);
         const params = {
             organizationAndTeamData: stubOrg,
             repository: stubRepository,
@@ -189,24 +188,21 @@ describe('AzureReposService.getPullRequestByNumber — body/description normaliz
             includeLabels: true,
         });
         expect(approval?.labels).toBeUndefined();
-        expect(
-            azureReposRequestHelper.getPullRequestLabels,
-        ).not.toHaveBeenCalled();
+        const request = {
+            orgName: 'fake-org',
+            token: 'fake-token',
+            projectId: stubRepository.project.id,
+            repositoryId: stubRepository.id,
+            prId: 248,
+        };
         const agentRequest = { ...params, includeAgentLabels: true };
         const labeled = await service.getPullRequest(agentRequest);
         expect(labeled?.labels).toEqual(['bug']);
         expect(
-            azureReposRequestHelper.getPullRequestLabels.mock.calls,
+            azureReposRequestHelper.getPullRequestDetails.mock.calls,
         ).toStrictEqual([
-            [
-                {
-                    orgName: 'fake-org',
-                    token: 'fake-token',
-                    projectId: stubRepository.project.id,
-                    repositoryId: stubRepository.id,
-                    prId: 248,
-                },
-            ],
+            [request],
+            [{ ...request, includeAgentLabels: true }],
         ]);
         const snapshot = await service.getPullRequest(agentRequest);
         expect(snapshot?.title).toBe('Change');

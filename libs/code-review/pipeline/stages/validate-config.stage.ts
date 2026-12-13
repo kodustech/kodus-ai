@@ -1,3 +1,4 @@
+import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { BasePipelineStage } from '@libs/core/infrastructure/pipeline/abstracts/base-stage.abstract';
 import { StageVisibility } from '@libs/core/infrastructure/pipeline/enums/stage-visibility.enum';
@@ -290,6 +291,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                     cadenceResult.automaticReviewStatus;
             });
         } catch (error) {
+            if (error instanceof AzureLabelReadError) throw error;
             this.logger.error({
                 message: `Error in ValidateConfigStage for PR#${context?.pullRequest?.number}`,
                 error,
@@ -321,8 +323,9 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                     includeAgentLabels: true,
                 });
                 if (Array.isArray(live?.labels)) return live.labels;
-            } catch {
-                // The provider may throw or return a snapshot without labels.
+            } catch (error) {
+                if (error instanceof AzureLabelReadError && attempt === 1)
+                    throw error;
             }
         }
         this.logger.warn({

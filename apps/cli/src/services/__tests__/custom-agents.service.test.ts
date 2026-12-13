@@ -394,10 +394,17 @@ describe('customAgentsService', () => {
                 ],
             });
             current.configValue.configs!.customAgents!.value!.push(sibling);
+            let persisted = JSON.stringify(current);
             api.getCodeReviewConfig
                 .mockReset()
-                .mockResolvedValueOnce(current)
-                .mockResolvedValue(saved(current));
+                .mockImplementation(async () => JSON.parse(persisted));
+            api.save.mockImplementationOnce(async (_, body) => {
+                const next = saved(current);
+                next.configValue.configs!.customAgents!.value =
+                    body.configValue.customAgents;
+                persisted = JSON.stringify(next);
+                return {};
+            });
 
             if (command === 'disable') {
                 await customAgentsService.setEnabled('security', false, {});
@@ -409,9 +416,12 @@ describe('customAgentsService', () => {
                 );
             }
 
+            expect(api.save).toHaveBeenCalledTimes(1);
+            const reloaded = await customAgentsService.list({});
             expect(
-                api.save.mock.calls[0][1].configValue.customAgents,
-            ).toContainEqual(sibling);
+                reloaded.agents.find((agent) => agent.id === sibling.id)
+                    ?.prConditions,
+            ).toEqual(sibling.prConditions);
         },
     );
 

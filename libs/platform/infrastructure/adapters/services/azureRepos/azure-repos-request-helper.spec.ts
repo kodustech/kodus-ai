@@ -411,20 +411,46 @@ it('reads Azure label names from the separate PR labels endpoint', async () => {
     const helper = new AzureReposRequestHelper();
     const get = jest
         .fn()
+        .mockResolvedValueOnce({ data: { pullRequestId: 248 } })
         .mockResolvedValue({
             data: { count: 2, value: [{ name: 'bug' }, { name: 'urgent' }] },
         });
     jest.spyOn(helper as any, 'azureRequest').mockResolvedValue({ get });
     await expect(
-        helper.getPullRequestLabels({
+        helper.getPullRequestDetails({
+            includeAgentLabels: true,
             orgName: 'org',
             token: 'token',
             projectId: 'project',
             repositoryId: 'repo',
             prId: 248,
         }),
-    ).resolves.toEqual(['bug', 'urgent']);
+    ).resolves.toEqual({ pullRequestId: 248, agentLabels: ['bug', 'urgent'] });
     expect(get).toHaveBeenCalledWith(
         '/project/_apis/git/repositories/repo/pullRequests/248/labels?api-version=7.1',
+    );
+});
+
+it('keeps Azure credentials out of retryable label errors', async () => {
+    const helper = new AzureReposRequestHelper();
+    const token = 'canary-azure-label-secret';
+    const get = jest
+        .fn()
+        .mockResolvedValueOnce({ data: { pullRequestId: 248 } })
+        .mockRejectedValueOnce(new Error('ECONNRESET ' + token));
+    jest.spyOn(helper as any, 'azureRequest').mockResolvedValue({ get });
+    const error = await helper
+        .getPullRequestDetails({
+            orgName: 'org',
+            token,
+            projectId: 'project',
+            repositoryId: 'repo',
+            prId: 248,
+            includeAgentLabels: true,
+        })
+        .catch((error) => error);
+    expect(error.message).toBe('Azure PR labels temporarily unavailable');
+    expect(JSON.stringify([error, error.stack, get.mock.calls])).not.toContain(
+        token,
     );
 });
