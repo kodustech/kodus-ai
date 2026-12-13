@@ -98,23 +98,30 @@ export class GetReactionsUseCase implements IUseCase {
         const collected: ICollectedReaction[] = [];
         let offset = 0;
         do {
-            // Limit each lookup to one Mongo aggregate and at most 50 PRs.
+            // Group small projects for concurrent provider reads. At most
+            // three sequential Mongo reads (50s default cap each) per batch.
             let end = offset;
-            while (
-                end < pending.length &&
-                end - offset < 50 &&
-                pending[end].repositoryId === pending[offset].repositoryId
-            )
+            let repositories = 0;
+            while (end < pending.length && end - offset < 50) {
+                if (
+                    end === offset ||
+                    pending[end].repositoryId !== pending[end - 1].repositoryId
+                ) {
+                    if (repositories === 3) break;
+                    repositories++;
+                }
                 end++;
+            }
             const refs = pending.length
                 ? pending.slice(offset, end)
                 : undefined;
             const remaining = deadline - Date.now();
-            const unfinished = () =>
+            const unfinished = (cause?: unknown) =>
                 new ReactionSyncDeadlineError(
                     collected,
                     pending.slice(offset),
                     pending.length,
+                    cause,
                 );
             if (remaining <= 0) {
                 throw unfinished();
@@ -136,8 +143,10 @@ export class GetReactionsUseCase implements IUseCase {
                     signal,
                 );
             } catch (error) {
-                if (!signal.aborted) throw error;
-                throw unfinished();
+                if (signal.aborted) throw unfinished();
+                // A failed first lookup has no progress to checkpoint.
+                if (!offset) throw error;
+                throw unfinished(error);
             }
             offset = end;
             if (!pullRequests?.length) continue;

@@ -1029,6 +1029,43 @@ describe('GetReactionsUseCase', () => {
     });
 
     describe('run time budget', () => {
+        it('preserves provider results when the next repository lookup fails', async () => {
+            const refs = ['repo-id-001', 'b', 'c', 'd'].map((repositoryId) => ({
+                repositoryId,
+                number: 42,
+            }));
+            const lookup =
+                pullRequestService.findPullRequestsWithDeliveredSuggestions;
+            const cause = new Error('Mongo query timed out');
+            lookup
+                .mockResolvedValueOnce([
+                    createSamplePullRequestWithSuggestions(),
+                ])
+                .mockRejectedValueOnce(cause);
+            codeManagementService.getPullRequestReviewComment.mockResolvedValue(
+                [createSampleComment({ id: 100 })],
+            );
+            codeManagementService.countReactions.mockResolvedValue([
+                createSampleReactionResult(),
+            ]);
+            const failure = await useCase
+                .execute(orgAndTeam, [42], refs)
+                .catch((error) => error);
+            expect(lookup.mock.calls.map((call) => call[3])).toStrictEqual([
+                refs.slice(0, 3),
+                refs.slice(3),
+            ]);
+            expect(failure).toBeInstanceOf(ReactionSyncDeadlineError);
+            expect(failure.cause).toBe(cause);
+            expect(failure.batchSize).toBe(4);
+            expect(failure.unreadRefs).toStrictEqual(refs.slice(3));
+            expect(
+                failure.partialReactions.map(
+                    (r: { suggestionId: string }) => r.suggestionId,
+                ),
+            ).toStrictEqual(['suggestion-001']);
+        });
+
         it('aborts a stalled aggregate and keeps its entire batch for retry', async () => {
             const refs = [{ repositoryId: 'repo', number: 1 }];
             const lookup =
@@ -1041,11 +1078,11 @@ describe('GetReactionsUseCase', () => {
             try {
                 const run = useCase.execute(orgAndTeam, [1], refs);
                 controller.abort();
-                await expect(run).rejects.toMatchObject({
-                    batchSize: 1,
-                    unreadRefs: refs,
-                    partialReactions: [],
-                });
+                const failure = await run.catch((error) => error);
+                expect(failure).toBeInstanceOf(ReactionSyncDeadlineError);
+                expect(failure.batchSize).toBe(1);
+                expect(failure.unreadRefs).toStrictEqual(refs);
+                expect(failure.partialReactions).toStrictEqual([]);
                 expect(lookup.mock.calls[0][5]).toBe(controller.signal);
             } finally {
                 timeout.mockRestore();
@@ -1065,17 +1102,18 @@ describe('GetReactionsUseCase', () => {
                         return [];
                     },
                 );
-                await expect(
-                    useCase.execute(
+                const failure = await useCase
+                    .execute(
                         orgAndTeam,
                         refs.map((ref) => ref.number),
                         refs,
                         240000,
-                    ),
-                ).rejects.toMatchObject({
-                    batchSize: 55,
-                    unreadRefs: refs.slice(50),
-                });
+                    )
+                    .catch((error) => error);
+                expect(failure).toBeInstanceOf(ReactionSyncDeadlineError);
+                expect(failure.batchSize).toBe(55);
+                expect(failure.unreadRefs).toStrictEqual(refs.slice(50));
+                expect(failure.partialReactions).toStrictEqual([]);
                 expect(
                     pullRequestService.findPullRequestsWithDeliveredSuggestions,
                 ).toHaveBeenCalledTimes(1);

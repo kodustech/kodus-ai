@@ -39,8 +39,14 @@ export class ReactionSyncDeadlineError extends Error {
             number: number;
         }> = [],
         readonly batchSize = unreadRefs.length,
+        cause?: unknown,
     ) {
-        super('Reaction sync timed out before all comments could be read');
+        super(
+            cause
+                ? 'Reaction sync interrupted by a PR lookup failure'
+                : 'Reaction sync timed out before all comments could be read',
+            { cause },
+        );
         this.name = 'ReactionSyncDeadlineError';
     }
 }
