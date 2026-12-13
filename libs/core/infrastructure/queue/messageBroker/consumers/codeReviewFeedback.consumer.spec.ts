@@ -85,7 +85,10 @@ it('resumes sixty PRs across six budgets but dead-letters consecutive stalls', a
         return exchange;
     };
     for (let offset = 0; offset < 50; offset += 10) {
-        expect(await attempt(offset, 10)).not.toBe('orchestrator.exchange.dlx');
+        expect(await attempt(offset, 10)).toBe('kodus.retry');
+        expect(raw.properties.headers['kodus-retry-target']).toBe(
+            'orchestrator.exchange',
+        );
         expect(raw.properties.headers['x-retry-count']).toBe(0);
         expect(
             JSON.parse(raw.content.toString()).payload.pullRequestRefs,
@@ -95,7 +98,7 @@ it('resumes sixty PRs across six budgets but dead-letters consecutive stalls', a
     await consumer.handleSyncCodeReviewReactions(finalBatch, raw);
     expect(execute).toHaveBeenLastCalledWith(finalBatch.payload);
     for (let retry = 1; retry <= 3; retry++) {
-        await attempt(50, 0);
+        expect(await attempt(50, 0)).toBe('kodus.retry');
         expect(raw.properties.headers['x-retry-count']).toBe(retry);
     }
     expect(await attempt(50, 0)).toBe('orchestrator.exchange.dlx');
