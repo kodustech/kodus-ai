@@ -104,6 +104,35 @@ function cleanDetail(value: unknown): ApprovalConditionDetail | undefined {
 const text = (value: unknown): string | undefined =>
     typeof value === 'string' && value.trim() ? value : undefined;
 
+const UNFINISHED_STATUSES = ['pending', 'in_progress'];
+const isRecord = (value: unknown) =>
+    !!value && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * A run the PR's approval decision can be read from: it has finished, and it
+ * recorded a re-check or a decision of its own. This is the one definition of
+ * "the run that decided": the PR page's card, the review stage looking back at
+ * the earlier decision, and the PR list (in SQL, `findStandingApprovalDecisions`)
+ * all select with it.
+ */
+export function isDecidedRun(run: {
+    status?: string;
+    dataExecution?: Record<string, any> | null;
+}): boolean {
+    return (
+        !UNFINISHED_STATUSES.includes(run.status ?? '') &&
+        (isRecord(run.dataExecution?.approvalRecheck) ||
+            isRecord(run.dataExecution?.approvalDecision))
+    );
+}
+
+/** The newest run that decided, from runs ordered newest first. */
+export function newestDecidedRun<
+    T extends { status?: string; dataExecution?: Record<string, any> | null },
+>(runs: readonly T[]): T | undefined {
+    return runs.find(isDecidedRun);
+}
+
 /**
  * The decision the PR carries now: the approval check's own re-decision when it
  * made one on this run (`approvalRecheck`), else the review's. Both the PR page
@@ -113,11 +142,16 @@ export function currentApprovalDecision(
     data: Record<string, any> | null | undefined,
 ): Partial<ApprovalDecision> | undefined {
     const recheck = data?.approvalRecheck;
-    return (
+    const stored = (
         recheck && typeof recheck === 'object'
             ? recheck
             : data?.approvalDecision
     ) as Partial<ApprovalDecision> | undefined;
+    // The run did not approve because the PR already had an approval: the PR
+    // is approved, and that is what the app says too.
+    return stored?.kind === 'hold' && stored.alreadyApproved === true
+        ? { ...stored, kind: 'approve' }
+        : stored;
 }
 
 /** Stored executions are not schema-validated on read, so every field is checked. */
