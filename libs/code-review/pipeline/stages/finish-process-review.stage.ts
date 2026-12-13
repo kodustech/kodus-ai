@@ -98,10 +98,9 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
     ): Promise<'approved' | 'standing' | undefined> {
         const kindOf = (data: Record<string, any> | null | undefined) => {
             const decision = currentApprovalDecision(data);
-            if (decision?.kind === 'approve') return 'approved' as const;
-            return decision?.kind === 'out-of-scope' &&
-                decision.approvalStands === true
-                ? ('standing' as const)
+            if (decision?.approvalStands === true) return 'standing' as const;
+            return decision?.kind === 'approve'
+                ? ('approved' as const)
                 : undefined;
         };
         const fromLastExecution = () =>
@@ -449,6 +448,10 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                         severity: 'partial',
                         error,
                     });
+                    // The note still says "held": keep the mark so the next
+                    // review rewrites it, nothing else would.
+                    if (previous === 'standing' && draft.approvalDecision)
+                        draft.approvalDecision.approvalStands = true;
                 });
             }
         }

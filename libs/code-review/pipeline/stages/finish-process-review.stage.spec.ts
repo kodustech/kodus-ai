@@ -1205,6 +1205,33 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             comment = undefined;
         });
 
+        it('rewrites the note on the next review when the rewrite failed once', async () => {
+            await apply({ review: 'approve' });
+            await apply({ review: 'no-match' });
+            expect(surfaces().comment).toBe('held');
+            // The push is undone and the note cannot be rewritten.
+            commentManager.postApprovalReason.mockRejectedValueOnce(
+                new Error('secondary rate limit'),
+            );
+            await apply({ review: 'approve' });
+            comment = 'held';
+            expect(surfaces()).toMatchObject({ card: 'approved' });
+            // Another in-scope push: the note is tried again.
+            await apply({ review: 'approve' });
+            expect(commentManager.postApprovalReason).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.anything(),
+                expect.anything(),
+                expect.anything(),
+                'approve',
+            );
+            expect(surfaces()).toEqual({
+                comment: 'approved',
+                card: 'approved',
+                list: 'approved',
+            });
+        });
+
         it.each<[string, Step[], Said]>([
             [
                 'R1 approves, R2 is skipped',
