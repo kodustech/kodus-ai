@@ -14,7 +14,6 @@ import {
     AUTOMATION_EXECUTION_SERVICE_TOKEN,
     IAutomationExecutionService,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
-import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import { AutomationType } from '@libs/automation/domain/automation/enum/automation-type';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { createLogger } from '@libs/core/log/logger';
@@ -43,7 +42,10 @@ import {
     COMMENT_MANAGER_SERVICE_TOKEN,
     ICommentManagerService,
 } from '@libs/code-review/domain/contracts/CommentManagerService.contract';
-import { currentApprovalDecision } from '@libs/code-review/domain/approval/pr-decision-view';
+import {
+    currentApprovalDecision,
+    newestDecidedRun,
+} from '@libs/code-review/domain/approval/pr-decision-view';
 import { Inject } from '@nestjs/common';
 
 type ApprovalAttempt = {
@@ -111,13 +113,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                         take: 10,
                     },
                 );
-            const previous = data.find(
-                (run) =>
-                    run.status !== AutomationStatus.PENDING &&
-                    run.status !== AutomationStatus.IN_PROGRESS &&
-                    (run.dataExecution?.approvalRecheck ||
-                        run.dataExecution?.approvalDecision),
-            );
+            const previous = newestDecidedRun(data);
             return previous
                 ? currentApprovalDecision(previous.dataExecution)?.kind ===
                       'approve'

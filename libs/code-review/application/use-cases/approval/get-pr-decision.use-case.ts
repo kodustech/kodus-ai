@@ -8,6 +8,7 @@ import {
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import { AutomationType } from '@libs/automation/domain/automation/enum/automation-type';
 import {
+    isDecidedRun,
     projectPrDecision,
     type PrDecisionView,
 } from '@libs/code-review/domain/approval/pr-decision-view';
@@ -84,11 +85,7 @@ export class GetPrDecisionUseCase {
                 if (RUNNING.includes(run.status)) continue;
                 const stored = run.dataExecution;
                 // The approval check's re-decision counts as a stored decision.
-                if (
-                    !found &&
-                    (stored?.approvalRecheck || stored?.approvalDecision)
-                )
-                    found = run;
+                if (!found && isDecidedRun(run)) found = run;
                 // A run holding only a re-check (a skipped one) has no review
                 // of its own: the details come from the review behind it.
                 if (found && stored?.approvalDecision) {
