@@ -4347,7 +4347,7 @@ export class GitlabService implements Omit<
                     reactions.thumbsUp > 0 ||
                     reactions.thumbsDown > 0 ||
                     (comment.notes[0].reactions &&
-                        summaryIds.has(comment.notes[0].id))
+                        (summaryIds.has(comment.id) || summaryIds.has(comment.notes[0].id)))
                 );
             })
             .map((comment) => ({

@@ -230,6 +230,16 @@ async function main() {
         console.error(`not measured: the result breaks the shared shape — ${problems.join('; ')}`);
         return 2;
     }
+    // Even one failed paired case invalidates the comparison, independently
+    // of the aggregate infrastructure budget.
+    if (args.gate && runs.some(r => {
+        if (!r.id.startsWith('oversized-ts-')) return false;
+        const v = r.verdicts?.[0];
+        return r.error || !v || (v.unmeasured && v.reason !== 'diff_too_large');
+    })) {
+        console.error('not measured: oversized-patch case unavailable');
+        return 2;
+    }
     // The overall floor tolerates a missed case. The paired regression must
     // still prove that narrowing found the fix and withheld the negative.
     if (args.gate && runs.some(r =>

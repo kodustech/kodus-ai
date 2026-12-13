@@ -32,7 +32,13 @@ export class ReactionSyncAbortedError extends RateLimitError {
 
 /** The normal queue retry policy applies. No provider reset was reported. */
 export class ReactionSyncDeadlineError extends Error {
-    constructor(readonly partialReactions: ICollectedReaction[]) {
+    constructor(
+        readonly partialReactions: ICollectedReaction[],
+        readonly unreadRefs: Array<{
+            repositoryId: string;
+            number: number;
+        }> = [],
+    ) {
         super('Reaction sync timed out before all comments could be read');
         this.name = 'ReactionSyncDeadlineError';
     }

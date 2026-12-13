@@ -268,7 +268,9 @@ describe('CockpitReviewAnalyticsService', () => {
             const rows = await service.getKodyRulesUsage(baseQuery);
 
             const [sql] = query.mock.calls[0];
-            expect(sql).toContain('unnest(sc."brokenKodyRulesIds")');
+            expect(sql).toContain('unnest(s."brokenKodyRulesIds")');
+            expect(sql).toContain("PARTITION BY rule_id, COALESCE");
+            expect(sql).toContain("sc.vote_row = 1");
             expect(sql).toContain(`s."brokenKodyRulesIds" IS NOT NULL`);
             expect(sql).toContain('"analytics"."suggestion_feedback"');
             expect(rows).toEqual([
@@ -562,6 +564,8 @@ describe('CockpitReviewAnalyticsService', () => {
             ]);
 
             const rows = await service.getRepositoriesHealth(baseQuery);
+            expect(query.mock.calls[0][0]).toContain("singleCommentId");
+            expect(query.mock.calls[0][0]).toContain("SELECT DISTINCT repository, pull_request_id, suggestion_id");
 
             expect(rows[0]).toEqual({
                 repository: 'org/repo',

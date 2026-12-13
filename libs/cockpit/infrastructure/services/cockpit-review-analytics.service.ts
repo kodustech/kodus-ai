@@ -51,6 +51,8 @@ import {
  */
 
 const IMPLEMENTED = APPLIED_SQL;
+// Feedback belongs to the posted comment. Implementation belongs to each finding.
+const FEEDBACK_TARGET = `COALESCE(s."raw"->>'singleCommentId', s."suggestion_id")`;
 const UNDECIDED = undecidedSql('s');
 
 /** Minimum sample for a category to qualify as a repo's "weakest". */
@@ -139,7 +141,7 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
              FROM "analytics"."suggestions_mv" s
                 JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
                 LEFT JOIN "analytics"."suggestion_feedback" f
-                       ON f."suggestion_id" = s."suggestion_id"
+                       ON f."suggestion_id" = ${FEEDBACK_TARGET}
              WHERE ${where}
              GROUP BY date_trunc('week', pr.parsed_closed_at), severity
              ORDER BY date_trunc('week', pr.parsed_closed_at) ASC`,
@@ -447,7 +449,7 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
                     COALESCE(pr.repo_full_name, 'Unknown') AS repository,
                     COALESCE(s."label", 'Unknown') AS category,
                     s."pullRequestId" AS pull_request_id,
-                    s."suggestion_id" AS suggestion_id,
+                    ${FEEDBACK_TARGET} AS suggestion_id,
                     s."suggestionImplementationStatus" AS impl_status,
                     ${UNDECIDED} AS undecided
                 ${scope}
@@ -473,7 +475,7 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
                        COUNT(DISTINCT b.pull_request_id)::int AS prs_reviewed,
                        COALESCE(SUM(f."thumbs_up"), 0)::int AS thumbs_up,
                        COALESCE(SUM(f."thumbs_down"), 0)::int AS thumbs_down
-                  FROM base b
+                  FROM (SELECT DISTINCT repository, pull_request_id, suggestion_id FROM base) b
                   LEFT JOIN "analytics"."suggestion_feedback" f
                          ON f."suggestion_id" = b.suggestion_id
                  GROUP BY b.repository
@@ -894,7 +896,7 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
         opts: { suggestionsCreatedSince?: string } = {},
     ): Promise<KodyRuleUsageRow[]> {
         const params: unknown[] = [];
-        const scope = this.closedPrScope(q, params);
+        const where = this.closedPrWhere(q, params);
         // The auto-pause cron judges a resumed rule only on what it flagged
         // after the resume, not on older suggestions of PRs closed since.
         const createdSince = opts.suggestionsCreatedSince
@@ -904,12 +906,17 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
 
         const rows = (await this.ds.query(
             `WITH scoped AS (
-                SELECT s."suggestion_id",
+                SELECT ${FEEDBACK_TARGET} AS target_id,
+                       rule_id,
+                       row_number() OVER (PARTITION BY rule_id, ${FEEDBACK_TARGET} ORDER BY s."suggestion_id") AS vote_row,
                        s."suggestionImplementationStatus",
                        ${UNDECIDED} AS undecided,
                        s."suggestionCreatedAt",
                        s."brokenKodyRulesIds"
-                ${scope}
+                FROM "analytics"."suggestions_mv" s
+                JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+                CROSS JOIN LATERAL unnest(s."brokenKodyRulesIds") AS rule_id
+                WHERE ${where}
                     AND s."brokenKodyRulesIds" IS NOT NULL
                     ${createdSince}
             )
@@ -923,8 +930,7 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
                 to_char(MAX(sc."suggestionCreatedAt"), 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last_triggered_at
               FROM scoped sc
               LEFT JOIN "analytics"."suggestion_feedback" f
-                     ON f."suggestion_id" = sc."suggestion_id"
-             CROSS JOIN LATERAL unnest(sc."brokenKodyRulesIds") AS rule_id
+                     ON f."suggestion_id" = sc.target_id AND sc.vote_row = 1
              GROUP BY rule_id
              ORDER BY triggers DESC`,
             params,
@@ -967,18 +973,24 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
         const IS_KODY_RULE = `(s."brokenKodyRulesIds" IS NOT NULL OR lower(s."label") = 'kody_rules')`;
 
         const rows = (await this.ds.query(
-            `SELECT
-                CASE WHEN ${IS_KODY_RULE} THEN 'kody_rules' ELSE 'general' END AS grp,
+            `WITH grouped AS (
+                SELECT CASE WHEN ${IS_KODY_RULE} THEN 'kody_rules' ELSE 'general' END AS grp,
+                       s."suggestionImplementationStatus", ${UNDECIDED} AS undecided,
+                       ${FEEDBACK_TARGET} AS target_id,
+                       row_number() OVER (PARTITION BY COALESCE(${IS_KODY_RULE}, false), ${FEEDBACK_TARGET} ORDER BY s."suggestion_id") AS vote_row
+                FROM "analytics"."suggestions_mv" s
+                JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+                WHERE ${where}
+            )
+            SELECT grp,
                 COUNT(*)::int AS sent,
-                COUNT(*) FILTER (WHERE NOT ${UNDECIDED})::int AS rated,
+                COUNT(*) FILTER (WHERE NOT s.undecided)::int AS rated,
                 COUNT(*) FILTER (WHERE s."suggestionImplementationStatus" ${IMPLEMENTED})::int AS implemented,
                 COALESCE(SUM(f."thumbs_up"), 0)::int AS thumbs_up,
                 COALESCE(SUM(f."thumbs_down"), 0)::int AS thumbs_down
-              FROM "analytics"."suggestions_mv" s
-              JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+              FROM grouped s
               LEFT JOIN "analytics"."suggestion_feedback" f
-                     ON f."suggestion_id" = s."suggestion_id"
-             WHERE ${where}
+                     ON f."suggestion_id" = s.target_id AND s.vote_row = 1
              GROUP BY grp`,
             params,
         )) as Array<{

@@ -107,14 +107,15 @@ export class GetReactionsUseCase implements IUseCase {
         let aborted = false;
         let resetAt: Date | undefined;
 
-        let readsSkippedByDeadline = 0;
+        const unread = new Set<IPullRequestWithDeliveredSuggestions>();
         const deadline = Date.now() + RUN_BUDGET_MS;
         const withinBudget = async <T>(
+            original: IPullRequestWithDeliveredSuggestions,
             read: (signal: AbortSignal) => Promise<T>,
         ) => {
             const remaining = deadline - Date.now();
             if (remaining <= 0) {
-                readsSkippedByDeadline++;
+                unread.add(original);
                 return undefined;
             }
             const signal = AbortSignal.timeout(remaining);
@@ -122,7 +123,7 @@ export class GetReactionsUseCase implements IUseCase {
                 return await raceWithAbortSignal(read(signal), signal);
             } catch (error) {
                 if (!signal.aborted) throw error;
-                readsSkippedByDeadline++;
+                unread.add(original);
                 return undefined;
             }
         };
@@ -167,7 +168,7 @@ export class GetReactionsUseCase implements IUseCase {
                         pr.suggestions.map((s) => [s.comment?.id, s]),
                     );
 
-                    const comments = await withinBudget((signal) =>
+                    const comments = await withinBudget(original, (signal) =>
                         separateSummary
                             ? this.codeManagementService.getAllCommentsInPullRequest(
                                   {
@@ -270,7 +271,10 @@ export class GetReactionsUseCase implements IUseCase {
                                 repository: pr.repository,
                             },
                         });
-                    const reactionsInComments = await withinBudget(count);
+                    const reactionsInComments = await withinBudget(
+                        original,
+                        count,
+                    );
 
                     totalReactionsFound += reactionsInComments?.length ?? 0;
 
@@ -377,7 +381,7 @@ export class GetReactionsUseCase implements IUseCase {
                 // fewer reactions than it has and the caller would treat that
                 // as a real count.
                 if (Date.now() > deadline) {
-                    readsSkippedByDeadline += 1;
+                    unread.add(original);
                     return [];
                 }
 
@@ -448,7 +452,7 @@ export class GetReactionsUseCase implements IUseCase {
             });
         }
 
-        if (readsSkippedByDeadline > 0) {
+        if (unread.size > 0) {
             this.logger.warn({
                 message: 'Reaction sync stopped on its own time budget',
                 context: GetReactionsUseCase.name,
@@ -456,12 +460,18 @@ export class GetReactionsUseCase implements IUseCase {
                     organizationId: organizationAndTeamData.organizationId,
                     teamId: organizationAndTeamData.teamId,
                     totalPRs: pullRequests.length,
-                    readsSkippedByDeadline,
+                    unreadPullRequests: unread.size,
                     budgetMs: RUN_BUDGET_MS,
                     collectedReactions: flattenedReactions.length,
                 },
             });
-            throw new ReactionSyncDeadlineError(flattenedReactions);
+            throw new ReactionSyncDeadlineError(
+                flattenedReactions,
+                Array.from(unread, (pr) => ({
+                    repositoryId: String(pr.repository?.id ?? ''),
+                    number: pr.number,
+                })),
+            );
         }
 
         const prsWithoutReactions = pullRequests.filter((pr, index) => {

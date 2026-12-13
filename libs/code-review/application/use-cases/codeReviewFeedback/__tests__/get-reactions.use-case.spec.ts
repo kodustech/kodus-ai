@@ -1058,6 +1058,11 @@ describe('GetReactionsUseCase', () => {
                     )
                     .catch((e) => e);
                 expect(error).toBeInstanceOf(ReactionSyncDeadlineError);
+                expect(
+                    (error as ReactionSyncDeadlineError).unreadRefs
+                        .map((ref) => ref.number)
+                        .sort((a, b) => a - b),
+                ).toEqual(prs.slice(1).map((pr) => pr.number));
                 const result = (error as ReactionSyncDeadlineError)
                     .partialReactions;
                 expect(

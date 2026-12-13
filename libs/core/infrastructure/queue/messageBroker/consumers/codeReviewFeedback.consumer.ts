@@ -1,3 +1,4 @@
+import { ReactionSyncDeadlineError } from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import {
     RabbitSubscribe,
     MessageHandlerErrorBehavior,
@@ -131,6 +132,35 @@ export class CodeReviewFeedbackConsumer {
                             },
                         });
 
+                        // The retry publisher forwards the raw AMQP content.
+                        // Only narrow it after partial results were persisted.
+                        if (
+                            error instanceof ReactionSyncDeadlineError &&
+                            amqpMsg &&
+                            error.unreadRefs.length &&
+                            error.unreadRefs.every(
+                                (ref) =>
+                                    ref.repositoryId &&
+                                    Number.isInteger(ref.number),
+                            )
+                        ) {
+                            amqpMsg.content = Buffer.from(
+                                JSON.stringify({
+                                    ...message,
+                                    payload: {
+                                        ...payload,
+                                        pullRequestRefs: error.unreadRefs,
+                                        automationExecutionsPRs: [
+                                            ...new Set(
+                                                error.unreadRefs.map(
+                                                    (ref) => ref.number,
+                                                ),
+                                            ),
+                                        ],
+                                    },
+                                }),
+                            );
+                        }
                         throw error;
                     }
                 } else {

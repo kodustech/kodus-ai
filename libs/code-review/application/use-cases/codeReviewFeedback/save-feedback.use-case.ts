@@ -129,7 +129,7 @@ export class SaveCodeReviewFeedbackUseCase implements IUseCase {
                     // the generic backoff curve and retries straight back into
                     // a bucket that is still exhausted. The write failure is
                     // already logged in detail by the repository.
-                    if (abortedError) {
+                    if (abortedError instanceof ReactionSyncAbortedError) {
                         this.logger.error({
                             message:
                                 'Failed to persist partial reactions after an incomplete sync',
