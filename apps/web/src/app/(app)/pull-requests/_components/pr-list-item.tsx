@@ -50,6 +50,7 @@ import { RuntimeExecutionStep } from "./pr-runtime";
 import { latestReviewMode, ReviewModeTag } from "./review-mode-tag";
 import { getSpecialists, SpecialistAgentsTable } from "./specialist-agents";
 import type { PullRequestExecutionGroup } from "./types";
+import { standingApprovalDecision } from "./standing-approval";
 
 /** The Runtime state of one row: what the viewer may read, and the page's answer for this PR. */
 export interface PrRowRuntime {
@@ -434,6 +435,7 @@ const isAutomationStartMessage = (message: string) => {
 
 export const PrListItem = ({ group, runtime }: PrListItemProps) => {
     const { latest, executions, reviewCount } = group;
+    const approval = standingApprovalDecision(executions);
     const grid = PR_ROW_GRID;
     const timezone = useGetTimezone();
     const prefetchReview = usePrefetchPullRequestReview();
@@ -724,27 +726,27 @@ export const PrListItem = ({ group, runtime }: PrListItemProps) => {
                             </TooltipContent>
                         </Tooltip>
                     )}
-                    {(latest.approvalDecision?.kind === "approve" ||
-                        latest.approvalDecision?.kind === "hold") && (
+                    {(approval?.kind === "approve" ||
+                        approval?.kind === "hold") && (
                         <Tooltip>
                             <TooltipTrigger asChild>
                                 <Badge
                                     tabIndex={0}
                                     variant="helper"
                                     className="whitespace-nowrap">
-                                    {latest.approvalDecision.kind === "approve"
+                                    {approval.kind === "approve"
                                         ? "Auto-approved"
-                                        : latest.approvalDecision.heldBy ===
+                                        : approval.heldBy ===
                                             "risk"
                                           ? "Held by risk"
                                           : "Approval held"}
                                 </Badge>
                             </TooltipTrigger>
                             <TooltipContent className="max-w-sm text-xs break-words normal-case">
-                                {latest.approvalDecision.kind === "approve" &&
-                                latest.approvalDecision.matchedPolicy
-                                    ? `Approved by policy ${latest.approvalDecision.matchedPolicy.name}.`
-                                    : latest.approvalDecision.reason}
+                                {approval.kind === "approve" &&
+                                approval.matchedPolicy
+                                    ? `Approved by policy ${approval.matchedPolicy.name}.`
+                                    : approval.reason}
                             </TooltipContent>
                         </Tooltip>
                     )}

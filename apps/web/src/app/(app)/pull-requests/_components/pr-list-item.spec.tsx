@@ -377,3 +377,49 @@ describe("PrListItem — review mode", () => {
         expect(screen.queryByText("Heavy")).not.toBeInTheDocument();
     });
 });
+
+describe("PrListItem — approval badge", () => {
+    const decided = (status, approvalDecision) =>
+        execution({
+            automationExecution: { status },
+            approvalDecision,
+        });
+    const renderGroup = (...executions) =>
+        render(
+            <TooltipProvider>
+                <PrListItem
+                    group={{
+                        prId: "pr-1",
+                        latest: executions[0],
+                        executions,
+                        reviewCount: executions.length,
+                    }}
+                />
+            </TooltipProvider>,
+        );
+
+    it("keeps the approval when the newest run was skipped", () => {
+        renderGroup(
+            decided("skipped"),
+            decided("success", { kind: "approve", reason: "All met." }),
+        );
+        expect(screen.getByText("Auto-approved")).toBeInTheDocument();
+    });
+
+    it("shows the newest run's own decision over an older one", () => {
+        renderGroup(
+            decided("success", { kind: "hold", reason: "No policy matched." }),
+            decided("success", { kind: "approve", reason: "All met." }),
+        );
+        expect(screen.getByText("Approval held")).toBeInTheDocument();
+        expect(screen.queryByText("Auto-approved")).not.toBeInTheDocument();
+    });
+
+    it("shows no badge while the newest review is still running", () => {
+        renderGroup(
+            decided("in_progress"),
+            decided("success", { kind: "approve", reason: "All met." }),
+        );
+        expect(screen.queryByText("Auto-approved")).not.toBeInTheDocument();
+    });
+});
