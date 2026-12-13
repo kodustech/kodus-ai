@@ -84,17 +84,28 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
      * that a person gave, or that outlived a later hold note, is not Kody's to
      * claim.
      *
+     * `'standing'`: the newest decision was an out-of-scope run that left
+     * Kody's approval on the PR (`approvalStands`). The approval is still
+     * Kody's, but the comment now says "held", so the caller brings it back.
+     *
      * The decision is the newest finished run's that recorded one, whatever its
      * status: a partial run approves and edits the note too, while
      * `lastExecution` is only the newest SUCCESS. A skipped run with no decision
      * is passed over. Falls back to `lastExecution` when the lookup fails.
      */
-    private async previousRunApproved(
+    private async previousApproval(
         context: CodeReviewPipelineContext,
-    ): Promise<boolean> {
+    ): Promise<'approved' | 'standing' | undefined> {
+        const kindOf = (data: Record<string, any> | null | undefined) => {
+            const decision = currentApprovalDecision(data);
+            if (decision?.kind === 'approve') return 'approved' as const;
+            return decision?.kind === 'out-of-scope' &&
+                decision.approvalStands === true
+                ? ('standing' as const)
+                : undefined;
+        };
         const fromLastExecution = () =>
-            currentApprovalDecision(context.pipelineMetadata?.lastExecution)
-                ?.kind === 'approve';
+            kindOf(context.pipelineMetadata?.lastExecution);
         if (!this.executions) return fromLastExecution();
         try {
             const { data } =
@@ -115,8 +126,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                 );
             const previous = newestDecidedRun(data);
             return previous
-                ? currentApprovalDecision(previous.dataExecution)?.kind ===
-                      'approve'
+                ? kindOf(previous.dataExecution)
                 : fromLastExecution();
         } catch (error) {
             this.logger.warn({
@@ -126,6 +136,41 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                 error,
             });
             return fromLastExecution();
+        }
+    }
+
+    /**
+     * An out-of-scope run under named policies does not dismiss the approval
+     * on the PR. When that approval is Kody's (the run before approved or kept
+     * it), the decision says so, so a later review that finds the approval
+     * still there knows it is Kody's and not a person's.
+     */
+    private async markStandingApproval(
+        context: CodeReviewPipelineContext,
+    ): Promise<CodeReviewPipelineContext> {
+        try {
+            if (!(await this.previousApproval(context))) return context;
+            const status =
+                await this.codeManagementService.getReviewStatusByPullRequest({
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    repository: context.repository,
+                    prNumber: context.pullRequest.number,
+                });
+            if (status !== PullRequestReviewState.APPROVED) return context;
+            return this.updateContext(context, (draft) => {
+                draft.approvalDecision = {
+                    ...context.approvalDecision!,
+                    approvalStands: true as const,
+                };
+            });
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not tell whether Kody’s approval still stands; leaving the decision as it is',
+                context: this.stageName,
+                error,
+            });
+            return context;
         }
     }
 
@@ -179,6 +224,9 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                 // one that never had a reason note keeps not getting one, but
                 // an earlier note (an old hold reason) is brought up to date.
                 if (context.approvalDecision.kind === 'out-of-scope') {
+                    if (policyNoMatch) {
+                        context = await this.markStandingApproval(context);
+                    }
                     try {
                         await this.commentManagerService.postApprovalReason(
                             organizationAndTeamData,
@@ -353,9 +401,12 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         if (!approved && context.approvalDecision?.kind === 'approve') {
             const reason =
                 UNCONFIRMED_APPROVAL_REASON[unconfirmed ?? 'unknown'];
-            const alreadyApproved =
-                unconfirmed === 'already-approved' &&
-                (await this.previousRunApproved(context));
+            const previous =
+                unconfirmed === 'already-approved'
+                    ? await this.previousApproval(context)
+                    : undefined;
+            const alreadyApproved = previous !== undefined;
+            const approveReason = context.approvalDecision.reason;
             context = this.updateContext(context, (draft) => {
                 draft.approvalDecision = {
                     ...context.approvalDecision,
@@ -378,6 +429,16 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                         repository,
                         reason,
                         'hold',
+                    );
+                // The last run left the approval and said "held": the PR is
+                // approved again for the policies, so the comment says so too.
+                else if (previous === 'standing')
+                    await this.commentManagerService.postApprovalReason(
+                        organizationAndTeamData,
+                        prNumber,
+                        repository,
+                        approveReason,
+                        'approve',
                     );
             } catch (error) {
                 context = this.updateContext(context, (draft) => {
