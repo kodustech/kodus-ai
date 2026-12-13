@@ -88,6 +88,7 @@ describe('GetReactionsUseCase', () => {
             [PullRequestState.MERGED, PullRequestState.CLOSED],
             undefined,
             true,
+            expect.any(AbortSignal),
         );
         expect(result).toEqual([]);
     });
@@ -1028,6 +1029,61 @@ describe('GetReactionsUseCase', () => {
     });
 
     describe('run time budget', () => {
+        it('aborts a stalled aggregate and keeps its entire batch for retry', async () => {
+            const refs = [{ repositoryId: 'repo', number: 1 }];
+            const lookup =
+                pullRequestService.findPullRequestsWithDeliveredSuggestions;
+            lookup.mockReturnValueOnce(new Promise(() => {}));
+            const controller = new AbortController();
+            const timeout = jest
+                .spyOn(AbortSignal, 'timeout')
+                .mockReturnValueOnce(controller.signal);
+            try {
+                const run = useCase.execute(orgAndTeam, [1], refs);
+                controller.abort();
+                await expect(run).rejects.toMatchObject({
+                    batchSize: 1,
+                    unreadRefs: refs,
+                    partialReactions: [],
+                });
+                expect(lookup.mock.calls[0][5]).toBe(controller.signal);
+            } finally {
+                timeout.mockRestore();
+            }
+        });
+
+        it('keeps the unread tail when aggregation reaches the deadline', async () => {
+            const refs = Array.from({ length: 55 }, (_, i) => ({
+                repositoryId: 'repo',
+                number: i + 1,
+            }));
+            const clock = jest.spyOn(Date, 'now').mockReturnValue(1000);
+            try {
+                pullRequestService.findPullRequestsWithDeliveredSuggestions.mockImplementationOnce(
+                    async () => {
+                        clock.mockReturnValue(240001);
+                        return [];
+                    },
+                );
+                await expect(
+                    useCase.execute(
+                        orgAndTeam,
+                        refs.map((ref) => ref.number),
+                        refs,
+                        240000,
+                    ),
+                ).rejects.toMatchObject({
+                    batchSize: 55,
+                    unreadRefs: refs.slice(50),
+                });
+                expect(
+                    pullRequestService.findPullRequestsWithDeliveredSuggestions,
+                ).toHaveBeenCalledTimes(1);
+            } finally {
+                clock.mockRestore();
+            }
+        });
+
         it('resumes unread PRs at the original deadline after 70 seconds of preparation', async () => {
             const prs = Array.from({ length: 30 }, (_, i) =>
                 createSamplePullRequestWithSuggestions({

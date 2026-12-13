@@ -570,6 +570,7 @@ export class PullRequestsService implements IPullRequestsService {
         status: string | string[],
         pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
         includeAgentComments = false,
+        signal?: AbortSignal,
     ): Promise<IPullRequestWithDeliveredSuggestions[]> {
         return this.pullRequestsRepository.findPullRequestsWithDeliveredSuggestions(
             organizationId,
@@ -577,6 +578,7 @@ export class PullRequestsService implements IPullRequestsService {
             status,
             pullRequestRefs,
             includeAgentComments,
+            signal,
         );
     }
 

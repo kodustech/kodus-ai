@@ -1992,11 +1992,13 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         status: string | string[],
         pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
         includeAgentComments = false,
+        signal?: AbortSignal,
     ): Promise<IPullRequestWithDeliveredSuggestions[]> {
         const statusFilter = Array.isArray(status) ? { $in: status } : status;
 
-        const read = (match: Record<string, unknown>) =>
-            this.pullRequestsModel
+        const read = (match: Record<string, unknown>) => {
+            signal?.throwIfAborted();
+            return this.pullRequestsModel
                 .aggregate([
                     { $match: { ...match, status: statusFilter } },
                     // Keep only what the stages below read before unwinding: each
@@ -2138,8 +2140,12 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         },
                     },
                 ])
-                .option({ maxTimeMS: MONGO_QUERY_MAX_TIME_MS })
+                .option({
+                    maxTimeMS: MONGO_QUERY_MAX_TIME_MS,
+                    ...(signal && { signal }),
+                })
                 .exec() as Promise<IPullRequestWithDeliveredSuggestions[]>;
+        };
 
         // A PR number alone also matches every other repository's PR with
         // that number, each one a whole document fetched and unwound for

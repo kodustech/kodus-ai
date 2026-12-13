@@ -83,24 +83,87 @@ export class GetReactionsUseCase implements IUseCase {
             return [];
         }
 
-        const pullRequests =
-            await this.pullRequestService.findPullRequestsWithDeliveredSuggestions(
-                organizationAndTeamData.organizationId,
-                automationExecutionsPRs,
-                [PullRequestState.MERGED, PullRequestState.CLOSED],
-                pullRequestRefs,
-                true,
-            );
-
-        if (!pullRequests?.length) {
-            return [];
+        // The repository aggregates one project at a time. Interleave those
+        // reads with provider work so setup cannot consume a whole large run.
+        const byRepository = new Map<string, Set<number>>();
+        for (const ref of pullRequestRefs ?? []) {
+            const numbers =
+                byRepository.get(ref.repositoryId) ?? new Set<number>();
+            numbers.add(ref.number);
+            byRepository.set(ref.repositoryId, numbers);
         }
-
-        return await this.getReactions(
-            pullRequests,
-            organizationAndTeamData,
-            deadline,
-        );
+        const pending = Array.from(byRepository, ([repositoryId, numbers]) =>
+            Array.from(numbers, (number) => ({ repositoryId, number })),
+        ).flat();
+        const collected: ICollectedReaction[] = [];
+        let offset = 0;
+        do {
+            // Limit each lookup to one Mongo aggregate and at most 50 PRs.
+            let end = offset;
+            while (
+                end < pending.length &&
+                end - offset < 50 &&
+                pending[end].repositoryId === pending[offset].repositoryId
+            )
+                end++;
+            const refs = pending.length
+                ? pending.slice(offset, end)
+                : undefined;
+            const remaining = deadline - Date.now();
+            const unfinished = () =>
+                new ReactionSyncDeadlineError(
+                    collected,
+                    pending.slice(offset),
+                    pending.length,
+                );
+            if (remaining <= 0) {
+                throw unfinished();
+            }
+            const signal = AbortSignal.timeout(remaining);
+            let pullRequests: IPullRequestWithDeliveredSuggestions[];
+            try {
+                pullRequests = await raceWithAbortSignal(
+                    this.pullRequestService.findPullRequestsWithDeliveredSuggestions(
+                        organizationAndTeamData.organizationId,
+                        refs
+                            ? refs.map((ref) => ref.number)
+                            : automationExecutionsPRs,
+                        [PullRequestState.MERGED, PullRequestState.CLOSED],
+                        refs,
+                        true,
+                        signal,
+                    ),
+                    signal,
+                );
+            } catch (error) {
+                if (!signal.aborted) throw error;
+                throw unfinished();
+            }
+            offset = end;
+            if (!pullRequests?.length) continue;
+            try {
+                collected.push(
+                    ...(await this.getReactions(
+                        pullRequests,
+                        organizationAndTeamData,
+                        deadline,
+                    )),
+                );
+            } catch (error) {
+                if (error instanceof ReactionSyncDeadlineError) {
+                    throw new ReactionSyncDeadlineError(
+                        [...collected, ...error.partialReactions],
+                        [...error.unreadRefs, ...pending.slice(offset)],
+                        pending.length || error.batchSize,
+                    );
+                }
+                if (error instanceof ReactionSyncAbortedError) {
+                    error.partialReactions.unshift(...collected);
+                }
+                throw error;
+            }
+        } while (offset < pending.length);
+        return collected;
     }
 
     private async getReactions(

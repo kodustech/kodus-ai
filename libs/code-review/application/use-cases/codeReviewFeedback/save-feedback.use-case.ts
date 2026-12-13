@@ -38,19 +38,6 @@ export class SaveCodeReviewFeedbackUseCase implements IUseCase {
         deadline?: number,
     ): Promise<ICollectedReaction[]> {
         try {
-            // Contagens já gravadas, para escrever só o que mudou
-            const existingFeedbacks =
-                await this.codeReviewFeedbackService.getByOrganizationId(
-                    payload.organizationId,
-                );
-
-            const storedReactions = new Map(
-                existingFeedbacks?.map((feedback) => [
-                    feedback.suggestionId,
-                    feedback.reactions,
-                ]) || [],
-            );
-
             let reactions: ICollectedReaction[];
             let abortedError:
                 | ReactionSyncAbortedError
@@ -79,6 +66,19 @@ export class SaveCodeReviewFeedbackUseCase implements IUseCase {
                 reactions = error.partialReactions;
                 abortedError = error;
             }
+
+            // Compare just this batch using the organization/suggestion index.
+            const existingFeedbacks =
+                await this.codeReviewFeedbackService.findReactionCounts(
+                    payload.organizationId,
+                    [...new Set(reactions.map((r) => r.suggestionId))],
+                );
+            const storedReactions = new Map(
+                existingFeedbacks.map((feedback) => [
+                    feedback.suggestionId,
+                    feedback.reactions,
+                ]),
+            );
 
             // O upsert por si só seria idempotente, mas reescrever documento
             // inalterado mexe no updatedAt — que é o cursor de watermark da

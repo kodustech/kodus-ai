@@ -19,7 +19,7 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
     let useCase: SaveCodeReviewFeedbackUseCase;
     let codeReviewFeedbackService: {
         bulkUpsertReactions: jest.Mock;
-        getByOrganizationId: jest.Mock;
+        findReactionCounts: jest.Mock;
     };
     let getReactionsUseCase: {
         execute: jest.Mock;
@@ -49,7 +49,7 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
     beforeEach(() => {
         codeReviewFeedbackService = {
             bulkUpsertReactions: jest.fn().mockResolvedValue(0),
-            getByOrganizationId: jest.fn().mockResolvedValue([]),
+            findReactionCounts: jest.fn().mockResolvedValue([]),
         };
         getReactionsUseCase = {
             execute: jest.fn().mockResolvedValue([]),
@@ -62,7 +62,7 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
     });
 
     it('should fetch reactions for the PR range without filtering on prior state', async () => {
-        codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([
+        codeReviewFeedbackService.findReactionCounts.mockResolvedValue([
             createSampleFeedbackEntity({ suggestionId: 'suggestion-001' }),
         ]);
 
@@ -79,20 +79,23 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
     it('should write reactions never stored before', async () => {
         const reaction = collectedReaction();
         getReactionsUseCase.execute.mockResolvedValue([reaction]);
-        codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([]);
+        codeReviewFeedbackService.findReactionCounts.mockResolvedValue([]);
 
         const result = await useCase.execute(payload);
 
         expect(
             codeReviewFeedbackService.bulkUpsertReactions,
         ).toHaveBeenCalledWith([reaction]);
+        expect(
+            codeReviewFeedbackService.findReactionCounts,
+        ).toHaveBeenCalledWith(payload.organizationId, [reaction.suggestionId]);
         expect(result).toEqual([reaction]);
     });
 
     it.each([0, 4])(
         'refreshes a stored reaction when the count moves to %i',
         async (thumbsUp) => {
-            codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([
+            codeReviewFeedbackService.findReactionCounts.mockResolvedValue([
                 createSampleFeedbackEntity({
                     suggestionId: 'suggestion-001',
                     reactions: { thumbsUp: 1, thumbsDown: 0 },
@@ -113,7 +116,7 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
     );
 
     it('should not write when the stored count already matches', async () => {
-        codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([
+        codeReviewFeedbackService.findReactionCounts.mockResolvedValue([
             createSampleFeedbackEntity({
                 suggestionId: 'suggestion-001',
                 reactions: { thumbsUp: 1, thumbsDown: 0 },
@@ -134,7 +137,7 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
     });
 
     it('should write only the entries that changed', async () => {
-        codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([
+        codeReviewFeedbackService.findReactionCounts.mockResolvedValue([
             createSampleFeedbackEntity({
                 suggestionId: 'suggestion-001',
                 reactions: { thumbsUp: 1, thumbsDown: 0 },
