@@ -66,12 +66,13 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
             createSampleFeedbackEntity({ suggestionId: 'suggestion-001' }),
         ]);
 
-        await useCase.execute(payload);
+        await useCase.execute(payload, 240000);
 
         expect(getReactionsUseCase.execute).toHaveBeenCalledWith(
             { organizationId: 'org-001', teamId: 'team-001' },
             [42],
             undefined,
+            240000,
         );
     });
 

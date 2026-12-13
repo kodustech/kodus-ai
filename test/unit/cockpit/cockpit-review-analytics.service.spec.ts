@@ -276,9 +276,9 @@ describe('CockpitReviewAnalyticsService', () => {
                 [
                   [
                     "WITH scoped AS (
-                                SELECT COALESCE(s."raw"->>'singleCommentId', s."suggestion_id") AS target_id,
+                                SELECT COALESCE(CASE WHEN s."customAgentId" IS NOT NULL THEN s."raw"->>'singleCommentId' END, s."suggestion_id") AS target_id,
                                        rule_id,
-                                       row_number() OVER (PARTITION BY rule_id, COALESCE(s."raw"->>'singleCommentId', s."suggestion_id") ORDER BY s."suggestion_id") AS vote_row,
+                                       row_number() OVER (PARTITION BY rule_id, COALESCE(CASE WHEN s."customAgentId" IS NOT NULL THEN s."raw"->>'singleCommentId' END, s."suggestion_id") ORDER BY s."suggestion_id") AS vote_row,
                                        s."suggestionImplementationStatus",
                                        (COALESCE(s."suggestionImplementationCheckOutcome", '') = 'unmeasured'
                                  AND (s."suggestionImplementationStatus" IS NULL
@@ -530,11 +530,11 @@ describe('CockpitReviewAnalyticsService', () => {
                 FROM (
                     SELECT DISTINCT f."suggestion_id", f."thumbs_up", f."thumbs_down",
                            pr.parsed_closed_at,
-                           CASE WHEN s."raw"->>'singleCommentId' IS NOT NULL
+                           CASE WHEN (CASE WHEN s."customAgentId" IS NOT NULL THEN s."raw"->>'singleCommentId' END) IS NOT NULL
                                 THEN 'custom_agent' ELSE s."label" END AS category
                     FROM "analytics"."suggestion_feedback" f
                     JOIN "analytics"."suggestions_mv" s
-                      ON COALESCE(s."raw"->>'singleCommentId', s."suggestion_id") = f."suggestion_id"
+                      ON COALESCE(CASE WHEN s."customAgentId" IS NOT NULL THEN s."raw"->>'singleCommentId' END, s."suggestion_id") = f."suggestion_id"
                     JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
                     WHERE pr."organizationId" = $1 AND s."organizationId" = $1
                       AND pr."closedAt" IS NOT NULL AND pr."closedAt" <> ''
@@ -624,7 +624,7 @@ describe('CockpitReviewAnalyticsService', () => {
                                     COALESCE(pr.repo_full_name, 'Unknown') AS repository,
                                     COALESCE(s."label", 'Unknown') AS category,
                                     s."pullRequestId" AS pull_request_id,
-                                    COALESCE(s."raw"->>'singleCommentId', s."suggestion_id") AS suggestion_id,
+                                    COALESCE(CASE WHEN s."customAgentId" IS NOT NULL THEN s."raw"->>'singleCommentId' END, s."suggestion_id") AS suggestion_id,
                                     s."suggestionImplementationStatus" AS impl_status,
                                     (COALESCE(s."suggestionImplementationCheckOutcome", '') = 'unmeasured'
                                  AND (s."suggestionImplementationStatus" IS NULL

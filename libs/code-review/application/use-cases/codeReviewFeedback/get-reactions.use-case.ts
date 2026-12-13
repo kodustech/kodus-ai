@@ -55,7 +55,7 @@ const RATE_LIMIT_FAILURES_BEFORE_ABORT = 3;
  * terms: the caller still receives what was collected and persists it, instead
  * of the work being dropped mid-flight.
  */
-const RUN_BUDGET_MS = 4 * 60 * 1000;
+export const RUN_BUDGET_MS = 4 * 60 * 1000;
 
 @Injectable()
 export class GetReactionsUseCase implements IUseCase {
@@ -77,6 +77,7 @@ export class GetReactionsUseCase implements IUseCase {
         organizationAndTeamData: OrganizationAndTeamData,
         automationExecutionsPRs: number[],
         pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
+        deadline = Date.now() + RUN_BUDGET_MS,
     ): Promise<ICollectedReaction[]> {
         if (!automationExecutionsPRs?.length) {
             return [];
@@ -95,12 +96,17 @@ export class GetReactionsUseCase implements IUseCase {
             return [];
         }
 
-        return await this.getReactions(pullRequests, organizationAndTeamData);
+        return await this.getReactions(
+            pullRequests,
+            organizationAndTeamData,
+            deadline,
+        );
     }
 
     private async getReactions(
         pullRequests: IPullRequestWithDeliveredSuggestions[],
         organizationAndTeamData: OrganizationAndTeamData,
+        deadline: number,
     ): Promise<ICollectedReaction[]> {
         const limit = pLimit(PR_CONCURRENCY);
         let rateLimitFailures = 0;
@@ -108,7 +114,6 @@ export class GetReactionsUseCase implements IUseCase {
         let resetAt: Date | undefined;
 
         const unread = new Set<IPullRequestWithDeliveredSuggestions>();
-        const deadline = Date.now() + RUN_BUDGET_MS;
         const withinBudget = async <T>(
             original: IPullRequestWithDeliveredSuggestions,
             read: (signal: AbortSignal) => Promise<T>,

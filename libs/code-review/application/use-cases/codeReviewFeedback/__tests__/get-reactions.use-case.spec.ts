@@ -1028,7 +1028,7 @@ describe('GetReactionsUseCase', () => {
     });
 
     describe('run time budget', () => {
-        it('stops starting new PRs once the budget is spent and keeps what it collected', async () => {
+        it('resumes unread PRs at the original deadline after 70 seconds of preparation', async () => {
             const prs = Array.from({ length: 30 }, (_, i) =>
                 createSamplePullRequestWithSuggestions({
                     _id: `pr-${i}`,
@@ -1039,7 +1039,7 @@ describe('GetReactionsUseCase', () => {
                 prs,
             );
 
-            const clock = jest.spyOn(Date, 'now').mockReturnValue(100);
+            const clock = jest.spyOn(Date, 'now').mockReturnValue(70000);
             try {
                 codeManagementService.getPullRequestReviewComment.mockResolvedValue(
                     [createSampleComment({ id: 100 })],
@@ -1047,7 +1047,7 @@ describe('GetReactionsUseCase', () => {
                 codeManagementService.countReactions.mockImplementation(
                     async () => {
                         // Let exactly one count finish before the remaining budget expires.
-                        clock.mockReturnValue(600000);
+                        clock.mockReturnValue(240001);
                         return [createSampleReactionResult()];
                     },
                 );
@@ -1055,6 +1055,8 @@ describe('GetReactionsUseCase', () => {
                     .execute(
                         orgAndTeam,
                         prs.map((pr) => pr.number),
+                        undefined,
+                        240000,
                     )
                     .catch((e) => e);
                 expect(error).toBeInstanceOf(ReactionSyncDeadlineError);

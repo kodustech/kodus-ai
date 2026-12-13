@@ -95,8 +95,16 @@ it('resumes sixty PRs across six budgets but dead-letters consecutive stalls', a
         ).toEqual(refs.slice(offset + 10));
     }
     const finalBatch = JSON.parse(raw.content.toString());
-    await consumer.handleSyncCodeReviewReactions(finalBatch, raw);
-    expect(execute).toHaveBeenLastCalledWith(finalBatch.payload);
+    const start = jest.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+        await consumer.handleSyncCodeReviewReactions(finalBatch, raw);
+    } finally {
+        start.mockRestore();
+    }
+    expect(execute).toHaveBeenLastCalledWith(
+        finalBatch.payload,
+        241000,
+    );
     for (let retry = 1; retry <= 3; retry++) {
         expect(await attempt(50, 0)).toBe('kodus.retry');
         expect(raw.properties.headers['x-retry-count']).toBe(retry);

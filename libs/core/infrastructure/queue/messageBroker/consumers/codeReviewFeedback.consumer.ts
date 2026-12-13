@@ -1,3 +1,4 @@
+import { RUN_BUDGET_MS } from '@libs/code-review/application/use-cases/codeReviewFeedback/get-reactions.use-case';
 import { ReactionSyncDeadlineError } from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import {
     RabbitSubscribe,
@@ -56,6 +57,8 @@ export class CodeReviewFeedbackConsumer {
         },
     })
     async handleSyncCodeReviewReactions(message: any, amqpMsg: ConsumeMessage) {
+        // Count feedback loading and PR aggregation against the read budget.
+        const deadline = Date.now() + RUN_BUDGET_MS;
         const payload = message?.payload;
         const headers = amqpMsg?.properties?.headers;
         const messageId = amqpMsg?.properties?.messageId;
@@ -98,7 +101,10 @@ export class CodeReviewFeedbackConsumer {
 
                     try {
                         await this.withTimeout(
-                            this.saveCodeReviewFeedbackUseCase.execute(payload),
+                            this.saveCodeReviewFeedbackUseCase.execute(
+                                payload,
+                                deadline,
+                            ),
                             this.handlerTimeoutMs,
                             'syncCodeReviewReactions',
                         );

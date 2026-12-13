@@ -52,7 +52,8 @@ import {
 
 const IMPLEMENTED = APPLIED_SQL;
 // Feedback belongs to the posted comment. Implementation belongs to each finding.
-const FEEDBACK_TARGET = `COALESCE(s."raw"->>'singleCommentId', s."suggestion_id")`;
+const SUMMARY_ID = `CASE WHEN s."customAgentId" IS NOT NULL THEN s."raw"->>'singleCommentId' END`;
+const FEEDBACK_TARGET = `COALESCE(${SUMMARY_ID}, s."suggestion_id")`;
 const UNDECIDED = undecidedSql('s');
 
 /** Minimum sample for a category to qualify as a repo's "weakest". */
@@ -555,11 +556,11 @@ export class CockpitReviewAnalyticsService implements ICockpitReviewAnalyticsSer
         return `FROM (
                     SELECT DISTINCT f."suggestion_id", f."thumbs_up", f."thumbs_down",
                            pr.parsed_closed_at,
-                           CASE WHEN s."raw"->>'singleCommentId' IS NOT NULL
+                           CASE WHEN (${SUMMARY_ID}) IS NOT NULL
                                 THEN 'custom_agent' ELSE s."label" END AS category
                       FROM "analytics"."suggestion_feedback" f
                       JOIN "analytics"."suggestions_mv" s
-                        ON COALESCE(s."raw"->>'singleCommentId', s."suggestion_id") = f."suggestion_id"
+                        ON ${FEEDBACK_TARGET} = f."suggestion_id"
                       JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
                      WHERE ${this.closedPrWhere(q, params)}
                 ) f`;

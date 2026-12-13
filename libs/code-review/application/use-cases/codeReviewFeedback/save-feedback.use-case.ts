@@ -27,13 +27,16 @@ export class SaveCodeReviewFeedbackUseCase implements IUseCase {
      * whose counts moved. The consumer ignores the value; it is here for tests
      * and for reading the logs alongside it.
      */
-    async execute(payload: {
-        organizationId: string;
-        teamId: string;
-        automationExecutionsPRs: number[];
-        /** Absent on messages published before it existed. */
-        pullRequestRefs?: Array<{ repositoryId: string; number: number }>;
-    }): Promise<ICollectedReaction[]> {
+    async execute(
+        payload: {
+            organizationId: string;
+            teamId: string;
+            automationExecutionsPRs: number[];
+            /** Absent on messages published before it existed. */
+            pullRequestRefs?: Array<{ repositoryId: string; number: number }>;
+        },
+        deadline?: number,
+    ): Promise<ICollectedReaction[]> {
         try {
             // Contagens já gravadas, para escrever só o que mudou
             const existingFeedbacks =
@@ -62,6 +65,7 @@ export class SaveCodeReviewFeedbackUseCase implements IUseCase {
                     },
                     payload.automationExecutionsPRs,
                     payload.pullRequestRefs,
+                    deadline,
                 );
             } catch (error) {
                 if (
@@ -168,11 +172,13 @@ export class SaveCodeReviewFeedbackUseCase implements IUseCase {
         organizationAndTeamData: OrganizationAndTeamData,
         automationExecutionsPRs: number[],
         pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
+        deadline?: number,
     ): Promise<ICollectedReaction[]> {
         return this.getReactionsUseCase.execute(
             organizationAndTeamData,
             automationExecutionsPRs,
             pullRequestRefs,
+            deadline,
         );
     }
 
