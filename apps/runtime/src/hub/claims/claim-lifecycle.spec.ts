@@ -428,6 +428,13 @@ describe('a security violation the cell reports unsolicited', () => {
             expect(t.logs.find((l) => l.msg === 'claim.pair_unavailable')).toMatchObject({ needMb: 14_336, allocatableMb: 13_000 });
         });
 
+        it('refuses a managed host bound to another organization before sending claim credentials', async () => {
+            const t = await harness();
+            t.store.sessions.set('cell-a', { ...t.store.sessions.get('cell-a')!, owner: 'kodus', boundKey: 'run:org-ab/run-split/pr' });
+            await expect(prAcquire(t, 'run-split')).rejects.toThrow(ClaimScopeError);
+            expect(t.sock.all('claim.acquire')).toHaveLength(0);
+        });
+
         it("a side on a host bound to that side alone sets nothing aside for the other side, which never comes to this cell", async () => {
             const t = await harness();
             await t.h.onMessage(frame('cell-a', 'heartbeat', { claims: [], freeSlots: 4, memory: { allocatableMb: 13_000, committedMb: 0, bootMb: 12_288, readyMb: 2_048 } }));

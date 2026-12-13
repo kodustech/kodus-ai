@@ -8,7 +8,7 @@ import type { HostPool } from '@libs/runtime/fleet/pool';
 import type { KeptBuildHostKey, KeptBuildHostStore } from './kept-build-hosts';
 import { KeptResumeError, type SealCounts } from './setup-host';
 import { templateNameOf } from './template-name';
-import { PROVIDER_BLOCKED_FAILURE, type TemplateStore } from './template-store';
+import { PROVIDER_BLOCKED_FAILURE, PROVIDER_TRANSIENT_FAILURE, type TemplateStore } from './template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template-watchdog';
 
 // The environment template on the image provider (docs/runtime/host-providers.md §8.2): a
@@ -96,7 +96,7 @@ export interface BuildTemplateRequest {
 /** `source`: what the setup host was created from; absent when no host was made (reused, refused, or the boot itself threw). */
 export type BuildTemplateResult =
     | { ok: true; name: string; reused: boolean; source?: TemplateSource; /** true: the template is ready but its build cache was not saved, so a PR build starts cold. */ cacheNotSaved?: true }
-    | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'template_empty' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error' | 'provider_blocked' | 'superseded'; cause?: string; source?: TemplateSource };
+    | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'template_empty' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error' | 'provider_blocked' | 'provider_transient' | 'superseded'; cause?: string; source?: TemplateSource };
 
 /** Why a step threw, safe to log and store: a provider's code, or one of this module's own error words; never a free message. */
 function causeOf(e: unknown): string {
@@ -110,6 +110,9 @@ function causeOf(e: unknown): string {
  * (quota_exceeded) can be a passing limit, such as active sandboxes, and backs off as any failure does.
  */
 const isAccountRefusal = (e: unknown): boolean => e instanceof ProviderError && e.kind === 'unauthorized';
+
+/** The provider asked to try again (`try_again`, a host mesh not ready): nothing the environment did, so the store backs it off minutes. */
+const isProviderTransient = (e: unknown): boolean => e instanceof ProviderError && e.kind === 'transient';
 
 /** Ends the stored failure of a build that started from the previous template: the next attempt starts from the cell base. */
 export const TEMPLATE_SOURCED_FAILURE = '@template';
@@ -205,7 +208,8 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
             await d.store.fail(key, `${WATCHDOG_FAILURE_PREFIX}kept_resume_failed:${e.why}`, hostId);
             d.log?.('template.kept_resume_failed', { environmentId: req.environmentId, poolId: req.poolId, why: e.why });
             result = { ok: false, reason: 'build_error', cause: 'kept_resume_failed', source: 'kept' };
-        } else result = isAccountRefusal(e) ? await fail(PROVIDER_BLOCKED_FAILURE, (e as ProviderError).code) : await fail('build_error', causeOf(e));
+        } else if (isAccountRefusal(e)) result = await fail(PROVIDER_BLOCKED_FAILURE, (e as ProviderError).code);
+        else result = isProviderTransient(e) ? await fail(PROVIDER_TRANSIENT_FAILURE, (e as ProviderError).code) : await fail('build_error', causeOf(e));
     } finally {
         // A good build's host is kept stopped when the pool asks for it; any other host (a failed build, a full pool, a stop that failed) is destroyed.
         const retained = keeping && sealed && result?.ok === true && !!providerId && (await keepHost(providerId));

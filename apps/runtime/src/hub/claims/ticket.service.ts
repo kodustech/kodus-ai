@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 
 import { isolationSatisfies } from '@libs/runtime/contracts/isolation';
+import { servesOrganization } from './claim-scope';
 import { boundKeyOfRunSide } from '@libs/runtime/placement/candidate-pools';
 
 import { type ClaimWorkspace, claimShaOf, runClaimWorkspace, setupClaimWorkspace } from '@libs/runtime/run/run-workspace';
@@ -88,8 +89,7 @@ export class TicketService {
             this.connections.get(cellId) !== conn ||
             session?.sessionEpoch !== conn.sessionEpoch ||
             session.replicaId !== this.opts.replicaId ||
-            (session.owner === 'customer' &&
-                session.orgId !== request.organizationId)
+            !servesOrganization(session, request.organizationId)
         )
             return refused('unavailable');
         const payload = row.payload;
