@@ -136,3 +136,21 @@ describe('browser probes: the closed outcomes (ADR-071)', () => {
         expect(toGateStep({ probe: browserProbe(['pixels']), side: 'base', round: 1, stepId: 's', result: { ...browserResult(), vmHealth: 'ok' } }).expectedHolds).toBe(true);
     });
 });
+
+describe('the exited service a round names', () => {
+    const services = [
+        { name: 'redis', state: 'exited', exitCode: 1, logTail: ['bye'] },
+        { name: 'web', state: 'exited', exitCode: 1, logTail: ['TypeError'] },
+    ];
+    const lost = { code: 'vm_unhealthy' as const, stepId: 's1', vmHealth: 'unreachable' as const, services };
+
+    it('names the service the probe calls, marked public, when it is among the exited ones', () => {
+        const step = toGateStep({ probe: httpProbe(['status']), side: 'pr', round: 1, stepId: 's1', result: lost, publicService: 'web' });
+        expect(step.exited).toEqual({ name: 'web', exitCode: 1, logTail: ['TypeError'], public: true });
+    });
+
+    it('names the first one, never marked public, when the probed service did not exit or is unknown', () => {
+        expect(toGateStep({ probe: httpProbe(['status']), side: 'pr', round: 1, stepId: 's1', result: lost, publicService: 'api' }).exited).toEqual({ name: 'redis', exitCode: 1, logTail: ['bye'] });
+        expect(toGateStep({ probe: httpProbe(['status']), side: 'pr', round: 1, stepId: 's1', result: lost }).exited).toEqual({ name: 'redis', exitCode: 1, logTail: ['bye'] });
+    });
+});

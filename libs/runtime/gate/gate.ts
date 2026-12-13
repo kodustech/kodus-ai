@@ -46,7 +46,7 @@ export interface GateStep {
      */
     given?: string;
     /** A service the cell found exited when this round got no answer (name, exit code, end of its already redacted log). */
-    exited?: { name: string; exitCode: number; logTail: string[] };
+    exited?: { name: string; exitCode: number; logTail: string[]; /** It is the service the probe calls (the ready check's), not a sidecar. */ public?: boolean };
     /** A browser round the cell could not play, and why (a closed category the cell named, never the page's URL). Shown only: no verdict reads it. */
     browserRefusal?: BrowserRefusal;
     /** The round got past its machine.reset: a round whose reset failed never asked whether the app answered. */

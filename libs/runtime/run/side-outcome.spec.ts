@@ -116,13 +116,13 @@ describe('proveSideFromSteps', () => {
     });
 
     it("an app that exits on its own with an error code in every round is proved crashed (QA 2026-12-13: exit 1 after GET /orders)", () => {
-        const crash = { name: 'app', exitCode: 1, logTail: ['error: column qty does not exist'] };
+        const crash = { name: 'app', exitCode: 1, logTail: ['error: column qty does not exist'], public: true };
         const prSteps = [step('pr', 1, {}, { vmHealth: 'unreachable', exited: crash }), step('pr', 2, {}, { vmHealth: 'unreachable', exited: crash })];
         expect(proveSideFromSteps('pr', [step('base', 1, { status: '200' }), ...prSteps], claim, IMAGE)).toEqual({ proved: true, proof: { side: 'pr', kind: 'app_crashed', claimId: 'claim-1', imageId: IMAGE, rounds: 2, healthyRounds: 0 } });
     });
 
     it('a kill signal (137, 143), an OOM, or a round with no exit read is never proved crashed: the host may have done it', () => {
-        const exit = (exitCode: number) => ({ name: 'app', exitCode, logTail: [] });
+        const exit = (exitCode: number) => ({ name: 'app', exitCode, logTail: [], public: true });
         for (const code of [137, 143, 0, 255]) {
             expect(proveSideFromSteps('pr', [step('pr', 1, {}, { vmHealth: 'unreachable', exited: exit(code) }), step('pr', 2, {}, { vmHealth: 'unreachable', exited: exit(code) })], claim, IMAGE)).toEqual(unproved('machine_lost', 'app_exited'));
         }
@@ -131,14 +131,20 @@ describe('proveSideFromSteps', () => {
         expect(proveSideFromSteps('pr', [step('pr', 1, {}, { vmHealth: 'unreachable', exited: exit(1) }), step('pr', 2, {}, { vmHealth: 'unreachable' })], claim, IMAGE)).toEqual(unproved('machine_lost', 'app_exited'));
     });
 
+    it("a sidecar that exits in every round is never the app's crash", () => {
+        const sidecar = { name: 'redis', exitCode: 1, logTail: [] };
+        const steps = [step('pr', 1, {}, { vmHealth: 'unreachable', exited: sidecar }), step('pr', 2, {}, { vmHealth: 'unreachable', exited: sidecar })];
+        expect(proveSideFromSteps('pr', steps, claim, IMAGE)).toEqual(unproved('machine_lost', 'app_exited'));
+    });
+
     it('an app the ready check found dead before the probe was sent is never proved crashed by the request', () => {
-        const crash = { name: 'app', exitCode: 1, logTail: [] };
+        const crash = { name: 'app', exitCode: 1, logTail: [], public: true };
         const steps = [step('pr', 1, {}, { vmHealth: 'unreachable', exited: crash }), step('pr', 2, {}, { transport: 'lost', exited: crash, exitedBeforeProbe: true })];
         expect(proveSideFromSteps('pr', steps, claim, IMAGE)).toEqual(unproved('machine_lost', 'app_exited'));
     });
 
     it('a crashed round that names another image than the pinned one is not proved', () => {
-        const crash = { name: 'app', exitCode: 1, logTail: [] };
+        const crash = { name: 'app', exitCode: 1, logTail: [], public: true };
         const steps = [step('pr', 1, {}, { vmHealth: 'unreachable', exited: crash }), step('pr', 2, {}, { vmHealth: 'unreachable', exited: crash, imageId: 'sha256:other' })];
         expect(proveSideFromSteps('pr', steps, claim, IMAGE)).toEqual(unproved('image_mismatch', 'image_not_pinned'));
     });
@@ -378,7 +384,7 @@ describe('the positive corpus: what the gate decides on real steps is sealed wit
     });
 
     it("a PR whose app exits with an error in every round, while main answers, stays a regression", () => {
-        const crash = { name: 'app', exitCode: 1, logTail: [] };
+        const crash = { name: 'app', exitCode: 1, logTail: [], public: true };
         const steps = [step('base', 1, { status: '200' }), step('base', 2, { status: '200' }), step('pr', 1, {}, { vmHealth: 'unreachable', exited: crash }), step('pr', 2, {}, { vmHealth: 'unreachable', exited: crash })];
         const sealed = seal(steps, gate);
         expect([sealed.verdict, sealed.findingKind]).toEqual(['finding', 'pr_destabilizes_machine']);

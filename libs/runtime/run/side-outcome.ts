@@ -118,10 +118,11 @@ export function pairAllows(cls: PairClass, verdict: Verdict): boolean {
 
 /**
  * A round whose app the cell read as exited by itself with an application error code, the machine not out of memory, after
- * the probe was sent: an app the ready check already found dead (exitedBeforeProbe) never got this request.
+ * the probe was sent: an app the ready check already found dead (exitedBeforeProbe) never got this request, and a sidecar's
+ * exit (not the service the probe calls) is never the app's.
  */
 const crashedOnItsOwn = (s: GateStep) =>
-    !!s.exited && s.exited.exitCode >= 1 && s.exited.exitCode <= 125 && s.vmHealth !== 'oom' && !s.timedOut && !s.exitedBeforeProbe;
+    !!s.exited && s.exited.public === true && s.exited.exitCode >= 1 && s.exited.exitCode <= 125 && s.vmHealth !== 'oom' && !s.timedOut && !s.exitedBeforeProbe;
 
 /**
  * One side of a probe from the observer's steps. `steps` are the probe's steps of both sides (the pin of `latest` is the first
