@@ -282,6 +282,32 @@ describe('AutomationExecutionRepository.update (#47)', () => {
         expect(updated?.status).toBe(AutomationStatus.IN_PROGRESS);
     });
 
+    it('guards terminal status updates against overwriting an already-terminal row', async () => {
+        const update = jest.fn().mockResolvedValue({ affected: 0 });
+        const findOne = jest.fn();
+        const repo = new AutomationExecutionRepository({
+            update,
+            findOne,
+        } as any);
+
+        const updated = await repo.update(
+            { uuid: 'exec-1' },
+            { status: AutomationStatus.SUCCESS },
+        );
+
+        expect(update).toHaveBeenCalledWith(
+            expect.objectContaining({
+                uuid: 'exec-1',
+                status: expect.objectContaining({
+                    _type: 'not',
+                }),
+            }),
+            { status: AutomationStatus.SUCCESS },
+        );
+        expect(findOne).not.toHaveBeenCalled();
+        expect(updated).toBeNull();
+    });
+
     it('uses UPDATE RETURNING for non-uuid filters so it reloads the exact updated row', async () => {
         const qb = {
             update: jest.fn().mockReturnThis(),

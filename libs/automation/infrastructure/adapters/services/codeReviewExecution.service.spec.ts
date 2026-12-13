@@ -452,4 +452,55 @@ describe('AutomationExecutionService — updateCodeReview guards finished parent
 
         expect(order).toEqual(['sweep', 'emit']);
     });
+
+    it('uses conditional status filter on orphan child compensation and preserves concurrent terminal child status (#47)', async () => {
+        const repo = {
+            update: jest.fn().mockResolvedValue({
+                uuid: 'exec-race-3',
+                status: AutomationStatus.PENDING,
+            }),
+            findById: jest.fn().mockResolvedValue({
+                uuid: 'exec-race-3',
+                status: AutomationStatus.ERROR,
+                errorMessage: 'Watchdog timeout',
+            }),
+        };
+        const codeReviewExecutionService = {
+            create: jest.fn().mockResolvedValue({
+                uuid: 'orphan-pending-1',
+                status: AutomationStatus.PENDING,
+            }),
+            update: jest.fn().mockResolvedValue(null),
+            findOne: jest.fn().mockResolvedValue({
+                uuid: 'orphan-pending-1',
+                status: AutomationStatus.SUCCESS,
+            }),
+        };
+        const eventEmitter = { emit: jest.fn() };
+        const service = new AutomationExecutionService(
+            repo as any,
+            codeReviewExecutionService as any,
+            eventEmitter as any,
+        );
+
+        const result = await service.updateCodeReview(
+            { uuid: 'exec-race-3' },
+            { status: AutomationStatus.PENDING },
+            'Queued',
+            'AgentReview::generalist',
+        );
+
+        expect(codeReviewExecutionService.update).toHaveBeenCalledWith(
+            { uuid: 'orphan-pending-1', status: AutomationStatus.PENDING },
+            expect.objectContaining({
+                status: AutomationStatus.ERROR,
+                finishedAt: expect.any(Date),
+            }),
+        );
+        expect(codeReviewExecutionService.findOne).toHaveBeenCalledWith({
+            uuid: 'orphan-pending-1',
+        });
+        expect(result).toBeNull();
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
 });

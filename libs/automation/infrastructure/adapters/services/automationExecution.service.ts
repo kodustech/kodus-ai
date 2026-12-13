@@ -422,13 +422,16 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                             typeof this.codeReviewExecutionService.update ===
                             'function'
                         ) {
-                            // Only close if the child is still IN_PROGRESS so a
-                            // concurrent terminal child update is not clobbered.
+                            // Only close if the child is still in its initial
+                            // non-terminal status so a concurrent terminal
+                            // child update is not clobbered.
                             const closed =
                                 await this.codeReviewExecutionService.update(
                                     {
                                         uuid: stageLog.uuid,
-                                        status: AutomationStatus.IN_PROGRESS,
+                                        status:
+                                            stageLog.status ??
+                                            automationExecution.status,
                                     } as any,
                                     compensationData,
                                 );
