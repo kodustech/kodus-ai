@@ -1,5 +1,8 @@
 import { RUN_BUDGET_MS } from '@libs/code-review/application/use-cases/codeReviewFeedback/get-reactions.use-case';
-import { ReactionSyncDeadlineError } from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
+import {
+    ReactionSyncDeadlineError,
+    ReactionSyncAbortedError,
+} from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import {
     RabbitSubscribe,
     MessageHandlerErrorBehavior,
@@ -144,7 +147,8 @@ export class CodeReviewFeedbackConsumer {
                         // The retry publisher forwards the raw AMQP content.
                         // Only narrow it after partial results were persisted.
                         if (
-                            error instanceof ReactionSyncDeadlineError &&
+                            (error instanceof ReactionSyncDeadlineError ||
+                                error instanceof ReactionSyncAbortedError) &&
                             amqpMsg &&
                             error.unreadRefs.length &&
                             error.unreadRefs.every(

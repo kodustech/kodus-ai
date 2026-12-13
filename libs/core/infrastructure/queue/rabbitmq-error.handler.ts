@@ -145,7 +145,11 @@ export class RabbitMQErrorHandler implements OnModuleInit {
                     msg,
                     headers,
                     baseExchange,
-                    pickRetryBucket(this.retryDelayMs),
+                    pickRetryBucket(
+                        isRateLimitError(error.cause)
+                            ? this.computeRateLimitedDelay(error.cause.resetAt)
+                            : this.retryDelayMs,
+                    ),
                 );
             } else if (
                 retryCount < this.maxRetriesConsumer &&

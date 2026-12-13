@@ -752,6 +752,12 @@ describe('GetReactionsUseCase', () => {
                 expect(error).toBeInstanceOf(ReactionSyncAbortedError);
                 expect(error.resetAt).toEqual(latestReset);
                 expect(error.partialReactions).toHaveLength(reads - 3);
+                expect(error.batchSize).toBe(60);
+                expect(error.unreadRefs).toStrictEqual(
+                    refs.filter(
+                        (ref) => ref.number > reads || ref.number % every === 0,
+                    ),
+                );
                 expect(calls).toBe(reads);
                 expect(lookup).toHaveBeenCalledTimes(reads / perRepo);
             },

@@ -244,9 +244,9 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
         });
 
         it('should keep the abort classification when persisting the partials fails', async () => {
-            getReactionsUseCase.execute.mockRejectedValue(
-                abortedError([collectedReaction()]),
-            );
+            const abort = abortedError([collectedReaction()]);
+            abort.unreadRefs = [{ repositoryId: 'repo', number: 42 }];
+            getReactionsUseCase.execute.mockRejectedValue(abort);
             codeReviewFeedbackService.bulkUpsertReactions.mockRejectedValue(
                 new Error('Database write failed'),
             );
@@ -257,6 +257,7 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
             // backoff curve — that would retry into an exhausted bucket
             expect(error).toBeInstanceOf(ReactionSyncAbortedError);
             expect(isRateLimitError(error)).toBe(true);
+            expect(error.unreadRefs).toStrictEqual([]);
         });
 
         it('should keep the rate-limit classification so the consumer reschedules', async () => {

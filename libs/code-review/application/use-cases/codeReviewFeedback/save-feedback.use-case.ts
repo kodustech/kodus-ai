@@ -145,6 +145,8 @@ export class SaveCodeReviewFeedbackUseCase implements IUseCase {
                                 attempted: changedReactions.length,
                             },
                         });
+                        // A failed write must replay the original payload.
+                        abortedError.unreadRefs = [];
                         throw abortedError;
                     }
 

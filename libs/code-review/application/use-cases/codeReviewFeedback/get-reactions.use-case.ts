@@ -96,7 +96,10 @@ export class GetReactionsUseCase implements IUseCase {
             Array.from(numbers, (number) => ({ repositoryId, number })),
         ).flat();
         // A provider's rate window spans all repository batches in this run.
-        const breaker = { failures: 0, resetAt: undefined as Date | undefined };
+        const breaker = {
+            throttled: new Set<IPullRequestWithDeliveredSuggestions>(),
+            resetAt: undefined as Date | undefined,
+        };
         const collected: ICollectedReaction[] = [];
         const failed: typeof pending = [];
         let lookupError: unknown;
@@ -183,6 +186,12 @@ export class GetReactionsUseCase implements IUseCase {
                 }
                 if (error instanceof ReactionSyncAbortedError) {
                     error.partialReactions.unshift(...collected);
+                    error.unreadRefs = [
+                        ...failed,
+                        ...error.unreadRefs,
+                        ...pending.slice(offset),
+                    ];
+                    error.batchSize = pending.length || error.batchSize;
                 }
                 throw error;
             }
@@ -202,11 +211,14 @@ export class GetReactionsUseCase implements IUseCase {
         pullRequests: IPullRequestWithDeliveredSuggestions[],
         organizationAndTeamData: OrganizationAndTeamData,
         deadline: number,
-        breaker: { failures: number; resetAt?: Date },
+        breaker: {
+            throttled: Set<IPullRequestWithDeliveredSuggestions>;
+            resetAt?: Date;
+        },
     ): Promise<ICollectedReaction[]> {
         const limit = pLimit(PR_CONCURRENCY);
         const isAborted = () =>
-            breaker.failures >= RATE_LIMIT_FAILURES_BEFORE_ABORT;
+            breaker.throttled.size >= RATE_LIMIT_FAILURES_BEFORE_ABORT;
 
         const unread = new Set<IPullRequestWithDeliveredSuggestions>();
         const withinBudget = async <T>(
@@ -427,7 +439,7 @@ export class GetReactionsUseCase implements IUseCase {
                         .filter((reaction) => reaction !== null);
                 } catch (error) {
                     if (isRateLimitError(error)) {
-                        breaker.failures++;
+                        breaker.throttled.add(original);
                         if (
                             !breaker.resetAt ||
                             error.resetAt > breaker.resetAt
@@ -446,7 +458,7 @@ export class GetReactionsUseCase implements IUseCase {
                                 teamId: organizationAndTeamData.teamId,
                                 prNumber: pr.number,
                                 repository: pr?.repository?.name,
-                                rateLimitFailures: breaker.failures,
+                                rateLimitFailures: breaker.throttled.size,
                                 failuresBeforeAbort:
                                     RATE_LIMIT_FAILURES_BEFORE_ABORT,
                                 aborted: isAborted(),
@@ -475,6 +487,7 @@ export class GetReactionsUseCase implements IUseCase {
 
             return limit(async (): Promise<ICollectedReaction[]> => {
                 if (isAborted()) {
+                    unread.add(original);
                     return [];
                 }
 
@@ -503,7 +516,9 @@ export class GetReactionsUseCase implements IUseCase {
                     { ...original, suggestions: inline },
                     false,
                 );
-                if (!isAborted()) {
+                if (isAborted()) {
+                    if (summaries.length) unread.add(original);
+                } else {
                     results.push(
                         ...(await readBatch(
                             { ...original, suggestions: summaries },
@@ -531,7 +546,7 @@ export class GetReactionsUseCase implements IUseCase {
                 metadata: {
                     organizationId: organizationAndTeamData.organizationId,
                     teamId: organizationAndTeamData.teamId,
-                    rateLimitFailures: breaker.failures,
+                    rateLimitFailures: breaker.throttled.size,
                     totalPRs: pullRequests.length,
                     prsCompleted: reactionsResults.filter(
                         (result) => result.length > 0,
@@ -541,17 +556,26 @@ export class GetReactionsUseCase implements IUseCase {
                 },
             });
 
-            throw new ReactionSyncAbortedError({
+            const abort = new ReactionSyncAbortedError({
                 // The adapter derives this from the provider's rate-limit
                 // window; the handler adds its own safety buffer on top.
                 resetAt: abortResetAt,
-                message: `Reaction sync aborted after ${breaker.failures} rate-limited PRs`,
+                message: `Reaction sync aborted after ${breaker.throttled.size} rate-limited PRs`,
                 partialReactions: flattenedReactions,
                 context: {
                     organizationId: organizationAndTeamData.organizationId,
                     teamId: organizationAndTeamData.teamId,
                 },
             });
+            abort.unreadRefs = Array.from(
+                new Set([...breaker.throttled, ...unread]),
+                (pr) => ({
+                    repositoryId: String(pr.repository?.id ?? ''),
+                    number: pr.number,
+                }),
+            );
+            abort.batchSize = pullRequests.length;
+            throw abort;
         }
 
         if (unread.size > 0) {

@@ -13,6 +13,8 @@ import { ICollectedReaction } from '../interfaces/codeReviewFeedback.interface';
  */
 export class ReactionSyncAbortedError extends RateLimitError {
     readonly partialReactions: ICollectedReaction[];
+    unreadRefs: Array<{ repositoryId: string; number: number }> = [];
+    batchSize = 0;
 
     constructor(params: {
         resetAt: Date;
