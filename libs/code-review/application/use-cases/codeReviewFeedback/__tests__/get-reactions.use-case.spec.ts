@@ -1041,7 +1041,21 @@ describe('GetReactionsUseCase', () => {
                 .mockResolvedValueOnce([
                     createSamplePullRequestWithSuggestions(),
                 ])
-                .mockRejectedValueOnce(cause);
+                .mockRejectedValueOnce(cause)
+                .mockResolvedValueOnce([
+                    createSamplePullRequestWithSuggestions({
+                        _id: 'other',
+                        repository: { id: 'c', name: 'third' },
+                        suggestions: [
+                            {
+                                ...createSamplePullRequestWithSuggestions()
+                                    .suggestions[0],
+                                id: 'third-suggestion',
+                            },
+                        ],
+                    }),
+                ])
+                .mockResolvedValueOnce([]);
             codeManagementService.getPullRequestReviewComment.mockResolvedValue(
                 [createSampleComment({ id: 100 })],
             );
@@ -1052,18 +1066,17 @@ describe('GetReactionsUseCase', () => {
                 .execute(orgAndTeam, [42], refs)
                 .catch((error) => error);
             expect(lookup.mock.calls.map((call) => call[3])).toStrictEqual([
-                refs.slice(0, 3),
-                refs.slice(3),
+                ...refs.map((ref) => [ref]),
             ]);
             expect(failure).toBeInstanceOf(ReactionSyncDeadlineError);
             expect(failure.cause).toBe(cause);
             expect(failure.batchSize).toBe(4);
-            expect(failure.unreadRefs).toStrictEqual(refs.slice(3));
+            expect(failure.unreadRefs).toStrictEqual([refs[1]]);
             expect(
                 failure.partialReactions.map(
                     (r: { suggestionId: string }) => r.suggestionId,
                 ),
-            ).toStrictEqual(['suggestion-001']);
+            ).toStrictEqual(['suggestion-001', 'third-suggestion']);
         });
 
         it('aborts a stalled aggregate and keeps its entire batch for retry', async () => {

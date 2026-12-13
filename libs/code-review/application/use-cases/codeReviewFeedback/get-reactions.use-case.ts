@@ -96,59 +96,67 @@ export class GetReactionsUseCase implements IUseCase {
             Array.from(numbers, (number) => ({ repositoryId, number })),
         ).flat();
         const collected: ICollectedReaction[] = [];
+        const failed: typeof pending = [];
+        let lookupError: unknown;
         let offset = 0;
         do {
-            // Group small projects for concurrent provider reads. At most
-            // three sequential Mongo reads (50s default cap each) per batch.
-            let end = offset;
-            let repositories = 0;
-            while (end < pending.length && end - offset < 50) {
-                if (
-                    end === offset ||
-                    pending[end].repositoryId !== pending[end - 1].repositoryId
-                ) {
-                    if (repositories === 3) break;
-                    repositories++;
+            const pullRequests: IPullRequestWithDeliveredSuggestions[] = [];
+            const limit = Math.min(offset + 50, pending.length);
+            // One aggregate per repository isolates failures. Pool successful
+            // results for concurrent provider reads every three lookups.
+            for (let i = 0; i < 3; i++) {
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) {
+                    throw new ReactionSyncDeadlineError(
+                        collected,
+                        [
+                            ...failed,
+                            ...pullRequests.map((pr) => ({
+                                repositoryId: String(pr.repository?.id ?? ''),
+                                number: pr.number,
+                            })),
+                            ...pending.slice(offset),
+                        ],
+                        pending.length,
+                    );
                 }
-                end++;
-            }
-            const refs = pending.length
-                ? pending.slice(offset, end)
-                : undefined;
-            const remaining = deadline - Date.now();
-            const unfinished = (cause?: unknown) =>
-                new ReactionSyncDeadlineError(
-                    collected,
-                    pending.slice(offset),
-                    pending.length,
-                    cause,
-                );
-            if (remaining <= 0) {
-                throw unfinished();
-            }
-            const signal = AbortSignal.timeout(remaining);
-            let pullRequests: IPullRequestWithDeliveredSuggestions[];
-            try {
-                pullRequests = await raceWithAbortSignal(
-                    this.pullRequestService.findPullRequestsWithDeliveredSuggestions(
-                        organizationAndTeamData.organizationId,
-                        refs
-                            ? refs.map((ref) => ref.number)
-                            : automationExecutionsPRs,
-                        [PullRequestState.MERGED, PullRequestState.CLOSED],
-                        refs,
-                        true,
+                let end = offset;
+                while (
+                    end < limit &&
+                    pending[end].repositoryId === pending[offset].repositoryId
+                )
+                    end++;
+                const refs = pending.length
+                    ? pending.slice(offset, end)
+                    : undefined;
+                const signal = AbortSignal.timeout(remaining);
+                try {
+                    const result = await raceWithAbortSignal(
+                        this.pullRequestService.findPullRequestsWithDeliveredSuggestions(
+                            organizationAndTeamData.organizationId,
+                            refs
+                                ? refs.map((ref) => ref.number)
+                                : automationExecutionsPRs,
+                            [PullRequestState.MERGED, PullRequestState.CLOSED],
+                            refs,
+                            true,
+                            signal,
+                        ),
                         signal,
-                    ),
-                    signal,
-                );
-            } catch (error) {
-                if (signal.aborted) throw unfinished();
-                // A failed first lookup has no progress to checkpoint.
-                if (!offset) throw error;
-                throw unfinished(error);
+                    );
+                    if (result?.length) pullRequests.push(...result);
+                } catch (error) {
+                    if (!refs) {
+                        if (signal.aborted)
+                            throw new ReactionSyncDeadlineError(collected);
+                        throw error;
+                    }
+                    failed.push(...refs);
+                    if (!signal.aborted) lookupError ??= error;
+                }
+                offset = end;
+                if (offset >= limit) break;
             }
-            offset = end;
             if (!pullRequests?.length) continue;
             try {
                 collected.push(
@@ -162,7 +170,11 @@ export class GetReactionsUseCase implements IUseCase {
                 if (error instanceof ReactionSyncDeadlineError) {
                     throw new ReactionSyncDeadlineError(
                         [...collected, ...error.partialReactions],
-                        [...error.unreadRefs, ...pending.slice(offset)],
+                        [
+                            ...failed,
+                            ...error.unreadRefs,
+                            ...pending.slice(offset),
+                        ],
                         pending.length || error.batchSize,
                     );
                 }
@@ -172,6 +184,14 @@ export class GetReactionsUseCase implements IUseCase {
                 throw error;
             }
         } while (offset < pending.length);
+        if (failed.length) {
+            throw new ReactionSyncDeadlineError(
+                collected,
+                failed,
+                pending.length,
+                lookupError,
+            );
+        }
         return collected;
     }
 
