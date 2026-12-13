@@ -1,3 +1,4 @@
+import { RabbitMQErrorHandler } from '../../rabbitmq-error.handler';
 import { ReactionSyncDeadlineError } from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import { CodeReviewFeedbackConsumer } from './codeReviewFeedback.consumer';
 
@@ -28,4 +29,74 @@ it('republishes only unfinished repository/PR pairs after a deadline', async () 
             pullRequestRefs: refs,
         },
     });
+});
+
+it('resumes sixty PRs across six budgets but dead-letters consecutive stalls', async () => {
+    const publish = jest.fn().mockResolvedValue(undefined);
+    const handler = new RabbitMQErrorHandler(
+        { publish } as any,
+        {
+            get: (key: string) => (key.endsWith('MAX_RETRIES') ? 3 : 1000),
+        } as any,
+    );
+    const channel = { ack: jest.fn(), nack: jest.fn() };
+    const refs = Array.from({ length: 60 }, (_, i) => ({
+        repositoryId: 'repo',
+        number: i + 1,
+    }));
+    const execute = jest.fn();
+    const consumer = new CodeReviewFeedbackConsumer(
+        { execute } as any,
+        {
+            runInSpan: (_: string, run: Function) =>
+                run({ setAttributes: jest.fn() }),
+        } as any,
+    );
+    const raw: any = {
+        properties: { headers: { 'x-retry-count': 3 }, messageId: 'sync' },
+        fields: {
+            exchange: 'orchestrator.exchange',
+            routingKey: 'codeReviewFeedback.syncCodeReviewReactions',
+        },
+        content: Buffer.from(
+            JSON.stringify({
+                payload: {
+                    teamId: 'team',
+                    automationExecutionsPRs: refs.map((r) => r.number),
+                },
+            }),
+        ),
+    };
+    const attempt = async (offset: number, completed: number) => {
+        const unread = refs.slice(offset + completed);
+        execute.mockRejectedValueOnce(
+            new ReactionSyncDeadlineError([], unread, refs.length - offset),
+        );
+        const error = await consumer
+            .handleSyncCodeReviewReactions(
+                JSON.parse(raw.content.toString()),
+                raw,
+            )
+            .catch((err) => err);
+        await handler.handle(channel, raw, error);
+        const [exchange, , content, properties] = publish.mock.calls.at(-1)!;
+        raw.content = content;
+        raw.properties = properties;
+        return exchange;
+    };
+    for (let offset = 0; offset < 50; offset += 10) {
+        expect(await attempt(offset, 10)).not.toBe('orchestrator.exchange.dlx');
+        expect(raw.properties.headers['x-retry-count']).toBe(0);
+        expect(
+            JSON.parse(raw.content.toString()).payload.pullRequestRefs,
+        ).toEqual(refs.slice(offset + 10));
+    }
+    const finalBatch = JSON.parse(raw.content.toString());
+    await consumer.handleSyncCodeReviewReactions(finalBatch, raw);
+    expect(execute).toHaveBeenLastCalledWith(finalBatch.payload);
+    for (let retry = 1; retry <= 3; retry++) {
+        await attempt(50, 0);
+        expect(raw.properties.headers['x-retry-count']).toBe(retry);
+    }
+    expect(await attempt(50, 0)).toBe('orchestrator.exchange.dlx');
 });

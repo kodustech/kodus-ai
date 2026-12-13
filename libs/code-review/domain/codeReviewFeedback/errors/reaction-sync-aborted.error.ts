@@ -30,7 +30,7 @@ export class ReactionSyncAbortedError extends RateLimitError {
     }
 }
 
-/** The normal queue retry policy applies. No provider reset was reported. */
+/** A deadline can leave a smaller batch to resume after persistence. */
 export class ReactionSyncDeadlineError extends Error {
     constructor(
         readonly partialReactions: ICollectedReaction[],
@@ -38,6 +38,7 @@ export class ReactionSyncDeadlineError extends Error {
             repositoryId: string;
             number: number;
         }> = [],
+        readonly batchSize = unreadRefs.length,
     ) {
         super('Reaction sync timed out before all comments could be read');
         this.name = 'ReactionSyncDeadlineError';

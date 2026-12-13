@@ -1058,6 +1058,7 @@ describe('GetReactionsUseCase', () => {
                     )
                     .catch((e) => e);
                 expect(error).toBeInstanceOf(ReactionSyncDeadlineError);
+                expect(error.batchSize).toBe(prs.length);
                 expect(
                     (error as ReactionSyncDeadlineError).unreadRefs
                         .map((ref) => ref.number)

@@ -46,6 +46,13 @@ const DEFAULT_RETRY_DELAY_MS = 1000;
 const RATE_LIMITED_SAFETY_BUFFER_MS = 5 * 60 * 1000;
 const RATE_LIMITED_MAX_DELAY_MS = 60 * 60 * 1000;
 
+/** Only for persisted progress with a strictly smaller remaining batch. */
+export class QueueContinuation extends Error {
+    constructor(cause: Error) {
+        super('Resume unfinished batch', { cause });
+    }
+}
+
 /**
  * Handles RabbitMQ consumer errors with retry logic and DLQ support.
  *
@@ -129,6 +136,17 @@ export class RabbitMQErrorHandler implements OnModuleInit {
                 isRetryTarget(baseExchange)
             ) {
                 await this.requeueHeldClaim(msg, headers, error, baseExchange);
+            } else if (
+                error instanceof QueueContinuation &&
+                isRetryTarget(baseExchange)
+            ) {
+                headers[this.RETRY_COUNT_HEADER] = 0;
+                await this.publishToWaitQueue(
+                    msg,
+                    headers,
+                    baseExchange,
+                    pickRetryBucket(this.retryDelayMs),
+                );
             } else if (
                 retryCount < this.maxRetriesConsumer &&
                 isRetryTarget(baseExchange)

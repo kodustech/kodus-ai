@@ -471,6 +471,7 @@ export class GetReactionsUseCase implements IUseCase {
                     repositoryId: String(pr.repository?.id ?? ''),
                     number: pr.number,
                 })),
+                pullRequests.length,
             );
         }
 
