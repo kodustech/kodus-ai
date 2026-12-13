@@ -201,6 +201,17 @@ describe('StartSecurityScanUseCase — running again continues', () => {
         );
     });
 
+    it("asks for the platform of the repository's own Git connection", async () => {
+        const { start, codeManagement } = useCaseWith(null);
+
+        await start();
+
+        expect(codeManagement.findTypeIntegration).toHaveBeenCalledWith(
+            { organizationId: 'org-1', teamId: 't' },
+            expect.objectContaining({ id: 'repo-1', name: 'shop' }),
+        );
+    });
+
     it("looks for the repository's active and last scan by its platform and id", async () => {
         const { scans, start } = useCaseWith(null);
 
@@ -211,24 +222,6 @@ describe('StartSecurityScanUseCase — running again continues', () => {
         const key = { platform: 'GITHUB', host: 'github.com', id: 'repo-1' };
         expect(scans.findActive).toHaveBeenCalledWith('org-1', key);
         expect(scans.findLatest).toHaveBeenCalledWith('org-1', key);
-    });
-
-    it.each([
-        { platform: 'GITLAB', host: 'github.com' },
-        { platform: 'GITHUB', host: 'github.example.com' },
-    ])('never starts a scheduled scan on $platform at $host', async (scope) => {
-        const { scans, start, jobQueue, codeManagement } = useCaseWith(null);
-
-        await expect(
-            start({
-                scheduleId: 'sch-1',
-                expectedRepository: { ...scope, id: 'repo-1' },
-            }),
-        ).rejects.toThrow('The scheduled repository no longer matches');
-
-        expect(codeManagement.getDefaultBranch).not.toHaveBeenCalled();
-        expect(scans.create).not.toHaveBeenCalled();
-        expect(jobQueue.enqueue).not.toHaveBeenCalled();
     });
 
     it('scans the branch the provider serves as default now, not the one stored when the repository was connected', async () => {

@@ -39,6 +39,8 @@ import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { extractRejectionMessage } from "src/core/utils/extract-error-message";
 import { hasPermission } from "src/core/utils/permission-map";
 
+import { IncludeLinkedRepositories } from "../../../deep-scan/_components/include-linked-repositories";
+import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
 import { useScanModels } from "../../../deep-scan/_components/use-scan-models";
 import {
     formatTokenCount,
@@ -105,6 +107,8 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
 
     const [repositoryId, setRepositoryId] = useState("");
     const [mode, setMode] = useState<SecurityScanMode>("incremental");
+    const [includeLinkedRepositories, setIncludeLinkedRepositories] =
+        useState(false);
     const [modelId, setModelId] = useState(ROUTING_MODEL);
     const scanModels = useScanModels();
     const [limitBy, setLimitBy] = useState<LimitBy>("usd");
@@ -140,6 +144,7 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                 teamId,
                 repositoryId,
                 mode,
+                includeLinkedRepositories,
                 ...(modelId === ROUTING_MODEL ? {} : { modelId }),
                 ...(limitValue === undefined
                     ? {}
@@ -211,32 +216,22 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                             Repository
                         </FormControl.Label>
                         <FormControl.Input>
-                            <Select
+                            <RepositoryCombobox
+                                id="security-scan-repository"
+                                options={repositories.map((repo) => ({
+                                    id: String(repo.id),
+                                    fullName: `${repo.organizationName}/${repo.name}`,
+                                }))}
                                 value={repositoryId}
                                 disabled={submitting}
-                                onValueChange={(v) => {
+                                loading={isLoadingRepositories}
+                                placeholder="Choose a repository"
+                                className="w-full"
+                                onChange={(v) => {
                                     setRepositoryId(v);
                                     setApiError(undefined);
-                                }}>
-                                <SelectTrigger
-                                    id="security-scan-repository"
-                                    size="md"
-                                    loading={isLoadingRepositories}>
-                                    <SelectValue placeholder="Choose a repository" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    {repositories.map((repo) => (
-                                        <SelectItem
-                                            key={repo.id}
-                                            value={String(repo.id)}>
-                                            <span className="text-text-secondary">
-                                                {repo.organizationName}/
-                                            </span>
-                                            {repo.name}
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
+                                }}
+                            />
                         </FormControl.Input>
                         {!isLoadingRepositories &&
                             repositories.length === 0 && (
@@ -245,6 +240,12 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                                 </FormControl.Helper>
                             )}
                     </FormControl.Root>
+
+                    <IncludeLinkedRepositories
+                        checked={includeLinkedRepositories}
+                        disabled={submitting}
+                        onChange={setIncludeLinkedRepositories}
+                    />
 
                     <FormControl.Root>
                         <FormControl.Label htmlFor="security-scan-mode">

@@ -1,7 +1,19 @@
+import {
+    COMMIT_SHA_PATTERN,
+    RepositoryDownloadTokenError,
+} from '../github/repository-download-token';
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
+import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import { assertGitServerUrlAllowed } from '../git-server-url.guard';
-import { integrationRequestGuard } from '@libs/llm/gateway-address-guard';
+import {
+    integrationGuardedFetch,
+    integrationRequestGuard,
+} from '@libs/llm/gateway-address-guard';
 import {
     isFileMatchingGlob,
     isFileMatchingGlobCaseInsensitive,
@@ -16,6 +28,7 @@ import { v4 } from 'uuid';
 
 import { decrypt, encrypt } from '@libs/common/utils/crypto';
 import {
+    CreateAuthIntegrationResult,
     CreateAuthIntegrationStatus,
     IntegrationCategory,
     IntegrationConfigKey,
@@ -237,7 +250,8 @@ export class BitbucketDataCenterService implements Omit<
         email?: string;
         host?: string;
         authMode?: AuthMode;
-    }): Promise<{ success: boolean; status?: CreateAuthIntegrationStatus }> {
+        newConnection?: boolean;
+    }): Promise<CreateAuthIntegrationResult> {
         const {
             organizationAndTeamData,
             token,
@@ -255,6 +269,7 @@ export class BitbucketDataCenterService implements Omit<
             email,
             host,
         };
+        let integrationId: string | undefined;
 
         try {
             if (!host) {
@@ -321,7 +336,15 @@ export class BitbucketDataCenterService implements Omit<
                 }
             }
 
-            await this.addAccessToken(organizationAndTeamData, authDetails);
+            integrationId = (
+                await this.addAccessToken(
+                    organizationAndTeamData,
+                    authDetails,
+                    {
+                        newConnection: params.newConnection,
+                    },
+                )
+            )?.uuid;
         } catch (err) {
             const linkError = toIntegrationLinkError(
                 err,
@@ -341,7 +364,11 @@ export class BitbucketDataCenterService implements Omit<
             throw linkError;
         }
 
-        return { success: true, status: CreateAuthIntegrationStatus.SUCCESS };
+        return {
+            success: true,
+            status: CreateAuthIntegrationStatus.SUCCESS,
+            integrationId,
+        };
     }
 
     async findOneByOrganizationAndTeamDataAndConfigKey(
@@ -354,6 +381,7 @@ export class BitbucketDataCenterService implements Omit<
             const integration = await this.integrationService.findOne({
                 organization: { uuid: organizationAndTeamData.organizationId },
                 team: { uuid: organizationAndTeamData.teamId },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.BITBUCKET,
             });
 
@@ -403,6 +431,7 @@ export class BitbucketDataCenterService implements Omit<
             const bitbucketOrg = await this.integrationService.findOne({
                 organization: { uuid: organizationAndTeamData.organizationId },
                 team: { uuid: organizationAndTeamData.teamId },
+                ...connectionScope(organizationAndTeamData),
                 status: true,
                 platform: PlatformType.BITBUCKET,
             });
@@ -479,6 +508,7 @@ export class BitbucketDataCenterService implements Omit<
             const integration = await this.integrationService.findOne({
                 organization: { uuid: organizationAndTeamData.organizationId },
                 team: { uuid: organizationAndTeamData.teamId },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.BITBUCKET,
             });
 
@@ -548,14 +578,19 @@ export class BitbucketDataCenterService implements Omit<
     async addAccessToken(
         organizationAndTeamData: OrganizationAndTeamData,
         authDetails: BitbucketAuthDetail,
+        options: { newConnection?: boolean } = {},
     ): Promise<IntegrationEntity> {
         return this.integrationService.saveCodeManagementAuth(
             organizationAndTeamData,
             PlatformType.BITBUCKET,
             authDetails,
-            // A Cloud credential before this one: its repository ids are
-            // Cloud's, and the team must pick this server's.
-            { resetsSelection: (previous) => !isDataCenterAuth(previous) },
+            {
+                // A Cloud credential before this one on the same connection:
+                // its repository ids are Cloud's, and it must pick this
+                // server's.
+                resetsSelection: (previous) => !isDataCenterAuth(previous),
+                newConnection: options.newConnection,
+            },
         );
     }
 
@@ -1013,6 +1048,7 @@ export class BitbucketDataCenterService implements Omit<
                         uuid: organizationAndTeamData.organizationId,
                     },
                     team: { uuid: organizationAndTeamData.teamId },
+                    ...connectionScope(organizationAndTeamData),
                     platform: PlatformType.BITBUCKET,
                 })
             )?.uuid;
@@ -1105,6 +1141,9 @@ export class BitbucketDataCenterService implements Omit<
                         'pr:comment:added',
                         'pr:merged',
                         'pr:declined',
+                        // Kody Runtime: new commits on a PR and default-branch pushes.
+                        'pr:from_ref_updated',
+                        'repo:refs_changed',
                     ],
                 });
 
@@ -1707,6 +1746,7 @@ export class BitbucketDataCenterService implements Omit<
             repository,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         } = params;
         const metadata = {
@@ -1714,6 +1754,7 @@ export class BitbucketDataCenterService implements Omit<
             repositoryId: repository?.id,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         };
 
@@ -1730,10 +1771,13 @@ export class BitbucketDataCenterService implements Omit<
             const axiosClient = this.getAxiosInstance(authDetails);
             const repoPath = `/projects/${repoConfig.workspaceId}/repos/${repoConfig.name}`;
 
-            const prResponse = await axiosClient.get(
-                `${repoPath}/pull-requests/${prNumber}`,
-            );
-            const target = prResponse.data?.toRef?.latestCommit;
+            // The target the review saw, when known: the PR's live one moves
+            // when its target branch is rewritten, as a stacked PR's lower
+            // branch is (#2872).
+            const target =
+                baseSha ||
+                (await axiosClient.get(`${repoPath}/pull-requests/${prNumber}`))
+                    .data?.toRef?.latestCommit;
             if (!target) {
                 throw new Error('PR has no target commit');
             }
@@ -3060,6 +3104,8 @@ export class BitbucketDataCenterService implements Omit<
         prNumber: number;
         commentId: number;
         body: any;
+        /** Throw the failure (with its HTTP status) instead of answering null. */
+        failOnError?: boolean;
     }): Promise<any | null> {
         try {
             const {
@@ -3077,7 +3123,13 @@ export class BitbucketDataCenterService implements Omit<
                 repository.id || repository.name,
             );
 
-            if (!authDetails || !repoConfig) return null;
+            if (!authDetails || !repoConfig) {
+                if (params.failOnError)
+                    throw new Error(
+                        'Bitbucket credentials or repository unavailable',
+                    );
+                return null;
+            }
 
             const axiosClient = this.getAxiosInstance(authDetails);
 
@@ -3103,6 +3155,7 @@ export class BitbucketDataCenterService implements Omit<
                 context: BitbucketDataCenterService.name,
                 error,
             });
+            if (params.failOnError) throw error;
             return null;
         }
     }
@@ -3487,6 +3540,7 @@ export class BitbucketDataCenterService implements Omit<
                 email: params.email,
                 host: params.host,
                 authMode: resolvedAuthMode,
+                newConnection: params.newConnection,
             });
 
             // Trigger background syncs if MCP is configured
@@ -3521,6 +3575,7 @@ export class BitbucketDataCenterService implements Omit<
                     uuid: params.organizationAndTeamData.organizationId,
                 },
                 team: { uuid: params.organizationAndTeamData.teamId },
+                ...connectionScope(params.organizationAndTeamData),
                 platform: PlatformType.BITBUCKET,
             });
 
@@ -3796,12 +3851,13 @@ export class BitbucketDataCenterService implements Omit<
 
             const axiosClient = this.getAxiosInstance(authDetails);
 
-            const repositories = <Repositories[]>(
-                    await this.integrationConfigService.findOne({
-                        team: { uuid: organizationAndTeamData.teamId },
-                        configKey: IntegrationConfigKey.REPOSITORIES,
-                    })
-                )?.configValue || [];
+            const repositories =
+                <Repositories[]>(
+                    await this.findOneByOrganizationAndTeamDataAndConfigKey(
+                        organizationAndTeamData,
+                        IntegrationConfigKey.REPOSITORIES,
+                    )
+                ) || [];
 
             const webhookUrl =
                 this.configService.get<string>(
@@ -3810,7 +3866,20 @@ export class BitbucketDataCenterService implements Omit<
 
             if (!webhookUrl) return;
 
-            for (const repo of repositories) {
+            // The hook URL is shared: a repository another connection still
+            // lists keeps it.
+            const integrationId = (authDetails as { integrationId?: string })
+                .integrationId;
+            const listedElsewhere = integrationId
+                ? await this.integrationConfigService.repositoryIdsListedByOtherConnections(
+                      organizationAndTeamData.organizationId,
+                      integrationId,
+                  )
+                : new Set<string>();
+
+            for (const repo of repositories.filter(
+                (r) => !listedElsewhere.has(String(r?.id)),
+            )) {
                 const projectKey = repo.workspaceId;
                 const repoSlug = repo.name;
 
@@ -4100,5 +4169,116 @@ export class BitbucketDataCenterService implements Omit<
         // Not implemented for Bitbucket Data Center — callers fall
         // back to per-user `getUserByUsername`.
         return null;
+    }
+    // ---- Kody Runtime (code-management.interface.ts optional methods) ----
+
+    /** The server's base URL and the Authorization header of the stored credential; throws unsupported_auth without one. */
+    private async runtimeServer(organizationAndTeamData: OrganizationAndTeamData) {
+        const authDetails = await this.getAuthDetails(organizationAndTeamData);
+        const host = authDetails?.host?.trim();
+        if (!host || !authDetails?.appPassword || (authDetails.authMode !== AuthMode.TOKEN && !authDetails.username)) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'A Bitbucket Data Center source download needs a stored host and token',
+            );
+        }
+        const base = new URL(host.replace(/\/+$/, ''));
+        return { authDetails, base: base.toString().replace(/\/+$/, ''), apiHost: base.host.toLowerCase() };
+    }
+
+    /** `projects/{key}/repos/{slug}` of a configured repository, encoded; null when it is not the team's. */
+    private async runtimeRepoPath(organizationAndTeamData: OrganizationAndTeamData, repositoryId: string): Promise<string | null> {
+        const repoConfig = await this.getRepoConfig(organizationAndTeamData, repositoryId);
+        if (!repoConfig?.workspaceId || !repoConfig?.name) return null;
+        return `projects/${encodeURIComponent(repoConfig.workspaceId)}/repos/${encodeURIComponent(repoConfig.name)}`;
+    }
+
+    /**
+     * The commit's tarball from the server's archive API
+     * (`/rest/api/latest/.../archive?at=<sha>&format=tar.gz`), dialed through
+     * the guard every org-typed Git server goes through; every redirect hop is
+     * judged again. The credential goes in the header only.
+     */
+    async streamRepositoryArchive(params: RepositoryArchiveRequest): Promise<RepositoryArchiveAnswer> {
+        if (!COMMIT_SHA_PATTERN.test(params.sha ?? '')) {
+            throw new RepositoryDownloadTokenError('invalid_repository_id', 'A source archive needs a full commit SHA');
+        }
+        const { authDetails, base, apiHost } = await this.runtimeServer(params.organizationAndTeamData);
+        const repo = await this.runtimeRepoPath(params.organizationAndTeamData, params.repository.id);
+        if (!repo) return { status: 404 };
+        const headers = this.getAxiosInstance(authDetails).defaults.headers as Record<string, any>;
+        const authorization = headers?.Authorization ?? headers?.common?.Authorization;
+        const response = await integrationGuardedFetch(undefined, 'Git server')(
+            `${base}/rest/api/latest/${repo}/archive?at=${params.sha}&format=tar.gz`,
+            { headers: { Authorization: String(authorization) }, signal: params.signal },
+        );
+        if (response.status !== 200 || !response.body) {
+            await response.body?.cancel().catch(() => undefined);
+            return { status: response.status === 200 ? 502 : response.status };
+        }
+        const length = Number(response.headers.get('content-length'));
+        return {
+            status: 200,
+            body: response.body,
+            ...(Number.isSafeInteger(length) && length > 0 ? { contentLength: length } : {}),
+            format: 'tar.gz',
+            apiHost,
+        };
+    }
+
+    /** The connection's server host, from the stored connection only. */
+    async repositorySourceApiHost(organizationAndTeamData: OrganizationAndTeamData): Promise<string> {
+        return (await this.runtimeServer(organizationAndTeamData)).apiHost;
+    }
+
+    /** The default branch and its latest commit (`/branches/default`, one call). Null on 404 or an empty repository. */
+    async getDefaultBranchHead(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string };
+    }): Promise<{ branch: string; sha: string } | null> {
+        const { authDetails } = await this.runtimeServer(params.organizationAndTeamData);
+        const repo = await this.runtimeRepoPath(params.organizationAndTeamData, params.repository.id);
+        if (!repo) return null;
+        try {
+            const { data, status } = await this.getAxiosInstance(authDetails).get(`/${repo}/branches/default`);
+            if (status === 204) return null;
+            const branch = data?.displayId;
+            const sha = data?.latestCommit;
+            return typeof branch === 'string' && branch && typeof sha === 'string' && COMMIT_SHA_PATTERN.test(sha) ? { branch, sha } : null;
+        } catch (error) {
+            if ((error as any)?.response?.status === 404) return null;
+            throw error;
+        }
+    }
+
+    /** One file at an exact commit (`/raw/{path}?at=`); null when it is not there. Larger than maxBytes throws. */
+    async getFileContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string };
+        path: string;
+        ref: string;
+        maxBytes: number;
+    }): Promise<string | null> {
+        const { authDetails } = await this.runtimeServer(params.organizationAndTeamData);
+        const repo = await this.runtimeRepoPath(params.organizationAndTeamData, params.repository.id);
+        if (!repo) return null;
+        const filePath = params.path.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
+        try {
+            const { data } = await this.getAxiosInstance(authDetails).get(`/${repo}/raw/${filePath}`, {
+                params: { at: params.ref },
+                responseType: 'arraybuffer',
+                // Stop reading past the bound instead of buffering any size.
+                maxContentLength: params.maxBytes,
+            });
+            const bytes = Buffer.from(data);
+            if (bytes.length > params.maxBytes) throw new Error(`${params.path} is larger than ${params.maxBytes} bytes`);
+            return bytes.toString('utf8');
+        } catch (error) {
+            if ((error as any)?.response?.status === 404) return null;
+            if ((error as any)?.code === 'ERR_BAD_RESPONSE' && /maxContentLength/.test(String((error as any)?.message))) {
+                throw new Error(`${params.path} is larger than ${params.maxBytes} bytes`);
+            }
+            throw error;
+        }
     }
 }

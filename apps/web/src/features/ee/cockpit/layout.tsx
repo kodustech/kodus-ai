@@ -8,18 +8,19 @@ import {
     planCtaTarget,
     unlockedByLabel,
 } from "@components/system/plan-cta-target";
+import { Alert, AlertDescription, AlertTitle } from "@components/ui/alert";
 import { Page } from "@components/ui/page";
 import { TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
-import { getCockpitMetricsVisibility } from "@services/organizationParameters/fetch";
-import { getReviewedPullRequestCount } from "@services/pull-requests/fetch";
-import { getOrganizationReleaseTrack } from "@services/organizations/release-track";
 import { FEATURE_KEYS } from "@libs/feature-gate/domain/feature-keys";
+import { getCockpitMetricsVisibility } from "@services/organizationParameters/fetch";
+import { getOrganizationReleaseTrack } from "@services/organizations/release-track";
+import { getReviewedPullRequestCount } from "@services/pull-requests/fetch";
 import { isFeatureEnabled } from "src/core/feature-gate/resolver";
 import type { CookieName } from "src/core/utils/cookie";
 import { captureGateHit } from "src/core/utils/gate-hit";
 import { getGlobalSelectedTeamId } from "src/core/utils/get-global-selected-team-id";
 
-import { validateOrganizationLicense } from "../subscription/_services/billing/fetch";
+import { validateOrganizationWideLicense } from "../subscription/_services/billing/fetch";
 import { IssuesTabLink } from "./_components/cockpit-nav-tabs";
 import { CockpitTabs } from "./_components/cockpit-tabs";
 import { CodeAreasTab } from "./_components/code-areas-tab";
@@ -36,6 +37,7 @@ import { extractApiData } from "./_helpers/api-data-extractor";
 import { getSelectedRepository } from "./_helpers/get-selected-repository";
 import { isCockpitTierAllowed } from "./_helpers/tier-policy";
 import { getAnalyticsStatus } from "./_services/analytics/fetch";
+import { mayReadCockpit } from "./_services/analytics/utils";
 
 /** The window the locked screen counts reviews over. */
 const LOCKED_PREVIEW_WINDOW_DAYS = 30;
@@ -92,12 +94,17 @@ async function CockpitLayoutBody({
     // (the license call can be slow — billing cold-start), then await the
     // license first for the tier gate. This hides the analytics latency behind
     // the license round-trip instead of running them in series.
-    const licensePromise = validateOrganizationLicense({
-        teamId: selectedTeamId,
-    }).catch(() => null);
+    //
+    // The tier is the organization's, read org-wide like the API's
+    // `CockpitTierGuard`: with several Git connections, a plan bought for any
+    // of them opens the Cockpit.
+    const licensePromise = validateOrganizationWideLicense().catch(() => null);
     const analyticsPromise = Promise.all([
         getAnalyticsStatus().catch(() => ({ hasData: false })),
         getCockpitMetricsVisibility(),
+        // A member granted some Git connections reads Cockpit one repository
+        // of theirs at a time; any other failure leaves the page as it was.
+        mayReadCockpit(selectedRepository).catch(() => true),
     ]);
 
     const organizationLicense = await licensePromise;
@@ -186,7 +193,8 @@ async function CockpitLayoutBody({
         );
     }
 
-    const [analyticsResult, metricsVisibility] = await analyticsPromise;
+    const [analyticsResult, metricsVisibility, readable] =
+        await analyticsPromise;
     const codeAreasEnabled = await isFeatureEnabled({
         feature: FEATURE_KEYS.conditionalPrApproval,
         identifier: "organization",
@@ -226,7 +234,7 @@ async function CockpitLayoutBody({
 
     return (
         <Page.Root>
-            {!hasAnalyticsData && <CockpitNoDataBanner />}
+            {readable && !hasAnalyticsData && <CockpitNoDataBanner />}
 
             <Page.Header>
                 <Page.Title>
@@ -245,6 +253,18 @@ async function CockpitLayoutBody({
             </Page.Header>
 
             <Page.Content>
+                {!readable && (
+                    <Alert variant="info" className="mb-6">
+                        <AlertTitle>Choose one of your repositories</AlertTitle>
+                        <AlertDescription>
+                            {selectedRepository
+                                ? "This repository is not in the Git connections you can read. "
+                                : "Your access covers some of the workspace's Git connections, so Cockpit shows one repository at a time. "}
+                            Pick one of yours in the repository selector to see
+                            its metrics.
+                        </AlertDescription>
+                    </Alert>
+                )}
                 <div>
                     <CockpitTabs
                         defaultTab={defaultTab}

@@ -37,7 +37,7 @@ Quando você entra com sua conta ou com uma chave de equipe, o CLI mascara os se
 
 ## Como as decisões são geradas
 
-No `git push`, um job em segundo plano resume cada commit da sua branch que não está na branch padrão. Em seguida, ele pede a um CLI de agente de código na sua máquina que transforme esses resumos e as sessões capturadas da branch em decisões. Usa o primeiro entre `claude`, `codex`, `gemini` e `cursor-agent` que encontrar. Essa ferramenta recebe as mensagens de commit, os nomes dos arquivos e os prompts e respostas das sessões após a tentativa de mascarar segredos. O conteúdo segue para o provedor dessa ferramenta e ainda pode conter dados sensíveis. Sem nenhuma delas instalada, a captura continua funcionando e nenhuma decisão é gravada.
+No `git push`, um job em segundo plano resume cada commit da sua branch que não está na branch padrão. Em seguida, ele pede a um CLI de agente de código na sua máquina que transforme esses resumos e as sessões capturadas da branch em decisões. Usa o primeiro entre `claude`, `codex`, `gemini` e `cursor-agent` que encontrar. Essa ferramenta recebe as mensagens de commit, os nomes dos arquivos e os prompts e respostas das sessões já sem segredos, então eles vão para o provedor dela como em qualquer outro uso. Sem nenhuma delas instalada, a captura continua funcionando e nenhuma decisão é gravada.
 
 O job nunca atrasa nem faz um push falhar. Ele grava as decisões em uma branch chamada `kodus/trace/v1` e envia essa branch para o mesmo remote, então o clone de um colega as recebe com `git fetch`. Cada push substitui o registro dessa branch.
 

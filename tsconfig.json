@@ -1,19 +1,17 @@
 {
     "compilerOptions": {
-        "ignoreDeprecations": "6.0",
         "declaration": true,
         "removeComments": true,
         "emitDecoratorMetadata": true,
         "experimentalDecorators": true,
         "allowSyntheticDefaultImports": true,
-        "lib": ["ES2022"],
+        "lib": ["ES2024"],
         "module": "commonjs",
         "jsx": "react-jsx",
         "target": "ES2022",
         "sourceMap": true,
         "outDir": "./dist",
         "rootDir": ".",
-        "baseUrl": ".",
         "incremental": true,
         "skipLibCheck": true,
         "strictNullChecks": false,
@@ -89,6 +87,10 @@
     "exclude": [
         "node_modules",
         "dist",
+        "apps/web",
+        "apps/cli",
+        "apps/try",
+        "test/unit/web",
         "ormlogs.log",
         "**/*.map"
     ]

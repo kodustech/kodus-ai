@@ -67,7 +67,7 @@ export interface GitDeps {
      * Proof the provider delivers: a hook the token cannot list (or an
      * organization/group hook) is still fine when events arrive for the repo.
      */
-    deliveredEvents?(platform: string): Promise<DeliveredEvents>;
+    deliveredEvents?(team: DoctorTeam): Promise<DeliveredEvents>;
     /**
      * Comments Kody posted on the repository in the window: proof the token
      * can write when the provider does not report its permission.
@@ -116,24 +116,6 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
             const results: DoctorResult[] = [];
             const now = deps.now ?? Date.now;
             const deadline = now() + GIT_BUDGET_MS;
-            const deliveredByPlatform = new Map<
-                string,
-                Promise<DeliveredEvents | null>
-            >();
-            const deliveryFor = (platform: string) => {
-                if (!deps.deliveredEvents) return Promise.resolve(NO_EVENTS);
-                const existing = deliveredByPlatform.get(platform);
-                if (existing) return existing;
-                const remaining = deadline - now();
-                if (remaining <= 0) return Promise.resolve(null);
-                const pending = withCeiling(
-                    deps.deliveredEvents(platform).catch(() => null),
-                    remaining,
-                    null,
-                );
-                deliveredByPlatform.set(platform, pending);
-                return pending;
-            };
 
             for (const team of reviewableTeams(ctx)) {
                 const scope = teamScope(team);
@@ -164,7 +146,9 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                     ),
                     // null: the events could not be read, which says nothing
                     // about whether any arrived.
-                    deliveryFor(team.platform!),
+                    deps.deliveredEvents
+                        ? deps.deliveredEvents(team).catch(() => null)
+                        : Promise.resolve(NO_EVENTS),
                 ]);
                 const cut = done
                     .filter(({ result }) => (result as ProbeResult).timedOut)
@@ -223,31 +207,24 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                     const deliveredHere = !!delivered?.repositoryIds.has(
                         repo.id,
                     );
-                    // A full sample can hold only a busier repository's events,
-                    // so missing from it proves no more than an unreadable one.
-                    const sample =
-                        !deliveredHere &&
-                        (delivered?.platformEvents ?? 0) >= WEBHOOK_EVENTS_CAP
-                            ? null
-                            : delivered;
                     if (d.hook === 'stale') {
                         (deliveredHere
                             ? staleButDelivered
-                            : !sample
+                            : !delivered
                               ? staleUnreadable
                               : hookStale
                         ).push(repo.name);
-                    } else if (d.hook === 'missing' && !sample) {
+                    } else if (d.hook === 'missing' && !delivered) {
                         hookUnreadable.push(repo.name);
-                    } else if (d.hook === 'app-level' && !sample) {
+                    } else if (d.hook === 'app-level' && !delivered) {
                         appUnreadable.push(repo.name);
                     } else if (d.hook === 'missing' && !deliveredHere) {
-                        (sample!.platformEvents
+                        (delivered!.platformEvents
                             ? hookUncovered
                             : hookMissing
                         ).push(repo.name);
                     } else if (d.hook === 'app-level') {
-                        if (!deliveredHere) {
+                        if (!delivered!.platformEvents) {
                             appSilent.push(repo.name);
                         }
                     } else if (d.hook === 'unknown' && !deliveredHere) {
@@ -287,11 +264,6 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                     }
                 }
 
-                // Read but capped is the only way a repository lands in an
-                // "unreadable" list while `delivered` is set.
-                const eventsUnread = delivered
-                    ? `the newest ${WEBHOOK_EVENTS_CAP} ${git} events Kodus received are too few`
-                    : 'the events Kodus received could not be read';
                 const providerSaid = errors.size
                     ? ` Provider said: ${[...errors].slice(0, 2).join('; ')}`
                     : '';
@@ -351,7 +323,7 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                         check: 'git.webhook',
                         status: 'unknown',
                         scope,
-                        title: `No repository webhook was found on ${names(hookUnreadable)}, and ${eventsUnread} to tell whether ${hookUnreadable.length === 1 ? 'it delivers' : 'they deliver'} anyway.`,
+                        title: `No repository webhook was found on ${names(hookUnreadable)}, and the events Kodus received could not be read to tell whether ${hookUnreadable.length === 1 ? 'it delivers' : 'they deliver'} anyway.`,
                         fix: `Open a pull request there to confirm; check the repository's webhooks in ${git} for ${webhookUrl}.`,
                         blocking: true,
                     });
@@ -361,7 +333,7 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                         check: 'git.webhook',
                         status: 'unknown',
                         scope,
-                        title: `Could not tell whether the GitHub App delivers events for ${names(appUnreadable)}: ${eventsUnread}.`,
+                        title: `Could not tell whether the GitHub App delivers events for ${names(appUnreadable)}: the events Kodus received could not be read.`,
                         fix: `Open a pull request there to confirm, or check the app's webhook URL (${webhookUrl}) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.`,
                         blocking: true,
                     });
@@ -371,7 +343,7 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                         check: 'git.webhook',
                         status: 'unknown',
                         scope,
-                        title: `The Kodus webhook on ${names(staleUnreadable)} carries a token this api no longer accepts, and ${eventsUnread} to tell whether ${staleUnreadable.length === 1 ? 'it still delivers' : 'they still deliver'}.`,
+                        title: `The Kodus webhook on ${names(staleUnreadable)} carries a token this api no longer accepts, and the events Kodus received could not be read to tell whether ${staleUnreadable.length === 1 ? 'it still delivers' : 'they still deliver'}.`,
                         fix: 'If CODE_MANAGEMENT_SECRET or CODE_MANAGEMENT_WEBHOOK_TOKEN changed, deselect and reselect these repositories in Settings > Git to recreate the hook.',
                         blocking: true,
                     });
@@ -391,12 +363,7 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                         check: 'git.webhook',
                         status: 'unknown',
                         scope,
-                        title: `The GitHub App delivered no event to Kodus for ${names(appSilent)} in the last ${RECENT_DAYS} days.`,
-                        ...(delivered?.platformEvents
-                            ? {
-                                  impact: 'Other GitHub repositories delivered events during this period.',
-                              }
-                            : {}),
+                        title: `The GitHub App delivered no event to Kodus in the last ${RECENT_DAYS} days.`,
                         fix: `Fine if no pull request was opened. Otherwise check the app's webhook URL (${webhookUrl}) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.`,
                         blocking: true,
                     });
@@ -492,15 +459,15 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
 
 /**
  * How the webhook address answered the doctor's empty POST. Only the webhooks
- * service drops it with "Webhook ignored". Azure Repos checks authentication
- * first, so an unauthorized response only establishes connectivity.
+ * service drops it with "Webhook ignored"; Azure Repos checks the URL token
+ * first, so its probe carries a fresh one and expects the empty-payload 400.
  */
 export function judgeWebhookAnswer(
     platform: string,
     answer: WebhookAnswer,
 ):
     | 'kodus'
-    | 'azure-auth-unverified'
+    | 'token-rejected'
     | 'not-a-webhook-route'
     | 'upstream-down'
     | 'other' {
@@ -510,7 +477,7 @@ export function judgeWebhookAnswer(
             return 'kodus';
         }
         if (answer.status === 403 && body.includes('Unauthorized')) {
-            return 'azure-auth-unverified';
+            return 'token-rejected';
         }
     } else if (answer.status === 200 && body.startsWith('Webhook ignored')) {
         return 'kodus';
@@ -612,13 +579,13 @@ export function webhookUrlCheck(deps: WebhookDeps): DoctorCheck {
                         status: 'ok',
                         title: `The ${platform} webhook address reaches the Kodus webhooks service (no ${platform} event in the last ${RECENT_DAYS} days yet).`,
                     });
-                } else if (verdict === 'azure-auth-unverified') {
+                } else if (verdict === 'token-rejected') {
                     results.push({
                         check: 'git.webhook_url',
-                        status: 'unknown',
-                        title: `The ${platform} webhook address answered, but this probe does not verify delivery authentication.`,
-                        fix: 'Check "Recent deliveries" for the webhook in Azure Repos to confirm real events are accepted.',
-                        blocking: true,
+                        status: 'fail',
+                        title: `The webhooks service rejects the ${platform} webhook token this API creates (${answered}).`,
+                        impact: `Every ${platform} event is refused with HTTP 403, so nothing is reviewed.`,
+                        fix: 'Give api and webhooks the same CODE_MANAGEMENT_SECRET and CODE_MANAGEMENT_WEBHOOK_TOKEN, restart both, then deselect and reselect the repositories in Settings > Git.',
                     });
                 } else if (verdict === 'not-a-webhook-route') {
                     results.push({

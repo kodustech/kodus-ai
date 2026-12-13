@@ -24,7 +24,7 @@ Soluciones para los errores que encuentras al conectar un proveedor y ejecutar r
     - Verifica que la URL base coincida exactamente con la del proveedor (la barra final importa en algunos).
     - Para los proveedores compatibles con OpenAI, el endpoint suele ser `{baseURL}/chat/completions` (Kodus agrega la ruta), así que pega la URL base sin ella. Una URL que termina en `/chat/completions`, `/messages` o `/responses` se rechaza, y el mensaje indica la dirección que debes usar.
     - Un `404` en una URL de OpenAI o compatible con OpenAI sin versión suele significar que necesita `/v1`. El mensaje sugiere la URL corregida.
-    - La URL debe usar `https://` y resolverse a una dirección pública. En self-hosted, el administrador puede habilitar hosts privados concretos con `API_ALLOWED_PRIVATE_HOSTS`.
+    - La URL debe usar `https://` y resolverse a una dirección pública. Una URL que se resuelve a una dirección privada o reservada se rechaza.
   </Accordion>
 
   <Accordion title="Test rechaza la temperatura o el razonamiento que definí">
@@ -72,6 +72,6 @@ Soluciones para los errores que encuentras al conectar un proveedor y ejecutar r
   </Accordion>
 
   <Accordion title="¿Puedo usar un LLM de alojamiento autónomo (p. ej., Ollama, vLLM)?">
-    Sí, mediante el proveedor **OpenAI-compatible** (en Custom). Ingresa la URL base de tu endpoint, el ID del modelo que expone y una clave de API de marcador de posición (la mayoría de los entornos de ejecución de alojamiento autónomo ignoran el encabezado de la clave pero igual requieren una). Por defecto, **AI providers** exige una URL HTTPS pública. En una instalación autoalojada, el administrador puede aprobar nombres de host privados en `API_ALLOWED_PRIVATE_HOSTS` y permitir que se agreguen con una URL HTTPS o HTTP.
+    Sí, mediante el proveedor **OpenAI-compatible** (en Custom). Ingresa la URL base de tu endpoint, el ID del modelo que expone y una clave de API de marcador de posición (la mayoría de los entornos de ejecución de alojamiento autónomo ignoran el encabezado de la clave pero igual requieren una). La página **AI providers** solo acepta una URL `https://` que se resuelva a una dirección pública, por lo que `localhost` y las direcciones de red privada se rechazan. En una instancia autoalojada de Kodus, define un endpoint en una red privada con variables de entorno en su lugar; consulta [Instalación](/es/how_to_deploy/deploy_kodus/generic_vm).
   </Accordion>
 </AccordionGroup>

@@ -62,17 +62,41 @@ function setup() {
         execute: jest.fn(async () => ({ uuid: 'scan-9' })),
     };
     const gate = { isEnabledFor: jest.fn(async () => true) };
+    // The visible repositories, as the scans listing resolves them.
+    const scans = {
+        repositoryScope: jest.fn(async (_org: string, ids?: string[]) =>
+            ids === undefined
+                ? undefined
+                : ids.map((id) => ({ ...repositoryKey, id })),
+        ),
+    };
     const useCase = new SecurityScanSchedulesUseCase(
         schedules as any,
         start as any,
         gate as any,
+        scans as any,
     );
-    return { useCase, schedules, start, gate };
+    return { useCase, schedules, start, gate, scans };
 }
 
 const now = new Date('2026-11-24T03:01:00Z');
 
 describe('SecurityScanSchedulesUseCase', () => {
+    it('uses the schedule owner for opt-in contract review when the cron fires', async () => {
+        const { useCase, schedules, start } = setup();
+        const createdBy = { userId: 'owner' };
+        schedules.findDue.mockResolvedValue([
+            schedule({ includeLinkedRepositories: true, createdBy }),
+        ]);
+        expect(await useCase.runDue(now)).toBe(1);
+        expect(start.execute).toHaveBeenCalledWith(
+            expect.objectContaining({
+                includeLinkedRepositories: true,
+                requestedBy: createdBy,
+            }),
+        );
+    });
+
     it('starts a due scan as the schedule says, after claiming it', async () => {
         const { useCase, schedules, start } = setup();
 
@@ -90,7 +114,6 @@ describe('SecurityScanSchedulesUseCase', () => {
                     teamId: 'team-1',
                 },
                 repositoryId: 'repo-1',
-                expectedRepository: repositoryKey,
                 budget: { maxUsd: 5 },
                 mode: 'incremental',
                 scheduleId: 'sch-1',
@@ -193,6 +216,60 @@ describe('SecurityScanSchedulesUseCase', () => {
             'sch-1',
             expect.objectContaining({
                 lastError: DEEP_SCAN_NOT_ENABLED_MESSAGE,
+            }),
+        );
+    });
+
+    it('keeps the owner on edits and requires their opt-in to expand the scan', async () => {
+        const { useCase, schedules } = setup();
+        const createdBy = { userId: 'owner' };
+        const input = {
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+            repositoryId: 'repo-1',
+            cadence: 'daily' as const,
+            budget: { maxUsd: 5 },
+            includeLinkedRepositories: true,
+            requestedBy: { userId: 'editor' },
+        };
+        schedules.find.mockResolvedValue(schedule({ createdBy }));
+        await expect(useCase.save(input)).rejects.toThrow(
+            'Only the schedule owner',
+        );
+        schedules.find.mockResolvedValue(
+            schedule({ createdBy, includeLinkedRepositories: true }),
+        );
+        await useCase.save(input);
+        expect(schedules.save.mock.calls[0][2].createdBy).toBeUndefined();
+        expect(
+            schedules.save.mock.calls[0][2].includeLinkedRepositories,
+        ).toBeUndefined();
+    });
+
+    it("writes the owner with an opt-in, so the store matches only the owner's schedule", async () => {
+        const { useCase, schedules } = setup();
+        schedules.find.mockResolvedValue(
+            schedule({ createdBy: { userId: 'owner' } }),
+        );
+
+        await useCase.save({
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+            repositoryId: 'repo-1',
+            cadence: 'daily',
+            budget: { maxUsd: 5 },
+            includeLinkedRepositories: true,
+            requestedBy: { userId: 'owner' },
+        });
+
+        expect(schedules.save.mock.calls[0][2]).toEqual(
+            expect.objectContaining({
+                includeLinkedRepositories: true,
+                createdBy: { userId: 'owner' },
             }),
         );
     });
@@ -385,10 +462,36 @@ describe('SecurityScanSchedulesUseCase', () => {
     it('lists only the schedules of repositories the caller sees', async () => {
         const { useCase } = setup();
 
-        const got = await useCase.list('org-1', [
-            { ...repositoryKey, id: 'repo-2' },
-        ]);
+        const got = await useCase.list('org-1', ['repo-2']);
 
         expect(got.map((s) => s.repository.id)).toEqual(['repo-2']);
+    });
+
+    it('lists a schedule only when its whole repository identity is visible, not just its id', async () => {
+        const { useCase, schedules, scans } = setup();
+        schedules.list.mockResolvedValue([
+            schedule(),
+            schedule({
+                uuid: 'sch-other-host',
+                repository: { ...repositoryKey, host: 'git.acme.io' },
+            }),
+            schedule({
+                uuid: 'sch-other-platform',
+                repository: { ...repositoryKey, platform: 'GITLAB' },
+            }),
+        ]);
+
+        const got = await useCase.list('org-1', ['repo-1']);
+
+        expect(scans.repositoryScope).toHaveBeenCalledWith('org-1', ['repo-1']);
+        expect(got).toEqual([schedule()]);
+    });
+
+    it('lists every schedule for a caller who sees every repository', async () => {
+        const { useCase } = setup();
+
+        const got = await useCase.list('org-1');
+
+        expect(got.map((s) => s.uuid)).toEqual(['sch-1', 'sch-2']);
     });
 });

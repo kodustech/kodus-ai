@@ -10,7 +10,7 @@ To review a PR in a connected repository now, start a PR comment with `@kody rev
 - Inline comments with a concrete suggestion.
 - A PR summary, if enabled.
 - Optionally, an approval or a request for changes. See [Review Policy](/en/how_to_use/code_review/policy).
-- On GitHub (installed as a GitHub App), the **Kody Code Review** check reports the review outcome on the PR's head commit. Forgejo posts the equivalent outcome under **Kodus Code Review**.
+- On GitHub (installed as a GitHub App) and Forgejo, a **Kody Code Review** check on the PR's head commit: complete, completed with warnings, failed or skipped. It reports whether the review ran, not whether the PR has findings.
 - A reaction on the PR showing the review status.
 
 ## What starts a review
@@ -66,7 +66,7 @@ Kody shows the status of a review as a reaction in your Git provider and replace
 
 ## When Kody skips
 
-Unless status feedback is off, Kody shows 👀 on a skipped review. It records the reason either way. The reason appears in **Kody Code Review** on GitHub App or **Kodus Code Review** on Forgejo. PRs blocked by configuration (license, manual or paused cadence, ignored author) are listed on the **Pull Requests** page under **Kody skipped**.
+Unless status feedback is off, Kody shows 👀 on a skipped review. It records the reason either way. The reason appears in the **Kody Code Review** check (GitHub App and Forgejo). PRs blocked by configuration (license, manual or paused cadence, ignored author) are listed on the **Pull Requests** page under **Kody skipped**.
 
 | Reason | Why | What to do |
 | --- | --- | --- |

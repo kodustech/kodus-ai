@@ -176,7 +176,6 @@ export function stallWatchdogThread(): void {
     // never mixes the two.
     let stall: {
         start: number;
-        startedAt: number;
         captures: number;
         endedMs?: number;
         recoveryPending?: boolean;
@@ -201,9 +200,8 @@ export function stallWatchdogThread(): void {
     // it starts (the task replacing a stalled worker would close that
     // worker's incident within a second), and a task that sent /fail waits a
     // full interval before pinging healthy again.
-    const monotonicMs = () => Number(process.hrtime.bigint() / 1_000_000n);
-    let lastPing = monotonicMs();
-    let lastWarnPing = lastPing;
+    let lastPing = Date.now();
+    let lastWarnPing = Date.now();
 
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -417,33 +415,20 @@ export function stallWatchdogThread(): void {
                 recovered = ranSinceStart();
                 answerMs = round2(performance.now() - askedAt);
                 late = answerMs > LATE_ANSWER_MS;
-                const rawFrames: Parameters<typeof frame>[] = (
-                    msg.params?.callFrames ?? []
-                )
+                const frames = (msg.params?.callFrames ?? [])
                     .slice(0, 40)
-                    .map((f: import('node:inspector').Debugger.CallFrame) => [
-                        f.functionName,
-                        f.url || scripts.get(f.location.scriptId) || '',
-                        f.location.lineNumber,
-                        f.location.columnNumber ?? 0,
-                    ]);
-
-                // Resume before resolving file positions. The first map for a
-                // bundle can involve substantial synchronous I/O and parsing.
-                // The frames were read while paused: a main thread that is
-                // busy again must not hold them back behind Debugger.disable.
-                session.post('Debugger.resume', (err) => {
-                    // After the bound fired, the session may be disconnected.
-                    if (!done) session.post('Debugger.disable');
-                    if (err) {
-                        finish(
-                            null,
-                            `Debugger.resume failed: ${errorText(err)}`,
-                        );
-                    } else {
-                        finish(rawFrames.map((raw) => frame(...raw)));
-                    }
-                });
+                    .map((f: any) =>
+                        frame(
+                            f.functionName,
+                            f.url || scripts.get(f.location?.scriptId) || '',
+                            f.location.lineNumber,
+                            f.location.columnNumber ?? 0,
+                        ),
+                    );
+                // Resume first: the main thread must never stay paused.
+                session.post('Debugger.resume', () =>
+                    session.post('Debugger.disable', () => finish(frames)),
+                );
             }
             session.on('Debugger.scriptParsed', onScript);
             session.on('Debugger.paused', onPaused);
@@ -668,7 +653,7 @@ export function stallWatchdogThread(): void {
     function alert(s: StallRecord, stalledMs: number, place: AlertPlace) {
         if (s.alerted) return;
         s.alerted = true;
-        lastPing = monotonicMs();
+        lastPing = Date.now();
         void heartbeat(
             cfg.heartbeatUrl,
             '/fail',
@@ -680,7 +665,7 @@ export function stallWatchdogThread(): void {
     function warn(s: StallRecord, stalledMs: number, place: AlertPlace) {
         if (s.warned || !cfg.warnHeartbeatUrl) return;
         s.warned = true;
-        lastWarnPing = monotonicMs();
+        lastWarnPing = Date.now();
         void heartbeat(
             cfg.warnHeartbeatUrl,
             '/fail',
@@ -705,7 +690,7 @@ export function stallWatchdogThread(): void {
                 level,
                 ...cfg.identity,
                 stalledMs,
-                startedAt: s.startedAt,
+                startedAt: s.start,
                 recovered: s.endedMs !== undefined,
                 location: place.where,
                 stackUnavailable: place.stackUnavailable,
@@ -767,7 +752,7 @@ export function stallWatchdogThread(): void {
         } = r;
         // A stall that ended during the capture keeps its real length, not
         // the capture's.
-        const stalledMs = s.endedMs ?? monotonicMs() - s.start;
+        const stalledMs = s.endedMs ?? Date.now() - s.start;
         const where = describe(stack, hottest, stackUnavailable, error);
         emit(
             'error',
@@ -775,7 +760,7 @@ export function stallWatchdogThread(): void {
             {
                 kind: 'stall',
                 stalledMs,
-                startedAt: s.startedAt,
+                startedAt: s.start,
                 capture: n,
                 stack,
                 hottest,
@@ -806,49 +791,13 @@ export function stallWatchdogThread(): void {
     }
 
     setInterval(() => {
-        const now = monotonicMs();
+        const now = Date.now();
         const tick = Atomics.load(lastTick, 0);
         const lag = now - Number(tick);
 
-        if (
-            stall !== null &&
-            (Number(tick) !== stall.start || lag < cfg.thresholdMs)
-        ) {
-            // Close the stall now, even with a capture in flight: a new
-            // stall must start its own record and its own captures.
-            const s = stall;
-            stall = null;
-            s.endedMs = now - lag - s.start;
-            if (capturingFor === s) s.recoveryPending = true;
-            else {
-                // A stall that never got a capture (the slot was busy with an
-                // earlier stall's) is still a stall: report and alert it.
-                if (s.captures === 0)
-                    reportStall(s, 0, {
-                        stack: null,
-                        stackUnavailable: 'not-captured',
-                    });
-                // It may have crossed alertMs after the last check saw it.
-                else if (s.endedMs >= cfg.alertMs)
-                    alert(
-                        s,
-                        s.endedMs,
-                        s.last ?? {
-                            where: 'an unknown place (no capture finished yet)',
-                        },
-                    );
-                emitRecovered(s.endedMs, s.startedAt);
-            }
-        }
-
         if (lag >= cfg.thresholdMs) {
             if (stall === null) {
-                stall = {
-                    start: Number(tick),
-                    startedAt: Date.now() - lag,
-                    captures: 0,
-                    activity,
-                };
+                stall = { start: now - lag, captures: 0, activity };
             }
             const s = stall;
             const due = cfg.thresholdMs + s.captures * cfg.recaptureMs;
@@ -884,14 +833,15 @@ export function stallWatchdogThread(): void {
                         if (s.recoveryPending) {
                             s.recoveryPending = false;
                             emitRecovered(
-                                s.endedMs ?? monotonicMs() - s.start,
-                                s.startedAt,
+                                s.endedMs ?? Date.now() - s.start,
+                                s.start,
                             );
                         }
                     });
             }
-            // A blocked inspector must not delay the alert past the health check.
-            if (!s.alerted && lag >= cfg.alertMs) {
+            // Long enough to alert while no report is due: name what the
+            // latest report found (a capture in flight alerts on its own).
+            if (!s.alerted && lag >= cfg.alertMs && capturingFor !== s) {
                 alert(
                     s,
                     lag,
@@ -899,6 +849,23 @@ export function stallWatchdogThread(): void {
                         where: 'an unknown place (no capture finished yet)',
                     },
                 );
+            }
+        } else if (stall !== null) {
+            // Close the stall now, even with a capture in flight: a new
+            // stall must start its own record and its own captures.
+            const s = stall;
+            stall = null;
+            s.endedMs = now - lag - s.start;
+            if (capturingFor === s) s.recoveryPending = true;
+            else {
+                // A stall that never got a capture (the slot was busy with an
+                // earlier stall's) is still a stall: report and alert it.
+                if (s.captures === 0)
+                    reportStall(s, 0, {
+                        stack: null,
+                        stackUnavailable: 'not-captured',
+                    });
+                emitRecovered(s.endedMs, s.start);
             }
         }
 
@@ -955,8 +922,7 @@ export function startStallWatchdog(
 
     const sab = new SharedArrayBuffer(8);
     const lastTick = new BigInt64Array(sab);
-    const tick = () =>
-        Atomics.store(lastTick, 0, process.hrtime.bigint() / 1_000_000n);
+    const tick = () => Atomics.store(lastTick, 0, BigInt(Date.now()));
     tick();
     const ticker = setInterval(tick, cfg.tickIntervalMs);
     ticker.unref();

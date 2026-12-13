@@ -3,6 +3,7 @@ import { Injectable, Optional } from '@nestjs/common';
 import { LLM } from '@libs/llm/llm';
 import { timeSync } from '@libs/core/infrastructure/activity/time-sync';
 import { LLM_ENVELOPE_TAG } from '@libs/llm/log-tags';
+import { RateLimitPausedClock } from '@libs/llm/rate-limit-window';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { ObservabilityService } from '@libs/core/log/observability.service';
 import { createLogger } from '@libs/core/log/logger';
@@ -39,6 +40,7 @@ import { buildDetectorCandidates } from '@libs/code-review/infrastructure/agents
 import { reviewUnitKey } from '@libs/common/utils/kody-rules/review-unit';
 import { checkClaims } from '@libs/code-review/infrastructure/agents/collaborators/claim-checker';
 import {
+    EVIDENCE_WALL_MS,
     kodyRuleEvidenceVerifier,
     ruleForCandidate,
 } from '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence';
@@ -268,6 +270,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
         let shardsErrored = 0;
         const contextWarnings: ReviewWarning[] = [];
         let judgeModelName = 'unknown';
+        let evidenceSkippedTotal = 0;
         if (judgeRules.length > 0) {
             const { byokConfig, main } = await resolveReviewAgentModel(
                 input,
@@ -311,11 +314,17 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 lookup.available && !!input.remoteCommands,
             );
             const scheduleEvidence = pLimit(4); // shared across all shards of this review
+            // The evidence time budget runs on a clock that stops while any
+            // check waits a window a per-minute 429 names: under a limit the
+            // whole review shares, those waits are the provider's queue, not
+            // evidence work, and the budget ran out on them (#2130).
+            const evidenceClock = new RateLimitPausedClock();
             let evidenceChecks = 0;
             let evidenceFailures = 0;
             let evidenceSkipped = 0;
             const runJudge: RunJudge = async (shard) => {
-                const { system, user, filename, cachePrefix } = shard;
+                const { system, user, filename, cachePrefixes, onAnswered } =
+                    shard;
                 // The validate step recovers or rejects an off-shape reply but
                 // has no org or PR; this call logs what it did, with them.
                 const reshapes: ShardReplyReshape[] = [];
@@ -342,10 +351,13 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                         system,
                         user,
                         runName: 'kodus-rules-review-agent.shard',
-                        // Shards with the same rules open with the same head;
+                        // A cancelled review stops its shard, including the
+                        // rate-limit windows it waits.
+                        signal: input.parentSignal,
+                        // Shards with the same rules open with the same text;
                         // marking it lets the provider serve it from cache.
-                        ...(cachePrefix
-                            ? { promptCache: { userPrefix: cachePrefix } }
+                        ...(cachePrefixes?.length
+                            ? { promptCache: { userPrefixes: cachePrefixes } }
                             : {}),
                         organizationId:
                             input.organizationAndTeamData?.organizationId,
@@ -354,9 +366,16 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                             agentName: this.getIdentity().name,
                             ...(filename ? { file: filename } : {}),
                         },
+                    }).then((answer) => {
+                        // Siblings can read this shard's cache from here on,
+                        // while its findings' evidence is still being checked.
+                        // A call that failed cached nothing to read.
+                        onAnswered?.();
+                        return answer;
                     });
                     const candidates = parsed?.violations ?? [];
-                    const evidenceDeadline = Date.now() + 180_000;
+                    const evidenceDeadline = evidenceClock.now() + 180_000;
+                    const evidenceWallDeadline = Date.now() + EVIDENCE_WALL_MS;
                     const evaluated = await Promise.all(
                         candidates.map(async (candidate: RawShardViolation) => {
                             const rule = ruleForCandidate(candidate, shard);
@@ -380,16 +399,24 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                                     shardRuleId: candidate.ruleId,
                                 };
                                 let reason: string;
-                                if (Date.now() >= evidenceDeadline) {
+                                if (
+                                    evidenceClock.now() >= evidenceDeadline ||
+                                    Date.now() >= evidenceWallDeadline ||
+                                    input.parentSignal?.aborted
+                                ) {
                                     evidenceSkipped++;
                                     reason = 'evidence_deadline';
                                 } else {
                                     evidenceChecks++;
                                     try {
-                                        reason = await verifyEvidence(
-                                            candidate,
-                                            shard,
-                                            evidenceDeadline,
+                                        reason = await evidenceClock.run(() =>
+                                            verifyEvidence(
+                                                candidate,
+                                                shard,
+                                                evidenceDeadline,
+                                                evidenceClock,
+                                                evidenceWallDeadline,
+                                            ),
                                         );
                                         if (reason === 'verified')
                                             return {
@@ -764,17 +791,12 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                         unmetRules,
                         fileContents,
                         references,
-                        // Issue #1313 Fase 1b: this override bypasses
-                        // super.execute (see class docstring) and never went
-                        // through base-code-review-agent.provider.ts, so
-                        // without this line kody-rules stays permanently
-                        // blind to its own prior-round decisions.
-                        previousDecisions: input.previousDecisions,
                     }),
             );
             judgeViolations = result.violations;
             shardsRun = result.shardsRun;
             shardsErrored = result.shardsErrored;
+            evidenceSkippedTotal = evidenceSkipped;
             if (result.providerRefusal) {
                 this.shardLogger.warn({
                     message: `[kody-rules] the model provider refused PR#${input.prNumber} (${result.providerRefusal}); the remaining shards were skipped instead of called`,
@@ -812,7 +834,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             const { referenceStats, promptCacheStats } = result;
             if (promptCacheStats?.fileShards > 0) {
                 this.shardLogger.log?.({
-                    message: `[kody-rules-shard] prompt cache: ${promptCacheStats.fileShards} file shard(s) in ${promptCacheStats.groups} head group(s), ${promptCacheStats.sharedGroups} shared; ${promptCacheStats.siblingsAfterLeader} of ${promptCacheStats.siblings} sibling(s) ran after their group's first shard`,
+                    message: `[kody-rules-shard] prompt cache: ${promptCacheStats.fileShards} file shard(s) in ${promptCacheStats.groups} head group(s), ${promptCacheStats.sharedGroups} shared; ${promptCacheStats.siblingsAfterLeader} of ${promptCacheStats.siblings} sibling(s) read their leader, ${promptCacheStats.siblingsEarly} sent early; ${promptCacheStats.idleWaits} wait(s), ${promptCacheStats.idleWaitMs} ms; ${promptCacheStats.leadersReleasedAtAnswer} leader(s) released at the model's answer`,
                     context: this.getIdentity().name,
                     metadata: { ...logMetadata, ...promptCacheStats },
                 });
@@ -1001,6 +1023,9 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             agentName: this.getIdentity().name,
             turnsUsed: shardsRun,
             durationMs,
+            shardsRun,
+            shardsErrored,
+            evidenceSkipped: evidenceSkippedTotal,
             ...(contextWarnings.length ? { warnings: contextWarnings } : {}),
         };
     }

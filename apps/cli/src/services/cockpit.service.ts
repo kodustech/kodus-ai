@@ -215,6 +215,16 @@ function kodusReviewRequests(params: QueryParams): MetricRequest[] {
             params,
         },
         {
+            key: 'implementationRateByCustomAgent',
+            path: path('charts/implementation-rate-by-custom-agent'),
+            params,
+        },
+        {
+            key: 'timelineMarkers',
+            path: path('charts/timeline-markers'),
+            params,
+        },
+        {
             key: 'implementationRateBySeverity',
             path: path('charts/implementation-rate-by-severity'),
             params,

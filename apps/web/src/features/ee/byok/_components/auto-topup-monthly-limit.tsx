@@ -12,7 +12,7 @@ export function AutoTopUpMonthlyLimit({
 }: {
     auto: CreditAutoTopUp;
     disabled: boolean;
-    onSave: (limit: number | null, onSaved: () => void) => void;
+    onSave: (limit: number | null) => void;
 }) {
     const [draft, setDraft] = useState<string | null>(null);
     // An old billing deployment cannot enforce this setting. Wait for its
@@ -65,13 +65,7 @@ export function AutoTopUpMonthlyLimit({
                     variant="helper"
                     disabled={disabled || !changed}
                     onClick={() => {
-                        if (valid) {
-                            onSave(limit, () => {
-                                setDraft((current) =>
-                                    current === draft ? null : current,
-                                );
-                            });
-                        }
+                        if (valid) onSave(limit);
                     }}>
                     Save limit
                 </Button>

@@ -16,10 +16,7 @@ import type { RunState } from '@libs/agent-harness/domain/contracts/run-state.co
 import { BudgetPolicy } from '@libs/agent-harness/infrastructure/policies/budget.policy';
 import { ForceTextFinalizePolicy } from '@libs/agent-harness/infrastructure/policies/force-text-finalize.policy';
 import { InMemoryToolRegistry } from '@libs/agent-harness/infrastructure/tools/in-memory-tool-registry';
-import {
-    collectVerifierToolCalls,
-    recoverVerdictObject,
-} from '@libs/agent-harness/infrastructure/verify/llm-verdict';
+import { recoverVerdictObject } from '@libs/agent-harness/infrastructure/verify/llm-verdict';
 import { finderRunEnvironment } from '@libs/code-review/infrastructure/agents/core/core-agent-loop.adapter';
 import type {
     AgentLoopInput,
@@ -30,7 +27,6 @@ import {
     toAiSdkTelemetryArgs,
 } from '@libs/core/log/langfuse';
 import { createLogger } from '@libs/core/log/logger';
-import { normalizeScanPath } from '@libs/issues/domain/scan-fingerprint';
 import { createAgentRunContext } from '@libs/llm/agent-run-context';
 import { extractLastJsonObjectWith } from '@libs/llm/structured-output-repair';
 
@@ -63,8 +59,6 @@ export interface ScanVerdict {
     rationale: string;
     /** False when no verdict was read: the finding is kept as reported. */
     judged: boolean;
-    /** Repository paths the judgment may depend on. Null means untracked evidence. */
-    readFiles?: string[] | null;
 }
 
 export interface ScanVerifyRequest {
@@ -170,18 +164,6 @@ export function readScanVerdict(state: RunState): ScanVerdict {
         const severity = String(raw.severity ?? '').toLowerCase();
         const assumption =
             typeof raw.assumption === 'string' ? raw.assumption.trim() : '';
-        let readFiles: Set<string> | null = new Set();
-        for (const call of collectVerifierToolCalls(state) ?? []) {
-            if (call.name === 'grep') {
-                readFiles = null;
-                break;
-            }
-            const path =
-                call.args?.path || call.args?.filePath || call.args?.file;
-            if (call.name !== 'readFile' || typeof path !== 'string') continue;
-            const file = normalizeScanPath(path);
-            if (file) readFiles.add(file);
-        }
         return {
             keep: verdict.keep,
             severity: (SEVERITIES as readonly string[]).includes(severity)
@@ -190,8 +172,6 @@ export function readScanVerdict(state: RunState): ScanVerdict {
             assumption: assumption || undefined,
             rationale: verdict.rationale ?? '',
             judged: true,
-            ...(readFiles === null && { readFiles: null }),
-            ...(readFiles?.size ? { readFiles: [...readFiles] } : {}),
         };
     }
     return unjudged(`the verifier ended ${state.status} without a verdict`);

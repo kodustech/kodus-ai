@@ -44,9 +44,7 @@ Write in the second person and skip pleasantries.
 Category instructions, personality instructions and [summary instructions](/en/how_to_use/code_review/configs/pr_summary) can point at files. After you save, Kody detects the references and reads those files in later reviews. A status indicator under the editor shows when processing finishes.
 
 - `@file:path/to/file.ts` — a file in the repository being reviewed. Add `#L10-L50` for a line range.
-- `@file:repo-name:path/to/file.ts` — a file in another repository, for example `@file:security-guides:policies/auth.md`.
-
-In a Global prompt, qualify the repository when every review should read the same shared file. An unqualified reference reads from the repository being reviewed.
+- `@file:repo-name:path/to/file.ts` — a file in another repository.
 
 Mentions such as "follow the guidelines in CONTRIBUTING.md" are detected too. Use precise paths so Kody finds the right file.
 

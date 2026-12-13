@@ -24,6 +24,7 @@ import { TruncateStart } from "@components/ui/truncate-start";
 import {
     AlertTriangleIcon,
     BotIcon,
+    FlaskConicalIcon,
     ChevronsUpDownIcon,
     FileTextIcon,
     GitPullRequestIcon,
@@ -244,6 +245,7 @@ export const TaskModelControl = ({
     taskOverrides,
     onChange,
     disabled = false,
+    compact = false,
     label,
 }: {
     task: LlmTask;
@@ -252,6 +254,7 @@ export const TaskModelControl = ({
     taskOverrides: Partial<Record<LlmTask, string>>;
     onChange: (task: LlmTask, modelId: string | undefined) => void;
     disabled?: boolean;
+    compact?: boolean;
     label?: string;
 }) => {
     // Flat inheritance: with no override of its own, the task runs the org default.
@@ -288,6 +291,9 @@ export const TaskModelControl = ({
     // provider even when the value is inherited.
     const inheritedLabel = modelLabelFor(models, inheritedId);
     const inheritedOptionLabel = `Use default · ${inheritedLabel}`;
+    const triggerLabel = isCustom
+        ? (overrideModel?.label ?? "Unavailable model")
+        : inheritedOptionLabel;
 
     // The default model is already reachable via the "Use default" row — don't
     // ALSO list it as a standalone pick (picking it explicitly just collapses
@@ -322,11 +328,20 @@ export const TaskModelControl = ({
                 trigger={
                     <Button
                         variant="helper"
-                        size="md"
+                        size={compact ? "sm" : "md"}
                         role="combobox"
                         aria-label={label}
                         disabled={disabled}
-                        className="w-full max-w-full min-w-0 justify-between gap-2 sm:min-w-56"
+                        className={
+                            compact
+                                ? cn(
+                                      "min-h-9 w-full min-w-0 justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors",
+                                      isCustom
+                                          ? "bg-card-lv2 border-card-lv3/70 text-text-primary border font-medium"
+                                          : "bg-card-lv2/35 border-card-lv3/45 text-text-secondary hover:bg-card-lv2/70 hover:border-card-lv3/70 border font-normal",
+                                  )
+                                : "w-full max-w-full min-w-0 justify-between gap-2 sm:min-w-56"
+                        }
                         rightIcon={
                             <ChevronsUpDownIcon className="-mr-1 shrink-0 opacity-50" />
                         }>
@@ -335,23 +350,15 @@ export const TaskModelControl = ({
                                 provider={effectiveModel?.provider}
                             />
                             <TruncateStart
-                                title={
-                                    isCustom
-                                        ? overrideModel
-                                            ? modelLabelFor(models, overrideId)
-                                            : "Unavailable model"
-                                        : inheritedOptionLabel
-                                }
+                                title={triggerLabel}
                                 className={
                                     isCustom
                                         ? "text-text-primary"
-                                        : "text-text-tertiary font-normal"
+                                        : compact
+                                          ? "text-text-secondary"
+                                          : "text-text-tertiary font-normal"
                                 }>
-                                {isCustom
-                                    ? overrideModel
-                                        ? modelLabelFor(models, overrideId)
-                                        : "Unavailable model"
-                                    : inheritedOptionLabel}
+                                {triggerLabel}
                             </TruncateStart>
                         </span>
                     </Button>
@@ -426,6 +433,11 @@ const AGENT_CARDS: AgentCard[] = [
         task: "securityScan",
         Icon: ShieldAlertIcon,
         title: "Deep scan",
+    },
+    {
+        task: "runtime",
+        Icon: FlaskConicalIcon,
+        title: "Proof",
     },
 ];
 

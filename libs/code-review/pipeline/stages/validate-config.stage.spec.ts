@@ -1473,10 +1473,13 @@ describe('ValidateConfigStage — custom agents plan gate', () => {
     // with BETA_FEATURES=true, whatever its plan (#2425).
     describe('on a self-hosted install', () => {
         const betaFeatures = process.env.BETA_FEATURES;
+        const alphaFeatures = process.env.ALPHA_FEATURES;
 
         beforeEach(() => {
             environment.API_CLOUD_MODE = false;
             delete process.env.BETA_FEATURES;
+            // ALPHA_FEATURES also opens betas: one from the shell must not leak in.
+            delete process.env.ALPHA_FEATURES;
             validateOrganizationLicense.mockResolvedValue(TEAMS);
         });
 
@@ -1486,6 +1489,11 @@ describe('ValidateConfigStage — custom agents plan gate', () => {
                 delete process.env.BETA_FEATURES;
             } else {
                 process.env.BETA_FEATURES = betaFeatures;
+            }
+            if (alphaFeatures === undefined) {
+                delete process.env.ALPHA_FEATURES;
+            } else {
+                process.env.ALPHA_FEATURES = alphaFeatures;
             }
         });
 
@@ -1518,7 +1526,7 @@ describe('ValidateConfigStage — custom agents plan gate', () => {
             expect(result.statusInfo).toEqual({
                 status: 'skipped',
                 message:
-                    'Custom agents are in beta and BETA_FEATURES is off on this install.',
+                    'Custom agents are in beta and neither BETA_FEATURES nor ALPHA_FEATURES is on for this install.',
             });
         });
     });

@@ -17,6 +17,7 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { createLogger } from '@libs/core/log/logger';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
+import { stampExecution } from '../services/kody-rules-reuse.service';
 
 @Injectable()
 export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -93,7 +94,9 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                         prNumber: context.pullRequest.number,
                     },
                 });
-                return context;
+                return this.updateContext(context, (draft) => {
+                    draft.prLevelSuggestionsSaved = true;
+                });
             }
 
             try {
@@ -109,6 +112,11 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                 });
 
                 let commentResults: any[] = [];
+                // What is saved: the comment results, or, when the whole call
+                // failed, every suggestion as not delivered. A retry must not
+                // reuse Kody Rules whose PR-level comments never went out
+                // (#2412). Kept out of the context: approval reads it.
+                let resultsToSave: any[] = [];
                 const promptReplyErrors: Error[] = [];
 
                 try {
@@ -134,6 +142,7 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                         );
 
                     commentResults = result?.commentResults || [];
+                    resultsToSave = commentResults;
 
                     // Only count comments that were actually delivered. The
                     // underlying platform call can fail (e.g. GitHub 503) and
@@ -190,25 +199,35 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                     });
                     // Continua sem comentários
                     commentResults = [];
+                    resultsToSave = prLevelSuggestions.map((suggestion) => ({
+                        comment: { type: 'pr_level', suggestion },
+                        deliveryStatus: DeliveryStatus.FAILED,
+                    }));
                 }
 
+                let prLevelSuggestionsSaved = false;
                 // Transformar commentResults em ISuggestionByPR e salvar no banco
-                if (commentResults && commentResults.length > 0) {
+                if (resultsToSave.length > 0) {
                     try {
-                        const transformedPrLevelSuggestions =
+                        const transformedPrLevelSuggestions = stampExecution(
                             this.suggestionService.transformCommentResultsToPrLevelSuggestions(
-                                commentResults,
-                            );
+                                resultsToSave,
+                            ),
+                            context.pipelineMetadata?.lastExecution?.uuid,
+                        );
 
                         if (transformedPrLevelSuggestions?.length > 0) {
                             try {
-                                await this.pullRequestsService.addPrLevelSuggestions(
-                                    context.pullRequest.number,
-                                    String(context.repository.id),
-                                    context.repository.name,
-                                    transformedPrLevelSuggestions,
-                                    context.organizationAndTeamData,
-                                );
+                                // `null` when the PR is not stored yet or the write failed.
+                                const saved =
+                                    await this.pullRequestsService.addPrLevelSuggestions(
+                                        context.pullRequest.number,
+                                        String(context.repository.id),
+                                        context.repository.name,
+                                        transformedPrLevelSuggestions,
+                                        context.organizationAndTeamData,
+                                    );
+                                prLevelSuggestionsSaved = !!saved;
 
                                 this.logger.log({
                                     message: `Saved ${transformedPrLevelSuggestions.length} PR level suggestions to database`,
@@ -246,7 +265,7 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                                 prNumber: context.pullRequest.number,
                                 organizationAndTeamData:
                                     context.organizationAndTeamData,
-                                commentResultsCount: commentResults.length,
+                                commentResultsCount: resultsToSave.length,
                             },
                         });
                         // Continua sem transformar
@@ -272,6 +291,7 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                     if (commentResults && commentResults?.length > 0) {
                         draft.prLevelCommentResults.push(...commentResults);
                     }
+                    draft.prLevelSuggestionsSaved = prLevelSuggestionsSaved;
                 });
 
                 return finalContext;

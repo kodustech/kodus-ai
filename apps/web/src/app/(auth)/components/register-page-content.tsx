@@ -528,7 +528,9 @@ const formSchema = z
 
 export const RegisterPageContent = () => {
     const form = useForm<z.infer<typeof formSchema>>({
-        resolver: zodResolver(formSchema, { async: true }, { mode: "async" }),
+        // Zod 4's parseAsync always runs with `async: true`; resolvers 7 types the
+        // second argument as Zod 4's ParseContext, which has no `async` key.
+        resolver: zodResolver(formSchema, undefined, { mode: "async" }),
         mode: "all",
         defaultValues: {
             name: "",
@@ -543,9 +545,8 @@ export const RegisterPageContent = () => {
     // so scrollIntoView() sees nothing clipped; scroll the form's scroll
     // column by however far the field sits outside the visible area instead
     // (below it, or above it when the browser's own reveal overshoots).
-    // On a shrink, or on a focus change while the keyboard is open, so a
-    // later URL-bar or rotation resize does not snap the column back to a
-    // field that still has focus.
+    // Only on a shrink, so a later URL-bar or rotation resize does not snap
+    // the column back to a field that still has focus.
     useEffect(() => {
         const viewport = window.visualViewport;
         const target = viewport ?? window;
@@ -555,36 +556,23 @@ export const RegisterPageContent = () => {
                 ? viewport.offsetTop + viewport.height
                 : window.innerHeight;
         let previousBottom = visibleBottom();
-        let padded:
-            | {
-                  scroller: HTMLElement;
-                  inlinePadding: string;
-                  basePadding: string;
-              }
-            | undefined;
 
-        const restorePadding = () => {
-            if (padded) {
-                padded.scroller.style.paddingBottom = padded.inlinePadding;
-                padded = undefined;
-            }
-        };
-
-        const overlapAt = (bottom: number) =>
-            viewport?.scale === 1
-                ? Math.max(0, window.innerHeight - bottom)
-                : 0;
-
-        const reveal = () => {
+        const onResize = () => {
             const bottom = visibleBottom();
-            const overlap = overlapAt(bottom);
+            const shrank = bottom < previousBottom;
+            previousBottom = bottom;
+            if (!shrank) return;
+
             const active = document.activeElement;
             if (!(active instanceof HTMLInputElement)) return;
 
             let scroller = active.parentElement;
             while (
                 scroller &&
-                !/^(auto|scroll)$/.test(getComputedStyle(scroller).overflowY)
+                !(
+                    /auto|scroll/.test(getComputedStyle(scroller).overflowY) &&
+                    scroller.scrollHeight > scroller.clientHeight
+                )
             ) {
                 scroller = scroller.parentElement;
             }
@@ -604,48 +592,11 @@ export const RegisterPageContent = () => {
             const below = rect.bottom - bandBottom;
             const above = rect.top - bandTop;
             if (below <= 0 && above >= 0) return;
-
-            // The layout viewport keeps its height when the keyboard only
-            // shrinks the visual viewport, including for forms that used to fit.
-            if (overlap > 0 && below > 0) {
-                if (padded?.scroller !== scroller) {
-                    restorePadding();
-                    padded = {
-                        scroller,
-                        inlinePadding: scroller.style.paddingBottom,
-                        basePadding:
-                            getComputedStyle(scroller).paddingBottom || "0px",
-                    };
-                }
-                scroller.style.paddingBottom = `calc(${padded.basePadding} + ${overlap}px)`;
-            }
             scroller.scrollTop += below > 0 ? below + 16 : above - 16;
         };
 
-        const onResize = () => {
-            const bottom = visibleBottom();
-            const shrank = bottom < previousBottom;
-            previousBottom = bottom;
-            if (overlapAt(bottom) === 0) restorePadding();
-            if (shrank) reveal();
-        };
-
-        // Moving to another field with the keyboard open resizes nothing.
-        // After a frame, so the browser's own reveal has already run.
-        let frame = 0;
-        const onFocusIn = () => {
-            if (overlapAt(visibleBottom()) > 0)
-                frame = requestAnimationFrame(reveal);
-        };
-
         target.addEventListener("resize", onResize);
-        document.addEventListener("focusin", onFocusIn);
-        return () => {
-            target.removeEventListener("resize", onResize);
-            document.removeEventListener("focusin", onFocusIn);
-            cancelAnimationFrame(frame);
-            restorePadding();
-        };
+        return () => target.removeEventListener("resize", onResize);
     }, []);
 
     return (

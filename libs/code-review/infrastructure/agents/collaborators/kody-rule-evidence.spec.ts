@@ -1,9 +1,14 @@
 import {
     hasRuleEvidence,
-    citesProvisionalRefutation,
+    hasSourceRefutation,
+    EVIDENCE_WALL_MS,
     kodyRuleEvidenceVerifier,
 } from './kody-rule-evidence';
 import { LLM } from '@libs/llm/llm';
+import {
+    RateLimitPausedClock,
+    waitRateLimitWindow,
+} from '@libs/llm/rate-limit-window';
 import { AiSdkAgentRunner } from '@libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner';
 import {
     INTENT_BUDGET_CHARS,
@@ -27,7 +32,7 @@ const violation = {
 };
 
 describe('Kody Rule evidence', () => {
-    it('recognizes a provisional refutation with a citation to a line that was read', () => {
+    it('accepts a refutation only when it cites a decisive line that was read', () => {
         const protectedRoute = {
             path: read.path,
             content: '18: @requirePolicy(Access.ExportReports)',
@@ -37,12 +42,10 @@ describe('Kody Rule evidence', () => {
             confidence: 'high' as const,
             rationale: 'The guard is applied at src/controller.ts:18.',
         };
-        expect(citesProvisionalRefutation(refutation, [protectedRoute])).toBe(
-            true,
-        );
-        expect(citesProvisionalRefutation(refutation, [])).toBe(false);
+        expect(hasSourceRefutation(refutation, [protectedRoute])).toBe(true);
+        expect(hasSourceRefutation(refutation, [])).toBe(false);
         expect(
-            citesProvisionalRefutation(
+            hasSourceRefutation(
                 {
                     ...refutation,
                     rationale: 'The guard is at src/controller.ts:29.',
@@ -51,7 +54,7 @@ describe('Kody Rule evidence', () => {
             ),
         ).toBe(false);
         expect(
-            citesProvisionalRefutation({ ...refutation, confidence: 'low' }, [
+            hasSourceRefutation({ ...refutation, confidence: 'low' }, [
                 protectedRoute,
             ]),
         ).toBe(false);
@@ -146,53 +149,204 @@ describe('Kody Rule evidence deadline', () => {
             false,
         );
 
-    it('sends a cited provisional refutation to the independent judge', async () => {
-        const provisional = {
-            keep: false,
-            confidence: 'high',
-            rationale: 'Refuted at src/controller.ts:18.',
-        };
-        jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockImplementation(
-            async (_spec, _input, options) => {
-                (options.services?.readEvidence as Array<typeof read>).push(
-                    read,
-                );
-                return {
-                    status: 'completed',
-                    steps: [],
-                    trace: [],
-                    artifacts: [
-                        { type: 'submitVerdict', payload: provisional },
-                    ],
-                } as never;
-            },
-        );
-        const judge = jest.spyOn(LLM, 'run').mockResolvedValue(violation as never);
-        const verify = kodyRuleEvidenceVerifier(
-            { changedFiles: [] } as unknown as ReviewAgentInput,
-            undefined,
-            true,
-        );
-        await expect(
-            verify(candidate, shard, Date.now() + 60_000),
-        ).resolves.toBe('verified');
-        const input = judge.mock.calls[0][0] as { user: string };
-        expect(JSON.parse(input.user)).toMatchObject({
-            excerpts: [read],
-            provisionalRefutation: provisional.rationale,
-        });
-    });
-
     it('withholds a candidate once the deadline expires without asking for a verdict', async () => {
         const judge = jest
             .spyOn(LLM, 'run')
-            .mockResolvedValue({ verdict: 'satisfied' });
+            .mockResolvedValue({ verdict: 'satisfied' } as never);
         const deadline = Date.now() + 50;
         jest.spyOn(Date, 'now').mockReturnValue(deadline);
         await expect(verify()(candidate, shard, deadline)).rejects.toThrow(
             'deadline',
         );
         expect(judge).not.toHaveBeenCalled();
+    });
+
+    // #2130 QA of #2803: under a per-minute limit the whole review shared,
+    // the check's agent loop waited the named windows past its 90 s and the
+    // abort cut the wait ("Delay was aborted"); the shard's evidence budget
+    // ran out on the same waits.
+    describe('time spent waiting a window a per-minute 429 names', () => {
+        beforeEach(() => jest.useFakeTimers({ now: 0 }));
+        afterEach(() => jest.useRealTimers());
+
+        it("does not abort the candidate's check while it waits", async () => {
+            let signal: AbortSignal | undefined;
+            jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockImplementation(
+                async (_spec: any, _input: any, ctx: any) => {
+                    signal = ctx.signal;
+                    // Six named 20 s windows: 120 s past the 90 s cap.
+                    for (let i = 0; i < 6; i++) {
+                        await waitRateLimitWindow(20_000, ctx.signal);
+                    }
+                    return {
+                        status: 'completed',
+                        steps: [],
+                        artifacts: [],
+                    } as never;
+                },
+            );
+            jest.spyOn(LLM, 'run').mockResolvedValue({
+                verdict: 'satisfied',
+            } as never);
+
+            const checked = kodyRuleEvidenceVerifier(
+                {
+                    changedFiles: [],
+                    prTitle: 'Update title',
+                } as unknown as ReviewAgentInput,
+                undefined,
+                true,
+            )(candidate, shard, Date.now() + 180_000);
+            await jest.advanceTimersByTimeAsync(120_000);
+
+            await expect(checked).resolves.toBe('satisfied');
+            expect(signal?.aborted).toBe(false);
+        });
+
+        it('still stops a check that works past 90 s', async () => {
+            jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockImplementation(
+                (_spec: any, _input: any, ctx: any) =>
+                    new Promise((_, reject) =>
+                        ctx.signal.addEventListener('abort', () =>
+                            reject(ctx.signal.reason),
+                        ),
+                    ),
+            );
+            const judge = jest.spyOn(LLM, 'run');
+
+            const checked = kodyRuleEvidenceVerifier(
+                {
+                    changedFiles: [],
+                    prTitle: 'Update title',
+                } as unknown as ReviewAgentInput,
+                undefined,
+                true,
+            )(candidate, shard, Date.now() + 180_000);
+            const outcome = expect(checked).rejects.toThrow(/timeout/);
+            await jest.advanceTimersByTimeAsync(90_000);
+
+            await outcome;
+            expect(judge).not.toHaveBeenCalled();
+        });
+
+        // #2831 review: the paused clocks bound the work, not the waiting.
+        // A cancelled review, and a check waiting past EVIDENCE_WALL_MS in
+        // real time, stop waiting and re-sending on the org's key.
+        const waitingForever = () =>
+            jest
+                .spyOn(AiSdkAgentRunner.prototype, 'run')
+                .mockImplementation(async (_spec: any, _i: any, ctx: any) => {
+                    for (;;) await waitRateLimitWindow(20_000, ctx.signal);
+                });
+
+        it('stops a waiting check when the review is cancelled', async () => {
+            waitingForever();
+            const judge = jest.spyOn(LLM, 'run');
+            const review = new AbortController();
+
+            const checked = kodyRuleEvidenceVerifier(
+                {
+                    changedFiles: [],
+                    prTitle: 'Update title',
+                    parentSignal: review.signal,
+                } as unknown as ReviewAgentInput,
+                undefined,
+                true,
+            )(candidate, shard, Date.now() + 180_000);
+            const outcome = expect(checked).rejects.toBeDefined();
+            await jest.advanceTimersByTimeAsync(30_000);
+            review.abort();
+            await jest.advanceTimersByTimeAsync(0);
+
+            await outcome;
+            expect(judge).not.toHaveBeenCalled();
+        });
+
+        it('stops a check that waits past its real-time ceiling', async () => {
+            waitingForever();
+            const judge = jest.spyOn(LLM, 'run');
+
+            const checked = kodyRuleEvidenceVerifier(
+                {
+                    changedFiles: [],
+                    prTitle: 'Update title',
+                } as unknown as ReviewAgentInput,
+                undefined,
+                true,
+            )(candidate, shard, Date.now() + 180_000);
+            const outcome = expect(checked).rejects.toBeDefined();
+            await jest.advanceTimersByTimeAsync(EVIDENCE_WALL_MS);
+
+            await outcome;
+            expect(judge).not.toHaveBeenCalled();
+        });
+
+        it("stops at the shard's real-time deadline, not after a fresh ceiling", async () => {
+            waitingForever();
+            const settled = jest.fn();
+
+            kodyRuleEvidenceVerifier(
+                {
+                    changedFiles: [],
+                    prTitle: 'Update title',
+                } as unknown as ReviewAgentInput,
+                undefined,
+                true,
+            )(
+                candidate,
+                shard,
+                Date.now() + 180_000,
+                new RateLimitPausedClock(),
+                Date.now() + 60_000,
+            ).catch(settled);
+            await jest.advanceTimersByTimeAsync(60_000);
+
+            expect(settled).toHaveBeenCalled();
+        });
+
+        it("hands the review's cancellation to the verdict call", async () => {
+            jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockResolvedValue({
+                status: 'completed',
+                steps: [],
+                artifacts: [],
+            } as never);
+            const judge = jest
+                .spyOn(LLM, 'run')
+                .mockResolvedValue({ verdict: 'satisfied' } as never);
+            const review = new AbortController();
+
+            await kodyRuleEvidenceVerifier(
+                {
+                    changedFiles: [],
+                    prTitle: 'Update title',
+                    parentSignal: review.signal,
+                } as unknown as ReviewAgentInput,
+                undefined,
+                true,
+            )(candidate, shard, Date.now() + 180_000);
+            const sent = (judge.mock.calls[0][0] as { signal?: AbortSignal })
+                .signal;
+            review.abort();
+
+            expect(sent?.aborted).toBe(true);
+        });
+
+        it("measures the shard's deadline on the review's evidence clock", async () => {
+            const judge = jest
+                .spyOn(LLM, 'run')
+                .mockResolvedValue({ verdict: 'satisfied' } as never);
+            const reviewClock = new RateLimitPausedClock();
+            const deadline = reviewClock.now() + 180_000;
+            // Other checks of the review waited 200 s of windows.
+            const waited = reviewClock.run(() => waitRateLimitWindow(200_000));
+            await jest.advanceTimersByTimeAsync(200_000);
+            await waited;
+
+            await expect(
+                verify()(candidate, shard, deadline, reviewClock),
+            ).resolves.toBe('satisfied');
+            expect(judge).toHaveBeenCalledTimes(1);
+        });
     });
 
     const judgedCandidate = async (
@@ -210,7 +364,7 @@ describe('Kody Rule evidence deadline', () => {
     ) => {
         const judge = jest
             .spyOn(LLM, 'run')
-            .mockResolvedValue({ verdict: 'satisfied' });
+            .mockResolvedValue({ verdict: 'satisfied' } as never);
         await expect(
             verifier(prBody)(candidate, shard, Date.now() + 60_000),
         ).resolves.toBe('satisfied');
@@ -312,7 +466,7 @@ describe('Kody Rule evidence deadline', () => {
                 rationale: 'The title is "update".',
                 path: 'PR title',
                 line: 0,
-            });
+            } as never);
 
             await expect(
                 kodyRuleEvidenceVerifier(
@@ -388,7 +542,7 @@ describe('Kody Rule evidence deadline', () => {
         async (remaining, expected) => {
             const judge = jest
                 .spyOn(LLM, 'run')
-                .mockResolvedValue({ verdict: 'satisfied' });
+                .mockResolvedValue({ verdict: 'satisfied' } as never);
             const now = Date.now();
             jest.spyOn(Date, 'now').mockReturnValue(now);
             await expect(

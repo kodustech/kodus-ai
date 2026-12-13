@@ -127,28 +127,3 @@ describe('a review-rounds case as a pull request', () => {
         ).toThrow(/case data/);
     });
 });
-
-describe('an incremental overlay fixture', () => {
-    it('reads changes since the last reviewed commit, restoring untouched base files', async () => {
-        const { repositoryFor } = require('../shared/review-stage');
-        const repo = await repositoryFor({
-            repoBase: { 'src/stable.ts': 'export const a = 0;\n' },
-            lastReviewedFiles: {
-                'src/stable.ts': 'export const a = 1;\n',
-                'src/removed.ts': 'export const old = 1;\n',
-            },
-            repoFiles: { 'src/added.ts': 'export const next = 1;\n' },
-        });
-        try {
-            expect(repo.lastReviewed).toMatch(/^[a-f0-9]{40}$/);
-            const changed: Changed[] = await pullRequestFiles(repo.cloneUrl, repo.lastReviewed, repo.branch);
-            expect(changed.map(({ filename }) => filename).sort()).toEqual([
-                'src/added.ts', 'src/removed.ts', 'src/stable.ts',
-            ]);
-            expect(changed.find(({ filename }) => filename === 'src/stable.ts')?.patch)
-                .toContain('+export const a = 0;');
-        } finally {
-            await repo.cleanup();
-        }
-    });
-});

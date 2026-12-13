@@ -2,6 +2,7 @@
 
 import { Card } from "@components/ui/card";
 import { Skeleton } from "@components/ui/skeleton";
+import { NOT_CHECKED_REASON_LABEL } from "@services/business-logic/labels";
 import type { BusinessLogicStatus } from "@services/business-logic/types";
 import {
     CircleCheckIcon,
@@ -19,15 +20,6 @@ const ago = (iso: string) => {
     const hours = Math.round(minutes / 60);
     if (hours < 48) return `${hours} h ago`;
     return `${Math.round(hours / 24)} days ago`;
-};
-
-const REASONS: Record<string, string> = {
-    task_not_found: "task doesn't exist",
-    task_missing: "typo in the reference",
-    tracker_unavailable: "tracker didn't answer",
-    no_capable_tracker: "no connected tracker reads the reference",
-    task_too_thin: "task too thin to check",
-    too_large_for_model: "pull request too large for the model",
 };
 
 /**
@@ -54,7 +46,10 @@ export const StatusStrip = ({
         status.stats;
     const reasons = Object.entries(couldntReadByReason)
         .sort((a, b) => b[1] - a[1])
-        .map(([reason, count]) => `${REASONS[reason] ?? reason} (${count})`);
+        .map(
+            ([reason, count]) =>
+                `${NOT_CHECKED_REASON_LABEL[reason] ?? reason} (${count})`,
+        );
 
     return (
         <Card
@@ -107,7 +102,7 @@ export const StatusStrip = ({
                 // The commonest reason is the one to act on; the rest fold.
                 <details className="group pl-6 text-xs">
                     <summary className="text-text-secondary cursor-pointer list-none">
-                        {couldntRead} couldn&apos;t be read
+                        {couldntRead} weren&apos;t checked
                         {reasons[0] ? ` · most often: ${reasons[0]}` : ""}
                         {reasons.length > 1 && (
                             <span className="text-text-tertiary group-open:hidden">

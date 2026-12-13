@@ -2,6 +2,7 @@ import { BadRequestException, HttpException } from '@nestjs/common';
 import { AddressInfo } from 'net';
 import * as http from 'http';
 
+import { AmbiguousConnectionException } from '@libs/integrations/domain/integrations/errors/ambiguous-connection.exception';
 import { GatewayAddressRefusedError } from '@libs/llm/gateway-address-guard';
 import axios from 'axios';
 import pino from 'pino';
@@ -11,6 +12,8 @@ import { BitbucketCloudService } from '../bitbucket/bitbucket-cloud.service';
 import { BitbucketDataCenterService } from '../bitbucket/bitbucket-data-center.service';
 import { ForgejoService } from '../forgejo.service';
 import { GitlabService } from '../gitlab.service';
+
+import { writtenError } from './written-log';
 
 const bitbucketUserGet = jest.fn();
 jest.mock('bitbucket', () => ({
@@ -28,6 +31,12 @@ const hostStatus = (status: number) =>
     Object.assign(new Error(`Request failed with status code ${status}`), {
         response: { status },
     });
+/** The request a host error carries, holding the token it was sent with. */
+const sentWithPat = () => ({
+    method: 'get',
+    url: 'https://git.example.test/api/user',
+    headers: { Authorization: `Bearer ${PAT}` },
+});
 /** axios's shape for a failed DNS lookup: the code, with its config and request. */
 const unreachable = () =>
     Object.assign(new Error('getaddrinfo ENOTFOUND git.example.test'), {
@@ -74,7 +83,9 @@ const service = (Service: any) => {
         log: jest.fn(),
         debug: jest.fn(),
     };
-    svc.integrationService = { findOne: jest.fn().mockResolvedValue(null) };
+    svc.integrationService = {
+        connectionToUpdate: jest.fn().mockResolvedValue(undefined),
+    };
     return svc;
 };
 
@@ -124,7 +135,7 @@ const harnesses: Harness[] = [
             svc.checkRepositoryPermissions = jest
                 .fn()
                 .mockResolvedValue({ success: true });
-            svc.integrationService.findOne.mockRejectedValue(err);
+            svc.integrationService.connectionToUpdate.mockRejectedValue(err);
         },
     },
     {
@@ -212,7 +223,7 @@ const harnesses: Harness[] = [
             svc.checkRepositoryPermissions = jest
                 .fn()
                 .mockResolvedValue({ success: true });
-            svc.integrationService.findOne.mockRejectedValue(err);
+            svc.integrationService.connectionToUpdate.mockRejectedValue(err);
         },
     },
     {
@@ -237,7 +248,7 @@ const harnesses: Harness[] = [
             svc.checkRepositoryPermissions = jest
                 .fn()
                 .mockResolvedValue({ success: true });
-            svc.integrationService.findOne.mockRejectedValue(err);
+            svc.integrationService.connectionToUpdate.mockRejectedValue(err);
         },
     },
 ];
@@ -273,6 +284,18 @@ describe.each(harnesses)('$provider createAuthIntegration', (h) => {
         expect(JSON.stringify(logs(svc))).not.toContain(PAT);
     });
 
+    it('answers a workspace with several connections to the provider with that refusal, not a credentials error', async () => {
+        const svc = h.make();
+        const ambiguous = new AmbiguousConnectionException();
+        h.faultAfterHost(svc, ambiguous);
+
+        const thrown = await h.link(svc).catch((e) => e);
+
+        expect(thrown).toBe(ambiguous);
+        expect(svc.logger.error).not.toHaveBeenCalled();
+        expect(svc.logger.warn).toHaveBeenCalledTimes(1);
+    });
+
     it('leaves a database connection failure after the host to the exception filter', async () => {
         const svc = h.make();
         const down = databaseDown();
@@ -297,7 +320,10 @@ describe.each(harnesses)('$provider createAuthIntegration', (h) => {
 
     it('refuses in words when the host does not accept the credentials', async () => {
         const svc = h.make();
-        h.hostFails(svc, hostStatus(401));
+        const refused = Object.assign(hostStatus(401), {
+            config: sentWithPat(),
+        });
+        h.hostFails(svc, refused);
 
         const thrown = await h.link(svc).catch((e) => e);
 
@@ -310,12 +336,54 @@ describe.each(harnesses)('$provider createAuthIntegration', (h) => {
         expect(svc.logger.warn.mock.calls[0][0]).toEqual({
             message: `${h.provider} integration refused`,
             context: h.context,
+            error: refused,
             metadata: {
                 ...h.metadata,
+                hostStatus: 401,
+                hostRequest: 'GET https://git.example.test/api/user',
                 reason: `${h.provider} did not accept the credentials (401). Check the token and try again.`,
             },
         });
-        expect(JSON.stringify(logs(svc))).not.toContain(PAT);
+        // What the logger writes for the host error: its status and URL, not
+        // the token it was sent with.
+        const line = writtenError(refused);
+        expect(JSON.parse(line).err.response).toEqual({ status: 401 });
+        expect(line).not.toContain(PAT);
+        expect(
+            JSON.stringify(svc.logger.warn.mock.calls[0][0].metadata),
+        ).not.toContain(PAT);
+    });
+
+    it('logs the original host error for a temporary network failure, not the 503', async () => {
+        const svc = h.make();
+        const reset = Object.assign(new Error('read ECONNRESET'), {
+            code: 'ECONNRESET',
+            config: sentWithPat(),
+            request: {},
+        });
+        h.hostFails(svc, reset);
+
+        const thrown = await h.link(svc).catch((e) => e);
+
+        expect((thrown as HttpException).getStatus()).toBe(503);
+        expect(svc.logger.warn).not.toHaveBeenCalled();
+        expect(svc.logger.error.mock.calls).toEqual([
+            [
+                {
+                    message: `Failed to create ${h.provider} integration`,
+                    context: h.context,
+                    error: reset,
+                    metadata: {
+                        ...h.metadata,
+                        networkCode: 'ECONNRESET',
+                        hostRequest: 'GET https://git.example.test/api/user',
+                    },
+                },
+            ],
+        ]);
+        const line = writtenError(reset);
+        expect(JSON.parse(line).error.code).toBe('ECONNRESET');
+        expect(line).not.toContain(PAT);
     });
 
     it('refuses in words when the host cannot be reached', async () => {
@@ -414,16 +482,21 @@ describe('GitLab OAuth link', () => {
                 {
                     message: 'GitLab integration refused',
                     context: 'GitlabService',
+                    error: (thrown as HttpException).cause,
                     metadata: {
                         organizationAndTeamData: ORG,
                         authMode: 'oauth',
                         host: undefined,
+                        hostStatus: 400,
+                        hostRequest: `POST ${process.env.API_GITLAB_TOKEN_URL}`,
                         reason: words,
                     },
                 },
             ],
         ]);
+        expect(axios.isAxiosError((thrown as HttpException).cause)).toBe(true);
         expect(serialized(thrown)).not.toContain(CODE);
+        expect(serialized((thrown as HttpException).cause)).not.toContain(CODE);
     });
 
     it('leaves any other 400 from the token exchange to the exception filter', async () => {
@@ -463,10 +536,17 @@ describe('GitLab OAuth link', () => {
                         organizationAndTeamData: ORG,
                         authMode: 'oauth',
                         host: undefined,
+                        hostStatus: 401,
+                        hostRequest: `POST ${process.env.API_GITLAB_TOKEN_URL}`,
                     },
                 },
             ],
         ]);
+        const metadata = JSON.stringify(
+            svc.logger.error.mock.calls[0][0].metadata,
+        );
+        expect(metadata).not.toContain(CODE);
+        expect(metadata).not.toContain(SECRET);
         // The exception filter logs the same error.
         const written = serialized(thrown);
         // The request is written, without its body.

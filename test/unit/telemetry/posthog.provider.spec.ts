@@ -242,4 +242,96 @@ describe('PostHogProvider', () => {
             });
         });
     });
+    describe('shutdown', () => {
+        it('flushes the queue once with a bounded wait, however often Nest calls the hook', async () => {
+            const shutdownSpy = jest.fn().mockResolvedValue(undefined);
+            MockedPostHog.mockImplementation(
+                () => ({ shutdown: shutdownSpy }) as unknown as PostHog,
+            );
+            const provider = new PostHogProvider(
+                buildConfig({ API_POSTHOG_KEY: 'phc_test_key' }),
+            );
+
+            await provider.onApplicationShutdown();
+            await provider.onApplicationShutdown();
+
+            expect(shutdownSpy).toHaveBeenCalledTimes(1);
+            expect(shutdownSpy).toHaveBeenCalledWith(5_000);
+        });
+
+        it('swallows a failing flush so shutdown carries on', async () => {
+            MockedPostHog.mockImplementation(
+                () =>
+                    ({
+                        shutdown: jest
+                            .fn()
+                            .mockRejectedValue(new Error('network down')),
+                    }) as unknown as PostHog,
+            );
+            const provider = new PostHogProvider(
+                buildConfig({ API_POSTHOG_KEY: 'phc_test_key' }),
+            );
+
+            await expect(provider.onApplicationShutdown()).resolves.toBe(
+                undefined,
+            );
+            expect(mockLogger.warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: expect.stringContaining('PostHog shutdown threw'),
+                }),
+            );
+        });
+
+        it('is a no-op without a key', async () => {
+            const provider = new PostHogProvider(buildConfig({}));
+
+            await expect(provider.onApplicationShutdown()).resolves.toBe(
+                undefined,
+            );
+        });
+    });
+
+    describe('personal API key (phx_) with the real posthog-node 6 client', () => {
+        beforeEach(() => {
+            const { PostHog: RealPostHog } = jest.requireActual('posthog-node');
+            MockedPostHog.mockImplementation(
+                (...args: ConstructorParameters<typeof PostHog>) =>
+                    new RealPostHog(...args),
+            );
+        });
+
+        it('logs which variable is wrong without the key, and flags evaluate false (not the keyless true)', async () => {
+            const consoleError = jest
+                .spyOn(console, 'error')
+                .mockImplementation(() => undefined);
+            const key = `phx_${'a'.repeat(40)}`;
+            const provider = new PostHogProvider(
+                buildConfig({ API_POSTHOG_KEY: key }),
+            );
+
+            expect(mockLogger.error).toHaveBeenCalledTimes(1);
+            const logged = JSON.stringify(mockLogger.error.mock.calls[0]);
+            expect(logged).toContain('API_POSTHOG_KEY');
+            expect(logged).not.toContain(key);
+
+            await expect(
+                provider.isFeatureEnabled('agent-review', 'user-1', {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                }),
+            ).resolves.toBe(false);
+
+            await provider.onApplicationShutdown();
+            consoleError.mockRestore();
+        });
+
+        it('stays quiet for a project key', async () => {
+            const provider = new PostHogProvider(
+                buildConfig({ API_POSTHOG_KEY: 'phc_test_key' }),
+            );
+
+            expect(mockLogger.error).not.toHaveBeenCalled();
+            await provider.onApplicationShutdown();
+        });
+    });
 });

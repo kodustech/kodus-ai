@@ -20,7 +20,7 @@ This guide gets you from zero to a reviewed diff in under five minutes.
         Windows PowerShell:
 
         ```powershell
-        powershell -NoProfile -ExecutionPolicy Bypass -Command "`$tmp = Join-Path `$env:TEMP 'kodus-install.ps1'; Invoke-WebRequest https://review-skill.com/install.ps1 -OutFile `$tmp; & `$tmp"
+        powershell -NoProfile -ExecutionPolicy Bypass -Command "$tmp = Join-Path $env:TEMP 'kodus-install.ps1'; Invoke-WebRequest https://review-skill.com/install.ps1 -OutFile $tmp; & $tmp"
         ```
       </Tab>
       <Tab title="npm">
@@ -106,7 +106,7 @@ This guide gets you from zero to a reviewed diff in under five minutes.
     Confirm the auth state:
 
     ```bash
-    kodus status
+    kodus auth status
     ```
   </Step>
 

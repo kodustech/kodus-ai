@@ -8,29 +8,52 @@ AI-powered code review platform. pnpm monorepo of NestJS and Next.js apps under 
 - `apps/web/` - Next.js 16 dashboard (App Router, Radix UI, React Query, NextAuth)
 - `apps/worker/` - RabbitMQ consumer (webhook processing, code review execution, suggestion checks, monitoring crons)
 - `apps/webhooks/` - Webhook ingestion (GitHub, GitLab, Azure Repos, Bitbucket, Forgejo). Fire-and-forget with outbox pattern
-- `apps/cli/` - Kodus CLI (`kodus`), its own pnpm package; ships the agent skills in `apps/cli/skills/`
-- `apps/mcp-manager/` - Provisions and orchestrates MCP servers per organization
-- `apps/try/` - Public PR review demo (try.kodus.io)
-- `apps/analytics-cli/`, `apps/ast-cli/` - One-shot backfill scripts (analytics warehouse, AST graph)
-- `libs/` - NestJS domain modules (core, code-review, ai-engine, agents, integrations, platform, identity, organization, etc.)
-- `libs/llm/` - In-repo LLM/BYOK layer (replaced the old `@kodus/kodus-common/llm` package). One format: a stored `BYOKConfig` routes to one resolved slot (`NormalizedModel`), and every call goes through the single `LLM.run` door. Providers live in `libs/llm/providers/`; full model in `libs/llm/README.md`
+- `libs/` - 20 NestJS domain modules (core, code-review, ai-engine, agents, integrations, platform, identity, organization, etc.)
+- Kody Runtime (boots the customer's app for a PR's base and head, runs probes, a deterministic gate decides, the result goes to the PR). Read the area's `README.md` before changing it, and its `AGENTS.md` for the rules:
+    - `apps/runtime/` - control plane: `runtime-hub` (cell identity, WS + mTLS gateway, claims) and `runtime-worker` (DBOS workflows for Runs and environment setup). To run its dev stack on agent37 hosts: `scripts/runtime/dev-up.sh`, see `apps/runtime/AGENTS.md`
+    - `apps/runtime-cell/` - the cell, in Go: agent, drivers (local-docker dev only, docker-gvisor, microvm), egress proxy, resolver, credential injector, observer
+    - `libs/runtime/` - contracts, cell protocol (zod; the Go types are generated from it), gate, probes, entry points, run state, and the product-side module (`libs/runtime/api`: PR trigger, LLM gateway, settings)
+    - `libs/runtime-publish/` - publishes a Run's result to the PR (one comment per PR, check run)
+    - Start any Runtime task with the `kody-runtime` skill (`.claude/skills/kody-runtime/`): the docs index with each doc's status (`docs/runtime/README.md`), a Run step by step with the proof of each step (`docs/runtime/run-path.md`), every knob and its default (`docs/runtime/knobs.md`), and `scripts/runtime/run-trace.sh` to see where a Run stopped
+- `libs/llm/` - In-repo LLM/BYOK layer (replaced the old `@kodus/kodus-common/llm` package). One format: a stored `BYOKConfig` routes to one resolved slot (`NormalizedModel`), and every call goes through the single `LLM.run` door. Providers: OpenAI, Anthropic, Gemini, Vertex AI, OpenAI-compatible. Full model in `libs/llm/README.md`
 
 ## Stack
 
-- Node.js 22 (version pinned in `.nvmrc`; run `nvm use` on version errors), TypeScript (ES2022)
-- Queue: RabbitMQ with the delayed message exchange plugin (quorum queues); retries depend on the plugin
+- Node.js 24, TypeScript 7 for `tsc` (`@typescript/native`), with `typescript` installed as `@typescript/typescript6` for tools that need the compiler API (Nest CLI, ts-node), pnpm workspaces
+- Backend: NestJS with `@golevelup/nestjs-rabbitmq`
+- Frontend: Next.js 15 (App Router + Turbopack), Radix UI + TailwindCSS 4, React Query v5
 - Databases: PostgreSQL (TypeORM) + MongoDB (Mongoose)
+- Queue: RabbitMQ 4.3 (quorum queues); delayed retries wait in TTL quorum queues, no plugin
 - Auth: JWT + refresh tokens, OAuth (GitHub/GitLab), SAML SSO, Team CLI keys (`kodus_*` prefix)
 - Observability: OpenTelemetry, Pyroscope profiling, BetterStack heartbeats, Sentry
+- LLM Providers: Anthropic, OpenAI, Google Gemini, Vertex AI, Novita (with BYOK support)
+
+## Getting Started
+
+- Node.js 24.23.0 required (`.nvmrc` at root). Run `nvm use` if you get version errors
+- `pnpm run setup` - First-time project setup
 
 ## Commands
 
 Scripts live in the root `package.json`. The dev stack runs in Docker (`docker-compose.dev.yml`), started through the `docker:*` scripts.
 
-- `pnpm run setup` - First-time project setup
-- `pnpm run docker:start` - Full dev environment (API + worker + webhooks + DBs)
-- `pnpm run test` - Jest suite (sets `API_NODE_ENV=test`)
-- `pnpm run lint` - ESLint with auto-fix
+- `pnpm run docker:start` - Start full dev environment (API + worker + webhooks + DBs)
+- `pnpm run docker:start:api` - Start only API + databases
+- `pnpm run docker:start:worker` - Start only worker + databases
+- `pnpm run docker:start:webhooks` - Start only webhooks + databases
+- `pnpm run docker:start:web` - Start web frontend
+- `pnpm run docker:start:all` - Start all services including web
+- `pnpm run docker:up:infra` - Start only infra (databases, RabbitMQ)
+- `pnpm run docker:down` - Stop all containers
+- `pnpm run docker:logs` - Follow logs (API, worker, webhooks)
+- `pnpm run docker:logs:api` / `docker:logs:worker` / `docker:logs:webhooks` - Logs per service
+- `pnpm run dev:restart` - Stop + rebuild + start
+- `pnpm run dev:clean` - Full reset (prune + restart)
+- `pnpm run test` - Jest test suite (API_NODE_ENV=test)
+- `pnpm run build:apps` - Build all apps in parallel
+- `pnpm run migration:generate` - Generate TypeORM migrations
+- `pnpm run lint` - oxlint with auto-fix (`.oxlintrc.json`)
+- `pnpm run format` - Prettier
 
 ## Architecture Patterns
 
@@ -51,6 +74,7 @@ Scripts live in the root `package.json`. The dev stack runs in Docker (`docker-c
 - Git integrations: GitHub, GitLab, Bitbucket, Azure Repos, Forgejo
 - Project management integrations: Jira, Linear, Azure Boards
 - "Dry Run" is a preview mode to test code review rules before enabling
+- "Business Logic" ("Delivered as asked") checks a PR against the task it names, beside the review; every view (Cockpit, PR page, settings card) reads its run records. How it flows, and where each definition lives, in `libs/agents/business-validation/README.md`
 - CLI reviews via team API keys (`x-team-key` header or `Bearer kodus_*`)
 
 ## Issues

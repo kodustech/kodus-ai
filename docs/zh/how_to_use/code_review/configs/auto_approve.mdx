@@ -22,7 +22,7 @@ import { FeatureBadge } from "/snippets/feature-badge.jsx";
 
 ## 启用自动批准
 
-打开 **Code review → General**，开启 **Automatic PR approval**，然后点击 **Save settings**。对于支持批准策略的工作区，PR 还必须匹配一条已启用的策略。
+打开 **Code review → Approval**，开启 **Automatic PR approval**，然后点击 **Save settings**。对于支持批准策略的工作区，PR 还必须匹配一条已启用的策略。
 
 ## 批准策略
 
@@ -36,7 +36,7 @@ import { FeatureBadge } from "/snippets/feature-badge.jsx";
 
 这个示例让 Kody 批准仅修改 `docs/` 下的文件且审查通过的 PR。
 
-1. 在 **Code review → General** 中找到 **Approval policies**，然后点击 **Add policy**。
+1. 在 **Code review → Approval** 中找到 **Approval policies**，然后点击 **Add policy**。
 2. 将策略命名为 `Documentation only`。在 **Add condition** 中选择 **Changed files**。在 **Included files** 中点击 **Add files**，输入 `docs/**` 并按 Enter。
 3. 点击 **Apply**，然后启用新策略。开启 **Automatic PR approval**，再点击 **Save settings**。
 

@@ -33,7 +33,7 @@ Through the **OpenAI-compatible** and **Anthropic-compatible** providers you can
 - Chutes, Synthetic
 - Your own Ollama / vLLM / TGI instance (via the **OpenAI-compatible** provider)
 
-Use an `https://` URL that resolves to a public address by default. On self-hosted Kodus, an operator can approve exact private hostnames in `API_ALLOWED_PRIVATE_HOSTS`. An approved host can be added to **AI providers** with an HTTPS or HTTP URL.
+The base URL must use `https://` and resolve to a public address. On a self-hosted Kodus, an endpoint on a private network is set with environment variables instead; see [Installation](/en/how_to_deploy/deploy_kodus/generic_vm).
 
 For setup guides, see the provider pages in the [Cookbook](/en/cookbook/fireworks).
 

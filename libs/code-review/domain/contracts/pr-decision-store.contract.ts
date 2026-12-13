@@ -83,7 +83,6 @@ export interface PrDecisionRecord {
     /** The posted comment's id on the git host, as `suggestion.comment.id`
      *  stores it. Matches the comment's thread at review time. */
     readonly commentId?: string;
-    readonly commentScope?: 'inline' | 'pull_request';
     /** Someone replied in the comment's thread (the developer, or Kody
      *  answering them). Read from the host at review time (#2676). */
     readonly answered?: boolean;

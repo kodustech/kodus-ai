@@ -31,7 +31,7 @@ services:
         image: docker.io/edoburu/pgbouncer:v1.26.1-p0
         container_name: pgbouncer
         ports:
-            - '127.0.0.1:6432:5432'
+            - '6432:5432'
         environment:
             DB_HOST: db_postgres
             DB_PORT: '5432'

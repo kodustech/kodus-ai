@@ -24,6 +24,7 @@ import { jsonSchema, type Schema } from 'ai';
 import { TITLE_PROMPT_SPEC } from '@libs/common/utils/codeManagement/suggestion-title';
 import { z } from 'zod';
 import { normalizeEnvelope } from '@libs/llm/structured-output-repair';
+import { zodToWireJsonSchema } from '@libs/llm/strict-wire-schema';
 import {
     classifyLLMError,
     type ClassifiedErrorInfo,
@@ -49,8 +50,6 @@ import type { RetrievedSlice } from '@libs/code-review/infrastructure/agents/col
 // module, so this edge does not close a require cycle the way the compiler's
 // would.
 import { needOf } from '@libs/code-review/infrastructure/agents/collaborators/rule-context.retriever';
-import { formatPreviousDecisions } from '@libs/code-review/infrastructure/agents/prompts/prompt-builder';
-import type { PrDecisionRecord } from '@libs/code-review/domain/contracts/pr-decision-store.contract';
 import {
     buildReferenceSection,
     type LoadedRuleReference,
@@ -177,10 +176,6 @@ export const shardViolationsSchema = z.object({
                 claimSymbol: nullableWireClaimTarget,
                 claimPath: nullableWireClaimTarget,
                 needsRepositoryEvidence: nullableWire(z.boolean()),
-                // The Id of a <PreviousReviewDecisions> entry this finding
-                // revises, reverses or follows from (#2039, #2020) — rendered
-                // as a link to that earlier suggestion. Null when none.
-                revisesSuggestionId: nullableWire(z.string()),
             }),
         )
         .default([]),
@@ -269,35 +264,29 @@ export function buildShardViolationsWireSchema(
     const replySchema = verifyRepositoryFacts
         ? shardViolationsSchema
         : detectorShardViolationsSchema;
-    return jsonSchema(
-        z.toJSONSchema(replySchema, {
-            target: 'draft-7',
-            io: 'output',
-        }) as any,
-        {
-            validate: (value) => {
-                const shaped = reshapeShardReply(value, onReshape);
-                if (shaped === undefined) {
-                    return {
-                        success: false,
-                        error: new Error(
-                            'shard reply has no violations key (off-schema)',
-                        ),
-                    };
-                }
-                const r = replySchema.safeParse(shaped);
-                return r.success
-                    ? {
-                          success: true,
-                          value: {
-                              violations: r.data
-                                  .violations as RawShardViolation[],
-                          },
-                      }
-                    : { success: false, error: r.error };
-            },
+    const wire = zodToWireJsonSchema(replySchema);
+    return jsonSchema(wire, {
+        validate: (value) => {
+            const shaped = reshapeShardReply(value, onReshape);
+            if (shaped === undefined) {
+                return {
+                    success: false,
+                    error: new Error(
+                        'shard reply has no violations key (off-schema)',
+                    ),
+                };
+            }
+            const r = replySchema.safeParse(shaped);
+            return r.success
+                ? {
+                      success: true,
+                      value: {
+                          violations: r.data.violations as RawShardViolation[],
+                      },
+                  }
+                : { success: false, error: r.error };
         },
-    );
+    });
 }
 
 export const shardViolationsWireSchema = buildShardViolationsWireSchema();
@@ -324,7 +313,6 @@ export interface RawShardViolation {
     needsRepositoryEvidence?: boolean | null;
     /** Written by the verifier. The shard's wire schema never accepts it. */
     evidenceVerified?: boolean;
-    revisesSuggestionId?: string | null;
 }
 
 /** A resolved violation for a (file, rule) pair — `ruleId` mapped to a UUID. */
@@ -346,8 +334,6 @@ export interface ShardViolation {
     claimSymbol?: string;
     claimPath?: string;
     evidenceVerified?: boolean;
-    /** Id of the earlier suggestion on this PR the finding revises (#2039). */
-    revisesSuggestionId?: string;
 }
 
 /**
@@ -370,13 +356,22 @@ export type RunJudge = (args: {
     ruleUnits: Array<Partial<IKodyRule>>;
     verifyRepositoryFacts: boolean;
     /**
-     * The head of `user` this shard shares with at least one other shard of
-     * the review (same rules, references and intent), for the runner to mark
-     * for the provider's prompt cache. Set on the group's first shard and on
-     * shards started after it returned; a shard sent while the first is still
-     * running could read nothing and would only pay the cache write again.
+     * Texts `user` starts with, for the runner to mark for the provider's
+     * prompt cache, shortest first: the rules and references (the same on
+     * every review with these rules), then the whole head (plus this PR's
+     * intent, shared by the shards of this review). Set on the group's first
+     * shard and on shards started after it answered; empty on a shard with no
+     * sibling, on a shard sent while its leader is still running and on the
+     * PR shard, which could read nothing and would only pay a write.
      */
-    cachePrefix?: string;
+    cachePrefixes?: string[];
+    /**
+     * Call once the model has answered, before any follow-up work on its
+     * findings: the shard's siblings can read its cache from then on. Never on
+     * a failed call, which cached nothing: when the runner throws instead, the
+     * lead passes to the group's next shard.
+     */
+    onAnswered?: () => void;
 }) => Promise<RawShardViolation[]>;
 
 /**
@@ -386,6 +381,12 @@ export type RunJudge = (args: {
  * keep it modest.
  */
 export const SHARD_CONCURRENCY_DEFAULT = 4;
+
+/** A sibling that waits for its leader's answer reads the leader's prompt-cache
+ *  write; one sent earlier pays for its whole prompt. Replaying production
+ *  reviews, 5 s kept almost all the saving of an unbounded wait and left stage
+ *  p95 unchanged; an unbounded wait added up to 85 s to one review. */
+export const SHARD_LEADER_WAIT_MS_DEFAULT = 5_000;
 
 /** Terminal provider failures in a row, of one kind (see isTerminalCategory), before the rest are skipped. */
 export const TERMINAL_FAILURES_TO_STOP = 2;
@@ -468,6 +469,10 @@ export interface ShardedJudgeInput {
     /** max concurrent shard calls (BYOK models rate-limit — keep modest).
      *  Defaults to SHARD_CONCURRENCY_DEFAULT. */
     concurrency?: number;
+    /** How long a free worker waits for a running leader to answer before it
+     *  sends that leader's sibling unmarked. Defaults to
+     *  SHARD_LEADER_WAIT_MS_DEFAULT; 0 never waits. */
+    leaderWaitMs?: number;
     /** Errored shards degrade to zero findings; log WHY so a systemic
      *  failure (e.g. a provider rejecting the response schema) is visible
      *  in the worker logs instead of only as an `N errored` counter. */
@@ -537,14 +542,6 @@ export interface ShardedJudgeInput {
      * prompt for that shard.
      */
     fileContents?: Map<string, string>;
-    /**
-     * Suggestions already posted on THIS PR in a previous review round
-     * (issue #1313). This is where the judge learns about decisions already
-     * applied. The code evidence check and later repeat check serve different
-     * purposes. File shards get the history relevant to their rules; the
-     * PR-scope shard gets both file- and PR-level decisions.
-     */
-    previousDecisions?: PrDecisionRecord[];
 }
 
 /** What the shards' `<References>` blocks printed, summed over the review. */
@@ -568,8 +565,18 @@ export interface ShardPromptCacheStats {
     siblings: number;
     /** Siblings started after their group's first shard had returned. */
     siblingsAfterLeader: number;
-    /** Siblings started earlier, so a worker would not sit idle. */
+    /** Siblings started before their leader answered: a worker waited the
+     *  whole bound for it. */
     siblingsEarly: number;
+    /** Times a free worker waited for a running leader. */
+    idleWaits: number;
+    /** Time workers spent in those waits. */
+    idleWaitMs: number;
+    /** Leaders whose siblings started at the model's answer, before the
+     *  leader's own follow-up work (evidence checks) ended. */
+    leadersReleasedAtAnswer: number;
+    /** Leaders that failed and passed the lead to their next sibling. */
+    leaderHandovers: number;
 }
 
 export interface ShardedJudgeResult {
@@ -627,10 +634,7 @@ function ruleBlock(
     return rules
         .map((r, i) => {
             const parts = [`[${i + 1}] ${r.title}`];
-            // An atom unit's title is the atom's, and an earlier decision names
-            // the RULE it came from (`ruleTitleByUuid` -> `parentTitle`). Without
-            // this line the two blocks name the same unit differently and the
-            // judge cannot tell that a decision already covers it (#2509).
+            // An atom unit's title is the atom's; name the rule it is part of (#2509).
             if (r.parentTitle && r.parentTitle !== r.title) {
                 parts.push(`  part of rule: ${r.parentTitle}`);
             }
@@ -961,47 +965,33 @@ function contextLines(
     ];
 }
 
-function fileShardHead(
-    rules: Array<Partial<IKodyRule>>,
-    referenceSection: ReferenceSection,
-    prTitle?: string,
-    prBody?: string,
-): string {
-    // Everything before the file is the same for every shard with the same
-    // rules: the prefix those shards can share in the provider's prompt cache.
-    return (
-        [
-            `<Rules>`,
-            ruleBlock(rules, referenceSection?.idsByRule),
-            `</Rules>`,
-            ``,
-            ...(referenceSection?.lines ?? []),
-            ...intentLines(prTitle, prBody),
-        ].join('\n') + '\n'
-    );
-}
-
-function fileShardTail(
+function fileShardUser(
     file: FileChange,
     rules: Array<Partial<IKodyRule>>,
     verifyRepositoryFacts: boolean,
     languageLabel?: string | null,
     detectorHits?: DetectorHitIndex,
+    prTitle?: string,
+    prBody?: string,
     contextSlices?: Map<string, RetrievedSlice[]>,
     fileContents?: Map<string, string>,
-    previousDecisions?: PrDecisionRecord[],
-    ruleTitleByUuid?: ReadonlyMap<string, string>,
-): string {
+    referenceSection?: ReferenceSection,
+): { user: string; head: string; prefixes: string[] } {
     const diff = (file as any).patchWithLinesStr ?? file.patch ?? '';
-    // The PR's whole history (capped upstream at MAX_PR_DECISIONS), not only
-    // this file's: a rule violation repeated after the code moved to another
-    // file must still be recognized as already posted (#2020).
-    const previousDecisionsSection = formatPreviousDecisions(
-        previousDecisions,
-        ruleTitleByUuid,
-        { repeatsCheckedLater: true },
-    );
-    return [
+    // Everything before the file is the same for every shard with the same
+    // rules: the prefix those shards can share in the provider's prompt cache.
+    // The rules and references come first because they repeat across PRs;
+    // the intent after them is this PR's.
+    const rulesPart = [
+        `<Rules>`,
+        ruleBlock(rules, referenceSection?.idsByRule),
+        `</Rules>`,
+        ``,
+        ...(referenceSection?.lines ?? []),
+    ].join('\n');
+    const intent = intentLines(prTitle, prBody);
+    const head = [rulesPart, ...intent].join('\n');
+    const tail = [
         // The whole file BEFORE the diff: the reader needs the world before
         // the change to it.
         //
@@ -1024,7 +1014,6 @@ function fileShardTail(
         // Context BEFORE candidates: the candidates are questions to be judged
         // using the context, so the evidence has to be on the page first.
         ...contextLines(file, contextSlices),
-        previousDecisionsSection,
         ...candidateLines(file, rules, detectorHits),
         ...languageInstructionLines(languageLabel),
         // `improvedCode` and `language` are REQUIRED by the wire schema but were
@@ -1042,13 +1031,15 @@ function fileShardTail(
         // finding when the repository says otherwise. Under-claiming is safe —
         // "none" publishes the finding unchanged, exactly as today.
         `State what your finding ASSERTS about the repository in "claimKind": "unused" (this symbol is used nowhere else), "missing" (this file or path does not exist), "duplicate" (this already exists elsewhere), or "none" for everything else. Name the target: "claimSymbol" is the identifier the claim is about, "claimPath" the file path; use null for whichever does not apply. A claim is CHECKED against the repository and the finding is dropped if the repository contradicts it, so claim only what you mean.`,
-        ...(previousDecisionsSection
-            ? [
-                  `When a finding is a DIFFERENT problem that exists because an entry in <PreviousReviewDecisions> was applied, put that entry's Id in "revisesSuggestionId" and say why in the finding; otherwise null.`,
-              ]
-            : []),
-        `{"violations":[{"ruleId":<n>,"relevantLinesStart":<line>,"relevantLinesEnd":<line>,"language":"<lang>","existingCode":"<offending code>","improvedCode":"<fixed code or null>","suggestionContent":"WHAT/WHY/HOW","oneSentenceSummary":"<${TITLE_PROMPT_SPEC}>","claimKind":"<unused|missing|duplicate|none>","claimSymbol":"<symbol or null>","claimPath":"<path or null>",${verifyRepositoryFacts ? '"needsRepositoryEvidence":<true|false>,' : ''}"revisesSuggestionId":"<Id or null>"}]}`,
+        `{"violations":[{"ruleId":<n>,"relevantLinesStart":<line>,"relevantLinesEnd":<line>,"language":"<lang>","existingCode":"<offending code>","improvedCode":"<fixed code or null>","suggestionContent":"WHAT/WHY/HOW","oneSentenceSummary":"<${TITLE_PROMPT_SPEC}>","claimKind":"<unused|missing|duplicate|none>","claimSymbol":"<symbol or null>","claimPath":"<path or null>"${verifyRepositoryFacts ? ',"needsRepositoryEvidence":<true|false>' : ''}}]}`,
     ].join('\n');
+    return {
+        head: `${head}\n`,
+        prefixes: intent.length
+            ? [`${rulesPart}\n`, `${head}\n`]
+            : [`${head}\n`],
+        user: `${head}\n${tail}`,
+    };
 }
 
 /**
@@ -1070,17 +1061,8 @@ function prShardUser(
     prTitle?: string,
     prBody?: string,
     languageLabel?: string | null,
-    previousDecisions?: PrDecisionRecord[],
-    ruleTitleByUuid?: ReadonlyMap<string, string>,
     referenceSection?: ReferenceSection,
 ): string {
-    // Full list — file-level AND PR-level — since this shard reasons across
-    // the whole PR anyway, unlike the per-file shard's file-scoped filter.
-    const previousDecisionsSection = formatPreviousDecisions(
-        previousDecisions,
-        ruleTitleByUuid,
-        { repeatsCheckedLater: true },
-    );
     let used = 0;
     const diffs: string[] = [];
     for (const f of files) {
@@ -1130,7 +1112,6 @@ function prShardUser(
         '```',
         `</PR>`,
         ``,
-        previousDecisionsSection,
         ...languageInstructionLines(languageLabel),
         `Return ONLY JSON (ruleId is the rule's [n] number): {"violations":[{"ruleId":<n>,"suggestionContent":"WHAT/WHY","oneSentenceSummary":"<${TITLE_PROMPT_SPEC}>","needsRepositoryEvidence":<true|false>}]}`,
     ].join('\n');
@@ -1241,42 +1222,83 @@ const isPrLevel = (r: Partial<IKodyRule>) =>
  * is readable only once its request has been answered, so siblings sent in
  * parallel with their leader all write and none reads.
  *
- * A free worker takes, in order: a sibling whose leader has returned, then a
- * group's leader (largest group first), then — rather than sit idle — a
- * sibling whose leader is still running. Never waiting is what keeps the
- * stage's latency where it was. `fn` learns whether the job can use the
- * cache: a leader writes it, a sibling after its leader reads it, an early
- * sibling can do neither.
+ * A free worker takes, in order: a sibling whose leader has answered, then a
+ * group's leader (largest group first). Failing both, it waits for a running
+ * leader to finish, at most `waitMs` from when it went idle, and only then
+ * sends a sibling whose leader is still running. A leader answers when `fn`
+ * calls `answered`, or when `fn` ends without calling `failed`; a leader that
+ * failed wrote nothing, so its next sibling becomes the leader. `fn` learns
+ * whether the job can use the cache: a leader writes it, a sibling after its
+ * leader reads it, an early sibling can do neither.
  */
 async function runLeaderFirst<T, R>(
     groups: T[][],
     limit: number,
-    fn: (item: T, cacheable: boolean) => Promise<R>,
+    waitMs: number,
+    fn: (
+        item: T,
+        cacheable: boolean,
+        signal: { answered: () => void; failed: () => void },
+    ) => Promise<R>,
 ): Promise<{
     results: Map<T, R>;
     siblingsAfterLeader: number;
     siblingsEarly: number;
+    idleWaits: number;
+    idleWaitMs: number;
+    leadersReleasedAtAnswer: number;
+    leaderHandovers: number;
 }> {
     const ordered = groups
         .map((items, order) => ({ items, order }))
         .sort((a, b) => b.items.length - a.items.length || a.order - b.order)
         .map(({ items }) => ({
             items,
-            next: 1,
-            leaderStarted: false,
+            next: 0,
+            leaderRunning: false,
             leaderDone: false,
         }));
+    type Group = (typeof ordered)[number];
     const results = new Map<T, R>();
     let siblingsAfterLeader = 0;
     let siblingsEarly = 0;
+    let idleWaits = 0;
+    let idleWaitMs = 0;
+    let leadersReleasedAtAnswer = 0;
+    let leaderHandovers = 0;
 
-    const pick = ():
+    // Wakes every waiting worker when a leader answers or fails.
+    let wake: () => void = () => undefined;
+    let leaderSignal = new Promise<void>((r) => (wake = r));
+    const signalWaiters = () => {
+        const woken = wake;
+        leaderSignal = new Promise<void>((r) => (wake = r));
+        woken();
+    };
+    const release = (group: Group) => {
+        if (group.leaderDone) return;
+        group.leaderDone = true;
+        group.leaderRunning = false;
+        signalWaiters();
+    };
+    const handOver = (group: Group) => {
+        if (group.leaderDone) return;
+        group.leaderRunning = false;
+        if (group.next < group.items.length) leaderHandovers++;
+        signalWaiters();
+    };
+
+    const WAIT = Symbol('wait');
+    const pick = (
+        mayGoEarly: boolean,
+    ):
         | {
               item: T;
-              group: (typeof ordered)[number];
+              group: Group;
               leader: boolean;
               cacheable: boolean;
           }
+        | typeof WAIT
         | undefined => {
         const ready = ordered.find(
             (g) => g.leaderDone && g.next < g.items.length,
@@ -1290,27 +1312,37 @@ async function runLeaderFirst<T, R>(
                 cacheable: true,
             };
         }
-        const leader = ordered.find((g) => !g.leaderStarted);
+        const leader = ordered.find(
+            (g) => !g.leaderDone && !g.leaderRunning && g.next < g.items.length,
+        );
         if (leader) {
-            leader.leaderStarted = true;
+            leader.leaderRunning = true;
             return {
-                item: leader.items[0],
+                item: leader.items[leader.next++],
                 group: leader,
                 leader: true,
                 cacheable: true,
             };
         }
         const waiting = ordered.find((g) => g.next < g.items.length);
-        if (waiting) {
-            siblingsEarly++;
-            return {
-                item: waiting.items[waiting.next++],
-                group: waiting,
-                leader: false,
-                cacheable: false,
-            };
-        }
-        return undefined;
+        if (!waiting) return undefined;
+        if (!mayGoEarly) return WAIT;
+        siblingsEarly++;
+        return {
+            item: waiting.items[waiting.next++],
+            group: waiting,
+            leader: false,
+            cacheable: false,
+        };
+    };
+
+    const waitForLeader = async (ms: number) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+            leaderSignal,
+            new Promise<void>((r) => (timer = setTimeout(r, ms))),
+        ]);
+        clearTimeout(timer);
     };
 
     const total = groups.reduce((n, g) => n + g.length, 0);
@@ -1318,20 +1350,64 @@ async function runLeaderFirst<T, R>(
         Array.from(
             { length: Math.min(Math.max(1, limit), total || 1) },
             async () => {
-                for (let job = pick(); job; job = pick()) {
+                let idleSince: number | undefined;
+                for (;;) {
+                    const now = Date.now();
+                    const job = pick(
+                        waitMs <= 0 ||
+                            (idleSince !== undefined &&
+                                now - idleSince >= waitMs),
+                    );
+                    if (job === WAIT) {
+                        if (idleSince === undefined) {
+                            idleSince = now;
+                            idleWaits++;
+                        }
+                        await waitForLeader(waitMs - (now - idleSince));
+                        continue;
+                    }
+                    if (idleSince !== undefined) {
+                        idleWaitMs += Date.now() - idleSince;
+                        idleSince = undefined;
+                    }
+                    if (!job) break;
+                    let finished = false;
+                    let failed = false;
                     try {
                         results.set(
                             job.item,
-                            await fn(job.item, job.cacheable),
+                            await fn(job.item, job.cacheable, {
+                                answered: () => {
+                                    if (!job.leader || finished) return;
+                                    if (!job.group.leaderDone)
+                                        leadersReleasedAtAnswer++;
+                                    release(job.group);
+                                },
+                                failed: () => {
+                                    failed = true;
+                                },
+                            }),
                         );
                     } finally {
-                        if (job.leader) job.group.leaderDone = true;
+                        finished = true;
+                        if (job.leader) {
+                            if (failed) handOver(job.group);
+                            else release(job.group);
+                        }
                     }
                 }
             },
         ),
     );
-    return { results, siblingsAfterLeader, siblingsEarly };
+    return {
+        results,
+        siblingsAfterLeader,
+        siblingsEarly,
+        idleWaits,
+        idleWaitMs,
+        leadersReleasedAtAnswer,
+        leaderHandovers,
+    };
 }
 
 /**
@@ -1523,7 +1599,6 @@ export async function judgeKodyRulesSharded(
         contextSlices,
         unmetRules,
         fileContents,
-        previousDecisions,
         references,
     } = input;
     const concurrency = input.concurrency ?? SHARD_CONCURRENCY_DEFAULT;
@@ -1541,25 +1616,6 @@ export async function judgeKodyRulesSharded(
 
     const fileRules = judgeable.filter((r) => !isPrLevel(r));
     const prRules = judgeable.filter(isPrLevel);
-
-    // Resolves a PreviousDecision's `brokenKodyRulesIds` to the rule's actual
-    // title (see `formatPreviousDecisions`'s `ruleTitleByUuid` param) — from
-    // the FULL rule list, not `judgeable`, so a decision made when a rule's
-    // detector had fired (and has since gone quiet) still resolves to a real
-    // name instead of reading as "not in the current catalog".
-    const ruleTitleByUuid = new Map(
-        rules
-            .filter((r): r is Partial<IKodyRule> & { uuid: string } => !!r.uuid)
-            .map(
-                (r) =>
-                    [
-                        r.uuid,
-                        // An atom unit's `title` is the atom's; the decision
-                        // names the customer's rule (#2509).
-                        r.parentTitle ?? r.title ?? r.uuid,
-                    ] as const,
-            ),
-    );
 
     let shardsRun = 0;
     let shardsErrored = 0;
@@ -1641,13 +1697,9 @@ export async function judgeKodyRulesSharded(
 
     reportUnjudgedFileRules(fileRules, fileShards, logger);
 
-    // Shards with the same prefix share the leader's cache write. File bodies
-    // are rendered only as their requests are dispatched.
-    type PreparedFileShard = (typeof fileShards)[number] & {
-        verifyRepositoryFacts: boolean;
-        prompt: { system: string; head: string };
-    };
-    const groupsByHead = new Map<string, PreparedFileShard[]>();
+    // Build every file shard's prompt first: shards whose head (rules,
+    // references, intent) is identical form a group, and the group's later
+    // shards run after its first so they can read its prompt-cache write.
     const prepared = fileShards.map(({ file, applicable }) => {
         const referenceSection = referenceSectionFor(applicable);
         const verifyRepositoryFacts = applicable.some((r) => !r.detector);
@@ -1655,31 +1707,35 @@ export async function judgeKodyRulesSharded(
             fileSystemPrompt(verifyRepositoryFacts),
             referenceSection,
         );
-        const head = fileShardHead(
-            applicable,
-            referenceSection,
-            prTitle,
-            prBody,
-        );
-        const key = `${system}\u0000${head}`;
-        const group = groupsByHead.get(key);
-        const shard = {
+        const prompt = fileShardUser(
             file,
             applicable,
             verifyRepositoryFacts,
-            prompt: group?.[0].prompt ?? { system, head },
-        };
+            languageLabel,
+            detectorHits,
+            prTitle,
+            prBody,
+            contextSlices,
+            fileContents,
+            referenceSection,
+        );
+        return { file, applicable, verifyRepositoryFacts, system, ...prompt };
+    });
+    const groupsByHead = new Map<string, typeof prepared>();
+    for (const shard of prepared) {
+        const key = `${shard.system}\u0000${shard.head}`;
+        const group = groupsByHead.get(key);
         if (group) group.push(shard);
         else groupsByHead.set(key, [shard]);
-        return shard;
-    });
+    }
     const groups = [...groupsByHead.values()];
     const shared = new Set(groups.filter((g) => g.length > 1).flat());
 
     const scheduled = await runLeaderFirst(
         groups,
         concurrency,
-        async (shard, cacheable) => {
+        input.leaderWaitMs ?? SHARD_LEADER_WAIT_MS_DEFAULT,
+        async (shard, cacheable, signal) => {
             const { file, applicable } = shard;
             shardsRun++;
             await awaitRefusalVerdict();
@@ -1693,28 +1749,16 @@ export async function judgeKodyRulesSharded(
             const ruleUuids = applicable.map((r) => r.uuid ?? '');
             let call: Promise<unknown> | undefined;
             try {
-                const { system, head } = shard.prompt;
-                const tail = fileShardTail(
-                    file,
-                    applicable,
-                    shard.verifyRepositoryFacts,
-                    languageLabel,
-                    detectorHits,
-                    contextSlices,
-                    fileContents,
-                    previousDecisions,
-                    ruleTitleByUuid,
-                );
                 const judged = runJudge({
-                    system,
-                    user: head + tail,
+                    system: shard.system,
+                    user: shard.user,
                     filename: file.filename,
                     ruleUuids,
                     ruleUnits: applicable,
                     verifyRepositoryFacts: shard.verifyRepositoryFacts,
-                    ...(cacheable && shared.has(shard)
-                        ? { cachePrefix: head }
-                        : {}),
+                    cachePrefixes:
+                        cacheable && shared.has(shard) ? shard.prefixes : [],
+                    onAnswered: signal.answered,
                 });
                 call = judged;
                 inFlight.add(judged);
@@ -1757,6 +1801,8 @@ export async function judgeKodyRulesSharded(
                 }));
             } catch (err) {
                 shardsErrored++;
+                // Nothing was cached: the next sibling takes the lead.
+                signal.failed();
                 stopAfterTerminal(err);
                 logger?.warn({
                     message: `[kody-rules-shard] file shard failed for ${file.filename} (${applicable.length} rule(s)) — degrading to zero findings: ${err instanceof Error ? err.message : String(err)}`,
@@ -1782,6 +1828,10 @@ export async function judgeKodyRulesSharded(
         siblings: groups.reduce((n, g) => n + Math.max(0, g.length - 1), 0),
         siblingsAfterLeader: scheduled.siblingsAfterLeader,
         siblingsEarly: scheduled.siblingsEarly,
+        idleWaits: scheduled.idleWaits,
+        idleWaitMs: scheduled.idleWaitMs,
+        leadersReleasedAtAnswer: scheduled.leadersReleasedAtAnswer,
+        leaderHandovers: scheduled.leaderHandovers,
     };
 
     // ── PR-scope shard: one call over the whole PR ──────────────────────────
@@ -1808,14 +1858,14 @@ export async function judgeKodyRulesSharded(
                     prTitle,
                     prBody,
                     languageLabel,
-                    previousDecisions,
-                    ruleTitleByUuid,
                     referenceSection,
                 ),
                 filename: null,
                 ruleUuids,
                 ruleUnits: prRules,
                 verifyRepositoryFacts: true,
+                // One call per review over the whole diff: nothing to share.
+                cachePrefixes: [],
             });
             // PR-level violations carry no relevantFile by design
             for (const v of resolveShardViolations(vs, ruleUuids))

@@ -21,6 +21,7 @@ export type ApprovalRiskAssessment = ChangeRiskAssessment;
 export interface ApprovalDecision {
     kind: 'approve' | 'hold' | 'out-of-scope' | 'disabled';
     reason: string;
+    requiresHumanApproval?: true;
     matchedPolicy?: { id: string; name: string };
     policies?: import('./approval-policies').ApprovalPolicyResult[];
     reviewedHeadSha?: string;
@@ -181,6 +182,7 @@ export function evaluateApproval(input: {
     if (!scope.matches) {
         return {
             kind: 'out-of-scope',
+            requiresHumanApproval: true,
             reason: scope.reason ?? 'The PR is outside the approval scope.',
         };
     }
@@ -192,6 +194,7 @@ export function evaluateApproval(input: {
     if (matchingSensitivePath) {
         return {
             kind: 'hold',
+            requiresHumanApproval: true,
             reason: `The PR changes a team-marked sensitive path: ${matchingSensitivePath}.`,
         };
     }
@@ -216,6 +219,7 @@ export function evaluateApproval(input: {
     if (input.risk.level !== 'low') {
         return {
             kind: 'hold',
+            requiresHumanApproval: true,
             reason: input.risk.reason || 'The PR needs a human risk review.',
             heldBy: 'risk',
         };
@@ -267,3 +271,27 @@ export function evaluateReviewedHeadApproval(
     }
     return decision;
 }
+
+/** Why an approval the review decided on could not be confirmed. */
+export type UnconfirmedApproval =
+    | 'provider-refused'
+    | 'provider-refused-retry'
+    | 'already-approved'
+    | 'pr-changed'
+    | 'unknown';
+
+// Fixed wording, never the provider's own text (#2400).
+export const UNCONFIRMED_APPROVAL_REASON: Record<UnconfirmedApproval, string> =
+    {
+        'provider-refused':
+            'The Git provider did not accept the approval. Run a new review to try again.',
+        // The approval check tries again on every pass, so no new review is needed.
+        'provider-refused-retry':
+            'The Git provider did not accept the approval. Kody will try again at the next check.',
+        'already-approved':
+            'The PR already has an approval, so Kody did not approve again.',
+        'pr-changed':
+            'The PR changed while it was being reviewed. Run a new review.',
+        'unknown':
+            'Automatic approval could not be confirmed. Run a new review if the PR changed.',
+    };

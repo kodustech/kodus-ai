@@ -235,7 +235,7 @@ export class LazyLinkedRepoAccess implements LinkedRepoAccess {
                     cloneParams,
                     candidate.fetchRef,
                 );
-                if (result.ok) {
+                if (result.ok === true) {
                     repo.status = 'ready';
                     repo.resolvedRef = candidate.displayRef;
                     repo.resolvedFetchRef = candidate.fetchRef;

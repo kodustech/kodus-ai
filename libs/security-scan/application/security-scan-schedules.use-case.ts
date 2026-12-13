@@ -7,6 +7,7 @@
  */
 import {
     BadRequestException,
+    ForbiddenException,
     HttpException,
     HttpStatus,
     Inject,
@@ -29,9 +30,8 @@ import {
     ISecurityScanScheduleRepository,
     SECURITY_SCAN_SCHEDULE_REPOSITORY_TOKEN,
 } from '../infrastructure/security-scan-schedule.repository';
-import type { ScanRepositoryKey } from '../infrastructure/security-scan.repository';
 import { DEEP_SCAN_NOT_ENABLED_MESSAGE, DeepScanGate } from './deep-scan.gate';
-import { matchesScanRepository } from './get-security-scans.use-case';
+import { GetSecurityScansUseCase } from './get-security-scans.use-case';
 import { StartSecurityScanUseCase } from './start-security-scan.use-case';
 
 const logger = createLogger('SecurityScanSchedules');
@@ -70,8 +70,15 @@ export interface SaveScheduleInput {
     modelId?: string;
     /** Omitted: the schedule keeps its state (a new one starts enabled). */
     enabled?: boolean;
+    includeLinkedRepositories?: boolean;
     requestedBy?: { userId?: string; email?: string };
 }
+
+const repositoryIdentity = (repository: {
+    platform: string;
+    host: string;
+    id: string;
+}) => `${repository.platform}|${repository.host}|${repository.id}`;
 
 @Injectable()
 export class SecurityScanSchedulesUseCase {
@@ -80,21 +87,25 @@ export class SecurityScanSchedulesUseCase {
         private readonly schedules: ISecurityScanScheduleRepository,
         private readonly startSecurityScan: StartSecurityScanUseCase,
         private readonly deepScanGate: DeepScanGate,
+        private readonly scans: GetSecurityScansUseCase,
     ) {}
 
-    /** The organization's schedules, within the repositories the caller sees. */
+    /**
+     * The organization's schedules, within the repositories the caller sees,
+     * matched on platform, host and id as the scans listing is: an id alone
+     * can name a repository on another server.
+     */
     async list(
         organizationId: string,
-        visibleRepositories?: ScanRepositoryKey[],
+        visibleRepositoryIds?: string[],
     ): Promise<SecurityScanSchedule[]> {
-        if (visibleRepositories?.length === 0) return [];
-        const all = await this.schedules.list(organizationId);
-        if (visibleRepositories === undefined) return all;
-        return all.filter(({ repository }) =>
-            visibleRepositories.some((key) =>
-                matchesScanRepository(key, repository),
-            ),
-        );
+        const [all, scope] = await Promise.all([
+            this.schedules.list(organizationId),
+            this.scans.repositoryScope(organizationId, visibleRepositoryIds),
+        ]);
+        if (!scope) return all;
+        const visible = new Set(scope.map(repositoryIdentity));
+        return all.filter((s) => visible.has(repositoryIdentity(s.repository)));
     }
 
     async save(
@@ -134,6 +145,23 @@ export class SecurityScanSchedulesUseCase {
             input.organizationAndTeamData.organizationId,
             repositoryKey,
         );
+        const otherOwner =
+            existing?.createdBy?.userId &&
+            existing.createdBy.userId !== input.requestedBy?.userId;
+        if (input.includeLinkedRepositories && !input.requestedBy?.userId) {
+            throw new BadRequestException(
+                'A linked repository schedule needs an owner.',
+            );
+        }
+        if (
+            input.includeLinkedRepositories &&
+            !existing?.includeLinkedRepositories &&
+            otherOwner
+        ) {
+            throw new ForbiddenException(
+                'Only the schedule owner can opt in to linked repository review.',
+            );
+        }
         const next =
             existing && existing.cadence === input.cadence
                 ? undefined
@@ -153,11 +181,26 @@ export class SecurityScanSchedulesUseCase {
                 budget: input.budget,
                 mode: input.mode ?? 'incremental',
                 modelId: input.modelId,
+                // Another editor saving the current opt-in must not re-enable
+                // a schedule whose owner switched it off after the read.
+                includeLinkedRepositories:
+                    input.includeLinkedRepositories && otherOwner
+                        ? undefined
+                        : input.includeLinkedRepositories,
                 // Omitted, the stored state stays (editing a paused schedule
                 // does not resume it); a new schedule starts enabled.
                 enabled: input.enabled,
                 nextRunAt: next,
-                createdBy: input.requestedBy,
+                // Opting in writes the owner in the same conditional write:
+                // the store matches only a schedule this user owns, or one
+                // with no owner, so a schedule deleted and recreated, or
+                // claimed by someone else, since the read is never opted in
+                // under an identity that did not authorize it.
+                createdBy:
+                    existing?.createdBy?.userId &&
+                    !(input.includeLinkedRepositories && !otherOwner)
+                        ? undefined
+                        : input.requestedBy,
             },
         );
     }
@@ -252,12 +295,16 @@ export class SecurityScanSchedulesUseCase {
                         teamId: schedule.teamId,
                     },
                     repositoryId: schedule.repository.id,
-                    expectedRepository: schedule.repository,
                     budget: schedule.budget,
                     mode: schedule.mode,
                     modelId: schedule.modelId,
                     scheduleId: schedule.uuid,
-                    requestedBy: { email: 'schedule' },
+                    ...(schedule.includeLinkedRepositories && {
+                        includeLinkedRepositories: true,
+                    }),
+                    requestedBy: schedule.includeLinkedRepositories
+                        ? schedule.createdBy
+                        : { email: 'schedule' },
                 });
                 await this.schedules.recordRun(schedule.uuid, {
                     lastRunAt,

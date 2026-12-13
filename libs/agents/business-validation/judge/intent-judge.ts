@@ -29,6 +29,14 @@ import { analyzerRequestedTokens } from './model-window';
 /** Verify passes per validation; requirements past this keep the analyzer's state. */
 const MAX_VERIFIED_CLAIMS = 8;
 
+/** The analyzer used its whole time limit (#2747). */
+export class AnalyzerTimeoutError extends Error {
+    constructor(readonly timeoutMs: number) {
+        super(`Timeout after ${timeoutMs}ms in business-rules analyzer`);
+        this.name = 'AnalyzerTimeoutError';
+    }
+}
+
 export interface JudgePolicy {
     analyzerTimeoutMs: number;
     analyzerMaxIterations: number;
@@ -162,7 +170,9 @@ export class IntentJudge {
     ): Promise<ValidationResult> {
         const attempts = Math.max(1, this.policy.analyzerMaxIterations);
         let lastError: unknown;
+        let timedOut = false;
         for (let attempt = 1; attempt <= attempts; attempt += 1) {
+            const startedAt = Date.now();
             try {
                 const result = await this.withTimeout(
                     this.complete(
@@ -191,7 +201,26 @@ export class IntentJudge {
                 }
             } catch (error) {
                 lastError = error;
+                // The model used the whole limit: our timer fired, or the
+                // call's own abort at the same deadline got there first. A
+                // validation stopped from outside (the stage's limit) is not
+                // the model's fault.
+                timedOut =
+                    !this.telemetry.signal?.aborted &&
+                    (error instanceof AnalyzerTimeoutError ||
+                        Date.now() - startedAt >=
+                            this.policy.analyzerTimeoutMs);
             }
+        }
+        if (timedOut) {
+            return {
+                needsMoreInfo: true,
+                mode: 'limitation_response',
+                reason: 'analyzer_timeout',
+                confidence: 'low',
+                missingInfo: `Analyzer timed out after ${this.policy.analyzerTimeoutMs}ms`,
+                summary: `⏱️ **The model didn't answer in time**\n\nIt had ${Math.round(this.policy.analyzerTimeoutMs / 1000)} seconds.`,
+            };
         }
         return {
             needsMoreInfo: true,
@@ -394,11 +423,7 @@ export class IntentJudge {
         let timer: NodeJS.Timeout | undefined;
         const timeout = new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
-                reject(
-                    new Error(
-                        `Timeout after ${timeoutMs}ms in business-rules analyzer`,
-                    ),
-                );
+                reject(new AnalyzerTimeoutError(timeoutMs));
             }, timeoutMs);
         });
         try {

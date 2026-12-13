@@ -95,7 +95,7 @@ kodus review --verbose    # or any command with --verbose
   </Accordion>
 
   <Accordion title="O visualizador Hunk não abre">
-    `kodus review` abre o visualizador Hunk apenas em um terminal interativo no macOS e no Linux, com a saída padrão de terminal. Em sessões interativas, `--no-hunk` e `--interactive` usam a lista no lugar do visualizador Hunk. `--agent`, `--output`, um `--format` que não seja de terminal ou uma saída redirecionada produzem saída não interativa. Quando você esperaria o visualizador e ele é ignorado (no Windows, com `--commit` junto com `--branch`, ou quando nenhum achado tem arquivo e linha), o CLI imprime uma nota de uma linha dizendo o motivo. `kodus diff` não está disponível no Windows.
+    `kodus review` abre o visualizador Hunk apenas em um terminal interativo no macOS e no Linux, com a saída padrão de terminal. Ele mostra a lista interativa no lugar com `--no-hunk`, `--interactive`, `--agent`, `--output`, um `--format` que não seja de terminal, uma saída que não seja um terminal, ou no Windows. Quando você esperaria o visualizador e ele é ignorado (no Windows, com `--commit` junto com `--branch`, ou quando nenhum achado tem arquivo e linha), o CLI imprime uma nota de uma linha dizendo o motivo. `kodus diff` não está disponível no Windows.
   </Accordion>
 
   <Accordion title="As skills não estão instaladas no meu agente">
@@ -111,7 +111,7 @@ kodus review --verbose    # or any command with --verbose
   </Accordion>
 
   <Accordion title="HTTPS obrigatório para URL da API">
-    O CLI encerra antes de chamar a API se a URL configurada for inválida ou usar HTTP fora de `localhost` e `127.0.0.1`. Configure uma URL HTTPS com um certificado confiável ou use `http://localhost:<port>` no desenvolvimento local.
+    O CLI rejeita URLs de API que não sejam HTTPS, exceto `localhost` e `127.0.0.1`, imprime "Security Error: API URL must use HTTPS protocol" e volta para `https://api.kodus.io`. Providencie um certificado TLS válido para a sua instância self-hosted, ou use `http://localhost:<port>` para desenvolvimento local.
   </Accordion>
 
   <Accordion title="O hook de pre-push não está sendo executado">

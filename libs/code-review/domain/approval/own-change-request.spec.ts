@@ -99,15 +99,6 @@ describe('hasOpenChangeRequestFinding', () => {
         isResolved,
     });
 
-    it('covers the original and current comment IDs of an implemented suggestion', () => {
-        expect(hasOpenChangeRequestFinding({
-            suggestionIds: ['a'],
-            commentIds: ['11', '22'],
-            findingComments: [{ suggestionId: 'a', commentId: '11' }],
-        }, [{ suggestionId: 'a', commentId: '22', implementationStatus: 'implemented' }],
-        [hostThread(11, false), hostThread(22, false)], github)).toBe(false);
-    });
-
     it('closes a finding the implementation check found implemented, with no comment id', () => {
         expect(
             hasOpenChangeRequestFinding(

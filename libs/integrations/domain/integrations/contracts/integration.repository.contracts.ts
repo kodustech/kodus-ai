@@ -33,8 +33,10 @@ export interface IIntegrationRepository {
 export type SaveCodeManagementAuthOptions = {
     /**
      * Whether the credential being replaced pointed at another server, whose
-     * repository ids mean nothing on the new one. When it returns true, the
-     * team's repository selection is dropped in the same transaction.
+     * repository ids mean nothing on the new one. When it returns true, that
+     * connection's repository selection is dropped in the same transaction.
      */
     resetsSelection?: (previous: Record<string, unknown>) => boolean;
+    /** The caller adds a connection beside the workspace's others. */
+    newConnection?: boolean;
 };

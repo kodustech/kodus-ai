@@ -53,6 +53,7 @@ describe('CockpitReviewAnalyticsService', () => {
                         rate: 0.1,
                     },
                 },
+                notImplementedThumbsDown: 0,
             });
             expect(rows[1].rate).toBe(0.5);
         });

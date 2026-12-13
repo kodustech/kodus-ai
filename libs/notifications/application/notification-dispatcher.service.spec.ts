@@ -2,6 +2,7 @@ import { STATUS } from '@libs/core/infrastructure/config/types/database/status.t
 import { MetricsCollectorService } from '@libs/core/infrastructure/metrics/metrics-collector.service';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { IUsersService } from '@libs/identity/domain/user/contracts/user.service.contract';
+import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
 
 import { NotificationEvent } from '../domain/catalog/events';
 import {
@@ -87,6 +88,14 @@ const makeDispatcher = () => {
         usersService as unknown as IUsersService,
         sseService,
         metricsCollector as unknown as MetricsCollectorService,
+        // A lookup that fails: readersOf falls back to owners, which is what
+        // these specs exercised when the service was left out. Specs about
+        // read scopes build their own (restrictionsBy below).
+        {
+            restrictionsFor: jest
+                .fn()
+                .mockRejectedValue(new Error('no read scope in this spec')),
+        } as unknown as ConnectionAccessService,
     );
 
     return {
@@ -114,6 +123,14 @@ const baseMessage = (
     recipients: [],
     correlationId: 'corr-1',
     ...overrides,
+});
+
+/** A `restrictionsFor` stub answering each member through `of`. */
+const restrictionsBy = (of: (uuid: string) => unknown) => ({
+    restrictionsFor: jest.fn(
+        async (members: Array<{ uuid: string }>) =>
+            new Map(members.map((member) => [member.uuid, of(member.uuid)])),
+    ),
 });
 
 describe('NotificationDispatcherService', () => {
@@ -279,6 +296,241 @@ describe('NotificationDispatcherService', () => {
                 { organization: { uuid: 'org-1' } },
                 expect.anything(),
             );
+        });
+
+        it("leaves out members who cannot read the event's repository", async () => {
+            const t = makeDispatcher();
+            const connectionAccess = restrictionsBy((uuid) =>
+                uuid === 'c-1'
+                    ? {
+                          connectionIds: new Set(['gh-a']),
+                          repositoryIds: new Set(['repo-gh']),
+                          allowsRepository: ({ id }: { id?: unknown }) =>
+                              id === 'repo-gh',
+                      }
+                    : null,
+            );
+            const dispatcher = new NotificationDispatcherService(
+                [t.emailAdapter, t.inAppAdapter],
+                t.deliveryRepo,
+                t.routingRuleRepo,
+                t.usersService as unknown as IUsersService,
+                t.sseService,
+                t.metricsCollector as unknown as MetricsCollectorService,
+                connectionAccess as any,
+            );
+            t.usersService.find.mockResolvedValueOnce([
+                { uuid: 'owner-1', email: 'o@a.com', role: 'owner' } as any,
+                { uuid: 'c-1', email: 'c@a.com', role: 'contributor' } as any,
+            ]);
+            t.routingRuleRepo.findByOrganization.mockResolvedValueOnce([
+                {
+                    event: SPEND_THRESHOLD,
+                    role: '*',
+                    channels: { email: true, in_app: false },
+                } as any,
+            ]);
+
+            await dispatcher.dispatch(
+                baseMessage({
+                    event: SPEND_THRESHOLD,
+                    payload: thresholdPayload,
+                    recipients: [],
+                    repository: { id: 'repo-gl', name: 'group/api' },
+                }),
+            );
+
+            expect(
+                t.emailAdapter.deliver.mock.calls.map(
+                    ([delivery]) => delivery.userEmail,
+                ),
+            ).toEqual(['o@a.com']);
+        });
+
+        it("reads the event's repository from the payload when the envelope does not name it", async () => {
+            const t = makeDispatcher();
+            const dispatcher = new NotificationDispatcherService(
+                [t.emailAdapter, t.inAppAdapter],
+                t.deliveryRepo,
+                t.routingRuleRepo,
+                t.usersService as unknown as IUsersService,
+                t.sseService,
+                t.metricsCollector as unknown as MetricsCollectorService,
+                restrictionsBy((uuid) =>
+                    uuid === 'c-1'
+                        ? {
+                              connectionIds: new Set(),
+                              repositoryIds: new Set(),
+                              allowsRepository: () => false,
+                          }
+                        : null,
+                ) as any,
+            );
+            t.usersService.find.mockResolvedValueOnce([
+                { uuid: 'owner-1', email: 'o@a.com', role: 'owner' } as any,
+                { uuid: 'c-1', email: 'c@a.com', role: 'contributor' } as any,
+            ]);
+            t.routingRuleRepo.findByOrganization.mockResolvedValueOnce([
+                {
+                    event: SPEND_THRESHOLD,
+                    role: '*',
+                    channels: { email: true, in_app: false },
+                } as any,
+            ]);
+
+            await dispatcher.dispatch(
+                baseMessage({
+                    event: SPEND_THRESHOLD,
+                    payload: { ...thresholdPayload, repoName: 'group/api' },
+                    recipients: [],
+                }),
+            );
+
+            expect(
+                t.emailAdapter.deliver.mock.calls.map(
+                    ([delivery]) => delivery.userEmail,
+                ),
+            ).toEqual(['o@a.com']);
+        });
+
+        it('delivers a list of paused rules only to members who read every repository in it', async () => {
+            const t = makeDispatcher();
+            const connectionAccess = restrictionsBy((uuid) =>
+                uuid === 'c-1'
+                    ? {
+                          connectionIds: new Set(['gh-a']),
+                          repositoryIds: new Set(['repo-gh']),
+                          allowsRepository: ({ id }: { id?: unknown }) =>
+                              id === 'repo-gh',
+                      }
+                    : null,
+            );
+            const dispatcher = new NotificationDispatcherService(
+                [t.emailAdapter, t.inAppAdapter],
+                t.deliveryRepo,
+                t.routingRuleRepo,
+                t.usersService as unknown as IUsersService,
+                t.sseService,
+                t.metricsCollector as unknown as MetricsCollectorService,
+                connectionAccess as any,
+            );
+            t.usersService.find.mockResolvedValueOnce([
+                { uuid: 'owner-1', email: 'o@a.com', role: 'owner' } as any,
+                { uuid: 'c-1', email: 'c@a.com', role: 'contributor' } as any,
+            ]);
+            t.routingRuleRepo.findByOrganization.mockResolvedValueOnce([
+                {
+                    event: NotificationEvent.KODY_RULES_AUTO_PAUSED,
+                    role: '*',
+                    channels: { email: true, in_app: false },
+                } as any,
+            ]);
+            const entry = (ruleId: string, repositoryId: string | null) => ({
+                ruleId,
+                title: ruleId,
+                repositoryId,
+                state: 'ignored',
+                triggers: 10,
+                implemented: 0,
+                windowDays: 30,
+            });
+
+            await dispatcher.dispatch(
+                baseMessage({
+                    event: NotificationEvent.KODY_RULES_AUTO_PAUSED,
+                    payload: {
+                        rules: [
+                            entry('r-gh', 'repo-gh'),
+                            entry('r-gl', 'repo-gl'),
+                            entry('r-global', null),
+                        ],
+                    },
+                    recipients: [],
+                }),
+            );
+
+            expect(
+                t.emailAdapter.deliver.mock.calls.map(
+                    ([delivery]) => delivery.userEmail,
+                ),
+            ).toEqual(['o@a.com']);
+        });
+
+        it("reads members' access in one pass, only for the roles the event reaches", async () => {
+            const t = makeDispatcher();
+            const connectionAccess = restrictionsBy(() => null);
+            const dispatcher = new NotificationDispatcherService(
+                [t.emailAdapter, t.inAppAdapter],
+                t.deliveryRepo,
+                t.routingRuleRepo,
+                t.usersService as unknown as IUsersService,
+                t.sseService,
+                t.metricsCollector as unknown as MetricsCollectorService,
+                connectionAccess as any,
+            );
+            t.usersService.find.mockResolvedValueOnce([
+                { uuid: 'owner-1', email: 'o@a.com', role: 'owner' } as any,
+                { uuid: 'c-1', email: 'c@a.com', role: 'contributor' } as any,
+                { uuid: 'c-2', email: 'd@a.com', role: 'contributor' } as any,
+            ]);
+
+            await dispatcher.dispatch(
+                baseMessage({
+                    event: SPEND_THRESHOLD,
+                    payload: { ...thresholdPayload, repositoryId: 'repo-gh' },
+                    recipients: [],
+                }),
+            );
+
+            expect(connectionAccess.restrictionsFor).toHaveBeenCalledTimes(1);
+            expect(
+                connectionAccess.restrictionsFor.mock.calls[0][0].map(
+                    (member: { uuid: string }) => member.uuid,
+                ),
+            ).toEqual(['owner-1']);
+        });
+
+        it('still reaches owners, and no one else, when access cannot be read', async () => {
+            const t = makeDispatcher();
+            const dispatcher = new NotificationDispatcherService(
+                [t.emailAdapter, t.inAppAdapter],
+                t.deliveryRepo,
+                t.routingRuleRepo,
+                t.usersService as unknown as IUsersService,
+                t.sseService,
+                t.metricsCollector as unknown as MetricsCollectorService,
+                {
+                    restrictionsFor: jest
+                        .fn()
+                        .mockRejectedValue(new Error('pg down')),
+                } as any,
+            );
+            t.usersService.find.mockResolvedValueOnce([
+                { uuid: 'owner-1', email: 'o@a.com', role: 'owner' } as any,
+                { uuid: 'c-1', email: 'c@a.com', role: 'contributor' } as any,
+            ]);
+            t.routingRuleRepo.findByOrganization.mockResolvedValueOnce([
+                {
+                    event: SPEND_THRESHOLD,
+                    role: '*',
+                    channels: { email: true, in_app: false },
+                } as any,
+            ]);
+
+            await dispatcher.dispatch(
+                baseMessage({
+                    event: SPEND_THRESHOLD,
+                    payload: { ...thresholdPayload, repositoryId: 'repo-gh' },
+                    recipients: [],
+                }),
+            );
+
+            // Owners read every connection: no access read is needed for them.
+            expect(
+                t.emailAdapter.deliver.mock.calls.map(
+                    ([delivery]) => delivery.userEmail,
+                ),
+            ).toEqual(['o@a.com']);
         });
 
         it('applies a "*" rule to every role (literal all-roles baseline)', async () => {

@@ -77,7 +77,7 @@ Con un token, las revisiones se publican con tu perfil de GitHub en lugar del de
 Para conectar GitHub Enterprise Server con un token, el workspace en Cloud necesita acceso a esta beta. En una instancia autoalojada de Kodus, configura `BETA_FEATURES=true`.
 
 1. Crea el token en tu instancia de GitHub Enterprise Server.
-2. En el diálogo de token de **Github**, activa **Self-hosted** e ingresa tu **GitHub Enterprise URL**, por ejemplo `https://github.your-company.com`. Usa una URL `https://` y verifica el certificado TLS de la instancia antes de introducir el token.
+2. En el diálogo de token de **Github**, activa **Self-hosted** e ingresa tu **GitHub Enterprise URL**, por ejemplo `https://github.your-company.com`. Debe empezar con `http://` o `https://`.
 3. Pega el token y haz clic en **Validate and save**.
 
 Kodus llama a la API de la instancia en `<GitHub Enterprise URL>/api/v3`. Si el token o la URL son incorrectos, el diálogo muestra **Invalid Token or GitHub Enterprise URL**.

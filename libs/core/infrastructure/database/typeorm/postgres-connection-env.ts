@@ -1,4 +1,3 @@
-import { isIPv6 } from 'node:net';
 import { DatabaseConnection } from '@libs/core/infrastructure/config/types';
 
 /**
@@ -157,16 +156,7 @@ export function resolveDirectConnection(
                 'API_PG_DB_DIRECT_HOST needs a parseable DATABASE_URL to borrow credentials from; set DATABASE_DIRECT_URL instead',
             );
         }
-        const address = host.startsWith('[') && host.endsWith(']')
-            ? host.slice(1, -1)
-            : host;
-        const ipv6 = isIPv6(address);
-        if ((!ipv6 && !/^[\p{L}\p{N}._-]+$/u.test(host)) || address.includes('%')) {
-            throw new DatabaseSettingError(
-                'API_PG_DB_DIRECT_HOST must contain a hostname or IP address without a port or path',
-            );
-        }
-        parsed.hostname = ipv6 ? `[${address}]` : host;
+        parsed.hostname = host;
         parsed.port = port;
         return { url: parsed.toString() };
     }

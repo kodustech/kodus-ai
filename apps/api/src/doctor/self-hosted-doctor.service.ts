@@ -19,6 +19,7 @@ import { PermissionValidationService } from '@libs/ee/shared/services/permission
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { getDefaultKodusConfigFile } from '@libs/common/utils/validateCodeReviewConfigFile';
 import { buildGitAuthHeader } from '@libs/sandbox/infrastructure/providers/git-auth-header';
+import { generateWebhookToken } from '@libs/common/utils/webhooks/webhookTokenCrypto';
 
 import {
     IVersionCheckService,
@@ -197,7 +198,7 @@ export class SelfHostedDoctorService {
                         },
                         repository,
                     }),
-                deliveredEvents: (platform) => this.deliveredEvents(platform),
+                deliveredEvents: (team) => this.deliveredEvents(team),
                 postedComments: (team, repositoryId) =>
                     this.postedComments(team, repositoryId),
             }),
@@ -445,7 +446,7 @@ export class SelfHostedDoctorService {
      * GitLab `project.id`, Azure `resource.repository.id`, Bitbucket
      * `repository.uuid`). Same window and cap as recentGitEvents.
      */
-    private async deliveredEvents(platform: string): Promise<DeliveredEvents> {
+    private async deliveredEvents(team: DoctorTeam): Promise<DeliveredEvents> {
         const [row] = await this.dataSource.query(
             `SELECT COUNT(*)::int AS count,
                     ARRAY_REMOVE(ARRAY_AGG(DISTINCT repo), NULL) AS repos
@@ -460,7 +461,7 @@ export class SelfHostedDoctorService {
                         AND metadata->>'platformType' = $1
                       ORDER BY "updatedAt" DESC
                       LIMIT $3) recent`,
-            [platform, RECENT_DAYS, WEBHOOK_EVENTS_CAP],
+            [team.platform, RECENT_DAYS, WEBHOOK_EVENTS_CAP],
         );
         return {
             platformEvents: row?.count ?? 0,
@@ -480,23 +481,14 @@ export class SelfHostedDoctorService {
         if (/^\d+$/.test(repositoryId)) {
             ids.push(Number(repositoryId));
         }
-        // Older records have no delivery timestamp. Creation on a suggestion
-        // marked sent is a conservative lower bound on when it was posted.
-        const sentRecently = {
-            deliveryStatus: 'sent',
-            $or: [
-                { createdAt: { $gte: since.toISOString() } },
-                { createdAt: { $gte: since } },
-            ],
-        };
         return this.mongo.collection('pullRequests').countDocuments(
             {
                 'organizationId': team.organizationId,
                 'repository.id': { $in: ids },
                 'updatedAt': { $gte: since },
                 '$or': [
-                    { 'files.suggestions': { $elemMatch: sentRecently } },
-                    { prLevelSuggestions: { $elemMatch: sentRecently } },
+                    { 'files.suggestions.deliveryStatus': 'sent' },
+                    { 'prLevelSuggestions.deliveryStatus': 'sent' },
                 ],
             },
             { limit: 1, maxTimeMS: MONGO_QUERY_TIMEOUT_MS },
@@ -593,6 +585,9 @@ export class SelfHostedDoctorService {
                             'suggestion.createdAt': {
                                 $gte: since.toISOString(),
                             },
+                            // Counted once, as their single-comment agent's
+                            // PR-level comment (#2964).
+                            'suggestion.singleCommentId': { $exists: false },
                         },
                     },
                     {
@@ -765,20 +760,18 @@ export class SelfHostedDoctorService {
 
     private async testClone(team: DoctorTeam): Promise<CloneOutcome> {
         const repository = team.repositories[0];
-        const params = await this.codeManagementService
-            .getCloneParams({
-                organizationAndTeamData: {
-                    organizationId: team.organizationId,
-                    teamId: team.teamId,
-                },
-                repository: {
-                    id: repository.id,
-                    name: repository.name,
-                    fullName: repository.fullName ?? repository.name,
-                    defaultBranch: repository.defaultBranch,
-                },
-            })
-            .catch(() => null);
+        const params = await this.codeManagementService.getCloneParams({
+            organizationAndTeamData: {
+                organizationId: team.organizationId,
+                teamId: team.teamId,
+            },
+            repository: {
+                id: repository.id,
+                name: repository.name,
+                fullName: repository.fullName ?? repository.name,
+                defaultBranch: repository.defaultBranch,
+            },
+        });
         if (!params?.url) {
             return {
                 team,
@@ -828,19 +821,23 @@ export class SelfHostedDoctorService {
 
 /**
  * POSTs an empty payload with no event header: the webhooks service drops it
- * without queueing anything ("Webhook ignored"). Azure Repos authenticates
- * first, so this credential-free probe can only check connectivity there.
+ * without queueing anything ("Webhook ignored"). Azure Repos checks the URL
+ * token before the payload, so its probe carries one minted from this api's
+ * secrets: a 403 then means the webhooks service holds other secrets.
  */
 export async function probeWebhookUrl(
     url: string,
     platform: string,
 ): Promise<WebhookAnswer> {
-    const target = new URL(url);
-    const token = target.searchParams.get('token');
+    let target = url;
+    let token: string | undefined;
     if (platform === PlatformType.AZURE_REPOS) {
-        target.searchParams.delete('token');
+        token = generateWebhookToken();
+        const withToken = new URL(url);
+        withToken.searchParams.set('token', token);
+        target = withToken.toString();
     }
-    const res = await fetch(target.toString(), {
+    const res = await fetch(target, {
         method: 'POST',
         headers: {
             'content-type': 'application/json',
@@ -850,37 +847,15 @@ export async function probeWebhookUrl(
         redirect: 'manual',
         signal: AbortSignal.timeout(8000),
     });
-    let body = await readWebhookPreview(res);
-    // Report previews may be shared with support.
+    let body = await res.text().catch(() => '');
+    // A proxy or login page may echo the request URL: the minted token is a
+    // live webhook credential and must not reach a report shared with support.
     if (token) {
         for (const form of [token, encodeURIComponent(token)]) {
             body = body.split(form).join('<redacted>');
         }
     }
     return { status: res.status, body: body.slice(0, 300) };
-}
-
-async function readWebhookPreview(response: Response): Promise<string> {
-    const reader = response.body?.getReader();
-    if (!reader) return '';
-    const decoder = new TextDecoder();
-    let preview = '';
-    let remaining = 4096;
-    try {
-        while (remaining > 0) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            const chunk = value.subarray(0, remaining);
-            preview += decoder.decode(chunk, { stream: true });
-            remaining -= chunk.byteLength;
-        }
-        return preview + decoder.decode();
-    } catch {
-        return '';
-    } finally {
-        void reader.cancel().catch(() => undefined);
-        reader.releaseLock();
-    }
 }
 
 /**

@@ -77,7 +77,7 @@ description: "生成 Kody 进行代码审查所需的 GitHub Fine-Grained PAT,�
 要使用令牌连接 GitHub Enterprise Server，Cloud 工作区需开通此 Beta 功能。自托管 Kodus 需设置 `BETA_FEATURES=true`。
 
 1. 在您的 GitHub Enterprise Server 实例上创建令牌。
-2. 在 **Github** 令牌对话框中,打开 **Self-hosted** 并输入您的 **GitHub Enterprise URL**,例如 `https://github.your-company.com`。请使用以 `https://` 开头的 URL，保护传输中的 PAT。
+2. 在 **Github** 令牌对话框中,打开 **Self-hosted** 并输入您的 **GitHub Enterprise URL**,例如 `https://github.your-company.com`。它必须以 `http://` 或 `https://` 开头。
 3. 粘贴令牌并点击 **Validate and save**。
 
 Kodus 会调用该实例位于 `<GitHub Enterprise URL>/api/v3` 的 API。如果令牌或 URL 有误,对话框会显示 **Invalid Token or GitHub Enterprise URL**。

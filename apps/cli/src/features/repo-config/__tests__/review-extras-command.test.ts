@@ -45,7 +45,6 @@ vi.mock('../../../services/custom-agents.service.js', () => ({
 
 vi.mock('../../../services/review-settings.service.js', () => ({
     reviewSettingsService: {
-        setApprovalPolicyEnabled: vi.fn(),
         resolveRepositoryReference: vi.fn(async (ref: string) =>
             ref === '.' ? 'kodustech/kodus-ai' : ref,
         ),
@@ -73,10 +72,8 @@ import { customAgentsService } from '../../../services/custom-agents.service.js'
 import { reviewLanguageService } from '../../../services/review-language.service.js';
 import { reviewMessagesService } from '../../../services/review-messages.service.js';
 import { exitWithCode } from '../../../utils/cli-exit.js';
-import { reviewSettingsService } from '../../../services/review-settings.service.js';
-import { cliError, cliInfo } from '../../../utils/logger.js';
+import { cliError } from '../../../utils/logger.js';
 import { registerRemoteRepositoryConfig } from '../command.js';
-import { toggleApprovalAction } from '../review-settings-actions.js';
 
 function program(): Command {
     const root = new Command('kodus').exitOverride();
@@ -97,22 +94,6 @@ const scope = {
     repositoryName: 'o/r',
 };
 
-it('reports a proposed approval change as pending', async () => {
-    const prUrl = 'https://github.com/o/config/pull/12';
-    vi.mocked(reviewSettingsService.setApprovalPolicyEnabled).mockResolvedValue({
-        scope,
-        changed: true,
-        centralized: { prUrl },
-    } as Awaited<ReturnType<typeof reviewSettingsService.setApprovalPolicyEnabled>>);
-
-    await toggleApprovalAction('o/r', 'approve-on-green', true, {});
-
-    expect(cliInfo).toHaveBeenCalledWith(
-        expect.stringMatching(/approve-on-green.*pending/i),
-    );
-    expect(cliInfo).toHaveBeenCalledWith(`Pull request: ${prUrl}`);
-});
-
 describe('config remote messages | language | skills', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -129,6 +110,11 @@ describe('config remote messages | language | skills', () => {
             changed: true,
         });
         vi.mocked(customAgentsService.linkKnowledge).mockResolvedValue({
+            level: 'repository',
+            items: [],
+            changed: true,
+        });
+        vi.mocked(customAgentsService.removeKnowledge).mockResolvedValue({
             level: 'repository',
             items: [],
             changed: true,
@@ -219,6 +205,41 @@ describe('config remote messages | language | skills', () => {
             ['main-review'],
             false,
             { team: undefined, repo: 'global', directory: undefined },
+            { kind: undefined },
+        );
+    });
+
+    it('passes --kind to remove and link, for a path that is a doc and a spec (#2921)', async () => {
+        await run(
+            'skills',
+            'remove',
+            'global',
+            'openspec/changes',
+            '--kind',
+            'spec',
+        );
+        await run(
+            'skills',
+            'link',
+            'global',
+            'openspec/changes',
+            'security',
+            '--kind',
+            'spec',
+        );
+
+        const target = { team: undefined, repo: 'global', directory: undefined };
+        expect(customAgentsService.removeKnowledge).toHaveBeenCalledWith(
+            ['openspec/changes'],
+            target,
+            { kind: 'spec' },
+        );
+        expect(customAgentsService.linkKnowledge).toHaveBeenCalledWith(
+            'openspec/changes',
+            ['security'],
+            true,
+            target,
+            { kind: 'spec' },
         );
     });
 

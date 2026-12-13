@@ -3,6 +3,7 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { CoreDocument } from '@libs/core/infrastructure/repositories/model/mongodb';
 
 import type {
+    JudgeTimeout,
     ReferenceIntent,
     ResolutionAttempt,
     ValidationDoor,
@@ -34,6 +35,8 @@ export interface RunTask {
     outOfScope: OutOfScopeChange[];
     /** The task's text as judged, hashed: a re-check carries acceptances by likeness only onto the same text. */
     textHash?: string;
+    /** Documents of the task that were not read in full, by name and why (#2724). */
+    unreadDocuments?: string[];
 }
 
 /** The PR comment a run wrote, with the ids each platform needs to edit it. */
@@ -43,6 +46,31 @@ export interface RunComment {
     noteId?: number | string;
     /** Azure Repos: the thread the comment opened. */
     threadId?: number | string;
+}
+
+/** A judge that ran out of time, as the run keeps it (#2747). */
+export type RunTimeout = JudgeTimeout;
+
+/**
+ * A task too thin to check, beside a checked one: kept so a comment rebuilt
+ * after an acceptance still names it and what Kody didn't read (#2724).
+ */
+export interface RunThinTask {
+    tracker: string;
+    id: string;
+    title?: string;
+    url?: string;
+    unreadDocuments?: string[];
+}
+
+/** A task the judge returned nothing for while others got a result (#2747). */
+export interface RunNotJudged {
+    tracker: string;
+    id: string;
+    title?: string;
+    url?: string;
+    /** The judge ran out of time; absent when its answer couldn't be used. */
+    timeout?: RunTimeout;
 }
 
 /** Who wrote the PR's code, from its commits (UC-42). */
@@ -78,6 +106,10 @@ export class BusinessValidationRunModel extends CoreDocument {
     @Prop({ type: Number, required: false })
     pullRequestNumber?: number;
 
+    /** The PR's title when it was checked, for the lists that name it. */
+    @Prop({ type: String, required: false })
+    pullRequestTitle?: string;
+
     @Prop({ type: String, required: false })
     platformType?: string;
 
@@ -98,6 +130,10 @@ export class BusinessValidationRunModel extends CoreDocument {
     @Prop({ type: String, required: false })
     skipReason?: string;
 
+    /** For `judge_timeout`: the model and the limit it ran out of. */
+    @Prop({ type: Object, required: false })
+    timeout?: RunTimeout;
+
     /** For `validated`: whether the check passed. */
     @Prop({ type: Boolean, required: false })
     passed?: boolean;
@@ -116,6 +152,14 @@ export class BusinessValidationRunModel extends CoreDocument {
 
     @Prop({ type: [String], default: [] })
     unseenFiles: string[];
+
+    /** Tasks the judge failed or ran out of time on, beside the others. */
+    @Prop({ type: [Object], required: false })
+    notJudged?: RunNotJudged[];
+
+    /** For `validated`: tasks too thin to check, beside the checked ones. */
+    @Prop({ type: [Object], required: false })
+    thinTasks?: RunThinTask[];
 
     @Prop({ type: Object, required: false })
     author?: RunAuthor;

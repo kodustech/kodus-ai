@@ -72,7 +72,7 @@ curl -fsSL https://review-skill.com/install | bash
     kodus review --prompt-only --fail-on error
     ```
 
-    `--fail-on error` を指定すると、エラーレベル以上の問題が残っている間、コマンドは終了コード 1 で終了します。警告だけの場合も終了コードは 0 です。指摘をすべて解消するループでは、`NO_ISSUES_FOUND` を確認してから次に進んでください。
+    `--fail-on error` を指定すると、エラーレベル以上の問題が残っている間、コマンドは終了コード 1 で終了します。レビューがクリーンになると `NO_ISSUES_FOUND` が出力されて終了コード 0 で終了し、エージェントは次に進みます。
   </Step>
   <Step title="エージェントがコミットしてプッシュする">
     レビューがクリーンになったら、エージェントはコミットしてプッシュします。オプションで、手動でプッシュする場合のセーフティネットとして、pre-push フックをインストールできます（`kodus hook install`）。
@@ -106,8 +106,6 @@ kodus review --prompt-only
 | `--fail-on`      | 終了コードのゲート。指定した重要度に該当する問題がある場合に 1 を返します                  |
 | `--fields <csv>` | JSON ペイロードを絞り込みます（例：`summary,issues.file,issues.severity`）。エージェントのコンテキストを小さく保てます。`--format json` または `--agent` が必要です |
 
-`kodus review --agent --fail-on` で重要度の条件を満たさない場合は、2 件目の JSON エンベロープが出力されることがあります。最初のエンベロープからレビュー結果を読み取り、条件の判定には終了コードを使います。
-
 その他のコマンドは `--json` を受け付けます。`kodus schema` は、すべてのコマンドとフラグを JSON で出力します。何が存在するかを確認する必要があるエージェント向けです。
 
 ## 例：ビジネス検証を含む Claude Code のループ
@@ -116,8 +114,8 @@ kodus review --prompt-only
 # In a Claude Code session, the agent can run:
 kodus review --prompt-only --fail-on error                      # general review
 kodus pr business-validation --task-id KC-1441 --format json    # check against the task
-kodus review --prompt-only --fail-on error &&
-  git commit -am "fix: KC-1441 address review findings"
+kodus review --prompt-only --fail-on error                      # re-run after fixes
+git commit -am "fix: KC-1441 address review findings"
 ```
 
 スキルをインストールしておけば、エージェントはこれらをいつ実行すべきかを把握しています。

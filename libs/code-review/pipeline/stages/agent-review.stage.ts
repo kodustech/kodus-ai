@@ -159,6 +159,13 @@ import {
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { KodyRuleSummaryService } from '@libs/kodyRules/infrastructure/adapters/services/kody-rule-summary.service';
 import {
+    KodyRulesReuseDecision,
+    KodyRulesReuseService,
+    kodyRulesCheckedCount,
+    reviewedBaseRef,
+    reviewedHeadSha,
+} from '../services/kody-rules-reuse.service';
+import {
     collectRepoInstructions,
     shouldCollectRepoInstructions,
     type RepoInstructionsContext,
@@ -625,6 +632,10 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         @Optional()
         @Inject(CUSTOM_AGENT_RUN_LOG_TOKEN)
         private readonly customAgentRunLog?: ICustomAgentRunLog,
+        // Optional so specs that construct the stage manually still compile;
+        // without it a retry always runs the Kody Rules.
+        @Optional()
+        private readonly kodyRulesReuse?: KodyRulesReuseService,
     ) {
         super();
     }
@@ -942,6 +953,41 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
      * the review never blocks on summarization. The frozen context is never
      * mutated — callers pass the result via OrchestratorInputComputed.
      */
+    /**
+     * Whether this run reuses the Kody Rules a failed attempt on the same
+     * commit already checked (#2412). Undefined when there are no rules to
+     * reuse or the service is absent; a failed lookup runs the rules.
+     */
+    private async decideKodyRulesReuse(
+        context: CodeReviewPipelineContext,
+    ): Promise<KodyRulesReuseDecision | undefined> {
+        if (
+            !this.kodyRulesReuse ||
+            context.onlyCustomAgent ||
+            !context.codeReviewConfig?.kodyRules?.length
+        ) {
+            return undefined;
+        }
+        try {
+            return await this.kodyRulesReuse.decide(context);
+        } catch (error) {
+            this.logger.warn({
+                message: `[kody-rules-reuse] decision failed for PR#${context.pullRequest?.number}; running the rules`,
+                context: this.stageName,
+                error,
+                metadata: {
+                    organizationId:
+                        context.organizationAndTeamData?.organizationId,
+                    teamId: context.organizationAndTeamData?.teamId,
+                    prNumber: context.pullRequest?.number,
+                    executionUuid:
+                        context.pipelineMetadata?.lastExecution?.uuid,
+                },
+            });
+            return { reused: false, reason: 'lookup_failed' };
+        }
+    }
+
     private async prepareKodyRulesForReview(
         context: CodeReviewPipelineContext,
     ): Promise<Partial<IKodyRule>[] | undefined> {
@@ -1108,6 +1154,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 customAgents,
                 context.onlyCustomAgent,
                 context.riskAssessment,
+                context.pullRequest,
             ),
             changedFiles,
             baseBranch:
@@ -1353,6 +1400,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 stageWarnings.push(
                     buildSandboxUnavailableWarning({
                         modelName: effectiveModelName || 'unknown',
+                        reason: context.sandboxUnavailableReason,
                         cause: context.sandboxUnavailableDetail,
                     }),
                 );
@@ -1420,6 +1468,22 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 changedFiles,
             );
             stageWarnings.push(...reviewKnowledge.warnings);
+            const kodyRulesReuse =
+                scope === 'native'
+                    ? undefined
+                    : await this.decideKodyRulesReuse(context);
+            if (kodyRulesReuse?.reused) {
+                const reusedFrom = kodyRulesReuse.mark.reusedFrom;
+                context = this.updateContext(context, (draft) => {
+                    draft.kodyRulesReusedFrom = reusedFrom;
+                });
+                // Written now, so a further retry reuses them even if this
+                // one fails before its end.
+                await this.kodyRulesReuse!.writeMark(
+                    context,
+                    kodyRulesReuse.mark,
+                );
+            }
             let result: OrchestratorOutput;
             let orchestratorError: unknown;
             try {
@@ -1433,8 +1497,10 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                         gitHubToken: await this.resolveGitHubToken(context),
                         callGraph,
                         adaptiveProfile,
+                        // A reuse leaves codeReviewConfig.kodyRules alone:
+                        // severity, anchoring and the repeat check read it.
                         kodyRules:
-                            scope === 'native'
+                            scope === 'native' || kodyRulesReuse?.reused
                                 ? []
                                 : await this.prepareKodyRulesForReview(context),
                         linkedRepoAccess,
@@ -1449,6 +1515,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     agentScope: scope,
                     customAgents,
                     onlyCustomAgent: context.onlyCustomAgent,
+                    pullRequest: context.pullRequest,
                     ignoredChangedFiles,
                     knowledgeByTarget: reviewKnowledge.byTarget,
                     knowledgeReader: reviewKnowledge.reader,
@@ -1479,6 +1546,19 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 // An Ultra run shares the PR's sandbox with the other runs:
                 // the executor releases it after the last one.
                 if (scope === 'all') void this.releaseSandbox(context);
+            }
+
+            if (kodyRulesReuse && !kodyRulesReuse.reused) {
+                const ruleFindings = kodyRulesCheckedCount(result);
+                const headSha = reviewedHeadSha(context);
+                const baseRef = reviewedBaseRef(context);
+                if (ruleFindings !== undefined && headSha && baseRef) {
+                    await this.kodyRulesReuse!.writeMark(context, {
+                        headSha,
+                        baseRef,
+                        ruleFindings,
+                    });
+                }
             }
 
             // Snapshot linked-repo metadata after the review so clone status
@@ -2280,7 +2360,16 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 return context;
             }
 
-            return this.publishFindings(context, {
+            const reviewed = this.updateContext(context, (draft) => {
+                draft.mainReviewCompleted =
+                    scope === 'all' &&
+                    generalistCompletion.completed &&
+                    completedPrimaryAgents.length > 0 &&
+                    !result.incomplete?.length &&
+                    !result.unverified?.length &&
+                    !result.failures?.length;
+            });
+            return this.publishFindings(reviewed, {
                 deduped,
                 allDiscarded,
                 customAgentsById,
@@ -2698,6 +2787,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     draft.validSuggestionsByPR = [];
                 }
                 draft.validSuggestionsByPR.push(...singleComments.prLevel);
+                draft.singleCommentFindings = singleComments.grouped;
             }
 
             draft.dedupTrace = dedupTrace;

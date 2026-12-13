@@ -330,6 +330,18 @@ async function forward(
     outHeaders.delete("content-length");
     outHeaders.delete("transfer-encoding");
 
+    // Next's server runs every response through the `compression`
+    // middleware (next/dist/server/lib/router-server.js). It treats any
+    // text/* type as compressible, so an event stream would be gzipped and
+    // held until the compressor emits a block. The only opt-out it reads is
+    // `Cache-Control: no-transform`.
+    if (isEventStream(outHeaders.get("content-type"))) {
+        outHeaders.set(
+            "cache-control",
+            withNoTransform(outHeaders.get("cache-control")),
+        );
+    }
+
     if (REDIRECT_STATUSES.has(upstream.status)) {
         const rawLocation = upstream.headers.get("location");
         if (rawLocation) {
@@ -358,6 +370,19 @@ async function forward(
         headers: outHeaders,
     });
 }
+
+const isEventStream = (contentType: string | null) =>
+    contentType?.split(";")[0].trim().toLowerCase() === "text/event-stream";
+
+const withNoTransform = (cacheControl: string | null) => {
+    if (!cacheControl?.trim()) return "no-cache, no-transform";
+    const directives = cacheControl
+        .split(",")
+        .map((d) => d.trim().toLowerCase());
+    return directives.includes("no-transform")
+        ? cacheControl
+        : `${cacheControl}, no-transform`;
+};
 
 type RouteCtx = { params: Promise<{ path: string[] }> };
 type MethodHandler = (req: NextRequest, ctx: RouteCtx) => Promise<NextResponse>;

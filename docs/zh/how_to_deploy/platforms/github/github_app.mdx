@@ -54,7 +54,7 @@ Webhook 通知 Kodus 关于拉取请求中的事件。
   ```
 
 - 确保 **Active** 选项已勾选
-- 在生产环境中，将 **Secret** 设置为高强度的随机值。入口网关应使用相同的密钥[验证 `X-Hub-Signature-256`](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)，再将原始请求转发给 Kodus。仅允许通过该网关访问 Kodus 的接收端点。默认的 `/github/webhook` 控制器本身不会验证签名。
+- 将 **Secret** 留空
 
 ## 步骤 4：设置权限并订阅事件
 

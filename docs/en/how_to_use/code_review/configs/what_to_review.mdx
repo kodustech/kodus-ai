@@ -18,7 +18,7 @@ Each category has a switch. All four are on by default.
 
 A finding in a category you turned off is not posted. Kody Rules and custom agents are not categories; they run whatever the switches say.
 
-Business Logic can read native issues from the pull request repository through Git Issues. Connect external task trackers such as Linear or Jira in **Plugins**. Click its row to open its settings. See [Business Logic Validation](/en/how_to_use/code_review/business_logic_validation).
+Business Logic needs a connected task tracker. Click its row to open its settings. See [Business Logic Validation](/en/how_to_use/code_review/business_logic_validation).
 
 ```yaml
 reviewOptions:
@@ -36,7 +36,7 @@ On the Bug, Performance and Security rows, **Instructions** opens an editor show
 
 **Coding-agent instructions** (off by default) lets Kody read files such as `CLAUDE.md`, `AGENTS.md` and `.cursor/rules` and point out changes that break them. See [Coding-Agent Instructions](/en/how_to_use/code_review/configs/rules_file_detection).
 
-Enable at least one Bug, Security or Performance review, or a custom agent, so Kody can use these files.
+Kody reads these files through the Bug, Security and Performance reviews, so the setting needs at least one of them on.
 
 ## Minimum severity to post
 

@@ -71,7 +71,7 @@ kodus review --verbose    # or any command with --verbose
   </Accordion>
 
   <Accordion title="La revisión es demasiado grande, o la API responde 403 o 413">
-    Un `HTTP 413` indica que la solicitud es demasiado grande. Algunos gateways devuelven `HTTP 403` por tamaño, pero ese código también puede indicar un problema de autorización. Si recibes un 403, comprueba el acceso y los registros del gateway antes de reducir el diff. El CLI rechaza una solicitud de más de 24 MB, o un diff de más de 20 millones de caracteres, antes de enviarla. Un gateway delante de la API también puede responder 403 o 413 ante una solicitud grande. Reduce el alcance: pasa archivos específicos, o usa `--branch`, `--commit` o `--fast`, que envían el diff sin el contenido de los archivos.
+    La solicitud es más grande de lo que acepta la API. El CLI rechaza una solicitud de más de 24 MB, o un diff de más de 20 millones de caracteres, antes de enviarla. Un gateway delante de la API también puede responder 403 o 413 ante una solicitud grande. Reduce el alcance: pasa archivos específicos, o usa `--branch`, `--commit` o `--fast`, que envían el diff sin el contenido de los archivos.
   </Accordion>
 
   <Accordion title="Los archivos se están omitiendo de la revisión">
@@ -111,7 +111,7 @@ kodus review --verbose    # or any command with --verbose
   </Accordion>
 
   <Accordion title="Se requiere HTTPS para la URL de la API">
-    Si la URL configurada no es válida o usa HTTP fuera de `localhost` y `127.0.0.1`, el CLI se detiene antes de llamar a la API. Configura una URL HTTPS con un certificado de confianza o usa `http://localhost:<port>` para el desarrollo local.
+    El CLI rechaza las URLs de API no-HTTPS para todo excepto `localhost` y `127.0.0.1`, imprime "Security Error: API URL must use HTTPS protocol" y vuelve a `https://api.kodus.io`. Provisiona un certificado TLS válido para tu instancia auto-alojada, o usa `http://localhost:<port>` para el desarrollo local.
   </Accordion>
 
   <Accordion title="El hook pre-push no se está ejecutando">

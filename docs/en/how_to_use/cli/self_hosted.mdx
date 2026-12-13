@@ -165,48 +165,17 @@ The CLI stores configuration in `~/.kodus/config.json`:
 
 For self-hosted instances in CI/CD pipelines, set the API URL and a team key as environment variables. A fresh checkout has no uncommitted changes, so review the branch against its base with `--branch`. The base branch must be available in the checkout, so fetch the full history.
 
-Save this script as `ci/kodus-review.sh` in your repository.
-It requires an API URL and a team key and fails if the CLI did not produce a completed authenticated review.
-A trial response, an empty result, or a severity-gate failure all fail the job.
-
-```bash
-#!/usr/bin/env bash
-set -eu
-: "${KODUS_API_URL:?Set KODUS_API_URL}"
-: "${KODUS_TEAM_KEY:?Set KODUS_TEAM_KEY}"
-unset KODUS_TOKEN
-
-review_output=$(mktemp)
-trap 'rm -f "$review_output"' EXIT
-npx @kodus/cli review --branch "origin/${KODUS_BASE_BRANCH:-main}" --format json --fail-on error --output "$review_output"
-
-node - "$review_output" <<'NODE'
-const { readFileSync } = require('node:fs');
-const result = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-if (!result || !Array.isArray(result.issues) ||
-    !Number.isInteger(result.filesAnalyzed) || result.filesAnalyzed < 1 ||
-    Object.hasOwn(result, 'rateLimit') || Object.hasOwn(result, 'trialInfo')) {
-  throw new Error('Kodus did not complete an authenticated branch review.');
-}
-NODE
-```
-
 <Tabs>
   <Tab title="GitHub Actions">
-    Use this step in a `pull_request` workflow where the team key is available. The checkout contains the PR head and the target branch history.
-
     ```yaml
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0
-        ref: ${{ github.event.pull_request.head.sha }}
     - name: Kodus Review
-      if: github.event_name == 'pull_request'
       env:
-        KODUS_BASE_BRANCH: ${{ github.base_ref }}
         KODUS_API_URL: ${{ secrets.KODUS_API_URL }}
         KODUS_TEAM_KEY: ${{ secrets.KODUS_TEAM_KEY }}
-      run: bash ci/kodus-review.sh
+      run: npx @kodus/cli review --branch origin/main --format json --fail-on error
     ```
   </Tab>
   <Tab title="GitLab CI">
@@ -216,7 +185,7 @@ NODE
         GIT_DEPTH: "0"
       script:
         - git fetch origin main
-        - bash ci/kodus-review.sh
+        - npx @kodus/cli review --branch origin/main --format json --fail-on error
     ```
 
     Add `KODUS_API_URL` and `KODUS_TEAM_KEY` as CI/CD variables in the project settings.
@@ -225,7 +194,7 @@ NODE
     ```bash
     export KODUS_API_URL=https://kodus-api.yourcompany.com
     export KODUS_TEAM_KEY=kodus_xxxxx
-    bash ci/kodus-review.sh
+    npx @kodus/cli review --branch origin/main --format json --fail-on error
     ```
   </Tab>
 </Tabs>
@@ -241,8 +210,8 @@ Share the [CLI installation instructions](/en/how_to_use/cli/getting_started) an
 ## Troubleshooting
 
 <AccordionGroup>
-  <Accordion title="The configured Kodus API URL must use HTTPS">
-    The CLI stops before calling the API if a configured URL is invalid or uses plain HTTP outside `localhost` and `127.0.0.1`. Set a valid HTTPS URL with a trusted certificate for your self-hosted instance, or use `http://localhost:<port>` for local development.
+  <Accordion title="Security Error: API URL must use HTTPS protocol">
+    The CLI requires HTTPS for all non-localhost URLs. It then falls back to the default `https://api.kodus.io`, so read the message before you authenticate. Make sure your self-hosted instance has a valid TLS certificate. If you're testing locally, use `http://localhost:<port>` instead.
   </Accordion>
 
   <Accordion title="Connection refused or timeout">

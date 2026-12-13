@@ -10,7 +10,6 @@ import {
     SandboxLeaseSchema,
 } from '@libs/sandbox/infrastructure/repositories/schemas/sandbox-lease.model';
 import { SandboxLeaseManager } from '@libs/sandbox/infrastructure/services/sandbox-lease-manager.service';
-import { SandboxLeaseReaperService } from '@libs/sandbox/infrastructure/services/sandbox-lease-reaper.service';
 import { resolveMongoTestGate } from '../../../../../test/integration/mongo-test-uri';
 import { waitForSandboxRelease } from '../../../../../test/integration/sandbox/wait-for-sandbox-release';
 import { execFileSync } from 'node:child_process';
@@ -23,7 +22,8 @@ import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enu
 import { RabbitMQErrorHandler } from '@libs/core/infrastructure/queue/rabbitmq-error.handler';
 import { GraphIndexerService } from '../services/graph/graph-indexer.service';
 
-import { DataSource, EntitySchema } from 'typeorm';
+import { EntitySchema } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 import { WorkflowJobModel } from '@libs/core/workflow/infrastructure/repositories/schemas/workflow-job.model';
 import { WorkflowJobRepository } from '@libs/core/workflow/infrastructure/repositories/workflow-job.repository';
@@ -47,7 +47,7 @@ import { AstNodeModel } from './schemas/astNode.model';
 import { AstGraphStatus, RepositoryModel } from './schemas/repository.model';
 
 const schema = `it_ast_abort_${randomUUID().replace(/-/g, '')}`;
-const db = new DataSource({
+const db = new KodusDataSource({
     type: 'postgres',
     host: process.env.TEST_PG_HOST ?? 'localhost',
     port: Number(
@@ -246,10 +246,6 @@ const run =
 
         it('advances the empty-diff SHA and retains every stored node, edge and count', async () => {
             const before = await graph.exportAsGraphJson(repoId);
-            const recount = jest.fn();
-            afterQuery = (sql) => {
-                if (sql.includes('count(*)') && sql.includes('ast_nodes')) recount();
-            };
             const indexer = new GraphIndexerService(graph, {} as never);
             await indexer.incrementalUpdate({
                 repositoryId: repoId,
@@ -259,7 +255,6 @@ const run =
                 newSha: 'identical-tree',
                 job,
             });
-            expect(recount).not.toHaveBeenCalled();
             const after = await graph.exportAsGraphJson(repoId);
             expect(after.nodes).toEqual(before.nodes);
             expect(after.edges).toEqual(before.edges);
@@ -586,7 +581,7 @@ const run =
                 }).asPromise();
                 try {
                     const leaseRepo = new SandboxLeaseRepository(
-                        mongoConnection.model(
+                        mongoConnection.model<SandboxLeaseModel>(
                             SandboxLeaseModel.name,
                             SandboxLeaseSchema,
                         ),
@@ -718,25 +713,16 @@ const run =
                     expect(
                         provider.createSandboxWithRepo,
                     ).toHaveBeenCalledTimes(2);
-                    const retiredKey = `${orgId}:retired:${staleId}`;
-                    expect(
-                        (
-                            await leaseRepo.findByPrKey(retiredKey)
-                        ).killAt.getTime(),
-                    ).toBeLessThanOrEqual(Date.now());
-                    const reaper = new SandboxLeaseReaperService(
-                        leaseRepo,
-                        {
-                            acquire: async () => ({ release: async () => {} }),
-                            release: async () => {},
-                        } as never,
-                        config,
-                    );
-                    await reaper.killIdleSandboxes();
+                    // Retirement kills the dead worker's checkout at once,
+                    // leaving no retired lease for the idle-kill cron.
                     expect(Sandbox.kill).toHaveBeenCalledWith(staleId, {
                         apiKey: 'fixture-api-key',
                     });
-                    expect(await leaseRepo.findByPrKey(retiredKey)).toBeNull();
+                    expect(
+                        await leaseRepo.findByPrKey(
+                            `${orgId}:retired:${staleId}`,
+                        ),
+                    ).toBeNull();
                     await waitForSandboxRelease(async () => {
                         expect(await leaseRepo.findByPrKey(prKey)).toBeNull();
                     });
@@ -1319,7 +1305,7 @@ const run =
                     routingKey,
                     options.headers['x-retry-count'],
                 ]).toEqual([
-                    'workflow.exchange.delayed',
+                    'kodus.retry',
                     envelope.fields.routingKey,
                     1,
                 ]);

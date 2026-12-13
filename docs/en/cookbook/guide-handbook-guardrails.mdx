@@ -11,7 +11,7 @@ Every engineering team has a “best practices” doc somewhere. The problem is 
 We’ll use two building blocks:
 
 - [Kody Rules](/en/how_to_use/code_review/configs/kody_rules) – each policy bullet becomes a file-level or PR-level check that references the handbook.
-- [Custom agents](/en/how_to_use/code_review/custom_agents) – the handbook is linked as a doc, and convention findings quote the rule they apply.
+- [Custom agents](/en/how_to_use/code_review/custom_agents) – the handbook is linked as a doc, and every finding quotes the rule it applies.
 
 ## Pre-flight checklist
 
@@ -103,14 +103,14 @@ Instructions:
 
 ## Phase 4 – Or give the handbook to a custom agent
 
-A custom agent reads the handbook as a linked doc and has to quote the rule behind a convention finding. A quote that isn't in the doc on the target branch is dropped. Custom agents are in beta, on Teams and Enterprise plans and during the trial; self-hosted Kodus also needs `BETA_FEATURES=true`.
+A custom agent reads the handbook as a linked doc and has to quote the rule behind each finding. A quote that isn't in the doc on the target branch is dropped. Custom agents are in beta, on Teams and Enterprise plans and during the trial; self-hosted Kodus also needs `BETA_FEATURES=true`.
 
 <Steps>
   <Step title="Create the agent">
     In **Code review → What to review → Custom agents**, click **New agent → Templates → Blank**. Name it **Engineering standards**.
   </Step>
   <Step title="Link the handbook">
-    Under **Files & knowledge → Skills & docs**, click **Add skill or doc → Add by path** and enter `docs/engineering-standards.md`. The doc loads in full when it fits the review budget. Keep it short to avoid truncation or omission. A long handbook works better as a skill with reference files.
+    Under **Files & knowledge → Skills & docs**, click **Add skill or doc → Add by path** and enter `docs/engineering-standards.md`. A doc loads whole on every review, so keep it short. A long handbook works better as a skill with reference files.
   </Step>
   <Step title="Write the instructions">
     ```text

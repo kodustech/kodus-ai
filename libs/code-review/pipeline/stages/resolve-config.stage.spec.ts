@@ -130,6 +130,7 @@ describe('ResolveConfigStage — input contract', () => {
             lastExecution: {
                 lastAnalyzedCommit: 'sha-prev',
                 reviewedBaseBranch: 'develop',
+                reviewedBaseSha: 'base-at-review',
             },
         } as any);
 
@@ -140,7 +141,7 @@ describe('ResolveConfigStage — input contract', () => {
             REPO,
             PR,
             'sha-prev',
-            'develop',
+            { branch: 'develop', sha: 'base-at-review' },
         );
         // The config the LLM review runs on is built from the resolved inputs.
         expect(codeBaseConfig.getConfig).toHaveBeenCalledWith(ORG, REPO, FILES);

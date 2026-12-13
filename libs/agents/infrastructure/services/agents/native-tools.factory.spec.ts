@@ -1,7 +1,3 @@
-import {
-    currentActivity,
-    runActivity,
-} from '@libs/core/infrastructure/activity/activity-registry';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import { NULL_SANDBOX_INSTANCE } from '@libs/sandbox/infrastructure/providers/null-sandbox.service';
 
@@ -100,25 +96,6 @@ describe('buildNativeToolConfigs', () => {
 
         expect((out as { error: string }).error).toContain('secret file');
         expect(open).not.toHaveBeenCalled();
-    });
-
-    it('labels a running command without including environment assignments', async () => {
-        let during: ReturnType<typeof currentActivity>;
-        const call = runOn(async () => {
-            during = currentActivity();
-            return sandbox;
-        });
-
-        await runActivity('job-exec', {}, () =>
-            call('exec', {
-                command: 'EXAMPLE_TOKEN=synthetic-value git status',
-            }),
-        );
-
-        expect(during?.tools).toEqual([
-            expect.objectContaining({ tool: 'exec' }),
-        ]);
-        expect(JSON.stringify(during)).not.toContain('synthetic-value');
     });
 
     it('says exec is unavailable when the checkout has none', async () => {

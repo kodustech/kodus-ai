@@ -48,6 +48,7 @@ import {
 import { PromptSourceType } from '@libs/ai-engine/domain/prompt/interfaces/promptExternalReference.interface';
 import { maskCodeReviewConfigSecrets } from '@libs/code-review/domain/custom-agents/cli-secrets';
 import { customAgentsRevisionsAtLevel } from '@libs/code-review/domain/custom-agents/revision';
+import { withoutRetiredSuggestionControl } from '@libs/common/utils/codeReview/retired-suggestion-control';
 
 type CodeReviewRepositoryEntry = NonNullable<
     IParameters<ParametersKey.CODE_REVIEW_CONFIG>['configValue']['repositories']
@@ -748,6 +749,7 @@ export class GetCodeReviewParameterUseCase {
         childDelta: DeepPartial<CodeReviewConfigWithoutLLMProvider> | undefined,
         childLevel: FormattedConfigLevel,
     ): FormattedCodeReviewConfig {
+        childDelta = withoutRetiredSuggestionControl(childDelta);
         if (!childDelta) {
             return formattedParent;
         }
@@ -763,10 +765,10 @@ export class GetCodeReviewParameterUseCase {
                     typeof childValue === 'object' &&
                     childValue !== null &&
                     !Array.isArray(childValue) &&
-                    parentNode
+                    (parentNode || key === 'runtimePolicy')
                 ) {
                     formattedChild[key] = this.formatLevel(
-                        parentNode,
+                        (parentNode ?? {}) as FormattedCodeReviewConfig,
                         childValue,
                         childLevel,
                     );

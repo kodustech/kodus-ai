@@ -1,3 +1,4 @@
+import { PULL_REQUESTS_SERVICE_TOKEN } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 /**
  * Integration test for the seam that decides what a user sees when the review
  * could not actually run: real PipelineExecutor + real stages + real observer,
@@ -129,9 +130,14 @@ describe('review failure propagation (agent → summary → approve → check)',
     });
 
     const run = () =>
-        executor.execute(context(), stages, 'CodeReviewPipeline', undefined, undefined, [
-            observer,
-        ]);
+        executor.execute(
+            context(),
+            stages,
+            'CodeReviewPipeline',
+            undefined,
+            undefined,
+            [observer],
+        );
 
     beforeEach(async () => {
         orchestrator = { execute: jest.fn() };
@@ -163,6 +169,10 @@ describe('review failure propagation (agent → summary → approve → check)',
                 AgentReviewStage,
                 UpdateCommentsAndGenerateSummaryStage,
                 RequestChangesOrApproveStage,
+                {
+                    provide: PULL_REQUESTS_SERVICE_TOKEN,
+                    useValue: { findByNumberAndRepositoryId: jest.fn() },
+                },
                 CodeReviewPipelineObserver,
                 // Real: it short-circuits when the context has no recorded
                 // decisions, which is the case throughout this spec.

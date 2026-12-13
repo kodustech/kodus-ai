@@ -3,15 +3,15 @@
  * the single source of truth for "which failures are worth one more try, and how
  * long to wait first".
  *
- * Scope boundary (why this is NOT the harness's retry): there are two DIFFERENT
- * retry layers, not one drifting concern —
- *   - the agentic loop retries a STEP via the AI SDK's own `maxRetries` (a
- *     harness concern, model-agnostic, no error taxonomy — it stays free of
- *     `@libs/llm`);
+ * Scope boundary: there are two retry layers, not one drifting concern —
+ *   - the agentic loop retries a STEP (agent-loop-call: the AI SDK's 2/4/8 s
+ *     backoff on retryable errors);
  *   - a one-shot call owns a SINGLE app-level re-issue here, because it needs the
  *     `LlmErrorCategory` taxonomy + the BYOK limiter's cooldown awareness (D-00c).
- * This module owns only the second. Keeping the classification + the backoff
- * curve here means a new one-shot caller inherits the same policy for free.
+ * Both wait the window a per-minute 429 names the same way
+ * (rate-limit-window.ts), with the budget defined below. Keeping the
+ * classification + the backoff curve here means a new caller inherits the same
+ * policy for free.
  *
  * Backoff adds JITTER (the opencode lesson): the old re-issue fired IMMEDIATELY,
  * so N parallel review shards hitting the same transient-failing provider all
@@ -42,16 +42,19 @@ export const RETRY_MAX_DELAY_MS = 10_000;
  *  per-minute window to move, short enough not to stall the review. */
 export const RATE_LIMIT_RETRY_DELAY_MS = 4_000;
 
-/** How long a one-shot call keeps re-issuing while each 429 names a
- *  per-minute window, in named windows (#2130 QA of #2792). A count of
- *  re-issues ran out early when many calls shared one limit, each waiting a
- *  short window (#2803 review); time bounds the wait instead, and a limit
- *  that never frees still reaches the fallback in about three minutes. */
+/** How long a call keeps re-issuing while each 429 names a per-minute
+ *  window and the limit answers no one, in named windows (#2130 QA of
+ *  #2792): a limit that never frees reaches the fallback in about three
+ *  minutes. While the limit answers other requests the call waits its turn,
+ *  up to RATE_LIMIT_WINDOW_TOTAL_MS. */
 export const RATE_LIMIT_WINDOW_BUDGET_MS = 180_000;
 
-/** The most re-issues within that budget, for short windows: eight let ten
- *  calls on a limit of two per 20 s all answer (#2803 review). */
+/** The most re-issues in a row in which the limit answers no one, for short
+ *  windows ("retry in 0.00s" over and over). */
 export const RATE_LIMIT_WINDOW_MAX_REISSUES = 8;
+
+/** The most named windows one call waits in all, however busy the queue. */
+export const RATE_LIMIT_WINDOW_TOTAL_MS = 15 * 60 * 1000;
 
 /** Added at random to a named window, so the calls one limit held back do not
  *  all re-send in the same millisecond. */
@@ -72,5 +75,21 @@ export function jitteredBackoffMs(
     return Math.round(exp * (0.5 + Math.random() * 0.5));
 }
 
-export const sleep = (ms: number): Promise<void> =>
-    new Promise((resolve) => setTimeout(resolve, ms));
+/** Waits `ms`. With a signal, an abort rejects at once with the same error
+ *  the AI SDK's own retry delay throws, so it reads as an abort downstream. */
+export const sleep = (ms: number, signal?: AbortSignal): Promise<void> => {
+    if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+    const aborted = () => new DOMException('Delay was aborted', 'AbortError');
+    if (signal.aborted) return Promise.reject(aborted());
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(aborted());
+        };
+        const timer = setTimeout(() => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        signal.addEventListener('abort', onAbort, { once: true });
+    });
+};

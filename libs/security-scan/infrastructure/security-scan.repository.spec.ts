@@ -1,43 +1,6 @@
 import { SecurityScanRepository } from './security-scan.repository';
 
 describe('SecurityScanRepository', () => {
-    it('loads coverage only for the active scan model', async () => {
-        const modelName = 'openai:gpt-5';
-        const entry = {
-            filePath: 'src/controller.ts',
-            vulnerabilityClass: 'authz',
-            blob: 'blob1',
-            evidence: [],
-            modelName,
-        };
-        const find = jest.fn(() => ({
-            lean: () => ({ exec: async () => [entry] }),
-        }));
-        type Models = ConstructorParameters<typeof SecurityScanRepository>;
-        const repository = new SecurityScanRepository(
-            {} as Models[0],
-            { find } as unknown as Models[1],
-        );
-
-        const coverage = await repository.findCoverage(
-            'org-1',
-            { platform: 'GITHUB', host: 'github.com', id: 'repo-1' },
-            modelName,
-        );
-
-        expect(find).toHaveBeenCalledWith(
-            {
-                organizationId: 'org-1',
-                'repository.platform': 'GITHUB',
-                'repository.host': 'github.com',
-                'repository.id': 'repo-1',
-                modelName,
-            },
-            expect.objectContaining({ modelName: 1 }),
-        );
-        expect(coverage).toEqual([expect.objectContaining(entry)]);
-    });
-
     it('returns the stored document id as the scan uuid', async () => {
         const doc = {
             _doc: {

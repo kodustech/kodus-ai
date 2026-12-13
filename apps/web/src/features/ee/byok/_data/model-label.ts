@@ -29,7 +29,8 @@ const ACRONYMS = new Set([
 ]);
 
 export function formatModelLabel(id: string): string {
-    if (typeof id !== "string") return "";
+    // Ids can come from a request; anything but a string is not a model id.
+    if (typeof id !== 'string' || !id) return typeof id === 'string' ? id : '';
     // Deep-pathed ids (e.g. "accounts/fireworks/models/x") name the model in the
     // last segment; the path prefix is routing, not identity.
     const last = id.slice(id.lastIndexOf("/") + 1);
@@ -53,20 +54,19 @@ export function formatModelLabel(id: string): string {
     }
     // Anthropic spells a version with hyphens (`claude-sonnet-4-6`): two bare
     // numbers side by side are one dotted version, "4.6", not two words.
-    const words: string[] = [];
-    for (const tok of tokens) {
-        const prev = words.at(-1);
+    const words = tokens.reduce<string[]>((acc, tok) => {
+        const prev = acc[acc.length - 1];
         if (
             prev !== undefined &&
             /^\d{1,2}$/.test(prev) &&
             /^\d{1,2}$/.test(tok)
         ) {
-            words.pop();
-            words.push(`${prev}.${tok}`);
+            acc[acc.length - 1] = `${prev}.${tok}`;
         } else {
-            words.push(tok);
+            acc.push(tok);
         }
-    }
+        return acc;
+    }, []);
     return words
         .map((tok) => tok.replace(/^([kv]?\d+)p(\d+)$/i, "$1.$2"))
         .map((tok) =>
@@ -95,48 +95,31 @@ export function modelLabeler(
     nameOf: (id: string) => string = formatModelLabel,
 ) {
     const lastSegment = (id: string) => id.slice(id.lastIndexOf("/") + 1);
-    type LabelIndex = {
-        segment: string;
-        idByConnection: Map<string | undefined, string>;
-        clashes: boolean;
-    };
-    const byLabel = new Map<string, LabelIndex>();
+    const byLabel = new Map<string, LabeledId[]>();
     for (const entry of ids) {
         if (!entry) continue;
-        const { id, connection } =
-            typeof entry === "string" ? { id: entry } : entry;
-        if (typeof id !== "string") continue;
-        const label = nameOf(id);
-        const segment = lastSegment(id);
+        const model = typeof entry === "string" ? { id: entry } : entry;
+        const label = nameOf(model.id);
         let group = byLabel.get(label);
-        if (!group) {
-            group = { segment, idByConnection: new Map(), clashes: false };
-            byLabel.set(label, group);
-        }
-        const sameConnection = group.idByConnection.get(connection);
-        if (
-            segment !== group.segment ||
-            (sameConnection !== undefined && sameConnection !== id)
-        ) {
-            group.clashes = true;
-        }
-        group.idByConnection.set(connection, id);
+        if (!group) byLabel.set(label, (group = []));
+        group.push(model);
     }
-    const hasClash = (label: string, id: string, connection?: string) => {
-        const group = byLabel.get(label);
-        if (!group || typeof id !== "string") return false;
-        const sameConnection = group.idByConnection.get(connection);
-        return (
-            group.clashes ||
-            group.segment !== lastSegment(id) ||
-            (sameConnection !== undefined && sameConnection !== id)
-        );
-    };
+    const clash = (a: LabeledId, b: LabeledId) =>
+        a.id !== b.id &&
+        (a.connection === b.connection ||
+            lastSegment(a.id) !== lastSegment(b.id));
+    // Decided per label, so every entry under one label reads the same way.
+    const needsId = new Set<string>();
+    for (const [label, group] of byLabel) {
+        if (group.some((a) => group.some((b) => clash(a, b))))
+            needsId.add(label);
+    }
     const shares = (id: string, connection?: string) =>
-        hasClash(nameOf(id), id, connection);
-    const labelOf = (id: string, connection?: string): string => {
-        const label = nameOf(id);
-        return hasClash(label, id, connection) ? `${label} (${id})` : label;
-    };
+        needsId.has(nameOf(id)) ||
+        (byLabel.get(nameOf(id)) ?? []).some((other) =>
+            clash(other, { id, connection }),
+        );
+    const labelOf = (id: string, connection?: string): string =>
+        shares(id, connection) ? `${nameOf(id)} (${id})` : nameOf(id);
     return Object.assign(labelOf, { shares });
 }

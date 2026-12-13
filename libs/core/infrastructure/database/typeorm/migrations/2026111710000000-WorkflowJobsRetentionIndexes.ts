@@ -90,7 +90,6 @@ export class WorkflowJobsRetentionIndexes2026111710000000 implements MigrationIn
             )
         `);
 
-        await this.dropIfInvalid(queryRunner, 'idx_workflow_jobs_webhook_monitor');
         await queryRunner.query(`
             CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_workflow_jobs_webhook_monitor"
                 ON "kodus_workflow"."workflow_jobs" ("workflowType", "updatedAt" DESC, "status")

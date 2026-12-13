@@ -117,11 +117,7 @@ Para las reglas de seguridad, querrás que los hallazgos críticos bloqueen y qu
 2. Configura las reglas de seguridad en severidad **Critical**
 3. En **Code review → What to review**, deja **Apply the threshold to Kody Rules** desactivado, que es su valor por defecto. Las reglas entonces se publican con cualquier severidad, sea cual sea **Minimum severity to post**
 
-`maxSuggestions` puede limitar los comentarios publicados y dejar fuera hallazgos Critical aunque el umbral de severidad esté desactivado.
-
 Request changes sigue a los comentarios inline, por lo que lo establecen las reglas **Per file**. Una regla **Per PR**, como la del middleware de autenticación, publica un único comentario en el pull request y no lo establece.
-
-En GitHub, protege la rama de destino y exige pull requests y revisiones aprobatorias para que una revisión con cambios solicitados pueda bloquear la fusión.
 
 ## Lista de verificación
 

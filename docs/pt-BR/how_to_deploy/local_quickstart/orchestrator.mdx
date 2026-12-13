@@ -59,7 +59,7 @@ icon: "laptop"
       - Criar as redes Docker `kodus-backend-services` e `shared-network`
       - Exibir os próximos passos
 
-      Se for usar o `.env` para [conectar um modelo](#conectar-um-modelo), configure-o antes de iniciar os serviços:
+      Depois, [conecte um modelo](#conectar-um-modelo) e inicie os serviços:
 
       ```bash
       pnpm run docker:start
@@ -80,7 +80,7 @@ icon: "laptop"
         `pnpm run migration:run` e `pnpm run seed` a partir do host.
       </Info>
 
-      Após tudo estar em execução, abra **http://localhost:3000**. Se não configurou um modelo no `.env`, conecte um em **AI providers**.
+      Após tudo estar em execução, abra **http://localhost:3000** no seu navegador.
   </Tab>
   <Tab title="Configuração Manual">
       Se preferir configurar tudo manualmente:
@@ -138,7 +138,7 @@ icon: "laptop"
 
       ### 6. Conectar um modelo
 
-      Configure o modelo no `.env` agora, ou espere a aplicação Web iniciar para conectá-lo em **AI providers**. Veja [Conectar um modelo](#conectar-um-modelo).
+      Siga [Conectar um modelo](#conectar-um-modelo) abaixo.
 
       ### 7. Iniciar o ambiente de desenvolvimento
 
@@ -186,8 +186,6 @@ icon: "laptop"
         ```
       </Accordion>
 
-      Se adiou a configuração do modelo, entre na aplicação Web e conecte-o em **AI providers**.
-
       ### 9. Endpoints dos serviços
 
       Acesse os serviços em:
@@ -204,10 +202,10 @@ icon: "laptop"
 
 ## Conectar um modelo
 
-A Kodus precisa de um modelo para executar reviews. Configure-o no `.env` antes de iniciar os serviços ou em **AI providers** depois de entrar na aplicação Web.
+A Kodus precisa de um modelo para executar reviews. Escolha uma opção antes de iniciar os serviços:
 
-- **No app, após a inicialização.** Depois de entrar, abra **AI providers** na barra lateral e conecte um provedor com a sua chave. Veja [BYOK](/pt-BR/how_to_use/byok).
-- **No `.env`, antes da inicialização.** Um modelo para a instância inteira:
+- **No app.** Depois de entrar, abra **AI providers** na barra lateral e conecte um provedor com a sua chave. Veja [BYOK](/pt-BR/how_to_use/byok).
+- **No `.env`.** Um modelo para a instância inteira:
 
   ```env
   API_LLM_PROVIDER=openai                  # openai, openai_compatible, anthropic, anthropic_compatible, google_gemini or google_vertex

@@ -30,7 +30,7 @@ O warehouse de analytics é um **schema** do Postgres, não um banco de dados
 separado. Dois layouts suportados:
 
 - **Postgres compartilhado (recomendado para self-hosted)** — deixe
-  `ANALYTICS_PG_DB_HOST` e `ANALYTICS_PG_DB_PORT` sem definir, ou preencha ambos com o host e a porta compartilhados. O config loader cai no fallback das vars
+  `ANALYTICS_PG_DB_HOST` vazio. O config loader cai no fallback das vars
   `API_PG_DB_*` e cria um schema `analytics` na mesma instância.
   Um banco só para fazer backup e operar.
 - **Postgres dedicado** — preencha o bloco `ANALYTICS_PG_DB_*` completo para apontar
@@ -59,7 +59,9 @@ Defina `KODUS_LICENSE_KEY` no `.env` antes de subir os serviços ou ative a lice
 **Postgres compartilhado (recomendado):**
 
 ```bash
-# Omit ANALYTICS_PG_DB_HOST and ANALYTICS_PG_DB_PORT to inherit API_PG_DB_*.
+# Empty ANALYTICS_PG_DB_HOST → loader reuses API_PG_DB_* and creates the
+# `analytics` schema in the main instance.
+ANALYTICS_PG_DB_HOST=
 ANALYTICS_PG_DB_SCHEMA=analytics
 
 # Cron schedules (UTC).
@@ -100,8 +102,8 @@ Só o container `api` roda migrations. Com `RUN_MIGRATIONS=true` (o padrão), el
 | Variável | Descrição | Padrão |
 |---|---|---|
 | `WORKER_ROLE` | Definida como `analytics` neste container pelo Compose. | _obrigatório_ |
-| `ANALYTICS_PG_DB_HOST` | Host do Postgres de analytics. Quando omitido, reutiliza o Postgres principal. | _vazio_ |
-| `ANALYTICS_PG_DB_PORT` | Porta do Postgres de analytics. Quando omitida, usa `API_PG_DB_PORT`. | _vazio_ |
+| `ANALYTICS_PG_DB_HOST` | Host do Postgres de analytics. Vazio → reusa o Postgres principal. | _vazio_ |
+| `ANALYTICS_PG_DB_PORT` | Porta do Postgres de analytics. Vazio → `API_PG_DB_PORT`. | _vazio_ |
 | `ANALYTICS_PG_DB_USERNAME` | Usuário do Postgres de analytics. Vazio → reusa `API_PG_DB_USERNAME`. | _vazio_ |
 | `ANALYTICS_PG_DB_PASSWORD` | Senha do Postgres de analytics. Vazio → reusa `API_PG_DB_PASSWORD`. | _vazio_ |
 | `ANALYTICS_PG_DB_DATABASE` | Banco do Postgres de analytics. Vazio → reusa `API_PG_DB_DATABASE`. | _vazio_ |

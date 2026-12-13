@@ -1,7 +1,6 @@
 import {
     coverageEntryOf,
     heldClasses,
-    MAX_EVIDENCE_FILES,
     parseStagedListing,
     unchangedFiles,
 } from './coverage-ledger';
@@ -123,29 +122,6 @@ describe('coverageEntryOf', () => {
             coverageEntryOf({ file: 'src/x.ts', vulnerabilityClass: 'authz', evidence: [], blobs }),
         ).toBeNull();
     });
-
-    it.each([0, 1])(
-        'reuses coverage only when all evidence fits (files beyond cap: %i)',
-        (overflow) => {
-            const evidence = Array.from(
-                { length: MAX_EVIDENCE_FILES + overflow },
-                (_, index) => `src/helper-${index}.ts`,
-            );
-            const tracked = new Map(blobs);
-            for (const file of evidence) tracked.set(file, 'helper-blob');
-            const entry = coverageEntryOf({
-                file: 'src/a.ts',
-                vulnerabilityClass: 'authz',
-                evidence,
-                blobs: tracked,
-            });
-
-            expect(entry?.evidence).toHaveLength(MAX_EVIDENCE_FILES);
-            expect(
-                unchangedFiles(entry ? [entry] : [], tracked).has('src/a.ts'),
-            ).toBe(overflow === 0);
-        },
-    );
 });
 
 describe('parseStagedListing', () => {

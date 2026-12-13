@@ -12,6 +12,7 @@ import { carryOver } from '@libs/agents/business-validation/carry-over';
 import {
     BUSINESS_LOGIC_COMMENT_MARKER,
     type RenderContext,
+    notFullyChecked,
 } from '@libs/agents/business-validation/render';
 import {
     buildRun,
@@ -386,7 +387,10 @@ export class BusinessLogicPublisher {
         const run = buildRun(request, result, {
             trigger: input.trigger,
             headSha: input.headSha,
-            author: detectAuthor(input.commits, input.authorLogin),
+            author: detectAuthor(input.commits, input.authorLogin, {
+                body: request.pullRequest?.body,
+                headRef: request.pullRequest?.headRef,
+            }),
             pendingSince: input.pendingSince,
             previewId: input.previewId,
         });
@@ -433,8 +437,11 @@ export class BusinessLogicPublisher {
         if (previous?.comment) {
             return true;
         }
+        // A task or a document Kody never checked must reach the PR (#2724,
+        // #2747): the setting is about results where everything is met.
         const nothingToDo =
             outcome.passed &&
+            !notFullyChecked(outcome) &&
             outcome.checks.every(
                 (c) =>
                     !(c.verdict.requirements ?? []).some(

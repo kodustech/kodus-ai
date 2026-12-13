@@ -9,7 +9,7 @@ transaction**。每次变更时,CI 都会通过 transaction 模式的 PgBouncer 
 Kodus 的协调锁以及 api 与 worker 之间的事件桥。
 
 <Warning>
-需要 2.2.12 之后的 Kodus 自托管版本。2.2.12 及更早版本会忽略直连配置,迁移、LISTEN 和协调锁
+需要 Kodus 自托管 2.2.13 或更高版本。2.2.12 及更早版本会忽略直连配置,迁移、LISTEN 和协调锁
 都会经过连接池,在 transaction 模式下无法工作。启用连接池之前,请检查 `IMAGE_TAG`(Docker Compose)
 或 `imageTag`(Helm)。
 </Warning>
@@ -39,13 +39,18 @@ Kodus 的协调锁以及 api 与 worker 之间的事件桥。
 ```ini
 [pgbouncer]
 pool_mode = transaction
+; Kodus sets these two limits on each connection (PgBouncer 1.20 or later).
+; Without this line PgBouncer refuses every Kodus connection with
+; "unsupported startup parameter: statement_timeout".
+track_extra_parameters = statement_timeout,idle_in_transaction_session_timeout
 ; Each Kodus process opens its own pool (api 30, webhooks 30, worker 60
 ; by default, plus up to 6 for internal events). Budget for every replica.
 max_client_conn = 1000
 default_pool_size = 40
 ```
 
-标准 PostgreSQL 不会通过 `ParameterStatus` 报告这两个超时值。请在数据库角色上设置超时，并为经过连接池的连接关闭 Kodus 启动参数：
+如果连接池无法跟踪这些参数(较旧的 PgBouncer,或无法配置的托管连接池),请在 Kodus
+侧关闭它们,并在数据库角色上设置等效的限制:
 
 ```bash
 DB_STATEMENT_TIMEOUT_MS=0
@@ -56,8 +61,6 @@ DB_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
 ALTER ROLE kodusdev IN DATABASE kodus_db SET statement_timeout = '30s';
 ALTER ROLE kodusdev IN DATABASE kodus_db SET idle_in_transaction_session_timeout = '60s';
 ```
-
-PgBouncer 1.26 或更新版本可应用列在 `track_extra_parameters` 中的未报告启动参数。采用这项配置前，请通过连接池执行 `SHOW` 来验证两个值。之后通过 `SET` 进行的更改不会被跟踪。
 
 ## 配置 Kodus
 
@@ -163,7 +166,7 @@ chart，只需让 Kodus 指向它们。请对照下表检查你的配置：
 | 池模式 `statement` | 不支持：Kodus 会执行包含多条语句的事务 |
 | 连接池以另一个名称暴露数据库，或 Kodus 使用另一个用户登录 | 直连的主机形式会复用 `API_PG_DB_DATABASE` 和 `API_PG_DB_USERNAME`，而它们在 PostgreSQL 上并不存在。请用真实值设置 `DATABASE_DIRECT_URL` |
 | Kodus 能访问连接池，但访问不到 PostgreSQL | 在同一个 PgBouncer 上添加一个 session 模式的条目，并将其用作直连（见下文） |
-| PgBouncer 早于 1.26，或托管连接池无法设置 `track_extra_parameters` | 将两个超时设为 `0`，改在数据库角色上设置（见上文） |
+| PgBouncer 早于 1.20，或托管连接池无法设置 `track_extra_parameters` | 将两个超时设为 `0`，改在数据库角色上设置（见上文） |
 | 连接池与 PostgreSQL 的 TLS 不同 | 在 `DATABASE_DIRECT_URL` 中为直连单独指定 `sslmode`（见下文） |
 
 **只能访问连接池时。** PgBouncer 可以在 transaction 模式条目旁再放一个 session 模式条目。
@@ -184,8 +187,10 @@ DATABASE_DIRECT_URL=postgres://kodusdev:...@pgbouncer.internal:6432/kodus_sessio
 
 **TLS。** `API_DATABASE_DISABLE_SSL` 作用于所有连接。当连接池使用明文 TCP 而 PostgreSQL
 要求 TLS（或相反）时，保持经由连接池的配置不变，并在 `DATABASE_DIRECT_URL` 中写入
-`sslmode`。此连接以 URL 的设置为准。
-使用 `sslmode=verify-full` 验证服务器证书与主机名。通过 `NODE_EXTRA_CA_CERTS` 信任私有 CA，并使用与证书匹配的主机名。只有明确需要未加密连接时，才使用 `sslmode=disable`。
+`sslmode`：该连接以 URL 中的 `sslmode` 为准。Kodus 使用的 PostgreSQL 驱动会把
+`sslmode=require` 和 `sslmode=prefer` 当作 `verify-full`，因此服务器证书必须通过验证
+（用 `NODE_EXTRA_CA_CERTS` 添加你的 CA）。用 `sslmode=no-verify` 加密但不校验证书，
+用 `sslmode=disable` 使用明文 TCP。
 
 **Helm chart。** 在 `external` 模式下，把直连字符串放进
 `postgres.external.existingSecret` 指定的 Secret，并在

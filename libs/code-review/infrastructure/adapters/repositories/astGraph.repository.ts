@@ -201,7 +201,7 @@ export class AstGraphRepository {
         return this.dataSource.transaction(async (manager) => {
             signal?.throwIfAborted();
             // Serialize writers before they replace rows or count a revision.
-            const locked = await this.lockRepository(manager, repoId, revision);
+            await this.lockRepository(manager, repoId, revision);
             if (!filePaths || filePaths.length) {
                 const where = filePaths
                     ? 'repo_id = $1 AND file_path = ANY($2::text[])'
@@ -239,11 +239,7 @@ export class AstGraphRepository {
             }
 
             signal?.throwIfAborted();
-            const existingCounts =
-                revision && filePaths?.length === 0 && !nodes.length && !edges.length
-                    ? { nodeCount: locked.astGraphNodeCount, edgeCount: locked.astGraphEdgeCount }
-                    : undefined;
-            return this.finishGraphWrite(manager, repoId, revision, fullBuild, existingCounts);
+            return this.finishGraphWrite(manager, repoId, revision, fullBuild);
         });
     }
 
@@ -256,8 +252,6 @@ export class AstGraphRepository {
             select: {
                 uuid: true,
                 astGraphSha: true,
-                astGraphNodeCount: true,
-                astGraphEdgeCount: true,
                 astGraphStatus: true,
                 astGraphMergedDuringBuild: true,
             },
@@ -342,14 +336,13 @@ export class AstGraphRepository {
         repoId: string,
         revision: GraphRevision | undefined,
         fullBuild: boolean,
-        existingCounts?: Pick<GraphWriteResult, 'nodeCount' | 'edgeCount'>,
     ): Promise<GraphWriteResult> {
-        // Count changed rows after INSERT can skip duplicate parser output.
-        const counts = existingCounts ?? (await manager.query(
+        // Count the stored rows: ON CONFLICT can skip duplicate parser output.
+        const [counts] = await manager.query(
             `SELECT (SELECT count(*)::int FROM ast_nodes WHERE repo_id = $1) AS "nodeCount",
                     (SELECT count(*)::int FROM ast_edges WHERE repo_id = $1) AS "edgeCount"`,
             [repoId],
-        ))[0];
+        );
         if (!revision) return counts;
         revision.signal?.throwIfAborted();
         await this.lockJob(manager, revision.job);

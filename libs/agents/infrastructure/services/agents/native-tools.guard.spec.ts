@@ -1,6 +1,5 @@
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import {
-    type ActivityTool,
     activitySnapshot,
     runActivity,
 } from '@libs/core/infrastructure/activity/activity-registry';
@@ -157,15 +156,15 @@ describe('conversation tools — guarded outputs', () => {
         );
     });
 
-    it('identifies in-flight tools without recording argument values', async () => {
-        const seen: Array<ActivityTool | undefined> = [];
+    it('marks the call in flight with its path, and an exec only by its program', async () => {
+        const seen: string[] = [];
         const { run } = make({
             read: jest.fn(async () => {
-                seen.push(activitySnapshot()[0]?.tools?.[0]);
+                seen.push(activitySnapshot()[0]?.tools?.[0]?.args ?? '');
                 return 'x';
             }),
             exec: jest.fn(async () => {
-                seen.push(activitySnapshot()[0]?.tools?.[0]);
+                seen.push(activitySnapshot()[0]?.tools?.[0]?.args ?? '');
                 return { stdout: '', stderr: '', exitCode: 0 };
             }),
         });
@@ -173,9 +172,6 @@ describe('conversation tools — guarded outputs', () => {
             await run('readFile', { path: 'src/a.ts', start: 3, end: 9 });
             await run('exec', { command: 'git log --grep sk_live_FAKE' });
         });
-        expect(seen).toMatchObject([
-            { tool: 'readFile', args: 'path start end' },
-            { tool: 'exec', args: '' },
-        ]);
+        expect(seen).toEqual(['path=src/a.ts start=3 end=9', 'command=git']);
     });
 });

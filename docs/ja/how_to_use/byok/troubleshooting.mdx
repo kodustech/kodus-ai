@@ -72,6 +72,6 @@ description: "Test のエラー、レート制限、予期しないコストを�
   </Accordion>
 
   <Accordion title="セルフホストの LLM（Ollama、vLLM など）を使えますか？">
-    はい。**OpenAI-compatible** プロバイダー（Custom の下）を使用します。エンドポイントのベース URL、そのエンドポイントが公開しているモデル ID、プレースホルダーの APIキーを入力してください（ほとんどのセルフホストのランタイムはキーのヘッダーを無視しますが、指定は必須です）。**AI providers** は既定でパブリックな HTTPS URL を要求します。セルフホスト環境では、管理者が特定のプライベートホスト名を `API_ALLOWED_PRIVATE_HOSTS` に登録できます。承認されたホストは HTTPS または HTTP の URL で追加できます。
+    はい。**OpenAI-compatible** プロバイダー（Custom の下）を使用します。エンドポイントのベース URL、そのエンドポイントが公開しているモデル ID、プレースホルダーの APIキーを入力してください（ほとんどのセルフホストのランタイムはキーのヘッダーを無視しますが、指定は必須です）。**AI providers** ページが受け付けるのは、パブリックなアドレスに解決される `https://` の URL のみです。そのため、`localhost` やプライベートネットワークのアドレスは拒否されます。セルフホストの Kodus では、プライベートネットワーク上のエンドポイントを環境変数で設定してください。[インストール](/ja/how_to_deploy/deploy_kodus/generic_vm)を参照してください。
   </Accordion>
 </AccordionGroup>

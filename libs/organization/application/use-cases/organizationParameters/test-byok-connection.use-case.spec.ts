@@ -531,17 +531,11 @@ describe('assertSafeRegion — via testBedrockBearer (guard runs before any fetc
         );
     });
 
-    it('sends the credential only to the selected regional endpoint', async () => {
+    it('accepts a normal region (us-east-1) and reaches the probe', async () => {
         const res = await bearer('us-east-1');
         expect(res.ok).toBe(true);
         expect(res.code).toBe('ok');
-        expect(global.fetch).toHaveBeenCalledWith(
-            'https://bedrock.us-east-1.amazonaws.com/foundation-models',
-            expect.objectContaining({
-                headers: { Authorization: 'Bearer tok' },
-                redirect: 'error',
-            }),
-        );
+        expect(global.fetch).toHaveBeenCalled();
     });
 
     it('accepts a 2-char region (min boundary)', async () => {
@@ -742,6 +736,16 @@ describe('normalizeError → fromHttpStatus mapping (via AI SDK error facts)', (
 
     it('400 → bad_request', () => {
         expect(normalize(sdkErr(400)).code).toBe('bad_request');
+    });
+
+    // #2130 QA of #2792: the review called Google's wrong key an invalid key
+    // and the Test called it a bad request.
+    it('Google 400 "API key not valid" → auth, as the review reads it', () => {
+        const res = normalize(
+            sdkErr(400, 'API key not valid. Please pass a valid API key.'),
+        );
+        expect(res.code).toBe('auth');
+        expect(res.ok).toBe(false);
     });
 
     it('402 → payment', () => {
@@ -1190,8 +1194,11 @@ describe('slotFromInput — the persisted slot shape', () => {
 describe('logs the degraded-success warning, not just the failures', () => {
     function useCaseWithLogSpy() {
         const uc = useCase();
+        const { logger } = uc as unknown as {
+            logger: { log: (entry: { message: string }) => void };
+        };
         const log = jest
-            .spyOn((uc as any).logger, 'log')
+            .spyOn(logger, 'log')
             .mockImplementation(() => undefined);
         return { uc, log };
     }

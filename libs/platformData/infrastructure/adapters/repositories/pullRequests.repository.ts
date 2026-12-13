@@ -172,6 +172,39 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         return this.pullRequestsModel.db.collection('pullRequests');
     }
 
+    async findSuggestionCommentId(scope: {
+        organizationId: string;
+        repositoryId: string;
+        prNumber: number;
+        suggestionId: string;
+    }): Promise<number | null> {
+        const pr = (await this.getNativeCollection().findOne(
+            {
+                'number': scope.prNumber,
+                'organizationId': scope.organizationId,
+                'repository.id': scope.repositoryId,
+                'files.suggestions.id': scope.suggestionId,
+            },
+            {
+                projection: {
+                    '_id': 0,
+                    'files.suggestions.id': 1,
+                    'files.suggestions.comment.id': 1,
+                },
+            },
+        )) as {
+            files?: Array<{
+                suggestions?: Array<{ id?: string; comment?: { id?: number } }>;
+            }>;
+        } | null;
+        const commentId = pr?.files
+            ?.flatMap((f) => f.suggestions ?? [])
+            .find((s) => s.id === scope.suggestionId)?.comment?.id;
+        return typeof commentId === 'number' && Number.isSafeInteger(commentId)
+            ? commentId
+            : null;
+    }
+
     async findCustomAgentSuggestionRows(
         scope: CustomAgentFindingsScope,
     ): Promise<CustomAgentSuggestionRow[]> {
@@ -2417,7 +2450,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                     },
                 },
                 {
-                    new: true,
+                    returnDocument: 'after',
                 },
             )
             .exec();
@@ -2811,7 +2844,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         'files.$.suggestions': suggestionWithId,
                     },
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
 
@@ -2859,7 +2892,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 filter,
                 { $set: updateData },
                 {
-                    new: true,
+                    returnDocument: 'after',
                     projection: { files: 0, commits: 0, prLevelSuggestions: 0 },
                 },
             )
@@ -2886,7 +2919,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 $push: { prLevelSuggestions: { $each: suggestions } },
                 $set: { updatedAt: new Date().toISOString() },
             },
-            { new: true },
+            { returnDocument: 'after' },
         );
         return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
     }
@@ -2916,7 +2949,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         },
                     ),
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
 
@@ -3058,7 +3091,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                               { 'file.suggestions.id': suggestionId },
                               { 'suggestion.id': suggestionId },
                           ],
-                    new: true,
+                    returnDocument: 'after',
                     // Callers that only need to know a suggestion was written
                     // skip the whole PR document coming back. Paths asked for
                     // win: dropping them would hand back only the id.

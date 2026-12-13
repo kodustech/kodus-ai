@@ -22,14 +22,15 @@ jest.mock('@libs/common/utils/document', () => {
 });
 
 import { ScanBudgetMeter } from '../domain/budget-meter';
-import type { ScanUnit, ScanUnitProgress } from '../domain/security-scan.types';
 import type { SurfaceMap } from '../domain/surface/surface.types';
 import { admitRequest, reportUsage } from '@libs/llm/usage-meter';
 import { buildPlatformEmbedder } from '@libs/common/utils/document';
 
 import {
+    PROVIDER_FAILURE_STREAK,
+    providerStopOf,
     SecurityScanEngine,
-    type SecurityScanEngineParams,
+    UNIT_CONCURRENCY,
 } from './security-scan-engine';
 
 const RATES = {
@@ -3377,7 +3378,7 @@ describe('incremental scans', () => {
     const ledger = (evidenceBlob = BLOBS['src/orders/orders.service.ts']) => [
         {
             filePath: controller,
-            vulnerabilityClass: 'authz' as const,
+            vulnerabilityClass: 'authz',
             blob: BLOBS[controller],
             evidence: [
                 { file: 'src/orders/orders.service.ts', blob: evidenceBlob },
@@ -3411,34 +3412,6 @@ describe('incremental scans', () => {
         expect(filesLensed(runLens)).not.toContain(controller);
         expect(result.units.map((u) => u.file)).not.toContain(controller);
         expect(result.unchangedFiles).toBe(1);
-    });
-
-    it('revisits the class of an open finding even when coverage still holds', async () => {
-        const runLens = fakeLens(() => []);
-        const engine = new SecurityScanEngine({
-            runLens,
-            llm: fakeLlm({ units: [] }),
-            collectSurface: jest.fn(async () => SURFACE),
-        });
-
-        const result = await engine.run({
-            ...baseParams(),
-            sandbox: stagedSandbox(),
-            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
-            mode: 'incremental',
-            coverage: ledger(),
-            revisit: [{ filePath: controller, vulnerabilityClass: 'authz' }],
-        });
-
-        expect(
-            result.units.find((unit) => unit.file === controller)?.classes,
-        ).toEqual(['authz']);
-        expect(
-            result.examinedByClass.find(
-                (area) => area.vulnerabilityClass === 'authz',
-            )?.filePaths,
-        ).toContain(controller);
-        expect(result.unchangedFiles).toBe(0);
     });
 
     it('reads it again when a file its conclusion leaned on changed', async () => {
@@ -3584,6 +3557,7 @@ describe('incremental scans', () => {
                         tool: 'readFile',
                         args: { path: 'src/orders/orders.service.ts' },
                     },
+                    { tool: 'grep', args: { pattern: 'x' } },
                 ],
             } as any;
         });
@@ -3629,177 +3603,6 @@ describe('incremental scans', () => {
             ],
         });
     });
-
-    it.each([true, false])(
-        'rechecks a file when verifier evidence changes or is untracked (changed: %s)',
-        async (changed) => {
-            const guard = 'src/orders/orders.service.ts';
-            const runLens = fakeLens((file, cls) =>
-                file === controller && cls === 'authz' ? [IDOR] : [],
-            );
-            const engine = new SecurityScanEngine({
-                runLens,
-                llm: fakeLlm(),
-                collectSurface: jest.fn(async () => SURFACE),
-                verify: async () => ({
-                    keep: false,
-                    rationale: 'The service restricts access to the owner.',
-                    judged: true,
-                    readFiles: changed ? [guard] : null,
-                }),
-            });
-            const onUnitDone = jest.fn<
-                Promise<void>,
-                Parameters<NonNullable<SecurityScanEngineParams['onUnitDone']>>
-            >(async () => undefined);
-            const params = {
-                ...baseParams(),
-                sandbox: stagedSandbox(),
-                meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
-            };
-            const initial = await engine.run({
-                ...params,
-                units: [
-                    {
-                        id: 'c',
-                        file: controller,
-                        relatedFiles: [],
-                        language: 'typescript',
-                        classes: ['authz'],
-                        priority: 90,
-                        reasons: [],
-                    },
-                ],
-                onUnitDone,
-            });
-            expect(initial.findings).toEqual([]);
-            expect(initial.refuted).toHaveLength(1);
-            const coverage = onUnitDone.mock.calls.flatMap(
-                (call) => call[3] ?? [],
-            );
-            runLens.mockClear();
-
-            await engine.run({
-                ...params,
-                mode: 'incremental',
-                sandbox: stagedSandbox(
-                    changed ? { ...BLOBS, [guard]: 'changed-guard' } : BLOBS,
-                ),
-                coverage,
-            });
-
-            expect(filesLensed(runLens)).toContain(controller);
-        },
-    );
-
-    it.each(['readFile', 'grep', 'internal verifier', 'legacy'])(
-        'records safe coverage after a slice resumes (%s)',
-        async (source) => {
-            const service = 'src/orders/orders.service.ts';
-            const unit: ScanUnit = {
-                id: 'c',
-                file: controller,
-                relatedFiles: [],
-                language: 'typescript',
-                classes: ['authz', 'injection'],
-                priority: 90,
-                reasons: [],
-            };
-            let now = 0;
-            const completed = {
-                findings: { reasoning: '', suggestions: [] },
-                finishReason: 'completed' as const,
-            };
-            const runLens = jest
-                .fn()
-                .mockResolvedValueOnce({
-                    ...completed,
-                    ...(source === 'internal verifier' && {
-                        verification: {
-                            beforeCount: 1,
-                            afterCount: 0,
-                            droppedByVerifier: 1,
-                            droppedByEvidenceFilter: 0,
-                            decisions: [
-                                {
-                                    index: 0,
-                                    relevantFile: controller,
-                                    action: 'drop',
-                                    parseMode: 'tool',
-                                    rationale:
-                                        'Policy is enforced in another file.',
-                                    verifierEvidence: {
-                                        strongFiles: [service],
-                                        weakFiles: [],
-                                    },
-                                },
-                            ],
-                        },
-                    }),
-                    toolCalls: [
-                        {
-                            tool: source === 'grep' ? 'grep' : 'readFile',
-                            args: { path: service },
-                        },
-                    ],
-                })
-                .mockImplementationOnce(async () => {
-                    now = 20_000;
-                    return completed;
-                })
-                .mockResolvedValue(completed);
-            const engine = new SecurityScanEngine({
-                runLens,
-                llm: fakeLlm(),
-                collectSurface: jest.fn(async () => SURFACE),
-                now: () => now,
-            });
-            const onUnitDone = jest.fn<
-                Promise<void>,
-                Parameters<NonNullable<SecurityScanEngineParams['onUnitDone']>>
-            >(async () => undefined);
-            const params = {
-                ...baseParams(),
-                sandbox: stagedSandbox(),
-                meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
-                units: [unit],
-                onUnitDone,
-            };
-
-            await engine.run({ ...params, deadlineAt: 10_000 });
-            const [saved] = onUnitDone.mock.calls[0];
-            expect(saved).toMatchObject({
-                state: 'pending',
-                lensesExamined: ['authz'],
-            });
-            if (source === 'readFile') {
-                expect(saved.readByClass?.authz).toEqual([service]);
-            }
-            if (source === 'grep' || source === 'internal verifier') {
-                expect(saved.readByClass?.authz).toBeNull();
-            }
-            const progress: ScanUnitProgress = { ...saved };
-            if (source === 'legacy') delete progress.readByClass;
-            onUnitDone.mockClear();
-            runLens.mockClear();
-
-            await engine.run({ ...params, progress: [progress] });
-
-            expect(
-                runLens.mock.calls.map(([input]) => input.agentName),
-            ).toEqual(['security-scan-injection']);
-            const [finished, , , coverage] = onUnitDone.mock.calls[0];
-            expect(finished.state).toBe('done');
-            expect(coverage).toContainEqual({
-                filePath: controller,
-                vulnerabilityClass: 'authz',
-                blob: BLOBS[controller],
-                ...(source === 'readFile'
-                    ? { evidence: [{ file: service, blob: BLOBS[service] }] }
-                    : { evidence: [], incomplete: true }),
-            });
-        },
-    );
 });
 
 describe('a bounded piece of work per job', () => {
@@ -3910,5 +3713,247 @@ describe('a unit an earlier scan stopped halfway at its limit', () => {
                 lensesExamined: ['authz'],
             }),
         );
+    });
+});
+
+describe('SecurityScanEngine when the model provider stops answering', () => {
+    const many = Array.from({ length: 30 }, (_, i) => `src/api/route${i}.ts`);
+    const manySurface: SurfaceMap = {
+        languages: ['typescript'],
+        hits: [],
+        files: Object.fromEntries(
+            many.map((f) => [
+                f,
+                { entryPoints: 1, authChecks: 0, sinks: 0, classes: [] },
+            ]),
+        ),
+        errors: [],
+    };
+    beforeAll(() => many.forEach((f) => (FILES[f] = 'export {}')));
+    afterAll(() => many.forEach((f) => delete FILES[f]));
+
+    const scan = (runLens: jest.Mock) =>
+        new SecurityScanEngine({
+            runLens: runLens as any,
+            llm: fakeLlm({ units: [] }),
+            collectSurface: jest.fn(async () => manySurface),
+        }).run({
+            ...baseParams({ maxUnits: many.length }),
+            sandbox: fakeSandbox(),
+            meter: new ScanBudgetMeter({ maxUsd: 1000 }, RATES),
+        } as any);
+
+    const filesRun = (runLens: jest.Mock) =>
+        new Set(
+            runLens.mock.calls.map(
+                ([input]) =>
+                    /Start from this file:\n`{3,}\n(.+)\n/.exec(
+                        input.userPrompt,
+                    )![1],
+            ),
+        );
+
+    it('stops after units in a row read nothing, instead of walking the plan', async () => {
+        // Z.AI's spent 5-hour quota, after the SDK's retries.
+        const quota = Object.assign(
+            new Error(
+                'Failed after 4 attempts. Last error: [1308][Usage limit reached for 5 hour. Your limit will reset at 2026-12-07 12:44:11]',
+            ),
+            { name: 'AI_RetryError', reason: 'maxRetriesExceeded' },
+        );
+        const runLens = jest.fn(async () => {
+            throw quota;
+        });
+
+        const result = await scan(runLens);
+
+        // No status on the error, and Z.AI names no zone for its reset
+        // time: neither is kept.
+        expect(result.stoppedByProvider).toEqual({ category: 'UNKNOWN' });
+        expect(result.finished).toBe(false);
+        expect(filesRun(runLens).size).toBeLessThanOrEqual(
+            PROVIDER_FAILURE_STREAK + UNIT_CONCURRENCY,
+        );
+        expect(
+            result.progress.filter((p) => p.state === 'pending').length,
+        ).toBeGreaterThan(0);
+    });
+
+    it('stops on the error result the harness returns, which is how production sees the provider', async () => {
+        // The harness catches the provider's throw and reports it in the result.
+        const runLens = jest.fn(async () => ({
+            findings: { reasoning: '', suggestions: [] },
+            finishReason: 'error',
+            errorName: 'AI_RetryError',
+            errorMessage:
+                'Failed after 4 attempts. Last error: [1308][Usage limit reached for 5 hour.]',
+            errorStatus: 429,
+        }));
+
+        const result = await scan(runLens as any);
+
+        expect(result.stoppedByProvider).toEqual({
+            category: 'RATE_LIMIT',
+            status: 429,
+        });
+        expect(filesRun(runLens as any).size).toBeLessThanOrEqual(
+            PROVIDER_FAILURE_STREAK + UNIT_CONCURRENCY,
+        );
+    });
+
+    it('stops at the first refusal no retry fixes, without running the unit on', async () => {
+        const refused = Object.assign(new Error('Invalid API key'), {
+            status: 401,
+        });
+        const runLens = jest.fn(async () => {
+            throw refused;
+        });
+
+        const result = await scan(runLens);
+
+        expect(result.stoppedByProvider?.category).toBe('AUTH_INVALID');
+        // One lens per unit in flight: the unit stops at its refusal.
+        expect(runLens.mock.calls.length).toBeLessThanOrEqual(UNIT_CONCURRENCY);
+    });
+
+    it('keeps what a lens returned with a refusal no retry fixes, then stops the unit', async () => {
+        const runLens = jest.fn(async (input: any) => ({
+            findings: {
+                reasoning: '',
+                suggestions: input.agentName.endsWith('authz') ? [IDOR] : [],
+            },
+            finishReason: 'error',
+            errorName: 'AI_APICallError',
+            errorMessage: 'Invalid API key',
+            errorStatus: 401,
+        }));
+        const engine = new SecurityScanEngine({
+            runLens: runLens as any,
+            llm: fakeLlm({ units: [] }),
+            collectSurface: jest.fn(async () => ({
+                ...SURFACE,
+                hits: SURFACE.hits.slice(0, 1),
+                files: {
+                    'src/orders/orders.controller.ts':
+                        SURFACE.files['src/orders/orders.controller.ts'],
+                },
+            })),
+        });
+
+        const result = await engine.run({
+            ...baseParams(),
+            sandbox: fakeSandbox(),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+        } as any);
+
+        // Each unit in flight ran one lens, then stopped at the refusal; the
+        // finding that lens returned survives the stop.
+        const lensesPerFile = new Map<string, number>();
+        for (const [input] of runLens.mock.calls as any[]) {
+            const file = /Start from this file:\n`{3,}\n(.+)\n/.exec(
+                input.userPrompt,
+            )![1];
+            lensesPerFile.set(file, (lensesPerFile.get(file) ?? 0) + 1);
+        }
+        expect([...lensesPerFile.values()].every((n) => n === 1)).toBe(true);
+        expect(lensesPerFile.size).toBeLessThanOrEqual(UNIT_CONCURRENCY);
+        expect(result.findings.map((f) => f.filePath)).toEqual([
+            'src/orders/orders.controller.ts',
+        ]);
+        expect(result.stoppedByProvider).toEqual({
+            category: 'AUTH_INVALID',
+            status: 401,
+        });
+    });
+
+    it('goes on when the provider fails now and then', async () => {
+        let call = 0;
+        const runLens = jest.fn(async (input: any) => {
+            const file = /Start from this file:\n`{3,}\n(.+)\n/.exec(
+                input.userPrompt,
+            )![1];
+            call++;
+            // Every other unit's lenses fail: no run of dead units.
+            if (Number(/route(\d+)/.exec(file)![1]) % 2) {
+                throw new Error('This operation was aborted');
+            }
+            return {
+                findings: { reasoning: '', suggestions: [] },
+                finishReason: 'completed',
+            } as any;
+        });
+
+        const result = await scan(runLens);
+
+        expect(call).toBeGreaterThan(0);
+        expect(result.stoppedByProvider).toBeUndefined();
+        expect(result.finished).toBe(true);
+    });
+});
+
+describe('providerStopOf', () => {
+    it('keeps only the category, the status and the reset time, never the provider text', () => {
+        const stop = providerStopOf(
+            Object.assign(
+                new Error(
+                    'Rejected request echoing const secret = repo(); Usage limit reached. Your limit will reset at 2026-12-07 12:44:11 +08:00',
+                ),
+                { statusCode: 429 },
+            ),
+        );
+        expect(stop).toEqual({
+            category: 'RATE_LIMIT',
+            status: 429,
+            resetsAt: '2026-12-07T04:44:11Z',
+        });
+    });
+
+    it("drops a reset time without a zone: it is the provider's clock", () => {
+        const stop = providerStopOf(
+            Object.assign(
+                new Error(
+                    'Usage limit reached for 5 hour. Your limit will reset at 2026-12-07 12:44:11',
+                ),
+                { statusCode: 429 },
+            ),
+        );
+        expect(stop).toEqual({ category: 'RATE_LIMIT', status: 429 });
+    });
+
+    it('reads an offset written after UTC as that offset', () => {
+        expect(
+            providerStopOf(
+                Object.assign(
+                    new Error(
+                        'Quota exhausted; resets at 2026-12-07 12:44 UTC+08:00',
+                    ),
+                    { statusCode: 429 },
+                ),
+            ).resetsAt,
+        ).toBe('2026-12-07T04:44:00Z');
+    });
+
+    it('reads a UTC reset time as UTC', () => {
+        expect(
+            providerStopOf(
+                Object.assign(
+                    new Error('Quota exhausted; resets at 2026-12-07T12:44Z'),
+                    { statusCode: 429 },
+                ),
+            ).resetsAt,
+        ).toBe('2026-12-07T12:44:00Z');
+    });
+
+    it('reads the status from the attempt that ended the retries', () => {
+        const last = Object.assign(new Error('Invalid API key'), {
+            statusCode: 401,
+        });
+        const stop = providerStopOf(
+            Object.assign(new Error('Failed after 4 attempts'), {
+                name: 'AI_RetryError',
+                lastError: last,
+            }),
+        );
+        expect(stop).toEqual({ category: 'AUTH_INVALID', status: 401 });
     });
 });

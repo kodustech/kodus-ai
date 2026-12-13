@@ -273,6 +273,7 @@ describe('SandboxLeaseManager', () => {
         // (creator path — without cloneParams — uses null sandbox for initial CREATING→READY)
         expect(Sandbox.connect).toHaveBeenCalledWith('e2b-poll-sandbox', {
             apiKey: 'test-e2b-key',
+            timeoutMs: 300_000,
         });
 
         // Key invariant: createSandboxWithRepo NOT called without cloneParams
@@ -296,6 +297,59 @@ describe('SandboxLeaseManager', () => {
             ),
         );
         expect(leaseRepo.retire).not.toHaveBeenCalled();
+    });
+
+    // QA #2626: a discarded graph checkout ran until the next idle-kill tick.
+    it('kills a retired graph checkout without waiting for the idle-kill cron', async () => {
+        const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:graph:job-1';
+        const retiredId = '7e2e97b8-aefa-422e-92d4-30b378c0332e:retired:stale';
+        leaseRepo.retire.mockResolvedValueOnce(retiredId);
+
+        await manager.retireSingleUseCheckout(prKey, 'stale');
+
+        expect(leaseRepo.retire).toHaveBeenCalledWith(prKey, 'stale', {
+            idleKillAt: expect.any(Date),
+            busyKillAt: expect.any(Date),
+        });
+        expect(Sandbox.kill).toHaveBeenCalledWith('stale', {
+            apiKey: 'test-e2b-key',
+        });
+        expect(leaseRepo.delete).toHaveBeenCalledWith(retiredId);
+        expect(leaseRepo.retire.mock.invocationCallOrder[0]).toBeLessThan(
+            (Sandbox.kill as jest.Mock).mock.invocationCallOrder[0],
+        );
+    });
+
+    it('reports a retired record left behind, not a failed kill, when only the delete fails', async () => {
+        const warn = jest.spyOn((manager as any).logger, 'warn');
+        leaseRepo.retire.mockResolvedValueOnce('org:retired:stale');
+        leaseRepo.delete.mockRejectedValueOnce(new Error('mongo down'));
+
+        await expect(
+            manager.retireSingleUseCheckout('org:repo:graph:job-1', 'stale'),
+        ).resolves.toBeUndefined();
+
+        expect(Sandbox.kill).toHaveBeenCalledWith('stale', {
+            apiKey: 'test-e2b-key',
+        });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0][0]).toHaveProperty(
+            'message',
+            'SandboxLeaseManager: retired lease record of a killed sandbox was not deleted, idle-kill cron removes it sandboxId="stale" prKey="org:repo:graph:job-1"',
+        );
+    });
+
+    it('leaves a retired graph checkout to the idle-kill cron when the kill fails', async () => {
+        leaseRepo.retire.mockResolvedValueOnce('org:retired:stale');
+        (Sandbox.kill as jest.Mock).mockRejectedValueOnce(
+            new Error('503: unavailable'),
+        );
+
+        await expect(
+            manager.retireSingleUseCheckout('org:repo:graph:job-1', 'stale'),
+        ).resolves.toBeUndefined();
+
+        expect(leaseRepo.delete).not.toHaveBeenCalled();
     });
 
     it('invalidate: soft-drains 60s and retires the lease so the idle-kill cron kills the sandbox', async () => {
@@ -1451,6 +1505,7 @@ describe('SandboxLeaseManager', () => {
         // Joiner connects to the still-running sandbox
         expect(Sandbox.connect).toHaveBeenCalledWith('warm-sandbox', {
             apiKey: 'test-e2b-key',
+            timeoutMs: 300_000,
         });
     });
 
@@ -1773,6 +1828,7 @@ describe('SandboxLeaseManager', () => {
             const { sandbox } = await manager.acquire(prKey, 'conversation');
             expect(Sandbox.connect).toHaveBeenCalledWith('e2b-reused', {
                 apiKey: 'test-e2b-key',
+                timeoutMs: 300_000,
             });
             expect(sandbox.privilegesDropped).toBe(expected);
         },
@@ -1978,8 +2034,8 @@ describe('SandboxLeaseManager', () => {
             const { sandbox, leaseId } = await acquireCreated();
             const provided = await (sandboxProvider.createSandboxWithRepo.mock
                 .results[0].value as Promise<SandboxInstance>);
-            let first!: () => void;
-            let second!: () => void;
+            let first!: (value?: unknown) => void;
+            let second!: (value?: unknown) => void;
             (provided.run as jest.Mock)
                 .mockReturnValueOnce(new Promise<any>((r) => (first = r)))
                 .mockReturnValueOnce(new Promise<any>((r) => (second = r)));
@@ -2004,7 +2060,7 @@ describe('SandboxLeaseManager', () => {
             const { sandbox, leaseId } = await acquireCreated();
             const provided = await (sandboxProvider.createSandboxWithRepo.mock
                 .results[0].value as Promise<SandboxInstance>);
-            let finish!: () => void;
+            let finish!: (value?: unknown) => void;
             (provided.run as jest.Mock).mockReturnValueOnce(
                 new Promise<any>((r) => (finish = r)),
             );

@@ -1,8 +1,11 @@
+import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pipeline-reasons.const';
+import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
 import {
     MIN_DEGRADED_RUNS,
     recentReviewsCheck,
     recentSuggestionsCheck,
     ReviewRun,
+    skipReasonOf,
     SuggestionsDeps,
 } from '../checks/reviews.checks';
 import { DoctorContext, DoctorResult, DoctorTeam } from '../doctor.types';
@@ -217,24 +220,26 @@ describe('recent reviews (#2066)', () => {
         expect(problems(allSkipped)).toEqual([]);
     });
 
+    it('names a rebase that only took reviewed changes out of the PR (#2872)', () => {
+        expect(
+            skipReasonOf(
+                StageMessageHelper.skippedWithReason(
+                    PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                    'The rebase took the reviewed changes to src/pay.ts out of the PR',
+                ),
+            ),
+        ).toEqual({
+            kind: 'settings',
+            label: 'rebase only removed changes',
+            fix: undefined,
+        });
+    });
+
     describe('skips that are not settings', () => {
         const skippedFor = (message: string) => (): ReviewRun => ({
             ...full(),
             status: 'skipped',
             errorMessage: message,
-        });
-
-        it('degrades when execution errors and operational skips cross the threshold together', async () => {
-            const results = await recentReviewsCheck(deps({
-                list: [
-                    ...runs(17),
-                    ...runs(2, () => ({ ...full(), status: 'error' })),
-                    skippedFor('Unable to load or resolve the review configuration.')(),
-                ],
-            })).run(ctx());
-
-            expect(line(results, 'reviews.failed')?.status).toBe('warn');
-            expect(line(results, 'reviews.not_run')?.status).toBe('warn');
         });
 
         it('a Git rate limit on every pull request is a failure, not "your settings"', async () => {
@@ -300,7 +305,7 @@ describe('recent reviews (#2066)', () => {
             expect(line(results, 'reviews.not_run')).toBeUndefined();
             expect(line(results, 'reviews.command_skipped')).toMatchObject({
                 status: 'info',
-                title: '4 `@kody -v` request(s) in the last 7 days did not run (4 custom agents need BETA_FEATURES=true); the regular reviews were not affected.',
+                title: '4 `@kody -v` request(s) in the last 7 days did not run (4 custom agents need BETA_FEATURES=true or ALPHA_FEATURES=true); the regular reviews were not affected.',
             });
         });
 

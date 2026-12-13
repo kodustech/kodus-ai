@@ -54,7 +54,7 @@ El webhook notifica a Kodus sobre los eventos en tus pull requests.
   ```
 
 - Asegúrate de que la opción **Active** esté marcada
-- En producción, configura **Secret** con un valor aleatorio robusto. Configura el punto de entrada para [verificar `X-Hub-Signature-256`](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) con ese mismo secreto antes de reenviar la solicitud sin modificar a Kodus. Restringe el acceso al receptor de Kodus a través de ese punto de entrada. El controlador `/github/webhook` no verifica firmas por sí mismo.
+- Deja **Secret** vacío
 
 ## Paso 4: Definir los permisos y suscribirse a los eventos
 

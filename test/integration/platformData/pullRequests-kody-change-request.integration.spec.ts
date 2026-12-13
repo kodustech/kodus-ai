@@ -22,7 +22,6 @@ import {
     PullRequestsSchema,
 } from '@libs/platformData/infrastructure/adapters/repositories/schemas/pullRequests.model';
 import { PullRequestsRepository } from '@libs/platformData/infrastructure/adapters/repositories/pullRequests.repository';
-import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
 import { resolveMongoTestGate } from '../mongo-test-uri';
 
 const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test');
@@ -147,66 +146,6 @@ const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test');
                     })
                 )?.kodyChangeRequest,
             ).toBeUndefined();
-        });
-
-        it('returns only requested findings from the exact organization, repository and PR', async () => {
-            const suggestions = [
-                {
-                    id: 'shared-finding',
-                    comment: { id: 407 },
-                    implementationStatus: ImplementationStatus.IMPLEMENTED,
-                },
-                {
-                    id: 'ignored-finding',
-                    comment: { id: 408 },
-                    implementationStatus: ImplementationStatus.NOT_IMPLEMENTED,
-                },
-            ];
-            const files = [{ suggestions }];
-            await insertPr(101, {
-                files: [
-                    ...files,
-                    {
-                        suggestions: [
-                            {
-                                id: 'second-file-finding',
-                                comment: { id: 'provider-comment-2' },
-                                implementationStatus:
-                                    ImplementationStatus.PARTIALLY_IMPLEMENTED,
-                            },
-                        ],
-                    },
-                ],
-            });
-            await insertPr(102, { files });
-            await insertPr(101, {
-                files,
-                repository: { id: 'repo-2', name: 'web' },
-            });
-            await insertPr(101, { files, organizationId: OTHER_ORG });
-
-            const findings = await repository.findKodyChangeRequestFindings(
-                ORG,
-                'repo-1',
-                101,
-                ['shared-finding', 'second-file-finding', 'missing-finding'],
-            );
-            expect(findings).toHaveLength(2);
-            expect(findings).toEqual(
-                expect.arrayContaining([
-                    {
-                        suggestionId: 'shared-finding',
-                        commentId: '407',
-                        implementationStatus: ImplementationStatus.IMPLEMENTED,
-                    },
-                    {
-                        suggestionId: 'second-file-finding',
-                        commentId: 'provider-comment-2',
-                        implementationStatus:
-                            ImplementationStatus.PARTIALLY_IMPLEMENTED,
-                    },
-                ]),
-            );
         });
 
         it('answers false for a PR it has no record of', async () => {

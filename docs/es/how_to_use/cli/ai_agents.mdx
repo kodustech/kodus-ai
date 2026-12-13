@@ -106,8 +106,6 @@ Genera una clave en **Organization → CLI keys** (<a href="https://app.kodus.io
 | `--fail-on`      | Control del código de salida: 1 cuando un problema alcanza la severidad |
 | `--fields <csv>` | Reduce la carga útil JSON (p. ej., `summary,issues.file,issues.severity`) para mantener pequeño el contexto de un agente. Requiere `--format json` o `--agent` |
 
-Con `kodus review --agent --fail-on`, si no se supera el umbral de severidad, puede aparecer un segundo objeto JSON. Lee los resultados de la revisión en el primer objeto y usa el código de salida para decidir si se superó el umbral.
-
 Otros comandos aceptan `--json`. `kodus schema` imprime cada comando y flag como JSON, para un agente que necesite comprobar qué existe.
 
 ## Ejemplo: bucle de Claude Code con validación de negocio
@@ -116,8 +114,8 @@ Otros comandos aceptan `--json`. `kodus schema` imprime cada comando y flag como
 # In a Claude Code session, the agent can run:
 kodus review --prompt-only --fail-on error                      # general review
 kodus pr business-validation --task-id KC-1441 --format json    # check against the task
-kodus review --prompt-only --fail-on error &&
-  git commit -am "fix: KC-1441 address review findings"
+kodus review --prompt-only --fail-on error                      # re-run after fixes
+git commit -am "fix: KC-1441 address review findings"
 ```
 
 Con los skills instalados, el agente sabe cuándo ejecutar cada uno de estos.

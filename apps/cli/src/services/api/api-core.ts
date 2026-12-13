@@ -4,7 +4,6 @@ import { ApiError } from '../../types/errors.js';
 import { CLI_VERSION } from '../../constants.js';
 import { loadConfig, type CliConfig } from '../../utils/config.js';
 import { getDeviceIdentity, updateDeviceToken } from '../../utils/device.js';
-import { CommandError } from '../../utils/command-errors.js';
 import { cliDebug, cliError, isCliVerboseMode } from '../../utils/logger.js';
 
 /**
@@ -36,40 +35,39 @@ export function resetApiConfigCache(): void {
     configCache = undefined;
 }
 
-function validateApiUrl(customUrl: string): string {
-    let url: URL;
+/**
+ * Validates a custom API URL. Returns it if valid, or null if invalid.
+ */
+function validateApiUrl(customUrl: string): string | null {
+    const defaultUrl = 'https://api.kodus.io';
+
     try {
-        url = new URL(customUrl);
+        const url = new URL(customUrl);
+
+        const isLocalhost =
+            url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+        if (url.protocol !== 'https:' && !isLocalhost) {
+            cliError('Security Error: API URL must use HTTPS protocol');
+            cliError(`Falling back to default: ${defaultUrl}`);
+            return null;
+        }
+
+        const standardDomains = ['api.kodus.io', 'localhost', '127.0.0.1'];
+        const isStandard = standardDomains.some(
+            (domain) =>
+                url.hostname === domain || url.hostname.endsWith(`.${domain}`),
+        );
+
+        if (!isStandard && isCliVerboseMode()) {
+            cliDebug(`Warning: Using non-standard API URL: ${url.hostname}`);
+        }
+
+        return customUrl;
     } catch {
-        throw new CommandError(
-            'INVALID_INPUT',
-            'The configured Kodus API URL is invalid.',
-        );
+        cliError('Invalid API URL format:', customUrl);
+        cliError(`Falling back to default: ${defaultUrl}`);
+        return null;
     }
-
-    const isLocalhost =
-        url.hostname === 'localhost' || url.hostname === '127.0.0.1';
-    if (
-        url.protocol !== 'https:' &&
-        !(url.protocol === 'http:' && isLocalhost)
-    ) {
-        throw new CommandError(
-            'INVALID_INPUT',
-            'The configured Kodus API URL must use HTTPS, except for local HTTP development.',
-        );
-    }
-
-    const standardDomains = ['api.kodus.io', 'localhost', '127.0.0.1'];
-    const isStandard = standardDomains.some(
-        (domain) =>
-            url.hostname === domain || url.hostname.endsWith(`.${domain}`),
-    );
-
-    if (!isStandard && isCliVerboseMode()) {
-        cliDebug(`Warning: Using non-standard API URL: ${url.hostname}`);
-    }
-
-    return customUrl;
 }
 
 /**
@@ -79,13 +77,13 @@ function validateApiUrl(customUrl: string): string {
 export async function resolveApiBaseUrl(): Promise<string> {
     const defaultUrl = 'https://api.kodus.io';
 
-    if (process.env.KODUS_API_URL !== undefined) {
-        return validateApiUrl(process.env.KODUS_API_URL);
+    if (process.env.KODUS_API_URL) {
+        return validateApiUrl(process.env.KODUS_API_URL) ?? defaultUrl;
     }
 
     const config = await getCachedConfig();
-    if (config?.apiUrl !== undefined) {
-        return validateApiUrl(config.apiUrl);
+    if (config?.apiUrl) {
+        return validateApiUrl(config.apiUrl) ?? defaultUrl;
     }
 
     return defaultUrl;

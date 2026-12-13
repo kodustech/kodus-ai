@@ -59,7 +59,9 @@ Set `KODUS_LICENSE_KEY` in `.env` before starting the stack, or activate the Ent
 **Shared Postgres (recommended):**
 
 ```bash
-# Omit ANALYTICS_PG_DB_HOST and ANALYTICS_PG_DB_PORT to inherit API_PG_DB_*.
+# Empty ANALYTICS_PG_DB_HOST → loader reuses API_PG_DB_* and creates the
+# `analytics` schema in the main instance.
+ANALYTICS_PG_DB_HOST=
 ANALYTICS_PG_DB_SCHEMA=analytics
 
 # Cron schedules (UTC).

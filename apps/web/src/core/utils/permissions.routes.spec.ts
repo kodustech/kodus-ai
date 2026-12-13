@@ -29,6 +29,23 @@ describe("canAccessRoute", () => {
         });
     });
 
+    describe("Kody Runtime Proof Flows", () => {
+        // The page reads each environment's suite catalog, which the API grants
+        // on RuntimeEnvironment read; the nav links it for every role that has it.
+        it("repo_admin and contributor reach /runtime/flows, as they reach the environments", () => {
+            for (const role of [UserRole.REPO_ADMIN, UserRole.CONTRIBUTOR]) {
+                expect(access(role, "/runtime/flows")).toBe(access(role, "/runtime/environments"));
+                expect(access(role, "/runtime/flows")).toBe(true);
+            }
+        });
+        it("billing_manager does not reach /runtime/flows", () => {
+            expect(access(UserRole.BILLING_MANAGER, "/runtime/flows")).toBe(false);
+        });
+        it("a sibling that only shares the prefix is not granted", () => {
+            expect(access(UserRole.CONTRIBUTOR, "/runtime/flowsx")).toBe(false);
+        });
+    });
+
     describe("previously-orphaned routes are now reachable", () => {
         it("every non-owner role reaches /cli/authorize", () => {
             for (const role of [

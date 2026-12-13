@@ -169,6 +169,20 @@ const inlineSuggestionsOf = (result: any): any[] =>
         (f: any) => f.validSuggestionsToAnalyze ?? [],
     );
 
+// The Kody rule link is built on API_USER_INVITE_BASE_URL; the expected
+// comments use the relative link, so a developer's .env must not leak in.
+const inviteBaseUrl = process.env.API_USER_INVITE_BASE_URL;
+beforeAll(() => {
+    delete process.env.API_USER_INVITE_BASE_URL;
+});
+afterAll(() => {
+    if (inviteBaseUrl === undefined) {
+        delete process.env.API_USER_INVITE_BASE_URL;
+    } else {
+        process.env.API_USER_INVITE_BASE_URL = inviteBaseUrl;
+    }
+});
+
 let runSpy: jest.SpyInstance;
 beforeEach(() => {
     runSpy = jest

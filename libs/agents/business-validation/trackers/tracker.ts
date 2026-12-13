@@ -78,9 +78,15 @@ const UNREACHABLE =
 const logger = createLogger('McpTaskTracker');
 
 /** Attached documents read per task; more is a wiki, not this task's spec. */
-const MAX_DOCUMENTS = 3;
+export const MAX_DOCUMENTS = 3;
 /** A parent or a document longer than this is cut: it is context, not the task. */
-const MAX_RELATED_CHARS = 6_000;
+export const MAX_RELATED_CHARS = 6_000;
+
+/** One document `relate` read: its text for the judge, or why not all of it. */
+interface RelatedDocument {
+    text?: string;
+    unread?: string;
+}
 
 function clipText(text: string): string {
     return text.length > MAX_RELATED_CHARS
@@ -108,9 +114,11 @@ export abstract class McpTaskTracker implements TaskTracker {
 
     abstract canRead(reference: TaskReference): boolean;
 
+    /** `asParent`: read only as the parent of another task, as context. */
     protected abstract lookup(
         reference: TaskReference,
         context: TrackerReadContext,
+        options?: { asParent?: boolean },
     ): Promise<TrackerLookup>;
 
     /**
@@ -274,7 +282,8 @@ export abstract class McpTaskTracker implements TaskTracker {
             Promise.all(
                 (links?.documents ?? [])
                     .slice(0, MAX_DOCUMENTS)
-                    .map(async (doc) => {
+                    .map(async (doc): Promise<RelatedDocument> => {
+                        const name = doc.title ?? doc.id;
                         const content =
                             doc.content ??
                             (await this.documentText?.(doc.id).catch(
@@ -289,15 +298,40 @@ export abstract class McpTaskTracker implements TaskTracker {
                                     return undefined;
                                 },
                             ));
-                        return content?.trim()
-                            ? `## Document: ${doc.title ?? doc.id}\n\n${clipText(content)}`
-                            : undefined;
+                        if (content === undefined) {
+                            return { unread: `${name} (could not be read)` };
+                        }
+                        // An empty document was read: nothing in it to check.
+                        if (!content.trim()) {
+                            return {};
+                        }
+                        return {
+                            text: `## Document: ${name}\n\n${clipText(content)}`,
+                            ...(content.length > MAX_RELATED_CHARS
+                                ? {
+                                      unread: `${name} (only read in part, cut at the size limit)`,
+                                  }
+                                : {}),
+                        };
                     }),
             ),
         ]);
-        const attached = documents.filter((d): d is string => !!d);
+        const attached = documents.flatMap((d) => (d.text ? [d.text] : []));
+        // What the judge never saw, named on the PR so a met check says
+        // its coverage is incomplete (#2724).
+        const unreadDocuments = [
+            ...(found.unreadDocuments ?? []),
+            ...documents.flatMap((d) => (d.unread ? [d.unread] : [])),
+            ...(links?.documents ?? [])
+                .slice(MAX_DOCUMENTS)
+                .map(
+                    (doc) =>
+                        `${doc.title ?? doc.id} (over the ${MAX_DOCUMENTS}-document limit)`,
+                ),
+        ];
         return {
             ...found,
+            ...(unreadDocuments.length ? { unreadDocuments } : {}),
             ...(attached.length
                 ? {
                       description: [found.description, ...attached]
@@ -322,6 +356,7 @@ export abstract class McpTaskTracker implements TaskTracker {
         const read = await this.lookup(
             { kind: 'key', id, raw: id, source: 'body', intent: 'mentions' },
             context,
+            { asParent: true },
         ).catch((error) => {
             warnFailure(
                 this.name,

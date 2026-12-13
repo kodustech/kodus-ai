@@ -4,12 +4,15 @@ import {
     BUSINESS_LOGIC_PATHS,
     getBusinessLogicStatus,
     getIntentCockpit,
+    getIntentPullRequests,
+    getPullRequestBusinessLogic,
     getReadTools,
     getTaskSources,
     postTestResult,
     testOnPullRequest,
     tryReadTask,
 } from "./fetch";
+import type { IntentBucket } from "./types";
 
 export const useBusinessLogicStatus = (params: {
     teamId?: string;
@@ -79,4 +82,47 @@ export const useIntentCockpit = (params: {
         ],
         queryFn: () => getIntentCockpit(params),
         staleTime: 5 * 60 * 1000,
+    });
+
+export const useIntentPullRequests = (params: {
+    startDate: string;
+    endDate: string;
+    bucket?: IntentBucket;
+    teamId?: string;
+    repository?: string;
+}) =>
+    useQuery({
+        queryKey: [
+            BUSINESS_LOGIC_PATHS.INTENT_PULL_REQUESTS,
+            params.startDate,
+            params.endDate,
+            params.bucket,
+            params.teamId,
+            params.repository,
+        ],
+        queryFn: () =>
+            getIntentPullRequests({ ...params, bucket: params.bucket! }),
+        enabled: !!params.bucket,
+        staleTime: 5 * 60 * 1000,
+    });
+
+export const usePullRequestBusinessLogic = (params: {
+    repositoryId?: string;
+    prNumber?: number;
+}) =>
+    useQuery({
+        queryKey: [
+            BUSINESS_LOGIC_PATHS.PULL_REQUEST,
+            params.repositoryId,
+            params.prNumber,
+        ],
+        queryFn: () =>
+            getPullRequestBusinessLogic({
+                repositoryId: params.repositoryId!,
+                prNumber: params.prNumber!,
+            }),
+        enabled: !!params.repositoryId && !!params.prNumber,
+        staleTime: 60 * 1000,
+        // A viewer without access gets a 403: show nothing, don't retry.
+        retry: false,
     });

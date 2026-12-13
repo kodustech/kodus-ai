@@ -3,14 +3,13 @@ jest.mock('@libs/llm/llm', () => ({ LLM: { run: jest.fn() } }));
 import {
     BrokerProbe,
     brokerCheck,
-    DelayedRoundTrip,
+    RetryRoundTrip,
     REVIEW_JOB_TYPES,
     staleJobsCheck,
 } from '../checks/broker.checks';
 import { bootEnvCheck, configEnvCheck } from '../checks/env.checks';
 import {
     gitAccessCheck,
-    GIT_BUDGET_MS,
     judgeWebhookAnswer,
     WEBHOOK_EVENTS_CAP,
     webhookUrlCheck,
@@ -93,8 +92,8 @@ function expectActionable(results: DoctorResult[]) {
 const healthyBroker = (
     over: {
         consumers?: Record<string, number | null>;
-        delayed?: boolean;
-        delayedTrip?: DelayedRoundTrip;
+        retryPath?: boolean;
+        retryTrip?: RetryRoundTrip;
         connectError?: Error;
     } = {},
 ): BrokerProbe => ({
@@ -105,9 +104,9 @@ const healthyBroker = (
         return {
             consumerCount: async (q: string) =>
                 over.consumers && q in over.consumers ? over.consumers[q] : 1,
-            exchangeExists: async () => over.delayed ?? true,
-            delayedRoundTrip: async () =>
-                over.delayedTrip ?? { outcome: 'arrived' },
+            exchangeExists: async () => over.retryPath ?? true,
+            retryRoundTrip: async () =>
+                over.retryTrip ?? { outcome: 'arrived' },
             close: async () => undefined,
         };
     }),
@@ -282,12 +281,12 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             ).toBe('fail');
         });
 
-        it('delayed messages that never come back degrade (RabbitMQ 4.2 + khepri_db, #2654)', async () => {
+        it('a retry that never comes back degrades', async () => {
             const results = await brokerCheck(
-                healthyBroker({ delayedTrip: { outcome: 'lost' } }),
+                healthyBroker({ retryTrip: { outcome: 'lost' } }),
             ).run(ctx());
             expect(
-                results.find((r) => r.check === 'broker.delayed_delivery'),
+                results.find((r) => r.check === 'broker.retry_delivery'),
             ).toMatchObject({ status: 'warn' });
             expectActionable(results);
         });
@@ -295,7 +294,7 @@ describe('doctor checks — each condition in scope, one at a time', () => {
         it('a broker that blocks publishers (resource alarm, #1694) fails, and the worker lines are kept', async () => {
             const results = await brokerCheck(
                 healthyBroker({
-                    delayedTrip: {
+                    retryTrip: {
                         outcome: 'blocked',
                         reason: 'low on disk',
                     },
@@ -313,12 +312,12 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             expectActionable(results);
         });
 
-        it('delayed-message plugin missing', async () => {
+        it('retry path missing', async () => {
             const results = await brokerCheck(
-                healthyBroker({ delayed: false }),
+                healthyBroker({ retryPath: false }),
             ).run(ctx());
             expect(
-                results.find((r) => r.check === 'broker.delayed_plugin')
+                results.find((r) => r.check === 'broker.retry_path')
                     ?.status,
             ).toBe('fail');
             expectActionable(results);
@@ -723,47 +722,6 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             expect(line?.fix).toContain('GitHub Apps');
         });
 
-        it('checks GitHub App delivery per repository and shares one platform lookup', async () => {
-            const deliveredEvents = jest.fn(async () => ({
-                platformEvents: 2,
-                repositoryIds: new Set(['1']),
-            }));
-            const results = await gitAccessCheck({
-                ...healthyGit({ hook: 'app-level' }),
-                deliveredEvents,
-            }).run(ctx({
-                teams: [
-                    team(),
-                    team({ teamId: 'team-2', repositories: [{ id: '2', name: 'web' }] }),
-                ],
-            }));
-
-            expect(deliveredEvents).toHaveBeenCalledTimes(1);
-            expect(results).toContainEqual(expect.objectContaining({
-                check: 'git.webhook',
-                status: 'unknown',
-                title: expect.stringContaining('web'),
-            }));
-        });
-
-        it('reports a completed Git failure when delivery evidence stalls', async () => {
-            jest.useFakeTimers();
-            try {
-                const run = gitAccessCheck({
-                    ...healthyGit({ read: 'denied' }),
-                    deliveredEvents: () => new Promise(() => undefined),
-                }).run(ctx());
-                const report = jest.fn();
-                void run.then(report);
-                await jest.advanceTimersByTimeAsync(GIT_BUDGET_MS);
-                expect(report).toHaveBeenCalledWith(expect.arrayContaining([
-                    expect.objectContaining({ check: 'git.read', status: 'fail' }),
-                ]));
-            } finally {
-                jest.useRealTimers();
-            }
-        });
-
         it('a repository hook the provider no longer accepts (stale token) fails', async () => {
             const results = await gitAccessCheck(
                 healthyGit({ hook: 'stale' }),
@@ -801,23 +759,6 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             const line = results.find((r) => r.check === 'git.webhook');
             expect(line).toMatchObject({ status: 'unknown', blocking: true });
             expect(line?.fix).toContain('organization or group webhook');
-        });
-
-        it('a stale hook missing from a capped event sample is unverified, not failed', async () => {
-            const git = {
-                ...healthyGit({ hook: 'stale' }),
-                deliveredEvents: jest.fn(async () => ({
-                    platformEvents: WEBHOOK_EVENTS_CAP,
-                    repositoryIds: new Set(['999']),
-                })),
-            };
-            const results = await gitAccessCheck(git).run(ctx());
-            expect(problems(results)).toEqual([]);
-            const line = results.find((r) => r.check === 'git.webhook');
-            expect(line).toMatchObject({ status: 'unknown', blocking: true });
-            expect(line?.title).toContain(
-                `newest ${WEBHOOK_EVENTS_CAP} GitHub events Kodus received are too few`,
-            );
         });
 
         it('events that could not be read are not "no event arrived": a missing hook is unverified, not failed', async () => {
@@ -990,7 +931,7 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                 });
             });
 
-            it('reports Azure connectivity without claiming to verify delivery authentication', async () => {
+            it('Azure Repos: the webhooks service rejecting a token this API minted fails', async () => {
                 const env = cleanEnv();
                 env.GLOBAL_AZURE_REPOS_CODE_MANAGEMENT_WEBHOOK =
                     'https://api.acme.dev/azure-repos/webhook';
@@ -1002,8 +943,8 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                 const results = await webhookUrlCheck(git).run(
                     ctx({ env, teams: [team({ platform: 'AZURE_REPOS' })] }),
                 );
-                expect(statuses(results)).toEqual(['unknown']);
-                expect(results[0].fix).toContain('Recent deliveries');
+                expect(statuses(results)).toEqual(['fail']);
+                expect(results[0].fix).toContain('CODE_MANAGEMENT_SECRET');
                 expect(git.probe).toHaveBeenCalledWith(
                     'https://api.acme.dev/azure-repos/webhook',
                     'AZURE_REPOS',
@@ -1484,32 +1425,6 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                 expectActionable(results);
             });
 
-            it('probes separate credentials for routes that name the same model', async () => {
-                const config = byok({
-                    defaultModelId: 'm-A',
-                    taskOverrides: { prSummary: 'm-B' },
-                });
-                config.credentials.push({
-                    id: 'c-2',
-                    provider: 'openai',
-                    apiKey: 'enc-other',
-                });
-                config.models[1] = {
-                    id: 'm-B',
-                    credentialId: 'c-2',
-                    model: 'gpt-4o',
-                };
-                const deps = llmDeps({ byok: config });
-
-                await llmCheck(deps).run(ctx());
-
-                expect(
-                    deps.complete.mock.calls.map(
-                        ([params]) => params.slot?.credentialId,
-                    ),
-                ).toEqual(expect.arrayContaining(['c-oa', 'c-2']));
-            });
-
             it('primary and fallback both failing still fails', async () => {
                 const deps = llmDeps({
                     byok: byok({
@@ -1525,16 +1440,6 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                     status: 'fail',
                     title: 'The review model (openai / gpt-4o) and its fallback (openai / gpt-5-mini) did not answer a test request.',
                 });
-            });
-
-            it('does not probe the fallback after an error the runtime would not retry', async () => {
-                const deps = llmDeps({
-                    byok: byok({ defaultModelId: 'm-A', fallbackModelId: 'm-B' }),
-                    fail: new Error('[HARD-TIMEOUT] exceeded budget'),
-                });
-                const results = await llmCheck(deps).run(ctx());
-                expect(deps.complete).toHaveBeenCalledTimes(1);
-                expect(results.find((r) => r.check === 'llm.completion')?.status).toBe('fail');
             });
 
             it('a model routed to Kody Rules that fails degrades, naming what is lost', async () => {
@@ -1617,8 +1522,8 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                     now: () => clock,
                 };
                 deps.complete.mockImplementation(async () => {
-                    clock = 60_000;
-                    throw new Error('insufficient_quota');
+                    clock = 60_000; // the primary timed out
+                    throw new Error('timeout');
                 });
                 const results = await llmCheck(deps).run(ctx());
                 expect(

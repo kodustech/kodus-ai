@@ -67,8 +67,9 @@ Cada store (`postgres`, `mongodb`, `rabbitmq`) tem um `mode` independente:
 
 Em produção, prefira `external` ou `operator`: eles entregam a operação do banco de dados para
 algo feito para isso. Um PostgreSQL externo precisa da extensão `vector`, e um
-RabbitMQ externo precisa do plugin de delayed message exchange, dos virtual hosts `kodus-ai` e
-`kodus-ast` e de `consumer_timeout = 7200000`. O README dos charts lista os
+RabbitMQ externo precisa dos virtual hosts `kodus-ai` e `kodus-ast` e de
+`consumer_timeout = 7200000` (o Kodus 2.2.19 e anteriores também precisam do plugin de
+delayed message exchange). O README dos charts lista os
 pré-requisitos de cada store.
 
 Para um PostgreSQL externo que exige TLS, defina `global.config.API_DATABASE_DISABLE_SSL` como `"false"`.
@@ -133,12 +134,6 @@ Salve as configurações personalizadas como `kodus-values.yaml`.
 ```bash
 helm dependency build
 helm upgrade kodus . -n kodus -f kodus-values.yaml
-```
-
-No OpenShift, inclua o mesmo overlay de valores usado na instalação.
-
-```bash
-helm upgrade kodus . -n kodus -f values-openshift.yaml -f kodus-values.yaml
 ```
 
 Faça backup dos bancos e preserve os Secrets antes do upgrade. O rollback do Helm restaura a implantação anterior. As migrações do banco exigem um processo próprio de recuperação.

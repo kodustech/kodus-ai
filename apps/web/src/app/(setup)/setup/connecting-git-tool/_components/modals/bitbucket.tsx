@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
@@ -17,7 +17,6 @@ import { magicModal } from "@components/ui/magic-modal";
 import { Switch } from "@components/ui/switch";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { createCodeManagementIntegration } from "@services/codeManagement/fetch";
-import { AxiosError, isAxiosError } from "axios";
 import { SaveIcon } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import { GitTokenDocs } from "src/core/components/system/git-token-docs";
@@ -30,6 +29,8 @@ import {
     DialogTitle,
 } from "src/core/components/ui/dialog";
 import { AuthMode, PlatformType } from "src/core/types";
+import { bitbucketDataCenterErrorMessage } from "src/core/utils/bitbucket-data-center-error";
+import { reportIntegrationLinkError } from "src/core/utils/extract-error-message";
 import { z } from "zod";
 
 const tokenFormSchema = z.object({
@@ -79,8 +80,19 @@ export const BitbucketTokenModal = (props: {
         },
     });
 
+    // Fields stay editable while a link is pending; a refusal that lands
+    // after an edit answers a submission no longer shown.
+    const editsRef = useRef(0);
+    useEffect(() => {
+        const subscription = form.watch(() => {
+            editsRef.current += 1;
+        });
+        return () => subscription.unsubscribe();
+    }, [form]);
+
     const submit = async (data: z.infer<typeof tokenFormSchema>) => {
         magicModal.lock();
+        const submittedAt = editsRef.current;
         setDataCenterError("");
 
         try {
@@ -115,18 +127,14 @@ export const BitbucketTokenModal = (props: {
             magicModal.hide();
         } catch (error) {
             magicModal.unlock();
+            if (editsRef.current !== submittedAt) return;
 
             if (selfhosted) {
-                setDataCenterError(
-                    isAxiosError(error) && error.response?.status === 400
-                        ? "Could not connect to Bitbucket Data Center. Check the server URL and credentials, then try again."
-                        : "Could not confirm the Bitbucket Data Center connection. Please try again.",
+                setDataCenterError(bitbucketDataCenterErrorMessage(error));
+            } else {
+                reportIntegrationLinkError(error, (message) =>
+                    form.setError("token", { type: "custom", message }),
                 );
-            } else if (error instanceof AxiosError && error.status === 400) {
-                form.setError("token", {
-                    type: "custom",
-                    message: "Invalid Token or Username",
-                });
             }
         }
     };
@@ -273,6 +281,7 @@ export const BitbucketTokenModal = (props: {
                         <Collapsible
                             open={selfhosted}
                             onOpenChange={(open) => {
+                                editsRef.current += 1;
                                 setDataCenterError("");
                                 setSelfhosted(open);
                                 // The URL is checked whatever section is open:

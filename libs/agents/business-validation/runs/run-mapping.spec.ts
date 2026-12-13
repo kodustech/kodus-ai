@@ -1,4 +1,10 @@
-import { buildRun, detectAuthor, sameResult } from './run-mapping';
+import {
+    buildRun,
+    detectAuthor,
+    outcomeFromRun,
+    sameResult,
+    toRunTasks,
+} from './run-mapping';
 
 describe('detectAuthor', () => {
     it('names the coding agent from a Co-Authored-By trailer', () => {
@@ -71,6 +77,267 @@ describe('buildRun: a PR waiting on its tracker (UC-22)', () => {
     });
 });
 
+describe('buildRun: a judge that ran out of time (#2747)', () => {
+    const request = {
+        door: 'auto' as const,
+        organizationAndTeamData: { organizationId: 'org-1' },
+        repository: { id: 'repo-1', name: 'notes' },
+        pullRequest: { number: 12 },
+        diff: '',
+    };
+    const result = (outcome: Record<string, unknown>) =>
+        ({ outcome, references: [], attempts: [], trackers: [] }) as any;
+
+    it('keeps the model and the limit, which the PR page names', () => {
+        const run = buildRun(
+            request,
+            result({
+                kind: 'skipped',
+                reason: 'judge_timeout',
+                message: 'timed out',
+                timeout: { model: 'glm-5.3-flash', seconds: 300 },
+            }),
+        );
+
+        expect(run.skipReason).toBe('judge_timeout');
+        expect(run.timeout).toEqual({ model: 'glm-5.3-flash', seconds: 300 });
+    });
+
+    it('records no timeout for any other skip', () => {
+        const run = buildRun(
+            request,
+            result({ kind: 'skipped', reason: 'judge_failed', message: 'x' }),
+        );
+
+        expect(run).not.toHaveProperty('timeout');
+    });
+});
+
+describe('a task the judge returned nothing for, beside a checked one (#2747)', () => {
+    const request = {
+        door: 'auto' as const,
+        organizationAndTeamData: { organizationId: 'org-1' },
+        repository: { id: 'repo-1', name: 'notes' },
+        pullRequest: { number: 12 },
+        diff: '',
+    };
+    const timeout = { model: 'gpt-5.5', seconds: 300, overridden: false };
+
+    it('keeps it on the run, and a run rebuilt for a re-render carries it back', () => {
+        const run = buildRun(request, {
+            outcome: {
+                kind: 'validated',
+                checks: [],
+                thinTasks: [],
+                passed: true,
+                unseenFiles: [],
+                notJudged: [
+                    {
+                        task: {
+                            tracker: 'Linear',
+                            id: 'KOD-2',
+                            title: 'Refund partial orders',
+                            description: 'Refund only the returned items.',
+                        },
+                        timeout,
+                    },
+                    { task: { tracker: 'Linear', id: 'KOD-3' } },
+                ],
+            },
+            references: [],
+            attempts: [],
+            trackers: [],
+        } as any);
+
+        expect(run.notJudged).toEqual([
+            {
+                tracker: 'Linear',
+                id: 'KOD-2',
+                title: 'Refund partial orders',
+                timeout,
+            },
+            { tracker: 'Linear', id: 'KOD-3' },
+        ]);
+        expect(outcomeFromRun([], run).notJudged).toEqual([
+            {
+                task: {
+                    tracker: 'Linear',
+                    id: 'KOD-2',
+                    title: 'Refund partial orders',
+                },
+                timeout,
+            },
+            { task: { tracker: 'Linear', id: 'KOD-3' } },
+        ]);
+    });
+
+    it('is a different result once that task is checked', () => {
+        const run = (notJudged?: object[]) =>
+            ({
+                outcome: 'validated',
+                passed: true,
+                tasks: [],
+                references: [],
+                unseenFiles: [],
+                ...(notJudged ? { notJudged } : {}),
+            }) as any;
+
+        expect(
+            sameResult(
+                run([{ tracker: 'Linear', id: 'KOD-2', timeout }]),
+                run(),
+            ),
+        ).toBe(false);
+        expect(
+            sameResult(
+                run([{ tracker: 'Linear', id: 'KOD-2', timeout }]),
+                run([{ tracker: 'Linear', id: 'KOD-2' }]),
+            ),
+        ).toBe(true);
+    });
+});
+
+describe('a task too thin to check, beside a checked one (#2724)', () => {
+    const request = {
+        door: 'auto' as const,
+        organizationAndTeamData: { organizationId: 'org-1' },
+        repository: { id: 'repo-1', name: 'notes' },
+        pullRequest: { number: 12 },
+        diff: '',
+    };
+    const unread = ['artifact #4 qa.md (over the 3-document limit)'];
+
+    it('keeps it and what Kody did not read on the run, and a re-render carries them back', () => {
+        const run = buildRun(request, {
+            outcome: {
+                kind: 'validated',
+                checks: [],
+                thinTasks: [
+                    {
+                        tracker: 'GitHub',
+                        id: '#82',
+                        title: 'Signup',
+                        description: 'Sign up.',
+                        unreadDocuments: unread,
+                    },
+                ],
+                passed: true,
+                unseenFiles: [],
+            },
+            references: [],
+            attempts: [],
+            trackers: [],
+        } as any);
+
+        const thin = {
+            tracker: 'GitHub',
+            id: '#82',
+            title: 'Signup',
+            unreadDocuments: unread,
+        };
+        expect(run.thinTasks).toEqual([thin]);
+        expect(outcomeFromRun([], run).thinTasks).toEqual([thin]);
+    });
+
+    it('is a different result when a thin task or what it left unread changed', () => {
+        const run = (thinTasks?: object[]) =>
+            ({
+                outcome: 'validated',
+                passed: true,
+                tasks: [],
+                references: [],
+                unseenFiles: [],
+                ...(thinTasks ? { thinTasks } : {}),
+            }) as any;
+        const thin = { tracker: 'GitHub', id: '#82' };
+
+        expect(sameResult(run([thin]), run())).toBe(false);
+        expect(
+            sameResult(
+                run([thin]),
+                run([{ ...thin, unreadDocuments: unread }]),
+            ),
+        ).toBe(false);
+        expect(sameResult(run([thin]), run([{ ...thin }]))).toBe(true);
+    });
+});
+
+describe('toRunTasks: documents not read (#2724)', () => {
+    it('keeps them on the run, and a run rebuilt for a re-render carries them back', () => {
+        const unread = ['artifact #4 qa.md (over the 3-document limit)'];
+        const [task] = toRunTasks({
+            outcome: {
+                kind: 'validated',
+                checks: [
+                    {
+                        task: {
+                            tracker: 'GitHub',
+                            id: '#81',
+                            description: '',
+                            unreadDocuments: unread,
+                        },
+                        verdict: {
+                            needsMoreInfo: false,
+                            summary: '',
+                            requirements: [],
+                            outOfScope: [],
+                        },
+                        passed: true,
+                        readAt: '2026-12-04T20:00:00.000Z',
+                    },
+                ],
+                thinTasks: [],
+                passed: true,
+                unseenFiles: [],
+            },
+            references: [],
+            attempts: [],
+            trackers: [],
+        } as any);
+
+        expect(task.unreadDocuments).toEqual(unread);
+        expect(outcomeFromRun([task]).checks[0].task.unreadDocuments).toEqual(
+            unread,
+        );
+    });
+});
+
+describe('sameResult: documents left unread (#2724)', () => {
+    const runWith = (unreadDocuments?: string[]) =>
+        ({
+            outcome: 'validated',
+            passed: true,
+            headSha: 'abc',
+            tasks: [
+                {
+                    tracker: 'GitHub',
+                    id: '#81',
+                    readAt: '2026-12-04T20:00:00.000Z',
+                    passed: true,
+                    requirements: [],
+                    outOfScope: [],
+                    ...(unreadDocuments ? { unreadDocuments } : {}),
+                },
+            ],
+            references: [],
+            unseenFiles: [],
+        }) as any;
+
+    it('is a different result when what was left unread changed', () => {
+        expect(
+            sameResult(
+                runWith(['artifact #4 qa.md (over the 3-document limit)']),
+                runWith(),
+            ),
+        ).toBe(false);
+    });
+
+    it('is the same result when the same documents were left unread', () => {
+        const unread = ['artifact #4 qa.md (over the 3-document limit)'];
+        expect(sameResult(runWith(unread), runWith([...unread]))).toBe(true);
+    });
+});
+
 describe('sameResult (#2423)', () => {
     const run = (
         over: Record<string, unknown> = {},
@@ -102,19 +369,6 @@ describe('sameResult (#2423)', () => {
             ],
             ...over,
         }) as any;
-
-    it('compares the tracker named in a missing task result', () => {
-        const missing = (tracker: string) =>
-            run({
-                outcome: 'task_missing',
-                tasks: [],
-                attempts: [
-                    { reference: 'DEMO-10', status: 'not_found', tracker },
-                ],
-            });
-        expect(sameResult(missing('Linear'), missing('Jira'))).toBe(false);
-        expect(sameResult(missing('Jira'), missing('Jira'))).toBe(true);
-    });
 
     it('reads a new push with the same verdict, in other words, as the same result', () => {
         const reworded = run(
@@ -375,6 +629,31 @@ describe('sameResult (#2423)', () => {
         expect(sameResult(without, broke)).toBe(false);
     });
 
+    // QA of #2804: the same, with zero-padded labels ("RF001:", "REQ-001:").
+    it.each(['RF001:', 'REQ-001:', 'AC-001:', 'RNF003 -'])(
+        'reads the same criteria with or without %s labels as the same result',
+        (label) => {
+            const req = (requirement: string) => ({
+                requirement,
+                state: 'partial',
+                evidence: [],
+                confidence: 'high',
+            });
+            const text =
+                'the guardian receives an email that names the late fee and the new invoice total';
+            const labelled = run(
+                { headSha: '7a95c01' },
+                { requirements: [req(`${label} ${text}`)] },
+            );
+            const plain = run(
+                { headSha: '7a95c01' },
+                { requirements: [req(text)] },
+            );
+            expect(sameResult(labelled, plain)).toBe(true);
+            expect(sameResult(plain, labelled)).toBe(true);
+        },
+    );
+
     // QA of #2788 (stored #36 runs): on one head, the judge split one change
     // into one per file, 3 changes became 4, and the comment listed the same files.
     describe('an out-of-scope change split or merged by file', () => {
@@ -424,6 +703,49 @@ describe('sameResult (#2423)', () => {
             ).toBe(false);
         });
 
+        // QA of #2804 (harness A2): one part keeps the whole's exact text.
+        // Matched by that text, the whole was taken and the other part was
+        // left over, so a clean split or merge read as a change.
+        describe('when a part keeps the exact text of the whole', () => {
+            const kept = { ...split[0], change: whole.change };
+            const loader = split[1];
+
+            it('is the same result on the same commit, either way', () => {
+                expect(sameResult(on([whole]), on([kept, loader]))).toBe(true);
+                expect(sameResult(on([kept, loader]), on([whole]))).toBe(true);
+            });
+
+            it('is a change after a push', () => {
+                expect(
+                    sameResult(on([whole]), on([kept, loader], 'c0ffee1')),
+                ).toBe(false);
+            });
+
+            it('is still the same when the judge cites one more file of the same change', () => {
+                expect(sameResult(on([kept]), on([whole]))).toBe(true);
+            });
+
+            it('is a change when another change also needs the whole', () => {
+                // The same text on a new file, besides a clean split: the
+                // whole is accounted for by the split, so the text match
+                // can't count it twice.
+                const elsewhere = {
+                    change: whole.change,
+                    evidence: at('fixtures/students.min.json', 'src/new.ts'),
+                };
+                expect(
+                    sameResult(
+                        on([whole]),
+                        on([
+                            elsewhere,
+                            { ...split[0], change: 'Adds a JSON fixture' },
+                            loader,
+                        ]),
+                    ),
+                ).toBe(false);
+            });
+        });
+
         it('is a change when a part lost or gained an acceptance', () => {
             const accepted = { by: 'nina', at: '2026-10-05' };
             expect(
@@ -448,6 +770,34 @@ describe('sameResult (#2423)', () => {
                     on([whole]),
                 ),
             ).toBe(false);
+        });
+
+        // #2819 review: the judge moved a file from one change to another
+        // and kept both texts. Each change is still the one with its text.
+        it('is the same result when the judge only moves a file between two changes', () => {
+            const accepted = { by: 'nina', at: '2026-10-05' };
+            const fixture = {
+                change: 'Adds a students fixture and its loader',
+                evidence: at(
+                    'fixtures/students.json',
+                    'src/students-loader.ts',
+                    'src/app.module.ts',
+                ),
+                accepted,
+            };
+            const register = {
+                change: 'Registers StudentsModule in AppModule',
+                evidence: at('src/app.module.ts'),
+            };
+            const moved = [
+                {
+                    ...register,
+                    evidence: at('src/app.module.ts', 'src/students-loader.ts'),
+                },
+                { ...fixture, evidence: at('fixtures/students.json') },
+            ];
+            expect(sameResult(on([fixture, register]), on(moved))).toBe(true);
+            expect(sameResult(on(moved), on([fixture, register]))).toBe(true);
         });
 
         // Not a regrouping: the judge dropped a change whose file another
@@ -597,5 +947,35 @@ describe('sameResult (#2423)', () => {
         expect(sameResult(thin(['PAY-1']), thin(['PAY-1', 'SHA-256']))).toBe(
             true,
         );
+    });
+});
+
+describe('detectAuthor · an agent that leaves no trailer', () => {
+    const person = [{ message: 'feat: export', authorName: 'dana' }];
+
+    it('names Claude Code from the line it adds to the PR description', () => {
+        expect(
+            detectAuthor(person, 'dana', {
+                body: 'Adds the export.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)',
+            }),
+        ).toMatchObject({ kind: 'agent', agent: 'Claude Code' });
+    });
+
+    it("names the agent from its branch prefix, as Codex's and Cursor's are", () => {
+        expect(
+            detectAuthor(person, 'dana', { headRef: 'codex/export-csv' }),
+        ).toMatchObject({ kind: 'agent', agent: 'Codex' });
+        expect(
+            detectAuthor(person, 'dana', { headRef: 'cursor/fix-header-1a2b' }),
+        ).toMatchObject({ kind: 'agent', agent: 'Cursor' });
+    });
+
+    it('keeps a person who only mentions an agent in the description', () => {
+        expect(
+            detectAuthor(person, 'dana', {
+                body: 'Fixes the Claude provider timeout.',
+                headRef: 'fix/claude-timeout',
+            }),
+        ).toMatchObject({ kind: 'person' });
     });
 });

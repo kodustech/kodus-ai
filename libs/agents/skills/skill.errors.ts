@@ -33,7 +33,7 @@ export class SkillNotFoundError extends Error {
 }
 
 export class McpConnectionUnavailableError extends SkillExecutionError {
-    public readonly skillName: string;
+    declare public readonly skillName: string;
     public readonly availableProviders: string[];
     public readonly causeMessage: string;
 
@@ -80,7 +80,7 @@ export function isMcpConnectivityError(error: unknown): boolean {
 }
 
 export class RequiredMcpPreflightError extends SkillExecutionError {
-    public readonly skillName: string;
+    declare public readonly skillName: string;
     public readonly requiredMcps: Array<{
         category: string;
         label: string;

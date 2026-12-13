@@ -28,6 +28,15 @@ import {
 import { AzureReposProject } from '@libs/platform/domain/azure/entities/azureReposProject.type';
 import { AzureReposRepository } from '@libs/platform/domain/azure/entities/azureReposRepository.type';
 
+/**
+ * Without it, Azure DevOps answers a token it refuses with a redirect to the
+ * Microsoft sign-in page, which a caller reads as an empty answer; with it,
+ * a 401.
+ */
+export const AZURE_DEVOPS_AUTH_HEADERS = {
+    'X-TFS-FedAuthRedirect': 'Suppress',
+} as const;
+
 /** `diffs/commits` returns 100 entries when `$top` is left out (#2268). */
 const DIFF_PAGE_SIZE = 1000;
 const DIFF_MAX_PAGES = 50;
@@ -478,6 +487,7 @@ export class AzureReposRequestHelper {
             headers: {
                 'Authorization': `Basic ${Buffer.from(`:${decrypt(token)}`).toString('base64')}`,
                 'Content-Type': 'application/json',
+                ...AZURE_DEVOPS_AUTH_HEADERS,
             },
         });
 

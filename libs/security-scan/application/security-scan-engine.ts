@@ -10,11 +10,16 @@ import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-si
 
 import { LLM, type LlmRequest } from '@libs/llm/llm';
 import { redactSecrets } from '@libs/llm/review-error-diagnostics';
+import {
+    classifyLLMError,
+    isTerminalCategory,
+} from '@libs/llm/error-classifier';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { runWithUsageMeter, type UsageMeter } from '@libs/llm/usage-meter';
 import { cweFamily, cweId } from '@libs/issues/domain/scan-fingerprint';
 import { isPlaceholderTest } from '@libs/issues/domain/reproduction';
 import { runAgentLoopViaCore } from '@libs/code-review/infrastructure/agents/core/core-agent-loop.adapter';
+import { providerErrorFromResult } from '@libs/code-review/infrastructure/agents/collaborators/provider-error';
 import type {
     AgentLoopInput,
     AgentLoopOutput,
@@ -39,11 +44,7 @@ import {
     buildVerifyUserPrompt,
     VERIFY_SYSTEM_PROMPT,
 } from '../domain/scan-prompts';
-import {
-    verifyScanFinding,
-    type ScanVerdict,
-    type ScanVerifier,
-} from './scan-verifier';
+import { verifyScanFinding, type ScanVerifier } from './scan-verifier';
 import { sameRootCause, type RootCauseCall } from './scan-consolidation';
 import {
     heuristicUnits,
@@ -108,6 +109,79 @@ export const UNIT_CONCURRENCY = boundedEnvInt(
 );
 
 const MAP_LISTING_SAMPLE = 600;
+
+/**
+ * Units in a row, in plan order, whose every lens failed before the scan
+ * stops as the provider's failure. A spent quota (Z.AI's "usage limit reached
+ * for 5 hour") or a provider that times out on every call fails each unit in
+ * seconds: without the stop, the scan walks the whole plan, charges what the
+ * calls cost, and ends "completed" with almost nothing read.
+ */
+export const PROVIDER_FAILURE_STREAK = boundedEnvInt(
+    'API_SECURITY_SCAN_PROVIDER_FAILURE_STREAK',
+    8,
+    2,
+    100,
+);
+
+/**
+ * Why the model provider stopped the scan, as the customer can act on it.
+ * Only allowlisted, structured fields: the provider's own text can echo the
+ * request (private code), which no redaction recognizes, so it is never
+ * stored, shown or logged.
+ */
+export interface ScanProviderStop {
+    /** The classifier's category (QUOTA_EXCEEDED, RATE_LIMIT, TRANSIENT…). */
+    category: string;
+    /** The HTTP status the provider answered, when there was one. */
+    status?: number;
+    /**
+     * When the provider said the limit resets, in UTC (ISO, to the second).
+     * Kept only when the provider named its zone: a bare time is the
+     * provider's clock, which the customer would read as their own.
+     */
+    resetsAt?: string;
+}
+
+const RESET_AT =
+    /\breset[^0-9]{0,40}(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)\s*(Z|(?:UTC|GMT)?\s*[+-]\d{2}:?\d{2}|UTC|GMT)?/i;
+
+/** The reset time in UTC, or nothing when the provider named no zone. */
+function resetAtOf(raw: string): string | undefined {
+    const m = RESET_AT.exec(raw);
+    if (!m?.[3]) return undefined;
+    // `UTC+08:00` is the offset after the name, never UTC itself.
+    const offset = m[3].replace(/^(?:UTC|GMT)\s*/i, '');
+    const zone = /^(?:Z|UTC|GMT|)$/i.test(offset)
+        ? 'Z'
+        : offset.replace(/^([+-]\d{2})(\d{2})$/, '$1:$2');
+    const time = m[2].length === 5 ? `${m[2]}:00` : m[2];
+    const at = new Date(`${m[1]}T${time}${zone}`);
+    return Number.isNaN(at.getTime())
+        ? undefined
+        : at.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function statusOf(error: unknown, depth = 0): number | undefined {
+    if (!error || typeof error !== 'object' || depth > 3) return undefined;
+    const e = error as Record<string, any>;
+    const own = e.statusCode ?? e.status;
+    if (typeof own === 'number') return own;
+    return statusOf(e.lastError ?? e.cause, depth + 1);
+}
+
+/** The provider error a lens ended in, reduced to what the scan may keep. */
+export function providerStopOf(error: unknown): ScanProviderStop {
+    const { category } = classifyLLMError(error);
+    const raw = error instanceof Error ? error.message : String(error);
+    const status = statusOf(error);
+    const resetsAt = resetAtOf(raw);
+    return {
+        category,
+        ...(status !== undefined ? { status } : {}),
+        ...(resetsAt ? { resetsAt } : {}),
+    };
+}
 
 export interface SecurityScanModel {
     slot?: NormalizedModel;
@@ -181,7 +255,7 @@ export interface SecurityScanEngineParams {
      * was never read. `full` reads everything again. Default `full`.
      */
     mode?: SecurityScanMode;
-    /** What earlier scans using this model concluded per file and class. */
+    /** What earlier scans concluded per file and class, tied to blobs. */
     coverage?: CoverageEntry[];
     /** Write and run a reproduction test for each finding (needs E2B). */
     reproduce: boolean;
@@ -212,6 +286,12 @@ export interface SecurityScanEngineResult {
     /** Every unit is done or failed; nothing is left for a later run. */
     finished: boolean;
     stoppedByBudget: boolean;
+    /**
+     * The model provider failed every lens of unit after unit, or refused
+     * with an error no retry fixes (quota, key, model): the scan stopped
+     * there instead of walking the rest of the plan.
+     */
+    stoppedByProvider?: ScanProviderStop;
     examinedFiles: string[];
     /** Per class, the files a lens of that class read to the end. */
     examinedByClass: ScanExaminedClass[];
@@ -477,16 +557,17 @@ export class SecurityScanEngine {
                     },
                 });
             }
-            // Reuse coverage for the ordinary plan. Open findings still
-            // need another reading to confirm a fix after an earlier miss.
+            // What an earlier scan concluded and still holds is not read
+            // again: the plan, the planner's additions and the revisits of
+            // open findings hold only files that changed or were never read.
             const toRead = unchanged.size
                 ? withoutFiles(surface, unchanged)
                 : surface;
             const readable = unchanged.size
                 ? new Set(listing.filter((f) => !unchanged.has(f)))
                 : existingFiles;
-            units = withRevisits(
-                withoutHeldClasses(
+            units = withoutHeldClasses(
+                withRevisits(
                     await this.plan(
                         params,
                         toRead,
@@ -494,10 +575,12 @@ export class SecurityScanEngine {
                         readable,
                         languages,
                     ),
-                    held,
+                    (params.revisit ?? []).filter(
+                        (r) => !unchanged.has(r.filePath),
+                    ),
+                    readable,
                 ),
-                params.revisit ?? [],
-                existingFiles,
+                held,
             );
             // Candidates the plan does not hold: past its limit, or crowded
             // out by files the planner added. Only files a lens would read
@@ -512,8 +595,8 @@ export class SecurityScanEngine {
                 (c) => !planned.has(c.file) && !unchanged.has(c.file),
             ).length;
             if (params.mode === 'incremental') {
-                planGaps.unchangedFiles = candidates.filter(
-                    (c) => unchanged.has(c.file) && !planned.has(c.file),
+                planGaps.unchangedFiles = candidates.filter((c) =>
+                    unchanged.has(c.file),
                 ).length;
             }
             await params.onPlanned?.(units, languages);
@@ -562,6 +645,9 @@ export class SecurityScanEngine {
         const examinedByClass = new Map<VulnClass, Set<string>>();
         let stoppedByBudget = false;
         let stopped = false;
+        let stoppedByProvider: ScanProviderStop | undefined;
+        // Units in a row, in fold order, that read nothing: every lens failed.
+        let deadStreak = 0;
 
         const queue = units.filter((unit) => {
             const state = progress.get(unit.id)?.state;
@@ -638,7 +724,6 @@ export class SecurityScanEngine {
                             ? {
                                   lensesRun: result.lensesRun,
                                   lensesExamined: result.lensesExamined,
-                                  readByClass: result.readByClass,
                                   ...(result.lensesInherited?.length
                                       ? {
                                             lensesInherited:
@@ -664,7 +749,6 @@ export class SecurityScanEngine {
                         findings: 0,
                         lensesRun: result.lensesRun,
                         lensesExamined: result.lensesExamined,
-                        readByClass: result.readByClass,
                         ...(result.lensesInherited?.length
                             ? { lensesInherited: result.lensesInherited }
                             : {}),
@@ -734,16 +818,13 @@ export class SecurityScanEngine {
                 );
             }
             findings.push(...result.findings);
-            // Older slices and opaque searches can leave gaps in the
-            // dependency list. The scan still counts the class as examined.
-            const reusable = new Set(
-                (result.examinedClasses ?? []).filter((c) =>
-                    Array.isArray(result.readByClass?.[c]),
-                ),
-            );
+            // Only a class read to the end is a conclusion that holds; a class
+            // of the unit that was not is recorded as incomplete, so an
+            // earlier conclusion of it no longer keeps the file out.
+            const examinedHere = new Set(result.examinedClasses ?? []);
             const covered = blobs.size
                 ? [
-                      ...[...reusable].map((vulnerabilityClass) =>
+                      ...[...examinedHere].map((vulnerabilityClass) =>
                           coverageEntryOf({
                               file: unit.file,
                               vulnerabilityClass,
@@ -757,7 +838,7 @@ export class SecurityScanEngine {
                           }),
                       ),
                       ...unit.classes
-                          .filter((c) => !reusable.has(c))
+                          .filter((c) => !examinedHere.has(c))
                           .map((vulnerabilityClass) => {
                               const entry = coverageEntryOf({
                                   file: unit.file,
@@ -777,6 +858,47 @@ export class SecurityScanEngine {
                 withFingerprint(sighted),
                 covered,
             );
+        };
+
+        // The provider, not the code: a refusal no retry fixes stops the scan
+        // at once; a run of units that read nothing stops it too. Judged as
+        // each audit ends, before the worker takes another unit: a unit that
+        // fails in seconds would otherwise let the workers race far past it.
+        const noteProvider = (unit: ScanUnit, result: AuditResult) => {
+            if (result.aborted || stoppedByProvider) return;
+            const nothingRead =
+                !!result.error && !(result.examinedClasses ?? []).length;
+            deadStreak =
+                nothingRead && result.providerError ? deadStreak + 1 : 0;
+            if (
+                !result.providerError ||
+                // A refusal that let other lenses of the unit read was not
+                // the provider shutting the scan out.
+                !nothingRead ||
+                (!isTerminalCategory(
+                    result.providerError.category as Parameters<
+                        typeof isTerminalCategory
+                    >[0],
+                ) &&
+                    deadStreak < PROVIDER_FAILURE_STREAK)
+            ) {
+                return;
+            }
+            stoppedByProvider = result.providerError;
+            stopped = true;
+            logger.warn({
+                message:
+                    'Security scan stopped: the model provider failed unit after unit',
+                context: SecurityScanEngine.name,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                    unit: unit.id,
+                    deadStreak,
+                    ...result.providerError,
+                },
+            });
         };
 
         const worker = async () => {
@@ -823,7 +945,7 @@ export class SecurityScanEngine {
                 folded.catch(() => undefined);
                 // The worker takes its next unit once this one's audit ends,
                 // without waiting for earlier units to be folded in.
-                await audit;
+                noteProvider(unit, await audit);
             }
         };
         await Promise.all(Array.from({ length: UNIT_CONCURRENCY }, worker));
@@ -859,9 +981,10 @@ export class SecurityScanEngine {
             findings,
             refuted,
             languages,
-            finished,
+            finished: finished && !stoppedByProvider,
             surfaceErrors: surface.errors,
             stoppedByBudget,
+            ...(stoppedByProvider ? { stoppedByProvider } : {}),
             ...planGaps,
             examinedFiles: [...examined],
             examinedByClass: [...examinedByClass].map(
@@ -997,7 +1120,7 @@ export class SecurityScanEngine {
         hits: SurfaceHit[],
         finding: ScanFinding,
         signal: AbortSignal,
-    ): Promise<ScanVerdict> {
+    ) {
         const { snippet } = await this.readAround(
             params.sandbox,
             finding.filePath,
@@ -1266,6 +1389,9 @@ export class SecurityScanEngine {
         // Findings the independent check refuted: never reported.
         const refuted: RefutedFinding[] = [];
         let failures = 0;
+        let lastError: unknown;
+        // A refusal no retry fixes: no further lens of the unit runs.
+        let terminal = false;
         // Classes a lens did not read to the end: failed, or stopped short.
         const unfinished = new Set<VulnClass>();
         // Classes whose lens ended, in this slice or an earlier one.
@@ -1276,16 +1402,7 @@ export class SecurityScanEngine {
         // Earlier findings one of this unit's repeated.
         const sighted: ScanReportedFinding[] = [];
         // The files each class's lens read: the evidence its conclusion holds on.
-        const readByClass: NonNullable<ScanUnitProgress['readByClass']> = {
-            ...resume?.readByClass,
-        };
-        const recordFiles = (vulnClass: VulnClass, files: string[] | null) => {
-            const previous = readByClass[vulnClass];
-            readByClass[vulnClass] =
-                files === null || previous === null
-                    ? null
-                    : [...new Set([...(previous ?? []), ...files])];
-        };
+        const readByClass: Partial<Record<VulnClass, string[]>> = {};
         const progressSoFar = () => ({
             sighted,
             refuted,
@@ -1377,7 +1494,12 @@ export class SecurityScanEngine {
                     });
                     output = await run();
                 }
-                recordFiles(vulnClass, filesRead(output));
+                readByClass[vulnClass] = [
+                    ...new Set([
+                        ...(readByClass[vulnClass] ?? []),
+                        ...filesRead(output),
+                    ]),
+                ];
                 if (
                     signal.aborted ||
                     (params.deadlineAt !== undefined &&
@@ -1391,6 +1513,13 @@ export class SecurityScanEngine {
                 if (output.finishReason === 'error') {
                     failures++;
                     unfinished.add(vulnClass);
+                    // Rebuilt with its status and body, so the classifier
+                    // reads a spent quota or a refused key as what it is.
+                    const error =
+                        providerErrorFromResult(output) ??
+                        new Error('the lens ended in an error');
+                    lastError = error;
+                    const stop = providerStopOf(error);
                     logger.warn({
                         message: `Security lens ${vulnClass} ended in an error on ${unit.file}`,
                         context: SecurityScanEngine.name,
@@ -1400,8 +1529,17 @@ export class SecurityScanEngine {
                             repositoryId: params.repositoryId,
                             unit: unit.id,
                             errorName: output.errorName,
+                            // The name alone was all production logged: the
+                            // provider's reason was nowhere in the scan's logs.
+                            errorCategory: stop.category,
+                            errorStatus: stop.status,
                         },
                     });
+                    // A refusal no retry fixes fails every lens after it: the
+                    // unit stops once what this lens returned is kept.
+                    if (isTerminalCategory(classifyLLMError(error).category)) {
+                        terminal = true;
+                    }
                 } else if (
                     (output.finishReason !== 'completed' &&
                         !(
@@ -1497,9 +1635,6 @@ export class SecurityScanEngine {
                     ) {
                         return { findings, aborted: true, ...progressSoFar() };
                     }
-                    if (verdict.readFiles !== undefined) {
-                        recordFiles(vulnClass, verdict.readFiles);
-                    }
                     if (!verdict.keep) {
                         refuted.push({
                             finding,
@@ -1546,7 +1681,9 @@ export class SecurityScanEngine {
                     return { findings, aborted: true, ...progressSoFar() };
                 }
                 failures++;
+                lastError = error;
                 unfinished.add(vulnClass);
+                const stop = providerStopOf(error);
                 logger.warn({
                     message: `Security lens ${vulnClass} failed on ${unit.file}`,
                     context: SecurityScanEngine.name,
@@ -1556,12 +1693,22 @@ export class SecurityScanEngine {
                         teamId: params.teamId,
                         repositoryId: params.repositoryId,
                         unit: unit.id,
+                        // The error object alone logged only its name: the
+                        // provider's reason was nowhere in the scan's logs.
+                        errorCategory: stop.category,
+                        errorStatus: stop.status,
                     },
                 });
+                // A refusal no retry fixes fails every lens after it: the
+                // unit stops here, and the scan with it.
+                if (isTerminalCategory(classifyLLMError(error).category)) {
+                    terminal = true;
+                }
             }
             if (pass === LENS_PASSES - 1) {
                 ran.add(vulnClass);
             }
+            if (terminal) break;
         }
 
         if (params.reproduce) {
@@ -1603,6 +1750,9 @@ export class SecurityScanEngine {
                     : runs.length > 0 && failures === runs.length
                       ? 'every lens failed'
                       : 'no lens read the area to the end',
+                ...(lastError !== undefined
+                    ? { providerError: providerStopOf(lastError) }
+                    : {}),
                 examinedClasses,
                 sighted,
                 refuted,
@@ -2474,16 +2624,11 @@ function withoutFiles(
     };
 }
 
-/** Search output has no complete list of the files that supplied evidence. */
-function filesRead(output: AgentLoopOutput): string[] | null {
-    // The finder tool calls omit the harness verifier, and its verdict
-    // evidence summary cannot account for every search dependency.
-    if (output.verification?.decisions.length) return null;
+/** The repository files a lens run read with its readFile tool. */
+function filesRead(output: AgentLoopOutput): string[] {
     const read: string[] = [];
     for (const call of output?.toolCalls ?? []) {
-        const tool = call.toolName ?? call.tool;
-        if (tool === 'grep') return null;
-        if (tool !== 'readFile') continue;
+        if ((call.toolName ?? call.tool) !== 'readFile') continue;
         const args = (call.args ?? {}) as Record<string, unknown>;
         const file = args.path ?? args.filePath ?? args.file;
         if (typeof file === 'string' && file.trim()) {
@@ -2513,7 +2658,7 @@ export interface RefutedFinding {
 interface AuditResult {
     findings: ScanFinding[];
     /** The files each class's lens read. */
-    readByClass?: ScanUnitProgress['readByClass'];
+    readByClass?: Partial<Record<VulnClass, string[]>>;
     /** Findings the independent check refuted: not reported. */
     refuted?: RefutedFinding[];
     /** Earlier findings one of the unit's repeated, so dropped. */
@@ -2525,6 +2670,8 @@ interface AuditResult {
     lensesExamined?: VulnClass[];
     lensesInherited?: VulnClass[];
     error?: string;
+    /** The provider error the unit's last failed lens ended in. */
+    providerError?: ScanProviderStop;
     /** The unit stopped halfway: the cap, or the job ended. */
     aborted?: boolean;
 }

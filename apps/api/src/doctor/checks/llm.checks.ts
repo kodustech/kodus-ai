@@ -6,7 +6,6 @@ import {
 import { LLM_TASK, type LlmTask } from '@libs/llm/llm-tasks';
 import { LLM } from '@libs/llm/llm';
 import { resolveContextWindow } from '@libs/llm/model-context-window';
-import { shouldFailoverToNextModel } from '@libs/llm/model-failover';
 import { resolveTaskSlot } from '@libs/llm/resolve-task-model';
 import { redactSecrets } from '@libs/llm/review-error-diagnostics';
 import { validateModelTuning } from '@libs/llm/validate-model-tuning';
@@ -209,27 +208,12 @@ export function llmCheck(deps: LlmDeps): DoctorCheck {
             const now = deps.now ?? Date.now;
             const deadline = now() + LLM_BUDGET_MS;
 
-            const identity = (slot: NormalizedModel | undefined) =>
-                slot && [
-                    slot.provider,
-                    slot.model,
-                    slot.baseURL,
-                    slot.credentialId,
-                    slot.vertexLocation,
-                    slot.awsRegion,
-                ];
-            // Each organization resolves every route from one stored config.
-            // The credential ID identifies its credentials within that snapshot.
             const keyOf = (
                 slot: NormalizedModel | undefined,
                 organizationId: string,
             ) =>
                 slot
-                    ? JSON.stringify([
-                          organizationId,
-                          identity(slot),
-                          identity(slot.fallback),
-                      ])
+                    ? `byok:${slot.provider}:${slot.model}:${slot.baseURL ?? ''}:${organizationId}`
                     : 'env';
 
             // A probe gets its full timeout or does not start: cutting it
@@ -254,7 +238,7 @@ export function llmCheck(deps: LlmDeps): DoctorCheck {
                         outcome = { kind: 'ok' };
                     } catch (error) {
                         const fallback = slot?.fallback;
-                        if (!fallback || !shouldFailoverToNextModel(error)) {
+                        if (!fallback) {
                             outcome = {
                                 kind: 'failed',
                                 error: errorText(error),

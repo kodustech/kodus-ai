@@ -194,18 +194,4 @@ async function withCallErrors(fn) {
     return { result, errors };
 }
 
-// Rename from the same filesystem so an existing report never keeps its old mode.
-function writePrivateJson(outputPath, value) {
-    const directory = path.dirname(outputPath);
-    fs.mkdirSync(directory, { recursive: true });
-    const staging = fs.mkdtempSync(path.join(directory, '.report-'));
-    try {
-        const file = path.join(staging, 'result.json');
-        fs.writeFileSync(file, JSON.stringify(value, null, 2), { mode: 0o600 });
-        fs.renameSync(file, outputPath);
-    } finally {
-        fs.rmSync(staging, { recursive: true, force: true });
-    }
-}
-
-module.exports = { registerTs, countTokens, tokensUsed, addCall, failedCalls, withCallErrors, effortOf, inStage, writePrivateJson };
+module.exports = { registerTs, countTokens, tokensUsed, addCall, failedCalls, withCallErrors, effortOf, inStage };

@@ -15,7 +15,6 @@ import {
 } from '@libs/core/workflow/domain/contracts/job-queue.service.contract';
 import { HandlerType } from '@libs/core/workflow/domain/enums/handler-type.enum';
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
-import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
 import { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import { IJobProcessorService } from '@libs/core/workflow/domain/contracts/job-processor.service.contract';
 import {
@@ -43,6 +42,7 @@ import { RecordedJobFailure } from '@libs/core/workflow/domain/errors/recorded-j
 import { classifyGraphJobError } from './graph-job-failure';
 import { claimGraphJob, updateGraphJobStage } from './graph-job-stage';
 import { GraphJobSandbox } from './graph-job-sandbox';
+import { graphCheckoutHasAncestor } from './graph-checkout';
 
 // The lease manager's own default (30 min) is sized for a PR-review
 // sandbox. A full-repo AST build on a large repo can legitimately run
@@ -483,15 +483,10 @@ export class AstGraphBuildJobProcessor implements IJobProcessorService {
         signal?: AbortSignal,
     ): Promise<boolean> {
         if (merge === headSha) return true;
-        // 'unknown:<uuid>' means the merge SHA is unknown: only a catch-up is safe.
-        if (!GIT_SHA.test(merge)) return false;
-        // Exit 0 only when the merge is in the built history. A merge newer
-        // than the clone is absent, so it gets the catch-up.
-        const result = await sandbox.run(
-            `git -C ${shSingleQuote(sandbox.repoDir)} merge-base --is-ancestor ${merge} ${shSingleQuote(headSha)}`,
-            { timeoutMs: 10_000, signal },
-        );
-        return result.exitCode === 0;
+        // 'unknown:<uuid>' means the merge SHA is unknown: only a catch-up is
+        // safe. A merge newer than the depth-1 clone is absent from it, so it
+        // gets the catch-up too.
+        return graphCheckoutHasAncestor(sandbox, merge, headSha, signal);
     }
 
     private failureMessage(classification: ErrorClassification): string {

@@ -1,10 +1,8 @@
 import { execFileSync } from 'child_process';
 import * as path from 'path';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { effortOf, writePrivateJson } = require('./eval-kit');
+const { effortOf } = require('./eval-kit');
 
 // countTokens() registers the LLM port the engine reports each model call
 // through; it runs in plain node, like every eval, so the spec does too.
@@ -56,24 +54,5 @@ describe('evals/shared/eval-kit countTokens', () => {
         expect(effortOf({ model: 'm', thinking: { type: 'enabled', budget_tokens: 2048 } })).toBe('thinking 2048 tokens');
         expect(effortOf({ model: 'm', messages: [{ effort: 'high' }] })).toBe('not sent');
         expect(effortOf({ model: 'm' })).toBe('not sent');
-    });
-});
-
-describe('private eval reports', () => {
-    it('writes owner-only JSON over a new or previously readable report', () => {
-        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'private-eval-report-'));
-        const report = path.join(directory, 'report.json');
-        try {
-            writePrivateJson(report, { measured: 1 });
-            expect(fs.statSync(report).mode & 0o777).toBe(0o600);
-            fs.chmodSync(report, 0o644);
-
-            writePrivateJson(report, { measured: 2 });
-            expect(fs.statSync(report).mode & 0o777).toBe(0o600);
-            expect(JSON.parse(fs.readFileSync(report, 'utf8'))).toEqual({ measured: 2 });
-            expect(fs.readdirSync(directory)).toEqual(['report.json']);
-        } finally {
-            fs.rmSync(directory, { recursive: true, force: true });
-        }
     });
 });

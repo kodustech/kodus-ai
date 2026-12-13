@@ -1,0 +1,33 @@
+import * as yaml from 'js-yaml';
+
+import { recipeContentForCell } from './recipe-for-cell';
+
+const base = `version: 1
+services:
+  compose:
+    files: [.kodus/compose.yml]
+    public: web
+suite:
+  runner: cypress
+  specs: "cypress/e2e/**/*.cy.ts"
+  command: 'cypress run --spec "{specs}"'
+`;
+
+describe('the recipe as a cell gets it', () => {
+    it('is the same text when it holds no worker-only key', () => {
+        expect(recipeContentForCell(base)).toBe(base);
+    });
+
+    it('leaves out suite.pr_selection and keeps everything else', () => {
+        const withSelection = `${base}  pr_selection:\n    always: { tag: tier, value: critical }\n`;
+        const out = yaml.load(recipeContentForCell(withSelection)) as { suite: Record<string, unknown>; services: unknown };
+        expect(out.suite).not.toHaveProperty('pr_selection');
+        expect(out.suite).toEqual((yaml.load(base) as { suite: unknown }).suite);
+        expect(out.services).toEqual((yaml.load(base) as { services: unknown }).services);
+    });
+
+    it('returns text it cannot parse unchanged, for the cell to refuse', () => {
+        const broken = 'suite: [pr_selection\n';
+        expect(recipeContentForCell(broken)).toBe(broken);
+    });
+});

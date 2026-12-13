@@ -4,6 +4,12 @@ import * as amqplib from 'amqplib';
 import { DataSource } from 'typeorm';
 
 import {
+    RETRY_BUCKET_HEADER,
+    RETRY_EXCHANGE,
+    RETRY_TARGET_HEADER,
+} from '@libs/core/infrastructure/queue/config/rabbitmq-retry-topology';
+
+import {
     DoctorCheck,
     DoctorContext,
     DoctorResult,
@@ -22,9 +28,6 @@ export const REVIEW_QUEUES = [
     },
 ];
 
-/** Declared x-delayed-message (rabbitmq-topology.config.ts:18). */
-export const DELAYED_EXCHANGE = 'workflow.exchange.delayed';
-
 export const STALE_JOB_MINUTES = 30;
 
 /** Jobs a pull request goes through before Kody comments. */
@@ -35,7 +38,7 @@ export const REVIEW_JOB_TYPES = [
 ];
 
 /**
- * A FAILED job is retried through the delayed exchange at most an hour later
+ * A FAILED job is retried through the retry wait queues at most an hour later
  * (rate-limit waits are capped there, rabbitmq-error.handler.ts); past this it
  * will not run again.
  */
@@ -50,9 +53,13 @@ const FAILED_JOBS_SHARE = 0.1;
  */
 export const STRANDED_JOB_MINUTES = 180;
 
-/** The x-delay the probe asks for, and how long it waits for the message. */
-export const DELAYED_PROBE_DELAY_MS = 1000;
-export const DELAYED_PROBE_WAIT_MS = 8000;
+/**
+ * The probe parks a message in the shortest retry wait queue and waits for it
+ * to come back to workflow.exchange, the way a failed review job does.
+ */
+export const RETRY_PROBE_BUCKET_MS = 1000;
+export const RETRY_PROBE_TARGET = 'workflow.exchange';
+export const RETRY_PROBE_WAIT_MS = 8000;
 /**
  * A blocked connection never answers channel.close or connection.close (it
  * stops reading frames), so closing is bounded and the socket dropped after.
@@ -63,9 +70,8 @@ export const BROKER_CLOSE_TIMEOUT_MS = 2000;
  * `blocked`: the broker answered the publish with connection.blocked, which
  * it sends while a memory or disk alarm stops every publisher (#1694).
  */
-export type DelayedRoundTrip =
+export type RetryRoundTrip =
     | { outcome: 'arrived' }
-    | { outcome: 'early' }
     | { outcome: 'lost' }
     | { outcome: 'blocked'; reason: string };
 
@@ -74,29 +80,28 @@ export interface BrokerProbe {
         consumerCount(queue: string): Promise<number | null>;
         exchangeExists(exchange: string): Promise<boolean>;
         /**
-         * Publishes one message with an x-delay to a private queue bound to
-         * the exchange, and says whether it arrived within `waitMs`.
+         * Sends one message through the retry wait queue of `bucketMs`, back
+         * to a private queue bound to `target`, and says whether it arrived
+         * within `waitMs`.
          */
-        delayedRoundTrip(
-            exchange: string,
-            delayMs: number,
+        retryRoundTrip(
+            target: string,
+            bucketMs: number,
             waitMs: number,
-        ): Promise<DelayedRoundTrip>;
+        ): Promise<RetryRoundTrip>;
         close(): Promise<void>;
     }>;
 }
 
-const PROBE_TIMEOUT = Symbol('broker probe timed out');
-
-function bounded<T>(
-    work: Promise<T>,
-    ms: number,
-): Promise<T | typeof PROBE_TIMEOUT> {
+function bounded(work: Promise<unknown>, ms: number): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
     return Promise.race([
-        work,
-        new Promise<typeof PROBE_TIMEOUT>((resolve) => {
-            timer = setTimeout(() => resolve(PROBE_TIMEOUT), ms);
+        work.then(
+            () => undefined,
+            () => undefined,
+        ),
+        new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, ms);
         }),
     ]).finally(() => clearTimeout(timer));
 }
@@ -110,17 +115,8 @@ export const amqpBrokerProbe: BrokerProbe = {
     async connect(uri: string) {
         const connection = await amqplib.connect(uri, { timeout: 5000 });
         connection.on('error', () => undefined);
-        const transport = connection.connection as amqplib.Connection & {
-            stream?: { destroy(): void };
-        };
-        let destroyed = false;
-        const destroyConnection = () => {
-            if (destroyed) return;
-            destroyed = true;
-            transport.stream?.destroy();
-        };
         let blocked: string | null = null;
-        const onBlocked = new Set<(reason: string) => void>();
+        const onBlocked: Array<(reason: string) => void> = [];
         connection.on('blocked', (reason: string) => {
             blocked = reason || 'resource alarm';
             onBlocked.forEach((notify) => notify(blocked!));
@@ -144,10 +140,7 @@ export const amqpBrokerProbe: BrokerProbe = {
                 }
                 throw error;
             } finally {
-                await bounded(
-                    channel.close().catch(() => undefined),
-                    BROKER_CLOSE_TIMEOUT_MS,
-                );
+                await bounded(channel.close(), BROKER_CLOSE_TIMEOUT_MS);
             }
         };
 
@@ -165,91 +158,70 @@ export const amqpBrokerProbe: BrokerProbe = {
             // An exclusive, server-named queue bound with a key no consumer
             // pattern matches (workflow.jobs.*.<TYPE>): the probe message
             // reaches nobody else, and the queue goes away with the channel.
-            delayedRoundTrip: async (exchange, delayMs, waitMs) => {
-                if (blocked) {
-                    destroyConnection();
-                    return { outcome: 'blocked', reason: blocked };
-                }
-                let notifyBlocked: ((reason: string) => void) | undefined;
-                const alarm = new Promise<DelayedRoundTrip>((resolve) => {
-                    notifyBlocked = (reason) =>
-                        resolve({ outcome: 'blocked', reason });
-                    onBlocked.add(notifyBlocked);
-                });
-                let observed: DelayedRoundTrip | undefined;
-                let finishDelivery:
-                    ((result: DelayedRoundTrip) => void) | undefined;
-                const probe = withChannel<DelayedRoundTrip>(
+            retryRoundTrip: (target, bucketMs, waitMs) =>
+                withChannel(
                     async (ch) => {
                         const { queue } = await ch.assertQueue('', {
                             exclusive: true,
                             autoDelete: true,
                             durable: false,
                         });
-                        if (destroyed) return { outcome: 'lost' };
                         const routingKey = `kodus.doctor.probe.${randomUUID()}`;
-                        await ch.bindQueue(queue, exchange, routingKey);
-                        if (destroyed) return { outcome: 'lost' };
-
-                        let publishedAt: number;
-                        const delivery = new Promise<DelayedRoundTrip>(
+                        await ch.bindQueue(queue, target, routingKey);
+                        // The broker may have blocked the connection already,
+                        // during the checks above: a publish now is swallowed.
+                        if (blocked) {
+                            return { outcome: 'blocked', reason: blocked };
+                        }
+                        let timer: NodeJS.Timeout | undefined;
+                        const result = new Promise<RetryRoundTrip>(
                             (resolve) => {
-                                finishDelivery = resolve;
-                                void ch
-                                    .consume(
-                                        queue,
-                                        (msg) => {
-                                            if (!msg) return;
-                                            observed = {
-                                                outcome:
-                                                    performance.now() -
-                                                        publishedAt <
-                                                    delayMs
-                                                        ? 'early'
-                                                        : 'arrived',
-                                            };
-                                            resolve(observed);
-                                        },
-                                        { noAck: true },
-                                    )
-                                    .catch(() => undefined);
+                                timer = setTimeout(
+                                    () => resolve({ outcome: 'lost' }),
+                                    waitMs,
+                                );
+                                onBlocked.push((reason) =>
+                                    resolve({ outcome: 'blocked', reason }),
+                                );
+                                // Rejects with "Channel closed" when the
+                                // channel goes before consume-ok (an early
+                                // resolve closes it): nothing to report then.
+                                ch.consume(
+                                    queue,
+                                    (msg) =>
+                                        msg && resolve({ outcome: 'arrived' }),
+                                    { noAck: true },
+                                ).catch(() => undefined);
                             },
                         );
-                        publishedAt = performance.now();
-                        ch.publish(exchange, routingKey, Buffer.from('{}'), {
-                            headers: { 'x-delay': delayMs },
-                            persistent: false,
-                        });
-                        return delivery;
+                        // The routing key survives dead-lettering, so the
+                        // message returns to `target` under the same key.
+                        ch.publish(
+                            RETRY_EXCHANGE,
+                            routingKey,
+                            Buffer.from('{}'),
+                            {
+                                headers: {
+                                    [RETRY_BUCKET_HEADER]: String(bucketMs),
+                                    [RETRY_TARGET_HEADER]: target,
+                                },
+                                persistent: false,
+                            },
+                        );
+                        try {
+                            return await result;
+                        } finally {
+                            clearTimeout(timer);
+                        }
                     },
-                    { outcome: 'lost' },
-                );
-                try {
-                    const outcome = await bounded(
-                        Promise.race([probe, alarm]),
-                        waitMs,
-                    );
-                    if (outcome === PROBE_TIMEOUT) {
-                        destroyConnection();
-                        return observed ?? { outcome: 'lost' };
-                    }
-                    if (outcome.outcome === 'blocked') destroyConnection();
-                    return outcome;
-                } finally {
-                    if (notifyBlocked) onBlocked.delete(notifyBlocked);
-                    finishDelivery?.({ outcome: 'lost' });
-                }
-            },
+                    { outcome: 'lost' } as RetryRoundTrip,
+                ),
             close: async () => {
-                if (destroyed) return;
-                const closed = await bounded(
-                    connection.close().then(
-                        () => true,
-                        () => false,
-                    ),
-                    BROKER_CLOSE_TIMEOUT_MS,
-                );
-                if (closed !== true) destroyConnection();
+                await bounded(connection.close(), BROKER_CLOSE_TIMEOUT_MS);
+                if (blocked) {
+                    // close() never completes on a blocked connection.
+                    (connection as any).connection?.stream?.destroy?.();
+                }
             },
         };
     },
@@ -321,24 +293,25 @@ export function brokerCheck(probe: BrokerProbe): DoctorCheck {
                     });
                 }
 
-                if (!(await broker.exchangeExists(DELAYED_EXCHANGE))) {
+                // Entry of the retry path every app declares on startup.
+                if (!(await broker.exchangeExists(RETRY_EXCHANGE))) {
                     results.push({
-                        check: 'broker.delayed_plugin',
+                        check: 'broker.retry_path',
                         status: 'fail',
-                        title: 'The message queue cannot schedule delayed jobs.',
-                        impact: 'Retries and scheduled review steps are lost.',
-                        fix: `Enable the rabbitmq_delayed_message_exchange plugin (exchange ${DELAYED_EXCHANGE} is missing), or use the kodus-rabbitmq image, then restart the worker.`,
+                        title: 'The message queue cannot schedule retries.',
+                        impact: 'A job that fails once is not retried.',
+                        fix: `Restart the worker: it declares exchange ${RETRY_EXCHANGE} and its wait queues on startup. No broker plugin is needed.`,
                     });
                 } else {
-                    // The exchange can exist and still drop every delayed
-                    // message (RabbitMQ 4.2 with the khepri_db flag, #2654):
-                    // only a message that comes back proves it works.
-                    const trip = await broker.delayedRoundTrip(
-                        DELAYED_EXCHANGE,
-                        DELAYED_PROBE_DELAY_MS,
-                        DELAYED_PROBE_WAIT_MS,
+                    // The exchange existing does not prove a retry comes
+                    // back (a missing wait queue or return binding drops it):
+                    // only a message that makes the trip does.
+                    const trip = await broker.retryRoundTrip(
+                        RETRY_PROBE_TARGET,
+                        RETRY_PROBE_BUCKET_MS,
+                        RETRY_PROBE_WAIT_MS,
                     );
-                    results.push(delayedTripResult(trip));
+                    results.push(retryTripResult(trip));
                 }
             } finally {
                 await broker.close();
@@ -349,21 +322,12 @@ export function brokerCheck(probe: BrokerProbe): DoctorCheck {
     };
 }
 
-function delayedTripResult(trip: DelayedRoundTrip): DoctorResult {
+function retryTripResult(trip: RetryRoundTrip): DoctorResult {
     if (trip.outcome === 'arrived') {
         return {
-            check: 'broker.delayed_delivery',
+            check: 'broker.retry_delivery',
             status: 'ok',
-            title: 'A delayed test message came back: retries are delivered.',
-        };
-    }
-    if (trip.outcome === 'early') {
-        return {
-            check: 'broker.delayed_delivery',
-            status: 'warn',
-            title: 'A test message arrived before its configured delay.',
-            impact: 'Review retries may run without their scheduled backoff.',
-            fix: 'Check that the delayed message plugin honors x-delay on the retry exchange.',
+            title: 'A test retry came back: retries are delivered.',
         };
     }
     if (trip.outcome === 'blocked') {
@@ -376,11 +340,11 @@ function delayedTripResult(trip: DelayedRoundTrip): DoctorResult {
         };
     }
     return {
-        check: 'broker.delayed_delivery',
+        check: 'broker.retry_delivery',
         status: 'warn',
-        title: `A test message sent with a ${DELAYED_PROBE_DELAY_MS / 1000}s delay never came back after ${DELAYED_PROBE_WAIT_MS / 1000}s.`,
+        title: `A test retry parked for ${RETRY_PROBE_BUCKET_MS / 1000}s never came back after ${RETRY_PROBE_WAIT_MS / 1000}s.`,
         impact: 'Retries are lost: a review that hits a temporary error (rate limit, provider timeout) is never retried, so that pull request gets no review.',
-        fix: 'A known problem of RabbitMQ 4.2 with the khepri_db feature flag on (rabbitmqctl list_feature_flags), tracked in kodustech/kodus-ai#2654. Until a broker image without it ships, ask again for a review that failed with @kody start-review.',
+        fix: `Restart the worker so it declares the retry wait queues again, then check that queue ${RETRY_EXCHANGE}.wait.${RETRY_PROBE_BUCKET_MS} exists and dead-letters to ${RETRY_EXCHANGE}.return. Ask again for a review that failed with @kody start-review.`,
     };
 }
 
@@ -486,7 +450,7 @@ export function staleJobsCheck(dataSource: DataSource): DoctorCheck {
                           : 'info',
                     title: `${failed} of ${total} review job(s) in the last ${RECENT_DAYS} days failed for good (no retry left).`,
                     impact: 'The pull requests behind them got no review.',
-                    fix: `Most common error: ${outcome?.topError ?? 'none recorded'}. Check the worker logs; a lost retry also shows here when delayed messages are not delivered (see the message queue lines).`,
+                    fix: `Most common error: ${outcome?.topError ?? 'none recorded'}. Check the worker logs; a lost retry also shows here when retries are not delivered (see the message queue lines).`,
                 });
             }
             if (outcome?.stranded > 0) {

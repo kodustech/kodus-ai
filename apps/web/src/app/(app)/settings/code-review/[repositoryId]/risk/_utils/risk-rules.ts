@@ -110,14 +110,8 @@ function overrideOf(
     if (rule.name && rule.name !== base.name) entry.name = rule.name;
     if (rule.instructions && rule.instructions !== base.instructions)
         entry.instructions = rule.instructions;
-    for (const field of ["includedFiles", "excludedFiles"] as const) {
-        if (
-            rule[field] !== undefined &&
-            JSON.stringify(rule[field]) !== JSON.stringify(base[field] ?? [])
-        ) {
-            entry[field] = rule[field];
-        }
-    }
+    if (rule.includedFiles?.length) entry.includedFiles = rule.includedFiles;
+    if (rule.excludedFiles?.length) entry.excludedFiles = rule.excludedFiles;
     const changesSomething =
         !entry.enabled || EDITABLE.some((key) => entry[key] !== undefined);
     return changesSomething ? entry : undefined;

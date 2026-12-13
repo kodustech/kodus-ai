@@ -20248,58 +20248,19 @@
                     "cross_file"
                 ]
             },
-            "SeverityLimitsDto": {
-                "type": "object",
-                "properties": {
-                    "low": {
-                        "type": "number"
-                    },
-                    "medium": {
-                        "type": "number"
-                    },
-                    "high": {
-                        "type": "number"
-                    },
-                    "critical": {
-                        "type": "number"
-                    }
-                },
-                "required": [
-                    "low",
-                    "medium",
-                    "high",
-                    "critical"
-                ]
-            },
             "SuggestionControlDto": {
                 "type": "object",
                 "properties": {
-                    "groupingMode": {
-                        "type": "string"
-                    },
                     "applyFiltersToKodyRules": {
                         "type": "boolean"
                     },
-                    "limitationType": {
-                        "type": "string"
-                    },
-                    "maxSuggestions": {
-                        "type": "number"
-                    },
                     "severityLevelFilter": {
                         "type": "string"
-                    },
-                    "severityLimits": {
-                        "$ref": "#/components/schemas/SeverityLimitsDto"
                     }
                 },
                 "required": [
-                    "groupingMode",
                     "applyFiltersToKodyRules",
-                    "limitationType",
-                    "maxSuggestions",
-                    "severityLevelFilter",
-                    "severityLimits"
+                    "severityLevelFilter"
                 ]
             },
             "ReviewSummaryDto": {

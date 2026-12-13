@@ -61,6 +61,7 @@ import {
     isNoKnownPriceMessage,
     parseScanLimit,
 } from "../../issues/_components/security-scan/format";
+import { IncludeLinkedRepositories } from "./include-linked-repositories";
 import { useScanModels } from "./use-scan-models";
 
 const ROUTING_MODEL = "__routing";
@@ -454,6 +455,9 @@ const Composer = ({
     const [mode, setMode] = useState<SecurityScanMode>(
         schedule?.mode ?? "incremental",
     );
+    const [includeLinkedRepositories, setIncludeLinkedRepositories] = useState(
+        schedule?.includeLinkedRepositories ?? false,
+    );
     const [modelId, setModelId] = useState(schedule?.modelId ?? ROUTING_MODEL);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string>();
@@ -473,16 +477,7 @@ const Composer = ({
         limitBy === "tokens"
             ? `${limit?.toLocaleString()} tokens`
             : `$${limit}`;
-    const nextRun =
-        schedule?.cadence === cadence
-            ? new Date(schedule.nextRunAt)
-            : nextRunAt(
-                  cadence,
-                  new Date(),
-                  schedule?.lastRunAt
-                      ? new Date(schedule.lastRunAt)
-                      : undefined,
-              );
+    const firstRun = nextRunAt(cadence, new Date());
     const owner = schedule?.teamId ?? teamId;
     const ready =
         !!owner && !!repositoryId && limit !== undefined && !limitError;
@@ -500,6 +495,7 @@ const Composer = ({
                     ? { maxTokens: limit }
                     : { maxUsd: limit }),
                 mode,
+                includeLinkedRepositories,
                 ...(modelId === ROUTING_MODEL ? {} : { modelId }),
             });
             await onSaved();
@@ -563,6 +559,12 @@ const Composer = ({
                     <SelectItem value="full">the whole repository</SelectItem>
                 </Slot>
             </div>
+
+            <IncludeLinkedRepositories
+                checked={includeLinkedRepositories}
+                disabled={saving}
+                onChange={setIncludeLinkedRepositories}
+            />
 
             <div className={line}>
                 <span>Stop each run at</span>
@@ -634,7 +636,7 @@ const Composer = ({
                         : `${
                               schedule && !schedule.enabled
                                   ? "Paused: saving keeps it paused until it is turned back on."
-                                  : `${schedule ? "Once saved, the next" : "First"} scan is ${whenUtc(nextRun)}.`
+                                  : `${schedule ? "Once saved, the next" : "First"} scan is ${whenUtc(firstRun)}.`
                           } Each run stops at ${limitText}${
                               mode === "incremental"
                                   ? " and reads only files changed since the last."

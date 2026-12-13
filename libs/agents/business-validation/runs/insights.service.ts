@@ -7,6 +7,15 @@ import {
     summarizeStatus,
 } from './insights';
 import {
+    type IntentBucket,
+    type IntentPullRequest,
+    pullRequestsIn,
+} from './intent-pull-requests';
+import {
+    type PullRequestBusinessLogic,
+    pullRequestView,
+} from './pull-request-view';
+import {
     type ValidationRunRecord,
     ValidationRunRepository,
 } from './validation-run.repository';
@@ -38,7 +47,7 @@ export class BusinessLogicInsightsService {
             ),
             this.runs.statusSignals(organizationId, since, scope),
         ]);
-        return summarizeStatus(newestFirst([...latest, ...signals]));
+        return summarizeStatus(uniqueNewestFirst([...latest, ...signals]));
     }
 
     async intent(
@@ -64,6 +73,7 @@ export class BusinessLogicInsightsService {
                 organizationId,
                 { from: range.startDate, to: range.endDate },
                 scope,
+                { verdictsOnly: true, standing: true },
             ),
             this.runs.latestPerPullRequest(
                 organizationId,
@@ -72,6 +82,7 @@ export class BusinessLogicInsightsService {
                     to: new Date(range.startDate.getTime() - 1),
                 },
                 scope,
+                { verdictsOnly: true, standing: true },
             ),
         ]);
         const summary = summarizeIntent(current);
@@ -84,6 +95,40 @@ export class BusinessLogicInsightsService {
         };
     }
 
+    /** The pull requests behind one of the Cockpit's numbers, over the same range and scope. */
+    async intentPullRequests(
+        organizationId: string,
+        range: {
+            startDate: Date;
+            endDate: Date;
+            teamId?: string;
+            repositoryIds?: string[];
+            repositoryName?: string;
+        },
+        bucket: IntentBucket,
+    ): Promise<{ pullRequests: IntentPullRequest[]; total: number }> {
+        const runs = await this.runs.latestPerPullRequest(
+            organizationId,
+            { from: range.startDate, to: range.endDate },
+            {
+                teamId: range.teamId,
+                repositoryIds: range.repositoryIds,
+                repositoryName: range.repositoryName,
+            },
+            { verdictsOnly: true, standing: true },
+        );
+        return pullRequestsIn(runs, bucket);
+    }
+
+    /** The PR's current Business Logic result, for its page in Kodus (#2763). */
+    async pullRequest(params: {
+        organizationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+    }): Promise<PullRequestBusinessLogic | undefined> {
+        return pullRequestView(await this.runs.forPullRequestView(params));
+    }
+
     /** A PR's runs, newest first: what support reads to answer "why didn't it validate?" (UC-43). */
     async pullRequestRuns(params: {
         organizationId: string;
@@ -94,8 +139,8 @@ export class BusinessLogicInsightsService {
     }
 }
 
-/** Runs once each, newest first, as the summaries read them. */
-function newestFirst(runs: ValidationRunRecord[]): ValidationRunRecord[] {
+/** Runs once each (the card reads two overlapping queries), newest first. */
+function uniqueNewestFirst(runs: ValidationRunRecord[]): ValidationRunRecord[] {
     const byId = new Map(runs.map((run) => [run.id, run]));
     return [...byId.values()].sort(
         (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),

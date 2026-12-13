@@ -143,6 +143,7 @@ interface IWebhookBitbucketDataCenterActor {
 }
 
 interface IWebhookBitbucketDataCenterPullRequest {
+    links?: { self?: Array<{ href: string }> };
     id: number;
     version: number;
     title: string;

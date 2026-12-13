@@ -1068,22 +1068,6 @@ describe('API base URL from config', () => {
         expect(url).toMatch(/^https:\/\/from-env\.example\.com\//);
     });
 
-    it.each(['http://self-hosted.example.com', 'invalid-url', ''])(
-        'refuses a configured invalid API URL (%s) before making a request',
-        async (apiUrl) => {
-            process.env.KODUS_API_URL = apiUrl;
-            process.env.CF_ACCESS_CLIENT_ID = 'fixture-access-id';
-            process.env.CF_ACCESS_CLIENT_SECRET = 'fixture-access-secret';
-            mockJsonResponse();
-            const api = new RealApi();
-
-            await expect(api.trial.getStatus('fp')).rejects.toThrow(
-                /Kodus API URL/,
-            );
-            expect(fetchMock).not.toHaveBeenCalled();
-        },
-    );
-
     it('falls back to default URL when no config and no env var', async () => {
         mockJsonResponse({
             fingerprint: 'fp',

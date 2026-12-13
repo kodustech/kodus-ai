@@ -21,7 +21,7 @@ Escolha seu provedor para ver como obter uma chave e o que informar. Adicione o 
 
     - Inclua a versão da API, como em `https://your-gateway.example.com/v1`. A Kodus chama `<Base URL>/responses` e lista os modelos em `<Base URL>/models`.
     - Se o gateway só serve chat completions, conecte-o como **OpenAI-compatible**.
-    - A URL deve usar `https://` e resolver para um endereço público, porque a Kodus envia sua chave para lá. Em uma instalação self-hosted, o operador pode autorizar nomes de host privados específicos em `API_ALLOWED_PRIVATE_HOSTS`. Esses nomes aceitam uma URL HTTPS ou HTTP.
+    - A URL deve usar `https://` e resolver para um endereço público, porque a Kodus envia sua chave para lá. Gateways na rede privada de uma instalação self-hosted não são suportados.
     - As requisições saem com `store: false`, então nem o gateway nem a OpenAI são solicitados a guardá-las.
     - Use os IDs de modelo da própria OpenAI (por exemplo `gpt-5.4`). Um modelo que o gateway renomeia não é reconhecido como um modelo de reasoning, então o nível de reasoning dele não é enviado.
     - Não suportado aqui: gateways que precisam de headers próprios além da chave (Portkey, Cloudflare AI Gateway) e o Azure OpenAI, que tem seu próprio provedor **Azure OpenAI**.

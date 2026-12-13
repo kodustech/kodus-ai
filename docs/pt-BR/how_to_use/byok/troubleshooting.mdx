@@ -72,6 +72,6 @@ Correções para os erros que você encontra ao conectar um provedor e rodar rev
   </Accordion>
 
   <Accordion title="Posso usar um LLM self-hosted (ex.: Ollama, vLLM)?">
-    Sim — pelo provedor **OpenAI-compatible** (em Custom). Informe a base URL do seu endpoint, o Model ID que ele expõe e uma chave de API qualquer (a maioria dos runtimes self-hosted ignora o header da chave, mas ainda exige um). Por padrão, **AI providers** exige uma URL HTTPS pública. Em uma instalação self-hosted, o operador pode aprovar nomes de host privados específicos em `API_ALLOWED_PRIVATE_HOSTS` e permitir a conexão por HTTPS ou HTTP.
+    Sim — pelo provedor **OpenAI-compatible** (em Custom). Informe a base URL do seu endpoint, o Model ID que ele expõe e uma chave de API qualquer (a maioria dos runtimes self-hosted ignora o header da chave, mas ainda exige um). A página **AI providers** só aceita uma URL `https://` que resolva para um endereço público, então `localhost` e endereços de rede privada são rejeitados. Em uma instância self-hosted da Kodus, defina um endpoint em uma rede privada com variáveis de ambiente; veja [Instalação](/pt-BR/how_to_deploy/deploy_kodus/generic_vm).
   </Accordion>
 </AccordionGroup>

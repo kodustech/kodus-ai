@@ -123,6 +123,7 @@ describe('CockpitReviewAnalyticsService — suggestions the check could not deci
                     },
                     low: { sent: 1, implemented: 1, notMeasured: 0, rate: 1 },
                 },
+                notImplementedThumbsDown: 0,
             },
         ]);
     });
@@ -171,6 +172,190 @@ describe('CockpitReviewAnalyticsService — suggestions the check could not deci
                 suggestionId: 's-1',
                 implementationStatus: 'not_implemented',
                 notMeasured: true,
+            }),
+        );
+    });
+});
+
+describe('CockpitReviewAnalyticsService — implementation rate by custom agent', () => {
+    let ds: { query: jest.Mock };
+    let service: CockpitReviewAnalyticsService;
+
+    beforeEach(() => {
+        ds = { query: jest.fn().mockResolvedValue([]) };
+        service = new CockpitReviewAnalyticsService(ds as any);
+    });
+
+    it('groups the closed-PR scope by agent, with the same denominator and votes', async () => {
+        ds.query.mockResolvedValue([
+            {
+                agent_id: 'agent-1',
+                agent_name: 'Architecture',
+                sent: 8,
+                implemented: 2,
+                not_measured: 3,
+                thumbs_up: 1,
+                thumbs_down: 4,
+            },
+        ]);
+
+        const rows = await service.getImplementationRateByCustomAgent({
+            ...range,
+            repository: 'acme/api',
+        });
+
+        const [sql, params] = ds.query.mock.calls[0];
+        // Same scope as the other rates: sent suggestions on PRs closed in the window.
+        expect(sql).toMatch(/pr\."status" = 'closed'/);
+        expect(sql).toMatch(
+            /pr\."parsed_closed_at" BETWEEN \$2::timestamptz AND \$3::timestamptz/,
+        );
+        expect(sql).toMatch(/s\."suggestionDeliveryStatus" = 'sent'/);
+        expect(sql).toMatch(/AND pr\.repo_full_name = \$4/);
+        // Undecided suggestions are counted apart, not in the denominator.
+        expect(sql).toMatch(
+            /COUNT\(\*\) FILTER \(WHERE NOT \(COALESCE\(s\."suggestionImplementationCheckOutcome", ''\) = 'unmeasured'[\s\S]*AS sent/,
+        );
+        expect(sql).toMatch(/AS not_measured/);
+        expect(sql).toMatch(
+            /IN \('implemented','partially_implemented'\)\)::int AS implemented/,
+        );
+        expect(sql).toMatch(/LEFT JOIN "analytics"\."suggestion_feedback" f/);
+        expect(sql).toMatch(/s\."customAgentId" IS NOT NULL/);
+        expect(sql).toMatch(/GROUP BY s\."customAgentId"/);
+        // The most recent name wins when an agent was renamed.
+        expect(sql).toMatch(
+            /array_agg\(s\."customAgentName" ORDER BY s\."suggestionCreatedAt" DESC/,
+        );
+        expect(params).toEqual([
+            'org-1',
+            '2026-10-01',
+            '2026-10-31',
+            'acme/api',
+        ]);
+
+        expect(rows).toEqual([
+            {
+                agentId: 'agent-1',
+                agentName: 'Architecture',
+                sent: 8,
+                implemented: 2,
+                notMeasured: 3,
+                thumbsUp: 1,
+                thumbsDown: 4,
+                implementationRate: 0.25,
+            },
+        ]);
+    });
+
+    it('gives a rate of 0 to an agent with nothing decided', async () => {
+        ds.query.mockResolvedValue([
+            {
+                agent_id: 'agent-2',
+                agent_name: null,
+                sent: 0,
+                implemented: 0,
+                not_measured: 5,
+                thumbs_up: 0,
+                thumbs_down: 0,
+            },
+        ]);
+
+        const [row] = await service.getImplementationRateByCustomAgent(range);
+
+        expect(row.implementationRate).toBe(0);
+        expect(row.notMeasured).toBe(5);
+    });
+});
+
+describe('CockpitReviewAnalyticsService — rejected suggestions per week', () => {
+    it('counts decided, not applied suggestions with a 👎, per week', async () => {
+        const ds = {
+            query: jest.fn().mockResolvedValue([
+                {
+                    week_start: '2026-10-05',
+                    severity: 'high',
+                    sent: 3,
+                    implemented: 1,
+                    not_measured: 0,
+                    not_implemented_thumbs_down: 2,
+                },
+                {
+                    week_start: '2026-10-05',
+                    severity: 'low',
+                    sent: 2,
+                    implemented: 0,
+                    not_measured: 0,
+                    not_implemented_thumbs_down: 1,
+                },
+            ]),
+        };
+        const service = new CockpitReviewAnalyticsService(ds as any);
+
+        const [week] = await service.getImplementationRateWeekly(range);
+
+        const [sql] = ds.query.mock.calls[0];
+        expect(sql).toMatch(/LEFT JOIN "analytics"\."suggestion_feedback" f/);
+        expect(sql).toMatch(
+            /WHERE NOT \(COALESCE[\s\S]*NOT IN \('implemented','partially_implemented'\)\)[\s\S]*COALESCE\(f\."thumbs_down", 0\) > 0[\s\S]*AS not_implemented_thumbs_down/,
+        );
+        expect(week.notImplementedThumbsDown).toBe(3);
+        // Existing fields are unchanged.
+        expect(week.sent).toBe(5);
+        expect(week.implemented).toBe(1);
+    });
+});
+
+describe('CockpitReviewAnalyticsService — method dates and explorer by agent', () => {
+    let ds: { query: jest.Mock };
+    let service: CockpitReviewAnalyticsService;
+
+    beforeEach(() => {
+        ds = { query: jest.fn().mockResolvedValue([]) };
+        service = new CockpitReviewAnalyticsService(ds as any);
+    });
+
+    it('finds when each check method first measured a suggestion of the org', async () => {
+        ds.query.mockResolvedValue([{ v1: '2026-11-17T10:00:00Z', v2: null }]);
+
+        const dates = await service.getImplementationCheckMethodDates('org-1');
+
+        const [sql, params] = ds.query.mock.calls[0];
+        expect(sql).toMatch(
+            /"suggestionImplementationCheckOutcome" IS NOT NULL/,
+        );
+        expect(sql).toMatch(/"suggestionImplementationCheckVersion" >= 2/);
+        expect(params).toEqual(['org-1']);
+        expect(dates).toEqual({ v1: '2026-11-17T10:00:00Z', v2: null });
+    });
+
+    it('filters the explorer by custom agent and returns the agent on each row', async () => {
+        ds.query
+            .mockResolvedValueOnce([
+                {
+                    suggestion_id: 's-1',
+                    pull_request_id: 'pr-1',
+                    pr_number: 7,
+                    comment_id: null,
+                    custom_agent_id: 'agent-1',
+                    custom_agent_name: 'Architecture',
+                },
+            ])
+            .mockResolvedValueOnce([{ total: 1 }]);
+
+        const page = await service.searchSuggestions({
+            ...range,
+            customAgentId: 'agent-1',
+        });
+
+        const [sql, params] = ds.query.mock.calls[0];
+        expect(sql).toMatch(/AND s\."customAgentId" = \$4/);
+        expect(sql).toMatch(/s\."customAgentName" AS custom_agent_name/);
+        expect(params[3]).toBe('agent-1');
+        expect(page.items[0]).toEqual(
+            expect.objectContaining({
+                customAgentId: 'agent-1',
+                customAgentName: 'Architecture',
             }),
         );
     });

@@ -67,11 +67,6 @@ function refusal(errors) {
  */
 async function runStage(stage) {
     const args = parseArgs(process.argv.slice(2));
-    const controls = (CONTROLS[stage.id] || []).filter((c) => c.set === args['control-set']);
-    if (args.controls && !controls.length) {
-        console.error(`${stage.id}: --controls selected no controls. Check --control-set.`);
-        return 2;
-    }
     const MODEL = args.model || 'deepseek-v4-flash@fireworks';
     const SNAPSHOT = args.snapshot || 'deepseek-v4-flash@fireworks';
     const SET = args.set || 'controlled';
@@ -112,6 +107,7 @@ async function runStage(stage) {
     const only = args.cases ? new Set(String(args.cases).split(',')) : null;
     const inSet = SETS[SET];
     const cases = args.controls ? [] : snapshot.cases.filter((c) => inSet(c.caseId) && (!only || only.has(c.caseId))).slice(0, args.limit ? Number(args.limit) : undefined);
+    const controls = (CONTROLS[stage.id] || []).filter((c) => c.set === args['control-set']);
     const run = async (vars, frozen) => {
         const { result, errors } = await withCallErrors(() =>
             stage.apply({ pr: internals.prOf(vars), team: internals.teamOf(vars), route, permissionService }, frozen),

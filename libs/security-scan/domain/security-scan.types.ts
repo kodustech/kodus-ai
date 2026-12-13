@@ -63,8 +63,6 @@ export interface ScanUnitProgress {
      */
     lensesRun?: VulnClass[];
     lensesExamined?: VulnClass[];
-    /** Evidence paths from completed lenses. Null means some evidence is untracked. */
-    readByClass?: Partial<Record<VulnClass, string[] | null>>;
     /**
      * On a unit carried from an earlier scan of the same commit that its
      * limit stopped halfway: the classes that scan read to the end. They do
@@ -181,6 +179,8 @@ export interface SecurityScanRecord {
     mode?: SecurityScanMode;
     /** The schedule that started it, when a schedule did. */
     scheduleId?: string;
+    includeLinkedRepositories?: boolean;
+    contractReport?: import('./rabbit-contract').RabbitContractReport;
     requestedBy?: { userId?: string; email?: string };
     error?: string;
     startedAt?: string;

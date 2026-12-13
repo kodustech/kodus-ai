@@ -10,7 +10,7 @@ locks de coordinación de Kodus y el puente de eventos entre api y worker a
 través de PgBouncer 1.26 en modo transaction.
 
 <Warning>
-Requiere una release self-hosted de Kodus posterior a 2.2.12. La 2.2.12 y las
+Requiere Kodus self-hosted 2.2.13 o superior. La 2.2.12 y las
 anteriores ignoran la conexión directa, así que las migraciones, LISTEN y los
 locks de coordinación pasan por el pooler y fallan en modo transaction.
 Revisa `IMAGE_TAG` (Docker Compose) o `imageTag` (Helm) antes de activar el
@@ -46,13 +46,19 @@ Por qué importa la conexión directa en modo transaction:
 ```ini
 [pgbouncer]
 pool_mode = transaction
+; Kodus sets these two limits on each connection (PgBouncer 1.20 or later).
+; Without this line PgBouncer refuses every Kodus connection with
+; "unsupported startup parameter: statement_timeout".
+track_extra_parameters = statement_timeout,idle_in_transaction_session_timeout
 ; Each Kodus process opens its own pool (api 30, webhooks 30, worker 60
 ; by default, plus up to 6 for internal events). Budget for every replica.
 max_client_conn = 1000
 default_pool_size = 40
 ```
 
-PostgreSQL estándar no anuncia estos dos timeouts mediante `ParameterStatus`. Configúralos en el rol de la base y desactiva los parámetros de inicio de Kodus para la conexión por el pooler:
+Si tu pooler no puede seguir estos parámetros (un PgBouncer antiguo o un
+pooler gestionado que no puedes configurar), desactívalos del lado de Kodus y
+define límites equivalentes en el rol de la base:
 
 ```bash
 DB_STATEMENT_TIMEOUT_MS=0
@@ -63,8 +69,6 @@ DB_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
 ALTER ROLE kodusdev IN DATABASE kodus_db SET statement_timeout = '30s';
 ALTER ROLE kodusdev IN DATABASE kodus_db SET idle_in_transaction_session_timeout = '60s';
 ```
-
-PgBouncer 1.26 o posterior puede aplicar parámetros de inicio no anunciados si se incluyen en `track_extra_parameters`. Antes de optar por esa configuración, confirma ambos valores con `SHOW` a través del pooler. Los cambios posteriores hechos con `SET` no se rastrean.
 
 ## Configura Kodus
 
@@ -176,7 +180,7 @@ con esta tabla:
 | Pool mode `statement` | No soportado: Kodus ejecuta transacciones con varias sentencias |
 | El pooler expone la base con otro nombre, o Kodus entra con otro usuario | La forma por host de la conexión directa reutiliza `API_PG_DB_DATABASE` y `API_PG_DB_USERNAME`, que no existen en PostgreSQL. Usa `DATABASE_DIRECT_URL` con los valores reales |
 | Kodus alcanza el pooler pero no PostgreSQL | Añade una entrada en session mode en el mismo PgBouncer y úsala como conexión directa (abajo) |
-| PgBouncer anterior a 1.26, o un pooler gestionado donde no puedes definir `track_extra_parameters` | Pon los dos timeouts en `0` y llévalos al rol de la base (arriba) |
+| PgBouncer anterior a 1.20, o un pooler gestionado donde no puedes definir `track_extra_parameters` | Pon los dos timeouts en `0` y llévalos al rol de la base (arriba) |
 | El TLS difiere entre el pooler y PostgreSQL | Dale a la conexión directa su propio `sslmode` en `DATABASE_DIRECT_URL` (abajo) |
 
 **Solo el pooler es alcanzable.** PgBouncer puede tener una entrada en
@@ -199,8 +203,12 @@ DATABASE_DIRECT_URL=postgres://kodusdev:...@pgbouncer.internal:6432/kodus_sessio
 
 **TLS.** `API_DATABASE_DISABLE_SSL` se aplica a todas las conexiones. Cuando
 el pooler habla TCP sin TLS y PostgreSQL exige TLS (o al revés), deja la
-configuración de la conexión por el pooler como está y pon `sslmode` en `DATABASE_DIRECT_URL`. El valor de la URL prevalece para esa conexión.
-Para validar el certificado y el nombre del servidor, usa `sslmode=verify-full`. Añade tu CA privada con `NODE_EXTRA_CA_CERTS` y usa un nombre de servidor que coincida con el certificado. Usa `sslmode=disable` solo cuando quieras una conexión sin cifrar.
+configuración de la conexión por el pooler como está y pon `sslmode` en
+`DATABASE_DIRECT_URL`: el `sslmode` de la URL manda en esa conexión. El driver
+PostgreSQL de Kodus lee `sslmode=require` y `sslmode=prefer` como
+`verify-full`, así que el certificado del servidor debe validar (añade tu CA
+con `NODE_EXTRA_CA_CERTS`). Usa `sslmode=no-verify` para cifrar sin
+comprobar el certificado y `sslmode=disable` para TCP sin TLS.
 
 **Chart de Helm.** En modo `external`, guarda la cadena de conexión directa
 en el Secret de `postgres.external.existingSecret` e indica su clave en

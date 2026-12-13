@@ -48,15 +48,16 @@ export async function runSecurityScanSliceProcess(
     } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
         options?.onError?.(err);
+        await closeQuietly(appContext, jobId);
         return isSlicePreemptedError(err)
             ? SECURITY_SCAN_SLICE_EXIT_PREEMPTED
             : 1;
     } finally {
-        await closeQuietly(appContext, jobId);
         proc.removeListener('SIGTERM', onStop);
         proc.removeListener('SIGINT', onStop);
     }
 
+    await closeQuietly(appContext, jobId);
     return 0;
 }
 

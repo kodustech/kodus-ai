@@ -126,11 +126,13 @@ async function mirrorFor({ repo, prNumber, headSha, baseRef, baseSha }) {
  * cleanup.
  */
 async function inlineMirror(fullOrOverlay, { base, baseFiles, lastReviewedFiles, branch = 'feature', baseBranch = 'main' } = {}) {
-    base = baseFiles ?? base ?? {};
-    const head = baseFiles ? { ...fullOrOverlay } : { ...base, ...fullOrOverlay };
-    for (const file of [...Object.keys(base), ...Object.keys(lastReviewedFiles || {})]) {
-        if (!Object.hasOwn(head, file)) head[file] = null;
+    let head = fullOrOverlay;
+    if (baseFiles) {
+        head = { ...fullOrOverlay };
+        for (const file of [...Object.keys(baseFiles), ...Object.keys(lastReviewedFiles || {})]) if (!(file in head)) head[file] = null;
+        base = baseFiles;
     }
+    base = base || {};
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-inline-mirror-'));
     const author = { GIT_AUTHOR_NAME: 'dev', GIT_AUTHOR_EMAIL: 'dev@example.com', GIT_COMMITTER_NAME: 'dev', GIT_COMMITTER_EMAIL: 'dev@example.com' };
     const write = (files) => {

@@ -1421,6 +1421,13 @@ export class ChatWithKodyFromGitUseCase {
                 params.platformType === PlatformType.AZURE_REPOS
                     ? (originalKodyComment?.threadId ?? originalKodyComment?.id)
                     : originalKodyComment?.id,
+            // GitLab stores an inline finding under its first note id, but a
+            // PR-level one under the discussion createIssueComment opened.
+            discussionId:
+                params.platformType === PlatformType.GITLAB
+                    ? (params.payload?.object_attributes?.discussion_id ??
+                      comment.discussionId)
+                    : undefined,
         });
 
         const prepareContext = this.prepareContext({
@@ -2468,17 +2475,22 @@ export class ChatWithKodyFromGitUseCase {
         repositoryId,
         pullRequestNumber,
         originalKodyCommentId,
+        discussionId,
     }: {
         organizationAndTeamData: OrganizationAndTeamData;
         repositoryId?: string;
         pullRequestNumber?: number;
         originalKodyCommentId?: string | number;
+        discussionId?: string;
     }): Promise<OriginatingSuggestion | undefined> {
+        const commentIds = [originalKodyCommentId, discussionId]
+            .filter((id) => id != null && id !== '')
+            .map(String);
         if (
             !this.pullRequestsService ||
             !repositoryId ||
             pullRequestNumber == null ||
-            originalKodyCommentId == null
+            !commentIds.length
         ) {
             return undefined;
         }
@@ -2491,7 +2503,6 @@ export class ChatWithKodyFromGitUseCase {
                     organizationAndTeamData,
                 );
 
-            const commentId = String(originalKodyCommentId);
             // Line-level findings hang off files[]; PR-level ones live in their
             // own array. Both carry the rule ids, so search both.
             const suggestion = [
@@ -2499,7 +2510,7 @@ export class ChatWithKodyFromGitUseCase {
                     (file) => file.suggestions ?? [],
                 ) ?? []),
                 ...(pullRequest?.prLevelSuggestions ?? []),
-            ].find((s) => String(s?.comment?.id) === commentId);
+            ].find((s) => commentIds.includes(String(s?.comment?.id)));
 
             if (!suggestion) {
                 return undefined;
@@ -2519,6 +2530,7 @@ export class ChatWithKodyFromGitUseCase {
                     organizationAndTeamData,
                     pullRequestNumber,
                     originalKodyCommentId,
+                    discussionId,
                 },
                 error,
             });

@@ -185,15 +185,13 @@ export function fitUserPrompt(prompt: string, budgetTokens: number): string {
     if (at < 0 || promptTokens(prompt) <= budgetTokens) return prompt;
     const head = prompt.slice(0, at);
     const message = prompt.slice(at + USER_MESSAGE_MARKER.length);
-    const messageBlock = USER_MESSAGE_MARKER + message;
-    const headRoom = budgetTokens - promptTokens(messageBlock);
-    if (headRoom >= 0) {
-        const cut = cutToTokens(head, headRoom) ?? '';
-        const fitted = cut + messageBlock;
-        return promptTokens(fitted) <= budgetTokens ? fitted : messageBlock;
-    }
     const marker = promptTokens(USER_MESSAGE_MARKER);
     const minHead = Math.floor(budgetTokens * CONTEXT_SHARE_WHEN_CUT);
+    const headRoom = budgetTokens - marker - promptTokens(message);
+    if (headRoom >= minHead) {
+        const cut = cutToTokens(head, headRoom);
+        return cut === undefined ? prompt : cut + USER_MESSAGE_MARKER + message;
+    }
     const cutHead = cutToTokens(head, minHead);
     const cutMessage = cutToTokens(message, budgetTokens - marker - minHead);
     return cutHead === undefined || cutMessage === undefined
@@ -215,8 +213,7 @@ export function fitConversationPrompt(
     budgetTokens: number,
 ): string {
     const description = input.prepareContext?.pullRequestDescription;
-    if (!description)
-        return fitUserPrompt(buildUserPrompt(input), budgetTokens);
+    if (!description) return fitUserPrompt(buildUserPrompt(input), budgetTokens);
     const withDescription = (pullRequestDescription: string) =>
         buildUserPrompt({
             ...input,

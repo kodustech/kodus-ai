@@ -61,6 +61,10 @@ import {
     SecurityScanEngine,
     type SecurityScanModel,
 } from './security-scan-engine';
+import {
+    LinkedRabbitContracts,
+    sameContractRepo,
+} from './linked-rabbit-contracts';
 import { boundedEnvInt } from '../domain/env-limits';
 import {
     consolidateOpenIssues,
@@ -73,9 +77,11 @@ import { ScanOwnerResolver } from './scan-owner-resolver';
 import { resolveScanModel, SCAN_NEEDS_BYOK_MESSAGE } from './scan-model';
 import {
     SCAN_HEAD_UNREADABLE_MESSAGE,
+    SCAN_MOSTLY_FAILED_MESSAGE,
     SCAN_NO_AREA_EXAMINED_MESSAGE,
     SCAN_NO_PROGRESS_MESSAGE,
     ScanFailure,
+    scanProviderStoppedMessage,
 } from '../domain/scan-failure';
 
 const logger = createLogger('SecurityScanJobProcessor');
@@ -134,6 +140,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         private readonly issuesService: IIssuesService,
         @Inject(KODY_ISSUES_MANAGEMENT_SERVICE_TOKEN)
         private readonly kodyIssuesManagement: IKodyIssuesManagementService,
+        private readonly linkedContracts?: LinkedRabbitContracts,
     ) {}
 
     async process(jobId: string, signal?: AbortSignal): Promise<void> {
@@ -350,6 +357,29 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         );
         onMeter(meter);
 
+        let linked:
+            Awaited<ReturnType<LinkedRabbitContracts['prepare']>> | undefined;
+        if (scan.includeLinkedRepositories) {
+            if (!this.linkedContracts)
+                throw new ScanFailure('Linked contract review is unavailable.');
+            const scope = await this.linkedContracts.scope(scan);
+            if (
+                scope &&
+                !scope.some((key) => sameContractRepo(key, scan.repository))
+            ) {
+                throw new ScanFailure(
+                    'The scan owner no longer has access to the selected repository.',
+                );
+            }
+            if (!scan.contractReport) {
+                linked = await this.linkedContracts.prepare(
+                    scan,
+                    scope,
+                    signal,
+                );
+            }
+        }
+
         const cloneParams = await this.codeManagementService.getCloneParams(
             {
                 repository: {
@@ -433,9 +463,17 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 };
             }
         }
-        if ((commitSha && commitSha !== scan.commitSha) || stalePlan) {
+        const contractReport =
+            linked &&
+            (await this.linkedContracts.compare(scan, sandbox, linked, signal));
+        if (
+            (commitSha && commitSha !== scan.commitSha) ||
+            stalePlan ||
+            contractReport
+        ) {
             await this.ownedUpdate(scan, jobId, {
                 ...(commitSha ? { commitSha } : {}),
+                ...(contractReport && { contractReport }),
                 ...(stalePlan
                     ? {
                           units: [],
@@ -529,7 +567,6 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     ? await this.scans.findCoverage(
                           scan.organizationId,
                           repositoryKey,
-                          model.modelName,
                       )
                     : undefined,
             // The same bug found again keeps the issue it is, whichever
@@ -613,6 +650,19 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     counts.reopened += reopened;
                     counts.stillOpen += stillOpen;
                 }
+                // What this unit concluded, for a later incremental scan.
+                if (covered?.length) {
+                    await this.scans.recordCoverage(
+                        scan.organizationId,
+                        repositoryKey,
+                        covered.map((entry) => ({
+                            ...entry,
+                            scanId: scan.uuid,
+                            commitSha,
+                            modelName: model.modelName,
+                        })),
+                    );
+                }
                 for (const finding of findings) {
                     signal?.throwIfAborted();
                     const outcome = await this.storeFinding(
@@ -627,20 +677,6 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                             outcome === 'still_open' ? 'stillOpen' : outcome
                         ]++;
                     }
-                }
-                // A later scan may skip this unit once coverage is recorded.
-                // Keep it eligible for retry until all findings are durable.
-                if (covered?.length) {
-                    await this.scans.recordCoverage(
-                        scan.organizationId,
-                        repositoryKey,
-                        covered.map((entry) => ({
-                            ...entry,
-                            scanId: scan.uuid,
-                            commitSha,
-                            modelName: model.modelName,
-                        })),
-                    );
                 }
                 if (findings.length) {
                     // The issues list is cached per organization for 15 minutes.
@@ -755,6 +791,22 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 : {}),
         };
 
+        // The provider stopped answering (quota, key, or every call failing):
+        // what was read is kept, nothing is resolved, and no continuation is
+        // queued to fail the same way on the rest of the plan.
+        if (result.stoppedByProvider && !result.stoppedByBudget) {
+            await this.ownedUpdate(scan, jobId, {
+                progress: result.progress,
+                spend: meter.snapshot(),
+                committedSpend: meter.committedSpend(),
+                coverage,
+                outcome: counts,
+            });
+            throw new ScanFailure(
+                scanProviderStoppedMessage(result.stoppedByProvider),
+            );
+        }
+
         if (!result.finished && !result.stoppedByBudget && !signal?.aborted) {
             // A slice that neither made the plan nor moved a unit would hand
             // the same work to the next one, and the next, forever.
@@ -782,15 +834,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             throw new Error('Security scan job was aborted');
         }
 
-        // An empty plan can be valid when every candidate was already covered
-        // and this run discovered the complete source set.
-        const fullyCached =
-            scan.mode === 'incremental' &&
-            result.trackedFiles !== undefined &&
-            (result.unchangedFiles ?? 0) > 0 &&
-            result.filesBeyondPlan === 0 &&
-            result.mapFailedLanguages?.length === 0;
-        if (!coverage.unitsTotal && !result.stoppedByBudget && !fullyCached) {
+        // Not one area examined, and some failed (the provider down for every
+        // lens): that is a failed scan, never a clean one.
+        if (!coverage.unitsTotal && !result.stoppedByBudget) {
             throw new ScanFailure(
                 'No source files could be planned for examination. This scan provides no security coverage.',
             );
@@ -802,6 +848,27 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             coverage.unitsFailed
         ) {
             throw new ScanFailure(SCAN_NO_AREA_EXAMINED_MESSAGE);
+        }
+        // Most of the plan read nothing (697 of 711 areas, in production):
+        // that is no complete scan, and its few reads resolve nothing. A unit
+        // that failed in some lenses but read others did read its area.
+        const readSomething = result.progress.filter(
+            (p) =>
+                p.state === 'done' ||
+                (p.state === 'failed' && !!p.examinedByClass?.length),
+        ).length;
+        const readNothing = result.progress.filter(
+            (p) => p.state === 'failed' && !p.examinedByClass?.length,
+        ).length;
+        if (!result.stoppedByBudget && readNothing > readSomething) {
+            await this.ownedUpdate(scan, jobId, {
+                progress: result.progress,
+                spend: meter.snapshot(),
+                committedSpend: meter.committedSpend(),
+                coverage,
+                outcome: counts,
+            });
+            throw new ScanFailure(SCAN_MOSTLY_FAILED_MESSAGE);
         }
 
         // A job aborted (timed out) resolves nothing: another may run next.

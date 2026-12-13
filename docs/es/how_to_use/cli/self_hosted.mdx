@@ -210,8 +210,8 @@ Comparte con tu equipo las [instrucciones de instalación del CLI](/es/how_to_us
 ## Solución de Problemas
 
 <AccordionGroup>
-  <Accordion title="The configured Kodus API URL must use HTTPS">
-    Si la URL configurada no es válida o usa HTTP fuera de `localhost` y `127.0.0.1`, el CLI se detiene antes de llamar a la API. Configura una URL HTTPS con un certificado de confianza o usa `http://localhost:<port>` para el desarrollo local.
+  <Accordion title="Security Error: API URL must use HTTPS protocol">
+    El CLI requiere HTTPS para todas las URLs que no sean localhost. Después vuelve a la URL predeterminada `https://api.kodus.io`, así que lee el mensaje antes de autenticarte. Asegúrate de que tu instancia auto-alojada tenga un certificado TLS válido. Si estás probando localmente, usa `http://localhost:<port>` en su lugar.
   </Accordion>
 
   <Accordion title="Conexión rechazada o tiempo de espera agotado">

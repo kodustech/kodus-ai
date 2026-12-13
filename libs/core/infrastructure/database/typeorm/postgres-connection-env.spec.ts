@@ -160,16 +160,6 @@ describe('Postgres connection settings', () => {
             ).toBeUndefined();
         });
 
-        it.each(['invalid host', 'pg-primary:5434', 'pg-primary/other'])(
-            'rejects a malformed direct hostname when borrowing URL credentials (%s)',
-            (host) => {
-                expect(() => resolveSessionConnection({
-                    DATABASE_URL: 'postgres://user:pass@pooler:6432/db',
-                    API_PG_DB_DIRECT_HOST: host,
-                })).toThrow(/API_PG_DB_DIRECT_HOST/);
-            },
-        );
-
         it('a direct host uses API_PG_DB_DIRECT_PORT when given', () => {
             expect(
                 resolveDirectConnection({

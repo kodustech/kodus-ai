@@ -3,6 +3,13 @@ import {
     type RepositoryGrepOptions,
 } from '@libs/common/utils/repository-grep';
 import { buildGitAuthHeader } from './git-auth-header';
+import {
+    GIT_MESSAGES_ENV,
+    commitIdObjectFormat,
+    objectFormatInitArgs,
+    refusedObjectFormat,
+    type GitObjectFormat,
+} from './git-object-format';
 import { withJudgedGitRedirects } from '@libs/llm/gateway-address-guard';
 import { createLogger } from '@libs/core/log/logger';
 import { PlatformType } from '@libs/core/domain/enums';
@@ -128,15 +135,84 @@ function escapesRoot(rel: string): boolean {
     return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 }
 
-/** `process.env` plus `extra`, without the variables that relocate git. */
-export function sandboxEnv(
+/**
+ * What any program needs to run: where programs are, a home, the locale and
+ * the time zone. The worker's environment also holds the database password,
+ * the crypto key and the LLM keys; a child process started on a pull
+ * request's checkout gets none of it, only the names listed here.
+ */
+const RUN_ENV = [
+    'PATH',
+    'HOME',
+    'USER',
+    'LOGNAME',
+    'LANG',
+    'LANGUAGE',
+    'LC_ALL',
+    'LC_CTYPE',
+    'TZ',
+    'TMPDIR',
+];
+
+/**
+ * What git also needs to reach the git server from a customer's network: the
+ * proxy (curl's names, both cases; the URL can carry the proxy's password, so
+ * only git gets it) and the CA bundle a self-managed server's certificate is
+ * signed by.
+ */
+const GIT_NETWORK_ENV = [
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'ALL_PROXY',
+    'NO_PROXY',
+    'http_proxy',
+    'https_proxy',
+    'all_proxy',
+    'no_proxy',
+    'GIT_SSL_CAINFO',
+    'GIT_SSL_CAPATH',
+    'GIT_SSL_NO_VERIFY',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+    'CURL_CA_BUNDLE',
+];
+
+function inheritedEnv(
+    names: readonly string[],
     extra?: Record<string, string | undefined>,
 ): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+    const env: NodeJS.ProcessEnv = {};
+    for (const name of names) {
+        if (process.env[name] !== undefined) env[name] = process.env[name];
+    }
+    Object.assign(env, extra);
     for (const key of GIT_REPOSITORY_ENV) {
         delete env[key];
     }
     return env;
+}
+
+/**
+ * The environment of git and of the product's own shell commands (`run`,
+ * which also fetches linked repositories and history over the network): what
+ * a program needs to run plus the proxy and CA settings, then `extra`, never
+ * a variable that relocates git.
+ */
+export function sandboxEnv(
+    extra?: Record<string, string | undefined>,
+): NodeJS.ProcessEnv {
+    return inheritedEnv([...RUN_ENV, ...GIT_NETWORK_ENV], extra);
+}
+
+/**
+ * The environment of a command the agent runs on the checkout (readers such
+ * as grep, find, ast-grep): what a program needs to run, then `extra`. No
+ * proxy: these commands have no reason to reach the network.
+ */
+export function sandboxCommandEnv(
+    extra?: Record<string, string | undefined>,
+): NodeJS.ProcessEnv {
+    return inheritedEnv(RUN_ENV, extra);
 }
 
 @Injectable()
@@ -197,19 +273,6 @@ export class LocalSandboxService implements ISandboxProvider {
                       ? 'pr-head'
                       : 'cli-head';
 
-            await execFileAsync('git', ['init', tempDir], {
-                timeout: CLONE_TIMEOUT_MS,
-                env: sandboxEnv(),
-            });
-
-            // Disable all git hooks to prevent arbitrary code execution
-            // from untrusted repos (post-checkout, post-merge, etc.)
-            await execFileAsync(
-                'git',
-                ['-C', tempDir, 'config', 'core.hooksPath', '/dev/null'],
-                { timeout: 5_000, env: sandboxEnv() },
-            );
-
             // Pass auth header via env vars instead of -c args
             // to keep the token out of ps/proc/cmdline.
             // The git host can be the org's (a self-managed server): resolved
@@ -218,7 +281,9 @@ export class LocalSandboxService implements ISandboxProvider {
             // fetch runs again where it led, with the auth header only when
             // that is the same origin (gateway-address-guard.ts).
             const envFor = (gitConfig: Array<[string, string]>) => {
-                const env: Record<string, string> = sandboxEnv() as any;
+                const env: Record<string, string> = sandboxEnv(
+                    GIT_MESSAGES_ENV,
+                ) as any;
                 if (gitConfig.length) {
                     env.GIT_CONFIG_COUNT = String(gitConfig.length);
                     gitConfig.forEach(([key, value], i) => {
@@ -229,28 +294,93 @@ export class LocalSandboxService implements ISandboxProvider {
                 return env;
             };
 
-            const fetched = await withJudgedGitRedirects(
-                cloneUrl,
-                authToken ? authHeader : undefined,
-                (url, pin) =>
-                    execFileAsync(
-                        'git',
-                        [
-                            '-C',
-                            tempDir,
-                            'fetch',
-                            params.includeParentCommit
-                                ? '--depth=2'
-                                : '--depth=1',
-                            url,
-                            `${refspec}:${localRef}`,
-                        ],
-                        {
-                            timeout: CLONE_TIMEOUT_MS,
-                            env: envFor(pin),
-                        } as ExecFileOptions,
-                    ),
-            );
+            const initAndFetch = async (format?: GitObjectFormat) => {
+                await execFileAsync(
+                    'git',
+                    [
+                        'init',
+                        ...(format ? objectFormatInitArgs(format) : []),
+                        tempDir,
+                    ],
+                    {
+                        timeout: CLONE_TIMEOUT_MS,
+                        env: sandboxEnv(),
+                    },
+                );
+
+                // Disable all git hooks to prevent arbitrary code execution
+                // from untrusted repos (post-checkout, post-merge, etc.)
+                await execFileAsync(
+                    'git',
+                    ['-C', tempDir, 'config', 'core.hooksPath', '/dev/null'],
+                    { timeout: 5_000, env: sandboxEnv() },
+                );
+
+                return withJudgedGitRedirects(
+                    cloneUrl,
+                    authToken ? authHeader : undefined,
+                    (url, pin) =>
+                        execFileAsync(
+                            'git',
+                            [
+                                '-C',
+                                tempDir,
+                                'fetch',
+                                params.includeParentCommit
+                                    ? '--depth=2'
+                                    : '--depth=1',
+                                url,
+                                `${refspec}:${localRef}`,
+                            ],
+                            {
+                                timeout: CLONE_TIMEOUT_MS,
+                                env: envFor(pin),
+                            } as ExecFileOptions,
+                        ),
+                );
+            };
+
+            // The repository starts in git's default object format; a remote
+            // in the other one (SHA-256 vs SHA-1) is refused, so the checkout
+            // starts over in the format the server named (#2960). Same url,
+            // same judged hops, same token scope: nothing new reaches the
+            // network, and any other failure is not retried.
+            // A full commit id says its format already; starting there avoids
+            // a fetch git answers with `couldn't find remote ref`.
+            const startedIn = commitIdObjectFormat(checkoutSha);
+            let fetched: Awaited<ReturnType<typeof initAndFetch>>;
+            try {
+                fetched = await initAndFetch(startedIn);
+            } catch (error: any) {
+                const format = await refusedObjectFormat(
+                    typeof error?.stderr === 'string' ? error.stderr : '',
+                    startedIn,
+                    async () =>
+                        (
+                            await execFileAsync(
+                                'git',
+                                [
+                                    '-C',
+                                    tempDir,
+                                    'rev-parse',
+                                    '--show-object-format',
+                                ],
+                                { timeout: 5_000, env: sandboxEnv() },
+                            )
+                        ).stdout,
+                );
+                if (!format || format === startedIn) throw error;
+                this.logger.warn({
+                    message: `[SANDBOX] Remote uses ${format} objects; checking out again in that format`,
+                    context: LocalSandboxService.name,
+                    metadata: { prNumber, format },
+                });
+                await rm(join(tempDir, '.git'), {
+                    recursive: true,
+                    force: true,
+                });
+                fetched = await initAndFetch(format);
+            }
             const fetchUrl = fetched.url;
             const fetchEnv = envFor(fetched.pin);
 
@@ -453,7 +583,7 @@ export class LocalSandboxService implements ISandboxProvider {
             git: (args, opts) =>
                 execFileAsync('git', ['-C', repoDir, ...args], {
                     timeout: opts?.timeoutMs ?? CMD_TIMEOUT_MS,
-                    // process.env first so the scoped header wins, and note the
+                    // the inherited variables first so the scoped header wins, and note the
                     // header travels as GIT_CONFIG_VALUE_0 — never as a process
                     // argument, same as the clone above.
                     env: sandboxEnv(opts?.env),
@@ -852,16 +982,22 @@ export class LocalSandboxService implements ISandboxProvider {
 
                 if (validated.length === 1) {
                     try {
-                        const { stdout, stderr } = await execFileAsync(
+                        const pending = execFileAsync(
                             validated[0].program,
                             validated[0].args,
                             {
                                 cwd: repoDir,
                                 timeout: CMD_TIMEOUT_MS,
                                 maxBuffer: MAX_BUFFER,
-                                env: sandboxEnv(),
+                                env: sandboxCommandEnv(),
                             },
                         );
+                        // No input, as for the first stage of a pipeline: a
+                        // command that falls back to stdin (a bare `cat`,
+                        // busybox grep without a path) would otherwise wait
+                        // for it until the timeout and read as "no output".
+                        pending.child.stdin?.end();
+                        const { stdout, stderr } = await pending;
                         return {
                             stdout,
                             stderr: stderr || '',
@@ -880,7 +1016,7 @@ export class LocalSandboxService implements ISandboxProvider {
                     const children = validated.map(({ program, args }, idx) =>
                         spawn(program, args, {
                             cwd: repoDir,
-                            env: sandboxEnv(),
+                            env: sandboxCommandEnv(),
                             stdio: [
                                 idx === 0 ? 'ignore' : 'pipe',
                                 'pipe',

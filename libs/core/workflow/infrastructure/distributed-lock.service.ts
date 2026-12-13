@@ -371,20 +371,18 @@ export class DistributedLockService
                 return null;
             }
 
-            const validFor = options.ttl && options.ttl > 0
-                ? Math.min(this.leaseMs, options.ttl)
-                : this.leaseMs;
-            const waitedMs = Date.now() - askedAt;
-            if (waitedMs >= validFor) {
-                // Another holder may already have the key when this loop resumes.
+            if (Date.now() - askedAt >= this.leaseMs) {
+                // A whole lease went by before this loop saw the answer
+                // (blocked event loop): another holder may have the key
+                // already. Give it up rather than work on an expired lease.
                 this.logger.warn({
                     message:
                         'Distributed lock was granted but its lease ran out before the holder saw it — giving it up',
                     context: DistributedLockService.name,
                     metadata: {
                         key,
-                        waitedMs,
-                        validFor,
+                        waitedMs: Date.now() - askedAt,
+                        leaseMs: this.leaseMs,
                     },
                 });
                 await this.repository

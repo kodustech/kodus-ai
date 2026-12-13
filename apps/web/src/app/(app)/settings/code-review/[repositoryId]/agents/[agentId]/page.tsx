@@ -22,6 +22,7 @@ import {
     deleteAgentNote,
     knowledgeBudgetNote,
     knowledgeTargetKey,
+    prConditionsError,
     withoutAgent,
     withoutSecretValues,
 } from "@services/custom-agents/drafts";
@@ -100,6 +101,8 @@ function AgentContent() {
     const nameError = ownAgent
         ? agentNameError(ownAgent, linkableAgents)
         : null;
+    // A condition with no value matches nothing; the server refuses it.
+    const conditionsError = ownAgent ? prConditionsError(ownAgent) : null;
     const isGlobal = repositoryId === "global";
 
     const status = useCustomAgentsStatus({
@@ -132,7 +135,7 @@ function AgentContent() {
     });
 
     const onSave = async () => {
-        if (nameError) return;
+        if (nameError || conditionsError) return;
         try {
             const result = await save();
             if (result?.centralizedPr) {
@@ -247,7 +250,7 @@ function AgentContent() {
                     <Page.SaveActions
                         isDirty={isDirty}
                         isSaving={isSubmitting}
-                        canSave={canEdit && !nameError}
+                        canSave={canEdit && !nameError && !conditionsError}
                         onReset={reset}
                         onSave={onSave}
                     />

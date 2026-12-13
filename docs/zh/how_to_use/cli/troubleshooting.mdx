@@ -111,7 +111,7 @@ kodus review --verbose    # or any command with --verbose
   </Accordion>
 
   <Accordion title="HTTPS required for API URL">
-    如果配置的 URL 无效，或在 `localhost` 和 `127.0.0.1` 之外使用 HTTP，CLI 会在调用 API 之前退出。请为自托管实例配置使用受信任证书的 HTTPS URL，本地开发可以使用 `http://localhost:<port>`。
+    除 `localhost` 和 `127.0.0.1` 外，CLI 拒绝非 HTTPS 的 API URL，打印 "Security Error: API URL must use HTTPS protocol"，并回退到 `https://api.kodus.io`。请为自托管实例配置有效的 TLS 证书，或本地开发时使用 `http://localhost:<port>`。
   </Accordion>
 
   <Accordion title="Pre-push 钩子没有运行">

@@ -150,20 +150,6 @@ describe('DistributedLockService', () => {
         expect(release).toHaveBeenCalledWith('job', expect.any(String));
     });
 
-    it('gives up a lease when a shorter max hold elapsed before acquire returned', async () => {
-        const ttl = LOCK_LEASE_MS / 4;
-        const realTryAcquire = leases.tryAcquire.bind(leases);
-        jest.spyOn(leases, 'tryAcquire').mockImplementationOnce(async (...args) => {
-            const granted = await realTryAcquire(...args);
-            jest.setSystemTime(Date.now() + ttl + 1);
-            return granted;
-        });
-        const release = jest.spyOn(leases, 'release');
-
-        expect(await instanceA.acquire('job', { ttl })).toBeNull();
-        expect(release).toHaveBeenCalledWith('job', expect.any(String));
-    });
-
     it('a late acquire hands the time it asked for the lease to the renewer', async () => {
         const grants: (number | undefined)[] = [];
         const service = new DistributedLockService({} as any, leases, {

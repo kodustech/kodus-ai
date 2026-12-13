@@ -15,7 +15,7 @@ description: "Como interpretar o feedback da Kody e como ela interage com as sua
 
 ## O que não bloqueia
 
-- O GitHub App publica o resultado em **Kody Code Review**. O Forgejo usa **Kodus Code Review**. No GitHub, checks obrigatórios podem aceitar conclusões ignoradas ou neutras. Consulte os detalhes do check para confirmar a execução do review. No Forgejo, um review pulado recebe um status de sucesso, então consulte a descrição do status para saber por que ele foi pulado. Sugestões em aberto podem coexistir com um status de sucesso.
+- **O check Kody Code Review** (GitHub App e Forgejo) informa que um review rodou. Ele passa com sugestões em aberto e só falha quando o review em si não pôde rodar. Um check obrigatório garante que um review aconteceu; ele não bloqueia um merge pelos apontamentos da Kody.
 - **Business Logic** posta um comentário e nenhum check ou status. Veja [Business Logic Validation](/pt-BR/how_to_use/code_review/business_logic_validation).
 - **Risk assessment** e **routing** mudam como a Kody revisa, e se ela pode aprovar. Eles não bloqueiam um merge. Veja [Avaliação de risco](/pt-BR/how_to_use/code_review/configs/risk) e [Modos e modelos de revisão](/pt-BR/how_to_use/code_review/configs/routing).
 

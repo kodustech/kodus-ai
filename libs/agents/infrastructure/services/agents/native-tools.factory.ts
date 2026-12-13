@@ -197,7 +197,7 @@ export function buildNativeToolConfigs(
     );
 }
 
-/** Known argument names that help identify an active call. */
+/** Argument fields that name a call without the agent's search text. */
 const ACTIVITY_ARG_KEYS = ['path', 'glob', 'start', 'end', 'maxDepth'];
 
 /**
@@ -214,9 +214,18 @@ function guardConversationTool(tool: ToolConfig): ToolConfig {
             const args = (input ?? {}) as Record<string, unknown>;
             const refused = refuseSecret(tool.name, args);
             if (refused) return refused;
-            const summary = ACTIVITY_ARG_KEYS.filter((key) =>
-                Object.hasOwn(args, key),
-            ).join(' ');
+            const summary =
+                tool.name === 'exec'
+                    ? `command=${
+                          String(args.command ?? '')
+                              .trim()
+                              .split(/\s+/)[0] ?? ''
+                      }`
+                    : ACTIVITY_ARG_KEYS.filter(
+                          (k) => args[k] !== undefined && args[k] !== '',
+                      )
+                          .map((k) => `${k}=${String(args[k]).slice(0, 120)}`)
+                          .join(' ');
             const end = beginToolActivity(tool.name, summary);
             try {
                 const out = await execute(input);

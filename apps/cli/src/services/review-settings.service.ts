@@ -140,7 +140,7 @@ export function readLeaf(
         if (typeof cursor !== 'object' || cursor === null) {
             return undefined;
         }
-        // A key the default config lacks (suggestionControl.severityLimits)
+        // A key the default config lacks
         // comes back as ONE leaf holding the whole object, not one leaf per
         // field (formatLevel in get-code-review-parameter.use-case.ts only
         // recurses where the default has a node). Its fields share its level.
@@ -564,22 +564,12 @@ class ReviewSettingsService {
             },
             { expectedConfigId: configId },
         );
-        if (isCentralizedPr(saved)) {
-            return { scope, policy: next, changed: true, centralized: saved };
-        }
-        const confirmed = (
-            await this.readApprovalPolicies(ctx, target)
-        ).policies.find((entry) => entry.id === policyId);
-        if (!confirmed || confirmed.enabled !== enabled) {
-            const reason = confirmed
-                ? `is still ${confirmed.enabled ? 'enabled' : 'disabled'}`
-                : 'could not be found after saving';
-            throw new CommandError(
-                'API_REQUEST_FAILED',
-                `Approval policy '${policyId}' ${reason}. Check the plan and the active configuration.`,
-            );
-        }
-        return { scope, policy: confirmed, changed: true };
+        return {
+            scope,
+            policy: next,
+            changed: true,
+            ...(isCentralizedPr(saved) && { centralized: saved }),
+        };
     }
 
     async previewApproval(

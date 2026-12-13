@@ -377,7 +377,7 @@ export function buildAgentTools(
             };
         }
         const cloned = await linkedRepoAccess.ensureCloned(repoArg.trim());
-        if (!cloned.ok) {
+        if (cloned.ok === false) {
             return { ok: false, error: cloned.error };
         }
         return {
@@ -479,7 +479,7 @@ export function buildAgentTools(
                 }
 
                 const linked = await resolveLinkedRoot(args.repo);
-                if (!linked.ok) return `Error: ${linked.error}`;
+                if (linked.ok === false) return `Error: ${linked.error}`;
 
                 // Linked-repo hop: run rg under the cloned root.
                 if (linked.rootPath) {
@@ -782,14 +782,14 @@ export function buildAgentTools(
                 }
 
                 const linked = await resolveLinkedRoot(args.repo);
-                if (!linked.ok) return `Error: ${linked.error}`;
+                if (linked.ok === false) return `Error: ${linked.error}`;
 
                 // Linked-repo hop: the provider's own read, rooted at the
                 // clone, refuses a symlink and a path that leaves it, exactly
                 // as it does for the PR's repository.
                 if (linked.rootPath) {
                     const target = safeLinkedPath(linked.rootPath, filePath);
-                    if (!target.ok) return `Error: ${target.error}`;
+                    if (target.ok === false) return `Error: ${target.error}`;
                     try {
                         const stdout = await remoteCommands.read(
                             filePath,
@@ -940,14 +940,14 @@ export function buildAgentTools(
                 const depth = Math.min(args.maxDepth || args.max_depth || 2, 4);
 
                 const linked = await resolveLinkedRoot(args.repo);
-                if (!linked.ok) return `Error: ${linked.error}`;
+                if (linked.ok === false) return `Error: ${linked.error}`;
 
                 if (linked.rootPath) {
                     if (!remoteCommands.exec) {
                         return 'Error: sandbox exec unavailable for linked-repo listDir';
                     }
                     const target = safeLinkedPath(linked.rootPath, dirPath);
-                    if (!target.ok) return `Error: ${target.error}`;
+                    if (target.ok === false) return `Error: ${target.error}`;
                     try {
                         const { stdout } = await remoteCommands.exec(
                             `find ${shSingleQuote(target.abs)} -maxdepth ${depth} -type f`,
@@ -1947,7 +1947,12 @@ fi
     return tools;
 }
 
-/** Known argument names included in stall reports. Values can contain secrets. */
+/**
+ * Argument fields that say which call it was, in a few words. Never the
+ * agent's search text (pattern, regex, query, functionName): it can quote a
+ * secret or code from the diff, and this summary reaches the stall report
+ * and the BetterStack alert.
+ */
 const ACTIVITY_ARG_KEYS = [
     'path',
     'filePath',
@@ -1971,8 +1976,10 @@ function trackToolActivity(tools: Record<string, any>): void {
         const execute = tool.execute;
         tool.execute = async (args: any, ...rest: unknown[]) => {
             const summary = ACTIVITY_ARG_KEYS.filter(
-                (key) => args != null && Object.hasOwn(args, key),
-            ).join(' ');
+                (k) => args?.[k] !== undefined && args?.[k] !== '',
+            )
+                .map((k) => `${k}=${String(args[k]).slice(0, 120)}`)
+                .join(' ');
             const end = beginToolActivity(name, summary);
             try {
                 return await execute(args, ...rest);

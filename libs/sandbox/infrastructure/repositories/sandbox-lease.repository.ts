@@ -110,7 +110,7 @@ export class SandboxLeaseRepository {
                 $set: consumer ? { consumer } : {},
                 $inc: { leaseCount: 1 },
             },
-            { upsert: true, new: true },
+            { upsert: true, returnDocument: 'after' },
         );
 
         // A graph checkout belongs to a single job. A delivery rejoining a crashed
@@ -141,7 +141,7 @@ export class SandboxLeaseRepository {
                     expiresAt: { $lt: target },
                 },
                 { $set: { expiresAt: target } },
-                { new: true },
+                { returnDocument: 'after' },
             );
             if (extended) return extended;
         }
@@ -168,7 +168,7 @@ export class SandboxLeaseRepository {
                 ? { _id: prKey }
                 : { _id: prKey, sandboxId },
             { $inc: { leaseCount: -1 } },
-            { new: true },
+            { returnDocument: 'after' },
         );
     }
 
@@ -273,7 +273,7 @@ export class SandboxLeaseRepository {
         prKey: string,
         sandboxId: string,
         opts: { idleKillAt: Date; busyKillAt: Date; ownHolds?: number },
-    ): Promise<void> {
+    ): Promise<string> {
         const detached = await this.leaseModel
             .findOneAndDelete({ _id: prKey, sandboxId })
             .select('leaseCount')
@@ -282,8 +282,9 @@ export class SandboxLeaseRepository {
         const killAt = otherHolders > 0 ? opts.busyKillAt : opts.idleKillAt;
 
         const orgSegment = prKey.split(':')[0];
+        const retiredId = `${orgSegment}:retired:${sandboxId}`;
         await this.leaseModel.updateOne(
-            { _id: `${orgSegment}:retired:${sandboxId}` },
+            { _id: retiredId },
             {
                 $setOnInsert: {
                     sandboxId,
@@ -297,6 +298,7 @@ export class SandboxLeaseRepository {
             },
             { upsert: true },
         );
+        return retiredId;
     }
 
     /**
@@ -486,7 +488,7 @@ export class SandboxLeaseRepository {
                     },
                     $inc: { cleanupAttempts: 1 },
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
     }

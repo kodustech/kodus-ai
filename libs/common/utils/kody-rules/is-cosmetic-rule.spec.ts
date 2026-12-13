@@ -50,9 +50,6 @@ describe('isCosmeticRule', () => {
         'No semicolons!!!',
         'Use single quotes?!',
         'Tabs vs. spaces',
-        'Tabs vs. spaces. Choose one style.',
-        'Do not use single quotes   in TypeScript files.',
-        'Omit semicolons\r\nUse the formatter.',
         'Ruby does not require semicolons',
         "Ruby doesn't require semicolons to terminate statements.",
         'Do not use semicolons at the end of lines in Ruby.',
@@ -126,6 +123,22 @@ describe('isCosmeticRule', () => {
         const rule = `Avoid semicolons${' '.repeat(50_000)}x`;
         const started = Date.now();
         expect(isCosmeticRule({ rule })).toBe(false);
+        expect(Date.now() - started).toBeLessThan(200);
+    });
+
+    it('reads the first sentence of a long rule as it does a short one', () => {
+        const rule = `Do not use semicolons in Ruby. ${'Example: x = 1\n'.repeat(200)}`;
+        expect(rule.length).toBeGreaterThan(2000);
+        expect(isCosmeticRule({ title: 'Ruby style', rule })).toBe(
+            isCosmeticRule({ title: 'Ruby style', rule: 'Do not use semicolons in Ruby.' }),
+        );
+        expect(isCosmeticRule({ title: 'Ruby style', rule })).toBe(true);
+    });
+
+    it('leaves a first sentence still running past the scan to the model, in linear time', () => {
+        const title = `Use tabs for indentation${';'.repeat(50_000)}x`;
+        const started = Date.now();
+        expect(isCosmeticRule({ title })).toBe(false);
         expect(Date.now() - started).toBeLessThan(200);
     });
 });

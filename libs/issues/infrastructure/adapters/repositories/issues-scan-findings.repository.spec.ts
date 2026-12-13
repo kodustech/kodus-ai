@@ -1039,7 +1039,7 @@ describe('single issue status transition', () => {
         });
         expect(Number.isFinite(Date.parse(update.$set.resolvedAt))).toBe(true);
         expect(update.$unset).toBeUndefined();
-        expect(options).toEqual({ new: true });
+        expect(options).toEqual({ returnDocument: 'after' });
     });
 
     it.each([IssueStatus.OPEN, IssueStatus.DISMISSED])(
@@ -1056,7 +1056,7 @@ describe('single issue status transition', () => {
                     $set: expect.objectContaining({ status }),
                     $unset: { resolvedAt: '' },
                 }),
-                { new: true },
+                { returnDocument: 'after' },
             );
         },
     );
@@ -1264,15 +1264,8 @@ describe('IssuesRepository — one issue per root cause', () => {
         expect(folded).toBe(true);
         const [holderFilter, holderUpdate] = model.updateOne.mock
             .calls[0] as any;
-        expect(model.findOne).toHaveBeenCalledWith(
-            expect.objectContaining({
-                fingerprint: 'fp-1',
-                status: IssueStatus.OPEN,
-            }),
-        );
         expect(holderFilter).toEqual({
             _id: 'i-1',
-            status: IssueStatus.OPEN,
             occurrences: { $exists: false },
             severity: 'medium',
             ownSeverity: { $exists: false },

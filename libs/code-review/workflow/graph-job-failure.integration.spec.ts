@@ -30,10 +30,15 @@ function sleep(ms: number): Promise<void> {
 }
 
 function asQueryFailed(driver: unknown, query: string): QueryFailedError {
+    if (!(driver instanceof Error)) {
+        throw new Error(`expected a driver error, got ${String(driver)}`);
+    }
     return new QueryFailedError(query, [], driver);
 }
 
-describe('classifyGraphJobError with real provider errors', () => {
+(process.env.SKIP_INTEGRATION === 'true' ? describe.skip : describe)(
+    'classifyGraphJobError with real provider errors',
+    () => {
     const config = {
         host: '127.0.0.1',
         port: PORT,

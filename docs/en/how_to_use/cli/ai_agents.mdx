@@ -106,8 +106,6 @@ Generate a key under **Organization → CLI keys** (<a href="https://app.kodus.i
 | `--fail-on`      | Exit code gate: 1 when an issue meets the severity                  |
 | `--fields <csv>` | Narrow the JSON payload (e.g. `summary,issues.file,issues.severity`) to keep an agent's context small. Needs `--format json` or `--agent` |
 
-For `kodus review --agent --fail-on`, a failed severity gate can emit a second JSON envelope. Read the review results from the first envelope and use the process exit code for the gate decision.
-
 Other commands take `--json`. `kodus schema` prints every command and flag as JSON, for an agent that needs to check what exists.
 
 ## Example: Claude Code loop with business validation
@@ -116,8 +114,8 @@ Other commands take `--json`. `kodus schema` prints every command and flag as JS
 # In a Claude Code session, the agent can run:
 kodus review --prompt-only --fail-on error                      # general review
 kodus pr business-validation --task-id KC-1441 --format json    # check against the task
-kodus review --prompt-only --fail-on error &&
-  git commit -am "fix: KC-1441 address review findings"
+kodus review --prompt-only --fail-on error                      # re-run after fixes
+git commit -am "fix: KC-1441 address review findings"
 ```
 
 With the skills installed, the agent knows when to run each of these.

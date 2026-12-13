@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { Button } from "@components/ui/button";
 import { Card, CardContent } from "@components/ui/card";
 import {
@@ -16,6 +17,7 @@ import {
 import { formatUsd } from "@services/usage/format";
 import {
     AlertTriangleIcon,
+    ArrowUpRight,
     CheckCircle2Icon,
     CoinsIcon,
     KeyRoundIcon,
@@ -25,10 +27,12 @@ import {
 import { isChatGptPlanProvider } from "../_data/chatgpt-plan";
 import { isPlatformFundedProvider } from "../_data/platform-funded";
 import { PROVIDER_LABELS } from "../_data/provider-labels";
-import { useKodusCreditBalance } from "../_hooks/use-kodus-credit-balance";
+import {
+    KODUS_CREDITS_PATH,
+    useKodusCreditBalance,
+} from "../_hooks/use-kodus-credit-balance";
 import type { BYOKCredential } from "../_types";
 import { maskKey } from "../_utils";
-import { CreditsWalletStrip } from "./credits-wallet";
 import { ProviderLogo } from "./provider-logo";
 
 /**
@@ -73,14 +77,6 @@ export function ProviderGroupHeader({
     // The Kodus group is the thing the balance pays for, so the balance sits
     // on it — where a key would sit for any other provider.
     const credits = useKodusCreditBalance();
-    const openWallet = () => {
-        setOpen(true);
-        requestAnimationFrame(() =>
-            document
-                .getElementById("kodus-credits")
-                ?.scrollIntoView({ block: "center", behavior: "smooth" }),
-        );
-    };
     const balanceLabel =
         typeof credits.balanceUsd === "number"
             ? formatUsd(credits.balanceUsd)
@@ -151,13 +147,17 @@ export function ProviderGroupHeader({
                         different things. Never primary either: the payment is
                         down there, not here. */}
                     {platformFunded && !open && (
-                        <Button
-                            size="xs"
-                            variant="helper"
-                            leftIcon={<CoinsIcon />}
-                            onClick={openWallet}>
-                            {credits.neverFunded ? "Add credits" : "Top up"}
-                        </Button>
+                        <Link href={KODUS_CREDITS_PATH}>
+                            <Button
+                                decorative
+                                size="xs"
+                                variant="helper"
+                                leftIcon={<CoinsIcon />}>
+                                {credits.neverFunded
+                                    ? "Add credits"
+                                    : "Manage balance"}
+                            </Button>
+                        </Link>
                     )}
 
                     {onRotate && !platformFunded && (
@@ -172,7 +172,33 @@ export function ProviderGroupHeader({
                 </div>
 
                 <CollapsibleContent className="px-4">
-                    {platformFunded && <CreditsWalletStrip />}
+                    {platformFunded && (
+                        <div className="border-card-lv3/60 mb-3 flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs">
+                            <span className="text-text-secondary flex items-center gap-2">
+                                <CoinsIcon
+                                    size={13}
+                                    className="text-text-tertiary shrink-0"
+                                />
+                                <span>
+                                    Billed from your organization&apos;s prepaid
+                                    balance
+                                    {credits.known &&
+                                    typeof credits.balanceUsd === "number" ? (
+                                        <strong className="text-text-primary ml-1.5 font-medium tabular-nums">
+                                            {formatUsd(credits.balanceUsd)}
+                                        </strong>
+                                    ) : null}
+                                    .
+                                </span>
+                            </span>
+                            <Link
+                                href={KODUS_CREDITS_PATH}
+                                className="text-text-secondary hover:text-text-primary inline-flex items-center gap-1 font-medium transition-colors">
+                                Manage in Billing
+                                <ArrowUpRight className="size-3.5" />
+                            </Link>
+                        </div>
+                    )}
                     <CardContent className="p-0">{children}</CardContent>
                 </CollapsibleContent>
             </Collapsible>

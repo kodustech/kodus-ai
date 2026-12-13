@@ -1,5 +1,4 @@
 import { redirect } from "next/navigation";
-import { auth } from "src/core/config/auth";
 import { isServerSide } from "src/core/utils/server-side";
 import { addSearchParamsToUrl } from "src/core/utils/url";
 
@@ -42,6 +41,10 @@ export const authorizedFetch = async <Data>(
     // proxy) attach the token here, read from the session at request time.
     let headers = config?.headers;
     if (isServerSide) {
+        // Imported here, not at module scope: this module also runs in the
+        // browser, and a static import ships the NextAuth server runtime
+        // (@auth/core, jose, oauth4webapi) to every page.
+        const { auth } = await import("src/core/config/auth");
         const jwtPayload = await auth();
         headers = {
             ...headers,
@@ -113,7 +116,13 @@ export const typedFetch = async <Data>(
             );
         }
 
-        return (await response.json()) as Data;
+        // A 204 (e.g. a DELETE) or an empty body is a success with no data.
+        if (response.status === 204 || response.status === 205) {
+            return undefined as Data;
+        }
+        const text = await response.text();
+        if (!text) return undefined as Data;
+        return JSON.parse(text) as Data;
     } catch (error) {
         // Re-throw the error with more context if it's a network error
         if (

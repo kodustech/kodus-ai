@@ -66,29 +66,6 @@ describe('runSecurityScanSliceProcess', () => {
         expect(appContext.close).toHaveBeenCalled();
     });
 
-    it('handles SIGTERM throughout Nest shutdown after a completed slice', async () => {
-        const fakeProcess = new EventEmitter();
-        const abort = new AbortController();
-        const processor = { process: jest.fn().mockResolvedValue(undefined) };
-        const appContext: SliceAppContext = {
-            get: jest.fn(() => processor) as SliceAppContext['get'],
-            close: jest.fn(async () => {
-                expect(fakeProcess.emit('SIGTERM')).toBe(true);
-            }),
-        };
-
-        await expect(
-            runSecurityScanSliceProcess(appContext, 'job-1', {
-                abort,
-                process: fakeProcess,
-            }),
-        ).resolves.toBe(0);
-
-        expect(abort.signal.reason).toBeInstanceOf(SlicePreemptedError);
-        expect(fakeProcess.listenerCount('SIGTERM')).toBe(0);
-        expect(fakeProcess.listenerCount('SIGINT')).toBe(0);
-    });
-
     it('returns 1 after close when resolving the processor throws', async () => {
         const appContext: SliceAppContext = {
             get: jest.fn(() => {

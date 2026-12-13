@@ -43,7 +43,6 @@ export function toOutcome(
 export function toRecord(suggestion: ISuggestion): PrDecisionRecord {
     return {
         suggestionId: suggestion.id,
-        commentScope: 'inline',
         relevantFile: suggestion.relevantFile,
         relevantLinesStart: suggestion.relevantLinesStart,
         relevantLinesEnd: suggestion.relevantLinesEnd,
@@ -74,7 +73,6 @@ export function toRecordFromPrLevel(
     suggestion: ISuggestionByPR,
 ): PrDecisionRecord {
     return {
-        commentScope: 'pull_request',
         // Older PR-level suggestions reused the rule UUID across comments.
         // Identify the posted comment rather than that source ID. Legacy
         // records without comment metadata get a stable reference from the

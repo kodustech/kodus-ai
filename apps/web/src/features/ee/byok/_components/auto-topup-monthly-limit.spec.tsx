@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import "@testing-library/jest-dom";
 
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type { CreditAutoTopUp } from "src/features/ee/subscription/_services/billing/types";
 
 import { AutoTopUpMonthlyLimit } from "./auto-topup-monthly-limit";
@@ -44,48 +44,8 @@ describe("monthly auto top-up limit", () => {
         ] as const) {
             fireEvent.change(input, { target: { value } });
             fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
-            expect(save).toHaveBeenLastCalledWith(
-                expected,
-                expect.any(Function),
-            );
+            expect(save).toHaveBeenLastCalledWith(expected);
         }
-    });
-
-    it("keeps the draft on failure and follows newer server values after a save", () => {
-        const save = jest.fn<void, [number | null, () => void]>();
-        const { rerender } = render(
-            <AutoTopUpMonthlyLimit
-                auto={auto}
-                disabled={false}
-                onSave={save}
-            />,
-        );
-        const input = screen.getByRole("textbox");
-        const button = screen.getByRole("button", { name: "Save limit" });
-        fireEvent.change(input, { target: { value: "200" } });
-        fireEvent.click(button);
-
-        rerender(
-            <AutoTopUpMonthlyLimit
-                auto={{ ...auto, monthlyLimitUsd: 150 }}
-                disabled={false}
-                onSave={save}
-            />,
-        );
-        expect(input).toHaveValue("200");
-
-        fireEvent.click(button);
-        const onSaved = save.mock.calls.at(-1)?.[1];
-        expect(onSaved).toEqual(expect.any(Function));
-        act(() => onSaved?.());
-        rerender(
-            <AutoTopUpMonthlyLimit
-                auto={{ ...auto, monthlyLimitUsd: 250 }}
-                disabled={false}
-                onSave={save}
-            />,
-        );
-        expect(input).toHaveValue("250");
     });
 
     // "-" and "1e" are what a number input reported as empty, i.e. "no limit".
@@ -209,11 +169,7 @@ describe("monthly auto top-up limit", () => {
         expect(screen.getByRole("status")).toHaveTextContent("paused");
         rerender(
             <AutoTopUpMonthlyLimit
-                auto={{
-                    ...blocked,
-                    monthlyLimitUsd: 50,
-                    monthlyPurchasedUsd: 50,
-                }}
+                auto={{ ...blocked, monthlyLimitUsd: 50, monthlyPurchasedUsd: 50 }}
                 disabled={false}
                 onSave={jest.fn()}
             />,

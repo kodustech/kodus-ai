@@ -4,12 +4,29 @@
  * rate limiting, header handling.
  */
 
+import {
+    createServer,
+    get,
+    type IncomingMessage,
+    type ServerResponse,
+} from "node:http";
+import type { AddressInfo } from "node:net";
+// @ts-expect-error -- Next ships its compiled `compression` without types.
+import compression from "next/dist/compiled/compression";
+
 jest.mock("server-only", () => ({}), { virtual: true });
 
 import {
     __testing,
     createProxyHandler,
 } from "./create-proxy-handler";
+
+/** The middleware Next's router server wraps every response with. */
+type NextCompression = () => (
+    req: IncomingMessage,
+    res: ServerResponse,
+    next: () => void,
+) => void;
 
 function mockReq(
     method: string,
@@ -555,6 +572,134 @@ describe("createProxyHandler", () => {
             const [, init] = fetchMock.mock.calls[0];
             expect(init.body).toBeUndefined();
             expect((init as any).duplex).toBeUndefined();
+        });
+    });
+
+    describe("event streams", () => {
+        const sse = (headers: Record<string, string>, body = "data: hi\n\n") =>
+            new Response(body, { status: 200, headers });
+
+        it("marks an upstream event stream no-transform and passes the body through", async () => {
+            fetchMock.mockResolvedValueOnce(
+                sse({ "content-type": "text/event-stream" }),
+            );
+            const handler = createProxyHandler({
+                resolveUpstream: (p) => `http://upstream${p}`,
+                proxyMountPath: "/api/proxy/test",
+            });
+            const res = await handler.GET(
+                mockReq("GET", { cookie: "authjs.session-token=sse1" }),
+                ctx(["events"]),
+            );
+
+            expect(res.headers.get("cache-control")).toBe(
+                "no-cache, no-transform",
+            );
+            expect(res.headers.get("content-type")).toBe("text/event-stream");
+            expect(await res.text()).toBe("data: hi\n\n");
+        });
+
+        it("keeps the upstream Cache-Control directives and adds no-transform", async () => {
+            fetchMock.mockResolvedValueOnce(
+                sse({
+                    "content-type": "Text/Event-Stream; charset=utf-8",
+                    "cache-control": "no-cache",
+                }),
+            );
+            const handler = createProxyHandler({
+                resolveUpstream: (p) => `http://upstream${p}`,
+                proxyMountPath: "/api/proxy/test",
+            });
+            const res = await handler.GET(
+                mockReq("GET", { cookie: "authjs.session-token=sse2" }),
+                ctx(["events"]),
+            );
+
+            expect(res.headers.get("cache-control")).toBe(
+                "no-cache, no-transform",
+            );
+        });
+
+        it("leaves Cache-Control of other content types alone", async () => {
+            fetchMock.mockResolvedValueOnce(
+                sse({ "content-type": "application/json" }, "{}"),
+            );
+            const handler = createProxyHandler({
+                resolveUpstream: (p) => `http://upstream${p}`,
+                proxyMountPath: "/api/proxy/test",
+            });
+            const res = await handler.GET(
+                mockReq("GET", { cookie: "authjs.session-token=sse3" }),
+                ctx(["json"]),
+            );
+
+            expect(res.headers.get("cache-control")).toBeNull();
+        });
+
+        // Runs the response through the same `compression` middleware Next's
+        // router server applies, so the test fails if Next stops honoring the
+        // header this proxy relies on.
+        it("is not gzipped by Next's compression middleware", async () => {
+            const compress = (compression as NextCompression)();
+            const event = `data: ${"x".repeat(4096)}\n\n`;
+
+            const encodingFor = async (headers: Headers) => {
+                const server = createServer((req, res) => {
+                    compress(req, res, () => undefined);
+                    headers.forEach((value, name) =>
+                        res.setHeader(name, value),
+                    );
+                    res.write(event);
+                    res.end();
+                });
+                await new Promise<void>((resolve) =>
+                    server.listen(0, "127.0.0.1", resolve),
+                );
+                const { port } = server.address() as AddressInfo;
+                try {
+                    return await new Promise<string | undefined>(
+                        (resolve, reject) => {
+                            get(
+                                {
+                                    port,
+                                    host: "127.0.0.1",
+                                    headers: { "accept-encoding": "gzip" },
+                                },
+                                (res) => {
+                                    res.resume();
+                                    res.on("end", () =>
+                                        resolve(
+                                            res.headers["content-encoding"],
+                                        ),
+                                    );
+                                },
+                            ).on("error", reject);
+                        },
+                    );
+                } finally {
+                    await new Promise((resolve) => server.close(resolve));
+                }
+            };
+
+            // Control: the middleware does gzip a plain event stream.
+            expect(
+                await encodingFor(
+                    new Headers({ "content-type": "text/event-stream" }),
+                ),
+            ).toBe("gzip");
+
+            fetchMock.mockResolvedValueOnce(
+                sse({ "content-type": "text/event-stream" }, event),
+            );
+            const handler = createProxyHandler({
+                resolveUpstream: (p) => `http://upstream${p}`,
+                proxyMountPath: "/api/proxy/test",
+            });
+            const res = await handler.GET(
+                mockReq("GET", { cookie: "authjs.session-token=sse4" }),
+                ctx(["events"]),
+            );
+            expect(await encodingFor(res.headers)).toBeUndefined();
         });
     });
 });

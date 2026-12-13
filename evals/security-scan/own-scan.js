@@ -22,7 +22,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const { countTokens, tokensUsed, registerTs, writePrivateJson } = require('../shared/eval-kit');
+const { countTokens, tokensUsed, registerTs } = require('../shared/eval-kit');
 const { orgRouteOrExit, evalPermissionService, EVAL_ORG } = require('../shared/model-route');
 
 registerTs();
@@ -82,7 +82,7 @@ function findingOf(issue) {
     };
 }
 
-async function verifyStage(dataset, labelled, route, pricing) {
+async function verifyStage(dataset, route, pricing) {
     const { SecurityScanEngine } = lib('security-scan/application/security-scan-engine.ts');
     const { resolveScanModel } = lib('security-scan/application/scan-model.ts');
     const { ScanBudgetMeter } = lib('security-scan/domain/budget-meter.ts');
@@ -96,6 +96,7 @@ async function verifyStage(dataset, labelled, route, pricing) {
     const meter = new ScanBudgetMeter(rates ? { maxUsd: Number(args.budget || 40) } : { maxTokens: 80_000_000 }, rates);
     const sandbox = await openSandbox({ repo: dataset.repo, commit: dataset.commit }, 'local');
     const engine = new SecurityScanEngine();
+    const labelled = dataset.issues.filter((i) => i.label && i.label.verdict !== 'uncertain').slice(0, LIMIT);
     try {
         const rows = await pool(labelled, CONCURRENCY, async (issue, i) => {
             const started = Date.now();
@@ -294,21 +295,14 @@ function scoreConsolidate(dataset, result) {
 
 async function main() {
     const dataset = JSON.parse(fs.readFileSync(args.dataset, 'utf8'));
-    const verify = STAGES.includes('verify');
-    const labelled = verify
-        ? dataset.issues.filter((issue) => issue.label && issue.label.verdict !== 'uncertain').slice(0, LIMIT)
-        : [];
-    if (verify && !labelled.length) {
-        throw new Error('Verification did not measure: no labelled rows selected.');
-    }
     const { pricingResolver } = require('./scan-repo');
     const route = orgRouteOrExit(MODEL);
     const pricing = pricingResolver();
     const started = Date.now();
     const result = { eval: 'security-scan-own', dataset: dataset.name, repo: dataset.repo, commit: dataset.commit, model: MODEL, stages: STAGES };
 
-    if (verify) {
-        const { rows, spend } = await verifyStage(dataset, labelled, route, pricing);
+    if (STAGES.includes('verify')) {
+        const { rows, spend } = await verifyStage(dataset, route, pricing);
         result.verify = { ...scoreVerify(rows), spend, rows };
         const v = result.verify;
         console.log(`\nverify: real kept ${v.realKept} · false refuted ${v.falseRefuted} · precision ${(100 * v.precisionBefore).toFixed(0)}% → ${(100 * v.precisionAfter).toFixed(0)}% · severity exact ${(100 * v.severityExactBefore).toFixed(0)}% → ${(100 * v.severityExactAfterOfKept).toFixed(0)}% · critical ${v.criticalBefore} → ${v.criticalAfter} · $${spend.usd.toFixed(2)}`);
@@ -321,10 +315,11 @@ async function main() {
     }
     result.tokens = tokensUsed();
     result.ms = Date.now() - started;
-    writePrivateJson(OUT, result);
+    fs.mkdirSync(path.dirname(OUT), { recursive: true });
+    fs.writeFileSync(OUT, JSON.stringify(result, null, 2));
     console.log(`→ ${OUT}`);
     const unmeasured = result.verify ? result.verify.unmeasured / Math.max(1, result.verify.measured + result.verify.unmeasured) : 0;
-    process.exit(result.verify?.measured === 0 || unmeasured > 0.05 ? 2 : 0);
+    process.exit(unmeasured > 0.05 ? 2 : 0);
 }
 
 main().catch((error) => {

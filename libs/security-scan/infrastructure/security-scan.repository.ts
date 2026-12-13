@@ -99,11 +99,10 @@ export interface ISecurityScanRepository {
      * one was lost. Returns how many.
      */
     failStale(organizationId: string, after: StaleScanWindows): Promise<number>;
-    /** What earlier scans with this model concluded, per file and class. */
+    /** What earlier scans concluded about the repository, per file and class. */
     findCoverage(
         organizationId: string,
         repository: ScanRepositoryKey,
-        modelName: string,
     ): Promise<CoverageEntry[]>;
     /** Records the conclusions a scan reached, each replacing the one before. */
     recordCoverage(
@@ -182,12 +181,11 @@ export class SecurityScanRepository implements ISecurityScanRepository {
     async findCoverage(
         organizationId: string,
         repository: ScanRepositoryKey,
-        modelName: string,
     ): Promise<CoverageEntry[]> {
         if (!this.coverageModel) return [];
         const docs = await this.coverageModel
             .find(
-                { organizationId, ...sameRepository(repository), modelName },
+                { organizationId, ...sameRepository(repository) },
                 {
                     filePath: 1,
                     vulnerabilityClass: 1,
@@ -196,7 +194,6 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                     incomplete: 1,
                     scanId: 1,
                     commitSha: 1,
-                    modelName: 1,
                 },
             )
             .lean()
@@ -209,7 +206,6 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             ...(d.incomplete ? { incomplete: true } : {}),
             scanId: d.scanId,
             commitSha: d.commitSha,
-            modelName: d.modelName,
         }));
     }
 
@@ -313,7 +309,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                         ? { $push: { reported: { $each: appendReported } } }
                         : {}),
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
         return doc ? toRecord(doc) : null;
@@ -344,7 +340,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                         leaseExpiresAt: new Date(now.getTime() + leaseMs),
                     },
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
         return doc ? toRecord(doc) : null;
@@ -557,6 +553,8 @@ function toRecord(doc: any): SecurityScanRecord {
         ...(o.modelId ? { modelId: o.modelId } : {}),
         ...(o.mode ? { mode: o.mode } : {}),
         ...(o.scheduleId ? { scheduleId: o.scheduleId } : {}),
+        ...(o.includeLinkedRepositories && { includeLinkedRepositories: true }),
+        ...(o.contractReport && { contractReport: o.contractReport }),
         requestedBy: o.requestedBy,
         error: o.error,
         startedAt: o.startedAt,

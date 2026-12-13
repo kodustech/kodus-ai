@@ -7,6 +7,7 @@ import {
     agentStatusLine,
     CUSTOM_AGENT_TEMPLATES,
     customAgentsService,
+    prConditionLine,
     tryResultHeadline,
     type AgentInput,
     type AgentSummary,
@@ -35,6 +36,8 @@ type AgentFieldOptions = {
     name?: string;
     instructions?: string;
     runWhen?: string;
+    prCondition?: string[];
+    clearPrConditions?: boolean;
     fromFile?: string;
     include?: string[];
     exclude?: string[];
@@ -51,6 +54,7 @@ type AgentFieldOptions = {
     astGrepFile?: string;
     skill?: string[];
     doc?: string[];
+    spec?: string[];
     unlink?: string[];
     enable?: boolean;
 };
@@ -128,6 +132,8 @@ export async function toAgentInput(
         fromJson: fromFile.fromJson,
         instructions: options.instructions ?? fromFile.instructions,
         runWhen: options.runWhen,
+        prConditions: options.prCondition,
+        clearPrConditions: options.clearPrConditions,
         name: options.name,
         include: options.include,
         exclude: options.exclude,
@@ -142,6 +148,7 @@ export async function toAgentInput(
         enabled: options.enable ? true : undefined,
         linkSkills: options.skill,
         linkDocs: options.doc,
+        linkSpecs: options.spec,
         unlink: options.unlink,
     };
 }
@@ -172,6 +179,12 @@ function withAgentFieldOptions(command: Command): Command {
             '--run-when <condition>',
             'Automatic trigger: always or risk-found',
         )
+        .option(
+            '--pr-condition <condition>',
+            'Run only on PRs where "<field> <operator> <values>", e.g. "title-or-description contains PROJ-" or "label is-one-of bug,hotfix"; fields: title, description, title-or-description, branch, label (repeatable, all must match; replaces the current ones)',
+            collect,
+        )
+        .option('--clear-pr-conditions', 'Remove the pull-request conditions')
         .option(
             '--from-file <file>',
             'Read agent fields from a .json file, or the instructions from any other file (e.g. .md)',
@@ -224,8 +237,13 @@ function withAgentFieldOptions(command: Command): Command {
             collect,
         )
         .option(
+            '--spec <pattern>',
+            'Link a spec folder or pattern (openspec/changes/**): the agent quotes the spec each pull request changes or names (repeatable)',
+            collect,
+        )
+        .option(
             '--unlink <path>',
-            'Unlink a skill or doc (repeatable)',
+            'Unlink a skill, doc or spec (repeatable)',
             collect,
         );
 }
@@ -248,11 +266,19 @@ function printAgent(
     if (agent.runWhen === 'risk-found') {
         cliInfo('  Automatic trigger: confirmed PR risk');
     }
+    if (agent.prConditions?.length) {
+        cliInfo(
+            `  Only on PRs where: ${agent.prConditions.map(prConditionLine).join(' AND ')}`,
+        );
+    }
     if (agent.skills.length) {
         cliInfo(`  Skills: ${agent.skills.join(', ')}`);
     }
     if (agent.docs.length) {
         cliInfo(`  Docs: ${agent.docs.join(', ')}`);
+    }
+    if (agent.specs?.length) {
+        cliInfo(`  Specs: ${agent.specs.join(', ')}`);
     }
     const tools = [
         ...(agent.tools.mcp ?? []).map((entry) => `MCP ${entry.integrationId}`),

@@ -54,7 +54,7 @@ The webhook notifies Kodus about events in your pull requests.
   ```
 
 - Make sure the **Active** option is checked
-- For a production endpoint, set **Secret** to a strong random value and configure your ingress to [verify `X-Hub-Signature-256`](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) with the same secret before forwarding the raw request to Kodus. Keep the Kodus receiver reachable only through that ingress. The stock `/github/webhook` controller does not verify signatures itself.
+- Leave **Secret** empty
 
 ## Step 4: Set permissions and subscribe to events
 

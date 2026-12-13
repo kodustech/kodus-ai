@@ -18,7 +18,7 @@ Essas flags estão disponíveis em todos os comandos:
 
 `--format` vale para `review`, `pr` e `trace`. `--agent` funciona em `review`, `pr`, `schema`, `hook install`, `hook uninstall`, `trace status`, `trace disable` e `trace <path>`; ele imprime um envelope JSON com `ok`, `command`, `data`, `error` e `meta`. Os outros comandos que imprimem dados estruturados aceitam `--json`.
 
-Com `--fail-on`, um `kodus review --agent` que dispara o gate imprime um segundo envelope depois do primeiro, com `ok: false` e `error.code` `INTERNAL_ERROR`. Leia o primeiro envelope para obter o resultado e use o código de saída do processo para verificar se o gate bloqueou o review.
+Com `--fail-on`, um `kodus review --agent` que dispara o gate imprime um segundo envelope depois do primeiro, com `ok: false` e `error.code` `INTERNAL_ERROR`. Leia o código de saída, ou leia apenas o primeiro envelope.
 
 Os resultados e as mensagens informativas vão para o stdout. Indicadores de progresso, avisos e erros vão para o stderr. Para salvar a revisão em JSON em uma automação, use `kodus review --format json --output review.json`. Com `--fail-on`, leia o código de saída separadamente. Uma revisão que aciona o bloqueio imprime uma linha extra no stdout.
 

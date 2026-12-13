@@ -80,7 +80,6 @@ If you prefer a separate domain for webhooks (e.g., `kodus-webhooks.yourdomain.c
 server {
     listen 80;
     server_name kodus-webhooks.yourdomain.com;
-    client_max_body_size 50m;
 
     location / {
         proxy_pass http://localhost:3332; # Webhooks service

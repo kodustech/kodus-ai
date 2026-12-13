@@ -9,7 +9,10 @@ import {
     IPullRequestsRepository,
     PULL_REQUESTS_REPOSITORY_TOKEN,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.repository';
-import { IPullRequestsService } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
+import {
+    IPullRequestsService,
+    SaveDataStructureOptions,
+} from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { PullRequestsEntity } from '@libs/platformData/domain/pullRequests/entities/pullRequests.entity';
 import {
     IApprovalReasonDeliveryFailure,
@@ -128,6 +131,12 @@ export class PullRequestsService implements IPullRequestsService {
         return Promise.race([promise, timeout]).finally(() => {
             if (timeoutId) clearTimeout(timeoutId);
         });
+    }
+
+    findSuggestionCommentId(
+        scope: Parameters<IPullRequestsService['findSuggestionCommentId']>[0],
+    ) {
+        return this.pullRequestsRepository.findSuggestionCommentId(scope);
     }
 
     findCustomAgentSuggestionRows(scope: CustomAgentFindingsScope) {
@@ -288,11 +297,13 @@ export class PullRequestsService implements IPullRequestsService {
         prNumber: number,
         repositoryId: string,
         organizationAndTeamData: OrganizationAndTeamData,
+        projection?: Record<string, 0 | 1>,
     ): Promise<PullRequestsEntity | null> {
         return this.pullRequestsRepository.findByNumberAndRepositoryId(
             prNumber,
             repositoryId,
             organizationAndTeamData,
+            projection,
         );
     }
 
@@ -848,7 +859,7 @@ export class PullRequestsService implements IPullRequestsService {
         organizationAndTeamData: OrganizationAndTeamData,
         commits: ICommit[],
         prLevelSuggestions?: ISuggestionByPR[],
-        options?: { keepStoredState?: boolean; filesUnchanged?: boolean },
+        options?: SaveDataStructureOptions,
     ): Promise<IPullRequests | null> {
         // Gate from issue #1107 / fix A. Very large PRs hit the BSON
         // 16MB document cap and waste the worker on every webhook
@@ -914,7 +925,7 @@ export class PullRequestsService implements IPullRequestsService {
         organizationAndTeamData: OrganizationAndTeamData,
         commits: ICommit[],
         prLevelSuggestions?: ISuggestionByPR[],
-        options?: { keepStoredState?: boolean; filesUnchanged?: boolean },
+        options?: SaveDataStructureOptions,
     ): Promise<IPullRequests | null> {
         const organizationId = organizationAndTeamData?.organizationId;
 
@@ -1122,6 +1133,7 @@ export class PullRequestsService implements IPullRequestsService {
             prioritizedSuggestions,
             unusedSuggestions,
             organizationAndTeamData,
+            options?.onWriteErrors,
         );
     }
 
@@ -1631,6 +1643,7 @@ export class PullRequestsService implements IPullRequestsService {
         prioritizedSuggestions: Array<ISuggestion>,
         unusedSuggestions: Array<ISuggestion>,
         organizationAndTeamData: OrganizationAndTeamData,
+        onWriteErrors?: (count: number) => void,
     ): Promise<IPullRequests | null> {
         try {
             if (!existingPR?.uuid) {
@@ -1946,6 +1959,11 @@ export class PullRequestsService implements IPullRequestsService {
             };
 
             reconcileFailedPatchBytes(bulkResult.errors, patchBytesByOpIndex);
+            // Only the initial write carries suggestions; the retries below
+            // rewrite patches alone.
+            if (bulkResult.errors.length > 0) {
+                onWriteErrors?.(bulkResult.errors.length);
+            }
 
             // Enforce the aggregate embedded-diff ceiling against ground truth
             // *after* the write. The in-memory seed above comes from a read of

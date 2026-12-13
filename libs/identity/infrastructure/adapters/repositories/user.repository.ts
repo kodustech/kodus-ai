@@ -63,13 +63,14 @@ export class UserDatabaseRepository implements IUserRepository {
 
         const findOptions: FindManyOptions<UserModel> = {
             where: whereCondition,
-            relations: [
-                'organization',
-                'teamMember',
-                'teamMember.organization',
-                'teamMember.team',
-                'permissions',
-            ],
+            relations: {
+                organization: true,
+                teamMember: {
+                    organization: true,
+                    team: true,
+                },
+                permissions: true,
+            },
         };
 
         const userModel = await this.userRepository.find(findOptions);
@@ -114,13 +115,14 @@ export class UserDatabaseRepository implements IUserRepository {
 
         const findOneOptions: FindOneOptions<UserModel> = {
             where: whereCondition,
-            relations: [
-                'organization',
-                'teamMember',
-                'teamMember.organization',
-                'teamMember.team',
-                'permissions',
-            ],
+            relations: {
+                organization: true,
+                teamMember: {
+                    organization: true,
+                    team: true,
+                },
+                permissions: true,
+            },
         };
 
         const userSelected = await this.userRepository.findOne(findOneOptions);
@@ -160,7 +162,11 @@ export class UserDatabaseRepository implements IUserRepository {
                         ? (filter.teamMember as any)
                         : undefined,
                 },
-                relations: ['organization', 'profile', 'permissions'],
+                relations: {
+                    organization: true,
+                    profile: true,
+                    permissions: true,
+                },
             };
 
             if (organization) {
@@ -270,7 +276,9 @@ export class UserDatabaseRepository implements IUserRepository {
                 where: {
                     uuid: user.identifiers[0].uuid,
                 },
-                relations: ['organization'],
+                relations: {
+                    organization: true,
+                },
             };
 
             const insertedUser =

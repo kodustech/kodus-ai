@@ -1,3 +1,4 @@
+import { humanReviewCandidate } from '@libs/code-review/domain/approval/ready-for-human-review';
 import { createLogger } from '@libs/core/log/logger';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import {
@@ -25,6 +26,10 @@ import { CheckStageNames } from '@libs/core/infrastructure/pipeline/services/pip
 import { LlmErrorCategory } from '@libs/llm/error-classifier';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { Inject, Injectable } from '@nestjs/common';
+import {
+    BUSINESS_LOGIC_SETTLE_STAGE,
+    BUSINESS_LOGIC_STAGE,
+} from '@libs/code-review/pipeline/stages/business-logic-pending-validations';
 
 @Injectable()
 export class CodeReviewPipelineObserver implements IPipelineObserver {
@@ -255,6 +260,18 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
             return;
         }
 
+        const humanReview =
+            context.noPendingReviewFindings && humanReviewCandidate(context);
+        if (humanReview) {
+            await this.pipelineChecksService.finalizeCheck(
+                observerContext,
+                context,
+                CheckConclusion.SUCCESS,
+                CheckStageNames._humanApprovalRequired,
+                humanReview.reason,
+            );
+            return;
+        }
         await this.pipelineChecksService.finalizeCheck(
             observerContext,
             context,
@@ -325,6 +342,10 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         observerContext: PipelineObserverContext,
         options?: { visibility?: StageVisibility; label?: string },
     ): Promise<void> {
+        // Its row has been running since the validation started.
+        if (stageName === BUSINESS_LOGIC_SETTLE_STAGE) {
+            return;
+        }
         await this.pipelineChecksService.updateCheck(
             observerContext,
             context,
@@ -346,6 +367,15 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         observerContext: PipelineObserverContext,
         options?: { visibility?: StageVisibility; label?: string },
     ): Promise<void> {
+        if (stageName === BUSINESS_LOGIC_SETTLE_STAGE) {
+            stageName = BUSINESS_LOGIC_STAGE;
+        } else if (
+            stageName === BUSINESS_LOGIC_STAGE &&
+            context.businessLogicOutcome?.kind === 'pending'
+        ) {
+            // Started beside the review: its row stays running until it ends.
+            return;
+        }
         const errors =
             context.errors?.filter((e) => e.stage === stageName) || [];
         let additionalMetadata: Record<string, any> | undefined;
@@ -442,7 +472,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         // (it cannot use statusInfo without aborting the whole pipeline). Map it to the
         // per-stage log status here so the UI shows the correct badge.
         if (
-            stageName === 'BusinessLogicValidationStage' &&
+            stageName === BUSINESS_LOGIC_STAGE &&
             context.businessLogicOutcome
         ) {
             const outcome = context.businessLogicOutcome;
@@ -473,6 +503,9 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         }
 
         if (stageName === 'CreatePrLevelCommentsStage') {
+            additionalMetadata = additionalMetadata || {};
+            additionalMetadata.suggestionsSaved =
+                context.prLevelSuggestionsSaved === true;
             const count = context.validSuggestionsByPR?.length || 0;
             label =
                 count > 0
@@ -481,6 +514,9 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         }
 
         if (stageName === 'CreateFileCommentsStage') {
+            additionalMetadata = additionalMetadata || {};
+            additionalMetadata.suggestionsSaved =
+                context.fileSuggestionsSaved === true;
             const count = context.validSuggestions?.length || 0;
             label =
                 count > 0
@@ -512,7 +548,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         // PR logs UI shows WHY (skipped reason, gap detected, alignment ok).
         if (
             !message &&
-            stageName === 'BusinessLogicValidationStage' &&
+            stageName === BUSINESS_LOGIC_STAGE &&
             context.businessLogicOutcome?.message
         ) {
             message = context.businessLogicOutcome.message;
@@ -533,7 +569,9 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         options?: { visibility?: StageVisibility; label?: string },
     ): Promise<void> {
         await this.logStage(
-            stageName,
+            stageName === BUSINESS_LOGIC_SETTLE_STAGE
+                ? BUSINESS_LOGIC_STAGE
+                : stageName,
             AutomationStatus.ERROR,
             error.message,
             context,

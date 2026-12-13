@@ -185,6 +185,7 @@ jobs:
                   output: "trivy-api.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-webhooks
@@ -196,6 +197,7 @@ jobs:
                   output: "trivy-webhooks.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-worker
@@ -207,6 +209,7 @@ jobs:
                   output: "trivy-worker.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             # CodeQL Action v4 rejects multiple SARIF runs sharing a

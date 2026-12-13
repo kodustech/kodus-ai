@@ -66,21 +66,21 @@ function applyPrevious(
             ...(prior.state !== r.state ? { previousState: prior.state } : {}),
         };
     });
+    const acceptedChanges = new Map(
+        before.outOfScope
+            .filter((c) => c.accepted)
+            .map((c) => [requirementKey(c.change), c.accepted!]),
+    );
     const currentChanges = check.verdict.outOfScope ?? [];
-    const priorChanges = matchOutOfScope(currentChanges, before.outOfScope, {
+    const earlier = matchChanges(currentChanges, before.outOfScope, {
         sameCommit,
     });
-    const regrouped = sameCommit
-        ? matchRegrouped(currentChanges, before.outOfScope, priorChanges)
-        : [];
     const outOfScope = currentChanges.map((c, i) => {
-        const at = priorChanges[i];
         const accepted =
-            at !== undefined
-                ? before.outOfScope[at].accepted
-                : sharedAcceptance(
-                      (regrouped[i] ?? []).map((j) => before.outOfScope[j]),
-                  );
+            acceptedChanges.get(requirementKey(c.change)) ??
+            sharedAcceptance(
+                (earlier[i] ?? []).map((j) => before.outOfScope[j]),
+            );
         return accepted ? { ...c, accepted } : c;
     });
     const verdict: ValidationResult = {
@@ -176,42 +176,18 @@ export function matchOutOfScope(
 ): Array<number | undefined> {
     const taken = new Set<number>();
     const result: Array<number | undefined> = now.map(() => undefined);
-    const byText = (changes: readonly OutOfScopeChange[]) => {
-        const keys = new Map<string, number[]>();
-        changes.forEach((change, index) => {
-            const key = requirementKey(change.change);
-            const positions = keys.get(key);
-            if (positions) positions.push(index);
-            else keys.set(key, [index]);
-        });
-        return keys;
-    };
-    const priorKeys = byText(before);
-    for (const [key, current] of byText(now)) {
-        const prior = priorKeys.get(key);
-        if (!prior?.length) continue;
-        if (current.length === 1 && prior.length === 1) {
-            result[current[0]] = prior[0];
-            taken.add(prior[0]);
-            continue;
+    const byKey = new Map<string, number[]>();
+    before.forEach((c, j) => {
+        const key = requirementKey(c.change);
+        byKey.set(key, [...(byKey.get(key) ?? []), j]);
+    });
+    now.forEach((c, i) => {
+        const exact = byKey.get(requirementKey(c.change))?.shift();
+        if (exact !== undefined) {
+            taken.add(exact);
+            result[i] = exact;
         }
-        const filesInCurrent = current.map((index) => citedFiles(now[index]));
-        const filesInPrior = prior.map((index) => citedFiles(before[index]));
-        current.forEach((index, position) => {
-            const files = filesInCurrent[position];
-            const earlier = filesInPrior.indexOf(files);
-            if (
-                !files ||
-                earlier < 0 ||
-                filesInCurrent.indexOf(files) !==
-                    filesInCurrent.lastIndexOf(files) ||
-                earlier !== filesInPrior.lastIndexOf(files)
-            )
-                return;
-            result[index] = prior[earlier];
-            taken.add(prior[earlier]);
-        });
-    }
+    });
     if (!sameCommit) {
         return result;
     }
@@ -248,6 +224,67 @@ export function matchOutOfScope(
 }
 
 /**
+ * For each out-of-scope change of this run, the earlier changes it is: one,
+ * by `matchOutOfScope`, or several, when on one commit the judge split or
+ * merged them by file (`matchRegrouped`). A part of a split may keep the
+ * whole's exact text (QA of #2804): on one commit a text match whose files
+ * differ yields to a clean regrouping, and stands only when none takes its
+ * earlier change, so no earlier change is counted twice.
+ */
+export function matchChanges(
+    now: readonly OutOfScopeChange[],
+    before: readonly OutOfScopeChange[],
+    { sameCommit }: { sameCommit: boolean },
+): Array<number[] | undefined> {
+    const matched = matchOutOfScope(now, before, { sameCommit });
+    if (!sameCommit) {
+        return matched.map((j) => (j === undefined ? undefined : [j]));
+    }
+    const sameFiles = (i: number, j: number) =>
+        citedFiles(now[i]) === citedFiles(before[j]);
+    const firm = matched.map((j, i) =>
+        j !== undefined && sameFiles(i, j) ? j : undefined,
+    );
+    // A text match yields only to a regrouping that accounts for a change
+    // the text matching left over. One that only reshuffles text-matched
+    // changes is a file moved between them, and each stays the change with
+    // its text (#2819 review).
+    const tried = matchRegrouped(now, before, firm);
+    const textTaken = new Set(matched.filter((j) => j !== undefined));
+    const accountsForLeftover = (i: number) => {
+        const group = now
+            .map((_, k) => k)
+            .filter((k) => tried[k]?.some((j) => tried[i]!.includes(j)));
+        return group.some(
+            (k) =>
+                matched[k] === undefined ||
+                tried[k]!.some((j) => !textTaken.has(j)),
+        );
+    };
+    // The earlier changes such a regrouping takes. A text match yields only
+    // when its own earlier change is one of them: its change sitting in such
+    // a regrouping is not enough, the regrouping may take another earlier
+    // change (#2819 review, the accepted change reworded beside a moved file).
+    const claimed = new Set(
+        now.flatMap((_, i) =>
+            tried[i] && accountsForLeftover(i) ? tried[i] : [],
+        ),
+    );
+    const kept = matched.map((j, i) =>
+        firm[i] !== undefined || (j !== undefined && !claimed.has(j))
+            ? j
+            : undefined,
+    );
+    const regrouped = matchRegrouped(now, before, kept);
+    const regroupedBefore = new Set(regrouped.flatMap((r) => r ?? []));
+    return now.map((_, i) => {
+        if (regrouped[i]) return regrouped[i];
+        const j = matched[i];
+        return j === undefined || regroupedBefore.has(j) ? undefined : [j];
+    });
+}
+
+/**
  * On one commit, the out-of-scope changes the judge split or merged by file
  * since the last run: for each change of this run left unmatched by
  * `matchOutOfScope`, the earlier changes it regroups. One earlier change on
@@ -264,93 +301,77 @@ export function matchRegrouped(
 ): Array<number[] | undefined> {
     const taken = new Set(matched);
     const openNow = now
-        .flatMap((change, index) =>
-            matched[index] === undefined
-                ? [{ index, files: new Set(changeFiles(change)) }]
-                : [],
-        )
-        .filter(({ files }) => files.size);
+        .map((_, i) => i)
+        .filter((i) => matched[i] === undefined && changeFiles(now[i]).length);
     const openBefore = before
-        .flatMap((change, index) =>
-            !taken.has(index)
-                ? [{ index, files: new Set(changeFiles(change)) }]
-                : [],
-        )
-        .filter(({ files }) => files.size);
+        .map((_, j) => j)
+        .filter((j) => !taken.has(j) && changeFiles(before[j]).length);
     const result: Array<number[] | undefined> = now.map(() => undefined);
     const splitBefore = new Set<number>();
-
-    const currentParts = partsByUniqueContainer(openNow, openBefore);
-    for (const whole of openBefore) {
-        const parts = currentParts.get(whole.index) ?? [];
+    // Split: several of this run's changes are one earlier change.
+    for (const j of openBefore) {
+        const whole = changeFiles(before[j]);
+        const parts = openNow.filter((i) => {
+            const files = changeFiles(now[i]);
+            return (
+                within(files, whole) &&
+                openBefore.filter((k) => within(files, changeFiles(before[k])))
+                    .length === 1
+            );
+        });
         if (
             cleanSplit(
-                parts.map(({ files }) => files),
-                whole.files,
+                parts.map((i) => changeFiles(now[i])),
+                whole,
             )
         ) {
-            parts.forEach(({ index }) => (result[index] = [whole.index]));
-            splitBefore.add(whole.index);
+            parts.forEach((i) => (result[i] = [j]));
+            splitBefore.add(j);
         }
     }
-
-    const priorParts = partsByUniqueContainer(openBefore, openNow);
-    for (const whole of openNow) {
-        if (result[whole.index]) continue;
-        const parts = (priorParts.get(whole.index) ?? []).filter(
-            ({ index }) => !splitBefore.has(index),
-        );
+    // Merge: one of this run's changes is several earlier ones. An earlier
+    // change already split is accounted for: as a part here too it would
+    // let a change on its files and more read as the same (#2804 review).
+    for (const i of openNow) {
+        if (result[i]) continue;
+        const whole = changeFiles(now[i]);
+        const parts = openBefore.filter((j) => {
+            const files = changeFiles(before[j]);
+            return (
+                !splitBefore.has(j) &&
+                within(files, whole) &&
+                openNow.filter((k) => within(files, changeFiles(now[k])))
+                    .length === 1
+            );
+        });
         if (
             cleanSplit(
-                parts.map(({ files }) => files),
-                whole.files,
+                parts.map((j) => changeFiles(before[j])),
+                whole,
             )
         ) {
-            result[whole.index] = parts.map(({ index }) => index);
+            result[i] = parts;
         }
     }
     return result;
 }
 
-type IndexedFiles = { index: number; files: Set<string> };
-
-function partsByUniqueContainer(parts: IndexedFiles[], wholes: IndexedFiles[]) {
-    const groups = new Map<number, IndexedFiles[]>();
-    for (const part of parts) {
-        let match: number | undefined;
-        for (const whole of wholes) {
-            if (!within(part.files, whole.files)) continue;
-            if (match !== undefined) {
-                match = undefined;
-                break;
-            }
-            match = whole.index;
-        }
-        if (match === undefined) continue;
-        const group = groups.get(match);
-        if (group) group.push(part);
-        else groups.set(match, [part]);
-    }
-    return groups;
+/**
+ * Two or more parts that together cite exactly `whole`, each file once:
+ * as many citations as files, and every file cited, leaves no room for a
+ * file two parts share.
+ */
+function cleanSplit(parts: string[][], whole: string[]): boolean {
+    const cited = parts.flat();
+    return (
+        parts.length >= 2 &&
+        cited.length === whole.length &&
+        within(whole, cited)
+    );
 }
 
-// A clean regrouping covers every file once across two or more parts.
-function cleanSplit(parts: Set<string>[], whole: Set<string>): boolean {
-    if (parts.length < 2) return false;
-    const seen = new Set<string>();
-    for (const part of parts) {
-        for (const file of part) {
-            if (seen.has(file)) return false;
-            seen.add(file);
-        }
-    }
-    return seen.size === whole.size && within(whole, seen);
-}
-
-function within(files: Set<string>, of: Set<string>): boolean {
-    if (files.size > of.size) return false;
-    for (const file of files) if (!of.has(file)) return false;
-    return true;
+function within(files: string[], of: string[]): boolean {
+    return files.every((f) => of.includes(f));
 }
 
 /** The acceptance a regrouped change keeps: the one every part had. */
@@ -399,31 +420,46 @@ function signs(text: string): string {
  * the criterion's position, not part of what it asks, and counted as one it
  * kept "AC2: X" from ever matching "X" (QA of #2788). A number the
  * requirement itself starts with ("10 items per page", "1.5 s timeout")
- * has no label word and no separator after it, and stays; so does one of
- * three digits or more ("AC 220 volts"), which no criterion list reaches.
+ * has no label word and no separator after it, and stays.
+ *
+ * Joined to its word ("AC1", "AC-2", "RF#3", "R2"), one or two digits, or a
+ * zero-padded number ("RF001", "REQ-001", common in pt-BR specs, QA of
+ * #2804), are a position with or without a separator; three or four digits
+ * not padded are one only before a separator ("RF100:"). Apart from its word
+ * ("Requirement 4.", "Critério de aceite 1:") the number needs a separator,
+ * so "AC 12 volts", "AC 220 volts" and "RF 100 MHz" stay. Bare, it needs
+ * one too ("1.", "2)", "001."), and "100. Users" stays.
+ *
  * It may sit behind a bullet, a checkbox or a quote ("- [ ] AC1:", "> AC1:")
  * and be in pt-BR ("CA1:", "RF01:", "Critério de aceite 1:") or Gherkin
- * ("Scenario 1:", "Cenário 2:") (#2804 review).
+ * ("Scenario 1:", "Cenário 2:") (#2804 review), or name a user story, use
+ * case or test case ("US-001:", "UC-001:", "HU-001:", "CT001:",
+ * "Requisito Funcional 001:") (#2821).
  */
 // Each run of spaces sits after something it can't be (a bracket, a
 // separator): two optional runs side by side made a long run of spaces
 // take seconds to reject (CodeQL on #2804).
-const LABEL =
-    /^[\s•>-]*(?:\[[ xX]\]\s*)?(?:[[(]\s*)?(?:(?:(?:acceptance\s+criteri(?:on|a)|criteri(?:on|a)|crit[ée]rio(?:\s+de\s+(?:aceita[çc][ãa]o|aceite))?|cen[aá]rio|scenario|requirement|requisito|req|ac|ca|rf|rnf|rn)\s*(?:[-#]\s*)?|r)\d{1,2}(?:\.\d{1,2})*(?:\s*[)\]])?(?:\s*[:.)\-–—])?|\d{1,2}(?:\.\d{1,2})*\s*(?:[)\]](?:\s*[:.\-–—])?|[:.]))\s+/iu;
+const LABEL_WORD = String.raw`(?:acceptance\s+criteri(?:on|a)|criteri(?:on|a)|crit[ée]rio(?:\s+de\s+(?:aceita[çc][ãa]o|aceite))?|cen[aá]rio|scenario|requirement|requisito(?:\s+funcional)?|req|ac|ca|rf|rnf|rn|us|uc|hu|ct)`;
+const LABEL_SEPARATOR = String.raw`[:.)\-–—]`;
+const LABEL = new RegExp(
+    String.raw`^[\s•>-]*(?:\[[ xX]\]\s*)?(?:[[(]\s*)?(?:` +
+        // Joined: "AC1", "AC-001", "RF#3", "R2", "RF100:".
+        String.raw`(?:${LABEL_WORD}(?:\s*[-#]\s*)?|r)(?:(?:0\d{1,3}|\d{1,2})(?:\.\d{1,2})*(?:\s*[)\]])?(?:\s*${LABEL_SEPARATOR})?|\d{3,4}(?:\.\d{1,2})*(?:\s*[)\]])?\s*${LABEL_SEPARATOR})` +
+        // Apart: "Requirement 4.", "ac 3:", "[AC 1]".
+        String.raw`|${LABEL_WORD}\s+\d{1,4}(?:\.\d{1,2})*(?:\s*[)\]](?:\s*${LABEL_SEPARATOR})?|\s*${LABEL_SEPARATOR})` +
+        // Bare: "1.", "2)", "(1)", "001.".
+        String.raw`|(?:0\d{1,3}|\d{1,2})(?:\.\d{1,2})*\s*(?:[)\]](?:\s*[:.\-–—])?|[:.])` +
+        String.raw`)\s+`,
+    'iu',
+);
 
-/** Remove Markdown markers when matching the leading label only. */
+/**
+ * The requirement without its label, for matching only (never shown).
+ * Emphasis markers go first ("**AC1:**", "`AC1`:"): matched inside the
+ * pattern they would bring back the slow shape CodeQL flagged.
+ */
 export function withoutLabel(text: string): string {
-    const label = LABEL.exec(text.replace(/[*_`]/g, ''));
-    if (!label) return text;
-    let remaining = label[0].length;
-    let index = 0;
-    while (remaining > 0) {
-        const character = text[index++];
-        if (character !== '*' && character !== '_' && character !== '`') {
-            remaining--;
-        }
-    }
-    return text.slice(index);
+    return text.replace(/[*_`]/g, '').replace(LABEL, '');
 }
 
 const NEGATION =
@@ -488,7 +524,12 @@ export function taskTextHash(task: Task): string | undefined {
         .update(
             JSON.stringify([
                 task.title ?? '',
-                task.description ?? '',
+                // Only the fence delimiter lines carry the random name; content lines
+                // are always quoted, so they never match.
+                (task.description ?? '').replace(
+                    /^<(\/?)artifact_data_[0-9a-f]{16}>$/gm,
+                    '<$1artifact_data>',
+                ),
                 task.fields ?? {},
             ]),
         )

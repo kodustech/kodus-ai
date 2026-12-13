@@ -54,7 +54,7 @@ WebhookはKodusにプルリクエストのイベントを通知します。
   ```
 
 - **Active**オプションがチェックされていることを確認
-- 本番環境では **Secret** に十分に強いランダムな値を設定します。受信ゲートウェイで同じシークレットを使って [`X-Hub-Signature-256` を検証](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)してから、元のリクエストを Kodus に転送します。Kodus の受信エンドポイントへのアクセスはそのゲートウェイに限定してください。標準の `/github/webhook` は署名を検証しません。
+- **Secret**は空のままにする
 
 ## ステップ4：権限の設定とイベントの購読
 

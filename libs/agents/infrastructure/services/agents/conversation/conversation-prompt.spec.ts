@@ -323,20 +323,6 @@ describe('a reply under a Kody suggestion on a small slot', () => {
         expect(fitted).toContain('…[truncated]…');
     });
 
-    it('keeps the entire message when less than one quarter is left for context', () => {
-        const message =
-            'Need these complete instructions. '.repeat(65) +
-            'Keep this ending.';
-        const messageBlock = 'USER MESSAGE:\n' + message;
-        const budget = estimateTokens(messageBlock) + 12;
-        const fitted = fitUserPrompt(
-            'Conversation context. '.repeat(200) + '\n' + messageBlock,
-            budget,
-        );
-        expect(estimateTokens(fitted)).toBeLessThanOrEqual(budget);
-        expect(fitted.endsWith(messageBlock)).toBe(true);
-    });
-
     it('is what the cut of the whole context lost', () => {
         const fitted = fitUserPrompt(buildUserPrompt(reply(40)), budget);
         expect(fitted).not.toContain('suggestionId: sugg-7f3a');

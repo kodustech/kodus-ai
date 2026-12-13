@@ -1,6 +1,6 @@
 import { authorizedFetch } from "@services/fetch";
 
-import { getOrganizationMemberLabels, getOrganizationMembers } from "./fetch";
+import { getOrganizationMembers } from "./fetch";
 
 jest.mock("@services/fetch", () => ({ authorizedFetch: jest.fn() }));
 jest.mock("@services/organizations/fetch", () => ({
@@ -64,29 +64,4 @@ describe("getOrganizationMembers", () => {
             members,
         });
     });
-});
-
-it("keeps seat labels from smaller successful requests if one batch fails", async () => {
-    fetchMock.mockReset();
-    const ids = Array.from(
-        { length: 65 },
-        (_, index) =>
-            `00000000-0000-0000-0000-${String(index).padStart(12, "0")}`,
-    );
-    fetchMock
-        .mockResolvedValueOnce({ [ids[0]]: "First label" })
-        .mockRejectedValueOnce(new Error("fixture failure"))
-        .mockResolvedValueOnce({ [ids[64]]: "Last label" });
-
-    await expect(
-        getOrganizationMemberLabels({ teamId: "t", ids }),
-    ).resolves.toEqual({
-        [ids[0]]: "First label",
-        [ids[64]]: "Last label",
-    });
-    expect(
-        fetchMock.mock.calls.map(
-            ([, options]) => options.params.ids.split(",").length,
-        ),
-    ).toEqual([25, 25, 15]);
 });

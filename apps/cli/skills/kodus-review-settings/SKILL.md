@@ -147,6 +147,7 @@ Guides that live in the repository (a skill is a folder with a `SKILL.md`, a doc
 kodus config remote skills list . --json
 kodus config remote skills discover . --json
 kodus config remote skills add . docs/payments.md .claude/skills/ledger --link main-review --json
+kodus config remote skills add . "openspec/changes/**" --kind spec --link security-reviewer --json
 kodus config remote skills link . docs/payments.md security-reviewer --json
 kodus config remote skills unlink . docs/payments.md main-review --json
 kodus config remote skills remove . docs/payments.md --json
@@ -157,7 +158,9 @@ kodus config remote skills remove . docs/payments.md --json
 - An item nothing follows does nothing. `add` without `--link` registers it only; link it to `main-review` or an agent (`--link` is repeatable).
 - At a directory, items inherited from the repository are listed under `inherited`; change them without `--directory`.
 - A conflict ("Someone else changed these skills and docs…") means someone saved in between: run the command again; nothing was saved.
-- Linking to a single agent is also available as `kodus agents update <agent> --skill/--doc`.
+- `--kind spec` adds a spec pattern (custom agents only, reviewed repository only, starting with a folder name). Nothing under it is loaded: the agent quotes the spec of the pull request (a file it changes, or a folder its description names) after reading it.
+- A path that is both a doc and a spec is two items: `link`, `unlink` and `remove` then ask for `--kind doc` or `--kind spec`.
+- Linking to a single agent is also available as `kodus agents update <agent> --skill/--doc/--spec`.
 
 ## Not Covered Here
 

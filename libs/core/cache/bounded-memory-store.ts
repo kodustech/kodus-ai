@@ -11,7 +11,9 @@
  * heap limit (Nov 2026).
  *
  * Keyv serializes every value to a string before `set`, so the size of an
- * entry is the heap that string takes (`sizeOf`). Eviction drops the oldest insertions
+ * entry is the heap that string takes (`sizeOf`). Keyv 6 hands that string
+ * wrapped in its memory adapter's `{ value, expires }` record; the size is
+ * still the string's. Eviction drops the oldest insertions
  * first (a read or a re-set moves the key to the end). An entry larger than
  * `maxEntryBytes` is not stored at all: it would evict many useful entries to
  * cache one value that is unlikely to repeat.
@@ -185,6 +187,23 @@ export function sizeOf(value: unknown): number {
     if (typeof value === 'string') {
         return value.length * (TWO_BYTE_CHAR.test(value) ? 2 : 1);
     }
-    // Keyv hands strings; anything else is counted small but never free.
+    // Keyv 6 does not hand the serialized string itself: its memory adapter
+    // stores `{ value: <serialized string>, expires }`. Counted as 64 bytes,
+    // every file content would fit the byte budget and the per-entry cap
+    // would never apply (the Nov 2026 leak again).
+    if (isKeyvMemoryRecord(value)) {
+        return sizeOf(value.value);
+    }
+    // Anything else is counted small but never free.
     return 64;
+}
+
+/** The record Keyv 6's memory adapter stores for each key. */
+function isKeyvMemoryRecord(value: unknown): value is { value: unknown } {
+    return (
+        typeof value === 'object' &&
+        value !== null &&
+        'value' in value &&
+        typeof (value as { value: unknown }).value === 'string'
+    );
 }

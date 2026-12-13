@@ -100,13 +100,11 @@ API_MG_DB_PRODUCTION_CONFIG=''                # Additional production settings
 API_DATABASE_DISABLE_SSL=true                 # disable SSL for local DBs
 ```
 
-既存環境をアップグレードする場合は、例の値をコピーする前に現在の `API_MG_DB_DATABASE` を確認し、同じデータベース名を維持してください。変更する場合は先にデータを移行してください。
-
 <Tip>
   バンドルされたデータベースの場合は、`API_PG_DB_PASSWORD` と `API_MG_DB_PASSWORD` を空のままにして `./scripts/generate-secrets.sh` を 1 回実行して生成するか、独自の値を設定します。外部のデータベースの場合は、既存のデータベースのパスワードを使用してください。
 </Tip>
 
-独自の PostgreSQL または MongoDB を使うには、`USE_LOCAL_DB=false` を設定し、`API_PG_DB_*` と `API_MG_DB_*` の変数をそれらに向けます。インストーラーの `docker-compose.yml` で Kodus のサービスがそれらに依存しているため、ローカルのコンテナは引き続き起動しますが、Kodus はそれらを使用しません。PostgreSQL には `vector`（pgvector）拡張が必要で、Kodus のユーザーはスキーマを作成できる必要があります。外部の PostgreSQL に接続する場合は、TLS を利用するために `API_DATABASE_DISABLE_SSL=false` を設定します。Kodus は `admin` データベースに対して MongoDB に認証するため、ユーザーはそこに作成してください。単一の接続文字列も使えます。PostgreSQL 用の `DATABASE_URL` と MongoDB 用の `MONGODB_URI` が、個別のホスト、ポート、認証情報の変数の代わりになります。
+独自の PostgreSQL または MongoDB を使うには、`USE_LOCAL_DB=false` を設定し、`API_PG_DB_*` と `API_MG_DB_*` の変数をそれらに向けます。インストーラーの `docker-compose.yml` で Kodus のサービスがそれらに依存しているため、ローカルのコンテナは引き続き起動しますが、Kodus はそれらを使用しません。PostgreSQL には `vector`（pgvector）拡張が必要で、Kodus のユーザーはスキーマを作成できる必要があります。TLS を強制するマネージドの PostgreSQL では、`API_DATABASE_DISABLE_SSL=false` を設定します。Kodus は `admin` データベースに対して MongoDB に認証するため、ユーザーはそこに作成してください。単一の接続文字列も使えます。PostgreSQL 用の `DATABASE_URL` と MongoDB 用の `MONGODB_URI` が、個別のホスト、ポート、認証情報の変数の代わりになります。
 
 API は `DATABASE_URL` と `MONGODB_URI` を受け付けます。インストーラーを使う場合は `API_PG_DB_PASSWORD` と `API_MG_DB_PASSWORD` も設定してください。両方とも必須で、Compose は同梱コンテナも起動します。
 
@@ -128,7 +126,7 @@ API_RABBITMQ_URI=amqp://kodus:kodus@rabbitmq:5672/kodus-ai # RabbitMQ connection
 API_RABBITMQ_ENABLED=true                    # RabbitMQ is required
 ```
 
-仮想ホストは `kodus-ai` でなければなりません。独自のブローカーを使う場合は、`USE_LOCAL_RABBITMQ=false` を設定し、`rabbitmq_delayed_message_exchange` プラグインを有効にし、`kodus-ai` と `kodus-ast` の仮想ホストを作成し、`rabbitmq.conf` に `consumer_timeout = 7200000` を設定します。デフォルトの 30 分では、それより長く実行されるレビューのチャネルが閉じられてしまいます。
+仮想ホストは `kodus-ai` でなければなりません。独自のブローカーを使う場合は、`USE_LOCAL_RABBITMQ=false` を設定し、`kodus-ai` と `kodus-ast` の仮想ホストを作成し、`rabbitmq.conf` に `consumer_timeout = 7200000` を設定します。デフォルトの 30 分では、それより長く実行されるレビューのチャネルが閉じられてしまいます。ブローカーのプラグインは不要です。ただし Kodus 2.2.19 以前では `rabbitmq_delayed_message_exchange` プラグインも必要です。
 
 ### Worker の設定
 

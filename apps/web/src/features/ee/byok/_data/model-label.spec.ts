@@ -1,17 +1,5 @@
 import { formatModelLabel, modelLabeler } from "./model-label";
 
-describe("formatModelLabel", () => {
-    it("renders no label for an array received in place of a model id", () => {
-        expect(formatModelLabel(["gpt-5.4"] as unknown as string)).toBe("");
-    });
-
-    it("pairs adjacent version numbers without merging a third number", () => {
-        expect(formatModelLabel("claude-sonnet-4-6-2")).toBe(
-            "Claude Sonnet 4.6 2",
-        );
-    });
-});
-
 describe("modelLabeler", () => {
     it("names a pinned id and its alias by their ids, and only them", () => {
         const label = modelLabeler([
@@ -62,5 +50,10 @@ describe("modelLabeler across connections", () => {
         expect(label("gpt-4o", "a")).toBe("GPT 4o (gpt-4o)");
         expect(label("gpt-4o", "b")).toBe("GPT 4o (gpt-4o)");
         expect(label("azure/gpt-4o", "a")).toBe("GPT 4o (azure/gpt-4o)");
+    });
+
+    it("returns an empty label for an id that is not a string", () => {
+        expect(formatModelLabel({ length: 5 } as unknown as string)).toBe("");
+        expect(formatModelLabel(["gpt-5"] as unknown as string)).toBe("");
     });
 });

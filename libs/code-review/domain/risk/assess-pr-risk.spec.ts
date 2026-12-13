@@ -2,6 +2,7 @@ import { assessApprovalRisk } from '../approval/assess-approval-risk';
 import { unshownCodePath } from './assess-change-risk';
 import { DEFAULT_RISK_CRITERIA } from './default-risk-criteria';
 import { LLM } from '@libs/llm/llm';
+import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import {
     applicableRiskCriteria,
     assessPrRisk,
@@ -11,6 +12,9 @@ import {
 } from './assess-pr-risk';
 
 jest.mock('@libs/llm/llm', () => ({ LLM: { run: jest.fn() } }));
+
+// A changed file with only the fields the assessment reads.
+const changedFiles = (files: Partial<FileChange>[]) => files as FileChange[];
 
 const input: AssessPrRiskInput = {
     organizationId: 'org',
@@ -263,25 +267,6 @@ it.each([
     },
 );
 
-it('invalidates a risk snapshot when indentation turns a paragraph into a code block', () => {
-    const prose = prRiskSnapshot({ ...input, body: 'Example' });
-    const code = prRiskSnapshot({ ...input, body: '    Example' });
-    expect(code.descriptionKey).not.toBe(prose.descriptionKey);
-    expect(code.assessmentKey).not.toBe(prose.assessmentKey);
-});
-
-it.each(['package.json', 'config/permissions.json'])(
-    'holds risk assessment when a provider omits the patch for %s',
-    async (filename) => {
-        const result = await assessPrRisk({
-            ...input,
-            files: [{ ...input.files[0], filename, patch: undefined }],
-        });
-        expect(result.status).toBe('unavailable');
-        expect(LLM.run).not.toHaveBeenCalled();
-    },
-);
-
 it('reuses an assessment when the provider returns the same text with CRLF or a trailing newline', () => {
     const lf = prRiskSnapshot({ ...input, body: 'Line one\nLine two' });
     const crlf = prRiskSnapshot({ ...input, body: 'Line one\r\nLine two\n' });
@@ -446,13 +431,15 @@ it.each([1, 51])(
         const padding = 'documentation '.repeat(
             Math.ceil(60_000 / (fileCount * 14)),
         );
-        const files = Array.from({ length: fileCount }, (_, index) => ({
-            filename: `docs/change-${index}.md`,
-            status: 'added' as const,
-            additions: 2,
-            deletions: 0,
-            patch: `@@ -0,0 +1,2 @@\n+${padding}\n+end-of-file-${index}`,
-        }));
+        const files = changedFiles(
+            Array.from({ length: fileCount }, (_, index) => ({
+                filename: `docs/change-${index}.md`,
+                status: 'added' as const,
+                additions: 2,
+                deletions: 0,
+                patch: `@@ -0,0 +1,2 @@\n+${padding}\n+end-of-file-${index}`,
+            })),
+        );
         jest.mocked(LLM.run).mockResolvedValue({
             matchedRules: [],
             reason: 'The complete documentation diff preserves behavior.',

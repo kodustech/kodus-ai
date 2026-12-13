@@ -1,6 +1,10 @@
 import { LLM } from '@libs/llm/llm';
 import * as contextWindows from '@libs/llm/model-context-window';
+import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { assessApprovalRisk } from './assess-approval-risk';
+
+// A changed file with only the fields the assessment reads.
+const changedFiles = (files: Partial<FileChange>[]) => files as FileChange[];
 
 jest.mock('@libs/llm/llm', () => ({ LLM: { run: jest.fn() } }));
 jest.mock('@libs/llm/model-context-window', () => ({
@@ -212,7 +216,7 @@ it.each([
         } as any);
         const result = await assessApprovalRisk({
             ...input,
-            files: [
+            files: changedFiles([
                 {
                     filename: 'docs/guide.md',
                     status: 'added',
@@ -220,7 +224,7 @@ it.each([
                     deletions: 0,
                     patch: `@@ -0,0 +1 @@\n+${'documentation '.repeat(5000)}`,
                 },
-            ],
+            ]),
             modelSlot: {
                 provider: 'openai',
                 model: 'gpt-4o-mini',
@@ -261,13 +265,15 @@ it.each([1, 51])(
         const padding = 'documentation '.repeat(
             Math.ceil(60_000 / (fileCount * 14)),
         );
-        const files = Array.from({ length: fileCount }, (_, index) => ({
-            filename: `docs/change-${index}.md`,
-            status: 'added' as const,
-            additions: 2,
-            deletions: 0,
-            patch: `@@ -0,0 +1,2 @@\n+${padding}\n+end-of-file-${index}`,
-        }));
+        const files = changedFiles(
+            Array.from({ length: fileCount }, (_, index) => ({
+                filename: `docs/change-${index}.md`,
+                status: 'added' as const,
+                additions: 2,
+                deletions: 0,
+                patch: `@@ -0,0 +1,2 @@\n+${padding}\n+end-of-file-${index}`,
+            })),
+        );
         jest.mocked(LLM.run).mockResolvedValue({
             matchedRules: [],
             reason: 'The complete documentation diff preserves behavior.',

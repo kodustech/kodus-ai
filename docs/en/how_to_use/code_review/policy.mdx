@@ -15,7 +15,7 @@ description: "How to read Kody's feedback and how it interacts with your merge p
 
 ## What does not block
 
-- GitHub App reports the review outcome as **Kody Code Review**. Forgejo reports it as **Kodus Code Review**. On GitHub, required checks can accept skipped or neutral conclusions, so inspect the check details to confirm a review ran. Forgejo maps a skipped review to a passing commit status, so inspect the status description for the skip reason. Open suggestions can coexist with a passing status.
+- **The Kody Code Review check** (GitHub App and Forgejo) reports that a review ran. It passes with open suggestions and fails only when the review itself could not run. A required check guarantees a review happened; it does not block a merge on Kody's findings.
 - **Business Logic** posts a comment and no check or status. See [Business Logic Validation](/en/how_to_use/code_review/business_logic_validation).
 - **Risk assessment** and **routing** change how Kody reviews, and whether it may approve. They do not block a merge. See [Risk assessment](/en/how_to_use/code_review/configs/risk) and [Routing](/en/how_to_use/code_review/configs/routing).
 

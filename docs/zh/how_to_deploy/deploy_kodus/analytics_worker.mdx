@@ -28,7 +28,7 @@ Analytics worker 是**仅限 Enterprise** 的附加组件。它运行摄取 cron
 支持两种布局：
 
 - **共享 Postgres（自托管推荐）** — 将
-  请不要定义 `ANALYTICS_PG_DB_HOST` 或 `ANALYTICS_PG_DB_PORT`，也可以显式设置共享数据库的主机名和端口。配置加载器会回退到主
+  `ANALYTICS_PG_DB_HOST` 留空。配置加载器会回退到主
   `API_PG_DB_*` 变量，并在同一实例中创建 `analytics` schema。
   只需备份和运维一个数据库。
 - **专用 Postgres** — 设置完整的 `ANALYTICS_PG_DB_*` 块，指向
@@ -57,7 +57,9 @@ flowchart LR
 **共享 Postgres（推荐）：**
 
 ```bash
-# Omit ANALYTICS_PG_DB_HOST and ANALYTICS_PG_DB_PORT to inherit API_PG_DB_*.
+# Empty ANALYTICS_PG_DB_HOST → loader reuses API_PG_DB_* and creates the
+# `analytics` schema in the main instance.
+ANALYTICS_PG_DB_HOST=
 ANALYTICS_PG_DB_SCHEMA=analytics
 
 # Cron schedules (UTC).
@@ -98,8 +100,8 @@ docker compose --profile analytics up -d worker-analytics
 | 变量 | 说明 | 默认值 |
 |---|---|---|
 | `WORKER_ROLE` | 由 Compose 在此容器上设置为 `analytics`。 | _必填_ |
-| `ANALYTICS_PG_DB_HOST` | Analytics Postgres 主机。省略时复用主 Postgres。 | _空_ |
-| `ANALYTICS_PG_DB_PORT` | Analytics Postgres 端口。省略时使用 `API_PG_DB_PORT`。 | _空_ |
+| `ANALYTICS_PG_DB_HOST` | Analytics Postgres 主机。为空 → 复用主 Postgres。 | _空_ |
+| `ANALYTICS_PG_DB_PORT` | Analytics Postgres 端口。为空 → `API_PG_DB_PORT`。 | _空_ |
 | `ANALYTICS_PG_DB_USERNAME` | Analytics Postgres 用户。为空 → 复用 `API_PG_DB_USERNAME`。 | _空_ |
 | `ANALYTICS_PG_DB_PASSWORD` | Analytics Postgres 密码。为空 → 复用 `API_PG_DB_PASSWORD`。 | _空_ |
 | `ANALYTICS_PG_DB_DATABASE` | Analytics Postgres 数据库。为空 → 复用 `API_PG_DB_DATABASE`。 | _空_ |

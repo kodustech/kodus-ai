@@ -12,7 +12,7 @@ import {
 
 /**
  * The assessment reads title/body as well as code; edits invalidate its reuse.
- * Line endings and trailing space are normalized, so a provider returning
+ * Line endings and surrounding space are normalized, so a provider returning
  * the same text with CRLF or a trailing newline is not a change.
  */
 export function prRiskDescriptionKey(input: { title?: string; body?: string }) {
@@ -21,11 +21,11 @@ export function prRiskDescriptionKey(input: { title?: string; body?: string }) {
         .digest('hex');
 }
 
-/** Canonical text for the assessment. Leading body indentation can be Markdown. */
+/** PR text as every risk identity compares it: LF line endings, trimmed. */
 export function normalizedPrText(input: { title?: string; body?: string }) {
     const text = (value?: string) =>
-        (value ?? '').replace(/\r\n?/g, '\n').trimEnd();
-    return { title: text(input.title).trimStart(), body: text(input.body) };
+        (value ?? '').replace(/\r\n?/g, '\n').trim();
+    return { title: text(input.title), body: text(input.body) };
 }
 
 export function prRiskConfigurationKey(input: {

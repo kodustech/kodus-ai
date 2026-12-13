@@ -30,6 +30,7 @@ import { SecurityScanStatus } from '../domain/security-scan.types';
 import { resolveReviewAgentModel } from '@libs/code-review/infrastructure/agents/collaborators/model-factory';
 import { SCAN_NEEDS_BYOK_MESSAGE } from './scan-model';
 import {
+    SCAN_MOSTLY_FAILED_MESSAGE,
     SCAN_NO_AREA_EXAMINED_MESSAGE,
     SCAN_NO_PROGRESS_MESSAGE,
 } from '../domain/scan-failure';
@@ -1234,19 +1235,7 @@ describe('SecurityScanJobProcessor', () => {
     it('fails the scan, resolving nothing, when a finding cannot be stored', async () => {
         const { processor, scans, issuesService } = setup({
             unitEvents: [
-                [
-                    { unitId: 'u1', state: 'done', findings: 1 },
-                    [finding],
-                    [],
-                    [
-                        {
-                            filePath: finding.filePath,
-                            vulnerabilityClass: 'authz',
-                            blob: 'b1',
-                            evidence: [],
-                        },
-                    ],
-                ],
+                [{ unitId: 'u1', state: 'done', findings: 1 }, [finding]],
             ],
             result: finishedResult(),
         });
@@ -1257,7 +1246,6 @@ describe('SecurityScanJobProcessor', () => {
         await processor.process('job-1');
 
         expect(issuesService.resolveUnseenScanFindings).not.toHaveBeenCalled();
-        expect(scans.recordCoverage).not.toHaveBeenCalled();
         // The unit is not recorded as done, so running the scan again retries it.
         expect(scans.recordUnit).not.toHaveBeenCalled();
         expect(lastUpdate(scans).status).toBe(SecurityScanStatus.FAILED);
@@ -1393,6 +1381,110 @@ describe('SecurityScanJobProcessor', () => {
                 coverage: expect.objectContaining({
                     unitsDone: 0,
                     unitsFailed: 1,
+                }),
+            }),
+        );
+    });
+
+    it('fails, with what the provider said, a scan the provider stopped, and queues no continuation', async () => {
+        const examinedByClass = [
+            { vulnerabilityClass: 'authz', filePaths: ['src/a.ts'] },
+        ];
+        const { processor, scans, issuesService, jobQueue } = setup({
+            result: {
+                ...finishedResult({
+                    progress: [
+                        {
+                            unitId: 'u1',
+                            state: 'done',
+                            findings: 0,
+                            examinedByClass,
+                        },
+                        {
+                            unitId: 'u2',
+                            state: 'failed',
+                            findings: 0,
+                            error: 'every lens failed',
+                        },
+                        { unitId: 'u3', state: 'pending', findings: 0 },
+                    ],
+                    findings: [],
+                    examinedFiles: ['src/a.ts'],
+                    examinedByClass,
+                }),
+                finished: false,
+                stoppedByProvider: {
+                    category: 'RATE_LIMIT',
+                    status: 429,
+                    resetsAt: '2026-12-07T04:44:11Z',
+                },
+            },
+        });
+
+        await processor.process('job-1');
+
+        expect(jobQueue.enqueue).not.toHaveBeenCalled();
+        expect(issuesService.resolveUnseenScanFindings).not.toHaveBeenCalled();
+        const updates = scans.update.mock.calls.map((c: any[]) => c[1]);
+        // What was read is kept before the scan fails.
+        expect(updates).toContainEqual(
+            expect.objectContaining({
+                progress: expect.arrayContaining([
+                    expect.objectContaining({ unitId: 'u1', state: 'done' }),
+                ]),
+            }),
+        );
+        expect(lastUpdate(scans)).toEqual(
+            expect.objectContaining({
+                status: SecurityScanStatus.FAILED,
+                error: 'The model provider is refusing requests for this key (rate or usage limit). (HTTP 429, limit resets at 2026-12-07T04:44:11Z) The scan stopped instead of spending the budget on areas it could not read. Findings so far are kept; run it again once the provider answers.',
+            }),
+        );
+    });
+
+    it('fails, instead of completing, a scan most of whose areas read nothing', async () => {
+        const examinedByClass = [
+            { vulnerabilityClass: 'authz', filePaths: ['src/a.ts'] },
+        ];
+        const dead = (id: string) => ({
+            unitId: id,
+            state: 'failed',
+            findings: 0,
+            error: 'every lens failed',
+        });
+        const { processor, scans, issuesService } = setup({
+            result: finishedResult({
+                progress: [
+                    {
+                        unitId: 'u1',
+                        state: 'done',
+                        findings: 0,
+                        examinedByClass,
+                    },
+                    dead('u2'),
+                    dead('u3'),
+                ],
+                findings: [],
+                examinedFiles: ['src/a.ts'],
+                examinedByClass,
+            }),
+        });
+
+        await processor.process('job-1');
+
+        expect(issuesService.resolveUnseenScanFindings).not.toHaveBeenCalled();
+        expect(lastUpdate(scans)).toEqual(
+            expect.objectContaining({
+                status: SecurityScanStatus.FAILED,
+                error: SCAN_MOSTLY_FAILED_MESSAGE,
+            }),
+        );
+        const updates = scans.update.mock.calls.map((c: any[]) => c[1]);
+        expect(updates).toContainEqual(
+            expect.objectContaining({
+                coverage: expect.objectContaining({
+                    unitsDone: 1,
+                    unitsFailed: 2,
                 }),
             }),
         );
@@ -1783,79 +1875,6 @@ describe('SecurityScanJobProcessor: incremental scans', () => {
         evidence: [],
     };
 
-    it.each([
-        {
-            reason: 'all candidates are cached',
-            status: SecurityScanStatus.COMPLETED,
-        },
-        {
-            reason: 'no candidates were found',
-            status: SecurityScanStatus.FAILED,
-            unchangedFiles: 0,
-        },
-        {
-            reason: 'a candidate was left out of the plan',
-            status: SecurityScanStatus.FAILED,
-            filesBeyondPlan: 1,
-        },
-        {
-            reason: 'a source search failed',
-            status: SecurityScanStatus.FAILED,
-            mapFailedLanguages: ['python'],
-        },
-        {
-            reason: 'the tracked file listing is incomplete',
-            status: SecurityScanStatus.FAILED,
-            trackedFiles: undefined,
-        },
-    ])(
-        'finishes a zero-unit incremental scan as $status when $reason',
-        async ({ status, reason: _reason, ...planCoverage }) => {
-            const { processor, scans, issuesService } = setup(
-                {
-                    unitEvents: [],
-                    result: finishedResult({
-                        units: [],
-                        progress: [],
-                        findings: [],
-                        examinedFiles: [],
-                        examinedByClass: [],
-                        trackedFiles: [
-                            entry.filePath,
-                            'src/orders.ts',
-                            'src/shop.ts',
-                        ],
-                        unchangedFiles: 3,
-                        filesBeyondPlan: 0,
-                        mapFailedLanguages: [],
-                        ...planCoverage,
-                    }),
-                },
-                scanRecord({ mode: 'incremental' }),
-            );
-
-            await processor.process('job-1');
-
-            expect(lastUpdate(scans).status).toBe(status);
-            if (status === SecurityScanStatus.COMPLETED) {
-                expect(lastUpdate(scans).coverage).toMatchObject({
-                    unitsTotal: 0,
-                    examinedByClass: [],
-                    unchangedFiles: 3,
-                });
-                expect(
-                    issuesService.resolveUnseenScanFindings,
-                ).toHaveBeenCalledWith(
-                    expect.objectContaining({ examined: [] }),
-                );
-            } else {
-                expect(
-                    issuesService.resolveUnseenScanFindings,
-                ).not.toHaveBeenCalled();
-            }
-        },
-    );
-
     it('hands the engine what earlier scans concluded, and records what this one concludes', async () => {
         const { processor, scans } = setup(
             {
@@ -1881,11 +1900,11 @@ describe('SecurityScanJobProcessor: incremental scans', () => {
         const params = engine.run.mock.calls[0][0];
         expect(params.mode).toBe('incremental');
         expect(params.coverage).toEqual([{ ...entry, blob: 'b0' }]);
-        expect(scans.findCoverage).toHaveBeenCalledWith(
-            'org-1',
-            { platform: 'GITHUB', host: 'github.com', id: 'repo-1' },
-            'openai_compatible:deepseek-v4-flash',
-        );
+        expect(scans.findCoverage).toHaveBeenCalledWith('org-1', {
+            platform: 'GITHUB',
+            host: 'github.com',
+            id: 'repo-1',
+        });
         expect(scans.recordCoverage).toHaveBeenCalledWith(
             'org-1',
             expect.objectContaining({ id: 'repo-1' }),

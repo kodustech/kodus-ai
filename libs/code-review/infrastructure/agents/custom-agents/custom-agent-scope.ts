@@ -5,12 +5,14 @@ import {
 import {
     customAgentSlug,
     type CustomAgentConfig,
+    type CustomAgentPrCondition,
 } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { SECRET_FILE_GLOBS } from '@libs/code-review/infrastructure/agents/engine/secret-files';
 import {
     hasConfirmedRisk,
     type RiskAssessmentResult,
 } from '@libs/code-review/domain/risk/risk-assessment';
+import { withoutKodySummary } from '@libs/common/utils/codeManagement/kody-pr-summary';
 
 export { customAgentSlug };
 
@@ -79,6 +81,7 @@ export function ignoredFilesForCustomAgents<
         codeReviewConfig?: { customAgents?: CustomAgentConfig[] };
         onlyCustomAgent?: string;
         riskAssessment?: RiskAssessmentResult;
+        pullRequest?: CustomAgentPullRequest;
     },
     ignoredFiles: readonly T[] | undefined,
 ): T[] {
@@ -86,6 +89,7 @@ export function ignoredFilesForCustomAgents<
         review.codeReviewConfig?.customAgents,
         review.onlyCustomAgent,
         review.riskAssessment,
+        review.pullRequest,
     );
     const existing = (ignoredFiles ?? []).filter(
         (file) => file?.filename && file.status !== 'removed',
@@ -112,6 +116,7 @@ export function reviewsOnlyIgnoredFiles(review: {
     codeReviewConfig?: { customAgents?: CustomAgentConfig[] };
     onlyCustomAgent?: string;
     riskAssessment?: RiskAssessmentResult;
+    pullRequest?: CustomAgentPullRequest;
     changedFiles?: readonly unknown[];
     ignoredFileChanges?: ReadonlyArray<{ filename: string; status?: string }>;
 }): boolean {
@@ -231,21 +236,53 @@ export function scopeCallGraph(
 }
 
 /**
- * The agents a review dispatches. A normal review runs every enabled one.
- * `@kody -v <slug>` asks for one agent by its slug; it runs
- * even while disabled, so a team can try an agent before turning it on.
+ * The agents a review dispatches. A normal review runs every enabled one
+ * whose run conditions hold: `runWhen` and `prConditions`. `@kody -v <slug>`
+ * asks for one agent by its slug; it runs even while disabled and whatever
+ * its conditions, so a team can try an agent before turning it on.
  */
 export function selectCustomAgents(
     agents: readonly CustomAgentConfig[] | undefined,
     onlySlug?: string,
     risk?: RiskAssessmentResult,
+    pullRequest?: CustomAgentPullRequest,
 ): CustomAgentConfig[] {
     return customAgentCandidates(agents, onlySlug).filter(
-        (agent) => !customAgentRiskSkipReason(agent, risk, onlySlug),
+        (agent) => !customAgentSkipReason(agent, risk, pullRequest, onlySlug),
     );
 }
 
-/** Candidates before the risk condition, retained for explicit skip reporting. */
+/**
+ * Why a candidate agent does not start on this review: its risk condition,
+ * then its pull-request conditions. Undefined when it runs.
+ */
+export function customAgentSkipReason(
+    agent: Pick<CustomAgentConfig, 'runWhen' | 'prConditions'>,
+    risk: RiskAssessmentResult | undefined,
+    pullRequest: CustomAgentPullRequest | undefined,
+    onlySlug?: string,
+):
+    | {
+          status: 'risk-condition-not-met';
+          reason: NonNullable<ReturnType<typeof customAgentRiskSkipReason>>;
+      }
+    | { status: 'pr-condition-not-met'; reason: string }
+    | undefined {
+    const risky = customAgentRiskSkipReason(agent, risk, onlySlug);
+    if (risky) {
+        return { status: 'risk-condition-not-met', reason: risky };
+    }
+    const unmet = customAgentPrConditionSkipReason(
+        agent,
+        pullRequest,
+        onlySlug,
+    );
+    return unmet
+        ? { status: 'pr-condition-not-met', reason: unmet }
+        : undefined;
+}
+
+/** Candidates before the run conditions, retained for explicit skip reporting. */
 export function customAgentCandidates(
     agents: readonly CustomAgentConfig[] | undefined,
     onlySlug?: string,
@@ -279,6 +316,139 @@ export function customAgentRiskSkipReason(
         return undefined;
     if (risk?.status === 'assessed') return 'risk-not-found';
     return risk?.status === 'disabled' ? 'risk-disabled' : 'risk-unavailable';
+}
+
+/**
+ * The pull request as the review pipeline holds it. Labels arrive as `tags`
+ * from a webhook and as `labels` when the PR was fetched for a comment
+ * command; both are read.
+ */
+export interface CustomAgentPullRequest {
+    title?: string;
+    body?: string;
+    head?: { ref?: string };
+    tags?: readonly string[];
+    labels?: ReadonlyArray<string | { name?: string }>;
+}
+
+/**
+ * The first pull-request condition (#2974) the PR does not meet, described
+ * for the skip record (`condition 1: title-or-description contains`), or
+ * undefined when every condition holds or the agent has none. The PR's own
+ * text is never echoed. `@kody -v` bypasses the conditions.
+ */
+export function customAgentPrConditionSkipReason(
+    agent: Pick<CustomAgentConfig, 'prConditions'>,
+    pullRequest: CustomAgentPullRequest | undefined,
+    onlySlug?: string,
+): string | undefined {
+    const conditions = agent.prConditions ?? [];
+    if (onlySlug || !conditions.length) {
+        return undefined;
+    }
+    const index = conditions.findIndex(
+        (condition) => !prConditionHolds(condition, pullRequest),
+    );
+    if (index < 0) {
+        return undefined;
+    }
+    const unmet = conditions[index];
+    return `condition ${index + 1}: ${unmet.field} ${unmet.operator}`;
+}
+
+/** Whether the PR meets one condition: one of its values matches. */
+export function prConditionHolds(
+    condition: CustomAgentPrCondition,
+    pullRequest: CustomAgentPullRequest | undefined,
+): boolean {
+    const values = (condition.values ?? [])
+        .map((value) => (typeof value === 'string' ? value.trim() : ''))
+        .filter(Boolean)
+        .map((value) => value.toLowerCase());
+    // A condition with no usable value restricts to nothing it can check:
+    // it is not met, so the agent stays off instead of running everywhere.
+    if (!values.length) {
+        return false;
+    }
+    if (condition.field === 'label') {
+        const labels = new Set(pullRequestLabels(pullRequest));
+        return values.some((value) => labels.has(value));
+    }
+    const texts = prConditionTexts(condition.field, pullRequest);
+    return texts.some((text) =>
+        values.some((value) =>
+            condition.operator === 'starts-with'
+                ? text.trimStart().startsWith(value)
+                : containsAtWordStart(text, value),
+        ),
+    );
+}
+
+/**
+ * Whether `value` occurs in `text` where a word starts: `pf` matches
+ * `pf-12`, `fix pf 12` and `(pf12)`, not `upfront`. A value that itself
+ * starts with punctuation or a space matches anywhere.
+ */
+function containsAtWordStart(text: string, value: string): boolean {
+    if (!isWordChar(value[0])) {
+        return text.includes(value);
+    }
+    for (
+        let at = text.indexOf(value);
+        at >= 0;
+        at = text.indexOf(value, at + 1)
+    ) {
+        if (at === 0 || !isWordChar(text[at - 1])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const isWordChar = (char: string | undefined) =>
+    !!char && /[\p{L}\p{N}_]/u.test(char);
+
+/**
+ * The PR's texts a field names, lower-cased; a branch without `refs/heads/`.
+ * The description is the author's: the summary Kody writes into it is
+ * dropped, or a condition could be met by generated text and flip with each
+ * review.
+ */
+function prConditionTexts(
+    field: CustomAgentPrCondition['field'],
+    pullRequest: CustomAgentPullRequest | undefined,
+): string[] {
+    const title = () => pullRequest?.title ?? '';
+    const description = () => withoutKodySummary(pullRequest?.body ?? '');
+    const branch = () =>
+        (pullRequest?.head?.ref ?? '').replace(/^refs\/heads\//, '');
+    const texts =
+        field === 'title'
+            ? [title()]
+            : field === 'description'
+              ? [description()]
+              : field === 'title-or-description'
+                ? [title(), description()]
+                : field === 'branch'
+                  ? [branch()]
+                  : [];
+    return texts.map((text) => text.toLowerCase());
+}
+
+/** The PR's labels, trimmed and lower-cased, from `tags` and `labels`. */
+function pullRequestLabels(
+    pullRequest: CustomAgentPullRequest | undefined,
+): string[] {
+    const raw = [
+        ...(pullRequest?.tags ?? []),
+        ...(pullRequest?.labels ?? []).map((label) =>
+            typeof label === 'string' ? label : label?.name,
+        ),
+    ];
+    return raw
+        .filter((label): label is string => typeof label === 'string')
+        .map((label) => label.trim().toLowerCase())
+        .filter(Boolean);
 }
 
 /**

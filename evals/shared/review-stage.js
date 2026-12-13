@@ -564,7 +564,7 @@ async function changedFilesThroughStage(context, codeManagement) {
 // or a repository written for the eval. `head` is the ref content is read at.
 async function repositoryFor({ repo, prNumber, headRef, headSha, baseRef, baseSha, repoFiles, repoBase, baseFiles, lastReviewedFiles }) {
     if (repoFiles) {
-        const inline = await inlineMirror(repoFiles, { base: repoBase, baseFiles, lastReviewedFiles });
+        const inline = await inlineMirror(repoFiles, baseFiles ? { baseFiles, lastReviewedFiles } : { base: repoBase });
         return { cloneUrl: inline.cloneUrl, branch: inline.branch, baseBranch: inline.base, head: inline.branch, lastReviewed: inline.lastReviewed, prNumber: undefined, commit: false, cleanup: inline.cleanup };
     }
     const cloneUrl = await mirrorFor({ repo, prNumber, headSha, baseRef, baseSha });
@@ -775,4 +775,4 @@ async function reviewPullRequest({ pr, team = {}, route, permissionService, prev
     }
 }
 
-module.exports = { reviewPullRequest, prepareReview, teamContext, buildAgentReviewStage, observeTheLoop, observeTheReview, observedLoops, loopKey, teamStore, platform, repositoryFor, checkout };
+module.exports = { reviewPullRequest, prepareReview, teamContext, buildAgentReviewStage, observeTheLoop, observeTheReview, observedLoops, loopKey, teamStore, platform, checkout };

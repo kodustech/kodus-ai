@@ -7,7 +7,6 @@ import { ConfigService } from '@nestjs/config';
 import { Sandbox } from 'e2b';
 import { Connection, createConnection } from 'mongoose';
 import pino from 'pino';
-import { SandboxLeaseReaperService } from '@libs/sandbox/infrastructure/services/sandbox-lease-reaper.service';
 import { GraphJobSandbox } from '@libs/code-review/workflow/graph-job-sandbox';
 import { AstGraphBuildJobProcessor } from '@libs/code-review/workflow/ast-graph-build-job.processor';
 import { AstGraphIncrementalJobProcessor } from '@libs/code-review/workflow/ast-graph-incremental-job.processor';
@@ -125,6 +124,8 @@ const repositoryId = randomUUID();
             indexer as never,
             repo as never,
             acquisitions,
+            // A build that saw no merge meanwhile queues nothing.
+            { enqueue: jest.fn() } as never,
         );
         return {
             prKey: `${organizationId}:${repositoryId}:graph:${jobId}`,
@@ -174,38 +175,12 @@ const repositoryId = randomUUID();
                     run: async () => ({ stdout: 'old-checkout', exitCode: 0 }),
                 },
             });
-            const beforeRetry = Date.now();
             await run();
             await waitForSandboxRelease(async () => {
                 expect(await leases.findByPrKey(prKey)).toBeNull();
             });
-            const retired = await leases.findByPrKey(
-                `${organizationId}:retired:${abandonedId}`,
-            );
-            expect({
-                sandboxId: retired?.sandboxId,
-                state: retired?.state,
-                count: retired?.leaseCount,
-                expiry: retired?.expiresAt,
-            }).toEqual({
-                sandboxId: abandonedId,
-                state: 'READY',
-                count: 0,
-                expiry: retired?.killAt,
-            });
-            expect(retired.killAt.getTime()).toBeGreaterThanOrEqual(
-                beforeRetry,
-            );
-            expect(retired.killAt.getTime()).toBeLessThanOrEqual(Date.now());
-            const reaper = new SandboxLeaseReaperService(
-                leases,
-                {
-                    acquire: async () => ({ release: async () => {} }),
-                    release: async () => {},
-                } as never,
-                new ConfigService({ API_E2B_KEY: 'test-key' }),
-            );
-            await reaper.killIdleSandboxes();
+            // Retirement kills the abandoned checkout at once, leaving no
+            // retired lease for the idle-kill cron.
             expect(Sandbox.kill).toHaveBeenCalledWith(abandonedId, {
                 apiKey: 'test-key',
             });

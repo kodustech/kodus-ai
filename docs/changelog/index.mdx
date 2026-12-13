@@ -71,6 +71,24 @@ rss: true
 
     <div className="kodus-changelog-release">
         <div className="kodus-changelog-meta">
+            <span className="kodus-changelog-date">December 7, 2026</span>
+        </div>
+
+        <div className="kodus-changelog-content">
+            <div className="kodus-changelog-section">
+                <div role="heading" aria-level="2" className="kodus-changelog-section-label">Bug fixes</div>
+
+                <div className="kodus-changelog-fix-list">
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-ai-engine filter-cli">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Suggestion control:</strong> removed <code className="kodus-changelog-code">groupingMode</code>, <code className="kodus-changelog-code">limitationType</code>, <code className="kodus-changelog-code">maxSuggestions</code> and <code className="kodus-changelog-code">severityLimits</code> from the CLI, the config file schema and the API responses. No review has applied them since March 2026, so a team that set a limit believed it had one. Configs and older CLI versions that still send them keep working: the keys are ignored and dropped on the next save. The severity threshold is unchanged.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div className="kodus-changelog-release">
+        <div className="kodus-changelog-meta">
             <span className="kodus-changelog-date">November 24, 2026</span>
         </div>
 
@@ -830,7 +848,7 @@ rss: true
                         <li>Old links redirect to the new pages.</li>
                     </ul>
 
-                    <p className="kodus-changelog-copy"><strong>Important:</strong> suggestion grouping and per-severity suggestion limits no longer have a UI. The keys still exist under <code className="kodus-changelog-code">suggestionControl</code> and are still applied, but they can now only be changed through <code className="kodus-changelog-code">kodus-config.yml</code>. If your team uses either of them, make sure the file defines the values you expect.</p>
+                    <p className="kodus-changelog-copy"><strong>Important:</strong> suggestion grouping and per-severity suggestion limits no longer have a UI. <strong>Correction:</strong> an earlier version of this note said they were still applied. They are not: grouping and quantity limits under <code className="kodus-changelog-code">suggestionControl</code> have had no effect on reviews since March 2026, whether set in the UI, the CLI or <code className="kodus-changelog-code">kodus-config.yml</code>. Only the severity threshold, and whether it applies to Kody Rules, filters suggestions.</p>
 
                     <div role="heading" aria-level="4" className="kodus-changelog-title">What to check in your workspace after the update</div>
                     <ul className="kodus-changelog-list">
@@ -2303,6 +2321,10 @@ rss: true
 </div>
 
 <div className="kodus-changelog-rss-source" aria-hidden="true">
+    <Update label="December 7, 2026 - Suggestion control" tags={["AI Engine", "CLI"]}>
+        Removed `groupingMode`, `limitationType`, `maxSuggestions` and `severityLimits` from the CLI, the config file schema and the API responses. No review has applied them since March 2026, so a team that set a limit believed it had one. Configs and older CLI versions that still send them keep working: the keys are ignored and dropped on the next save. The severity threshold is unchanged.
+    </Update>
+
     <Update label="November 24, 2026 - See what each specialist agent did during a Heavy review" tags={["AI Engine", "UX & Interface"]}>
         In Heavy mode, Kody runs specialist agents in parallel with the general code review. Until now, you could only see the final review results, without knowing how each agent contributed.
 
@@ -2980,7 +3002,7 @@ rss: true
 
         Old links redirect to the new pages.
 
-        Important: suggestion grouping and per-severity suggestion limits no longer have a UI. The keys still exist under `suggestionControl` and are still applied, but they can now only be changed through `kodus-config.yml`. If your team uses either of them, make sure the file defines the values you expect.
+        Important: suggestion grouping and per-severity suggestion limits no longer have a UI. Correction: an earlier version of this note said they were still applied. They are not: grouping and quantity limits under `suggestionControl` have had no effect on reviews since March 2026, whether set in the UI, the CLI or `kodus-config.yml`. Only the severity threshold, and whether it applies to Kody Rules, filters suggestions.
 
         What to check in your workspace after the update:
 

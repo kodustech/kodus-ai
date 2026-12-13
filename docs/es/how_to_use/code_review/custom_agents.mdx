@@ -135,7 +135,7 @@ Los globs se comparan con la ruta desde la raíz del repositorio, en todos los n
 | `package.json`, `apps/web/package.json`, `**/Dockerfile`, `infra/**/*.tf` | Sí |
 | `**`, `**/*`, `**/*.ts`, `*.{ts,tsx}`, `src/**`, `apps/web/*` | No |
 
-Si una ruta de secretos coincide con los archivos ignorados del repositorio, un glob del agente no puede volver a incluirla. Configura **Ignored files** para excluir todas las rutas que contienen secretos. Las plantillas como `.env.example` no son archivos de secretos.
+Los archivos de secretos (`.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*` y otras claves SSH) nunca se muestran a un agente, y un glob que los nombra no cambia eso. Las plantillas como `.env.example` no son archivos de secretos.
 
 Un pull request cuyos archivos cambiados están todos ignorados sigue siendo revisado por un agente que nombra alguno de ellos, y solo por él: la revisión de Kody no tiene nada que mirar.
 

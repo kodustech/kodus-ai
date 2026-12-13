@@ -548,6 +548,7 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
             expect(peak).toBe(4);
             expect(judge).toHaveBeenCalledTimes(5);
             expect(out.suggestions).toHaveLength(0);
+            expect(out.evidenceSkipped).toBe(11);
             expect(
                 out.warnings?.filter((w) => w.kind === 'KODY_RULES_PARTIAL'),
             ).toEqual([
@@ -694,11 +695,9 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         },
     );
 
-    // Issue #1313 Fase 1b: this execute() override bypasses super.execute
-    // (see class docstring), so the base provider's loopParams-forwarding
-    // pattern for previousDecisions never applies here — this is the ONLY
-    // place that can thread it into the sharded judge.
-    it('forwards input.previousDecisions to judgeKodyRulesSharded (issue #1313)', async () => {
+    // The repeat check at the end of the review owns repeats and reversals
+    // against the whole history; the shards no longer read it.
+    it('does not send prior-round decisions to the sharded judge', async () => {
         const { provider } = makeProvider([{ violations: [] }]);
         const previousDecisions = [
             {
@@ -727,7 +726,7 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         );
         const lastCall =
             mockJudge.mock.calls[mockJudge.mock.calls.length - 1][0];
-        expect(lastCall.previousDecisions).toBe(previousDecisions);
+        expect(lastCall).not.toHaveProperty('previousDecisions');
     });
 
     // #2509: the provider's mechanical-atom filter reads the review unit, not the
@@ -914,6 +913,31 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         const call = mockRunStructuredReviewCall.mock.calls[0][0];
         expect(call.user).toContain('Respond in');
         expect(call.user.toLowerCase()).toContain('portuguese');
+    });
+
+    // #2831 review: a cancelled review stops its shard calls, including the
+    // rate-limit windows they wait.
+    it("hands the review's cancellation to the shard call", async () => {
+        const { provider } = makeProvider([{ violations: [] }]);
+        const review = new AbortController();
+        await provider.execute(
+            input({
+                parentSignal: review.signal,
+                kodyRules: [
+                    {
+                        uuid: 'no-any',
+                        title: 'no any',
+                        rule: 'do not use any',
+                        status: 'active',
+                        severity: 'high',
+                        path: '**/*.ts',
+                    },
+                ],
+            }) as any,
+        );
+        expect(mockRunStructuredReviewCall.mock.calls[0][0].signal).toBe(
+            review.signal,
+        );
     });
 
     it('does NOT add a language instruction when languageResultPrompt is absent (no regression)', async () => {
@@ -1167,6 +1191,8 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
 
         // Survived: the second shard's finding shipped, no throw.
         expect(out.suggestions.length).toBeGreaterThanOrEqual(1);
+        // A retry of this commit must not reuse these rules (#2412).
+        expect(out).toMatchObject({ shardsRun: 2, shardsErrored: 1 });
 
         // Observable: exactly one PARTIAL-degrade warn carrying the shard
         // accounting so it's alertable per-execution (not buried in the info
@@ -1240,9 +1266,9 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
             'Kody Rules could not be evaluated: all 12 rule check(s) failed to run. Your Kody Rules were not applied to this PR.',
         );
 
-        // The four shards already in flight (concurrency 4) fail; the other
-        // eight are skipped instead of called.
-        expect(mockRunStructuredReviewCall).toHaveBeenCalledTimes(4);
+        // The leader fails, then the sibling it handed the lead to: two refusals
+        // in a row, and the other ten are skipped instead of called.
+        expect(mockRunStructuredReviewCall).toHaveBeenCalledTimes(2);
         const refusals = warnSpy.mock.calls.filter(
             (c) =>
                 (c[0] as any)?.message ===
@@ -1302,6 +1328,11 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         expect(
             (out.warnings ?? []).some((w) => w.kind === 'KODY_RULES_PARTIAL'),
         ).toBe(false);
+        expect(out).toMatchObject({
+            shardsRun: 1,
+            shardsErrored: 0,
+            evidenceSkipped: 0,
+        });
     });
 });
 
@@ -1692,20 +1723,67 @@ describe('KodyRulesAgentProvider — LLM.run request assembly (runJudge)', () =>
         expect(call.byokConfig).toBeUndefined();
     });
 
-    it('declares the shard head as a shared prompt-cache prefix', async () => {
+    it("declares the shard's prefixes for the prompt cache", async () => {
         const runJudge = await captureRunJudge('anthropic');
         mockRunStructuredReviewCall.mockResolvedValueOnce({ violations: [] });
-        await invoke(runJudge, { user: 'HEAD\nTAIL', cachePrefix: 'HEAD\n' });
+        await invoke(runJudge, {
+            user: 'RULES\nHEAD\nTAIL',
+            cachePrefixes: ['RULES\n', 'RULES\nHEAD\n'],
+        });
         const call = mockRunStructuredReviewCall.mock.calls[0][0];
-        expect(call.promptCache).toEqual({ userPrefix: 'HEAD\n' });
+        expect(call.promptCache).toEqual({
+            userPrefixes: ['RULES\n', 'RULES\nHEAD\n'],
+        });
     });
 
-    it('declares nothing for a shard that shares no head', async () => {
+    it('declares nothing for a shard with nothing to mark', async () => {
         const runJudge = await captureRunJudge('anthropic');
         mockRunStructuredReviewCall.mockResolvedValueOnce({ violations: [] });
-        await invoke(runJudge);
+        await invoke(runJudge, { cachePrefixes: [] });
         const call = mockRunStructuredReviewCall.mock.calls[0][0];
         expect(call.promptCache).toBeUndefined();
+    });
+
+    it("tells the judge the model answered before it checks the findings' evidence", async () => {
+        const provider = makeBoundaryProvider('anthropic');
+        let runJudge: CapturedRunJudge | undefined;
+        mockJudge.mockImplementationOnce(async (args: any) => {
+            runJudge = args.runJudge;
+            return { violations: [], shardsRun: 1, shardsErrored: 0 };
+        });
+        await provider.execute(boundaryInput() as any);
+        const order: string[] = [];
+        jest.spyOn((provider as any).shardLogger, 'log').mockImplementation(
+            (entry: any) => {
+                if (/withheld without verified evidence/.test(entry.message))
+                    order.push('evidence');
+            },
+        );
+        mockRunStructuredReviewCall.mockResolvedValueOnce({
+            violations: [
+                {
+                    ruleId: 1,
+                    needsRepositoryEvidence: true,
+                    relevantLinesStart: 1,
+                    relevantLinesEnd: 1,
+                    suggestionContent: 'defined nowhere',
+                },
+            ],
+        });
+        await invoke(runJudge!, {
+            ruleUnits: [{ uuid: RULE_UUID, rule: 'r' }],
+            onAnswered: () => order.push('answered'),
+        });
+        expect(order).toEqual(['answered', 'evidence']);
+    });
+
+    it('does not tell the judge the model answered when the call failed: nothing was cached', async () => {
+        const runJudge = await captureRunJudge('anthropic');
+        const boom = new Error('boom');
+        mockRunStructuredReviewCall.mockRejectedValueOnce(boom);
+        const onAnswered = jest.fn();
+        await expect(invoke(runJudge, { onAnswered })).rejects.toBe(boom);
+        expect(onAnswered).not.toHaveBeenCalled();
     });
 
     it('logs how the shards were grouped for the prompt cache, with the org and PR', async () => {
@@ -1718,6 +1796,10 @@ describe('KodyRulesAgentProvider — LLM.run request assembly (runJudge)', () =>
             siblings: 3,
             siblingsAfterLeader: 2,
             siblingsEarly: 1,
+            idleWaits: 1,
+            idleWaitMs: 800,
+            leadersReleasedAtAnswer: 1,
+            leaderHandovers: 0,
         };
         mockJudge.mockImplementationOnce(async () => ({
             violations: [],
@@ -1729,7 +1811,9 @@ describe('KodyRulesAgentProvider — LLM.run request assembly (runJudge)', () =>
         const entry = log.mock.calls
             .map((c: any[]) => c[0])
             .find((e: any) => /prompt cache/.test(e.message));
-        expect(entry).toBeDefined();
+        expect(entry.message).toBe(
+            "[kody-rules-shard] prompt cache: 5 file shard(s) in 2 head group(s), 1 shared; 2 of 3 sibling(s) read their leader, 1 sent early; 1 wait(s), 800 ms; 1 leader(s) released at the model's answer",
+        );
         expect(entry.metadata).toMatchObject({
             organizationAndTeamData: {
                 organizationId: 'org-xyz',

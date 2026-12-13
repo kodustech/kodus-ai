@@ -334,6 +334,48 @@ describe('CustomAgentProvider — knowledge and tools', () => {
 
         const [loopParams] = runLoopMock.mock.calls[0];
         expect(loopParams.conventionGuides).toEqual([]);
+        expect(loopParams.conventionSpecs).toEqual([]);
+        expect(loopParams.specPullRequest).toBeUndefined();
+    });
+
+    it('hands its spec patterns, and the pull request a spec must belong to, to the loop (#2921)', async () => {
+        await provider().execute(
+            input({
+                knowledge: {
+                    ref: 'main',
+                    skills: [],
+                    docs: [],
+                    specs: ['openspec/changes/**'],
+                    warnings: [],
+                },
+                knowledgeReader: reader,
+                prTitle: 'Refunds',
+                prBody: 'Implements openspec/changes/add-refunds.',
+                // A sandbox: without one there is no readFile, and the
+                // prompt leaves specs out.
+                remoteCommands: { exec: jest.fn() },
+                specPullRequestFiles: [
+                    'openspec/changes/add-refunds/specs/refunds/spec.md',
+                    'src/refunds/refunds.controller.ts',
+                ],
+            }),
+        );
+
+        const [loopParams] = runLoopMock.mock.calls[0];
+        expect(loopParams.conventionSpecs).toEqual(['openspec/changes/**']);
+        expect(loopParams.specPullRequest).toEqual({
+            files: [
+                'openspec/changes/add-refunds/specs/refunds/spec.md',
+                'src/refunds/refunds.controller.ts',
+            ],
+            text: 'Refunds\n\nImplements openspec/changes/add-refunds.',
+        });
+        expect(loopParams.systemPrompt).toContain('openspec/changes/**');
+        // Out of the agent's scope, but named so it can open it.
+        expect(loopParams.systemPrompt).toContain(
+            '      - openspec/changes/add-refunds/specs/refunds/spec.md',
+        );
+        expect(loopParams.laneFocus).toContain('Specs: openspec/changes/**');
     });
 
     it('offers astGrep, its read-only MCP tools and runCli, and closes MCP after the run', async () => {

@@ -167,7 +167,6 @@ describe('toRecord', () => {
         );
 
         expect(record).toEqual({
-            commentScope: 'inline',
             suggestionId: 'sug-1',
             relevantFile: 'src/foo.ts',
             relevantLinesStart: 10,
@@ -211,7 +210,6 @@ describe('toRecordFromPrLevel (issue #1313 Fase 1b)', () => {
         const record = toRecordFromPrLevel(makePrLevelSuggestion());
 
         expect(record).toEqual({
-            commentScope: 'pull_request',
             suggestionId: expect.stringMatching(/^pr-/),
             suggestionContent: 'Split this into two migrations.',
             label: 'bug',

@@ -384,13 +384,6 @@ export async function toggleApprovalAction(
             return;
         }
         const state = enabled ? 'enabled' : 'disabled';
-        if (centralized?.prUrl) {
-            cliInfo(
-                `Change to ${policyId} at ${describeScope(scope)} is pending. It will be ${state} when the configuration pull request merges.`,
-            );
-            cliInfo(`Pull request: ${centralized.prUrl}`);
-            return;
-        }
         cliInfo(
             changed === true
                 ? `${policyId} ${state} at ${describeScope(scope)}.`
@@ -398,6 +391,9 @@ export async function toggleApprovalAction(
                   ? `${policyId} already ${state} at ${describeScope(scope)}.`
                   : `Change to ${policyId} could not be confirmed at ${describeScope(scope)}.`,
         );
+        if (result.centralized?.prUrl) {
+            cliInfo(`Pull request: ${result.centralized.prUrl}`);
+        }
     } catch (error) {
         fail(error);
     }

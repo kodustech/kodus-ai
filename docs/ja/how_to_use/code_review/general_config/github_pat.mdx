@@ -77,7 +77,7 @@ Kody が自動コードレビューを実行できるようにするには、Git
 トークンで GitHub Enterprise Server に接続するには、Cloud のワークスペースにこのベータ機能へのアクセスが必要です。セルフホストの Kodus では `BETA_FEATURES=true` を設定してください。
 
 1. GitHub Enterprise Server インスタンスでトークンを作成します。
-2. **Github** のトークンダイアログで **Self-hosted** をオンにし、**GitHub Enterprise URL**（例：`https://github.your-company.com`）を入力します。`https://` URL を使い、トークンを入力する前にインスタンスの TLS 証明書を確認してください。
+2. **Github** のトークンダイアログで **Self-hosted** をオンにし、**GitHub Enterprise URL**（例：`https://github.your-company.com`）を入力します。`http://` または `https://` で始まっている必要があります。
 3. トークンを貼り付け、**Validate and save** をクリックします。
 
 Kodus は `<GitHub Enterprise URL>/api/v3` でインスタンスの API を呼び出します。トークンまたは URL が正しくない場合、ダイアログに **Invalid Token or GitHub Enterprise URL** と表示されます。

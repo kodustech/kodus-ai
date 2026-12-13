@@ -283,6 +283,11 @@ export const SKIP_REASONS: Array<{ prefix: string } & SkipReason> = [
         kind: 'settings',
         label: 'rebase without changes',
     },
+    {
+        prefix: 'Rebase Only Removed Changes',
+        kind: 'settings',
+        label: 'rebase only removed changes',
+    },
     { prefix: 'PR is Closed', kind: 'settings', label: 'closed' },
     { prefix: 'PR is Locked', kind: 'settings', label: 'locked' },
     {
@@ -388,8 +393,8 @@ export const SKIP_REASONS: Array<{ prefix: string } & SkipReason> = [
     {
         prefix: 'Custom agents are in beta',
         kind: 'command',
-        label: 'custom agents need BETA_FEATURES=true',
-        fix: 'Set BETA_FEATURES=true on api and worker and restart them.',
+        label: 'custom agents need BETA_FEATURES=true or ALPHA_FEATURES=true',
+        fix: 'Set BETA_FEATURES=true (or ALPHA_FEATURES=true) on api and worker and restart them.',
     },
     {
         prefix: "Custom agents are not on this organization's plan",
@@ -530,7 +535,6 @@ export function recentReviewsCheck(deps: ReviewRunsDeps): DoctorCheck {
                 }
 
                 const failures = errors.length + failedSkips.length;
-                const degraded = isDegraded(failures, attempted);
                 const topCause = () => {
                     const causes = [
                         ...errors.map((r) => ({
@@ -563,7 +567,9 @@ export function recentReviewsCheck(deps: ReviewRunsDeps): DoctorCheck {
                     );
                     results.push({
                         check: 'reviews.failed',
-                        status: degraded ? 'warn' : 'info',
+                        status: isDegraded(errors.length, attempted)
+                            ? 'warn'
+                            : 'info',
                         scope,
                         title: `${errors.length} of ${attempted} reviews in the last ${RECENT_DAYS} days failed.`,
                         impact: 'Those pull requests got no review.',
@@ -579,7 +585,9 @@ export function recentReviewsCheck(deps: ReviewRunsDeps): DoctorCheck {
                     )!.reason;
                     results.push({
                         check: 'reviews.not_run',
-                        status: degraded ? 'warn' : 'info',
+                        status: isDegraded(failedSkips.length, attempted)
+                            ? 'warn'
+                            : 'info',
                         scope,
                         title: `${failedSkips.length} of ${attempted} pull requests in the last ${RECENT_DAYS} days were not reviewed (${breakdown(failedSkips.map((s) => s.reason.label))}).`,
                         impact: 'Those pull requests got no review, although nothing in the settings asked for that.',

@@ -85,7 +85,7 @@ try {
     process.exit(2);
 }
 const { selectCases } = require('./case-selection');
-const { assertCompleteRuleReview, assertRepeatCheckMeasured } = require('./measurement');
+const { assertCompleteRuleReview } = require('./measurement');
 const { evalQuestion } = require('../shared/eval-result');
 const { countTokens, tokensUsed } = require('../shared/eval-kit');
 const {
@@ -292,8 +292,7 @@ function failRepeatCheckCalls() {
     LLM.run = async (params, ...rest) => {
         const fault = repeatFaults.getStore();
         if (fault && params?.runName === 'code-review-repeat-check') {
-            fault.fired = true;
-            if (fault.kind === 'timeout') {
+            if (fault === 'timeout') {
                 throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'AbortError' });
             }
             throw new Error('No object generated: could not parse the response.');
@@ -359,13 +358,12 @@ async function once(c, judgeKey) {
     const counter = { calls: 0, failed: 0 };
     const { route, permissionService } = orgRoute();
     const checks = [];
-    const fault = c.repeatCheckFault ? { kind: c.repeatCheckFault, fired: false } : undefined;
     // The PR through production's review (evals/shared/review-stage.js):
     // the changed files, the earlier decisions loaded from the PR's decision
     // store, both agents, the anchoring, the repeat drop, dedup, severity, the
     // formatter, and what the stage hands to posting.
     const t0 = Date.now();
-    const review = await repeatFaults.run(fault, () => repeatChecks.run(checks, () =>
+    const review = await repeatFaults.run(c.repeatCheckFault, () => repeatChecks.run(checks, () =>
         reviewPullRequest({
             pr: prOf(c),
             team: teamOf(c),
@@ -397,7 +395,15 @@ async function once(c, judgeKey) {
         }
         for (const out of review.ruleReviews) assertCompleteRuleReview(out.warnings);
     }
-    assertRepeatCheckMeasured(checks, fault);
+    if (!c.repeatCheckFault && checks.some((r) => r.model === 'failed')) {
+        throw new Error('INFRA: the repeat check call failed');
+    }
+    // A faulted case measures the no-verdict path only when a failed check
+    // judged something: with no check (the finder raised nothing to compare)
+    // or a check that did not take the fault, it passes without measuring.
+    if (c.repeatCheckFault && !checks.some((r) => r.model === 'failed')) {
+        throw new Error('INFRA: not measured, the injected repeat-check fault never reached a check');
+    }
 
     // What reaches the PR: each comment the stage hands to posting, at its
     // place and at every place listed under "Also found in" (same text: it can

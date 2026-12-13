@@ -211,7 +211,7 @@ Compartilhe com sua equipe as [instruções de instalação do CLI](/pt-BR/how_t
 
 <AccordionGroup>
   <Accordion title="Erro de Segurança: A URL da API deve usar o protocolo HTTPS">
-    O CLI encerra antes de chamar a API se a URL configurada for inválida ou usar HTTP fora de `localhost` e `127.0.0.1`. Configure uma URL HTTPS com um certificado confiável ou use `http://localhost:<port>` no desenvolvimento local.
+    O CLI exige HTTPS para todas as URLs que não sejam localhost. Ele então volta para o padrão `https://api.kodus.io`, então leia a mensagem antes de autenticar. Verifique se a sua instância self-hosted tem um certificado TLS válido. Se estiver testando localmente, use `http://localhost:<port>`.
   </Accordion>
 
   <Accordion title="Conexão recusada ou timeout">

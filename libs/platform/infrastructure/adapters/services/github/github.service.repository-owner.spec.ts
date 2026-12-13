@@ -19,6 +19,17 @@ jest.mock('@libs/mcp-server/services/mcp-manager.service', () => ({
  * repository and fall back to the recorded account only when the repository
  * does not carry one.
  */
+
+// The private per-repository read the owner-wide listing fans out to.
+const prMessagesOf = (service: unknown) =>
+    service as {
+        getAllPrMessages: (
+            octokit: unknown,
+            owner: string,
+            repo: string,
+        ) => Promise<unknown[]>;
+    };
+
 describe('GithubService addresses a repository by its own owner', () => {
     const organizationAndTeamData = {
         organizationId: 'org-1',
@@ -425,7 +436,10 @@ describe('GithubService addresses a repository by its own owner', () => {
         ).mockResolvedValue(repos);
         let inFlight = 0;
         let peak = 0;
-        jest.spyOn(service as any, 'getAllPrMessages').mockImplementation(
+        jest.spyOn(
+            prMessagesOf(service),
+            'getAllPrMessages',
+        ).mockImplementation(
             async (_octokit: any, _owner: string, repo: string) => {
                 inFlight += 1;
                 peak = Math.max(peak, inFlight);
@@ -466,7 +480,10 @@ describe('GithubService addresses a repository by its own owner', () => {
                 http_url: 'https://github.com/Novaorg01/web',
             },
         ]);
-        jest.spyOn(service as any, 'getAllPrMessages').mockImplementation(
+        jest.spyOn(
+            prMessagesOf(service),
+            'getAllPrMessages',
+        ).mockImplementation(
             async (_octokit: any, _owner: string, repo: string) => {
                 if (repo === 'api') {
                     throw Object.assign(new Error('secondary rate limit'), {
