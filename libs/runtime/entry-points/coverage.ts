@@ -97,14 +97,18 @@ export function requestMatchesEntryPoint(entryPointId: string, req: ObservedRequ
  * The entry point a probe really covered. The agent's label wins only when the
  * observer's log backs it on both sides; otherwise the first diff entry point
  * the log does back; otherwise 'unmapped', which settles nothing and leaves
- * the diff's entry points uncovered (partly tested, never success).
+ * the diff's entry points uncovered (partly tested, never success). When the
+ * PR's app crashed on every round, main's log alone backs it (QA 2026-12-13:
+ * GET /orders crashed the PR and the comment said no probe reached it).
  */
 export function coveredEntryPoint(
     label: string,
     entryPointIds: readonly string[],
     sides: { base: readonly ObservedRequest[]; pr: readonly ObservedRequest[] },
+    /** The PR's app crashed on every round (a proved app_crashed side): it logged nothing, so main's log alone backs the route. */
+    opts: { prCrashed?: boolean } = {},
 ): string {
-    const backed = (id: string) => sides.base.some((r) => requestMatchesEntryPoint(id, r)) && sides.pr.some((r) => requestMatchesEntryPoint(id, r));
+    const backed = (id: string) => sides.base.some((r) => requestMatchesEntryPoint(id, r)) && (opts.prCrashed || sides.pr.some((r) => requestMatchesEntryPoint(id, r)));
     if (entryPointIds.includes(label) && backed(label)) return label;
     return entryPointIds.find(backed) ?? 'unmapped';
 }

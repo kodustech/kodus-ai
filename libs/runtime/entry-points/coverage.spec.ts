@@ -77,6 +77,11 @@ describe('entry-point coverage from the observer log (S-32)', () => {
         expect(coveredEntryPoint('POST /orders', ids, { base: [], pr: sent('POST', '/orders') })).toBe('unmapped');
     });
 
+    it("takes main's log alone when the PR's app crashed on every round (QA 2026-12-13), never with no request on main", () => {
+        expect(coveredEntryPoint('POST /orders', ids, { base: sent('POST', '/orders'), pr: [] }, { prCrashed: true })).toBe('POST /orders');
+        expect(coveredEntryPoint('POST /orders', ids, { base: [], pr: [] }, { prCrashed: true })).toBe('unmapped');
+    });
+
     it('covers a diff route only when both sides logged the emulator path; unmapped when only one side did', () => {
         const emu = sent('POST', '/demo-project/us-central1/orders-api/stock-checks');
         const eids = ['POST /stock-checks'];
