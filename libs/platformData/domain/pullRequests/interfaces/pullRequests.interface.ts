@@ -348,6 +348,7 @@ export interface ISuggestionByPR {
 }
 
 export interface IDeliveredSuggestion {
+    prLevel?: boolean;
     id: string;
     deliveryStatus: DeliveryStatus;
     comment: {

@@ -166,6 +166,8 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: Partial<Repository>;
         prNumber: number;
         includeLabels?: boolean;
+        // Azure agent routing only. Approval snapshots must stay label-independent.
+        includeAgentLabels?: boolean;
     }): Promise<PullRequest | null>;
     getRepositories(params: {
         organizationAndTeamData: OrganizationAndTeamData;

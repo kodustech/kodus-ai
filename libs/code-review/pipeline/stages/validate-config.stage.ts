@@ -1,3 +1,4 @@
+import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { BasePipelineStage } from '@libs/core/infrastructure/pipeline/abstracts/base-stage.abstract';
 import { StageVisibility } from '@libs/core/infrastructure/pipeline/enums/stage-visibility.enum';
@@ -66,7 +67,10 @@ import {
     ultraTrioRefusalMessage,
     ULTRA_REFUSAL_NOT_POSTED,
 } from '@libs/ee/ultra-review/ultra-review-messages';
-import { unknownCustomAgentReply } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
+import {
+    customAgentCandidates,
+    unknownCustomAgentReply,
+} from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 import {
     CUSTOM_AGENTS_BETA_REQUIRED,
     CUSTOM_AGENTS_PLAN_REQUIRED,
@@ -244,6 +248,44 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                 });
             }
 
+            // Azure webhooks omit labels. Read them after plan and cadence
+            // checks, before risk routing and agent selection share this PR.
+            if (
+                context.platformType === PlatformType.AZURE_REPOS &&
+                context.origin !== 'cli' &&
+                !context.onlyCustomAgent &&
+                customAgentCandidates(
+                    context.codeReviewConfig.customAgents,
+                ).some((agent) =>
+                    agent.prConditions?.some(
+                        (condition) => condition.field === 'label',
+                    ),
+                )
+            ) {
+                const { organizationId, teamId, integrationId } =
+                    context.organizationAndTeamData;
+                const labels = await this.readAzureLabels({
+                    organizationAndTeamData: {
+                        organizationId,
+                        teamId,
+                        integrationId,
+                    },
+                    repository: {
+                        id: context.repository.id,
+                        name: context.repository.name,
+                        fullName: context.repository.fullName,
+                    },
+                    prNumber: context.pullRequest.number,
+                });
+                context = this.updateContext(context, (draft) => {
+                    draft.pullRequest.tags = labels;
+                    draft.pullRequest.labelsUnavailable = labels === undefined;
+                    // A command snapshot can carry stale labels as well as tags.
+                    if ('labels' in draft.pullRequest)
+                        delete draft.pullRequest.labels;
+                });
+            }
+
             return this.updateContext(context, (draft) => {
                 draft.automaticReviewStatus =
                     cadenceResult.automaticReviewStatus;
@@ -267,6 +309,37 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                 };
             });
         }
+    }
+
+    private async readAzureLabels(
+        request: Parameters<CodeManagementService['getPullRequest']>[0],
+    ): Promise<string[] | undefined> {
+        let providerUnavailable = false;
+        // Retry one missing snapshot. A successful empty list is definitive.
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const live = await this.codeManagementService.getPullRequest({
+                    ...request,
+                    includeAgentLabels: true,
+                });
+                if (Array.isArray(live?.labels)) return live.labels;
+            } catch (error) {
+                // The executor continues with the pre-stage context on throw.
+                // Exhaust the local retry and preserve model and credit gates.
+                providerUnavailable ||= error instanceof AzureLabelReadError;
+            }
+        }
+        this.logger.warn({
+            message:
+                'Azure labels unavailable after retry. Skipping label-dependent agents.',
+            context: this.stageName,
+            metadata: {
+                prNumber: request.prNumber,
+                repositoryId: request.repository.id,
+                providerUnavailable,
+            },
+        });
+        return undefined;
     }
 
     /** Re-resolve after shared risk; the same plan and credit gates still apply. */

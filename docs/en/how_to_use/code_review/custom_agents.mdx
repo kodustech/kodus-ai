@@ -242,7 +242,7 @@ Each agent's comments carry its tag, so the pull request shows which agent said 
 
     - It is **off**. New agents start off. `@kody -v <name>` runs it anyway.
     - It is set to **When risk is found** and the pull request has no confirmed risk, or Risk assessment is off.
-    - It is set to **Pull requests that meet conditions** and the pull request doesn't meet one of them. Conditions are read when the review starts: after you change the title or a label, comment `@kody start-review`.
+    - It is set to **Pull requests that meet conditions** and the pull request doesn't meet one of them. If you edit the title, description or labels without pushing a new commit, comment `@kody start-review --force` to review the whole pull request again and recheck conditions. A plain `@kody start-review` can skip the review when there are no new changes.
     - No changed file matches its **Files** globs, or every match is in **Except**.
     - Its files are in the repository's ignored paths and its globs don't name them. Name the files explicitly (see [Files & knowledge](#files-&-knowledge)).
     - Its files were deleted in the pull request.

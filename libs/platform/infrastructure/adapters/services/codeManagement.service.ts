@@ -1193,6 +1193,8 @@ export class CodeManagementService implements ICodeManagementService {
             repository: Partial<Repository>;
             prNumber: number;
             includeLabels?: boolean;
+            // Azure agent routing only. Approval snapshots must stay label-independent.
+            includeAgentLabels?: boolean;
         },
         type?: PlatformType,
     ): Promise<PullRequest | null> {
@@ -1237,7 +1239,10 @@ export class CodeManagementService implements ICodeManagementService {
 
     async countReactions(
         params: {
+            signal?: AbortSignal;
             organizationAndTeamData: OrganizationAndTeamData;
+            prLevel?: boolean;
+            summaryIds?: (number | string)[];
             comments: any[];
             pr: any;
         },
@@ -1401,6 +1406,7 @@ export class CodeManagementService implements ICodeManagementService {
 
     async getAllCommentsInPullRequest(
         params: {
+            signal?: AbortSignal;
             organizationAndTeamData: OrganizationAndTeamData;
             repository: { name: string; id: string; fullName?: string };
             prNumber: number;

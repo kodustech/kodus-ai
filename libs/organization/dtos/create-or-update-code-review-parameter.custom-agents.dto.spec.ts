@@ -64,13 +64,13 @@ const failedConstraints = (
         ];
     });
 
-const prConditionErrors = async (condition: Record<string, unknown>) =>
+const prConditionErrors = async (prConditions: unknown) =>
     failedConstraints(
         await validate(
             plainToInstance(CreateOrUpdateCodeReviewParameterDto, {
                 organizationAndTeamData: { teamId: 'team-1' },
                 configValue: {
-                    customAgents: [agent({ prConditions: [condition] })],
+                    customAgents: [agent({ prConditions })],
                 },
             }),
             { whitelist: true, forbidNonWhitelisted: true },
@@ -78,6 +78,21 @@ const prConditionErrors = async (condition: Record<string, unknown>) =>
     );
 
 describe('CreateOrUpdateCodeReviewParameterDto — custom agents', () => {
+    it.each([
+        { input: null, message: 'prConditions must be an array.' },
+        {
+            input: Array(CUSTOM_AGENT_LIMITS.maxPrConditions + 1).fill({}),
+            message: 'prConditions must contain at most 10 conditions.',
+        },
+    ])('reports one list error for $message', async ({ input, message }) => {
+        expect(await prConditionErrors(input)).toEqual([
+            {
+                path: 'configValue.customAgents.0.prConditions',
+                constraints: { customAgentPrConditions: message },
+            },
+        ]);
+    });
+
     it('accepts an agent without a presentation mode', async () => {
         expect(await validateConfig({ customAgents: [agent()] })).toBe('[]');
     });
@@ -158,7 +173,7 @@ describe('CreateOrUpdateCodeReviewParameterDto — custom agents', () => {
             ],
         ];
         for (const [bad, path, problem] of cases) {
-            expect(await prConditionErrors(bad)).toEqual([
+            expect(await prConditionErrors([bad])).toEqual([
                 {
                     path: 'configValue.customAgents.0.prConditions',
                     constraints: { customAgentPrConditions: message },

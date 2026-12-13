@@ -4104,6 +4104,7 @@ export class ForgejoService implements Omit<
     }
 
     async getAllCommentsInPullRequest(params: {
+        signal?: AbortSignal;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string };
         prNumber: number;
@@ -4127,6 +4128,7 @@ export class ForgejoService implements Omit<
         try {
             const client = this.createForgejoClient(authDetail);
             const result = await issueGetComments({
+                ...(params.signal && { signal: params.signal }),
                 client,
                 path: {
                     owner: repoInfo.owner,
@@ -5390,6 +5392,8 @@ export class ForgejoService implements Omit<
     }
 
     async countReactions(params: {
+        signal?: AbortSignal;
+        prLevel?: boolean;
         organizationAndTeamData: OrganizationAndTeamData;
         comments: Array<{ id?: number; pull_request_review_id?: number }>;
         pr: {
@@ -5438,6 +5442,7 @@ export class ForgejoService implements Omit<
                             let result;
                             try {
                                 result = await issueGetCommentReactions({
+                                    ...(params.signal && { signal: params.signal }),
                                     client,
                                     path: {
                                         owner: repoInfo.owner,
@@ -5488,7 +5493,8 @@ export class ForgejoService implements Omit<
                                 }
                             }
 
-                            if (thumbsUp === 0 && thumbsDown === 0) {
+                            if (result?.error) return null;
+                            if (!params.prLevel && thumbsUp === 0 && thumbsDown === 0) {
                                 return null;
                             }
 

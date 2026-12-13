@@ -1,3 +1,11 @@
+import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
+import { PipelineExecutor } from '@libs/core/infrastructure/pipeline/services/pipeline-executor.service';
+import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
+import {
+    customAgentPrConditionSkipReason,
+    selectCustomAgents,
+} from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
+import { PlatformType } from '@libs/core/domain/enums';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ValidateConfigStage } from './validate-config.stage';
 import { prRiskDescriptionKey } from '@libs/code-review/domain/risk/risk-configuration';
@@ -141,6 +149,60 @@ describe('ValidateConfigStage — v2 routing', () => {
         }).compile();
 
         stage = module.get<ValidateConfigStage>(ValidateConfigStage);
+    });
+
+    it('keeps model routing and marks labels unavailable in the next stage after Azure retries', async () => {
+        mockOrganizationParametersService.findByKey.mockResolvedValue({
+            configValue: v2({
+                taskOverrides: { codeReview: 'm-B' },
+                defaultModelId: 'm-A',
+            }),
+        });
+        mockCodeManagementService.getPullRequest = jest
+            .fn()
+            .mockRejectedValue(new AzureLabelReadError());
+        const context = buildContext(undefined);
+        context.statusInfo = { status: AutomationStatus.IN_PROGRESS };
+        context.platformType = PlatformType.AZURE_REPOS;
+        context.codeReviewConfig.customAgents = [
+            {
+                id: 'triage',
+                name: 'Triage',
+                enabled: true,
+                prConditions: [
+                    { field: 'label', operator: 'is-one-of', values: ['bug'] },
+                ],
+            },
+        ] as any;
+        const next = jest.fn(async (ctx: CodeReviewPipelineContext) => ctx);
+        const result =
+            await new PipelineExecutor<CodeReviewPipelineContext>().execute(
+                context,
+                [
+                    stage,
+                    {
+                        stageName: 'Next',
+                        visibility: stage.visibility,
+                        execute: next,
+                    },
+                ],
+            );
+        expect(mockCodeManagementService.getPullRequest).toHaveBeenCalledTimes(
+            2,
+        );
+        expect(result.errors ?? []).toEqual([]);
+        expect(next).toHaveBeenCalledTimes(1);
+        const [received] = next.mock.calls[0];
+        expect(received.codeReviewConfig.resolvedModelSlot?.model).toBe(
+            'gpt-5-mini',
+        );
+        expect(received.pullRequest.labelsUnavailable).toBe(true);
+        expect(
+            customAgentPrConditionSkipReason(
+                received.codeReviewConfig.customAgents[0],
+                received.pullRequest,
+            ),
+        ).toBe('condition 1: label lookup unavailable');
     });
 
     it('routes the codeReview task to the taskOverride model (ciphertext preserved)', async () => {
@@ -1291,6 +1353,7 @@ describe('ValidateConfigStage — @kody -v naming no agent', () => {
 });
 
 describe('ValidateConfigStage — custom agents plan gate', () => {
+    let getPullRequest: jest.Mock;
     let stage: ValidateConfigStage;
     let createSingleIssueComment: jest.Mock;
     let validateOrganizationLicense: jest.Mock;
@@ -1360,6 +1423,7 @@ describe('ValidateConfigStage — custom agents plan gate', () => {
         }) as unknown as CodeReviewPipelineContext;
 
     beforeEach(async () => {
+        getPullRequest = jest.fn();
         createSingleIssueComment = jest.fn().mockResolvedValue({ id: 'c1' });
         validateOrganizationLicense = jest.fn();
         const module: TestingModule = await Test.createTestingModule({
@@ -1387,7 +1451,7 @@ describe('ValidateConfigStage — custom agents plan gate', () => {
                 },
                 {
                     provide: CodeManagementService,
-                    useValue: { createSingleIssueComment },
+                    useValue: { createSingleIssueComment, getPullRequest },
                 },
                 {
                     provide: LICENSE_SERVICE_TOKEN,
@@ -1430,6 +1494,113 @@ describe('ValidateConfigStage — custom agents plan gate', () => {
             message: "Custom agents are not on this organization's plan.",
         });
     });
+
+    it.each([
+        [null, { labels: ['bug'] }, ['bug'], undefined, 2],
+        [{ labels: [] }, null, [], 'condition 1: label is-one-of', 1],
+        [{}, null, undefined, 'condition 1: label lookup unavailable', 2],
+    ] as const)(
+        'distinguishes Azure response %j and retry %j',
+        async (first, second, tags, reason, calls) => {
+            validateOrganizationLicense.mockResolvedValue(TEAMS);
+            getPullRequest
+                .mockResolvedValueOnce(first)
+                .mockResolvedValueOnce(second);
+            const context = buildContext(undefined, [
+                {
+                    ...agent,
+                    prConditions: [
+                        {
+                            field: 'label',
+                            operator: 'is-one-of',
+                            values: ['bug'],
+                        },
+                    ],
+                },
+            ]);
+            const result = await stage.execute({
+                ...context,
+                platformType: PlatformType.AZURE_REPOS,
+                pullRequest: {
+                    ...context.pullRequest,
+                    tags: ['bug'],
+                    labels: ['bug'],
+                } as any,
+            });
+            expect(getPullRequest).toHaveBeenCalledTimes(calls);
+            expect(result.pullRequest.tags).toEqual(tags);
+            expect(
+                customAgentPrConditionSkipReason(
+                    result.codeReviewConfig.customAgents[0],
+                    result.pullRequest,
+                ),
+            ).toBe(reason);
+        },
+    );
+
+    it.each([
+        ['label', TEAMS, true],
+        ['title', TEAMS, false],
+        ['label', FREE, false],
+    ] as const)(
+        'Azure %s condition on %j requests labels only when needed',
+        async (field, license, needed) => {
+            validateOrganizationLicense.mockResolvedValue(license);
+            getPullRequest.mockResolvedValue({ labels: ['bug'] });
+            const context = buildContext(undefined, [
+                {
+                    ...agent,
+                    prConditions: [
+                        {
+                            field,
+                            operator:
+                                field === 'label' ? 'is-one-of' : 'contains',
+                            values: ['bug'],
+                        },
+                    ],
+                },
+            ]);
+            const lookup = jest.spyOn(stage as any, 'readAzureLabels');
+            const result = await stage.execute({
+                ...context,
+                pullRequest: {
+                    ...context.pullRequest,
+                    body: 'canary-private-body',
+                },
+                platformType: PlatformType.AZURE_REPOS,
+            });
+            if (needed) {
+                const identity = {
+                    organizationAndTeamData: {
+                        organizationId: 'org-1',
+                        teamId: 'team-1',
+                        integrationId: undefined,
+                    },
+                    repository: {
+                        id: 'repo-1',
+                        name: 'repo',
+                        fullName: undefined,
+                    },
+                    prNumber: 7,
+                };
+                expect(lookup.mock.calls).toStrictEqual([[identity]]);
+                expect(getPullRequest.mock.calls).toStrictEqual([
+                    [{ ...identity, includeAgentLabels: true }],
+                ]);
+                expect(result.pullRequest.tags).toEqual(['bug']);
+                expect(
+                    selectCustomAgents(
+                        result.codeReviewConfig.customAgents,
+                        undefined,
+                        undefined,
+                        result.pullRequest,
+                    ),
+                ).toHaveLength(1);
+            } else {
+                expect(getPullRequest).not.toHaveBeenCalled();
+            }
+        },
+    );
 
     it.each([
         ['Teams', TEAMS],
