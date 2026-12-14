@@ -71,6 +71,10 @@ export class ResetPasswordUseCase implements IUseCase {
                 // Another request used this link first.
                 throw new BadRequestException('Invalid or expired reset link');
             }
+            const userId = updated.uuid ?? decode.uuid;
+            if (userId) {
+                await this.authService.revokeSessions(userId);
+            }
             return { message: 'Password reset done' };
         } catch (error) {
             if (error instanceof BadRequestException) {

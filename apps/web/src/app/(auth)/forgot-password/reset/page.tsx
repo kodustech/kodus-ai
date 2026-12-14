@@ -11,6 +11,7 @@ import { Link } from "@components/ui/link";
 import { Page } from "@components/ui/page";
 import { toast } from "@components/ui/toaster/use-toast";
 import { zodResolver } from "@hookform/resolvers/zod";
+import { isAxiosError } from "axios";
 import { CheckIcon, Eye, EyeClosed, LogInIcon } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import { cn } from "src/core/utils/components";
@@ -78,10 +79,30 @@ function ResetPasswordForm() {
             await resetPassword(password, token);
             router.push("/forgot-password/reset/success");
         } catch (error) {
+            const status = isAxiosError(error)
+                ? error.response?.status
+                : undefined;
+            const responseMessage = isAxiosError(error)
+                ? String(error.response?.data?.message ?? "")
+                : "";
+            const linkExpired =
+                status === 401 ||
+                (status === 400 && /reset link/i.test(responseMessage));
+            if (linkExpired) {
+                toast({
+                    title: "Link expired",
+                    description:
+                        "This reset link is invalid or has already been used. Request a new one.",
+                    variant: "danger",
+                });
+                router.push("/forgot-password");
+                return;
+            }
+
             toast({
                 title: "Error",
                 description:
-                    "An error occurred while sending mail. Please try again.",
+                    "We could not reset your password. Please try again.",
                 variant: "danger",
             });
         }

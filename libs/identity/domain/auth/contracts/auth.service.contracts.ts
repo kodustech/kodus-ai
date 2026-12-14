@@ -30,6 +30,8 @@ export interface IAuthService {
     match(enteredPassword: string, hashedPassword: string): Promise<boolean>;
     createForgotPassToken(userId: string, email: string): Promise<string>;
     verifyForgotPassToken(token: string): Promise<any>;
+    /** Ends every session of the user: refresh tokens stop working. */
+    revokeSessions(userId: string): Promise<void>;
     verifyEmailToken(token: string): Promise<any>;
     createEmailToken(userId: string, email: string): Promise<string>;
     createHelpdeskToken(user: Partial<IUser>): Promise<string>;

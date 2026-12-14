@@ -30,7 +30,10 @@ describe('AuthService emailed link tokens', () => {
             } as any,
             jwt,
             {} as any,
-            { getLoginData: jest.fn().mockResolvedValue(user) } as any,
+            {
+                getLoginData: jest.fn().mockResolvedValue(user),
+                findOne: jest.fn().mockResolvedValue(user),
+            } as any,
             {} as any,
         );
 

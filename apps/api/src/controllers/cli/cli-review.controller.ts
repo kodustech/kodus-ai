@@ -50,7 +50,8 @@ import { validate } from 'class-validator';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
-import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { sessionMatchesUser } from '@libs/identity/domain/auth/session-claims';
+import { statusCanUseApp } from '@libs/identity/domain/user/user-status-access';
 import {
     AUTH_SERVICE_TOKEN,
     IAuthService,
@@ -399,13 +400,11 @@ export class CliReviewController {
                 email: payload.email,
             });
             if (
-                !user ||
-                user.role !== payload.role ||
-                user.status !== payload.status ||
-                user.status !== STATUS.ACTIVE
+                !sessionMatchesUser(payload, user, this.jwtConfig.secret) ||
+                !statusCanUseApp(user.status)
             ) {
                 throw new UnauthorizedException(
-                    'User account is inactive or removed',
+                    'This account cannot use this session. Sign in to the app to continue.',
                 );
             }
             const team = queryTeamId
@@ -562,11 +561,11 @@ export class CliReviewController {
             }
 
             if (
-                user.status !== payload.status ||
-                user.status !== STATUS.ACTIVE
+                !sessionMatchesUser(payload, user, this.jwtConfig.secret) ||
+                !statusCanUseApp(user.status)
             ) {
                 throw new UnauthorizedException(
-                    'User account is inactive or removed',
+                    'This account cannot use this session. Sign in to the app to continue.',
                 );
             }
 

@@ -65,6 +65,7 @@ const JWT_PAYLOAD = {
     status: STATUS.ACTIVE,
     organizationId: ORG_ID,
     sub: 'user-uuid-3333',
+    iat: Math.floor(Date.now() / 1000),
 };
 
 const VALID_JWT = 'valid.jwt.token';
@@ -432,7 +433,7 @@ describe('CliReviewController', () => {
                             BEARER_JWT,
                             TEAM_ID,
                         ),
-                    ).rejects.toThrow('User account is inactive or removed');
+                    ).rejects.toThrow('This account cannot use this session. Sign in to the app to continue.');
                     expect(mockEnqueueCliReview.execute).not.toHaveBeenCalled();
                 },
             );

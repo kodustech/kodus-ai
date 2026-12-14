@@ -12,6 +12,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
 import { createLogger } from '@libs/core/log/logger';
+import { statusCanSignIn } from '@libs/identity/domain/user/user-status-access';
 import { IAuthService } from '@libs/identity/domain/auth/contracts/auth.service.contracts';
 import {
     AUTH_REPOSITORY_TOKEN,
@@ -78,6 +79,8 @@ export class AuthService implements IAuthService {
         authProvider: AuthProvider,
         authDetails?: any,
     ): Promise<any> {
+        this.assertCanSignIn(userEntity);
+
         const teamMember = await this.teamMemberService.findOne({
             user: { uuid: userEntity?.uuid },
             organization: { uuid: userEntity?.organization?.uuid },
@@ -129,6 +132,19 @@ export class AuthService implements IAuthService {
             const userEntity = await this.userRepository.findOne({
                 uuid: payload.sub,
             });
+            this.assertCanSignIn(userEntity);
+            // A session opened before the password changed does not renew.
+            if (
+                payload.pwd !== undefined &&
+                !sameStamp(
+                    payload.pwd,
+                    passwordStamp(this.jwtConfig.secret, userEntity.password),
+                )
+            ) {
+                throw new UnauthorizedException(
+                    'Refresh token is invalid or has expired',
+                );
+            }
 
             const authDetails = refreshTokenAuth.authDetails;
 
@@ -154,6 +170,18 @@ export class AuthService implements IAuthService {
                 error,
             );
         }
+    }
+
+    // Pending accounts still sign in: the web sends them to confirm the email
+    // or to wait for approval. Deactivated or removed accounts do not.
+    private assertCanSignIn(user?: Partial<IUser>): void {
+        if (!user || !statusCanSignIn(user.status)) {
+            throw new UnauthorizedException('api.users.unauthorized');
+        }
+    }
+
+    async revokeSessions(userId: string): Promise<void> {
+        await this.authRepository.revokeAllForUser(userId);
     }
 
     async createForgotPassToken(uuid: string, email: string) {
@@ -303,11 +331,17 @@ export class AuthService implements IAuthService {
         teamMember?: Partial<TeamMemberEntity>,
     ): Promise<TokenResponse> {
         try {
+            const passwordHash =
+                user.password ??
+                (await this.userRepository.findOne({ uuid: user.uuid }))
+                    ?.password;
+
             const payload = {
                 email: user.email,
                 role: user.role,
                 teamRole: teamMember?.teamRole,
                 status: user.status,
+                pwd: passwordStamp(this.jwtConfig.secret, passwordHash),
                 sub: user.uuid,
                 organizationId: user.organization.uuid,
                 iss: 'kodus-orchestrator',

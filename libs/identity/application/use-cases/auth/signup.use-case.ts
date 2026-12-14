@@ -102,7 +102,10 @@ export class SignUpUseCase implements IUseCase {
         try {
             const userExists = await this.checkIfUserAlreadyExists(email);
             if (userExists) {
-                throw new DuplicateRecordException('User already exists');
+                throw new DuplicateRecordException(
+                    'User already exists',
+                    'DUPLICATE_USER_EMAIL',
+                );
             }
 
             const status =
