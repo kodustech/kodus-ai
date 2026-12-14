@@ -14,9 +14,9 @@ export type { RateLimitResult };
  * Service for rate limiting trial CLI reviews.
  *
  * The caller picks the fingerprint, so the per-fingerprint limit only keeps an
- * honest client to its quota. Every anonymous review also counts toward one
- * shared hourly ceiling, which bounds what the anonymous endpoints can spend
- * however many fingerprints (or source IPs) a caller uses.
+ * honest client to its quota. Every anonymous review also counts toward an
+ * hourly ceiling per API process, which bounds what the anonymous endpoints
+ * can spend however many fingerprints (or source IPs) a caller uses.
  */
 @Injectable()
 export class TrialRateLimiterService implements ITrialRateLimiterService {

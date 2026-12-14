@@ -1007,7 +1007,7 @@ export class CliReviewController {
      *
      * NOTE on abuse protection. The fingerprint check here is a soft
      * per-browser dedup: a caller can rotate the fingerprint. Two limits
-     * hold regardless: the shared hourly ceiling in TrialRateLimiterService
+     * hold regardless: the hourly ceiling per API process in TrialRateLimiterService
      * (every anonymous review counts) and the per-IP rate rule of the WAF
      * in front of the ALB (RateLimitAnonymousReviews in kodus-infra, which
      * covers this route and POST /cli/trial/review). We deliberately don't
