@@ -5,6 +5,7 @@ import { JWT } from "next-auth/jwt";
 import CredentialsProvider from "next-auth/providers/credentials";
 import GithubProvider from "next-auth/providers/github";
 import GitlabProvider from "next-auth/providers/gitlab";
+import type { TODO } from "src/core/types";
 import {
     FIRST_TOUCH_COOKIE,
     parseFirstTouchCookie,
@@ -14,8 +15,10 @@ import {
     loginOAuth,
     refreshAccessToken,
 } from "src/lib/auth/fetchers";
-import { AuthProviders, SIGNUP_INVITE_ONLY_ERROR_KEY } from "src/lib/auth/types";
-import type { TODO } from "src/core/types";
+import {
+    AuthProviders,
+    SIGNUP_INVITE_ONLY_ERROR_KEY,
+} from "src/lib/auth/types";
 
 import { isJwtExpired, parseJwt } from "../utils/helpers";
 
