@@ -384,10 +384,11 @@ export class TypeOrmRuntimeSettingsStore implements RuntimeSettingsStore, Runtim
     }
 
     async listAutomaticAcrossOrganizations(limit: number): Promise<AutomaticRepositoryRow[]> {
-        // Keep automatic Proof rows first. An on-request Proof can have an independently enabled suite.
+        // Reserve room for both sources even when either fills the entire scan budget.
+        if (limit <= 0) return [];
         const rows = await this.repos.find({ where: { mode: 'rules' }, order: { organizationId: 'ASC', repositoryId: 'ASC' }, take: limit });
         const result: AutomaticRepositoryRow[] = rows.map((m) => ({ organizationId: m.organizationId, repositoryId: m.repositoryId, updatedAt: new Date(m.updatedAt).toISOString() }));
-        if (result.length >= limit) return result;
+        // Match RuntimeSuiteCiTrigger.ciEnvironmentOf: only the oldest enabled primary runs CI per repository.
         const suites = await this.repos.createQueryBuilder('settings')
             .innerJoin(RuntimeEnvironmentModel, 'env', 'env.organizationId = settings.organizationId AND env.repositoryId = settings.repositoryId')
             .where('settings.mode = :mode AND env.suiteCi = TRUE', { mode: 'on_request' })
@@ -396,16 +397,16 @@ export class TypeOrmRuntimeSettingsStore implements RuntimeSettingsStore, Runtim
             .addSelect('settings.updatedAt', 'saved')
             .addSelect('env.uuid', 'id')
             .orderBy('settings.organizationId').addOrderBy('settings.repositoryId').addOrderBy('env.createdAt').addOrderBy('env.uuid')
-            .limit(limit - result.length)
+            .distinctOn(['settings.organizationId', 'settings.repositoryId'])
+            .limit(limit)
             .getRawMany<{ org: string; repo: string; saved: Date; id: string }>();
-        const seen = new Set<string>();
-        for (const row of suites) {
-            const key = JSON.stringify([row.org, row.repo]);
-            if (seen.has(key)) continue;
-            seen.add(key);
-            result.push({ organizationId: row.org, repositoryId: row.repo, updatedAt: new Date(row.saved).toISOString(), suiteOnlyEnvironmentId: row.id });
+        const selected: AutomaticRepositoryRow[] = [];
+        for (let i = 0; selected.length < limit && (i < result.length || i < suites.length); i++) {
+            if (result[i]) selected.push(result[i]);
+            const row = suites[i];
+            if (row && selected.length < limit) selected.push({ organizationId: row.org, repositoryId: row.repo, updatedAt: new Date(row.saved).toISOString(), suiteOnlyEnvironmentId: row.id });
         }
-        return result;
+        return selected;
     }
 
     async upsertRepository(organizationId: string, s: RuntimeRepositorySettingsRecord) {

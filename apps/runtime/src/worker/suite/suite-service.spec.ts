@@ -1,3 +1,5 @@
+import { suitePublishKey, type RuntimeSuitePublishRequested } from '@libs/runtime/run';
+import { SuitePublisher } from './suite-publisher';
 import { LIST_HOST_SHARD } from './spec-lister';
 import type { AcquireRequest, ExecRequest } from '@libs/runtime/environment';
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
@@ -37,7 +39,7 @@ const request = (over: Partial<RuntimeSuiteRequested> = {}): RuntimeSuiteRequest
 
 const cancelError = () => Object.assign(new Error('workflow cancelled'), { name: 'DBOSWorkflowCancelledError' });
 
-function world(over: { superseded?: boolean; cadenceMs?: number; lazySkipped?: string[]; recipe?: string | null; files?: Array<{ path: string; content: string }>; machineSize?: { memoryMb: number; cpus: number }; ready?: boolean; specs?: FakeSuiteWorld['specs']; main?: string[]; setupMissing?: boolean; publisher?: boolean; failEarlyPublish?: boolean; map?: any; maps?: InMemorySuiteCoverageMaps; baselines?: InMemorySuiteBaselines; diffSince?: SuiteServiceDeps['diffSince']; evidence?: InMemoryEvidenceStore; shots?: Record<string, Buffer>; shadow?: { shadows: InMemorySuiteShadows; selection: InMemorySuiteSelectionState; alerts?: unknown[] } } = {}) {
+function world(over: { superseded?: boolean; cadenceMs?: number; lazySkipped?: string[]; recipe?: string | null; files?: Array<{ path: string; content: string }>; machineSize?: { memoryMb: number; cpus: number }; ready?: boolean; specs?: FakeSuiteWorld['specs']; main?: string[]; setupMissing?: boolean; publisher?: boolean; map?: any; maps?: InMemorySuiteCoverageMaps; baselines?: InMemorySuiteBaselines; diffSince?: SuiteServiceDeps['diffSince']; evidence?: InMemoryEvidenceStore; shots?: Record<string, Buffer>; shadow?: { shadows: InMemorySuiteShadows; selection: InMemorySuiteSelectionState; alerts?: unknown[] } } = {}) {
     const published: string[] = [];
     const finishedStates: string[] = [];
     const clock = new SuiteClock();
@@ -84,13 +86,9 @@ function world(over: { superseded?: boolean; cadenceMs?: number; lazySkipped?: s
         clock,
         ...(over.diffSince ? { diffSince: over.diffSince } : {}),
         ...(over.maps ? { maps: over.maps } : over.map ? { maps: { newest: async () => over.map, record: async () => ({ stored: true }) } } : {}),
-        ...(over.publisher ? { publisher: { testsFailed: async () => {
-            published.push(`tests:${cell.starts.length}`);
-            if (over.failEarlyPublish) throw new Error('broker unavailable');
-            return true;
-        }, started: async (c) => void published.push(`started:${c.mode}`), finished: async (_c, r, s) => void (published.push(`finished:${r.status}:${s.cwd}`), 'state' in r && finishedStates.push(r.state)), cancelled: async () => void published.push('cancelled') } } : {}),
+        ...(over.publisher ? { publisher: { started: async (c) => void published.push(`started:${c.mode}`), finished: async (_c, r, s) => void (published.push(`finished:${r.status}:${s.cwd}`), 'state' in r && finishedStates.push(r.state)), cancelled: async () => void published.push('cancelled') } } : {}),
     };
-    return { service: new SuiteService(deps), finishedStates, clockNow: () => clock.now(), cell, runs, baselines, demand, tokens, baselineStarted, published };
+    return { deps, service: new SuiteService(deps), finishedStates, clockNow: () => clock.now(), cell, runs, baselines, demand, tokens, baselineStarted, published };
 }
 
 describe('running a suite as a workflow', () => {
@@ -337,10 +335,25 @@ describe('running a suite as a workflow', () => {
         const main = Array.from({ length: 6 }, (_, i) => `cypress/e2e/test-${i}.cy.ts`);
         const failure = { fail: 'already broken' as const };
         const specs = Object.fromEntries(main.map((path, i) => [path, i === 0 ? { pr: [failure, failure], main: [failure] } : {}]));
-        const w = world({ recipe: `${RECIPE}  ci_result: tests\n`, main, specs, publisher: true, failEarlyPublish });
-        const out = await w.service.run(request(), passthrough);
+        const w = world({ recipe: `${RECIPE}  ci_result: tests\n`, main, specs });
+        const sent: RuntimeSuitePublishRequested[] = [];
+        const finalAttempts: number[] = [];
+        const publisher = new SuitePublisher(w.runs, {
+            request: async (message) => {
+                if (message.check.status === 'completed') {
+                    finalAttempts.push(w.cell.starts.length);
+                    if (failEarlyPublish && finalAttempts.length === 1) throw new Error('broker unavailable');
+                }
+                sent.push(message);
+            },
+        });
+        const out = await new SuiteService({ ...w.deps, publisher }).run(request(), passthrough);
         expect(out).toMatchObject({ status: 'ran', state: 'failed' });
-        expect(w.published).toEqual(['started:ci', 'tests:1', ...(failEarlyPublish ? ['finished:ran:apps/dashboard'] : [])]);
+        expect(sent).toMatchObject([
+            { check: { status: 'in_progress' } },
+            { key: suitePublishKey('sr-1', 'final'), check: { status: 'completed', conclusion: 'failure' }, report: { state: 'failed' } },
+        ]);
+        expect(finalAttempts).toEqual(failEarlyPublish ? [1, w.cell.starts.length] : [1]);
         expect((await w.runs.get(ORG, 'sr-1'))?.classification?.tests[0].class).toBe('pre_existing');
         expect(w.cell.starts.length).toBeGreaterThan(1);
     });

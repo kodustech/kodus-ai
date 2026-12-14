@@ -197,6 +197,28 @@ const ORG_B = 'org-b';
             expect(await rows()).toHaveLength(0);
         });
 
+        it('reserves space for suite-only recovery and selects the same oldest enabled primary as normal CI', async () => {
+            const org = randomUUID();
+            const environments = new TypeOrmProductEnvironmentStore(source.getRepository(RuntimeEnvironmentModel));
+            for (const repositoryId of ['a', 'b', 'c']) {
+                await store().upsertRepository(org, { repositoryId, pilot: true, whoCanAsk: 'writers', mode: repositoryId === 'c' ? 'on_request' : 'rules' });
+            }
+            const create = async () => {
+                const e = await environments.create({ organizationId: org, teamId: 'a', repositoryId: 'c', repositoryName: 'acme/shop' });
+                await environments.updateSettings(org, e.environmentId, { suiteCi: true });
+                return e;
+            };
+            const first = await create();
+            const second = await create();
+            const rows = await store().listAutomaticAcrossOrganizations(2);
+            expect(rows).toHaveLength(2);
+            expect(rows[0].suiteOnlyEnvironmentId).toBeUndefined();
+            expect(rows[1]).toMatchObject({ organizationId: org, repositoryId: 'c', suiteOnlyEnvironmentId: first.environmentId });
+            await environments.updateSettings(org, first.environmentId, { suiteCi: false });
+            expect((await store().listAutomaticAcrossOrganizations(2))[1].suiteOnlyEnvironmentId).toBe(second.environmentId);
+            await environments.updateSettings(org, second.environmentId, { suiteCi: false });
+        });
+
         it('the reconciler reads only repositories in mode rules, of every org, with when their settings last changed', async () => {
             const org = `org-${randomUUID()}`;
             const other = `org-${randomUUID()}`;

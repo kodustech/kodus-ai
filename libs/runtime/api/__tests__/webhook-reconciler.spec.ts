@@ -164,6 +164,7 @@ describe('Lost-webhook reconciler', () => {
         await reconciler.tick(NOW);
         await reconciler.tick(NOW);
         expect(recovery.onPullRequest).toHaveBeenCalledTimes(1);
+        expect([...db.ledger.rows.values()]).toContainEqual(expect.objectContaining({ state: 'decided', outcome: 'suite_requested', attempts: 1 }));
         expect(execute).not.toHaveBeenCalled();
         expect(requested(db)).toHaveLength(0);
     });
@@ -185,6 +186,7 @@ describe('Lost-webhook reconciler', () => {
         const replicas = [replica(db, { recovery }), replica(db, { recovery })];
         await Promise.all(replicas.map((r) => r.reconciler.tick(NOW)));
         expect(recovery.onPullRequest).toHaveBeenCalledTimes(1);
+        expect([...db.ledger.rows.values()]).toContainEqual(expect.objectContaining({ state: 'decided', outcome: 'suite_requested', attempts: 1 }));
         expect(recovery.onPullRequest).toHaveBeenCalledWith(expect.objectContaining({ prNumber: 7, headSha: SHA }), undefined, { environmentId: 'env-1', headSha: SHA });
         for (const r of replicas) expect(r.execute).not.toHaveBeenCalled();
     });

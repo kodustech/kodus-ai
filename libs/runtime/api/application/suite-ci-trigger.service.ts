@@ -35,7 +35,7 @@ export class RuntimeSuiteCiTrigger {
                     ? await this.environments.get(ev.organizationId, environmentId)
                     : await this.environments.findByRepository(ev.organizationId, ev.repository.id)
                 : await this.ciEnvironmentOf(ev);
-            if (recovery && (environment?.environmentId !== recovery.environmentId || environment?.suiteCi !== true)) return { status: 'skipped', reason: 'disabled' };
+            if (recovery && (environment?.environmentId !== recovery.environmentId || environment.suiteCi !== true || environment.teamId !== ev.teamId || environment.repositoryName !== ev.repository.name)) return { status: 'skipped', reason: 'disabled' };
             if (!environment) return { status: 'skipped', reason: 'no_environment' };
             // The environment's own switch (Settings, e2e suite) wins; where it is not set the deployment's default decides.
             if (!asked && !(environment.suiteCi ?? this.config.suiteCi)) return { status: 'skipped', reason: 'disabled' };
@@ -54,7 +54,7 @@ export class RuntimeSuiteCiTrigger {
     private async ciEnvironmentOf(ev: RuntimePullRequestObserved) {
         const own = (await this.environments.listByOrganization(ev.organizationId))
             .filter((e) => e.repositoryId === ev.repository.id)
-            .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.environmentId.localeCompare(b.environmentId));
         return own.find((e) => e.suiteCi ?? this.config.suiteCi) ?? own[0] ?? null;
     }
 }

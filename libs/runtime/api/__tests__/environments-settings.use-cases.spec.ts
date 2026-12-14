@@ -461,6 +461,10 @@ describe('Runtime environments', () => {
         const reader = new RuntimeEnvironmentsReader(s.environments, await storeWith(), egress, clock, { get: async () => record });
         const view = await new GetRuntimeEnvironmentUseCase(reader, realAuthorization([REPO])).execute({ user: owner, environmentId: env.environmentId });
         expect(view.recipe).toMatchObject({ followDefaultBranch: true, content: RECIPE, files });
+        expect(view.recipe?.contentUnavailable).toBeUndefined();
+        const empty = new RuntimeEnvironmentsReader(s.environments, await storeWith(), egress, clock, { get: async () => null });
+        const pending = await new GetRuntimeEnvironmentUseCase(empty, realAuthorization([REPO])).execute({ user: owner, environmentId: env.environmentId });
+        expect(pending.recipe).toMatchObject({ followDefaultBranch: true, contentUnavailable: true, files });
     });
 
     it('an inferred recipe is shown with its text and clean boots: Kodus wrote it, so it is not repository text', async () => {

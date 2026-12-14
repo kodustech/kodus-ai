@@ -1,7 +1,9 @@
 /** @jest-environment jsdom */
 import "@testing-library/jest-dom";
-import { render, screen } from "@testing-library/react";
+
 import type { RuntimeEnvironment } from "@services/runtime/contracts";
+import { render, screen } from "@testing-library/react";
+
 import { EnvironmentRecipeEditor } from "./recipe-editor";
 
 jest.mock("@services/runtime/queries", () => ({
@@ -25,5 +27,21 @@ it("directs tracked edits to Git and keeps saved recipes editable", () => {
     expect(screen.queryByRole("button", { name: "Save & rebuild" })).toBeNull();
     view.rerender(<EnvironmentRecipeEditor env={env(false)} canEdit />);
     expect(screen.getByLabelText("Environment recipe YAML")).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Save & rebuild" })).toBeVisible();
+    expect(
+        screen.getByRole("button", { name: "Save & rebuild" }),
+    ).toBeVisible();
+});
+
+it("distinguishes a missing setup snapshot from editable YAML", () => {
+    const pending = env(true);
+    pending.recipe = {
+        ...pending.recipe!,
+        content: "",
+        contentUnavailable: true,
+    };
+    render(<EnvironmentRecipeEditor env={pending} canEdit />);
+    expect(screen.getByText(/Recipe unavailable until setup/)).toBeVisible();
+    const yaml = screen.getByLabelText("Environment recipe YAML");
+    expect(yaml).toBeDisabled();
+    expect(yaml).not.toHaveAttribute("placeholder");
 });

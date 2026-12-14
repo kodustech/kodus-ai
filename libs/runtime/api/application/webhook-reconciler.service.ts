@@ -236,7 +236,7 @@ export class RuntimeWebhookReconciler {
                     break;
                 }
                 // Per repository: a team with two Git connections resolves to none by org and team alone.
-                const platformKey = `${target.teamId}:${target.repositoryId}`;
+                const platformKey = JSON.stringify([target.teamId, target.repositoryId, target.repositoryName]);
                 if (!platformOf.has(platformKey)) {
                     const teamId = target.teamId;
                     platformOf.set(
@@ -343,24 +343,27 @@ export class RuntimeWebhookReconciler {
                 ? this.environments.get(organizationId, row.suiteOnlyEnvironmentId)
                 : this.environments.findByRepository(organizationId, row.repositoryId);
             const env = await lookup.catch(failed('environment_unreadable', row.repositoryId, row.suiteOnlyEnvironmentId));
-            if (!env || env === 'unreadable') continue;
+            if (!env || env === 'unreadable' || env.organizationId !== organizationId) continue;
             const setup = await this.setups.get(organizationId, env.environmentId).catch(failed('setup_unreadable', row.repositoryId, env.environmentId));
             if (setup === 'unreadable' || setup?.state !== 'active') continue;
             const floor = Math.max(windowFloor, Date.parse(row.updatedAt) || 0, Date.parse(setup.finishedAt ?? '') || 0);
             if (row.suiteOnlyEnvironmentId) {
                 if (env.repositoryId !== row.repositoryId || env.suiteCi !== true || env.environmentId !== row.suiteOnlyEnvironmentId) continue;
-                const target: Target = targets.get(row.repositoryId) ?? {
+                // Never borrow a member's Git connection just because its provider-local id matches.
+                const key = JSON.stringify([env.teamId, env.repositoryId, env.repositoryName]);
+                const target: Target = targets.get(key) ?? {
                     organizationId, teamId: env.teamId, repositoryId: row.repositoryId, repositoryName: env.repositoryName, floors: new Map(),
                 };
                 target.suiteEnvironmentId = env.environmentId;
                 target.suiteEnabledSince = Math.max(floor, Date.parse(env.updatedAt) || 0);
-                targets.set(row.repositoryId, target);
+                targets.set(key, target);
                 continue;
             }
             const repositories = await this.members.list(env).catch(failed('members_unreadable', row.repositoryId, env.environmentId));
             if (repositories === 'unreadable') continue;
             for (const repo of repositories.filter((r) => r.triggers)) {
-                const target: Target = targets.get(repo.repositoryId) ?? {
+                const key = JSON.stringify([env.teamId, repo.repositoryId, repo.fullName || repo.repositoryName]);
+                const target: Target = targets.get(key) ?? {
                     organizationId,
                     teamId: env.teamId,
                     repositoryId: repo.repositoryId,
@@ -372,7 +375,7 @@ export class RuntimeWebhookReconciler {
                     target.suiteEnabledSince = Math.max(floor, Date.parse(env.updatedAt) || 0);
                 }
                 target.floors.set(env.environmentId, floor);
-                targets.set(repo.repositoryId, target);
+                targets.set(key, target);
             }
         }
         if (unreadable.length) {

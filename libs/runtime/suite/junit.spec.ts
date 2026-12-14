@@ -152,6 +152,18 @@ describe('streamed JUnit reports', () => {
         }
     });
 
+    it('requires a count covering every case, at document or suite level, only under a strict gate', () => {
+        const suite = '<testsuite file="a.cy.ts"><testcase name="ok"/></testsuite>';
+        const counted = suite.replace('<testsuite ', '<testsuite tests="1" ');
+        for (const xml of [suite, `<testsuites>${counted}${suite}</testsuites>`, `<testsuites tests="0">${suite}</testsuites>`]) {
+            expect(() => parseJUnit(xml, { strict: true })).toThrow(/JUnit/);
+            expect(parseJUnit(xml)[0].status).toBe('passed');
+        }
+        for (const xml of [`<testsuites tests="1">${suite}</testsuites>`, `<testsuites>${counted}</testsuites>`]) {
+            expect(parseJUnit(xml, { strict: true })[0].tests).toHaveLength(1);
+        }
+    });
+
     it('counts nested suites once and keeps explicit skips', () => {
         const xml = '<testsuites tests="2"><testsuite file="a.cy.ts" tests="2"><testcase name="first"/><testsuite tests="1"><testcase name="later"><skipped/></testcase></testsuite></testsuite></testsuites>';
         expect(parseJUnit(xml, { strict: true })[0].tests.map((t) => t.status)).toEqual(['passed', 'skipped']);

@@ -427,7 +427,8 @@ export class EnvironmentViewBuilder {
             ...(env.submittedRecipe
                 ? {
                       recipe: {
-                          content: env.submittedRecipe.followDefaultBranch ? (setupContent ?? '') : env.submittedRecipe.content,
+                          content: storedRecipe ?? '',
+                          ...(storedRecipe == null ? { contentUnavailable: true } : {}),
                           ...(env.submittedRecipe.followDefaultBranch ? { followDefaultBranch: true } : {}),
                           ...(env.submittedRecipe.files?.length
                               ? { files: env.submittedRecipe.files.map((f) => ({ path: f.path, content: f.content })) }

@@ -74,14 +74,16 @@ function specOf(c: Node, chain: Node[], documentFile?: string): string | undefin
 
 // A poll can catch a file while the reporter is still writing. Never latch a passing prefix.
 // Nested suites can report local or aggregate counts. Only a deficit proves rows are missing.
-function checkCounts(node: Node, tests: number, failed: number): void {
+function checkCounts(node: Node, tests: number, failed: number): number | undefined {
     const count = (key: string) => {
         const raw = attr(node, key);
-        if (raw === undefined) return 0;
+        if (raw === undefined) return undefined;
         if (!/^\d+$/.test(raw)) throw new Error('invalid JUnit count');
         return Number(raw);
     };
-    if (count('tests') > tests || count('failures') + count('errors') > failed) throw new Error('incomplete JUnit report');
+    const declared = count('tests');
+    if ((declared !== undefined && declared > tests) || (count('failures') ?? 0) + (count('errors') ?? 0) > failed) throw new Error('incomplete JUnit report');
+    return declared;
 }
 
 export function parseJUnit(xml: string, options: { strict?: boolean } = {}): SpecResult[] {
@@ -102,7 +104,7 @@ export function parseJUnit(xml: string, options: { strict?: boolean } = {}): Spe
     const bySpec = new Map<string, TestResult[]>();
     let total = 0;
     let failed = 0;
-    const visit = (suite: Node, chain: Node[]) => {
+    const visit = (suite: Node, chain: Node[]): boolean => {
         const before = total;
         const failedBefore = failed;
         const here = [...chain, suite];
@@ -115,10 +117,23 @@ export function parseJUnit(xml: string, options: { strict?: boolean } = {}): Spe
             tests.push({ title: attr(c, 'name') ?? '', status, attempts });
             bySpec.set(spec, tests);
         }
-        for (const s of asNodes(suite.testsuite)) visit(s, here);
-        if (options.strict) checkCounts(suite, total - before, failed - failedBefore);
+        // Either an aggregate count covers this subtree, or every suite accounts for its own cases.
+        const local = total - before;
+        let childrenCounted = true;
+        for (const child of asNodes(suite.testsuite)) {
+            if (!visit(child, here)) childrenCounted = false;
+        }
+        if (!options.strict) return true;
+        const declared = checkCounts(suite, total - before, failed - failedBefore);
+        return declared === total - before || (childrenCounted && (declared === local || (declared === undefined && local === 0)));
     };
-    for (const s of roots) visit(s, []);
-    if (options.strict && doc.testsuites) checkCounts(doc.testsuites as Node, total, failed);
+    let counted = true;
+    for (const s of roots) {
+        if (!visit(s, [])) counted = false;
+    }
+    if (options.strict) {
+        const declared = doc.testsuites ? checkCounts(doc.testsuites as Node, total, failed) : undefined;
+        if (!total || (declared !== undefined ? declared !== total : !counted)) throw new Error('missing or inconsistent JUnit test count');
+    }
     return [...bySpec].map(([spec, tests]) => specResultOf(spec, tests, errorSignature));
 }

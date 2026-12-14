@@ -474,8 +474,9 @@ SpecResult { spec, tests: [{ title, status: passed|failed|skipped|pending, attem
   the size of each chunk when a report exceeds the transport limit. A malformed, empty or short read stays
   eligible for the next poll on the same host. With `gate: strict`, a suite or document declaring more tests,
   failures or errors than its test cases account for also stays pending. Nested suites contribute to their parent.
-  Missing results follow the usual recovery path. These checks cannot infer omitted cases when a reporter
-  writes well-formed XML with no counts or with matching but incorrect counts.
+  A strict report must account for every test case with a matching document total or counts on the suites.
+  Missing counts leave the report pending for recovery. Counts that match but omit the same cases as the XML
+  cannot be detected from that report alone. Permissive mode still accepts reports without counts.
 - `errorSignature` = the first error line with numbers, hashes, ports and selectors-with-generated-ids replaced, cut at
   200 chars. It decides "the same failure on both sides" in section 9.
 - **Runner-level retries** (Cypress `retries`, Playwright `retries`): kept as `attempts`. A test that failed and then

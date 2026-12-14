@@ -1,3 +1,4 @@
+import { RUNTIME_RECIPE_MAX_BYTES } from '@libs/runtime/contracts/runtime-commands';
 import { runtimePushOutboxMessage, type RuntimeDefaultBranchPushObserved } from '@libs/runtime/run';
 
 import { RuntimeSetupRequester } from '../application/runtime-setup-requester.service';
@@ -95,6 +96,10 @@ describe('a push to an environment default branch sets it up again', () => {
         expect(git.readFileAtCommit).not.toHaveBeenCalled();
         expect(await outcomes(service, push({ headSha: THIRD_SHA }))).toEqual(['requested']);
         expect(git.readFileAtCommit).toHaveBeenCalledTimes(1);
+        expect(git.readFileAtCommit).toHaveBeenCalledWith({
+            organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop',
+            path: '.kodus/workspace.yaml', sha: NEW_SHA, maxBytes: RUNTIME_RECIPE_MAX_BYTES,
+        });
         expect(outbox.rows).toHaveLength(1);
         expect(outbox.rows[0].payload.payload).toMatchObject({
             ref: { sha: NEW_SHA },

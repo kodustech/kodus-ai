@@ -42,6 +42,10 @@ describe('the CI trigger', () => {
         const w = world({ env: { ...environment, suiteCi: true } });
         await w.trigger.onPullRequest(event(), undefined, recovery);
         expect(w.asked).toMatchObject([{ expectedHead: SHA, prNumber: 42 }]);
+        for (const mismatch of [{ teamId: 'another-team' }, { repository: { id: REPO, name: 'other/shop' } }]) {
+            expect(await w.trigger.onPullRequest(event(mismatch), undefined, recovery)).toEqual({ status: 'skipped', reason: 'disabled' });
+        }
+        expect(w.asked).toHaveLength(1);
     });
 
     it.each(['opened', 'reopened', 'ready_for_review', 'synchronize'])('asks for the suite of the repository environment on %s', async (name) => {
