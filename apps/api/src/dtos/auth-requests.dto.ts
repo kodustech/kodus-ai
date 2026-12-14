@@ -81,6 +81,20 @@ export class ConfirmEmailRequestDto {
     @IsNotEmpty()
     @MaxLength(AUTH_TOKEN_MAX_LENGTH)
     token: string;
+
+    // Whoever holds the link sets the account's password: the same rule as
+    // sign-up and reset.
+    @ApiProperty({ format: 'password', example: '{{password}}' })
+    @IsString()
+    @IsStrongPassword({
+        minLength: 8,
+        minLowercase: 0,
+        minUppercase: 1,
+        minNumbers: 1,
+        minSymbols: 1,
+    })
+    @MaxLength(AUTH_PASSWORD_MAX_LENGTH)
+    password: string;
 }
 
 export class ResendEmailRequestDto {

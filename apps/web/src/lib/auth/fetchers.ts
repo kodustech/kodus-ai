@@ -169,10 +169,19 @@ export const sendForgotPasswordMail = async (email: string) => {
     return axiosApi.post(authUrl(API_ROUTES.forgotPassword), { email });
 };
 
-export const confirmEmail = async (token: string) => {
-    return axiosAuthorized.post(authUrl(API_ROUTES.confirmEmail), {
+// The link's holder sets the account password; the answer carries the
+// account email so the page can sign in with it.
+export const confirmEmail = async (
+    token: string,
+    password: string,
+): Promise<{ email?: string }> => {
+    const response = await axiosAuthorized.post<{
+        data?: { email?: string };
+    }>(authUrl(API_ROUTES.confirmEmail), {
         token,
+        password,
     });
+    return { email: response?.data?.email };
 };
 
 export const resendConfirmEmail = async (email: string) => {

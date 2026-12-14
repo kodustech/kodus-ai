@@ -136,6 +136,8 @@ describe('confirm-email never revives a switched-off account', () => {
             verifyEmailToken:
                 verify ??
                 jest.fn().mockResolvedValue({ email: 'member@acme.example' }),
+            hashPassword: jest.fn().mockResolvedValue('new-hash'),
+            revokeSessions: jest.fn().mockResolvedValue(undefined),
         };
         const usersService = {
             findOne: jest.fn().mockResolvedValue(found),
@@ -154,9 +156,9 @@ describe('confirm-email never revives a switched-off account', () => {
         'refuses to activate a %s account',
         async (status) => {
             const { useCase, usersService } = makeSut(user(status));
-            await expect(useCase.execute('token')).rejects.toBeInstanceOf(
-                BadRequestException,
-            );
+            await expect(
+                useCase.execute('token', 'Chosen!Pass1'),
+            ).rejects.toBeInstanceOf(BadRequestException);
             expect(usersService.update).not.toHaveBeenCalled();
         },
     );
@@ -165,10 +167,14 @@ describe('confirm-email never revives a switched-off account', () => {
         'activates a %s account',
         async (status) => {
             const { useCase, usersService } = makeSut(user(status));
-            await useCase.execute('token');
+            await useCase.execute('token', 'Chosen!Pass1');
             expect(usersService.update).toHaveBeenCalledWith(
                 { email: 'member@acme.example', status },
-                { status: STATUS.ACTIVE, emailVerifiedAt: expect.any(Date) },
+                {
+                    status: STATUS.ACTIVE,
+                    emailVerifiedAt: expect.any(Date),
+                    password: 'new-hash',
+                },
             );
         },
     );
@@ -179,7 +185,9 @@ describe('confirm-email never revives a switched-off account', () => {
             null,
             jest.fn().mockRejectedValue(new Error('jwt malformed')),
         );
-        await expect(useCase.execute('not-a-link')).rejects.toBeInstanceOf(
+        await expect(
+            useCase.execute('not-a-link', 'Chosen!Pass1'),
+        ).rejects.toBeInstanceOf(
             BadRequestException,
         );
     });
@@ -263,7 +271,8 @@ describe('reset-password reports an invalid link as an error', () => {
         });
         expect(usersService.update).toHaveBeenCalledWith(
             { uuid: 'user-1', password: 'old-hash' },
-            { password: 'hash' },
+            // The link reached the inbox: the reset is also proof of the email.
+            { password: 'hash', emailVerifiedAt: expect.any(Date) },
         );
     });
 
@@ -290,7 +299,7 @@ describe('reset-password reports an invalid link as an error', () => {
         });
         expect(usersService.update).toHaveBeenCalledWith(
             { email: 'member@acme.example' },
-            { password: 'hash' },
+            { password: 'hash', emailVerifiedAt: expect.any(Date) },
         );
     });
 });

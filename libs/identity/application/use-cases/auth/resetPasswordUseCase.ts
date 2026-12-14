@@ -64,8 +64,11 @@ export class ResetPasswordUseCase implements IUseCase {
             const filter = decode.matchedPasswordHash
                 ? { uuid: decode.uuid, password: decode.matchedPasswordHash }
                 : { email: decode.email };
+            // The link reached this inbox, and its holder now sets the
+            // password: the same proof as confirming the email.
             const updated = await this.usersService.update(filter, {
                 password,
+                emailVerifiedAt: new Date(),
             });
             if (!updated) {
                 // Another request used this link first.

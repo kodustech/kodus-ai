@@ -19,3 +19,10 @@ export function requireTokenInput(value: unknown): string {
     }
     return value.trim();
 }
+
+export function requirePasswordInput(value: unknown): string {
+    if (typeof value !== 'string' || value.length === 0) {
+        throw new BadRequestException('A password is required');
+    }
+    return value;
+}
