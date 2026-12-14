@@ -409,19 +409,14 @@ export class RuntimeWebhookReconciler {
         const answerable = [...target.floors].filter(([, floor]) => updated >= floor).map(([environmentId]) => environmentId);
         const suiteDue = target.suiteEnabledSince !== undefined && updated >= target.suiteEnabledSince;
         if (!answerable.length && !suiteDue) return 'outside_window';
-        let runs;
         try {
-            runs = await this.runs.list({ organizationId: target.organizationId, repositoryId: target.repositoryId, prNumber: pr.number, limit: RUNS_PER_PULL_REQUEST });
-        } catch {
-            return 'runs_unreadable';
-        }
-        // Any Run on the head counts, whatever its state: a Run cancelled on purpose is never started again.
-        const ran = (environmentId: string) => runs.some((r) => r.environmentId === environmentId && r.headSha === pr.headSha);
-        if (!answerable.every(ran)) return undefined;
-        const environmentId = target.suiteEnvironmentId;
-        if (!environmentId || !suiteDue || !this.suites || !this.suiteCi) return 'already_ran';
-        if (runs.some((r) => r.environmentId === environmentId && r.headSha === pr.headSha && (r.state === 'cancelled' || r.state === 'superseded'))) return 'already_ran';
-        try {
+            const runs = await this.runs.list({ organizationId: target.organizationId, repositoryId: target.repositoryId, prNumber: pr.number, limit: RUNS_PER_PULL_REQUEST });
+            // Any Run on the head counts, whatever its state: a Run cancelled on purpose is never started again.
+            const ran = (environmentId: string) => runs.some((r) => r.environmentId === environmentId && r.headSha === pr.headSha);
+            if (!answerable.every(ran)) return undefined;
+            const environmentId = target.suiteEnvironmentId;
+            if (!environmentId || !suiteDue || !this.suites || !this.suiteCi) return 'already_ran';
+            if (runs.some((r) => r.environmentId === environmentId && r.headSha === pr.headSha && (r.state === 'cancelled' || r.state === 'superseded'))) return 'already_ran';
             const id = suiteCiId({ organizationId: target.organizationId, environmentId }, pr.number, pr.headSha);
             return (await this.suites.exists(target.organizationId, id)) ? 'already_ran' : 'missing_suite';
         } catch {

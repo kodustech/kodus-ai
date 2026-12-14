@@ -1,3 +1,4 @@
+import { settled, settledCleanup } from '../../shared/observability/degrade';
 import { admittedSetup } from '../setup/environment-setup.store';
 import type { SealedEnvironmentBindings } from '@libs/runtime/contracts/environment-bindings';
 import type { PgSuiteQuarantine } from './pg-suite-quarantine';
@@ -172,7 +173,7 @@ export class SuiteService {
         let closed = false;
         const onTestsFailed = async (planned: readonly string[]) => {
             // Failure to enqueue here falls back to the retried final publish step.
-            if (publisher?.testsFailed) closed = await publisher.testsFailed(cmd, planned, suite.cwd).catch(() => false);
+            if (publisher?.testsFailed) closed = await settled(publisher.testsFailed(cmd, planned, suite.cwd), 'suite_run_finish', undefined, false);
         };
         try {
             if (publisher) await step('publish:suite-started', () => publisher.started(cmd));
@@ -256,7 +257,7 @@ export class SuiteService {
             const listed = new Set(whole.map((spec) => spec.path));
             const missing = cmd.prSelection.specs.filter((path) => !listed.has(path)).length;
             if (missing > 0) {
-                await demand.end().catch(() => undefined);
+                await settledCleanup(demand.end(), 'suite_demand');
                 return this.unavailable(cmd, 'list_failed', `Missing ${missing} selected spec(s) from the suite listing`);
             }
         }

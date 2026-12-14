@@ -186,7 +186,8 @@ export class RuntimeSetupRequester {
                 let text;
                 try {
                     text = await this.git.readFileAtCommit({ ...orgTeam, ...repo, path: RUNTIME_RECIPE_PATH, sha: head.sha, maxBytes: RUNTIME_RECIPE_MAX_BYTES });
-                } catch {
+                } catch (error) {
+                    this.warnGitFailure('default branch recipe', env, error);
                     return blocked('git_unavailable', `Could not read ${RUNTIME_RECIPE_PATH} at the default branch commit. Check access and file size, then retry.`, { ...base, ref });
                 }
                 if (text === null || text === 'unsupported_platform') {
