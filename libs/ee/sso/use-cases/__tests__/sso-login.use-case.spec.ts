@@ -81,6 +81,7 @@ describe('SSOLoginUseCase', () => {
             uuid: 'u-1',
             email,
             status: STATUS.ACTIVE,
+            emailVerifiedAt: new Date(),
             organization: { uuid: organizationId },
         });
 
@@ -124,8 +125,8 @@ describe('SSOLoginUseCase', () => {
 
             // Persisted so future logins / token refreshes stay ACTIVE.
             expect(usersService.update).toHaveBeenCalledWith(
-                { email },
-                { status: STATUS.ACTIVE },
+                { uuid: 'u-1' },
+                { status: STATUS.ACTIVE, emailVerifiedAt: expect.any(Date) },
             );
             // Re-fetched (not spread/mutated) so the entity stays intact.
             expect(authService.validateUser).toHaveBeenCalledTimes(2);
@@ -243,5 +244,24 @@ describe('SSOLoginUseCase', () => {
                 ),
             ).resolves.toEqual(tokens);
         });
+    });
+
+    it('records the email proof on an ACTIVE account that lacked it, keeping its status', async () => {
+        const { useCase, authService, usersService } = makeSut();
+        const existing = {
+            uuid: 'u-1',
+            email,
+            status: STATUS.ACTIVE,
+            emailVerifiedAt: null,
+            organization: { uuid: organizationId },
+        };
+        authService.validateUser.mockResolvedValue(existing);
+
+        await useCase.execute(profile, organizationId);
+
+        expect(usersService.update).toHaveBeenCalledWith(
+            { uuid: 'u-1' },
+            { status: STATUS.ACTIVE, emailVerifiedAt: expect.any(Date) },
+        );
     });
 });

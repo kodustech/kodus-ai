@@ -108,7 +108,7 @@ export class OrganizationController {
     public async getOrganizationsByDomain(@Query() query: DomainQueryDto) {
         return await this.getOrganizationsByDomainUseCase.execute(
             query.domain,
-            this.request.user?.email,
+            this.request.user,
         );
     }
 

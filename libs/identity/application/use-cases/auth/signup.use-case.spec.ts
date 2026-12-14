@@ -394,4 +394,72 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
         });
         expect(deps.usersService.register).not.toHaveBeenCalled();
     });
+
+    describe('email proof', () => {
+        it('records the proof only for a caller that vouches for the email', async () => {
+            expect(
+                (await runWith(false, { preVerified: true })).emailVerifiedAt,
+            ).toBeInstanceOf(Date);
+            expect((await runWith(false)).emailVerifiedAt).toBeNull();
+        });
+    });
+
+    describe('invite-only instance (API_SIGNUP_INVITE_ONLY)', () => {
+        let saved: string | undefined;
+        beforeEach(() => {
+            saved = process.env.API_SIGNUP_INVITE_ONLY;
+            process.env.API_SIGNUP_INVITE_ONLY = 'true';
+        });
+        afterEach(() => {
+            if (saved === undefined) delete process.env.API_SIGNUP_INVITE_ONLY;
+            else process.env.API_SIGNUP_INVITE_ONLY = saved;
+        });
+
+        const selfSignUp = (deps: ReturnType<typeof buildDeps>) =>
+            buildUseCase(deps).execute({
+                email: 'outsider@acme.com',
+                name: 'Outsider',
+                password: 'x',
+            } as any);
+
+        it('refuses an open sign-up once the instance has an account', async () => {
+            const deps = buildDeps();
+            // No account with this email; the instance has one account.
+            deps.usersService.count.mockImplementation(async (filter) =>
+                filter?.email ? 0 : 1,
+            );
+
+            await expect(selfSignUp(deps)).rejects.toMatchObject({
+                status: 403,
+                response: { error_key: 'SIGNUP_INVITE_ONLY' },
+            });
+            expect(deps.usersService.register).not.toHaveBeenCalled();
+            expect(
+                deps.organizationService.createOrganizationWithTenant,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('lets the first account in, to create the organization', async () => {
+            const deps = buildDeps();
+            deps.organizationService.findOne.mockResolvedValue(null);
+
+            await selfSignUp(deps);
+
+            expect(deps.usersService.register).toHaveBeenCalled();
+        });
+
+        it('still provisions SSO accounts into their organization', async () => {
+            const deps = buildDeps();
+            deps.usersService.count.mockImplementation(async (filter) =>
+                filter?.email ? 0 : 5,
+            );
+
+            await buildUseCase(deps).execute(
+                { email: 'sso@acme.com', name: 'SSO', password: 'x' } as any,
+                { preVerified: true, organizationId: 'org-1' },
+            );
+
+            expect(deps.usersService.register).toHaveBeenCalled();
+        });
+    });
 });

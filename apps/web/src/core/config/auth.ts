@@ -14,7 +14,8 @@ import {
     loginOAuth,
     refreshAccessToken,
 } from "src/lib/auth/fetchers";
-import { AuthProviders } from "src/lib/auth/types";
+import { AuthProviders, SIGNUP_INVITE_ONLY_ERROR_KEY } from "src/lib/auth/types";
+import type { TODO } from "src/core/types";
 
 import { isJwtExpired, parseJwt } from "../utils/helpers";
 
@@ -228,6 +229,14 @@ const authOptions: NextAuthConfig = {
                             return "/sign-up?reason=disposable-email";
                         }
                         console.error("OAuth login error", error);
+                        // An invite-only instance refused to create the
+                        // account: say so instead of the generic error.
+                        if (
+                            (error as TODO)?.response?.data?.error_key ===
+                            SIGNUP_INVITE_ONLY_ERROR_KEY
+                        ) {
+                            return "/sign-in?reason=invite-only";
+                        }
                         return false;
                     }
 

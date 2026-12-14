@@ -1,4 +1,8 @@
-import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import {
+    BadRequestException,
+    ForbiddenException,
+    UnauthorizedException,
+} from '@nestjs/common';
 
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
 
@@ -19,12 +23,14 @@ describe('OAuthLoginUseCase — provider token gating', () => {
         };
         const signUpUseCase = { execute: jest.fn() };
         const telemetry = { userLoggedIn: jest.fn() };
+        const usersService = { update: jest.fn() };
         const useCase = new OAuthLoginUseCase(
             authService as any,
             signUpUseCase as any,
             telemetry as any,
+            usersService as any,
         );
-        return { useCase, authService, signUpUseCase, telemetry };
+        return { useCase, authService, signUpUseCase, telemetry, usersService };
     };
 
     it('rejects when the provider token cannot be verified — no JWT issued', async () => {
@@ -111,6 +117,7 @@ describe('OAuthLoginUseCase — provider token gating', () => {
 
         expect(signUpUseCase.execute).toHaveBeenCalledWith(
             expect.objectContaining({ email: 'new@example.com' }),
+            expect.anything(),
         );
     });
 
@@ -196,6 +203,7 @@ describe('OAuthLoginUseCase — provider token gating', () => {
 
             expect(signUpUseCase.execute).toHaveBeenCalledWith(
                 expect.objectContaining({ firstTouch }),
+                expect.anything(),
             );
         });
 
@@ -223,6 +231,117 @@ describe('OAuthLoginUseCase — provider token gating', () => {
             );
 
             expect(signUpUseCase.execute).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('email proof', () => {
+        const loginOk = (authService: any) =>
+            authService.login.mockResolvedValue({
+                accessToken: 'a',
+                refreshToken: 'r',
+            });
+
+        it.each([true, false])(
+            'creates the account as verified only when the provider vouches for the email (%s)',
+            async (emailVerified) => {
+                const { useCase, authService, signUpUseCase } = makeDeps();
+                authService.verifyOAuthProviderEmail.mockResolvedValue({
+                    email: 'new@example.com',
+                    name: 'New',
+                    emailVerified,
+                });
+                authService.validateUser.mockResolvedValue(undefined);
+                signUpUseCase.execute.mockResolvedValue({
+                    uuid: 'u2',
+                    organization: { uuid: 'o2' },
+                });
+                loginOk(authService);
+
+                await useCase.execute(
+                    'New',
+                    'new@example.com',
+                    'valid_token',
+                    AuthProvider.GITLAB,
+                );
+
+                expect(signUpUseCase.execute).toHaveBeenCalledWith(
+                    expect.anything(),
+                    { preVerified: emailVerified },
+                );
+            },
+        );
+
+        it('records the proof on an existing account that lacked it', async () => {
+            const { useCase, authService, usersService } = makeDeps();
+            authService.verifyOAuthProviderEmail.mockResolvedValue({
+                email: 'known@example.com',
+                emailVerified: true,
+            });
+            authService.validateUser.mockResolvedValue({
+                uuid: 'u1',
+                organization: { uuid: 'o1' },
+                emailVerifiedAt: null,
+            });
+            loginOk(authService);
+
+            await useCase.execute(
+                'Known',
+                'known@example.com',
+                'valid_token',
+                AuthProvider.GITHUB,
+            );
+
+            expect(usersService.update).toHaveBeenCalledWith(
+                { uuid: 'u1' },
+                { emailVerifiedAt: expect.any(Date) },
+            );
+        });
+
+        it('leaves an existing account unproven when the provider does not vouch', async () => {
+            const { useCase, authService, usersService } = makeDeps();
+            authService.verifyOAuthProviderEmail.mockResolvedValue({
+                email: 'known@example.com',
+                emailVerified: false,
+            });
+            authService.validateUser.mockResolvedValue({
+                uuid: 'u1',
+                organization: { uuid: 'o1' },
+                emailVerifiedAt: null,
+            });
+            loginOk(authService);
+
+            await useCase.execute(
+                'Known',
+                'known@example.com',
+                'valid_token',
+                AuthProvider.GITLAB,
+            );
+
+            expect(usersService.update).not.toHaveBeenCalled();
+        });
+
+        it('passes an invite-only refusal through instead of a 401', async () => {
+            const { useCase, authService, signUpUseCase } = makeDeps();
+            authService.verifyOAuthProviderEmail.mockResolvedValue({
+                email: 'new@example.com',
+                emailVerified: true,
+            });
+            authService.validateUser.mockResolvedValue(undefined);
+            signUpUseCase.execute.mockRejectedValue(
+                new ForbiddenException({
+                    message: 'invite only',
+                    error_key: 'SIGNUP_INVITE_ONLY',
+                }),
+            );
+
+            await expect(
+                useCase.execute(
+                    'New',
+                    'new@example.com',
+                    'valid_token',
+                    AuthProvider.GITHUB,
+                ),
+            ).rejects.toBeInstanceOf(ForbiddenException);
         });
     });
 });

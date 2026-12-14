@@ -33,6 +33,7 @@ import type { TODO } from "src/core/types";
 import { cn } from "src/core/utils/components";
 import { readFirstTouchFromDocument } from "src/lib/attribution/first-touch";
 import { registerUser } from "src/lib/auth/fetchers";
+import { SIGNUP_INVITE_ONLY_ERROR_KEY } from "src/lib/auth/types";
 import { z } from "zod";
 
 import { OAuthButtons } from "./oauth";
@@ -243,6 +244,15 @@ const WithEmail = () => {
                 redirectTo: "/setup",
             });
         } catch (err: TODO) {
+            if (
+                err?.response?.data?.error_key === SIGNUP_INVITE_ONLY_ERROR_KEY
+            ) {
+                form.setError("password", {
+                    message:
+                        "Sign-up on this instance is by invitation only. Ask an admin of your organization for an invite.",
+                });
+                return;
+            }
             if (err?.response?.status === 409) {
                 if (err?.response?.data?.error_key === "DUPLICATE_USER_EMAIL") {
                     form.setError("email", {

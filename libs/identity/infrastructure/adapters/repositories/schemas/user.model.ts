@@ -34,6 +34,15 @@ export class UserModel extends CoreModel {
     @Column({ type: 'enum', enum: STATUS, default: STATUS.PENDING })
     status: STATUS;
 
+    /**
+     * When the account proved it owns `email`: a confirmation token opened,
+     * an invitation accepted, or a sign-in through SSO or an OAuth provider
+     * that vouches for the address. Null means nobody proved it, whatever the
+     * status says: self-hosted activates password sign-ups without an email.
+     */
+    @Column({ name: 'email_verified_at', type: 'timestamptz', nullable: true })
+    emailVerifiedAt: Date | null;
+
     @OneToOne('ProfileModel', 'user')
     profile: ProfileModel[];
 

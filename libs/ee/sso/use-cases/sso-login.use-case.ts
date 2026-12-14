@@ -102,10 +102,20 @@ export class SSOLoginUseCase implements IUseCase {
                     },
                     { preVerified: true, organizationId },
                 );
-            } else if (UNCONFIRMED_STATUSES.includes(user.status as STATUS)) {
+            } else if (
+                UNCONFIRMED_STATUSES.includes(user.status as STATUS) ||
+                !user.emailVerifiedAt
+            ) {
                 await this.usersService.update(
-                    { email },
-                    { status: STATUS.ACTIVE },
+                    { uuid: user.uuid },
+                    {
+                        status: UNCONFIRMED_STATUSES.includes(
+                            user.status as STATUS,
+                        )
+                            ? STATUS.ACTIVE
+                            : user.status,
+                        emailVerifiedAt: user.emailVerifiedAt ?? new Date(),
+                    },
                 );
                 // Re-fetch so the freshly persisted ACTIVE status flows
                 // into the issued token. `UserEntity` exposes `status` as a

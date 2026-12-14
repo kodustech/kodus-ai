@@ -2,6 +2,7 @@ import { randomBytes } from 'crypto';
 
 import {
     BadRequestException,
+    ForbiddenException,
     Inject,
     Injectable,
     UnauthorizedException,
@@ -14,6 +15,10 @@ import {
     IAuthService,
 } from '@libs/identity/domain/auth/contracts/auth.service.contracts';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
+import {
+    IUsersService,
+    USER_SERVICE_TOKEN,
+} from '@libs/identity/domain/user/contracts/user.service.contract';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
 import { DISPOSABLE_EMAIL_ERROR_KEY, SignUpUseCase } from './signup.use-case';
@@ -25,6 +30,8 @@ export class OAuthLoginUseCase implements IUseCase {
         private readonly authService: IAuthService,
         private readonly signUpUseCase: SignUpUseCase,
         private readonly telemetry: TelemetryService,
+        @Inject(USER_SERVICE_TOKEN)
+        private readonly usersService: IUsersService,
     ) {}
 
     async execute(
@@ -50,12 +57,22 @@ export class OAuthLoginUseCase implements IUseCase {
             });
 
             if (!user) {
-                user = await this.signUpUseCase.execute({
-                    email: verifiedEmail,
-                    name: verified.name || name,
-                    password: randomBytes(32).toString('base64').slice(0, 32),
-                    firstTouch,
-                });
+                user = await this.signUpUseCase.execute(
+                    {
+                        email: verifiedEmail,
+                        name: verified.name || name,
+                        password: randomBytes(32)
+                            .toString('base64')
+                            .slice(0, 32),
+                        firstTouch,
+                    },
+                    { preVerified: verified.emailVerified },
+                );
+            } else if (verified.emailVerified && !user.emailVerifiedAt) {
+                await this.usersService.update(
+                    { uuid: user.uuid },
+                    { emailVerifiedAt: new Date() },
+                );
             }
 
             const { accessToken, refreshToken } = await this.authService.login(
@@ -75,9 +92,13 @@ export class OAuthLoginUseCase implements IUseCase {
 
             return { accessToken, refreshToken };
         } catch (error) {
-            // The web sends the user back to sign-up with the reason, so the
-            // refusal of a disposable address is not a generic login error.
-            if (isDisposableEmailRefusal(error)) {
+            // The web sends the user back with the reason: a disposable
+            // address, or an invite-only instance refusing the account. Any
+            // other failure stays an opaque 401.
+            if (
+                isDisposableEmailRefusal(error) ||
+                error instanceof ForbiddenException
+            ) {
                 throw error;
             }
             throw new UnauthorizedException('api.users.unauthorized');

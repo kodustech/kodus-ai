@@ -29,6 +29,7 @@ const AWAITING_CONFIRMATION: readonly string[] = [
 
 interface DecodedPayload {
     readonly email: string;
+    readonly uuid?: string;
 }
 
 @Injectable()
@@ -59,21 +60,26 @@ export class ConfirmEmailUseCase implements IUseCase {
                 email: decoded.email,
             });
 
-            if (!user) {
+            if (!user || (decoded.uuid && decoded.uuid !== user.uuid)) {
                 throw new BadRequestException('Invalid or expired token');
             }
 
-            if (user.status === STATUS.ACTIVE) {
+            if (user.status === STATUS.ACTIVE && user.emailVerifiedAt) {
                 return { message: 'Email already confirmed' };
             }
 
-            if (!AWAITING_CONFIRMATION.includes(user.status)) {
+            // An ACTIVE account without the proof (a self-hosted password
+            // sign-up) gets it here; its status is already right.
+            if (
+                !AWAITING_CONFIRMATION.includes(user.status) &&
+                user.status !== STATUS.ACTIVE
+            ) {
                 throw new BadRequestException('Invalid or expired token');
             }
 
             await this.usersService.update(
-                { email: decoded.email, status: user.status },
-                { status: STATUS.ACTIVE },
+                { uuid: user.uuid, status: user.status },
+                { status: STATUS.ACTIVE, emailVerifiedAt: new Date() },
             );
 
             return { message: 'Email confirmed successfully' };

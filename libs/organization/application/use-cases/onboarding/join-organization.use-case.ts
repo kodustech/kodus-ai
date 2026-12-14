@@ -33,7 +33,6 @@ import { NotificationService } from '@libs/notifications/application/notificatio
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import { JoinOrganizationDto } from '@libs/identity/dtos/join-organization.dto';
-import { environment } from '@libs/ee/configs/environment';
 import {
     IParametersService,
     PARAMETERS_SERVICE_TOKEN,
@@ -90,7 +89,7 @@ export class JoinOrganizationUseCase implements IUseCase {
             userId && userId === actor?.uuid && domain
                 ? await this.getOrganizationsByDomainUseCase.execute(
                       domain,
-                      actor.email,
+                      actor,
                   )
                 : [];
         if (!joinable.some((org) => org.uuid === organizationId)) {
@@ -106,6 +105,14 @@ export class JoinOrganizationUseCase implements IUseCase {
             }
 
             const originalOrgId = user.organization.uuid;
+
+            // Joining by email domain is a claim on the address: anyone can
+            // sign up with someone else's. Only an account that proved it
+            // owns the address enters as ACTIVE; any other waits in
+            // PENDING_EMAIL (no access) until it opens the token we send.
+            // The domain lookup above lists nothing to an unproven account on
+            // an install that cannot send that token.
+            const emailVerified = !!user.emailVerifiedAt;
 
             const profile = await this.profileService.findOne({
                 user: { uuid: userId },
@@ -160,7 +167,7 @@ export class JoinOrganizationUseCase implements IUseCase {
                 );
             }
 
-            const requiresEmailConfirmation = environment.API_CLOUD_MODE;
+            const requiresEmailConfirmation = !emailVerified;
             const updatedUser = await this.userService.update(
                 {
                     uuid: user.uuid,
