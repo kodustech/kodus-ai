@@ -21,6 +21,8 @@ describe('OAuthLoginUseCase — provider token gating', () => {
             verifyOAuthProviderEmail: jest.fn(),
             validateUser: jest.fn(),
             login: jest.fn(),
+            hashPassword: jest.fn().mockResolvedValue('rotated-hash'),
+            revokeSessions: jest.fn().mockResolvedValue(undefined),
         };
         const signUpUseCase = { execute: jest.fn() };
         const telemetry = { userLoggedIn: jest.fn() };
@@ -66,6 +68,7 @@ describe('OAuthLoginUseCase — provider token gating', () => {
         authService.verifyOAuthProviderEmail.mockResolvedValue({
             email: 'attacker@evil.com',
             name: 'Attacker',
+            emailVerified: true,
         });
         authService.validateUser.mockResolvedValue({
             uuid: 'u1',
@@ -213,6 +216,7 @@ describe('OAuthLoginUseCase — provider token gating', () => {
             authService.verifyOAuthProviderEmail.mockResolvedValue({
                 email: 'known@example.com',
                 name: 'Known',
+                emailVerified: true,
             });
             authService.validateUser.mockResolvedValue({
                 uuid: 'u1',
@@ -300,10 +304,16 @@ describe('OAuthLoginUseCase — provider token gating', () => {
                     AuthProvider.GITHUB,
                 );
 
+                // The password set before the proof stops working.
                 expect(usersService.update).toHaveBeenCalledWith(
                     { uuid: 'u1', status },
-                    { status: signedInAs, emailVerifiedAt: expect.any(Date) },
+                    {
+                        status: signedInAs,
+                        emailVerifiedAt: expect.any(Date),
+                        password: 'rotated-hash',
+                    },
                 );
+                expect(authService.revokeSessions).toHaveBeenCalledWith('u1');
                 expect(authService.login.mock.calls[0][0].status).toBe(
                     signedInAs,
                 );
@@ -335,9 +345,35 @@ describe('OAuthLoginUseCase — provider token gating', () => {
             expect(authService.login.mock.calls[0][0].status).toBe(
                 STATUS.PENDING_EMAIL,
             );
+            expect(authService.revokeSessions).not.toHaveBeenCalled();
         });
 
-        it('leaves an existing account unproven when the provider does not vouch', async () => {
+        it('leaves an already proven account and its password alone', async () => {
+            const { useCase, authService, usersService } = makeDeps();
+            authService.verifyOAuthProviderEmail.mockResolvedValue({
+                email: 'known@example.com',
+                emailVerified: true,
+            });
+            authService.validateUser.mockResolvedValue({
+                uuid: 'u1',
+                status: STATUS.ACTIVE,
+                organization: { uuid: 'o1' },
+                emailVerifiedAt: new Date('2026-01-01T00:00:00Z'),
+            });
+            loginOk(authService);
+
+            await useCase.execute(
+                'Known',
+                'known@example.com',
+                'valid_token',
+                AuthProvider.GITHUB,
+            );
+
+            expect(usersService.update).not.toHaveBeenCalled();
+            expect(authService.revokeSessions).not.toHaveBeenCalled();
+        });
+
+        it('refuses to sign in to an existing account when the provider does not vouch', async () => {
             const { useCase, authService, usersService } = makeDeps();
             authService.verifyOAuthProviderEmail.mockResolvedValue({
                 email: 'known@example.com',
@@ -350,14 +386,18 @@ describe('OAuthLoginUseCase — provider token gating', () => {
             });
             loginOk(authService);
 
-            await useCase.execute(
-                'Known',
-                'known@example.com',
-                'valid_token',
-                AuthProvider.GITLAB,
+            await expect(
+                useCase.execute(
+                    'Known',
+                    'known@example.com',
+                    'valid_token',
+                    AuthProvider.GITLAB,
+                ),
+            ).rejects.toThrow(
+                new UnauthorizedException('api.users.unauthorized'),
             );
-
             expect(usersService.update).not.toHaveBeenCalled();
+            expect(authService.login).not.toHaveBeenCalled();
         });
 
         it('passes an invite-only refusal through instead of a 401', async () => {

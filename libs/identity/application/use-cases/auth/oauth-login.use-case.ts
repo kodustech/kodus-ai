@@ -69,9 +69,16 @@ export class OAuthLoginUseCase implements IUseCase {
                     },
                     { emailProven: verified.emailVerified },
                 );
-            } else if (verified.emailVerified && !user.emailVerifiedAt) {
-                // The provider proved the address: an account waiting on that
-                // proof is let in. A switched-off account stays off.
+            } else if (!verified.emailVerified) {
+                // Only a provider that vouches for the address signs in to an
+                // account that already exists with it.
+                throw new UnauthorizedException('api.users.unauthorized');
+            } else if (!user.emailVerifiedAt) {
+                // First proof of an account created with a password: whoever
+                // set that password never proved the address, so it is
+                // replaced and the account's sessions end. The owner can set
+                // a password again through forgot-password. An account
+                // waiting on the proof is let in; a switched-off one stays off.
                 const awaiting =
                     user.status === STATUS.PENDING ||
                     user.status === STATUS.PENDING_EMAIL;
@@ -81,11 +88,18 @@ export class OAuthLoginUseCase implements IUseCase {
                 };
                 const updated = await this.usersService.update(
                     { uuid: user.uuid, status: user.status },
-                    proof,
+                    {
+                        ...proof,
+                        password: await this.authService.hashPassword(
+                            randomBytes(32).toString('base64'),
+                            10,
+                        ),
+                    },
                 );
                 // The session is issued from this object: it carries the new
                 // status only when the write landed.
                 if (updated) {
+                    await this.authService.revokeSessions(user.uuid);
                     user = { ...user, ...proof };
                 }
             }
