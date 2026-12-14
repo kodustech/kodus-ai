@@ -24,11 +24,14 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
     private readonly RATE_LIMIT = 2; // 2 requests per window (trial users)
     private readonly WINDOW_MS = 60 * 60 * 1000; // 1 hour
     private readonly FALLBACK_LIMIT = 1; // More restrictive limit when cache fails
-    // Anonymous reviews accepted per window across every fingerprint.
+    // Anonymous reviews this API process accepts per window, across every
+    // fingerprint. A plain field, not the cache: the check and the increment
+    // run with no await between them, so concurrent requests cannot both take
+    // the last slot, and the count is the same whether the cache works or not
+    // (the cache is in-process too, and may evict entries).
     static readonly GLOBAL_LIMIT = 300;
-    private readonly GLOBAL_KEY = 'cli:trial:ratelimit:all';
-    private fallbackGlobal: { windowStart: number; count: number } = {
-        windowStart: 0,
+    private globalWindow: { start: number; count: number } = {
+        start: 0,
         count: 0,
     };
 
@@ -75,8 +78,8 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
                 ? new Date(oldestTimestamp + this.WINDOW_MS)
                 : new Date(now + this.WINDOW_MS);
 
-            if (allowed && !(await this.takeGlobalSlot(now))) {
-                return this.globalLimitReached(now);
+            if (allowed && !this.takeGlobalSlot(now)) {
+                return this.globalLimitReached();
             }
 
             if (!allowed) {
@@ -143,8 +146,8 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
             ? new Date(oldestTimestamp + this.WINDOW_MS)
             : new Date(now + this.WINDOW_MS);
 
-        if (allowed && !this.takeFallbackGlobalSlot(now)) {
-            return this.globalLimitReached(now);
+        if (allowed && !this.takeGlobalSlot(now)) {
+            return this.globalLimitReached();
         }
 
         if (!allowed) {
@@ -169,36 +172,20 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
     /**
      * Counts one anonymous review toward the shared ceiling. False once the
      * current window is full. A fixed window: the counter starts over when it
-     * expires.
+     * expires. Synchronous on purpose (see globalWindow).
      */
-    private async takeGlobalSlot(now: number): Promise<boolean> {
-        const current = await this.cacheService.getFromCache<{
-            windowStart: number;
-            count: number;
-        }>(this.GLOBAL_KEY);
-        const live = current && now - current.windowStart < this.WINDOW_MS;
-        const windowStart = live ? current.windowStart : now;
-        const count = (live ? current.count : 0) + 1;
-        if (count > TrialRateLimiterService.GLOBAL_LIMIT) return false;
-        await this.cacheService.addToCache(
-            this.GLOBAL_KEY,
-            { windowStart, count },
-            this.WINDOW_MS - (now - windowStart),
-        );
-        return true;
-    }
-
-    private takeFallbackGlobalSlot(now: number): boolean {
-        if (now - this.fallbackGlobal.windowStart >= this.WINDOW_MS) {
-            this.fallbackGlobal = { windowStart: now, count: 0 };
+    private takeGlobalSlot(now: number): boolean {
+        if (now - this.globalWindow.start >= this.WINDOW_MS) {
+            this.globalWindow = { start: now, count: 0 };
         }
-        if (this.fallbackGlobal.count >= TrialRateLimiterService.GLOBAL_LIMIT)
+        if (this.globalWindow.count >= TrialRateLimiterService.GLOBAL_LIMIT) {
             return false;
-        this.fallbackGlobal.count += 1;
+        }
+        this.globalWindow.count += 1;
         return true;
     }
 
-    private globalLimitReached(now: number): RateLimitResult {
+    private globalLimitReached(): RateLimitResult {
         this.logger.warn({
             message: 'Anonymous review ceiling reached',
             context: TrialRateLimiterService.name,
@@ -207,7 +194,7 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
         return {
             allowed: false,
             remaining: 0,
-            resetAt: new Date(now + this.WINDOW_MS),
+            resetAt: new Date(this.globalWindow.start + this.WINDOW_MS),
         };
     }
 

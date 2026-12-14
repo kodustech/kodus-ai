@@ -74,4 +74,73 @@ describe('TrialRateLimiterService', () => {
 
         expect((await limiter.checkRateLimit('fp-fresh')).allowed).toBe(false);
     });
+
+    it('lets no concurrent burst past the ceiling', async () => {
+        // A cache that answers with the value it held when asked, a moment
+        // later, so concurrent requests read before the others write.
+        const store = new Map<string, unknown>();
+        const slow = {
+            getFromCache: jest.fn(async (key: string) => {
+                const value = store.get(key) ?? null;
+                await new Promise((r) => setImmediate(r));
+                return value;
+            }),
+            addToCache: jest.fn(async (key: string, value: unknown) => {
+                store.set(key, value);
+            }),
+        };
+        const limiter = new TrialRateLimiterService(slow as any);
+
+        const results = await Promise.all(
+            Array.from({ length: limit + 50 }, (_, i) =>
+                limiter.checkRateLimit(`burst-${i}`),
+            ),
+        );
+
+        expect(results.filter((r) => r.allowed)).toHaveLength(limit);
+    });
+
+    it('keeps one count when the cache fails partway through the window', async () => {
+        let down = false;
+        const store = new Map<string, unknown>();
+        const flaky = {
+            getFromCache: jest.fn(async (key: string) => {
+                if (down) throw new Error('cache down');
+                return store.get(key) ?? null;
+            }),
+            addToCache: jest.fn(async (key: string, value: unknown) => {
+                store.set(key, value);
+            }),
+        };
+        const limiter = new TrialRateLimiterService(flaky as any);
+
+        for (let i = 0; i < limit; i++) {
+            await limiter.checkRateLimit(`before-${i}`);
+        }
+        down = true;
+
+        expect((await limiter.checkRateLimit('after-outage')).allowed).toBe(
+            false,
+        );
+    });
+
+    it('reports the reset at the end of the window that is full', async () => {
+        jest.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z') });
+        try {
+            const limiter = new TrialRateLimiterService(memoryCache() as any);
+            for (let i = 0; i < limit; i++) {
+                await limiter.checkRateLimit(`fp-${i}`);
+            }
+
+            jest.setSystemTime(new Date('2026-01-01T00:40:00Z'));
+            const denied = await limiter.checkRateLimit('late');
+
+            expect(denied.allowed).toBe(false);
+            expect(denied.resetAt?.toISOString()).toBe(
+                '2026-01-01T01:00:00.000Z',
+            );
+        } finally {
+            jest.useRealTimers();
+        }
+    });
 });
