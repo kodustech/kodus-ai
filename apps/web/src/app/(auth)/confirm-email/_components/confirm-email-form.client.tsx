@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@components/ui/button";
 import { FormControl } from "@components/ui/form-control";
 import { Input } from "@components/ui/input";
@@ -63,6 +63,7 @@ export const ConfirmEmailForm = ({
     submitLabel = "Confirm Email",
 }: ConfirmEmailFormProps) => {
     const searchParams = useSearchParams();
+    const router = useRouter();
     const form = useForm<ConfirmEmailFormSchema>({
         mode: "all",
         resolver: zodResolver(confirmEmailFormSchema),
@@ -82,8 +83,9 @@ export const ConfirmEmailForm = ({
 
     const onSubmit = form.handleSubmit(async ({ token, password }) => {
         let email: string | undefined;
+        let alreadyConfirmed = false;
         try {
-            ({ email } = await confirmEmail(token, password));
+            ({ email, alreadyConfirmed } = await confirmEmail(token, password));
         } catch (error) {
             const status = isAxiosError(error)
                 ? error.response?.status
@@ -99,6 +101,17 @@ export const ConfirmEmailForm = ({
             return;
         }
 
+        // The password typed here was not saved: sign in with the current one.
+        if (alreadyConfirmed) {
+            toast({
+                title: "Email already confirmed",
+                description: "Sign in with your current password.",
+                variant: "info",
+            });
+            router.push("/sign-in");
+            return;
+        }
+
         toast({
             title: "Email confirmed",
             description: "Your email was confirmed and your password set.",
@@ -106,7 +119,7 @@ export const ConfirmEmailForm = ({
         });
 
         if (!email) {
-            window.location.assign("/sign-in");
+            router.push("/sign-in");
             return;
         }
         // Confirming ends every earlier session: sign in with the password
