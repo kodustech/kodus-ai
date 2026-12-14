@@ -261,15 +261,18 @@ it('rebuilds from the linked configuration repository at its trusted SHA without
     };
     const outbox = new FakeOutbox();
     const issue = jest.fn(async () => 'fixture');
-    const repositories = { list: async () => ({ teamId: TEAM, repositories: [source] }) };
+    const connected = [source];
+    const repositories = { list: async () => ({ teamId: TEAM, repositories: connected }) };
     const requester = new RuntimeSetupRequester(store as any, git as unknown as RuntimeGitPort, { issue }, outbox as any, clock, config(), undefined, undefined, undefined, repositories);
-    const service = new RuntimeDefaultBranchPushSetup(new InMemoryPushSetupLedger(), store, RuntimeEnvironmentMembers.primaryOnly(store), git, { get: async () => record() }, requester, runtimeReleaseGate(true), { dailyLimit: 2 }, clock);
+    let latest = record();
+    const ledger = new InMemoryPushSetupLedger();
+    const service = new RuntimeDefaultBranchPushSetup(ledger, store, RuntimeEnvironmentMembers.primaryOnly(store), git, { get: async () => latest }, requester, runtimeReleaseGate(true), { dailyLimit: 2 }, clock);
     const repository = { id: 'infra', name: 'infra', fullName: 'acme/infra' };
     expect(await outcomes(service, push({ repository, branch: 'other' }))).toEqual([]);
     expect(git.getDefaultBranchHead).not.toHaveBeenCalled();
     expect(await outcomes(service, push({ repository, branch: 'stable', headSha: THIRD_SHA }))).toEqual(['requested']);
     expect(outbox.rows[0].payload.payload.recipe).toEqual({
-        origin: 'submitted', path: '.kodus/workspace.yaml', sha: SHA, content: 'version: 1\n# current',
+        origin: 'submitted', path: '.kodus/workspace.yaml', sha: SHA, configurationSha: NEW_SHA, content: 'version: 1\n# current',
         files: [{ path: '.kodus/Dockerfile', content: 'FROM node:24' }],
     });
     expect(git.readFileAtCommit.mock.calls.map(([file]) => file)).toEqual([
@@ -278,4 +281,35 @@ it('rebuilds from the linked configuration repository at its trusted SHA without
     ]);
     expect(issue.mock.calls).toEqual([[{ organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop' }]]);
     expect(outbox.rows[0].payload.payload.workspace).toBeUndefined();
+
+    const repeat = () => outcomes(service, push({ repository, branch: 'stable' }));
+    latest = record({ state: 'setting_up', sha: SHA });
+    expect(await repeat()).toEqual(['coalesced']);
+    latest.recipe = { state: 'found', path: source.path, sha: SHA, configurationSha: NEW_SHA };
+    latest.state = 'active';
+    expect(await service.drain(5)).toEqual({ pending: 1, requested: 0, skipped: 1 });
+    expect(await repeat()).toEqual(['already_at_sha']);
+    latest.state = 'setting_up';
+    expect(await repeat()).toEqual(['already_at_sha']);
+    expect(outbox.rows).toHaveLength(1);
+    expect(await service.drain(5)).toEqual({ pending: 0, requested: 0, skipped: 0 });
+    const key = { organizationId: ORG, environmentId: tracked.environmentId };
+    await ledger.markPending(key, THIRD_SHA, NOW);
+    expect(await repeat()).toEqual(['already_at_sha']);
+    expect(await ledger.listPending(5)).toEqual([{ ...key, sha: THIRD_SHA }]);
+    await ledger.clearPending(key, THIRD_SHA);
+    latest.recipe = undefined;
+    expect(await repeat()).toEqual(['coalesced']);
+    connected.pop();
+    git.readFileAtCommit.mockClear();
+    issue.mockClear();
+    const refused = await requester.resolve(tracked, 'disconnected');
+    expect(refused.blocker?.kind).toBe('recipe_unreadable');
+    expect(refused.recipe).toBeUndefined();
+    expect(git.readFileAtCommit).not.toHaveBeenCalled();
+    expect(issue).not.toHaveBeenCalled();
+    tracked.submittedRecipe = undefined;
+    latest.state = 'active';
+    expect(await service.drain(5)).toEqual({ pending: 1, requested: 0, skipped: 1 });
+    expect(outbox.rows).toHaveLength(1);
 });

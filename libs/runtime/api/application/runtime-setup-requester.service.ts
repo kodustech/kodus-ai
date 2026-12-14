@@ -188,6 +188,7 @@ export class RuntimeSetupRequester {
         if (env.submittedRecipe) {
             let content = env.submittedRecipe.content;
             let files = env.submittedRecipe.files;
+            let configurationSha: string | undefined;
             const source = env.submittedRecipe.gitSource;
             if (source) {
                 try {
@@ -195,6 +196,7 @@ export class RuntimeSetupRequester {
                     const current = await resolveGitSource(env, source, this.repositories);
                     if (current.repositoryName !== source.repositoryName) throw new RecipeSourceError('The configuration repository changed. Select it again.');
                     const snapshot = await readGitRecipe(this.git, env, source, ref);
+                    configurationSha = snapshot.sha;
                     content = snapshot.content;
                     files = snapshot.files ?? files;
                     if (!source.branch) configMember = { repositoryId: source.repositoryId, branch: snapshot.branch, sha: snapshot.sha };
@@ -223,6 +225,7 @@ export class RuntimeSetupRequester {
                 sha: head.sha,
                 content,
                 origin: 'submitted',
+                ...(configurationSha ? { configurationSha } : {}),
                 ...(files?.length ? { files } : {}),
             };
         } else {

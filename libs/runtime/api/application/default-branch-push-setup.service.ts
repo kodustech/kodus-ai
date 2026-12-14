@@ -23,6 +23,10 @@ import { RuntimeSetupRequester } from './runtime-setup-requester.service';
 /** The actor of a setup no person asked for: a push to the default branch. */
 const PUSH_SETUP_REQUESTER = { uuid: 'kodus-default-branch-push' };
 
+// The ledger has one pending revision per environment. A configuration-only
+// push must still be compared with the configuration after the cron takes over.
+const CONFIG_PREFIX = 'git:';
+
 export type PushSetupSkip =
     | 'invalid_event'
     | 'not_enabled'
@@ -103,7 +107,7 @@ export class RuntimeDefaultBranchPushSetup {
         if (!memberships.length && !sources.length) return [];
 
         const repo = { organizationId: ev.organizationId, teamId: ev.teamId, repositoryId: ev.repository.id, repositoryName: ev.repository.fullName ?? ev.repository.name };
-        const targets = new Map<string, { env: ProductEnvironment; isPrimary: boolean; sha: string }>();
+        const targets = new Map<string, { env: ProductEnvironment; isPrimary: boolean; sha: string; configurationOnly?: boolean }>();
         const out: PushSetupOutcome[] = [];
         const defaultHead = memberships.length || sources.some(env => !env.submittedRecipe?.gitSource?.branch)
             ? await this.git.getDefaultBranchHead(repo) : undefined;
@@ -120,15 +124,14 @@ export class RuntimeDefaultBranchPushSetup {
             if (head?.status === 'ok' && head.branch === ev.branch) {
                 for (const env of sources) {
                     if (!env.submittedRecipe?.gitSource?.branch && head !== defaultHead) continue;
-                    if (!targets.has(env.environmentId)) targets.set(env.environmentId, { env, isPrimary: false, sha: head.sha });
+                    if (!targets.has(env.environmentId)) targets.set(env.environmentId, { env, isPrimary: false, sha: head.sha, configurationOnly: true });
                 }
             } else if (selected) return [{ action: 'skipped', reason: 'unreadable_head' }];
         }
         if (!targets.size) return [{ action: 'skipped', reason: defaultHead?.status === 'ok' ? 'not_default_branch' : 'unreadable_head' }];
-        for (const { env, sha, isPrimary } of targets.values()) {
-            const key = { organizationId: env.organizationId, environmentId: env.environmentId };
-            await this.ledger.markPending(key, sha, this.now());
-            out.push(await this.settle(env, sha, { repositoryId: ev.repository.id, isPrimary }));
+        for (const { env, sha, isPrimary, configurationOnly } of targets.values()) {
+            const pending = configurationOnly ? CONFIG_PREFIX + sha : sha;
+            out.push(await this.settle(env, pending, { repositoryId: ev.repository.id, isPrimary }, 'push'));
         }
         return out;
     }
@@ -149,7 +152,7 @@ export class RuntimeDefaultBranchPushSetup {
                     skipped++;
                     continue;
                 }
-                const outcome = await this.settle(env, p.sha, { repositoryId: env.repositoryId, isPrimary: true });
+                const outcome = await this.settle(env, p.sha, { repositoryId: env.repositoryId, isPrimary: true }, 'drain');
                 if (outcome.action === 'requested') requested++;
                 else if (outcome.reason !== 'coalesced') skipped++;
             } catch (error) {
@@ -164,19 +167,28 @@ export class RuntimeDefaultBranchPushSetup {
         return { pending: pending.length, requested, skipped };
     }
 
-    private async settle(env: ProductEnvironment, sha: string, repo: { repositoryId: string; isPrimary: boolean }): Promise<PushSetupOutcome> {
+    private async settle(env: ProductEnvironment, pending: string, repo: { repositoryId: string; isPrimary: boolean }, event: 'push' | 'drain'): Promise<PushSetupOutcome> {
         const key = { organizationId: env.organizationId, environmentId: env.environmentId };
         const at = this.now();
         const record = await this.setups.get(env.organizationId, env.environmentId);
         const inFlight = isSetupInFlight({ productState: env.state, setupRequestedAt: env.setupRequestedAt, record }, at);
-        const bootedAt = setupShaOf(record, repo.repositoryId, repo.isPrimary);
+        const configurationOnly = pending.startsWith(CONFIG_PREFIX);
+        const sha = configurationOnly ? pending.slice(CONFIG_PREFIX.length) : pending;
+        const bootedAt = configurationOnly ? record?.recipe?.configurationSha : setupShaOf(record, repo.repositoryId, repo.isPrimary);
         const skip = (reason: PushSetupSkip): PushSetupOutcome => ({ action: 'skipped', reason, environmentId: env.environmentId });
 
+        // A manager detached the configuration while its push was waiting.
+        if (configurationOnly && !env.submittedRecipe?.gitSource) {
+            await this.ledger.clearPending(key, pending);
+            return skip('not_enabled');
+        }
         // The running setup is enough when it already is at the commit; so is a finished one.
         if (bootedAt === sha && (inFlight ? record?.state === 'setting_up' : record?.state === 'active')) {
-            await this.ledger.clearPending(key, sha);
+            await this.ledger.clearPending(key, pending);
             return skip('already_at_sha');
         }
+        // A duplicate delivery must not overwrite another repository's pending change.
+        if (event === 'push') await this.ledger.markPending(key, pending, at);
         // Queued or running at another commit: the newest commit waits as pending and runs once after it.
         if (inFlight) return skip('coalesced');
 
@@ -197,11 +209,12 @@ export class RuntimeDefaultBranchPushSetup {
             await this.ledger.restorePending(key, claim.sha, at).catch(() => undefined);
             throw error;
         }
+        const requestedSha = claim.sha.startsWith(CONFIG_PREFIX) ? claim.sha.slice(CONFIG_PREFIX.length) : claim.sha;
         this.logger.log({
             message: 'Runtime push setup: requested',
             context: RuntimeDefaultBranchPushSetup.name,
-            metadata: { ...key, sha: claim.sha, spentToday: claim.spentToday, dailyLimit: this.config.dailyLimit },
+            metadata: { ...key, sha: requestedSha, spentToday: claim.spentToday, dailyLimit: this.config.dailyLimit },
         });
-        return { action: 'requested', environmentId: env.environmentId, sha: claim.sha };
+        return { action: 'requested', environmentId: env.environmentId, sha: requestedSha };
     }
 }

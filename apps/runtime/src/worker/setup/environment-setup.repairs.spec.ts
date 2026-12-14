@@ -209,11 +209,11 @@ describe('repairs of a recipe Kody wrote, inside one setup', () => {
         const { env, acquired } = fakeEnv({ first: BUILD_FAILED });
         const a = author(store, submitted(SECOND));
         const rec = await service(store, env, { author: a.client }).run(
-            cmd({ recipe: { path: '.kodus/workspace.yaml', sha: SHA, content: FIRST, origin: 'submitted', files: FILES } }),
+            cmd({ recipe: { path: '.kodus/workspace.yaml', sha: SHA, configurationSha: 'b'.repeat(40), content: FIRST, origin: 'submitted', files: FILES } }),
         );
 
         expect(rec.state).toBe('blocked');
-        expect(rec.recipe).toMatchObject({ origin: 'submitted', content: FIRST, files: FILES, digest: recipeDigest(FIRST, FILES) });
+        expect(rec.recipe).toMatchObject({ origin: 'submitted', sha: SHA, configurationSha: 'b'.repeat(40), content: FIRST, files: FILES, digest: recipeDigest(FIRST, FILES) });
         expect(acquired[0].recipe).toMatchObject({ content: FIRST, files: FILES });
         expect(a.calls).toHaveLength(0);
         expect(rec.repairs ?? []).toEqual([]);

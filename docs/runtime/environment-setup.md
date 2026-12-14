@@ -121,6 +121,13 @@ GitHub and GitLab pushes to the selected branch use the same release gate, coale
 as default branch pushes. The Git API determines the commit. A configuration-only repository does
 not trigger PR verification for the workspace.
 
+The setup stores the application commit in `recipe.sha` and the revision supplying the Git files in
+`recipe.configurationSha`. The push ledger prefixes configuration-only revisions with `git:` so the
+drain can distinguish them from application commits. Replaying a push already covered by the running
+or active setup does not spend another setup. After switching to Cloud, the drain discards pending
+configuration-only pushes. Deploy the Runtime worker before enabling producers of the new optional
+field because older workers strictly validate setup commands.
+
 **Legacy default branch tracking** (local tests only). An environment manager can send `followDefaultBranch: true`
 in the recipe PUT alongside valid `content` and the managed build files. Enable this only when the people who
 can merge to the primary repository's default branch are trusted to change the setup, including its commands

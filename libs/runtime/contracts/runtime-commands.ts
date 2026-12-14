@@ -339,6 +339,8 @@ export const RuntimeEnvironmentSetupRequestedSchema = z.strictObject({
         .strictObject({
             path: z.enum(RUNTIME_RECIPE_PATHS),
             sha,
+            /** Git configuration revision, independent of the application checkout. */
+            configurationSha: sha.optional(),
             content: z.string().max(RUNTIME_RECIPE_MAX_BYTES).nullable(),
             origin: z.enum(RECIPE_ORIGINS).optional(),
             inference: z.strictObject({ reason: z.enum(RECIPE_INFERENCE_GAPS), message: z.string().min(1).max(500) }).optional(),
@@ -357,6 +359,7 @@ export const RuntimeEnvironmentSetupRequestedSchema = z.strictObject({
         .refine((r) => r.origin !== 'submitted' || (r.content !== null && r.path === RUNTIME_RECIPE_PATH && !r.inference), {
             message: 'a submitted recipe carries its text, at the shared path',
         })
+        .refine((r) => !r.configurationSha || r.origin === 'submitted', { message: 'only a submitted recipe tracks a configuration commit' })
         .refine((r) => !r.files || r.origin === 'submitted', { message: 'only a submitted recipe carries build files' })
         .refine((r) => !r.buildFiles || (r.content !== null && !r.origin), { message: 'only a committed recipe carries buildFiles' })
         .refine((r) => !r.buildFiles || !r.files, { message: 'a recipe carries files or buildFiles, not both' })
