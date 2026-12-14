@@ -95,7 +95,10 @@ func TestARealTLSAlertOverTCPIsNamedWithItsCode(t *testing.T) {
 		_, _ = c.Write([]byte{21, 3, 3, 0, 2, 2, 40})
 	}()
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}}
-	_, err = client.Post("https://"+ln.Addr().String()+"/upload?X-Amz-Signature=SECRET", "text/plain", strings.NewReader("x"))
+	resp, err := client.Post("https://"+ln.Addr().String()+"/upload?X-Amz-Signature=SECRET", "text/plain", strings.NewReader("x"))
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	if err == nil {
 		t.Fatal("expected a TLS alert")
 	}

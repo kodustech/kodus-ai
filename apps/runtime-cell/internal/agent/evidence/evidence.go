@@ -437,7 +437,10 @@ func tlsAlertCode(err error) int {
 	var opErr *net.OpError
 	if errors.As(err, &opErr) && (opErr.Op == "remote error" || opErr.Op == "local error") && opErr.Err != nil {
 		if v := reflect.ValueOf(opErr.Err); v.Kind() == reflect.Uint8 {
-			return int(v.Uint())
+			// Converted to a byte first: widening a byte to int cannot overflow.
+			if b, ok := v.Convert(reflect.TypeFor[uint8]()).Interface().(uint8); ok {
+				return int(b)
+			}
 		}
 	}
 	return -1
