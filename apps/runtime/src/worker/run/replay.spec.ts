@@ -8,6 +8,7 @@ import { RecordedLlmGateway } from '../agent/llm-gateway';
 import { RuntimeAgent } from '../agent/runtime-agent';
 import type { StepRunner } from './ports';
 import { replayProbe, RunDeadlineError } from './replay';
+import { kindOf, proveSideFromSteps } from '@libs/runtime/run/side-outcome';
 import { stableStepId } from './step-id';
 
 const RUN = { runId: '7d0f3c1e-5b8a-4c2e-9f1d-2a3b4c5d6e7f', attempt: 1 };
@@ -383,8 +384,9 @@ describe('a side that does not answer after its reset', () => {
         const web = { name: 'web', state: 'exited', exitCode: 1, logTail: [] };
         const env = {
             reset: async () => undefined,
-            probe: async (c: string, _p: unknown, stepId: string) =>
-                c === 'p' ? { code: 'vm_unhealthy', stepId, vmHealth: 'unreachable', services: [web, api] } : { stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1, http: { status: 200, headers: {}, body: '{}' }, requests: [] },
+            // The warm-up's OPTIONS/HEAD still answer on the PR: the app exits on the POST itself.
+            probe: async (c: string, p: { id: string }, stepId: string) =>
+                c === 'p' && !isWarmupProbe(p) ? { code: 'vm_unhealthy', stepId, vmHealth: 'unreachable', services: [web, api] } : { stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1, http: { status: 200, headers: {}, body: '{}' }, requests: [] },
         };
         const toApi = ProbeSchema.parse({ ...probe, spec: { ...probe.spec, target: { service: 'api', port: 4000 } } });
         const out = await replayProbe({ run: RUN, index: 0, probe: toApi, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env: env as any, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner });
@@ -393,7 +395,22 @@ describe('a side that does not answer after its reset', () => {
         expect(pr.map((s) => s.exited)).toEqual(pr.map(() => ({ name: 'api', exitCode: 1, logTail: ['TypeError'], public: true })));
     });
 
-    it('stops when both sides never answer, naming both', async () => {
+    it('an app the warm-up already found exited never proves a crash on the write it warmed (review on #3037)', async () => {
+        const web = { name: 'web', state: 'exited', exitCode: 1, logTail: ['unhandled rejection'] };
+        const ok = (stepId: string) => ({ stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1, http: { status: 200, headers: {}, body: '{}' }, requests: [] });
+        const env = {
+            reset: async () => undefined,
+            // The PR's app passes the ready check, then exits on its own: its OPTIONS/HEAD warm-ups find it gone before the POST.
+            probe: async (c: string, _p: unknown, stepId: string) => (c === 'p' ? { code: 'vm_unhealthy', stepId, vmHealth: 'unreachable', services: [web] } : ok(stepId)),
+        };
+        const out = await replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env: env as any, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner });
+        const pr = out.steps.filter((s) => s.side === 'pr');
+        expect(pr.length).toBeGreaterThanOrEqual(1);
+        expect(pr.map((s) => [s.exitedBeforeProbe, s.exited])).toEqual(pr.map(() => [true, { name: 'web', exitCode: 1, logTail: ['unhandled rejection'] }]));
+        expect(kindOf(proveSideFromSteps('pr', out.steps, { claimId: 'p', probeId: probe.id }, 'img'))).not.toBe('app_crashed');
+    });
+
+        it('stops when both sides never answer, naming both', async () => {
         const out = await play(deadAfterReset(['b', 'p']));
         expect(out.unreachable).toMatchObject({ side: 'base', both: true, exited: { name: 'web', exitCode: 137 } });
         expect(out.decision.verdict).toBe('inconclusive');

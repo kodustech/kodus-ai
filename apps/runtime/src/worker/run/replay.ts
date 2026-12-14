@@ -310,10 +310,15 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     sent = roleRead.probe;
     // Cold after the reset for this route: send it unrecorded until it answers, then measure. A round that
     // fails after the warm-up still counts as it is: the warm-up only skips the first cold answers.
+    // A write is warmed with OPTIONS/HEAD, not with itself: when those already find the app exited, it died before the probe was
+    // sent, so the round cannot say the app crashed on the probe's request.
+    let exitedBeforeProbe = false;
     if (warmupOf(sent, 0)) {
         for (let i = 0; i < WARMUP_MAX_TRIES; i++) {
-            const warm = masked(await env.probe(claims[side], warmupOf(sent, i)!, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`)));
+            const request = warmupOf(sent, i)!;
+            const warm = masked(await env.probe(claims[side], request, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`)));
             if (isSecurityViolation(warm)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: warm.signature };
+            exitedBeforeProbe = isEnvError(warm) && 'services' in warm && !!warm.services?.length && request.spec.kind === 'http' && sent.spec.kind === 'http' && request.spec.method !== sent.spec.method;
             if (answered(warm)) break;
             if (i < WARMUP_MAX_TRIES - 1) await sleep(WARMUP_INTERVAL_MS);
         }
@@ -337,7 +342,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     }
     // The first healthy base round of a browser probe is the baseline: its screenshots are `same` by definition.
     const isBaseline = browser && side === 'base' && !knownBaseline && !('code' in result) && result.transport === 'ok' && (result.vmHealth ?? 'ok') === 'ok' && !!result.browser?.steps?.length;
-    const gate = toGateStep({ publicService: probedService(probe) ?? args.ready?.service, probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
+    const gate = toGateStep({ ...(exitedBeforeProbe ? { exitedBeforeProbe: true } : { publicService: probedService(probe) ?? args.ready?.service }), probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
     // Inside the step: a resumed workflow does not write it twice. Only the redacted result, never a canary;
     // a round without one says why, so the Run page never links to nothing.
     if (args.evidence) {

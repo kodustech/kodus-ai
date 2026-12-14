@@ -113,10 +113,13 @@ export const ProofPlayer = ({
         base: 0,
         pr: 0,
     });
-    const duration = lengths[lead];
+    // The recording the clock follows: the PR's, and side by side main's once the PR's ended (the usual crash: it stops first).
+    const [follow, setFollow] = useState<Side>(lead);
+    const clock: Side = show === "both" ? follow : lead;
+    const duration = lengths[clock];
     const [loop, setLoop] = useState(false);
     const [rate, setRate] = useState<(typeof RATES)[number]>(1);
-    const chapters = chaptersOf(view.video[lead].marks, duration);
+    const chapters = chaptersOf(view.video[clock].marks, duration);
     const chip = view.chips.find((c) => c.index === current);
 
     const videos = () =>
@@ -134,9 +137,16 @@ export const ProofPlayer = ({
                 const v = (side === "base" ? baseRef : prRef).current;
                 if (v && mark) v.currentTime = mark.at;
             }
+            // A recording that had ended stays paused on the new step: while playing, both go on from it together.
+            if (playing)
+                for (const side of ["base", "pr"] as const) {
+                    const v = (side === "base" ? baseRef : prRef).current;
+                    if (v && (show === "both" || show === side))
+                        v.play().catch(() => undefined);
+                }
             onStep(index);
         },
-        [view, onStep],
+        [view, onStep, playing, show],
     );
 
     useEffect(() => {
@@ -167,9 +177,20 @@ export const ProofPlayer = ({
         if (next) seekTo(next.index);
     };
     const onTime = (side: Side, v: HTMLVideoElement) => {
-        if (side !== lead) return;
+        // Side by side, the other recording drives once the PR's has ended, so the clock and the steps keep up with it.
+        const other: Side = lead === "pr" ? "base" : "pr";
+        const driver =
+            show === "both" && videoOf(lead)?.ended && !videoOf(other)?.ended
+                ? other
+                : lead;
+        if (side !== driver) return;
+        if (follow !== side) setFollow(side);
         const t = v.currentTime;
-        const chapter = chapters.find((c) => c.index === current);
+        const own =
+            side === clock
+                ? chapters
+                : chaptersOf(view.video[side].marks, lengths[side]);
+        const chapter = own.find((c) => c.index === current);
         // Loop the step: back to its start once the video passes its end.
         if (loop && chapter && t >= chapter.end) {
             seekTo(chapter.index);
@@ -177,7 +198,7 @@ export const ProofPlayer = ({
         }
         setTime(t);
         // Skipped steps share one instant: a seek to one of them stays on it, not on the last step at that time.
-        const marks = view.video[lead].marks;
+        const marks = view.video[side].marks;
         const here = stepAt(marks, t);
         const mine = marks.find((m) => m.index === current);
         const sameInstant =
@@ -187,7 +208,7 @@ export const ProofPlayer = ({
     const onEnded = (side: Side) => {
         const chapter = chapters.find((c) => c.index === current);
         // The last step's chapter ends with the media: the loop starts it again from here, the browser having paused it.
-        if (loop && side === lead && chapter) {
+        if (loop && side === clock && chapter) {
             seekTo(chapter.index);
             for (const [, other] of videos())
                 other.play().catch(() => undefined);
@@ -237,6 +258,7 @@ export const ProofPlayer = ({
                                 onClick={() => {
                                     play(false);
                                     setShow(value);
+                                    setFollow(value === "base" ? "base" : "pr");
                                 }}
                                 className={cn(
                                     "rounded px-2 py-0.5",

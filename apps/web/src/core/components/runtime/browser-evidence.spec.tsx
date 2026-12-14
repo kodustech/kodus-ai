@@ -380,4 +380,34 @@ describe("the recording player (review on #3037)", () => {
         expect(pr.currentTime).toBeCloseTo(1.09);
         expect(play).toHaveBeenCalled();
     });
+
+    it("after the PR's recording ended, a step clicked while playing plays both again from it", async () => {
+        const { rec, base, pr } = await open();
+        fireEvent.click(within(rec).getByRole("button", { name: "Play both" }));
+        set(base, { paused: false, ended: false });
+        set(pr, { paused: true, ended: true });
+        fireEvent.ended(pr);
+        play.mockClear();
+        fireEvent.click(
+            within(rec).getByRole("button", {
+                name: "Go to step 2 in both recordings",
+            }),
+        );
+        expect(play.mock.contexts).toEqual(expect.arrayContaining([base, pr]));
+    });
+
+    it("after the PR's recording ended, main drives the clock and the step shown", async () => {
+        const { rec, base, pr } = await open();
+        set(base, { duration: 6 });
+        fireEvent.loadedMetadata(base);
+        set(pr, { ended: true });
+        base.currentTime = 4.5;
+        fireEvent.timeUpdate(base);
+        expect(
+            within(rec).getByRole("button", {
+                name: "Go to step 4 in both recordings",
+            }),
+        ).toHaveAttribute("aria-current", "step");
+        expect(rec).toHaveTextContent("0:04 / 0:06");
+    });
 });
