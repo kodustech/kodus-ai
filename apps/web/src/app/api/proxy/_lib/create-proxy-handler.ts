@@ -149,25 +149,51 @@ function isRateLimited(key: string): boolean {
     return false;
 }
 
+/**
+ * Percent-decodes until the value stops changing, so "%252e" and "%2e" both
+ * read as ".". A value that is not valid percent-encoding stays as it is.
+ */
+function decodeFully(value: string): string {
+    let current = value;
+    for (let i = 0; i < 4; i++) {
+        let next: string;
+        try {
+            next = decodeURIComponent(current);
+        } catch {
+            return current;
+        }
+        if (next === current) return current;
+        current = next;
+    }
+    return current;
+}
+
 function pathIsDenied(
     upstreamPath: string,
     denyPathPrefixes?: string[],
 ): boolean {
     if (!denyPathPrefixes?.length) return false;
-    const normalized = upstreamPath.toLowerCase();
+    const forms = [upstreamPath, decodeFully(upstreamPath)].map((p) =>
+        p.toLowerCase(),
+    );
     return denyPathPrefixes.some((prefix) =>
-        normalized.startsWith(prefix.toLowerCase()),
+        forms.some((form) => form.startsWith(prefix.toLowerCase())),
     );
 }
 
 /**
  * Normalize the path segments to prevent directory-traversal abuse
- * (`..`, empty, dot). Returns null when the path is unsafe so the
- * caller can 404 without forwarding.
+ * (`..`, empty, dot). A segment is read the way the upstream URL will be:
+ * decoded, and split on "/" and "\", so "%2e%2e" or "x%2F..%2Fadmin" cannot
+ * climb past the denylist once fetch resolves the URL. Returns null when the
+ * path is unsafe so the caller can 404 without forwarding.
  */
 function normalizeUpstreamPath(segments: string[]): string | null {
     for (const segment of segments) {
-        if (segment === ".." || segment === "." || segment.includes("\0")) {
+        const decoded = decodeFully(segment);
+        if (decoded.includes("\0")) return null;
+        const parts = decoded.split(/[\\/]/);
+        if (parts.some((part) => part === ".." || part === ".")) {
             return null;
         }
     }

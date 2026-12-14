@@ -93,6 +93,42 @@ describe("createProxyHandler", () => {
         it("normalizeUpstreamPath returns null for traversal", () => {
             expect(__testing.normalizeUpstreamPath(["a", "..", "b"])).toBeNull();
         });
+
+        it.each([
+            [["x", "%2e%2e", "admin"]],
+            [["x", "%2E%2E", "admin"]],
+            [["x", "%252e%252e", "admin"]],
+            [["x%2F..%2Fadmin"]],
+            [["x/../admin"]],
+            [["x\\..\\admin"]],
+            [["x", ".%2e", "admin"]],
+        ])(
+            "rejects encoded traversal %j that fetch would resolve past the denylist",
+            async (segments) => {
+                const handler = createProxyHandler({
+                    resolveUpstream: (p) => `http://upstream${p}`,
+                    proxyMountPath: "/api/proxy/test",
+                    denyPathPrefixes: ["/admin"],
+                });
+                const res = await handler.GET(mockReq("GET"), ctx(segments));
+                expect(res.status).toBe(404);
+                expect(fetchMock).not.toHaveBeenCalled();
+            },
+        );
+
+        it("keeps forwarding segments that only contain encoded characters", async () => {
+            const handler = createProxyHandler({
+                resolveUpstream: (p) => `http://upstream${p}`,
+                proxyMountPath: "/api/proxy/test",
+                denyPathPrefixes: ["/admin"],
+            });
+            const res = await handler.GET(
+                mockReq("GET"),
+                ctx(["repos", "a%20b", "v1.2..3"]),
+            );
+            expect(res.status).toBe(200);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
     });
 
     describe("denylist", () => {
@@ -120,6 +156,12 @@ describe("createProxyHandler", () => {
                 ctx(["internal", "metrics"]),
             );
             expect(res3.status).toBe(404);
+
+            const res4 = await handler.GET(
+                mockReq("GET"),
+                ctx(["%61dmin", "users"]),
+            );
+            expect(res4.status).toBe(404);
 
             expect(fetchMock).not.toHaveBeenCalled();
         });
