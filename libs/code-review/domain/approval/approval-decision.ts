@@ -35,6 +35,13 @@ export interface ApprovalDecision {
      * which is what the Git provider and the comment say.
      */
     alreadyApproved?: true;
+    /**
+     * No policy matched this run, but Kody's own earlier approval is still on
+     * the PR (named policies do not dismiss it). The run stays out of scope for
+     * the app; only the next review reads this, to know the approval it finds
+     * is still Kody's.
+     */
+    approvalStands?: true;
 }
 
 /**

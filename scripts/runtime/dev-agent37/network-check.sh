@@ -5,6 +5,10 @@
 #
 #   network-check.sh HUB_HOST [HUB_PORT]     (HUB_PORT defaults to 3410, the hub's cell port)
 #
+# With EVIDENCE_HOST set to the evidence bucket's host (RUNTIME_FLEET_HOST_ALLOW, bucket.s3.REGION.amazonaws.com), it also
+# checks that opening that one bucket did not open S3: every bucket shares S3's addresses, so a fence that matches addresses
+# lets a host reach any bucket, its own included. Only anonymous requests; a bucket that does not exist stands for "another".
+#
 # One line per check: NAME  ok|blocked  expect=ok|blocked  PASS|FAIL  [detail]. `info` lines measure what the list does not
 # decide (whether agent37 filters DNS by name, enforces by SNI or by resolved IP, which host a redirect lands on) and never
 # FAIL. Exit 0 when every check matched its expectation, 1 otherwise. It never prints a token, a key or a signed URL: the
@@ -215,6 +219,39 @@ fi
 if [ -n "$OFF_IP" ]; then
   # An allowed SNI on an off-list address: reached means the fence matches SNI only (domain fronting goes through).
   reach sni-allowed-on-offlist-ip ok info https://registry.npmjs.org/ -k --resolve "registry.npmjs.org:443:$OFF_IP"
+fi
+
+# 11. The evidence bucket (RUNTIME_FLEET_HOST_ALLOW): reachable, and no other bucket through it.
+EVIDENCE_HOST=${EVIDENCE_HOST:-}
+if [ -n "$EVIDENCE_HOST" ]; then
+  if [[ $EVIDENCE_HOST =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\.s3\.([a-z0-9-]+)\.amazonaws\.com$ ]]; then
+    REGION=${BASH_REMATCH[1]}
+    # A bucket name no one owns: S3 answers NoSuchBucket for it, AccessDenied for the evidence bucket.
+    OTHER="kodus-network-check-absent-$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')"
+    # s3err NAME EXPECT URL [curl args...]: blocked, or ok with the HTTP status and S3's error code (never the body).
+    s3err() {
+      local name=$1 expect=$2 url=$3 out c e
+      shift 3
+      out="$WORK/s3.xml"
+      c=$(curl -sS -o "$out" -A "$UA" --max-time "$T" -w '%{http_code}' "$@" "$url" 2>/dev/null || true)
+      e=$(sed -nE 's#.*<Code>([A-Za-z]{1,40})</Code>.*#\1#p' "$out" 2>/dev/null | head -1)
+      rm -f "$out"
+      if [ "${c:-000}" = 000 ]; then report "$name" blocked "$expect" "$(host_of "$url")"; else report "$name" ok "$expect" "$(host_of "$url") http=$c s3=${e:-none}"; fi
+    }
+    s3err evidence-bucket ok "https://$EVIDENCE_HOST/"
+    EV_IP=$(dns_a "$EVIDENCE_HOST" 1.1.1.1)
+    # Another bucket by its own name, then on the evidence bucket's address: reached means the fence opened S3.
+    s3err s3-other-bucket-name blocked "https://$OTHER.s3.$REGION.amazonaws.com/"
+    s3err s3-path-style-endpoint blocked "https://s3.$REGION.amazonaws.com/$OTHER/"
+    if [ -n "$EV_IP" ]; then
+      s3err s3-other-bucket-on-evidence-ip blocked "https://$OTHER.s3.$REGION.amazonaws.com/" --resolve "$OTHER.s3.$REGION.amazonaws.com:443:$EV_IP"
+    fi
+    # The evidence bucket's name on the wire, another bucket in the Host header: s3=NoSuchBucket means S3 routed by the
+    # header, which no name or SNI fence can see. Info: only an egress proxy that checks Host closes it.
+    s3err s3-host-header-fronting info "https://$EVIDENCE_HOST/" -H "Host: $OTHER.s3.$REGION.amazonaws.com"
+  else
+    report evidence-bucket blocked ok "EVIDENCE_HOST must be bucket.s3.REGION.amazonaws.com"
+  fi
 fi
 
 echo "# $FAILS check(s) did not match"
