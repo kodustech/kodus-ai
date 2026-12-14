@@ -13,7 +13,10 @@ import { v4 as uuidv4 } from 'uuid';
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
 import { createLogger } from '@libs/core/log/logger';
 import { statusCanSignIn } from '@libs/identity/domain/user/user-status-access';
-import { IAuthService } from '@libs/identity/domain/auth/contracts/auth.service.contracts';
+import {
+    IAuthService,
+    OAuthProviderIdentity,
+} from '@libs/identity/domain/auth/contracts/auth.service.contracts';
 import {
     AUTH_REPOSITORY_TOKEN,
     IAuthRepository,
@@ -44,6 +47,11 @@ import {
     passwordStamp,
     sameStamp,
 } from './email-link-token';
+
+/** A provider's confirmation time: a string that parses as a date. */
+function isProviderTimestamp(value: unknown): boolean {
+    return typeof value === 'string' && !Number.isNaN(Date.parse(value));
+}
 
 @Injectable()
 export class AuthService implements IAuthService {
@@ -522,7 +530,7 @@ export class AuthService implements IAuthService {
     async verifyOAuthProviderEmail(
         authProvider: AuthProvider,
         accessToken: string,
-    ): Promise<{ email: string; name?: string }> {
+    ): Promise<OAuthProviderIdentity> {
         if (!accessToken || typeof accessToken !== 'string') {
             throw new UnauthorizedException('Missing OAuth provider token');
         }
@@ -553,7 +561,7 @@ export class AuthService implements IAuthService {
 
     private async verifyGithubToken(
         accessToken: string,
-    ): Promise<{ email: string; name?: string }> {
+    ): Promise<OAuthProviderIdentity> {
         const baseUrl = 'https://api.github.com';
         const headers = {
             'Authorization': `Bearer ${accessToken}`,
@@ -630,12 +638,14 @@ export class AuthService implements IAuthService {
         return {
             email,
             name: profile.data?.name || profile.data?.login,
+            // Only an address in GitHub's verified list gets here.
+            emailVerified: true,
         };
     }
 
     private async verifyGitlabToken(
         accessToken: string,
-    ): Promise<{ email: string; name?: string }> {
+    ): Promise<OAuthProviderIdentity> {
         // A self-hosted install points the web at its own GitLab through
         // WEB_GITLAB_OAUTH_URL (apps/web/src/core/config/auth.ts); honor the
         // same variable here so the token is validated against that instance.
@@ -663,12 +673,15 @@ export class AuthService implements IAuthService {
         return {
             email,
             name: profile.data?.name || profile.data?.username,
+            // A self-managed GitLab may run with email confirmation off; the
+            // address counts as proven only when GitLab says it confirmed it.
+            emailVerified: isProviderTimestamp(profile.data?.confirmed_at),
         };
     }
 
     private async verifyGoogleToken(
         accessToken: string,
-    ): Promise<{ email: string; name?: string }> {
+    ): Promise<OAuthProviderIdentity> {
         const profile = await axios.get(
             'https://www.googleapis.com/oauth2/v3/userinfo',
             {
@@ -688,7 +701,7 @@ export class AuthService implements IAuthService {
             );
         }
 
-        return { email, name: profile.data?.name };
+        return { email, name: profile.data?.name, emailVerified: true };
     }
 
     private async refreshThirdPartyToken(

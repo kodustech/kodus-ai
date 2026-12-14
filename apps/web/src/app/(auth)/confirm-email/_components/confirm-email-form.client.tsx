@@ -1,101 +1,136 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@components/ui/button";
 import { FormControl } from "@components/ui/form-control";
 import { Input } from "@components/ui/input";
 import { toast } from "@components/ui/toaster/use-toast";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { isAxiosError } from "axios";
-import { CheckIcon } from "lucide-react";
+import { CheckIcon, Eye, EyeClosed } from "lucide-react";
+import { signIn } from "next-auth/react";
 import { Controller, useForm } from "react-hook-form";
+import { cn } from "src/core/utils/components";
 import { confirmEmail } from "src/lib/auth/fetchers";
 import { z } from "zod";
 
-const confirmEmailFormSchema = z.object({
-    token: z
-        .string({
+// The link proves who reads the inbox, not who chose the account's password.
+// So the person confirming sets the password here, and signs in with it.
+const confirmEmailFormSchema = z
+    .object({
+        token: z
+            .string({
+                error: (issue) =>
+                    issue.input === undefined ? "Token is required" : undefined,
+            })
+            .min(1, {
+                error: "Token is required",
+            }),
+        password: z
+            .string({
+                error: (issue) =>
+                    issue.input === undefined ? "Enter a password" : undefined,
+            })
+            .min(8, {
+                error: "Invalid password",
+            })
+            .regex(/^(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).+$/, {
+                error: "Password must include at least 1 uppercase letter, 1 number, and 1 special character",
+            }),
+        confirmPassword: z.string({
             error: (issue) =>
-                issue.input === undefined ? "Token is required" : undefined,
-        })
-        .min(1, {
-            error: "Token is required",
+                issue.input === undefined ? "Confirm your password" : undefined,
         }),
-});
+    })
+    .superRefine(({ confirmPassword, password }, ctx) => {
+        if (confirmPassword !== password) {
+            ctx.addIssue({
+                code: "custom",
+                message: "Passwords must match",
+                path: ["confirmPassword"],
+            });
+        }
+    });
 
 type ConfirmEmailFormSchema = z.infer<typeof confirmEmailFormSchema>;
 
 type ConfirmEmailFormProps = {
-    onSuccess?: () => Promise<void> | void;
     submitLabel?: string;
 };
 
 export const ConfirmEmailForm = ({
-    onSuccess,
     submitLabel = "Confirm Email",
 }: ConfirmEmailFormProps) => {
     const searchParams = useSearchParams();
+    const router = useRouter();
     const form = useForm<ConfirmEmailFormSchema>({
         mode: "all",
         resolver: zodResolver(confirmEmailFormSchema),
+        defaultValues: { token: "", password: "", confirmPassword: "" },
     });
     const { setValue } = form;
-    const [autoSubmitting, setAutoSubmitting] = useState(false);
-    const lastTokenRef = useRef<string | null>(null);
-
-    const submitToken = useCallback(
-        async (token: string, { auto }: { auto?: boolean } = {}) => {
-            if (auto) setAutoSubmitting(true);
-            try {
-                await confirmEmail(token);
-                toast({
-                    title: "Email confirmed",
-                    description: "Your email was confirmed successfully.",
-                    variant: "success",
-                });
-                await onSuccess?.();
-            } catch (error) {
-                if (isAxiosError(error) && error.response?.status === 401) {
-                    toast({
-                        title: "Sign in required",
-                        description:
-                            "You must be logged in to confirm or resend your email.",
-                        variant: "danger",
-                    });
-                    return;
-                }
-                toast({
-                    title: "Error",
-                    description:
-                        "We couldn't confirm your email. Please check the token and try again.",
-                    variant: "danger",
-                });
-            } finally {
-                if (auto) setAutoSubmitting(false);
-            }
-        },
-        [onSuccess],
+    const [typePassword, setTypePassword] = useState<"password" | "text">(
+        "password",
     );
-
-    const onSubmit = form.handleSubmit(async ({ token }) => {
-        await submitToken(token);
-    });
 
     useEffect(() => {
         const token = searchParams.get("token");
-        if (!token || lastTokenRef.current === token) {
+        if (token) {
+            setValue("token", token, { shouldValidate: true });
+        }
+    }, [searchParams, setValue]);
+
+    const onSubmit = form.handleSubmit(async ({ token, password }) => {
+        let email: string | undefined;
+        let alreadyConfirmed = false;
+        try {
+            ({ email, alreadyConfirmed } = await confirmEmail(token, password));
+        } catch (error) {
+            const status = isAxiosError(error)
+                ? error.response?.status
+                : undefined;
+            toast({
+                title: "Error",
+                description:
+                    status === 400
+                        ? "This link is invalid or has expired. Request a new confirmation email."
+                        : "We couldn't confirm your email. Please try again.",
+                variant: "danger",
+            });
             return;
         }
 
-        lastTokenRef.current = token;
-        setValue("token", token, {
-            shouldValidate: true,
-            shouldDirty: true,
+        // The password typed here was not saved: sign in with the current one.
+        if (alreadyConfirmed) {
+            toast({
+                title: "Email already confirmed",
+                description: "Sign in with your current password.",
+                variant: "info",
+            });
+            router.push("/sign-in");
+            return;
+        }
+
+        toast({
+            title: "Email confirmed",
+            description: "Your email was confirmed and your password set.",
+            variant: "success",
         });
 
-        void submitToken(token, { auto: true });
-    }, [searchParams, setValue, submitToken]);
+        if (!email) {
+            router.push("/sign-in");
+            return;
+        }
+        // Confirming ends every earlier session: sign in with the password
+        // just set.
+        await signIn("credentials", {
+            email,
+            password,
+            redirect: true,
+            redirectTo: "/setup",
+        });
+    });
 
     const {
         isLoading: formIsLoading,
@@ -103,6 +138,20 @@ export const ConfirmEmailForm = ({
         isValid: formIsValid,
         isSubmitting: formIsSubmitting,
     } = form.formState;
+
+    const password = form.watch("password");
+    const passwordRules = useMemo(
+        () => [
+            { text: "8 characters", valid: (password?.length ?? 0) >= 8 },
+            { text: "1 uppercase letter", valid: /[A-Z]/.test(password ?? "") },
+            { text: "1 number", valid: /\d/.test(password ?? "") },
+            {
+                text: "1 symbol",
+                valid: /[^a-zA-Z0-9\s]/.test(password ?? ""),
+            },
+        ],
+        [password],
+    );
 
     return (
         <Suspense>
@@ -138,6 +187,129 @@ export const ConfirmEmailForm = ({
                         </FormControl.Root>
                     )}
                 />
+
+                <Controller
+                    name="password"
+                    control={form.control}
+                    render={({ field, fieldState, formState }) => (
+                        <FormControl.Root>
+                            <FormControl.Label htmlFor={field.name}>
+                                Password
+                            </FormControl.Label>
+
+                            <FormControl.Input>
+                                <Input
+                                    {...field}
+                                    id={field.name}
+                                    type={typePassword}
+                                    placeholder="Set your password"
+                                    error={fieldState.error}
+                                    autoCapitalize="none"
+                                    autoCorrect="off"
+                                    autoComplete="new-password"
+                                    disabled={
+                                        formState.isSubmitting ||
+                                        formState.isLoading ||
+                                        field.disabled
+                                    }
+                                    rightIcon={
+                                        <Button
+                                            size="icon-sm"
+                                            variant="helper"
+                                            type="button"
+                                            className="-mr-2"
+                                            onClick={() =>
+                                                setTypePassword((current) =>
+                                                    current === "password"
+                                                        ? "text"
+                                                        : "password",
+                                                )
+                                            }>
+                                            {typePassword === "password" ? (
+                                                <EyeClosed />
+                                            ) : (
+                                                <Eye />
+                                            )}
+                                        </Button>
+                                    }
+                                />
+                            </FormControl.Input>
+
+                            <FormControl.Error>
+                                {fieldState.error?.message}
+                            </FormControl.Error>
+
+                            <FormControl.Helper className="mt-2 flex flex-col gap-1">
+                                <span>
+                                    This becomes the password you sign in with.
+                                    It must have at least:
+                                </span>
+                                <div className="flex flex-row flex-wrap gap-1">
+                                    {passwordRules.map((rule) => (
+                                        <div
+                                            key={rule.text}
+                                            className={cn(
+                                                "flex items-center gap-1 rounded-full px-2 py-1",
+                                                "border border-[#6A57A433]",
+                                                rule.valid &&
+                                                    "border-success/20",
+                                            )}>
+                                            <div className="w-3 text-center">
+                                                {rule.valid ? (
+                                                    <CheckIcon className="text-success size-3" />
+                                                ) : (
+                                                    <span>•</span>
+                                                )}
+                                            </div>
+                                            <span
+                                                className={cn(
+                                                    rule.valid &&
+                                                        "text-success-foreground",
+                                                )}>
+                                                {rule.text}
+                                            </span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </FormControl.Helper>
+                        </FormControl.Root>
+                    )}
+                />
+
+                <Controller
+                    name="confirmPassword"
+                    control={form.control}
+                    render={({ field, fieldState, formState }) => (
+                        <FormControl.Root>
+                            <FormControl.Label htmlFor={field.name}>
+                                Confirm Password
+                            </FormControl.Label>
+
+                            <FormControl.Input>
+                                <Input
+                                    {...field}
+                                    id={field.name}
+                                    type="password"
+                                    placeholder="Re-enter your password"
+                                    error={fieldState.error}
+                                    autoCapitalize="none"
+                                    autoCorrect="off"
+                                    autoComplete="new-password"
+                                    disabled={
+                                        formState.isSubmitting ||
+                                        formState.isLoading ||
+                                        field.disabled
+                                    }
+                                />
+                            </FormControl.Input>
+
+                            <FormControl.Error>
+                                {fieldState.error?.message}
+                            </FormControl.Error>
+                        </FormControl.Root>
+                    )}
+                />
+
                 <Button
                     size="lg"
                     type="submit"
@@ -146,10 +318,7 @@ export const ConfirmEmailForm = ({
                     disabled={!formIsValid}
                     rightIcon={<CheckIcon />}
                     loading={
-                        formIsLoading ||
-                        formIsSubmitting ||
-                        formIsValidating ||
-                        autoSubmitting
+                        formIsLoading || formIsSubmitting || formIsValidating
                     }>
                     {submitLabel}
                 </Button>

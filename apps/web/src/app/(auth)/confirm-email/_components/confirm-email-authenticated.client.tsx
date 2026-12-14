@@ -77,22 +77,6 @@ export const ConfirmEmailAuthenticatedView = () => {
             });
     }, 60000);
 
-    const handleSuccess = async () => {
-        const newSession = await refreshAccessTokens();
-        const nextStatus = normalizeStatus(newSession?.user.status);
-
-        if (!nextStatus) return;
-
-        if (EMAIL_CONFIRMATION_REQUIRED_STATUSES.includes(nextStatus)) return;
-
-        if (nextStatus === "awaiting_approval") {
-            router.replace("/user-waiting-for-approval");
-            return;
-        }
-
-        router.replace("/settings");
-    };
-
     const handleResendEmail = async () => {
         if (!email) {
             toast({
@@ -146,14 +130,15 @@ export const ConfirmEmailAuthenticatedView = () => {
                                 .
                             </p>
                             <p>
-                                Paste the token below to finish setting up your
+                                Open the link in it, or paste the token below,
+                                and set your password to finish setting up your
                                 account.
                             </p>
                         </div>
                     </div>
                 </Page.Header>
 
-                <ConfirmEmailForm onSuccess={handleSuccess} />
+                <ConfirmEmailForm />
 
                 <Button
                     type="button"

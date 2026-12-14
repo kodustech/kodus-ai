@@ -1,5 +1,10 @@
 import { createLogger } from '@libs/core/log/logger';
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ForbiddenException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { isDisposableEmail } from 'disposable-email-domains-js';
 
 import { environment } from '@libs/ee/configs/environment';
@@ -15,6 +20,10 @@ import {
     IUsersService,
 } from '@libs/identity/domain/user/contracts/user.service.contract';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
+import {
+    ACCOUNT_ADMISSION_ERROR,
+    isInviteOnlyInstance,
+} from '@libs/identity/domain/user/account-admission';
 import {
     ORGANIZATION_SERVICE_TOKEN,
     IOrganizationService,
@@ -42,7 +51,14 @@ export const DISPOSABLE_EMAIL_MESSAGE =
     'Disposable email addresses cannot be used to sign up. Use your work or personal email.';
 
 export interface SignUpOptions {
+    /** SSO: the company IdP attests the person and the address. */
     preVerified?: boolean;
+    /**
+     * The caller proved the person owns `email` (an OAuth provider that
+     * verified it). Records the proof; unlike `preVerified`, it exempts the
+     * address from no sign-up rule.
+     */
+    emailProven?: boolean;
     /**
      * Existing organization the account joins. Only for callers that already
      * proved membership (SSO); the public signup body cannot carry it.
@@ -108,8 +124,26 @@ export class SignUpUseCase implements IUseCase {
                 );
             }
 
+            // An invite-only instance creates accounts only through an
+            // invitation or the organization's SSO (which passes the
+            // organization). Its first account is the exception: someone has
+            // to create the organization the others are invited into.
+            if (
+                !organizationId &&
+                isInviteOnlyInstance() &&
+                (await this.usersService.count({})) > 0
+            ) {
+                throw new ForbiddenException({
+                    message:
+                        'Sign-up on this instance is by invitation only. Ask an admin of your organization for an invite.',
+                    error_key: ACCOUNT_ADMISSION_ERROR.INVITE_ONLY,
+                });
+            }
+
+            const emailProven =
+                !!options?.preVerified || !!options?.emailProven;
             const status =
-                options?.preVerified || !environment.API_CLOUD_MODE
+                emailProven || !environment.API_CLOUD_MODE
                     ? STATUS.ACTIVE
                     : STATUS.PENDING;
             const user: Omit<IUser, 'uuid'> = {
@@ -117,6 +151,7 @@ export class SignUpUseCase implements IUseCase {
                 password,
                 role: Role.CONTRIBUTOR,
                 status,
+                emailVerifiedAt: emailProven ? new Date() : null,
                 organization: {
                     name: generateRandomOrgName(name),
                 },

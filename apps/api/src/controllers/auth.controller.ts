@@ -52,6 +52,7 @@ import {
     DomainQueryDto,
 } from '../dtos/auth-requests.dto';
 import {
+    AuthConfirmEmailResponseDto,
     AuthLogoutResponseDto,
     AuthMessageResponseDto,
     AuthResetPasswordResponseDto,
@@ -155,12 +156,16 @@ export class AuthController {
     @Public()
     @ApiOperation({
         summary: 'Confirm email',
-        description: 'Confirm a user email using a verification token.',
+        description:
+            'Confirm a user email with the emailed token and set the account password.',
     })
     @ApiBody({ type: ConfirmEmailRequestDto })
-    @ApiCreatedResponse({ type: AuthMessageResponseDto })
+    @ApiCreatedResponse({ type: AuthConfirmEmailResponseDto })
     async confirmEmail(@Body() body: ConfirmEmailRequestDto) {
-        return await this.confirmEmailUseCase.execute(body.token);
+        return await this.confirmEmailUseCase.execute(
+            body.token,
+            body.password,
+        );
     }
 
     @Post('resend-email')
@@ -209,9 +214,7 @@ export class AuthController {
         },
     })
     async getHelpdeskToken(@Req() req: Request) {
-        return this.createHelpdeskTokenUseCase.execute(
-            (req as any).user,
-        );
+        return this.createHelpdeskTokenUseCase.execute((req as any).user);
     }
 
     @Get('sso/check')

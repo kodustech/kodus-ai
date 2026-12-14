@@ -19,8 +19,9 @@ import { requireEmailInput } from './auth-email-input';
 // Same answer for every email.
 const EMAIL_SENT = { message: 'Email sent successfully' };
 
-// Only accounts waiting on this confirmation get the link; an account an
-// admin switched off (INACTIVE) or removed stays that way.
+// Only accounts waiting on this confirmation get the link, and ACTIVE ones
+// that never proved their email (a self-hosted password sign-up); an
+// account an admin switched off (INACTIVE) or removed stays that way.
 const AWAITING_CONFIRMATION: readonly string[] = [
     STATUS.PENDING,
     STATUS.PENDING_EMAIL,
@@ -45,7 +46,12 @@ export class ResendEmailUseCase implements IUseCase {
                 email,
             });
 
-            if (!user || !AWAITING_CONFIRMATION.includes(user.status)) {
+            const unproven =
+                user?.status === STATUS.ACTIVE && !user.emailVerifiedAt;
+            if (
+                !user ||
+                (!AWAITING_CONFIRMATION.includes(user.status) && !unproven)
+            ) {
                 return EMAIL_SENT;
             }
 

@@ -102,11 +102,34 @@ export class SSOLoginUseCase implements IUseCase {
                     },
                     { preVerified: true, organizationId },
                 );
-            } else if (UNCONFIRMED_STATUSES.includes(user.status as STATUS)) {
+            } else if (
+                UNCONFIRMED_STATUSES.includes(user.status as STATUS) ||
+                !user.emailVerifiedAt
+            ) {
+                // First proof of an account created with a password: whoever
+                // set that password never proved the address, so it is
+                // replaced and the account's sessions end.
+                const firstProof = !user.emailVerifiedAt;
                 await this.usersService.update(
-                    { email },
-                    { status: STATUS.ACTIVE },
+                    { uuid: user.uuid },
+                    {
+                        status: UNCONFIRMED_STATUSES.includes(
+                            user.status as STATUS,
+                        )
+                            ? STATUS.ACTIVE
+                            : user.status,
+                        emailVerifiedAt: user.emailVerifiedAt ?? new Date(),
+                        ...(firstProof && {
+                            password: await this.authService.hashPassword(
+                                randomBytes(32).toString('base64'),
+                                10,
+                            ),
+                        }),
+                    },
                 );
+                if (firstProof) {
+                    await this.authService.revokeSessions(user.uuid);
+                }
                 // Re-fetch so the freshly persisted ACTIVE status flows
                 // into the issued token. `UserEntity` exposes `status` as a
                 // read-only getter and relations (organization) as

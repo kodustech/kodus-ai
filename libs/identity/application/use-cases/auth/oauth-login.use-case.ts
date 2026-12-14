@@ -2,18 +2,24 @@ import { randomBytes } from 'crypto';
 
 import {
     BadRequestException,
+    ForbiddenException,
     Inject,
     Injectable,
     UnauthorizedException,
 } from '@nestjs/common';
 
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
+import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import {
     AUTH_SERVICE_TOKEN,
     IAuthService,
 } from '@libs/identity/domain/auth/contracts/auth.service.contracts';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
+import {
+    IUsersService,
+    USER_SERVICE_TOKEN,
+} from '@libs/identity/domain/user/contracts/user.service.contract';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
 import { DISPOSABLE_EMAIL_ERROR_KEY, SignUpUseCase } from './signup.use-case';
@@ -25,6 +31,8 @@ export class OAuthLoginUseCase implements IUseCase {
         private readonly authService: IAuthService,
         private readonly signUpUseCase: SignUpUseCase,
         private readonly telemetry: TelemetryService,
+        @Inject(USER_SERVICE_TOKEN)
+        private readonly usersService: IUsersService,
     ) {}
 
     async execute(
@@ -50,12 +58,50 @@ export class OAuthLoginUseCase implements IUseCase {
             });
 
             if (!user) {
-                user = await this.signUpUseCase.execute({
-                    email: verifiedEmail,
-                    name: verified.name || name,
-                    password: randomBytes(32).toString('base64').slice(0, 32),
-                    firstTouch,
-                });
+                user = await this.signUpUseCase.execute(
+                    {
+                        email: verifiedEmail,
+                        name: verified.name || name,
+                        password: randomBytes(32)
+                            .toString('base64')
+                            .slice(0, 32),
+                        firstTouch,
+                    },
+                    { emailProven: verified.emailVerified },
+                );
+            } else if (!verified.emailVerified) {
+                // Only a provider that vouches for the address signs in to an
+                // account that already exists with it.
+                throw new UnauthorizedException('api.users.unauthorized');
+            } else if (!user.emailVerifiedAt) {
+                // First proof of an account created with a password: whoever
+                // set that password never proved the address, so it is
+                // replaced and the account's sessions end. The owner can set
+                // a password again through forgot-password. An account
+                // waiting on the proof is let in; a switched-off one stays off.
+                const awaiting =
+                    user.status === STATUS.PENDING ||
+                    user.status === STATUS.PENDING_EMAIL;
+                const proof = {
+                    status: awaiting ? STATUS.ACTIVE : user.status,
+                    emailVerifiedAt: new Date(),
+                };
+                const updated = await this.usersService.update(
+                    { uuid: user.uuid, status: user.status },
+                    {
+                        ...proof,
+                        password: await this.authService.hashPassword(
+                            randomBytes(32).toString('base64'),
+                            10,
+                        ),
+                    },
+                );
+                // The session is issued from this object: it carries the new
+                // status only when the write landed.
+                if (updated) {
+                    await this.authService.revokeSessions(user.uuid);
+                    user = { ...user, ...proof };
+                }
             }
 
             const { accessToken, refreshToken } = await this.authService.login(
@@ -75,9 +121,13 @@ export class OAuthLoginUseCase implements IUseCase {
 
             return { accessToken, refreshToken };
         } catch (error) {
-            // The web sends the user back to sign-up with the reason, so the
-            // refusal of a disposable address is not a generic login error.
-            if (isDisposableEmailRefusal(error)) {
+            // The web sends the user back with the reason: a disposable
+            // address, or an invite-only instance refusing the account. Any
+            // other failure stays an opaque 401.
+            if (
+                isDisposableEmailRefusal(error) ||
+                error instanceof ForbiddenException
+            ) {
                 throw error;
             }
             throw new UnauthorizedException('api.users.unauthorized');

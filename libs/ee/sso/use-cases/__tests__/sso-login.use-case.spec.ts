@@ -14,6 +14,8 @@ describe('SSOLoginUseCase', () => {
         const authService = {
             validateUser: jest.fn(),
             login: jest.fn().mockResolvedValue(tokens),
+            hashPassword: jest.fn().mockResolvedValue('rotated-hash'),
+            revokeSessions: jest.fn().mockResolvedValue(undefined),
         };
 
         const signUpUseCase = {
@@ -81,6 +83,7 @@ describe('SSOLoginUseCase', () => {
             uuid: 'u-1',
             email,
             status: STATUS.ACTIVE,
+            emailVerifiedAt: new Date(),
             organization: { uuid: organizationId },
         });
 
@@ -123,10 +126,16 @@ describe('SSOLoginUseCase', () => {
             await useCase.execute(profile, organizationId);
 
             // Persisted so future logins / token refreshes stay ACTIVE.
+            // The password set before the proof stops working.
             expect(usersService.update).toHaveBeenCalledWith(
-                { email },
-                { status: STATUS.ACTIVE },
+                { uuid: 'u-1' },
+                {
+                    status: STATUS.ACTIVE,
+                    emailVerifiedAt: expect.any(Date),
+                    password: 'rotated-hash',
+                },
             );
+            expect(authService.revokeSessions).toHaveBeenCalledWith('u-1');
             // Re-fetched (not spread/mutated) so the entity stays intact.
             expect(authService.validateUser).toHaveBeenCalledTimes(2);
             // And the token minted right now already reflects ACTIVE.
@@ -243,5 +252,51 @@ describe('SSOLoginUseCase', () => {
                 ),
             ).resolves.toEqual(tokens);
         });
+    });
+
+    it('records the email proof on an ACTIVE account that lacked it, keeping its status', async () => {
+        const { useCase, authService, usersService } = makeSut();
+        const existing = {
+            uuid: 'u-1',
+            email,
+            status: STATUS.ACTIVE,
+            emailVerifiedAt: null,
+            organization: { uuid: organizationId },
+        };
+        authService.validateUser.mockResolvedValue(existing);
+
+        await useCase.execute(profile, organizationId);
+
+        expect(usersService.update).toHaveBeenCalledWith(
+            { uuid: 'u-1' },
+            {
+                status: STATUS.ACTIVE,
+                emailVerifiedAt: expect.any(Date),
+                password: 'rotated-hash',
+            },
+        );
+        expect(authService.revokeSessions).toHaveBeenCalledWith('u-1');
+    });
+
+    it('keeps the password of a pending account that already proved its email', async () => {
+        const { useCase, authService, usersService } = makeSut();
+        authService.validateUser.mockResolvedValue({
+            uuid: 'u-1',
+            email,
+            status: STATUS.PENDING_EMAIL,
+            emailVerifiedAt: new Date('2026-01-01T00:00:00Z'),
+            organization: { uuid: organizationId },
+        });
+
+        await useCase.execute(profile, organizationId);
+
+        expect(usersService.update).toHaveBeenCalledWith(
+            { uuid: 'u-1' },
+            {
+                status: STATUS.ACTIVE,
+                emailVerifiedAt: new Date('2026-01-01T00:00:00Z'),
+            },
+        );
+        expect(authService.revokeSessions).not.toHaveBeenCalled();
     });
 });
