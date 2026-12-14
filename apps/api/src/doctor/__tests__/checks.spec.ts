@@ -611,6 +611,22 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             expectActionable(results);
         });
 
+        it('says the key file is ignored next to a key, with its own fix', async () => {
+            const env = cleanEnv();
+            env.API_LLM_PROVIDER = 'openai';
+            env.API_LLM_API_KEY = 'sk-other-key-0987654321';
+            env.API_LLM_API_KEY_FILE = '/var/run/secrets/llm/token';
+            const results = await llmCheck(llmDeps()).run(ctx({ env }));
+            expect(
+                results.find((r) => r.check === 'llm.env_conflict'),
+            ).toMatchObject({
+                status: 'warn',
+                title: 'API_LLM_API_KEY_FILE is ignored: API_LLM_API_KEY is also set and is used.',
+                fix: 'Clear the key variable to read the key from the file, or clear API_LLM_API_KEY_FILE.',
+            });
+            expectActionable(results);
+        });
+
         it('does not flag the OpenAI key kept for embeddings as a conflict', async () => {
             const env = cleanEnv();
             env.API_LLM_PROVIDER = 'openai';

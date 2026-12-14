@@ -64,6 +64,8 @@ that means "no BYOK configured" returns `undefined`; don't reintroduce `null`.
 - **`managed-slot.ts`** — the fallback path when the org has no BYOK:
   `resolveManagedSlot` / `resolveEnvProvider` (Kodus-managed / self-hosted `.env`
   keys) and `getModelName(slot)` (the telemetry model NAME, `provider:model`).
+- **`api-key-file.ts`** — `API_LLM_API_KEY_FILE`, the env model's key read from a
+  file on every request (`keyFileFetch`), for a token rotated on disk.
 
 ## Model building & calls
 
