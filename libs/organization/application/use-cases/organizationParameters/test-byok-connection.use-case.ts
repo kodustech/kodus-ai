@@ -293,6 +293,8 @@ export function probeTargetForLog(baseURL?: string): string | undefined {
     }
 }
 
+const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', ')', ']']);
+
 /**
  * A message for the log line, with every URL in it cut to its host. The
  * messages shown in the form quote the URL the user typed (a suggested `/v1`,
@@ -301,11 +303,13 @@ export function probeTargetForLog(baseURL?: string): string | undefined {
 export function hostsOnlyForLog(text?: string): string {
     if (!text) return '';
     return text.replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
-        const trailing = /[.,;:)\]]+$/.exec(match)?.[0] ?? '';
-        const host = probeTargetForLog(
-            match.slice(0, match.length - trailing.length),
-        );
-        return `${host === '(invalid URL)' ? '(url)' : `(host ${host})`}${trailing}`;
+        // Punctuation that ends the sentence, not the URL.
+        let end = match.length;
+        while (end > 0 && TRAILING_PUNCTUATION.has(match[end - 1])) {
+            end -= 1;
+        }
+        const host = probeTargetForLog(match.slice(0, end));
+        return `${host === '(invalid URL)' ? '(url)' : `(host ${host})`}${match.slice(end)}`;
     });
 }
 

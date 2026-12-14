@@ -100,6 +100,38 @@ describe("sign-up form: refused email", () => {
         expect(screen.getByText("Get Started Now")).toBeTruthy();
     });
 
+    it.each([
+        [400, "DISPOSABLE_EMAIL", DISPOSABLE],
+        [
+            409,
+            "DUPLICATE_USER_EMAIL",
+            "An account using this email address is already registered.",
+        ],
+    ])(
+        "keeps the form when the user goes back before a %s %s refusal arrives",
+        async (status, errorKey, message) => {
+            let refuse: (error: unknown) => void = () => undefined;
+            mockRegisterUser.mockReturnValue(
+                new Promise((_, reject) => {
+                    refuse = reject;
+                }),
+            );
+            const { container } = render(<RegisterPageContent />);
+
+            await signUpWith("someone@acme.test");
+            fireEvent.click(
+                screen.getByRole("button", { name: /back to sign up/i }),
+            );
+            await act(async () => {
+                refuse(apiError(status, { error_key: errorKey }));
+            });
+
+            expect(container.innerHTML).not.toBe("");
+            expect(screen.getByText("Get Started Now")).toBeTruthy();
+            expect(await screen.findByText(message)).toBeTruthy();
+        },
+    );
+
     it("says why when an OAuth sign-up comes back refused for a disposable email", () => {
         mockSearch = "reason=disposable-email";
         render(<RegisterPageContent />);

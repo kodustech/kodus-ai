@@ -1391,6 +1391,9 @@ describe('logs where the probe went and for which org', () => {
                 'Not found. Try https://u:p@gw.example.com:8443/a/b/v1?k=s.',
             ),
         ).toBe('Not found. Try (host gw.example.com:8443).');
+        expect(hostsOnlyForLog('See (https://gw.example.com/a/b).')).toBe(
+            'See ((host gw.example.com)).',
+        );
         expect(hostsOnlyForLog(undefined)).toBe('');
         expect(hostsOnlyForLog('no url here')).toBe('no url here');
     });
