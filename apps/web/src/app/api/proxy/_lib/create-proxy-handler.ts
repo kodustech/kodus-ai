@@ -151,16 +151,18 @@ function isRateLimited(key: string): boolean {
 
 /**
  * Percent-decodes until the value stops changing, so "%252e" and "%2e" both
- * read as ".". A value that is not valid percent-encoding stays as it is.
+ * read as ".". Null when the value is not valid percent-encoding: a browser
+ * always sends "%" as "%25", so a malformed escape is never a real path, and
+ * reading it raw would let the rest of it skip the checks below.
  */
-function decodeFully(value: string): string {
+function decodeFully(value: string): string | null {
     let current = value;
     for (let i = 0; i < 4; i++) {
         let next: string;
         try {
             next = decodeURIComponent(current);
         } catch {
-            return current;
+            return null;
         }
         if (next === current) return current;
         current = next;
@@ -173,9 +175,9 @@ function pathIsDenied(
     denyPathPrefixes?: string[],
 ): boolean {
     if (!denyPathPrefixes?.length) return false;
-    const forms = [upstreamPath, decodeFully(upstreamPath)].map((p) =>
-        p.toLowerCase(),
-    );
+    const decoded = decodeFully(upstreamPath);
+    if (decoded === null) return true;
+    const forms = [upstreamPath, decoded].map((p) => p.toLowerCase());
     return denyPathPrefixes.some((prefix) =>
         forms.some((form) => form.startsWith(prefix.toLowerCase())),
     );
@@ -191,7 +193,7 @@ function pathIsDenied(
 function normalizeUpstreamPath(segments: string[]): string | null {
     for (const segment of segments) {
         const decoded = decodeFully(segment);
-        if (decoded.includes("\0")) return null;
+        if (decoded === null || decoded.includes("\0")) return null;
         const parts = decoded.split(/[\\/]/);
         if (parts.some((part) => part === ".." || part === ".")) {
             return null;

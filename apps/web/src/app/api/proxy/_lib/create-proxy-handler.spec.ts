@@ -102,8 +102,11 @@ describe("createProxyHandler", () => {
             [["x/../admin"]],
             [["x\\..\\admin"]],
             [["x", ".%2e", "admin"]],
+            [["%61dmin", "x%zz"]],
+            [["%2e%2e%zz", "admin"]],
+            [["x", "%"]],
         ])(
-            "rejects encoded traversal %j that fetch would resolve past the denylist",
+            "rejects encoded traversal or malformed escapes %j",
             async (segments) => {
                 const handler = createProxyHandler({
                     resolveUpstream: (p) => `http://upstream${p}`,
