@@ -378,7 +378,7 @@ describe('running a suite as a workflow', () => {
         const result = await new SuiteService({ ...w.deps, publisher, quarantine }).run(request(), passthrough);
         expect(early).toHaveBeenCalledTimes(activeFailure ? 1 : 0);
         const state = activeFailure ? 'failed' : 'passed';
-        expect(result).toMatchObject({ status: 'ran', state });
+        expect(result).toStrictEqual({ status: 'ran', suiteRunId: 'sr-1', state, replayed: false });
         expect(sent.map(m => m.check)).toEqual([
             { status: 'in_progress' },
             { status: 'completed', conclusion: activeFailure ? 'failure' : 'success' },

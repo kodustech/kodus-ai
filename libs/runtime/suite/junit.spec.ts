@@ -136,7 +136,7 @@ describe('parseJUnit', () => {
 describe('streamed JUnit reports', () => {
     const prefix = '<testsuites tests="2"><testsuite file="a.cy.ts"><testcase name="first"/>';
     it('rejects a prefix before the runner finishes writing the failing test', () => {
-        expect(() => parseJUnit(prefix)).toThrow(/JUnit/);
+        expect(() => parseJUnit(prefix)).toThrow(new Error('not a JUnit report: the text is not XML'));
         const completed = prefix + '<testcase name="second"><failure message="error"/></testcase></testsuite></testsuites>';
         expect(parseJUnit(completed)[0].status).toBe('failed');
     });
@@ -147,7 +147,7 @@ describe('streamed JUnit reports', () => {
             '<testsuite file="a.cy.ts" failures="1"><testcase name="ok"/></testsuite>',
             '<testsuites errors="1"><testsuite file="a.cy.ts"><testcase name="ok"/></testsuite></testsuites>',
         ]) {
-            expect(() => parseJUnit(xml, { strict: true })).toThrow('incomplete JUnit report');
+            expect(() => parseJUnit(xml, { strict: true })).toThrow(new Error('incomplete JUnit report'));
             expect(parseJUnit(xml)[0].status).toBe('passed');
         }
     });
@@ -156,7 +156,7 @@ describe('streamed JUnit reports', () => {
         const suite = '<testsuite file="a.cy.ts"><testcase name="ok"/></testsuite>';
         const counted = suite.replace('<testsuite ', '<testsuite tests="1" ');
         for (const xml of [suite, `<testsuites>${counted}${suite}</testsuites>`, `<testsuites tests="0">${suite}</testsuites>`]) {
-            expect(() => parseJUnit(xml, { strict: true })).toThrow('missing or inconsistent JUnit test count');
+            expect(() => parseJUnit(xml, { strict: true })).toThrow(new Error('missing or inconsistent JUnit test count'));
             expect(parseJUnit(xml)[0].status).toBe('passed');
         }
         for (const xml of [`<testsuites tests="1">${suite}</testsuites>`, `<testsuites>${counted}</testsuites>`]) {
@@ -170,7 +170,7 @@ describe('streamed JUnit reports', () => {
         expect(spec.status).toBe('passed');
         expect(spec.tests[0].attempts.map(a => a.status)).toEqual(['failed', 'passed']);
         const retriedTwice = xml.replace('</testcase>', `<${tag} message="second try"/></testcase>`);
-        expect(() => parseJUnit(retriedTwice.replace(`${header}="1"`, `${header}="2"`), { strict: true })).toThrow('incomplete JUnit report');
+        expect(() => parseJUnit(retriedTwice.replace(`${header}="1"`, `${header}="2"`), { strict: true })).toThrow(new Error('incomplete JUnit report'));
     });
 
     it('counts nested suites once and keeps explicit skips', () => {
