@@ -14,6 +14,15 @@ export interface IUserRepository {
      * query rejects: it never reads as "no account".
      */
     existsByEmailIgnoringCase(email: string): Promise<boolean>;
+    /**
+     * The organization's user with this address in any letter case and one
+     * of these statuses; the exact spelling wins over a case variant.
+     */
+    findInOrganizationByEmailIgnoringCase(
+        email: string,
+        organizationId: string,
+        statuses: readonly STATUS[],
+    ): Promise<UserEntity | undefined>;
     find(filter: Partial<IUser>, statusArray?: STATUS[]): Promise<UserEntity[]>;
     findOne(filter: Partial<IUser>): Promise<UserEntity | undefined>;
     count(filter: Partial<IUser>): Promise<number>;

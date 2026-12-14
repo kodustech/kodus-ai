@@ -29,6 +29,7 @@ import { NotificationService } from '@libs/notifications/application/notificatio
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
 import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
+import { INVITE_REUSABLE_USER_STATUSES } from '@libs/identity/domain/user/user-status-access';
 
 @Injectable()
 export class TeamMemberService implements ITeamMemberService {
@@ -467,17 +468,16 @@ export class TeamMemberService implements ITeamMemberService {
         member: IMembers,
     ): Promise<IUser> {
         // The member lookup only sees users on an active or pending team, so
-        // a user of this organization can still exist here; registering the
-        // email again would hit the unique constraint.
-        const [existing] = await this.usersService.find(
-            {
-                email: member.email,
-                organization: {
-                    uuid: organizationAndTeamData.organizationId,
-                },
-            },
-            [STATUS.ACTIVE, STATUS.PENDING],
-        );
+        // a user of this organization can still exist here, possibly in
+        // another letter case; registering the address again would hit the
+        // unique constraint or make a case-variant twin. The other-organization
+        // check counts the same users as this organization's.
+        const existing =
+            await this.usersService.findInOrganizationByEmailIgnoringCase(
+                member.email,
+                organizationAndTeamData.organizationId,
+                INVITE_REUSABLE_USER_STATUSES,
+            );
 
         if (existing) {
             return existing;

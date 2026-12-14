@@ -728,7 +728,9 @@ describe('TeamMemberService — deterministic logic', () => {
                     .fn()
                     .mockResolvedValue(otherOrg),
                 findOne: jest.fn(async ({ uuid }) => users[uuid] ?? null),
-                find: jest.fn().mockResolvedValue([]),
+                findInOrganizationByEmailIgnoringCase: jest
+                    .fn()
+                    .mockResolvedValue(undefined),
                 register: jest.fn(async (user) => ({
                     ...user,
                     uuid: 'new-user',
@@ -1033,20 +1035,21 @@ describe('TeamMemberService — deterministic logic', () => {
                 status: STATUS.PENDING,
             };
             const { service, repo, usersService, sendInvitations } = setup();
-            usersService.find.mockResolvedValue([existing]);
+            usersService.findInOrganizationByEmailIgnoringCase.mockResolvedValue(
+                existing,
+            );
 
             await service.updateOrCreateMembers(
                 [member('invitee@acme.dev')] as any,
                 orgTeam,
             );
 
-            expect(usersService.find).toHaveBeenCalledWith(
-                {
-                    email: 'invitee@acme.dev',
-                    organization: { uuid: 'org-1' },
-                },
-                [STATUS.ACTIVE, STATUS.PENDING],
-            );
+            expect(
+                usersService.findInOrganizationByEmailIgnoringCase,
+            ).toHaveBeenCalledWith('invitee@acme.dev', 'org-1', [
+                STATUS.ACTIVE,
+                STATUS.PENDING,
+            ]);
             expect(usersService.register).not.toHaveBeenCalled();
             expect(repo.create).toHaveBeenCalledWith(
                 expect.objectContaining({ user: { uuid: 'u-1' } }),
@@ -1061,9 +1064,9 @@ describe('TeamMemberService — deterministic logic', () => {
 
         it('adds an existing active user of the organization without inviting them', async () => {
             const { service, usersService, sendInvitations } = setup();
-            usersService.find.mockResolvedValue([
+            usersService.findInOrganizationByEmailIgnoringCase.mockResolvedValue(
                 { uuid: 'u-1', status: STATUS.ACTIVE },
-            ]);
+            );
 
             await service.updateOrCreateMembers(
                 [member('invitee@acme.dev')] as any,

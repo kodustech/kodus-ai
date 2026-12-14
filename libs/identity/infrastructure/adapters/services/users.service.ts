@@ -51,6 +51,18 @@ export class UsersService implements IUsersService {
         return this.userRepository.existsByEmailIgnoringCase(email);
     }
 
+    public findInOrganizationByEmailIgnoringCase(
+        email: string,
+        organizationId: string,
+        statuses: readonly STATUS[],
+    ): Promise<UserEntity | undefined> {
+        return this.userRepository.findInOrganizationByEmailIgnoringCase(
+            email,
+            organizationId,
+            statuses,
+        );
+    }
+
     public findById(uuid: string): Promise<UserEntity> {
         return this.userRepository.findById(uuid);
     }

@@ -15,3 +15,13 @@ export function statusCanSignIn(status?: string): boolean {
 export function statusCanUseApp(status?: string): boolean {
     return status === STATUS.ACTIVE;
 }
+
+/**
+ * Users an invitation reuses instead of registering the address again. The
+ * other-organization check and the invitation's own lookup both use this,
+ * so an address is never skipped by one and missed by the other.
+ */
+export const INVITE_REUSABLE_USER_STATUSES: readonly STATUS[] = [
+    STATUS.ACTIVE,
+    STATUS.PENDING,
+];

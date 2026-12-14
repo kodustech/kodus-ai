@@ -230,6 +230,7 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
             const insertMixedCaseUser = async (
                 email = `Mixed.Case-${randomUUID()}@Example.com`,
                 organizationId?: string,
+                status = STATUS.ACTIVE,
             ) => {
                 const uuid = randomUUID();
                 organizationId ??= await insertOrganization();
@@ -237,7 +238,7 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                     uuid,
                     email,
                     password: 'not-a-real-hash',
-                    status: STATUS.ACTIVE,
+                    status,
                     organization: { uuid: organizationId },
                 });
                 created.push(uuid);
@@ -300,6 +301,75 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                     );
 
                 expect(found).toEqual([]);
+            });
+
+            it('still reports the other organization when this one only has the address on a removed user', async () => {
+                if (!canRun) return;
+                const local = `bob-${randomUUID()}@acme.dev`;
+                const { organizationId } = await insertMixedCaseUser(
+                    local.toUpperCase(),
+                    undefined,
+                    STATUS.REMOVED,
+                );
+                const { uuid: elsewhere } = await insertMixedCaseUser(
+                    local,
+                    await insertOrganization(),
+                );
+
+                const found =
+                    await repository.findUsersWithEmailsInDifferentOrganizations(
+                        [local],
+                        organizationId,
+                    );
+
+                expect(found.map((user) => user.uuid)).toEqual([elsewhere]);
+            });
+
+            it("finds the organization's own user in any case, exact spelling first, only in the given statuses", async () => {
+                if (!canRun) return;
+                const local = `bob-${randomUUID()}@acme.dev`;
+                const { organizationId, uuid: upper } =
+                    await insertMixedCaseUser(local.toUpperCase());
+                const { uuid: exact } = await insertMixedCaseUser(
+                    local,
+                    organizationId,
+                );
+                const removed = `carol-${randomUUID()}@acme.dev`;
+                await insertMixedCaseUser(
+                    removed,
+                    organizationId,
+                    STATUS.REMOVED,
+                );
+                const reusable = [STATUS.ACTIVE, STATUS.PENDING];
+
+                await expect(
+                    repository.findInOrganizationByEmailIgnoringCase(
+                        local,
+                        organizationId,
+                        reusable,
+                    ),
+                ).resolves.toMatchObject({ uuid: exact });
+                await expect(
+                    repository.findInOrganizationByEmailIgnoringCase(
+                        local.replace(/^bob/, 'Bob'),
+                        organizationId,
+                        reusable,
+                    ),
+                ).resolves.toMatchObject({ uuid: upper });
+                await expect(
+                    repository.findInOrganizationByEmailIgnoringCase(
+                        removed,
+                        organizationId,
+                        reusable,
+                    ),
+                ).resolves.toBeUndefined();
+                await expect(
+                    repository.findInOrganizationByEmailIgnoringCase(
+                        local,
+                        randomUUID(),
+                        reusable,
+                    ),
+                ).resolves.toBeUndefined();
             });
         });
 
