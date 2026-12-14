@@ -218,7 +218,11 @@ describe('CodeManagementRuntimeGitAdapter: open pull requests (the lost-webhook 
             { number: 7, headSha: 'a'.repeat(40), draft: false, updatedAt: '2026-11-13T10:00:00.000Z' },
             { number: 8, headSha: 'b'.repeat(40), draft: true },
         ]);
-        expect(asked[0]).toMatchObject({ organizationAndTeamData: { organizationId: 'o', teamId: 't', integrationId: 'installation-a' }, repository: { id: '42', name: 'acme/shop' }, filters: { state: PullRequestState.OPENED } });
+        expect(asked).toStrictEqual([{
+            organizationAndTeamData: { organizationId: 'o', teamId: 't', integrationId: 'installation-a' },
+            repository: { id: '42', name: 'acme/shop' },
+            filters: { state: PullRequestState.OPENED },
+        }]);
     });
 });
 

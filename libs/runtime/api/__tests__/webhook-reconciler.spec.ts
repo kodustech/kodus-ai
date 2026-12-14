@@ -406,7 +406,9 @@ describe('Lost-webhook reconciler', () => {
         expect((await r.reconciler.tick(NOW)).skipped).toEqual({ platform_unreadable: 1 });
         expect(r.git.listOpenPullRequests).not.toHaveBeenCalled();
         await r.reconciler.tick(NOW);
-        expect(r.git.listOpenPullRequests).toHaveBeenCalledWith(expect.objectContaining({ integrationId: 'installation-a', repositoryId: REPO }));
+        expect(r.git.listOpenPullRequests.mock.calls).toStrictEqual([[{
+            organizationId: ORG, teamId: TEAM, integrationId: 'installation-a', repositoryId: REPO, repositoryName: 'acme/shop',
+        }]]);
     });
 
     it('resumes at the interrupted PR even when a new head appears at the front of the list', async () => {
