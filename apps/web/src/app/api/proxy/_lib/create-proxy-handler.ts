@@ -58,7 +58,60 @@ export type ProxyHandlerOptions = {
      * Returns 404 (not 403) so attackers can't probe for existence.
      */
     denyPathPrefixes?: string[];
+    /**
+     * Runs after the path and rate checks, before the upstream fetch, with
+     * the body already read as text. Return a NextResponse to answer the
+     * browser instead of forwarding (an auth or tenant refusal), or headers
+     * to add to the upstream request (a signature over exactly what is
+     * forwarded). Setting it buffers the body, so only use it on small JSON
+     * proxies, never on streams.
+     */
+    guard?: (request: {
+        req: NextRequest;
+        method: string;
+        upstreamPath: string;
+        search: string;
+        rawBody: string;
+    }) => Promise<NextResponse | Record<string, string>>;
 };
+
+/** Most a guarded proxy reads into memory before refusing (413). */
+export const GUARD_BODY_LIMIT_BYTES = 256 * 1024;
+
+/**
+ * The request body as text, or null once it passes GUARD_BODY_LIMIT_BYTES:
+ * refused up front on a declared Content-Length, and while streaming
+ * otherwise, so a chunked body without a length cannot grow past it.
+ */
+async function readGuardedBody(req: NextRequest): Promise<string | null> {
+    const declared = Number(req.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > GUARD_BODY_LIMIT_BYTES) {
+        return null;
+    }
+    const stream = req.body as ReadableStream<Uint8Array> | null;
+    if (!stream || typeof stream.getReader !== "function") {
+        const text = await req.text();
+        return new TextEncoder().encode(text).byteLength >
+            GUARD_BODY_LIMIT_BYTES
+            ? null
+            : text;
+    }
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let size = 0;
+    let text = "";
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > GUARD_BODY_LIMIT_BYTES) {
+            await reader.cancel();
+            return null;
+        }
+        text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+}
 
 /**
  * Small in-process sliding-window limiter. Resets every window. Good
@@ -251,6 +304,11 @@ async function forward(
         headers.delete(h);
     }
 
+    // Service-to-service signature headers are minted server-side only; a
+    // browser that sends its own must not have them forwarded.
+    headers.delete("x-kodus-signature");
+    headers.delete("x-kodus-timestamp");
+
     if (options.resolveBearerToken) {
         const token = await options.resolveBearerToken(req);
         if (typeof token === "string") {
@@ -259,6 +317,31 @@ async function forward(
             headers.delete("authorization");
         }
         // undefined → leave the incoming Authorization header alone.
+    }
+
+    const hasBody = req.method !== "GET" && req.method !== "HEAD";
+    let bufferedBody: string | undefined;
+    if (options.guard) {
+        const read = hasBody ? await readGuardedBody(req) : "";
+        if (read === null) {
+            // Bounded read: bodies on guarded proxies are small.
+            return NextResponse.json(
+                { error: "Payload too large" },
+                { status: 413 },
+            );
+        }
+        bufferedBody = read;
+        const verdict = await options.guard({
+            req,
+            method: req.method,
+            upstreamPath,
+            search,
+            rawBody: bufferedBody,
+        });
+        if (verdict instanceof NextResponse) return verdict;
+        for (const [name, value] of Object.entries(verdict)) {
+            headers.set(name, value);
+        }
     }
 
     const init: RequestInit = {
@@ -275,7 +358,10 @@ async function forward(
         // because the proxy's `fetch` has no idea the client went away.
         signal: req.signal,
     };
-    if (req.method !== "GET" && req.method !== "HEAD") {
+    if (hasBody && bufferedBody !== undefined) {
+        // The guard read the body; send those exact bytes (they may be signed).
+        init.body = bufferedBody;
+    } else if (hasBody) {
         init.body = req.body;
         (init as RequestInit & { duplex?: string }).duplex = "half";
     }
