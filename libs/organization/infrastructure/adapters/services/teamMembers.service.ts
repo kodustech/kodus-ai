@@ -426,12 +426,23 @@ export class TeamMemberService implements ITeamMemberService {
         }
 
         for (const member of members) {
-            const foundMembers = member?.email
+            const sameAddress = member?.email
                 ? (orgMembersByEmail.get(member.email.toLowerCase()) ?? [])
                 : [];
+            // Older versions let case variants of one address become two
+            // users here. The exact spelling wins; letter case is only the
+            // fallback. Every row used below belongs to that one user.
+            const exact = sameAddress.filter(
+                (orgMember) => orgMember?.user?.email === member.email,
+            );
+            const candidates = exact.length > 0 ? exact : sameAddress;
+            const chosenUserId = candidates[0]?.user?.uuid;
+            const foundMembers = candidates.filter(
+                (orgMember) => orgMember?.user?.uuid === chosenUserId,
+            );
 
-            if (foundMembers?.length > 0) {
-                member.userId = foundMembers[0]?.user?.uuid;
+            if (foundMembers.length > 0) {
+                member.userId = chosenUserId;
                 foundMembers.forEach((foundMember) => {
                     // If the member is in the same team, we update the uuid.
                     // This is done to prevent the same user from being added more than once to the same team

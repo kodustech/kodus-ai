@@ -139,7 +139,9 @@ export class UserDatabaseRepository implements IUserRepository {
         organizationId: string,
     ): Promise<UserEntity[]> {
         // Letter case does not make another address: "Bob@x" is the
-        // account "bob@x" already has.
+        // account "bob@x" already has. An address one of this organization's
+        // own users has (in any case) is that user's, even when a case
+        // variant also exists elsewhere: older versions let both be created.
         const queryBuilder = this.userRepository.createQueryBuilder('user');
         queryBuilder
             .where('LOWER(user.email) IN (:...emails)', {
@@ -147,7 +149,14 @@ export class UserDatabaseRepository implements IUserRepository {
             })
             .andWhere('user.organization.uuid != :organizationId', {
                 organizationId,
-            });
+            })
+            .andWhere(
+                `NOT EXISTS (
+                    SELECT 1 FROM users same_org
+                     WHERE same_org.organization_id = :organizationId
+                       AND LOWER(same_org.email) = LOWER(user.email)
+                )`,
+            );
 
         const users = await queryBuilder.getMany();
         return users.map((user) => mapSimpleModelToEntity(user, UserEntity));
@@ -243,6 +252,17 @@ export class UserDatabaseRepository implements IUserRepository {
         } catch (error) {
             console.log(error);
         }
+    }
+
+    async existsByEmailIgnoringCase(email: string): Promise<boolean> {
+        // No try/catch: a failed lookup must stop sign-up, not let it create
+        // a second account. The exact match uses IDX_users_email, the
+        // case-folded one IDX_users_email_lower.
+        return this.userRepository
+            .createQueryBuilder('users')
+            .where('users.email = :email', { email })
+            .orWhere('LOWER(users.email) = LOWER(:email)', { email })
+            .getExists();
     }
 
     async getCryptedPassword(email: string): Promise<string | undefined> {

@@ -935,6 +935,43 @@ describe('TeamMemberService — deterministic logic', () => {
             expect(usersService.register).not.toHaveBeenCalled();
         });
 
+        it('invites the exact-case user when two users of this organization differ only in case', async () => {
+            const userA = { uuid: 'u-A', status: STATUS.PENDING };
+            const userB = { uuid: 'u-B', status: STATUS.PENDING };
+            const { service, repo, usersService, sendInvitations } = setup({
+                orgMembers: [
+                    {
+                        uuid: 'tm-A',
+                        user: { uuid: 'u-A', email: 'Bob@acme.dev' },
+                        team: { uuid: 'team-1' },
+                    },
+                    {
+                        uuid: 'tm-B',
+                        user: { uuid: 'u-B', email: 'bob@acme.dev' },
+                        team: { uuid: 'team-1' },
+                    },
+                ],
+                users: { 'u-A': userA, 'u-B': userB },
+            });
+
+            await service.updateOrCreateMembers(
+                [member('bob@acme.dev')] as any,
+                orgTeam,
+            );
+
+            expect(usersService.register).not.toHaveBeenCalled();
+            expect(repo.update).toHaveBeenCalledTimes(1);
+            expect(repo.update).toHaveBeenCalledWith(
+                { uuid: 'tm-B' },
+                expect.objectContaining({ uuid: 'tm-B' }),
+            );
+            expect(sendInvitations).toHaveBeenCalledWith(
+                [userB],
+                orgTeam,
+                undefined,
+            );
+        });
+
         it('rejects each of several emails registered in other organizations', async () => {
             const { service, usersService } = setup({
                 otherOrg: [

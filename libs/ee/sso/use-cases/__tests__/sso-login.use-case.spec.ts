@@ -299,9 +299,12 @@ describe('SSOLoginUseCase', () => {
         );
         expect(authService.revokeSessions).not.toHaveBeenCalled();
     });
-    it.each([STATUS.INACTIVE, STATUS.REMOVED])(
+    it.each([
+        [STATUS.INACTIVE, SSOLoginRejection.ACCOUNT_INACTIVE],
+        [STATUS.REMOVED, SSOLoginRejection.ACCOUNT_REMOVED],
+    ])(
         'refuses a %s account without recording a proof or changing its password',
-        async (status) => {
+        async (status, rejection) => {
             const { useCase, authService, usersService } = makeSut();
             authService.validateUser.mockResolvedValue({
                 uuid: 'u-1',
@@ -311,9 +314,11 @@ describe('SSOLoginUseCase', () => {
                 organization: { uuid: organizationId },
             });
 
+            // Its own rejection, so the sign-in page names the account
+            // status instead of blaming the SSO setup.
             await expect(
                 useCase.execute(profile, organizationId),
-            ).rejects.toThrow('api.users.unauthorized');
+            ).rejects.toMatchObject({ rejection });
             expect(usersService.update).not.toHaveBeenCalled();
             expect(authService.hashPassword).not.toHaveBeenCalled();
             expect(authService.revokeSessions).not.toHaveBeenCalled();

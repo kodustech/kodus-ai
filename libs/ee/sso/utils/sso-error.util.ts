@@ -3,6 +3,8 @@ import { UnauthorizedException } from '@nestjs/common';
 export enum SSOLoginRejection {
     EMAIL_DOMAIN_NOT_ALLOWED = 'SSO_EMAIL_DOMAIN_NOT_ALLOWED',
     ACCOUNT_OTHER_ORGANIZATION = 'SSO_ACCOUNT_OTHER_ORGANIZATION',
+    ACCOUNT_INACTIVE = 'SSO_ACCOUNT_INACTIVE',
+    ACCOUNT_REMOVED = 'SSO_ACCOUNT_REMOVED',
 }
 
 /** A sign-in the SSO login refused on purpose, with a code to map on. */
@@ -27,6 +29,18 @@ const REJECTION_INFO: Record<SSOLoginRejection, SSORedirectErrorInfo> = {
         failureCode: SSOLoginRejection.ACCOUNT_OTHER_ORGANIZATION,
         message:
             'This email already has a Kodus account in another workspace. Sign in with your password or ask an admin to move it.',
+    },
+    // The sign-in page already words these reasons; the account status, not
+    // the SSO setup, is what the person has to take to an admin.
+    [SSOLoginRejection.ACCOUNT_INACTIVE]: {
+        reasonCode: 'inactive',
+        failureCode: SSOLoginRejection.ACCOUNT_INACTIVE,
+        message: 'Your account is inactive. Contact your administrator.',
+    },
+    [SSOLoginRejection.ACCOUNT_REMOVED]: {
+        reasonCode: 'removed',
+        failureCode: SSOLoginRejection.ACCOUNT_REMOVED,
+        message: 'Your account has been removed from the organization.',
     },
 };
 

@@ -93,7 +93,15 @@ export class SSOLoginUseCase implements IUseCase {
             // A switched-off account is refused before anything about it
             // changes.
             if (user && !statusCanSignIn(user.status)) {
-                throw new UnauthorizedException('api.users.unauthorized');
+                throw user.status === STATUS.REMOVED
+                    ? new SSOLoginRejectedError(
+                          SSOLoginRejection.ACCOUNT_REMOVED,
+                          'SSO account was removed',
+                      )
+                    : new SSOLoginRejectedError(
+                          SSOLoginRejection.ACCOUNT_INACTIVE,
+                          'SSO account is inactive',
+                      );
             }
 
             if (!user) {

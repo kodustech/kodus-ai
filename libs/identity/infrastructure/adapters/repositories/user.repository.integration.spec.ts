@@ -217,15 +217,22 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
         // SignUpUseCase and the invitation path: letter case does not make a
         // second address.
         describe('case-insensitive email lookups', () => {
-            const insertMixedCaseUser = async () => {
-                const uuid = randomUUID();
+            const insertOrganization = async () => {
                 const organizationId = randomUUID();
                 await dataSource.query(
                     'INSERT INTO organizations (uuid, name) VALUES ($1, $2)',
                     [organizationId, `user-repo-it-${organizationId}`],
                 );
                 createdOrganizations.push(organizationId);
-                const email = `Mixed.Case-${uuid}@Example.com`;
+                return organizationId;
+            };
+
+            const insertMixedCaseUser = async (
+                email = `Mixed.Case-${randomUUID()}@Example.com`,
+                organizationId?: string,
+            ) => {
+                const uuid = randomUUID();
+                organizationId ??= await insertOrganization();
                 await dataSource.getRepository(UserModel).insert({
                     uuid,
                     email,
@@ -250,6 +257,20 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                 expect(found?.organization?.uuid).toBe(organizationId);
             });
 
+            it('tells sign-up an address exists whatever its letter case', async () => {
+                if (!canRun) return;
+                const { email } = await insertMixedCaseUser();
+
+                await expect(
+                    repository.existsByEmailIgnoringCase(email.toUpperCase()),
+                ).resolves.toBe(true);
+                await expect(
+                    repository.existsByEmailIgnoringCase(
+                        `nobody-${randomUUID()}@example.com`,
+                    ),
+                ).resolves.toBe(false);
+            });
+
             it('reports a member of another organization whatever the case of the invited address', async () => {
                 if (!canRun) return;
                 const { uuid, email } = await insertMixedCaseUser();
@@ -261,6 +282,24 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                     );
 
                 expect(found.map((user) => user.uuid)).toEqual([uuid]);
+            });
+
+            it('does not report an address this organization already has, even with a case variant elsewhere', async () => {
+                if (!canRun) return;
+                const local = `bob-${randomUUID()}@acme.dev`;
+                const { organizationId } = await insertMixedCaseUser(local);
+                await insertMixedCaseUser(
+                    local.replace(/^bob/, 'Bob'),
+                    await insertOrganization(),
+                );
+
+                const found =
+                    await repository.findUsersWithEmailsInDifferentOrganizations(
+                        [local],
+                        organizationId,
+                    );
+
+                expect(found).toEqual([]);
             });
         });
 

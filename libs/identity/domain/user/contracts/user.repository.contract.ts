@@ -9,6 +9,11 @@ export const USER_REPOSITORY_TOKEN = Symbol.for('UserRepository');
 export interface IUserRepository {
     find(filter: Partial<IUser>): Promise<UserEntity[]>;
     getLoginData(email: string): Promise<UserEntity | undefined>;
+    /**
+     * Whether any account has this address in any letter case. A failed
+     * query rejects: it never reads as "no account".
+     */
+    existsByEmailIgnoringCase(email: string): Promise<boolean>;
     find(filter: Partial<IUser>, statusArray?: STATUS[]): Promise<UserEntity[]>;
     findOne(filter: Partial<IUser>): Promise<UserEntity | undefined>;
     count(filter: Partial<IUser>): Promise<number>;
