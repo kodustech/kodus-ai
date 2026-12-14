@@ -214,6 +214,56 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
             expect(row.organization_id).toBe(organizationId);
         });
 
+        // SignUpUseCase and the invitation path: letter case does not make a
+        // second address.
+        describe('case-insensitive email lookups', () => {
+            const insertMixedCaseUser = async () => {
+                const uuid = randomUUID();
+                const organizationId = randomUUID();
+                await dataSource.query(
+                    'INSERT INTO organizations (uuid, name) VALUES ($1, $2)',
+                    [organizationId, `user-repo-it-${organizationId}`],
+                );
+                createdOrganizations.push(organizationId);
+                const email = `Mixed.Case-${uuid}@Example.com`;
+                await dataSource.getRepository(UserModel).insert({
+                    uuid,
+                    email,
+                    password: 'not-a-real-hash',
+                    status: STATUS.ACTIVE,
+                    organization: { uuid: organizationId },
+                });
+                created.push(uuid);
+                return { uuid, email, organizationId };
+            };
+
+            it('finds the stored account when the address is typed in another case', async () => {
+                if (!canRun) return;
+                const { uuid, email, organizationId } =
+                    await insertMixedCaseUser();
+
+                const found = await repository.getLoginData(
+                    email.toLowerCase(),
+                );
+
+                expect(found?.uuid).toBe(uuid);
+                expect(found?.organization?.uuid).toBe(organizationId);
+            });
+
+            it('reports a member of another organization whatever the case of the invited address', async () => {
+                if (!canRun) return;
+                const { uuid, email } = await insertMixedCaseUser();
+
+                const found =
+                    await repository.findUsersWithEmailsInDifferentOrganizations(
+                        [email.toUpperCase()],
+                        randomUUID(),
+                    );
+
+                expect(found.map((user) => user.uuid)).toEqual([uuid]);
+            });
+        });
+
         it('returns undefined and changes nothing when the filter matches no row', async () => {
             if (!canRun) return;
             const uuid = await insertUser(STATUS.ACTIVE);

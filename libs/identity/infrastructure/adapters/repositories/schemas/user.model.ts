@@ -21,6 +21,9 @@ import { CoreModel } from '@libs/core/infrastructure/repositories/model/typeOrm'
 @Entity('users')
 @Index('IDX_users_email', ['email'], { concurrent: true })
 @Index('IDX_users_org_status', ['organization', 'status'], { concurrent: true })
+// LOWER(email), for case-insensitive lookups. TypeORM cannot declare an
+// expression index; migration UsersEmailLowerIndex2026121400000010 creates it.
+@Index('IDX_users_email_lower', { synchronize: false })
 export class UserModel extends CoreModel {
     @Column({ unique: true, nullable: false })
     email: string;

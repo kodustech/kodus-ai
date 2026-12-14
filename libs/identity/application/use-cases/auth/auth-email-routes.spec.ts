@@ -257,13 +257,18 @@ describe('confirm-email never revives a switched-off account', () => {
 });
 
 describe('reset-password reports an invalid link as an error', () => {
-    const makeSut = (verify: jest.Mock, updated: unknown = {}) => {
+    const makeSut = (
+        verify: jest.Mock,
+        updated: unknown = {},
+        account: unknown = { uuid: 'user-1', status: STATUS.ACTIVE },
+    ) => {
         const authService = {
             verifyForgotPassToken: verify,
             hashPassword: jest.fn().mockResolvedValue('hash'),
             revokeSessions: jest.fn().mockResolvedValue(undefined),
         };
         const usersService = {
+            findOne: jest.fn().mockResolvedValue(account),
             update: jest.fn().mockResolvedValue(updated),
         };
         // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -325,15 +330,35 @@ describe('reset-password reports an invalid link as an error', () => {
         await expect(useCase.execute('valid', 'NewPass#123')).resolves.toEqual({
             message: 'Password reset done',
         });
+        expect(usersService.findOne).toHaveBeenCalledWith({
+            uuid: 'user-1',
+            password: 'old-hash',
+        });
         expect(usersService.update).toHaveBeenCalledWith(
-            { uuid: 'user-1', password: 'old-hash' },
+            { uuid: 'user-1', password: 'old-hash', status: STATUS.ACTIVE },
             // The link reached the inbox: the reset is also proof of the email.
             { password: 'hash', emailVerifiedAt: expect.any(Date) },
         );
     });
 
+    it('refuses a link whose password was already changed, writing nothing', async () => {
+        const { useCase, usersService } = makeSut(
+            jest.fn().mockResolvedValue({
+                email: 'member@acme.example',
+                uuid: 'user-1',
+                matchedPasswordHash: 'old-hash',
+            }),
+            {},
+            null,
+        );
+        await expect(
+            useCase.execute('valid', 'NewPass#123'),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(usersService.update).not.toHaveBeenCalled();
+    });
+
     it('refuses the second of two concurrent uses of one link', async () => {
-        const { useCase } = makeSut(
+        const { useCase, authService } = makeSut(
             jest.fn().mockResolvedValue({
                 email: 'member@acme.example',
                 uuid: 'user-1',
@@ -344,6 +369,7 @@ describe('reset-password reports an invalid link as an error', () => {
         await expect(
             useCase.execute('valid', 'NewPass#123'),
         ).rejects.toBeInstanceOf(BadRequestException);
+        expect(authService.revokeSessions).not.toHaveBeenCalled();
     });
 
     it.each([STATUS.PENDING, STATUS.PENDING_EMAIL])(
@@ -355,12 +381,20 @@ describe('reset-password reports an invalid link as an error', () => {
                     uuid: 'user-1',
                     matchedPasswordHash: 'old-hash',
                 }),
+                { uuid: 'user-1', status: STATUS.ACTIVE },
                 { uuid: 'user-1', status },
             );
             await useCase.execute('valid', 'NewPass#123');
-            expect(usersService.update).toHaveBeenLastCalledWith(
-                { uuid: 'user-1', status },
-                { status: STATUS.ACTIVE },
+            // One write: the password and the activation land together, and
+            // only while the status is still the one that was read.
+            expect(usersService.update).toHaveBeenCalledTimes(1);
+            expect(usersService.update).toHaveBeenCalledWith(
+                { uuid: 'user-1', password: 'old-hash', status },
+                {
+                    password: 'hash',
+                    emailVerifiedAt: expect.any(Date),
+                    status: STATUS.ACTIVE,
+                },
             );
         },
     );
@@ -375,9 +409,15 @@ describe('reset-password reports an invalid link as an error', () => {
                     matchedPasswordHash: 'old-hash',
                 }),
                 { uuid: 'user-1', status },
+                { uuid: 'user-1', status },
             );
             await useCase.execute('valid', 'NewPass#123');
             expect(usersService.update).toHaveBeenCalledTimes(1);
+            // No status in the write: the account keeps the one it has.
+            expect(usersService.update).toHaveBeenCalledWith(
+                { uuid: 'user-1', password: 'old-hash', status },
+                { password: 'hash', emailVerifiedAt: expect.any(Date) },
+            );
         },
     );
 
@@ -389,7 +429,7 @@ describe('reset-password reports an invalid link as an error', () => {
             message: 'Password reset done',
         });
         expect(usersService.update).toHaveBeenCalledWith(
-            { email: 'member@acme.example' },
+            { email: 'member@acme.example', status: STATUS.ACTIVE },
             { password: 'hash', emailVerifiedAt: expect.any(Date) },
         );
     });

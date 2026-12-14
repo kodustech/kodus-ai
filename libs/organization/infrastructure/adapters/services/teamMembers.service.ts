@@ -257,12 +257,13 @@ export class TeamMemberService implements ITeamMemberService {
             // If there are problematic users, we still process the valid ones
             if (!success) {
                 // Continue processing valid users but return partial success
+                const problematicEmails = new Set(
+                    problematicUserIds
+                        .map((pu) => pu.email?.toLowerCase())
+                        .filter(Boolean),
+                );
                 const validEmails = emails.filter(
-                    (email) =>
-                        !problematicUserIds.some(
-                            (pu) =>
-                                pu.email?.toLowerCase() === email.toLowerCase(),
-                        ),
+                    (email) => !problematicEmails.has(email.toLowerCase()),
                 );
 
                 if (validEmails.length === 0) {
@@ -273,8 +274,9 @@ export class TeamMemberService implements ITeamMemberService {
                 }
 
                 // Filter members to only include valid ones
-                members = members.filter((member) =>
-                    validEmails.includes(member.email),
+                members = members.filter(
+                    (member) =>
+                        !problematicEmails.has(member.email.toLowerCase()),
                 );
             }
 
@@ -411,13 +413,22 @@ export class TeamMemberService implements ITeamMemberService {
             return members;
         }
 
+        const orgMembersByEmail = new Map<
+            string,
+            typeof membersOfOrganization
+        >();
+        for (const orgMember of membersOfOrganization) {
+            const email = orgMember?.user?.email?.toLowerCase();
+            if (!email) continue;
+            const sameEmail = orgMembersByEmail.get(email) ?? [];
+            sameEmail.push(orgMember);
+            orgMembersByEmail.set(email, sameEmail);
+        }
+
         for (const member of members) {
-            const foundMembers = membersOfOrganization?.filter(
-                (orgMember) =>
-                    !!member?.email &&
-                    orgMember?.user?.email?.toLowerCase() ===
-                        member.email.toLowerCase(),
-            );
+            const foundMembers = member?.email
+                ? (orgMembersByEmail.get(member.email.toLowerCase()) ?? [])
+                : [];
 
             if (foundMembers?.length > 0) {
                 member.userId = foundMembers[0]?.user?.uuid;

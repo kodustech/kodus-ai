@@ -215,12 +215,12 @@ export class UserDatabaseRepository implements IUserRepository {
                 .getOne();
 
             // Only when the exact lookup misses, fall back to a case-insensitive
-            // match: historical rows were stored with mixed case and there is no
-            // case-folding index, so a user typing a different case (or an OAuth
-            // provider returning one) would otherwise miss their account — and
-            // OAuth would then sign them up a second, empty one. This scans, but
-            // runs only on a genuine case drift, never on the hot path. Oldest
-            // row wins so the result is deterministic if variants coexist.
+            // match: historical rows were stored with mixed case, so a user
+            // typing a different case (or an OAuth provider returning one)
+            // would otherwise miss their account — and OAuth would then sign
+            // them up a second, empty one. Sign-up runs this for every new
+            // address; IDX_users_email_lower serves it. Oldest row wins so the
+            // result is deterministic if variants coexist.
             if (!userSelected) {
                 userSelected = await this.userRepository
                     .createQueryBuilder('users')
