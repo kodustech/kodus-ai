@@ -218,9 +218,7 @@ const ORG_B = 'org-b';
                 rules: { organizationId: rows[0].organizationId, repositoryId: rows[0].repositoryId },
                 suites: { organizationId: org, repositoryId: 'c' },
             });
-            expect(next.length).toBeGreaterThan(0);
-            expect(next).not.toContainEqual(rows[0]);
-            expect(next).not.toContainEqual(rows[1]);
+            expect(next).toEqual([{ organizationId: org, repositoryId: 'b', updatedAt: expect.any(String) }]);
             await environments.updateSettings(org, first.environmentId, { suiteCi: false });
             expect((await store().listAutomaticAcrossOrganizations(2))[1].suiteOnlyEnvironmentId).toBe(second.environmentId);
             await environments.updateSettings(org, second.environmentId, { suiteCi: false });

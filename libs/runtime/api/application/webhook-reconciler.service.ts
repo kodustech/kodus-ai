@@ -117,6 +117,8 @@ export interface ReconcileTickSummary {
 
 /** A repository the reconciler lists, and each automatic environment it triggers, with the earliest PR update that environment answers for. */
 interface Target {
+    /** Source settings rows. Several environments can share a member, and one row can expand to several targets. */
+    sources: Set<AutomaticRepositoryRow>;
     organizationId: string;
     teamId: string;
     repositoryId: string;
@@ -126,6 +128,8 @@ interface Target {
     suiteEnvironmentId?: string;
     suiteEnabledSince?: number;
 }
+
+const targetKey = (teamId: string, repositoryId: string, repositoryName: string) => JSON.stringify([teamId, repositoryId, repositoryName]);
 
 const startedIn = (outcome: TriggerOutcome) =>
     outcome.action === 'enqueued' ? 1 : outcome.action === 'per_environment' ? outcome.outcomes.filter((o) => o.action === 'enqueued').length : 0;
@@ -165,6 +169,7 @@ export class RuntimeWebhookReconciler {
     /** Where the next tick starts among the organizations, so a capped tick does not always favour the same ones. */
     private orgOffset = 0;
     private after: AutomaticRepositoryCursor = {};
+    private readonly visitedMembers = new Map<string, Set<string>>();
 
     constructor(
         @Inject(RUNTIME_WEBHOOK_RECONCILER_CONFIG)
@@ -210,19 +215,10 @@ export class RuntimeWebhookReconciler {
         };
 
         const rows = await this.automatic.listAutomaticAcrossOrganizations(MAX_AUTOMATIC_REPOSITORIES, this.after);
-        // Advance each interleaved source independently, by at most a tick's repository budget.
-        // A short last page wraps on the next tick. Restarting a worker may revisit a page, as the ledger allows.
-        const next: AutomaticRepositoryCursor = {};
-        if (rows.length > this.config.repositoriesPerTick || rows.length === MAX_AUTOMATIC_REPOSITORIES) {
-            // With a one-repository budget the second source may still be waiting for its turn.
-            if (this.config.repositoriesPerTick === 1 && rows[0].suiteOnlyEnvironmentId === undefined && rows.some((r) => r.suiteOnlyEnvironmentId)) {
-                next.suites = this.after.suites;
-            }
-            for (const row of rows.slice(0, this.config.repositoriesPerTick)) {
-                next[row.suiteOnlyEnvironmentId ? 'suites' : 'rules'] = { organizationId: row.organizationId, repositoryId: row.repositoryId };
-            }
-        }
-        this.after = next;
+        const processed = new Set<AutomaticRepositoryRow>();
+        const rowKey = (row: AutomaticRepositoryRow) => JSON.stringify([row.organizationId, row.repositoryId, row.suiteOnlyEnvironmentId, row.updatedAt]);
+        const page = new Set(rows.map(rowKey));
+        for (const key of this.visitedMembers.keys()) if (!page.has(key)) this.visitedMembers.delete(key);
         const byOrg = new Map<string, typeof rows>();
         for (const row of rows) {
             const group = byOrg.get(row.organizationId);
@@ -240,22 +236,28 @@ export class RuntimeWebhookReconciler {
         for (const organizationId of ordered) {
             if (over) break;
             summary.organizations++;
+            const group = byOrg.get(organizationId)!;
+            for (const row of group) processed.add(row);
             const stopped = await this.isStopped(organizationId);
             if (stopped !== false) {
                 skip(stopped === true ? 'org_stopped' : 'stop_unknown');
                 continue;
             }
-            const targets = await this.targetsOf(organizationId, byOrg.get(organizationId)!, now, skip);
+            const targets = await this.targetsOf(organizationId, group, now, skip);
             let handedInOrg = 0;
             const platformOf = new Map<string, Promise<PlatformType | null | 'unreadable'>>();
-            orgLoop: for (const target of targets) {
+            let index = 0;
+            orgLoop: for (; index < targets.length; index++) {
+                const target = targets[index];
+                const platformKey = targetKey(target.teamId, target.repositoryId, target.repositoryName);
+                // A primary with more triggering members than one tick can list must resume at its unread member.
+                if ([...target.sources].every((row) => this.visitedMembers.get(rowKey(row))?.has(platformKey))) continue;
                 if (repositoriesLeft <= 0 || Date.now() > deadline) {
                     skip(repositoriesLeft <= 0 ? 'repository_cap' : 'deadline');
                     over = true;
                     break;
                 }
                 // Per repository: a team with two Git connections resolves to none by org and team alone.
-                const platformKey = JSON.stringify([target.teamId, target.repositoryId, target.repositoryName]);
                 if (!platformOf.has(platformKey)) {
                     const teamId = target.teamId;
                     platformOf.set(
@@ -319,8 +321,41 @@ export class RuntimeWebhookReconciler {
                     summary.started += await this.hand(target, pr, key, attempt, now, reason === 'missing_suite' ? target.suiteEnvironmentId : undefined);
                 }
             }
+            // A break at a cap or deadline leaves this target (possibly part way through its PRs) and the rest unread.
+            for (const target of targets.slice(index)) {
+                for (const row of target.sources) processed.delete(row);
+            }
+            for (const target of targets.slice(0, index)) {
+                for (const row of target.sources) {
+                    if (processed.has(row)) continue;
+                    const key = rowKey(row);
+                    const visited = this.visitedMembers.get(key) ?? new Set<string>();
+                    visited.add(targetKey(target.teamId, target.repositoryId, target.repositoryName));
+                    this.visitedMembers.set(key, visited);
+                }
+            }
         }
+        for (const row of processed) this.visitedMembers.delete(rowKey(row));
+        this.advance(rows, processed);
         return summary;
+    }
+
+    /** Organization rotation can visit rows out of order. Only consume a contiguous prefix of each source. */
+    private advance(rows: AutomaticRepositoryRow[], processed: Set<AutomaticRepositoryRow>): void {
+        const next = { ...this.after };
+        const paused = new Set<keyof AutomaticRepositoryCursor>();
+        for (const row of rows) {
+            const source = row.suiteOnlyEnvironmentId ? 'suites' : 'rules';
+            if (!processed.has(row)) paused.add(source);
+            if (paused.has(source)) continue;
+            next[source] = { organizationId: row.organizationId, repositoryId: row.repositoryId };
+        }
+        if (rows.length < MAX_AUTOMATIC_REPOSITORIES && !paused.size) {
+            // Wrap the two lists together so a short list cannot take every tick's first slot.
+            this.after = {};
+            return;
+        }
+        this.after = next;
     }
 
     /** true / false, or undefined when the stop cannot be read (which holds the org back). */
@@ -369,20 +404,23 @@ export class RuntimeWebhookReconciler {
             if (row.suiteOnlyEnvironmentId) {
                 if (env.repositoryId !== row.repositoryId || env.suiteCi !== true || env.environmentId !== row.suiteOnlyEnvironmentId) continue;
                 // Never borrow a member's Git connection just because its provider-local id matches.
-                const key = JSON.stringify([env.teamId, env.repositoryId, env.repositoryName]);
+                const key = targetKey(env.teamId, env.repositoryId, env.repositoryName);
                 const target: Target = targets.get(key) ?? {
+                    sources: new Set<AutomaticRepositoryRow>(),
                     organizationId, teamId: env.teamId, repositoryId: row.repositoryId, repositoryName: env.repositoryName, floors: new Map(),
                 };
                 target.suiteEnvironmentId = env.environmentId;
                 target.suiteEnabledSince = Math.max(floor, Date.parse(env.updatedAt) || 0);
+                target.sources.add(row);
                 targets.set(key, target);
                 continue;
             }
             const repositories = await this.members.list(env).catch(failed('members_unreadable', row.repositoryId, env.environmentId));
             if (repositories === 'unreadable') continue;
             for (const repo of repositories.filter((r) => r.triggers)) {
-                const key = JSON.stringify([env.teamId, repo.repositoryId, repo.fullName || repo.repositoryName]);
+                const key = targetKey(env.teamId, repo.repositoryId, repo.fullName || repo.repositoryName);
                 const target: Target = targets.get(key) ?? {
+                    sources: new Set<AutomaticRepositoryRow>(),
                     organizationId,
                     teamId: env.teamId,
                     repositoryId: repo.repositoryId,
@@ -394,6 +432,7 @@ export class RuntimeWebhookReconciler {
                     target.suiteEnabledSince = Math.max(floor, Date.parse(env.updatedAt) || 0);
                 }
                 target.floors.set(env.environmentId, floor);
+                target.sources.add(row);
                 targets.set(key, target);
             }
         }

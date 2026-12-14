@@ -412,6 +412,17 @@ describe('Lost-webhook reconciler', () => {
         expect(r.execute).toHaveBeenCalledTimes(5);
     });
 
+    it('resumes a primary with more members than the tick can list', async () => {
+        const r = replica(await shared(), { prs: [], config: { repositoriesPerTick: 1 } });
+        const list = r.members.list.bind(r.members);
+        jest.spyOn(r.members, 'list').mockImplementation(async (env) => {
+            const [primary] = await list(env);
+            return [primary, { ...primary, repositoryId: 'member', repositoryName: 'acme/member', fullName: 'acme/member' }];
+        });
+        for (let i = 0; i < 3; i++) await r.reconciler.tick(NOW);
+        expect(r.git.listOpenPullRequests.mock.calls.map(([input]) => input.repositoryId)).toEqual([REPO, 'member', REPO]);
+    });
+
     it('lists at most the repository cap per tick, and hands nothing past the deadline', async () => {
         const db = await shared();
         const two = [rules(), rules({ repositoryId: 'repo-other' })];
@@ -419,8 +430,12 @@ describe('Lost-webhook reconciler', () => {
         await uncapped.reconciler.tick(NOW);
         expect(uncapped.git.listOpenPullRequests).toHaveBeenCalledTimes(2);
         const capped = replica(db, { config: { repositoriesPerTick: 1 }, settings: two });
+        expect((await capped.reconciler.tick(NOW, Date.now() - 1)).skipped).toMatchObject({ deadline: 1 });
+        expect(capped.git.listOpenPullRequests).not.toHaveBeenCalled();
         expect((await capped.reconciler.tick(NOW)).skipped).toMatchObject({ repository_cap: 1 });
         expect(capped.git.listOpenPullRequests).toHaveBeenCalledTimes(1);
+        // An interrupted continuation must neither forget the first page nor skip the unread second one.
+        expect((await capped.reconciler.tick(NOW, Date.now() - 1)).skipped).toMatchObject({ deadline: 1 });
         await capped.reconciler.tick(NOW);
         await capped.reconciler.tick(NOW);
         expect(capped.git.listOpenPullRequests.mock.calls.map(([input]) => input.repositoryId)).toEqual([REPO, 'repo-other', REPO]);
