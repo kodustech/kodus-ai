@@ -120,7 +120,7 @@ export const InferredRecipe = ({
     setupAction,
 }: {
     env: Pick<RuntimeEnvironment, "environmentId" | "setup"> &
-        Partial<Pick<RuntimeEnvironment, "repositoryName">>;
+        Partial<Pick<RuntimeEnvironment, "repositoryName" | "recipe">>;
     /** The viewer can update the environment (the API checks it again). */
     canPropose: boolean;
     /** The "Set up again" button, for the second clean boot. */
