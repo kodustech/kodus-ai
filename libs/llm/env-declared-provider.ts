@@ -89,15 +89,11 @@ export function isForeignHostWarning(warning: string): boolean {
     return warning.includes(FOREIGN_HOST);
 }
 
-const KEY_FILE_IGNORED = `${API_KEY_FILE_VAR} is ignored`;
-
-/** A key file set next to a key: the key wins, so existing installs don't change. */
-function keyFileIgnoredWarning(keyVar: string): string {
-    return `${KEY_FILE_IGNORED}: ${keyVar} is also set and is used.`;
-}
+/** A key file set next to an explicit key: the key wins. */
+const KEY_FILE_IGNORED = `${API_KEY_FILE_VAR} is ignored: API_LLM_API_KEY is also set and is used.`;
 
 export function isKeyFileIgnoredWarning(warning: string): boolean {
-    return warning.includes(KEY_FILE_IGNORED);
+    return warning === KEY_FILE_IGNORED;
 }
 
 function hostOf(url: string): string | undefined {
@@ -246,7 +242,13 @@ export function resolveDeclaredEnvProvider(
     }
 
     const warnings: string[] = [];
-    const key = pick(env, 'API_LLM_API_KEY', vars.apiKeyVars, warnings);
+    // API_LLM_API_KEY, then the file, then the provider's own key vars. The file
+    // comes before those because API_OPEN_AI_API_KEY is also the embeddings key
+    // (SHARED_KEY_VARS): set for that alone, it must not reach this endpoint.
+    const usesKeyFile = !!keyFile && !read(env, 'API_LLM_API_KEY');
+    const key = usesKeyFile
+        ? {}
+        : pick(env, 'API_LLM_API_KEY', vars.apiKeyVars, warnings);
     const rawBase = vars.baseURL
         ? pick(
               env,
@@ -277,12 +279,8 @@ export function resolveDeclaredEnvProvider(
         ...(effortRaw ? { reasoningEffort: effortRaw as ReasoningEffort } : {}),
     };
 
-    if (key.value) {
-        config.apiKey = key.value;
-        if (keyFile) {
-            warnings.push(keyFileIgnoredWarning(key.from!));
-        }
-    } else if (keyFile) {
+    if (usesKeyFile) {
+        // Unreadable is invalid, never a fallback to another key.
         try {
             readApiKeyFile(keyFile);
         } catch (error) {
@@ -290,13 +288,18 @@ export function resolveDeclaredEnvProvider(
         }
         config.apiKey = KEY_FILE_PLACEHOLDER;
         config.apiKeyFile = keyFile;
+    } else if (key.value) {
+        config.apiKey = key.value;
+        if (keyFile) {
+            warnings.push(KEY_FILE_IGNORED);
+        }
     } else if (declared === BYOKProvider.GOOGLE_VERTEX && vertexProject(env)) {
         config.adcProject = vertexProject(env);
     } else {
         const accepted = [
             'API_LLM_API_KEY',
-            ...vars.apiKeyVars,
             ...(takesKeyFile ? [API_KEY_FILE_VAR] : []),
+            ...vars.apiKeyVars,
         ];
         return {
             kind: 'invalid',

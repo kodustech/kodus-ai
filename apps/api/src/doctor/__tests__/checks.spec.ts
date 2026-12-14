@@ -1,5 +1,9 @@
 jest.mock('@libs/llm/llm', () => ({ LLM: { run: jest.fn() } }));
 
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
 import {
     BrokerProbe,
     brokerCheck,
@@ -622,9 +626,27 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             ).toMatchObject({
                 status: 'warn',
                 title: 'API_LLM_API_KEY_FILE is ignored: API_LLM_API_KEY is also set and is used.',
-                fix: 'Clear the key variable to read the key from the file, or clear API_LLM_API_KEY_FILE.',
+                fix: 'Clear API_LLM_API_KEY to read the key from the file, or clear API_LLM_API_KEY_FILE.',
             });
             expectActionable(results);
+        });
+
+        it('raises no conflict for a key file next to the embeddings key', async () => {
+            const dir = mkdtempSync(join(tmpdir(), 'llm-key-file-'));
+            const file = join(dir, 'token');
+            writeFileSync(file, 'token');
+            try {
+                const env = cleanEnv();
+                env.API_LLM_PROVIDER = 'openai';
+                env.API_LLM_API_KEY_FILE = file;
+                expect(env.API_OPEN_AI_API_KEY).toBeTruthy();
+                const results = await llmCheck(llmDeps()).run(ctx({ env }));
+                expect(
+                    results.find((r) => r.check === 'llm.env_conflict'),
+                ).toBeUndefined();
+            } finally {
+                rmSync(dir, { recursive: true, force: true });
+            }
         });
 
         it('does not flag the OpenAI key kept for embeddings as a conflict', async () => {

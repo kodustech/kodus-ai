@@ -65,7 +65,8 @@ that means "no BYOK configured" returns `undefined`; don't reintroduce `null`.
   `resolveManagedSlot` / `resolveEnvProvider` (Kodus-managed / self-hosted `.env`
   keys) and `getModelName(slot)` (the telemetry model NAME, `provider:model`).
 - **`api-key-file.ts`** — `API_LLM_API_KEY_FILE`, the env model's key read from a
-  file on every request (`keyFileFetch`), for a token rotated on disk.
+  file on every request (`keyFileFetch`), for a token rotated on disk. It comes
+  after `API_LLM_API_KEY` and before `API_OPEN_AI_API_KEY`.
 
 ## Model building & calls
 

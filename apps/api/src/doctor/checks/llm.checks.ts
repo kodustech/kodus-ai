@@ -117,7 +117,7 @@ function envModelResults(
                         title: warning,
                         impact: 'One of the two values is ignored, and it may be the one you meant.',
                         fix: isKeyFileIgnoredWarning(warning)
-                            ? 'Clear the key variable to read the key from the file, or clear API_LLM_API_KEY_FILE.'
+                            ? 'Clear API_LLM_API_KEY to read the key from the file, or clear API_LLM_API_KEY_FILE.'
                             : 'Keep only the API_LLM_* variable, or give both the same value.',
                     },
         );

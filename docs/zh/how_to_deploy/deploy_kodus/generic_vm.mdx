@@ -57,7 +57,7 @@ API_LLM_API_KEY="your-api-key"
 | `google_gemini` | 一个密钥。`API_LLM_API_KEY` 或 `API_GOOGLE_AI_API_KEY`。 |
 | `google_vertex` | 将 `API_LLM_API_KEY` 设为 base64 编码的服务账号 JSON，或留空以配合 `GOOGLE_CLOUD_PROJECT` 使用 Application Default Credentials。`API_VERTEX_AI_LOCATION` 设置位置。 |
 
-对于在磁盘上轮换的密钥（例如 Kubernetes 的 projected ServiceAccount 令牌），`openai` 和 `openai_compatible` 还支持 `API_LLM_API_KEY_FILE`：包含密钥的文件路径。Kodus 将其内容作为 Bearer 令牌发送，并在文件变化时重新读取。`API_LLM_API_KEY` 和 `API_OPEN_AI_API_KEY` 优先于该文件，因此要使用文件时请将两者留空。
+对于在磁盘上轮换的密钥（例如 Kubernetes 的 projected ServiceAccount 令牌），`openai` 和 `openai_compatible` 还支持 `API_LLM_API_KEY_FILE`：包含密钥的文件路径。Kodus 将其内容作为 Bearer 令牌发送，并在文件变化时重新读取。`API_LLM_API_KEY` 优先于该文件，因此请将其留空。该文件优先于 `API_OPEN_AI_API_KEY`，后者可以保留用于 embeddings。
 
 如果 `API_LLM_PROVIDER` 为空，Kodus 会根据模型名称和已设置的密钥推测提供商。**AI providers** 页面会显示环境变量配置了哪个模型，以及它存在的任何问题。
 

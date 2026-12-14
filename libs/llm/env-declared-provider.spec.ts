@@ -447,26 +447,49 @@ describe('resolveDeclaredEnvProvider — API_LLM_API_KEY_FILE (#2933)', () => {
         },
     );
 
-    it.each(['API_LLM_API_KEY', 'API_OPEN_AI_API_KEY'])(
-        'uses %s over the file, says so, and does not read the file',
-        (name) => {
-            rmSync(file);
-            const result = resolve({ [name]: 'sk-explicit' });
-            expect(result.kind).toBe('declared');
-            if (result.kind !== 'declared') return;
-            expect(result.config.apiKey).toBe('sk-explicit');
-            expect(result.config.apiKeyFile).toBeUndefined();
-            expect(result.warnings).toEqual([
-                `API_LLM_API_KEY_FILE is ignored: ${name} is also set and is used.`,
-            ]);
+    it('uses API_LLM_API_KEY over the file, says so, and does not read the file', () => {
+        rmSync(file);
+        const result = resolve({ API_LLM_API_KEY: 'sk-explicit' });
+        expect(result.kind).toBe('declared');
+        if (result.kind !== 'declared') return;
+        expect(result.config.apiKey).toBe('sk-explicit');
+        expect(result.config.apiKeyFile).toBeUndefined();
+        expect(result.warnings).toEqual([
+            'API_LLM_API_KEY_FILE is ignored: API_LLM_API_KEY is also set and is used.',
+        ]);
+    });
+
+    it.each(['openai', 'openai_compatible'])(
+        'uses the file over API_OPEN_AI_API_KEY for %s, without a warning: it is also the embeddings key',
+        (provider) => {
+            const result = resolve({
+                API_LLM_PROVIDER: provider,
+                API_OPEN_AI_API_KEY: 'sk-embeddings',
+            });
+            expect(result).toMatchObject({
+                kind: 'declared',
+                config: { apiKey: KEY_FILE_PLACEHOLDER, apiKeyFile: file },
+                warnings: [],
+            });
+            expect(JSON.stringify(result)).not.toContain('sk-embeddings');
         },
     );
 
-    it('is invalid when the file cannot be read, naming the variable only', () => {
-        rmSync(file);
-        expect(resolve({})).toEqual({
+    it.each([{}, { API_OPEN_AI_API_KEY: 'sk-embeddings' }])(
+        'is invalid when the file cannot be read, never falling back to another key (%j)',
+        (vars) => {
+            rmSync(file);
+            expect(resolve(vars as Record<string, string>)).toEqual({
+                kind: 'invalid',
+                reason: 'API_LLM_API_KEY_FILE points to a file that cannot be read (ENOENT), so it gives no key.',
+            });
+        },
+    );
+
+    it('names the file among the accepted keys when none is set', () => {
+        expect(resolve({ API_LLM_API_KEY_FILE: '' })).toEqual({
             kind: 'invalid',
-            reason: 'API_LLM_API_KEY_FILE points to a file that cannot be read (ENOENT), so it gives no key.',
+            reason: 'API_LLM_PROVIDER=openai_compatible has no API key. Set API_LLM_API_KEY or API_LLM_API_KEY_FILE or API_OPEN_AI_API_KEY.',
         });
     });
 
