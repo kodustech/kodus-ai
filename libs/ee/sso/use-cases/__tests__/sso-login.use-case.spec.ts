@@ -23,14 +23,28 @@ describe('SSOLoginUseCase', () => {
             update: jest.fn(),
         };
 
+        const ssoConfigService = {
+            findOne: jest.fn().mockResolvedValue({
+                active: true,
+                domains: ['kodus-test.com'],
+            }),
+        };
+
         const useCase = new SSOLoginUseCase(
             authService as any,
             signUpUseCase as any,
             usersService as any,
             { userLoggedIn: jest.fn() } as any,
+            ssoConfigService as any,
         );
 
-        return { useCase, authService, signUpUseCase, usersService };
+        return {
+            useCase,
+            authService,
+            signUpUseCase,
+            usersService,
+            ssoConfigService,
+        };
     };
 
     it('creates a pre-verified (ACTIVE) user when the SSO identity is new', async () => {
@@ -156,5 +170,70 @@ describe('SSOLoginUseCase', () => {
         const loggedInUser = authService.login.mock.calls[0][0];
         expect(loggedInUser.organization).toEqual({ uuid: organizationId });
         expect(loggedInUser.status).toBe(STATUS.ACTIVE);
+    });
+
+    /**
+     * An organization's IdP signs in only accounts of that organization whose
+     * email domain the organization configured.
+     */
+    describe('an organization IdP only signs into its own accounts', () => {
+        it('refuses an assertion for an account of another organization', async () => {
+            const { useCase, authService } = makeSut();
+            authService.validateUser.mockResolvedValue({
+                uuid: 'member',
+                email,
+                status: STATUS.ACTIVE,
+                organization: { uuid: 'org-member' },
+            });
+
+            await expect(
+                useCase.execute(profile, organizationId),
+            ).rejects.toThrow('SSO account belongs to another organization');
+            expect(authService.login).not.toHaveBeenCalled();
+        });
+
+        it('refuses an email whose domain this organization did not configure', async () => {
+            const { useCase, authService, signUpUseCase } = makeSut();
+
+            await expect(
+                useCase.execute(
+                    { ...profile, email: 'ceo@customer.example' },
+                    organizationId,
+                ),
+            ).rejects.toThrow('SSO email domain is not configured');
+            expect(authService.validateUser).not.toHaveBeenCalled();
+            expect(signUpUseCase.execute).not.toHaveBeenCalled();
+            expect(authService.login).not.toHaveBeenCalled();
+        });
+
+        it('refuses a switched-off SSO configuration', async () => {
+            const { useCase, authService, ssoConfigService } = makeSut();
+            ssoConfigService.findOne.mockResolvedValue({
+                active: false,
+                domains: ['kodus-test.com'],
+            });
+
+            await expect(
+                useCase.execute(profile, organizationId),
+            ).rejects.toThrow('SSO config not found');
+            expect(authService.login).not.toHaveBeenCalled();
+        });
+
+        it('matches the domain case-insensitively', async () => {
+            const { useCase, authService } = makeSut();
+            authService.validateUser.mockResolvedValue({
+                uuid: 'u-1',
+                email,
+                status: STATUS.ACTIVE,
+                organization: { uuid: organizationId },
+            });
+
+            await expect(
+                useCase.execute(
+                    { ...profile, email: 'SSO-User@Kodus-Test.com' },
+                    organizationId,
+                ),
+            ).resolves.toEqual(tokens);
+        });
     });
 });

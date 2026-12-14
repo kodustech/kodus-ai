@@ -2,6 +2,7 @@ import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { BadRequestException } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
+import { environment } from '@libs/ee/configs/environment';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 import {
     ISSOConfigService,
@@ -83,7 +84,14 @@ export class CreateOrUpdateSSOConfigUseCase {
                     continue;
                 }
 
-                if (currentUserDomain && domain === currentUserDomain) {
+                // Self-hosted trusts its own accounts. On cloud the admin's
+                // own domain goes through the same emailed verification as
+                // any other domain.
+                if (
+                    !environment.API_CLOUD_MODE &&
+                    currentUserDomain &&
+                    domain === currentUserDomain
+                ) {
                     resolvedRecords.push({
                         domain,
                         verifiedAt: new Date(),

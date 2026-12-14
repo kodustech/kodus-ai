@@ -1,8 +1,9 @@
 import { createLogger } from '@libs/core/log/logger';
 import {
+    BadRequestException,
+    HttpException,
     Inject,
     Injectable,
-    UnauthorizedException,
     InternalServerErrorException,
 } from '@nestjs/common';
 
@@ -16,6 +17,15 @@ import {
     IUsersService,
     USER_SERVICE_TOKEN,
 } from '@libs/identity/domain/user/contracts/user.service.contract';
+
+import { requireTokenInput } from './auth-email-input';
+
+// The link confirms an email that is waiting on it. It never revives an
+// account an admin switched off (INACTIVE) or removed.
+const AWAITING_CONFIRMATION: readonly string[] = [
+    STATUS.PENDING,
+    STATUS.PENDING_EMAIL,
+];
 
 interface DecodedPayload {
     readonly email: string;
@@ -31,14 +41,18 @@ export class ConfirmEmailUseCase implements IUseCase {
         private readonly usersService: IUsersService,
     ) {}
 
-    async execute(token: string): Promise<{ message: string }> {
+    async execute(rawToken: unknown): Promise<{ message: string }> {
+        const token = requireTokenInput(rawToken);
+
         try {
-            const decoded: DecodedPayload =
-                await this.authService.verifyEmailToken(token);
+            let decoded: DecodedPayload;
+            try {
+                decoded = await this.authService.verifyEmailToken(token);
+            } catch {
+                throw new BadRequestException('Invalid or expired token');
+            }
             if (!decoded?.email) {
-                throw new UnauthorizedException(
-                    'Token does not contain user email',
-                );
+                throw new BadRequestException('Invalid or expired token');
             }
 
             const user = await this.usersService.findOne({
@@ -46,20 +60,27 @@ export class ConfirmEmailUseCase implements IUseCase {
             });
 
             if (!user) {
-                throw new UnauthorizedException('User not found');
+                throw new BadRequestException('Invalid or expired token');
             }
 
             if (user.status === STATUS.ACTIVE) {
                 return { message: 'Email already confirmed' };
             }
 
+            if (!AWAITING_CONFIRMATION.includes(user.status)) {
+                throw new BadRequestException('Invalid or expired token');
+            }
+
             await this.usersService.update(
-                { email: decoded.email },
+                { email: decoded.email, status: user.status },
                 { status: STATUS.ACTIVE },
             );
 
             return { message: 'Email confirmed successfully' };
         } catch (error) {
+            if (error instanceof HttpException) {
+                throw error;
+            }
             this.logger.error({
                 message: 'Something went wrong while confirming email',
                 context: ConfirmEmailUseCase.name,

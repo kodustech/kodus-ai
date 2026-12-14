@@ -49,6 +49,7 @@ import {
     RefreshTokenRequestDto,
     ResendEmailRequestDto,
     ResetPasswordRequestDto,
+    DomainQueryDto,
 } from '../dtos/auth-requests.dto';
 import {
     AuthLogoutResponseDto,
@@ -86,7 +87,7 @@ export class AuthController {
     })
     @ApiBody({ type: LoginRequestDto })
     @ApiCreatedResponse({ type: AuthTokensResponseDto })
-    async login(@Body() body: { email: string; password: string }) {
+    async login(@Body() body: LoginRequestDto) {
         return await this.loginUseCase.execute(body.email, body.password);
     }
 
@@ -98,7 +99,7 @@ export class AuthController {
     })
     @ApiBody({ type: LogoutRequestDto })
     @ApiCreatedResponse({ type: AuthLogoutResponseDto })
-    async logout(@Body() body: { refreshToken: string }) {
+    async logout(@Body() body: LogoutRequestDto) {
         return await this.logoutUseCase.execute(body.refreshToken);
     }
 
@@ -110,7 +111,7 @@ export class AuthController {
     })
     @ApiBody({ type: RefreshTokenRequestDto })
     @ApiCreatedResponse({ type: AuthTokensResponseDto })
-    async refresh(@Body() body: { refreshToken: string }) {
+    async refresh(@Body() body: RefreshTokenRequestDto) {
         return await this.refreshTokenUseCase.execute(body.refreshToken);
     }
 
@@ -132,7 +133,7 @@ export class AuthController {
     })
     @ApiBody({ type: ForgotPasswordRequestDto })
     @ApiCreatedResponse({ type: AuthMessageResponseDto })
-    async forgotPassword(@Body() body: { email: string }) {
+    async forgotPassword(@Body() body: ForgotPasswordRequestDto) {
         return await this.forgotPasswordUseCase.execute(body.email);
     }
     @Post('reset-password')
@@ -143,7 +144,7 @@ export class AuthController {
     })
     @ApiBody({ type: ResetPasswordRequestDto })
     @ApiCreatedResponse({ type: AuthResetPasswordResponseDto })
-    async resetPassword(@Body() body: { token: string; newPassword: string }) {
+    async resetPassword(@Body() body: ResetPasswordRequestDto) {
         return await this.resetPasswordUseCase.execute(
             body.token,
             body.newPassword,
@@ -158,7 +159,7 @@ export class AuthController {
     })
     @ApiBody({ type: ConfirmEmailRequestDto })
     @ApiCreatedResponse({ type: AuthMessageResponseDto })
-    async confirmEmail(@Body() body: { token: string }) {
+    async confirmEmail(@Body() body: ConfirmEmailRequestDto) {
         return await this.confirmEmailUseCase.execute(body.token);
     }
 
@@ -170,7 +171,7 @@ export class AuthController {
     })
     @ApiBody({ type: ResendEmailRequestDto })
     @ApiCreatedResponse({ type: AuthMessageResponseDto })
-    async resendEmail(@Body() body: { email: string }) {
+    async resendEmail(@Body() body: ResendEmailRequestDto) {
         return await this.resendEmailUseCase.execute(body.email);
     }
 
@@ -220,8 +221,8 @@ export class AuthController {
         description: 'Check if SSO is enabled for a given email domain.',
     })
     @ApiOkResponse({ type: AuthSsoCheckResponseDto })
-    async checkSSO(@Query('domain') domain: string) {
-        return await this.ssoCheckUseCase.execute(domain);
+    async checkSSO(@Query() query: DomainQueryDto) {
+        return await this.ssoCheckUseCase.execute(query.domain);
     }
 
     @Get('sso/login/:organizationId')

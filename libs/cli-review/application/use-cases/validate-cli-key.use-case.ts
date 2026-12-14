@@ -205,7 +205,7 @@ export class ValidateCliKeyUseCase {
                 !user ||
                 user.role !== jwtPayload.role ||
                 user.status !== jwtPayload.status ||
-                user.status === STATUS.REMOVED
+                user.status !== STATUS.ACTIVE
             ) {
                 return buildInvalidPayload(
                     'User account is inactive or removed',

@@ -37,6 +37,12 @@ import { mapSimpleEntityToModel } from '@libs/core/infrastructure/repositories/m
 import { UserModel } from '../../repositories/schemas/user.model';
 import { getExpiryDate } from '@libs/common/utils/transforms/date';
 import { IAuth } from '@libs/identity/domain/auth/interfaces/auth.interface';
+import {
+    assertEmailLinkPurpose,
+    EMAIL_LINK_PURPOSE,
+    passwordStamp,
+    sameStamp,
+} from './email-link-token';
 
 @Injectable()
 export class AuthService implements IAuthService {
@@ -164,7 +170,12 @@ export class AuthService implements IAuthService {
                 );
             }
             const token = await this.jwtService.signAsync(
-                { uuid, email },
+                {
+                    uuid,
+                    email,
+                    purpose: EMAIL_LINK_PURPOSE.RESET_PASSWORD,
+                    pws: passwordStamp(this.jwtConfig.secret, user.password),
+                },
                 {
                     secret: this.jwtConfig.secret,
                     expiresIn: '24h',
@@ -186,9 +197,30 @@ export class AuthService implements IAuthService {
     }
     async verifyForgotPassToken(token: string) {
         try {
-            return this.jwtService.verify(token, {
-                secret: this.jwtConfig.secret,
-            });
+            const payload = assertEmailLinkPurpose(
+                this.jwtService.verify(token, {
+                    secret: this.jwtConfig.secret,
+                }),
+                EMAIL_LINK_PURPOSE.RESET_PASSWORD,
+            );
+            // Links mailed before the stamp existed have no purpose claim and
+            // keep working until they expire (24h).
+            if (payload.purpose === EMAIL_LINK_PURPOSE.RESET_PASSWORD) {
+                const user = await this.validateUser({
+                    email: payload.email as string,
+                });
+                if (
+                    !user ||
+                    user.uuid !== payload.uuid ||
+                    !sameStamp(
+                        payload.pws,
+                        passwordStamp(this.jwtConfig.secret, user.password),
+                    )
+                ) {
+                    throw new Error('Reset link was already used');
+                }
+            }
+            return payload;
         } catch (error) {
             throw new UnauthorizedException(
                 'Reset password token is invalid or has expired',
@@ -211,7 +243,7 @@ export class AuthService implements IAuthService {
                 );
             }
             const token = await this.jwtService.signAsync(
-                { uuid, email },
+                { uuid, email, purpose: EMAIL_LINK_PURPOSE.CONFIRM_EMAIL },
                 {
                     secret: this.jwtConfig.secret,
                     expiresIn: '24h',
@@ -234,9 +266,12 @@ export class AuthService implements IAuthService {
 
     async verifyEmailToken(token: string): Promise<any> {
         try {
-            return this.jwtService.verify(token, {
-                secret: this.jwtConfig.secret,
-            });
+            return assertEmailLinkPurpose(
+                this.jwtService.verify(token, {
+                    secret: this.jwtConfig.secret,
+                }),
+                EMAIL_LINK_PURPOSE.CONFIRM_EMAIL,
+            );
         } catch (e) {
             this.logger.error({
                 message: 'Email token verification failed',

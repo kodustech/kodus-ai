@@ -197,7 +197,7 @@ export const resetPassword = async (newPassword: string, token: string) => {
 export const getOrganizationsByDomain = async (domain: string) => {
     try {
         const data = await axiosAuthorized.fetcher<
-            { uuid: string; name: string; owner?: string }[]
+            { uuid: string; name: string }[]
         >(authUrl(API_ROUTES.getOrganizationsByDomain), {
             params: { domain },
         });

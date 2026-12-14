@@ -20,7 +20,8 @@ export class SSOCheckUseCase implements IUseCase {
             domains: [domain],
         });
 
-        if (!ssoConfig) {
+        // Only an active configuration is offered for sign-in.
+        if (!ssoConfig || !ssoConfig.active) {
             return {
                 active: false,
                 organizationId: null,

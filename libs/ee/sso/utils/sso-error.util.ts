@@ -37,6 +37,24 @@ export const mapSSOError = (error: unknown): SSORedirectErrorInfo => {
 
     const message = String(rawMessage).toLowerCase();
 
+    if (message.includes('sso email domain is not configured')) {
+        return {
+            reasonCode: 'sso-email-domain-not-allowed',
+            failureCode: 'SSO_EMAIL_DOMAIN_NOT_ALLOWED',
+            message:
+                'Your email domain is not enabled for SSO in this organization.',
+        };
+    }
+
+    if (message.includes('sso account belongs to another organization')) {
+        return {
+            reasonCode: 'sso-account-other-organization',
+            failureCode: 'SSO_ACCOUNT_OTHER_ORGANIZATION',
+            message:
+                'This email already has a Kodus account in another workspace. Sign in with your password or ask an admin to move it.',
+        };
+    }
+
     if (message.includes('invalid email')) {
         return {
             reasonCode: 'sso-invalid-email-assertion',

@@ -1,6 +1,5 @@
 import { OrganizationParametersKey } from '@libs/core/domain/enums';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
-import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { createLogger } from '@libs/core/log/logger';
 import {
     IOrganizationService,
@@ -119,10 +118,10 @@ export class GetOrganizationsByDomainUseCase implements IUseCase {
                 serviceName: GetOrganizationsByDomainUseCase.name,
             });
 
+            // Only what the choose-workspace screen shows.
             return organizations.map((org) => ({
                 uuid: org.uuid,
                 name: org.name,
-                owner: org.user.find((u) => u.role === Role.OWNER)?.email,
             }));
         } catch (error) {
             this.logger.error({

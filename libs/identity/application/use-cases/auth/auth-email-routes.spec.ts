@@ -1,0 +1,225 @@
+import { BadRequestException } from '@nestjs/common';
+
+import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+
+import { ConfirmEmailUseCase } from './confirm-email.use-case';
+import { ForgotPasswordUseCase } from './forgotPasswordUseCase';
+import { ResendEmailUseCase } from './resend-email.use-case';
+
+/**
+ * The email routes (forgot-password, resend-email, confirm-email,
+ * reset-password): one answer for every address, 400 for malformed input,
+ * and confirmation only for accounts waiting on it.
+ */
+const user = (status: STATUS) => ({
+    uuid: 'u-1',
+    email: 'member@acme.example',
+    status,
+    organization: { uuid: 'org-1', name: 'Acme' },
+});
+
+describe('forgot-password does not reveal whether an account exists', () => {
+    const makeSut = (found: unknown) => {
+        const authService = {
+            validateUser: jest.fn().mockResolvedValue(found),
+            createForgotPassToken: jest.fn().mockResolvedValue('t'),
+        };
+        const notificationService = { emit: jest.fn() };
+        return {
+            useCase: new ForgotPasswordUseCase(
+                authService as any,
+                notificationService as any,
+            ),
+            notificationService,
+        };
+    };
+
+    it('answers the same for an unknown email and sends nothing', async () => {
+        const known = makeSut(user(STATUS.ACTIVE));
+        const unknown = makeSut(undefined);
+
+        const a = await known.useCase.execute('member@acme.example');
+        const b = await unknown.useCase.execute('nobody@acme.example');
+
+        expect(b).toEqual(a);
+        expect(known.notificationService.emit).toHaveBeenCalledTimes(1);
+        expect(unknown.notificationService.emit).not.toHaveBeenCalled();
+    });
+
+    it('answers the same when sending fails', async () => {
+        const { useCase, notificationService } = makeSut(user(STATUS.ACTIVE));
+        notificationService.emit.mockRejectedValue(new Error('smtp down'));
+
+        await expect(useCase.execute('member@acme.example')).resolves.toEqual({
+            message: 'Reset link sent.',
+        });
+    });
+
+    it.each([[undefined], [''], ['not-an-email'], [{ $ne: null }], [42]])(
+        'refuses a malformed email (%p) with a 400',
+        async (bad) => {
+            const { useCase } = makeSut(undefined);
+            await expect(useCase.execute(bad)).rejects.toBeInstanceOf(
+                BadRequestException,
+            );
+        },
+    );
+});
+
+describe('resend-email only mails accounts waiting on a confirmation', () => {
+    const makeSut = (found: unknown) => {
+        const usersService = { findOne: jest.fn().mockResolvedValue(found) };
+        const authService = {
+            createEmailToken: jest.fn().mockResolvedValue('t'),
+        };
+        const notificationService = { emit: jest.fn() };
+        return {
+            useCase: new ResendEmailUseCase(
+                authService as any,
+                usersService as any,
+                notificationService as any,
+            ),
+            notificationService,
+        };
+    };
+
+    it.each([STATUS.PENDING, STATUS.PENDING_EMAIL])(
+        'sends the link to a %s account',
+        async (status) => {
+            const { useCase, notificationService } = makeSut(user(status));
+            await useCase.execute('member@acme.example');
+            expect(notificationService.emit).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it.each([STATUS.ACTIVE, STATUS.INACTIVE, STATUS.REMOVED])(
+        'sends nothing to a %s account, with the same answer',
+        async (status) => {
+            const { useCase, notificationService } = makeSut(user(status));
+            await expect(
+                useCase.execute('member@acme.example'),
+            ).resolves.toEqual({
+                message: 'Email sent successfully',
+            });
+            expect(notificationService.emit).not.toHaveBeenCalled();
+        },
+    );
+
+    it('answers the same for an unknown email', async () => {
+        const { useCase } = makeSut(null);
+        await expect(useCase.execute('nobody@acme.example')).resolves.toEqual({
+            message: 'Email sent successfully',
+        });
+    });
+
+    it('refuses a malformed email with a 400', async () => {
+        const { useCase } = makeSut(null);
+        await expect(useCase.execute(undefined)).rejects.toBeInstanceOf(
+            BadRequestException,
+        );
+    });
+});
+
+describe('confirm-email never revives a switched-off account', () => {
+    const makeSut = (found: unknown, verify?: jest.Mock) => {
+        const authService = {
+            verifyEmailToken:
+                verify ??
+                jest.fn().mockResolvedValue({ email: 'member@acme.example' }),
+        };
+        const usersService = {
+            findOne: jest.fn().mockResolvedValue(found),
+            update: jest.fn().mockResolvedValue({}),
+        };
+        return {
+            useCase: new ConfirmEmailUseCase(
+                authService as any,
+                usersService as any,
+            ),
+            usersService,
+        };
+    };
+
+    it.each([STATUS.INACTIVE, STATUS.REMOVED])(
+        'refuses to activate a %s account',
+        async (status) => {
+            const { useCase, usersService } = makeSut(user(status));
+            await expect(useCase.execute('token')).rejects.toBeInstanceOf(
+                BadRequestException,
+            );
+            expect(usersService.update).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each([STATUS.PENDING, STATUS.PENDING_EMAIL])(
+        'activates a %s account',
+        async (status) => {
+            const { useCase, usersService } = makeSut(user(status));
+            await useCase.execute('token');
+            expect(usersService.update).toHaveBeenCalledWith(
+                { email: 'member@acme.example', status },
+                { status: STATUS.ACTIVE },
+            );
+        },
+    );
+
+    // 400, not 401: the web reads a 401 here as "sign in required".
+    it('answers 400, not 500, for an invalid token', async () => {
+        const { useCase } = makeSut(
+            null,
+            jest.fn().mockRejectedValue(new Error('jwt malformed')),
+        );
+        await expect(useCase.execute('not-a-link')).rejects.toBeInstanceOf(
+            BadRequestException,
+        );
+    });
+
+    it('answers 400 for a missing token', async () => {
+        const { useCase } = makeSut(null);
+        await expect(useCase.execute(undefined)).rejects.toBeInstanceOf(
+            BadRequestException,
+        );
+    });
+});
+
+describe('reset-password reports an invalid link as an error', () => {
+    const makeSut = (verify: jest.Mock) => {
+        const authService = {
+            verifyForgotPassToken: verify,
+            hashPassword: jest.fn().mockResolvedValue('hash'),
+        };
+        const usersService = { update: jest.fn().mockResolvedValue({}) };
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { ResetPasswordUseCase } = require('./resetPasswordUseCase');
+        return {
+            useCase: new ResetPasswordUseCase(
+                authService as any,
+                usersService as any,
+            ),
+            usersService,
+        };
+    };
+
+    it('rejects an invalid or expired link with a 400 and changes nothing', async () => {
+        const { useCase, usersService } = makeSut(
+            jest.fn().mockRejectedValue(new Error('jwt expired')),
+        );
+        await expect(
+            useCase.execute('not-a-link', 'NewPass#123'),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(usersService.update).not.toHaveBeenCalled();
+    });
+
+    it('changes the password for a valid link', async () => {
+        const { useCase, usersService } = makeSut(
+            jest.fn().mockResolvedValue({ email: 'member@acme.example' }),
+        );
+        await expect(useCase.execute('valid', 'NewPass#123')).resolves.toEqual({
+            message: 'Password reset done',
+        });
+        expect(usersService.update).toHaveBeenCalledWith(
+            { email: 'member@acme.example' },
+            { password: 'hash' },
+        );
+    });
+});

@@ -1,10 +1,5 @@
 import { createLogger } from '@libs/core/log/logger';
-import {
-    Inject,
-    Injectable,
-    UnauthorizedException,
-    InternalServerErrorException,
-} from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import {
@@ -17,6 +12,19 @@ import {
 } from '@libs/identity/domain/user/contracts/user.service.contract';
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
+import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+
+import { requireEmailInput } from './auth-email-input';
+
+// Same answer for every email.
+const EMAIL_SENT = { message: 'Email sent successfully' };
+
+// Only accounts waiting on this confirmation get the link; an account an
+// admin switched off (INACTIVE) or removed stays that way.
+const AWAITING_CONFIRMATION: readonly string[] = [
+    STATUS.PENDING,
+    STATUS.PENDING_EMAIL,
+];
 
 @Injectable()
 export class ResendEmailUseCase implements IUseCase {
@@ -29,14 +37,16 @@ export class ResendEmailUseCase implements IUseCase {
         private readonly notificationService: NotificationService,
     ) {}
 
-    async execute(email: string): Promise<{ message: string }> {
+    async execute(rawEmail: unknown): Promise<{ message: string }> {
+        const email = requireEmailInput(rawEmail);
+
         try {
             const user = await this.usersService.findOne({
                 email,
             });
 
-            if (!user) {
-                throw new UnauthorizedException('User not found');
+            if (!user || !AWAITING_CONFIRMATION.includes(user.status)) {
+                return EMAIL_SENT;
             }
 
             const token = await this.authService.createEmailToken(
@@ -57,17 +67,15 @@ export class ResendEmailUseCase implements IUseCase {
                 organizationId: user.organization.uuid,
                 recipients: { kind: 'user', userId: user.uuid },
             });
-
-            return { message: 'Email sent successfully' };
         } catch (error) {
             this.logger.error({
-                message: 'Something went wrong while confirming email',
+                message:
+                    'Something went wrong while resending the confirmation email',
                 context: ResendEmailUseCase.name,
                 error,
             });
-            throw new InternalServerErrorException(
-                'Something went wrong while resending email',
-            );
         }
+
+        return EMAIL_SENT;
     }
 }
