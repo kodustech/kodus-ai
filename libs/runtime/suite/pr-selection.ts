@@ -127,7 +127,10 @@ export function selectPrSpecs(i: PrSelectionInput): PrSelectionResult {
         if ('error' in map) return { ok: false, error: map.error };
         touched = touchedAreasOf(map.areas, i.changed);
     }
+    // Shared entry points affect every tagged area, even one not yet in the path map.
+    // Keep the tier filter below so a shared change cannot opt a quarantined spec back in.
     const reached = new Set(touched);
+    const allAreas = reached.has('*');
     const specs = i.specs
         .filter(({ source }) => {
             const tags = specTagsOf(source, rule);
@@ -135,7 +138,7 @@ export function selectPrSpecs(i: PrSelectionInput): PrSelectionResult {
             if (!rule.areas) return false;
             const when = rule.areas.when;
             if (when && tags.first[when.tag] !== when.value) return false;
-            return tags.areas.some((a) => reached.has(a));
+            return tags.areas.some((a) => allAreas || reached.has(a));
         })
         .map((s) => s.path);
     if (specs.length === 0) return { ok: false, error: 'none_selected' };

@@ -180,6 +180,23 @@ const ORG_B = 'org-b';
             expect(await store().listRepositories(org)).toEqual([expect.objectContaining({ pilot: true, whoCanAsk: 'maintainers' })]);
         });
 
+        it('the reconciler discovers explicitly enabled CI with on-request Proofs and respects the organization and off switch', async () => {
+            const org = randomUUID();
+            const environments = new TypeOrmProductEnvironmentStore(source.getRepository(RuntimeEnvironmentModel));
+            const rows = async () => (await store().listAutomaticAcrossOrganizations(1000)).filter((r) => r.organizationId === org);
+            for (const mode of ['on_request', 'off'] as const) {
+                await store().upsertRepository(org, { repositoryId: mode, pilot: true, whoCanAsk: 'writers', mode });
+                const e = await environments.create({ organizationId: mode === 'off' ? org : randomUUID(), teamId: 'a', repositoryId: mode, repositoryName: 'acme/shop' });
+                await environments.updateSettings(e.organizationId, e.environmentId, { suiteCi: true });
+            }
+            expect(await rows()).toHaveLength(0);
+            const e = await environments.create({ organizationId: org, teamId: 'a', repositoryId: 'on_request', repositoryName: 'acme/shop' });
+            await environments.updateSettings(org, e.environmentId, { suiteCi: true });
+            expect(await rows()).toEqual([expect.objectContaining({ suiteOnlyEnvironmentId: e.environmentId, repositoryId: 'on_request' })]);
+            await environments.updateSettings(org, e.environmentId, { suiteCi: false });
+            expect(await rows()).toHaveLength(0);
+        });
+
         it('the reconciler reads only repositories in mode rules, of every org, with when their settings last changed', async () => {
             const org = `org-${randomUUID()}`;
             const other = `org-${randomUUID()}`;

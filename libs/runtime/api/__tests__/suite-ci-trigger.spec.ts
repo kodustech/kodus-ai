@@ -32,6 +32,18 @@ describe('the suite config of the product', () => {
 });
 
 describe('the CI trigger', () => {
+    it('rechecks the explicit switch and environment before recovery and pins the expected head', async () => {
+        const recovery = { environmentId: 'env-1', headSha: SHA };
+        for (const env of [environment, { ...environment, suiteCi: false }, { ...environment, suiteCi: true, environmentId: 'other' }]) {
+            const w = world({ env });
+            await w.trigger.onPullRequest(event(), undefined, recovery);
+            expect(w.asked).toHaveLength(0);
+        }
+        const w = world({ env: { ...environment, suiteCi: true } });
+        await w.trigger.onPullRequest(event(), undefined, recovery);
+        expect(w.asked).toMatchObject([{ expectedHead: SHA, prNumber: 42 }]);
+    });
+
     it.each(['opened', 'reopened', 'ready_for_review', 'synchronize'])('asks for the suite of the repository environment on %s', async (name) => {
         const w = world();
         expect(await w.trigger.onPullRequest(event({ event: name }))).toMatchObject({ status: 'requested' });

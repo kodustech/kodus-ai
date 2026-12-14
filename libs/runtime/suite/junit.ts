@@ -72,10 +72,22 @@ function specOf(c: Node, chain: Node[], documentFile?: string): string | undefin
     return undefined;
 }
 
-export function parseJUnit(xml: string): SpecResult[] {
+// A poll can catch a file while the reporter is still writing. Never latch a passing prefix.
+// Nested suites can report local or aggregate counts. Only a deficit proves rows are missing.
+function checkCounts(node: Node, tests: number, failed: number): void {
+    const count = (key: string) => {
+        const raw = attr(node, key);
+        if (raw === undefined) return 0;
+        if (!/^\d+$/.test(raw)) throw new Error('invalid JUnit count');
+        return Number(raw);
+    };
+    if (count('tests') > tests || count('failures') + count('errors') > failed) throw new Error('incomplete JUnit report');
+}
+
+export function parseJUnit(xml: string, options: { strict?: boolean } = {}): SpecResult[] {
     let doc: Node;
     try {
-        doc = parser.parse(xml) as Node;
+        doc = parser.parse(xml, true) as Node;
     } catch {
         throw new Error('not a JUnit report: the text is not XML');
     }
@@ -88,17 +100,25 @@ export function parseJUnit(xml: string): SpecResult[] {
     const documentFile = topFiles.size === 1 ? [...topFiles][0] : undefined;
 
     const bySpec = new Map<string, TestResult[]>();
+    let total = 0;
+    let failed = 0;
     const visit = (suite: Node, chain: Node[]) => {
+        const before = total;
+        const failedBefore = failed;
         const here = [...chain, suite];
         for (const c of asNodes(suite.testcase)) {
             const spec = specOf(c, here, documentFile) ?? '(unknown spec)';
             const { attempts, status } = attemptsOf(c);
+            total++;
+            if (status === 'failed') failed++;
             const tests = bySpec.get(spec) ?? [];
             tests.push({ title: attr(c, 'name') ?? '', status, attempts });
             bySpec.set(spec, tests);
         }
         for (const s of asNodes(suite.testsuite)) visit(s, here);
+        if (options.strict) checkCounts(suite, total - before, failed - failedBefore);
     };
     for (const s of roots) visit(s, []);
+    if (options.strict && doc.testsuites) checkCounts(doc.testsuites as Node, total, failed);
     return [...bySpec].map(([spec, tests]) => specResultOf(spec, tests, errorSignature));
 }

@@ -198,7 +198,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
      * cut is said (`truncated`), never hidden: the Run is then partly tested.
      */
     async getPullRequestDiff(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; headSha: string },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; headSha: string; baseSha?: string },
     ): Promise<PullRequestDiff> {
         const raw: Array<{ filename?: unknown; patch?: unknown; status?: unknown; previous_filename?: unknown }> =
             (await this.codeManagement.getFilesByPullRequestId({
@@ -206,6 +206,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
                 repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) },
                 prNumber: input.prNumber,
                 headSha: input.headSha,
+                ...(input.baseSha ? { baseSha: input.baseSha } : {}),
             })) ?? [];
         const named = raw.filter((f) => typeof f?.filename === 'string' && f.filename.length > 0);
         // Before any cut, and with the old name of a rename: the worker tells a PR that moves or edits the recipe (S-19).

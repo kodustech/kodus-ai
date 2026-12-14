@@ -91,6 +91,7 @@ export interface SuiteServiceDeps {
     baselineCadenceMs?: number;
     /** In CI mode one shard builds the PR side and the others pull its image (10.3a). Absent: every shard builds it. */
     sharedPrImage?: boolean;
+    shortCypressBatches?: boolean;
     templates?: SuiteTemplates;
     /** Where the artifacts of failed specs are written (the evidence store); absent: none are kept. */
     evidence?: Pick<EvidenceStore, 'put'>;
@@ -119,7 +120,7 @@ export interface SuiteServiceDeps {
     alerts?(e: SelectionAlert): void;
     clock: { now(): number; sleep(ms: number): Promise<void> };
     /** The suite's check: opened when the run starts, closed with its conclusion. Absent: nothing is published. */
-    publisher?: Pick<SuitePublisher, 'started' | 'finished' | 'cancelled'>;
+    publisher?: Pick<SuitePublisher, 'started' | 'finished' | 'cancelled'> & Partial<Pick<SuitePublisher, 'testsFailed'>>;
 }
 
 export type SuiteServiceResult =
@@ -169,12 +170,16 @@ export class SuiteService {
         const publisher = cmd.mode === 'shadow' ? undefined : this.d.publisher;
         const suite = { ...(started.suite.config.cwd ? { cwd: started.suite.config.cwd } : {}), ...(started.suite.config.gate ? { gate: started.suite.config.gate } : {}) };
         let closed = false;
+        const onTestsFailed = async (planned: readonly string[]) => {
+            // Failure to enqueue here falls back to the retried final publish step.
+            if (publisher?.testsFailed) closed = await publisher.testsFailed(cmd, planned, suite.cwd).catch(() => false);
+        };
         try {
             if (publisher) await step('publish:suite-started', () => publisher.started(cmd));
             const result = await step('suite:run', async () => {
-                const out = await this.runEngine(cmd, started, opts.deadlineAt ? Date.parse(opts.deadlineAt) : undefined, opts.cancellationSignal?.(), opts.canaries);
+                const out = await this.runEngine(cmd, started, opts.deadlineAt ? Date.parse(opts.deadlineAt) : undefined, opts.cancellationSignal?.(), opts.canaries, onTestsFailed);
                 // A cancelled workflow runs no step after this one, so its check is closed here, cancelled, never left in progress.
-                if (publisher && out.status === 'ran' && out.state === 'cancelled') {
+                if (publisher && !closed && out.status === 'ran' && out.state === 'cancelled') {
                     await publisher.finished(cmd, out, suite).catch(() => undefined);
                     closed = true;
                 }
@@ -205,12 +210,13 @@ export class SuiteService {
         const parsed = content ? parseRecipe(content) : undefined;
         const suite = parsed?.ok ? suiteConfigOf(parsed.recipe, { origin: setup?.recipe?.origin }) : undefined;
         if (!suite || !setup) return { status: 'off', reason: 'no_suite' };
+        if (cmd.mode === 'ci' && suite.config.ciTests) suite.config.gate = 'strict';
         if (cmd.mode === 'baseline' && !suite.baseline) return { status: 'off', reason: 'baseline_disabled' };
         const recipe = recipeForClaimOf(setup.recipe);
         return { suite, imageId: setup.imageId ?? 'latest', expose: setup.expose ?? [], ...(recipe ? { recipe } : {}), ...(setup.machineSize ? { size: setup.machineSize } : {}) };
     }
 
-    private async runEngine(cmd: RuntimeSuiteRequested, s: Started, deadlineAt?: number, signal?: AbortSignal, canaries?: readonly Canary[]): Promise<SuiteServiceResult> {
+    private async runEngine(cmd: RuntimeSuiteRequested, s: Started, deadlineAt?: number, signal?: AbortSignal, canaries?: readonly Canary[], onTestsFailed?: (planned: readonly string[]) => Promise<void>): Promise<SuiteServiceResult> {
         const { runs, clock } = this.d;
         const held = await runs.get(cmd.organizationId, cmd.suiteRunId);
         if (held?.finishedAt) return { status: 'ran', suiteRunId: cmd.suiteRunId, state: held.state, replayed: true };
@@ -244,6 +250,16 @@ export class SuiteService {
         const common = { glob: s.suite.specsGlob, ...(s.suite.config.cwd ? { cwd: s.suite.config.cwd } : {}), listed: listing.specs, changedFiles: cmd.changedFiles, removedFiles: cmd.removedFiles };
         // A baseline is main alone: the PR's files are not part of it.
         const whole = specListOf(cmd.mode === 'baseline' ? { glob: common.glob, listed: listing.specs, ...(common.cwd ? { cwd: common.cwd } : {}) } : common);
+        // A stale template can list only part of the PR's selected specs. A strict check must not pass on that intersection.
+        // Explicit retries intentionally name a subset. A baseline or shadow has its own listing.
+        if (s.suite.config.gate === 'strict' && !cmd.specs && cmd.prSelection && (cmd.mode === 'ci' || cmd.mode === 'run')) {
+            const listed = new Set(whole.map((spec) => spec.path));
+            const missing = cmd.prSelection.specs.filter((path) => !listed.has(path)).length;
+            if (missing > 0) {
+                await demand.end().catch(() => undefined);
+                return this.unavailable(cmd, 'list_failed', `Missing ${missing} selected spec(s) from the suite listing`);
+            }
+        }
         const digest = suiteDigestOf(s.suite.config, whole.map((x) => x.path));
         // Lazy baseline (docs 7.2): main runs the whole suite only when the suite, its coverage map or the cadence needs it.
         if (cmd.mode === 'baseline' && !cmd.fullBaseline && !held && !(await this.baselineIsDue(cmd, digest))) {
@@ -284,8 +300,10 @@ export class SuiteService {
             ...(this.d.headroom ? { headroom: this.d.headroom } : {}),
             ...(this.d.log ? { log: this.d.log } : {}),
             ...(this.d.sharedPrImage ? { sharedPrImage: true } : {}),
+            ...(this.d.shortCypressBatches ? { shortCypressBatches: true } : {}),
         });
         const out = await engine.run(cmd, {
+            ...(onTestsFailed ? { onTestsFailed } : {}),
             config: { ...s.suite.config, env: { ...s.suite.config.env, ...cmd.bindings?.plain }, ...((Object.keys(cmd.bindings?.credentials ?? {}).length || Object.keys(cmd.bindings?.app ?? {}).length) ? { artifacts: [] } : {}), maxShards: shardsTokensAllow(cmd.mode, tokens.length, s.suite.config.maxShards) },
             specs,
             mainHistory: mainHistoryOf(cmd),

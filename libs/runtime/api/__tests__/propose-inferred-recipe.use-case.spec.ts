@@ -46,7 +46,7 @@ const setupRecord = (
 
 function make(
     rec: EnvironmentSetupRecord | null = setupRecord(),
-    opts: { files?: Record<string, string>; headSha?: string; deny?: boolean; gitDown?: boolean; refused?: boolean } = {},
+    opts: { tracked?: boolean; files?: Record<string, string>; headSha?: string; deny?: boolean; gitDown?: boolean; refused?: boolean } = {},
 ) {
     const files = opts.files ?? { 'compose.yaml': COMPOSE };
     const git = {
@@ -71,13 +71,20 @@ function make(
         }),
         setup: jest.fn().mockResolvedValue(rec),
     };
-    const useCase = new ProposeInferredRecipeUseCase(environment as any, { get: jest.fn().mockResolvedValue(product) }, authorization as any, git as any);
+    const useCase = new ProposeInferredRecipeUseCase(environment as any, { get: jest.fn().mockResolvedValue(opts.tracked ? { ...product, submittedRecipe: { followDefaultBranch: true } } : product) }, authorization as any, git as any);
     return { useCase, git, authorization };
 }
 
 const run = (t: ReturnType<typeof make>) => t.useCase.execute({ user, environmentId: 'env-1' });
 
 describe('ProposeInferredRecipeUseCase', () => {
+    it('keeps managed build files out of the repository when the YAML already follows Git', async () => {
+        const t = make(setupRecord(), { tracked: true });
+        await expect(run(t)).rejects.toThrow(/default branch/);
+        expect(t.git.getDefaultBranchHead).not.toHaveBeenCalled();
+        expect(t.git.openPullRequestWithFiles).not.toHaveBeenCalled();
+    });
+
     it('opens the PR that adds the proven recipe, as it booted, on the default branch', async () => {
         const t = make();
         await expect(run(t)).resolves.toEqual({ pullRequest: { number: 52, url: 'https://github.com/acme/shop/pull/52' } });

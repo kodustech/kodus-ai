@@ -17,7 +17,7 @@ const SUITE = 'suite:\n  runner: cypress\n  command: npx cypress run --spec "{sp
 const recipe = `version: 1\nservices:\n  compose:\n    public: app\n${SUITE}`;
 const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...patch });
 
-function world(o: { head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullRequestHead']>> & object> | null; recipe?: string | null; setupSha?: string | null; setupRecipe?: { content: string; origin: string; sha?: string }; released?: boolean; noGate?: boolean; truncated?: boolean; diff?: Array<{ path: string; previousPath?: string }>; removed?: string[]; compare?: unknown; git?: Record<string, unknown> } = {}) {
+function world(o: { exists?: (org: string, id: string) => Promise<boolean>; head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullRequestHead']>> & object> | null; recipe?: string | null; setupSha?: string | null; setupRecipe?: { content: string; origin: string; sha?: string }; released?: boolean; noGate?: boolean; truncated?: boolean; diff?: Array<{ path: string; previousPath?: string }>; removed?: string[]; compare?: unknown; git?: Record<string, unknown> } = {}) {
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
     const issued: string[] = [];
@@ -32,12 +32,44 @@ function world(o: { head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullReq
     const tokens = { issue: async () => (issued.push('t'), `ghs_${issued.length}`) };
     const setups = { get: async () => (o.setupSha === null ? null : { sha: o.setupSha ?? MAIN, ...(o.setupRecipe ? { recipe: { path: '.kodus/workspace.yaml', state: 'found', sha: o.setupRecipe.sha ?? o.setupSha ?? MAIN, content: o.setupRecipe.content, origin: o.setupRecipe.origin } } : {}) }) };
     const store = { get: async () => env() };
-    const step = new RuntimeSuiteRequester(store as any, git, tokens, outbox as any, clock, config(), setups as any, targets, { findTypeIntegration: async () => PlatformType.GITHUB }, o.noGate ? undefined : runtimeReleaseGate(o.released ?? true));
+    const step = new RuntimeSuiteRequester(store as any, git, tokens, outbox as any, clock, config(), setups as any, targets, { findTypeIntegration: async () => PlatformType.GITHUB }, o.noGate ? undefined : runtimeReleaseGate(o.released ?? true), undefined, undefined, o.exists ? { exists: o.exists } : undefined);
     return { step, outbox, targets, issued, compared };
 }
 const commands = (ob: FakeOutbox) => ob.rows.filter((r) => r.payload.event_name === 'runtime.suite.requested').map((r) => r.payload.payload);
 
 describe('asking for the suite of a pull request (CI mode)', () => {
+    it('a webhook arriving after recovery does not issue more tokens or queue the same suite again', async () => {
+        const stored = new Set<string>();
+        const exists = jest.fn(async (org: string, id: string) => org === ORG && stored.has(id));
+        const w = world({ exists });
+        const input = { environment: env(), prNumber: 42 };
+        await w.step.requestCi({ ...input, expectedHead: HEAD });
+        const id = commands(w.outbox)[0].suiteRunId;
+        stored.add(id);
+        const issued = w.issued.length;
+        expect(await w.step.requestCi(input)).toEqual({ status: 'skipped', reason: 'already_requested' });
+        expect(exists).toHaveBeenCalledWith(ORG, id);
+        expect(w.issued).toHaveLength(issued);
+        expect(commands(w.outbox)).toHaveLength(1);
+        expect(w.compared).toHaveLength(1);
+        await w.step.requestCi({ ...input, askedBy: 'new-comment' });
+        expect(commands(w.outbox)).toHaveLength(2);
+        expect(commands(w.outbox)[1].suiteRunId).not.toBe(id);
+    });
+
+    it('a failed duplicate lookup does not lose an incoming webhook', async () => {
+        const w = world({ exists: async () => { throw new Error('read unavailable'); } });
+        expect(await w.step.requestCi({ environment: env(), prNumber: 42 })).toMatchObject({ status: 'requested' });
+        expect(commands(w.outbox)).toHaveLength(1);
+    });
+
+    it('does not recover a stale head after another push', async () => {
+        const w = world();
+        expect(await w.step.requestCi({ environment: env(), prNumber: 42, expectedHead: BASE })).toEqual({ status: 'skipped', reason: 'head_changed' });
+        expect(w.issued).toHaveLength(0);
+        expect(w.outbox.rows).toHaveLength(0);
+    });
+
     // A design partner's monorepo would have had no e2e until someone committed .kodus/: the Runs already boot the recipe Kody
     // wrote, and the suite now runs from it too. A recipe committed in the repository still decides, a suite or none.
     describe("the suite of the recipe the environment booted, when the repository has none committed", () => {
@@ -45,6 +77,12 @@ describe('asking for the suite of a pull request (CI mode)', () => {
             const w = world({ recipe: null, setupRecipe: { content: recipe, origin: 'authored' } });
             expect(await w.step.requestCi({ environment: env(), prNumber: 42 })).toMatchObject({ status: 'requested' });
             expect(commands(w.outbox)[0]).toMatchObject({ mode: 'ci', mainSha: MAIN, suiteSource: 'environment' });
+        });
+
+        it('issues only the requested shard tokens and the reserved claims for a submitted suite', async () => {
+            const w = world({ recipe: null, setupRecipe: { content: recipe, origin: 'submitted' } });
+            expect(await w.step.requestCi({ environment: env(), prNumber: 42 })).toMatchObject({ status: 'requested' });
+            expect(w.issued).toHaveLength(10);
         });
 
         it('says the suite came from the repository when it is committed', async () => {

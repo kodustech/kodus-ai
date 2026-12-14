@@ -11,10 +11,11 @@ import type { SuiteHostDemand } from './suite-engine';
  * asked shard reads `failed`, because a host that cannot come is not waited for.
  */
 export class PlacementSuiteDemand implements SuiteHostDemand {
+    private readonly retired = new Set<number>();
     private noPool: number[] | undefined;
 
     constructor(
-        private readonly demand: Pick<PgSuiteDemand, 'request' | 'status' | 'end' | 'orgLoad'>,
+        private readonly demand: Pick<PgSuiteDemand, 'request' | 'status' | 'end' | 'endShard' | 'orgLoad'>,
         private readonly pools: Pick<HostPoolReader, 'list'>,
         private readonly scope: { organizationId: string; suiteRunId: string },
     ) {}
@@ -26,7 +27,10 @@ export class PlacementSuiteDemand implements SuiteHostDemand {
             this.noPool = [...new Set([...(this.noPool ?? []), ...d.shards])].sort((a, b) => a - b);
             return;
         }
-        await this.demand.request({ poolId: first, ...d });
+        const shards = d.shards.filter((shard) => !this.retired.has(shard));
+        await this.demand.request({ poolId: first, ...d, shards });
+        // A refresh in flight can renew a shard while it is being retired.
+        for (const shard of shards) if (this.retired.has(shard)) await this.endShard(shard);
     }
 
     /** The account ceiling of the pool the shards' demand goes to (`maxHosts` on its status); undefined: none known or no such pool. */
@@ -58,6 +62,11 @@ export class PlacementSuiteDemand implements SuiteHostDemand {
     async status(): Promise<SuiteShardHost[]> {
         if (this.noPool) return this.noPool.map((shard) => ({ shard, state: 'failed' as const, failure: 'no_pool' }));
         return this.demand.status(this.scope.organizationId, this.scope.suiteRunId);
+    }
+
+    async endShard(shard: number): Promise<void> {
+        this.retired.add(shard);
+        await this.demand.endShard(this.scope.organizationId, this.scope.suiteRunId, shard);
     }
 
     async end(): Promise<void> {

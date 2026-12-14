@@ -13,6 +13,7 @@ import {
     RUNTIME_RUN_PROJECTION_STORE,
     RUNTIME_SETTINGS_STORE,
     type AutomaticRepositoriesReader,
+    type AutomaticRepositoryRow,
     type OpenPullRequestSummary,
     type ProductEnvironmentStore,
     type RuntimeEnvironmentSetupReader,
@@ -26,6 +27,9 @@ import {
     type ReconciledHeadStore,
     type WebhookReconcilerConfig,
 } from '../domain/webhook-reconciler';
+import { RUNTIME_SUITE_READER, type RuntimeSuiteReader } from '../domain/suite';
+import { RuntimeSuiteCiTrigger } from './suite-ci-trigger.service';
+import { suiteCiId } from './suite-requester.service';
 import { RuntimeEnvironmentMembers } from './environment-members.service';
 import { RUNTIME_PLATFORM_RESOLVER, repositoryHintOf, type RuntimePlatformResolver } from './runtime-run-enqueuer.service';
 import { RuntimePullRequestTriggerUseCase, type TriggerOutcome } from './use-cases/pull-request-trigger.use-case';
@@ -118,6 +122,8 @@ interface Target {
     repositoryName: string;
     /** environmentId → the earliest `updatedAt` (ms) a webhook of that environment could have started a Run at. */
     floors: Map<string, number>;
+    suiteEnvironmentId?: string;
+    suiteEnabledSince?: number;
 }
 
 const startedIn = (outcome: TriggerOutcome) =>
@@ -135,7 +141,9 @@ const outcomeLabel = (outcome: TriggerOutcome) => {
  * event that never reached the product never became a Run. Each tick lists
  * the open PRs of every repository an automatic environment (mode `rules`,
  * setup active) triggers on, and hands the trigger a PR whose head has no Run
- * in one of those environments, as the webhook would have. It hands nothing:
+ * in one of those environments, as the webhook would have. An explicitly
+ * enabled suite can be recovered separately, even with on-request Proofs.
+ * It hands no Proof to the trigger:
  *
  * - for a platform whose webhooks write no Runtime event (RECONCILED_PLATFORMS);
  * - for an org whose Runtime is stopped, or whose stop cannot be read;
@@ -162,7 +170,7 @@ export class RuntimeWebhookReconciler {
         @Inject(RUNTIME_SETTINGS_STORE)
         private readonly automatic: AutomaticRepositoriesReader,
         @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE)
-        private readonly environments: Pick<ProductEnvironmentStore, 'findByRepository'>,
+        private readonly environments: Pick<ProductEnvironmentStore, 'findByRepository' | 'get'>,
         private readonly members: RuntimeEnvironmentMembers,
         @Inject(RUNTIME_ENVIRONMENT_SETUP_READER)
         private readonly setups: RuntimeEnvironmentSetupReader,
@@ -182,6 +190,12 @@ export class RuntimeWebhookReconciler {
         @Optional()
         @Inject(RUNTIME_WEBHOOK_RECONCILER_METRICS)
         private readonly metrics: WebhookReconcilerMetrics = new OtelWebhookReconcilerMetrics(),
+        @Optional()
+        @Inject(RUNTIME_SUITE_READER)
+        private readonly suites?: Pick<RuntimeSuiteReader, 'exists'>,
+        @Optional()
+        @Inject(RuntimeSuiteCiTrigger)
+        private readonly suiteCi?: Pick<RuntimeSuiteCiTrigger, 'onPullRequest'>,
     ) {}
 
     /** One pass. `deadline` (ms): no PR is handed to the trigger after it. */
@@ -258,7 +272,7 @@ export class RuntimeWebhookReconciler {
                 for (const pr of listed) {
                     summary.pullRequests++;
                     const reason = await this.leaveAlone(target, pr, now);
-                    if (reason) {
+                    if (reason && reason !== 'missing_suite') {
                         skip(reason);
                         continue;
                     }
@@ -272,6 +286,10 @@ export class RuntimeWebhookReconciler {
                         break orgLoop;
                     }
                     const key: ReconciledHeadKey = { organizationId, repositoryId: target.repositoryId, prNumber: pr.number, headSha: pr.headSha };
+                    // The Proof may already have a settled claim. Namespace the independent suite claim by its deterministic ID.
+                    if (reason === 'missing_suite' && target.suiteEnvironmentId) {
+                        key.headSha = 'suite:' + suiteCiId({ organizationId, environmentId: target.suiteEnvironmentId }, pr.number, pr.headSha);
+                    }
                     const attempt = await this.ledger.claim(key);
                     if (attempt === null) {
                         skip('already_reconciled');
@@ -279,7 +297,7 @@ export class RuntimeWebhookReconciler {
                     }
                     handedInOrg++;
                     summary.handed++;
-                    summary.started += await this.hand(target, pr, key, attempt, now);
+                    summary.started += await this.hand(target, pr, key, attempt, now, reason === 'missing_suite' ? target.suiteEnvironmentId : undefined);
                 }
             }
         }
@@ -308,7 +326,7 @@ export class RuntimeWebhookReconciler {
      */
     private async targetsOf(
         organizationId: string,
-        rows: Array<{ repositoryId: string; updatedAt: string }>,
+        rows: AutomaticRepositoryRow[],
         now: Date,
         skip: (reason: ReconcilerSkip) => void,
     ): Promise<Target[]> {
@@ -321,21 +339,38 @@ export class RuntimeWebhookReconciler {
             return 'unreadable' as const;
         };
         for (const row of rows) {
-            const env = await this.environments.findByRepository(organizationId, row.repositoryId).catch(failed('environment_unreadable', row.repositoryId, undefined));
+            const lookup = row.suiteOnlyEnvironmentId
+                ? this.environments.get(organizationId, row.suiteOnlyEnvironmentId)
+                : this.environments.findByRepository(organizationId, row.repositoryId);
+            const env = await lookup.catch(failed('environment_unreadable', row.repositoryId, row.suiteOnlyEnvironmentId));
             if (!env || env === 'unreadable') continue;
             const setup = await this.setups.get(organizationId, env.environmentId).catch(failed('setup_unreadable', row.repositoryId, env.environmentId));
             if (setup === 'unreadable' || setup?.state !== 'active') continue;
             const floor = Math.max(windowFloor, Date.parse(row.updatedAt) || 0, Date.parse(setup.finishedAt ?? '') || 0);
+            if (row.suiteOnlyEnvironmentId) {
+                if (env.repositoryId !== row.repositoryId || env.suiteCi !== true || env.environmentId !== row.suiteOnlyEnvironmentId) continue;
+                const target: Target = targets.get(row.repositoryId) ?? {
+                    organizationId, teamId: env.teamId, repositoryId: row.repositoryId, repositoryName: env.repositoryName, floors: new Map(),
+                };
+                target.suiteEnvironmentId = env.environmentId;
+                target.suiteEnabledSince = Math.max(floor, Date.parse(env.updatedAt) || 0);
+                targets.set(row.repositoryId, target);
+                continue;
+            }
             const repositories = await this.members.list(env).catch(failed('members_unreadable', row.repositoryId, env.environmentId));
             if (repositories === 'unreadable') continue;
             for (const repo of repositories.filter((r) => r.triggers)) {
-                const target = targets.get(repo.repositoryId) ?? {
+                const target: Target = targets.get(repo.repositoryId) ?? {
                     organizationId,
                     teamId: env.teamId,
                     repositoryId: repo.repositoryId,
                     repositoryName: repo.fullName || repo.repositoryName,
                     floors: new Map<string, number>(),
                 };
+                if (env.suiteCi === true && repo.repositoryId === env.repositoryId) {
+                    target.suiteEnvironmentId = env.environmentId;
+                    target.suiteEnabledSince = Math.max(floor, Date.parse(env.updatedAt) || 0);
+                }
                 target.floors.set(env.environmentId, floor);
                 targets.set(repo.repositoryId, target);
             }
@@ -366,13 +401,14 @@ export class RuntimeWebhookReconciler {
     }
 
     /** Why this PR is not handed to the trigger, or undefined when one of its environments has no Run on its head. */
-    private async leaveAlone(target: Target, pr: OpenPullRequestSummary, now: Date): Promise<ReconcilerSkip | undefined> {
+    private async leaveAlone(target: Target, pr: OpenPullRequestSummary, now: Date): Promise<ReconcilerSkip | 'missing_suite' | undefined> {
         if (pr.draft === true) return 'draft';
         const updated = Date.parse(pr.updatedAt ?? '');
         if (!Number.isFinite(updated)) return 'no_updated_at';
         if (updated > now.getTime() - this.config.graceMs) return 'too_recent';
         const answerable = [...target.floors].filter(([, floor]) => updated >= floor).map(([environmentId]) => environmentId);
-        if (!answerable.length) return 'outside_window';
+        const suiteDue = target.suiteEnabledSince !== undefined && updated >= target.suiteEnabledSince;
+        if (!answerable.length && !suiteDue) return 'outside_window';
         let runs;
         try {
             runs = await this.runs.list({ organizationId: target.organizationId, repositoryId: target.repositoryId, prNumber: pr.number, limit: RUNS_PER_PULL_REQUEST });
@@ -381,11 +417,20 @@ export class RuntimeWebhookReconciler {
         }
         // Any Run on the head counts, whatever its state: a Run cancelled on purpose is never started again.
         const ran = (environmentId: string) => runs.some((r) => r.environmentId === environmentId && r.headSha === pr.headSha);
-        return answerable.every(ran) ? 'already_ran' : undefined;
+        if (!answerable.every(ran)) return undefined;
+        const environmentId = target.suiteEnvironmentId;
+        if (!environmentId || !suiteDue || !this.suites || !this.suiteCi) return 'already_ran';
+        if (runs.some((r) => r.environmentId === environmentId && r.headSha === pr.headSha && (r.state === 'cancelled' || r.state === 'superseded'))) return 'already_ran';
+        try {
+            const id = suiteCiId({ organizationId: target.organizationId, environmentId }, pr.number, pr.headSha);
+            return (await this.suites.exists(target.organizationId, id)) ? 'already_ran' : 'missing_suite';
+        } catch {
+            return 'runs_unreadable';
+        }
     }
 
     /** Hands the head to the trigger as the webhook would have; the Runs it started. */
-    private async hand(target: Target, pr: OpenPullRequestSummary, key: ReconciledHeadKey, attempt: number, now: Date): Promise<number> {
+    private async hand(target: Target, pr: OpenPullRequestSummary, key: ReconciledHeadKey, attempt: number, now: Date, suiteEnvironmentId?: string): Promise<number> {
         const event: RuntimePullRequestObserved = {
             organizationId: target.organizationId,
             teamId: target.teamId,
@@ -397,10 +442,19 @@ export class RuntimeWebhookReconciler {
             labels: [],
             observedAt: now.toISOString(),
         };
-        const metadata = { organizationId: key.organizationId, repositoryId: key.repositoryId, prNumber: key.prNumber, headSha: key.headSha, attempt };
+        const metadata = { organizationId: key.organizationId, repositoryId: key.repositoryId, prNumber: key.prNumber, headSha: pr.headSha, attempt };
         let outcome: TriggerOutcome;
         try {
             // This line logs the trigger's failure, with the attempt: the trigger does not log it too.
+            if (suiteEnvironmentId && this.suiteCi) {
+                const result = await this.suiteCi.onPullRequest(event, undefined, { environmentId: suiteEnvironmentId, headSha: pr.headSha });
+                if (result.status === 'skipped' && result.reason === 'failed') throw new Error('Suite request failed');
+                const label = result.status === 'requested' ? 'suite_requested' : 'suite_' + result.reason;
+                await this.ledger.settle(key, attempt, label);
+                this.metrics.handed(label);
+                // started counts Proof Runs only.
+                return 0;
+            }
             outcome = await this.trigger.execute(event, { reportFailures: false });
         } catch (error) {
             // A failure the ledger could not record leaves the claim to be taken over once stale; the line below says which.

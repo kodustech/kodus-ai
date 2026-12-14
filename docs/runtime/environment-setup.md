@@ -8,6 +8,13 @@ How a Kody Runtime environment comes up, as the code does it on 2026-11-11. Term
 A setup builds the environment from its default-branch head, proves it answers, and leaves a baked image (and a
 warm pool, when configured) that every pull request Run boots from.
 
+**Editing a saved setup.** The product setup requester loads the environment's submitted recipe from Kodus.
+By default, committing a copy to Git does not update that saved bundle. For `PUT /runtime/environments/:id/recipe`, send
+`content` alone to keep the saved build files. Send `files` to replace the entire set or `files: []` to remove it.
+The first installation needs all auxiliary files. By default the update asks for a new setup, which can incur
+compute charges. Use `rebuild: false` to save without requesting a setup. The CLI submission is a separate full
+bundle operation. Its recipe check applies additional authoring checks to the build files.
+
 On an agent37 `perRun` pool that builds environment templates, the host a default-branch setup ran on is also the host that is sealed and
 saved as the environment's template once the setup ends active and its bake is acked: the environment boots once, not twice
 ([host-providers.md section 8.2.4](host-providers.md)). The worker, the request and the setup record are unchanged; a setup that ends
@@ -23,7 +30,7 @@ sequenceDiagram
     API->>API: resolve head, recipe, size, sealed tokens
     API->>W: outbox: runtime.environment.setup_requested
     W->>W: DBOS queue runtime-setups, RUNTIME_SETUP_PER_ORG setups per org at a time (default 2)
-    opt no recipe committed and none inferred
+    opt no recipe submitted and none inferred
         W->>API: POST recipe-author (setup token)
         API-->>W: recipe and .kodus/ files, or no_recipe
     end
@@ -50,10 +57,9 @@ sequenceDiagram
   marks the environment `setup_requested` (`libs/runtime/api/application/runtime-setup-requester.service.ts:90-126`).
 - `resolve` does everything the worker must not decide (`runtime-setup-requester.service.ts:129-229`):
   - the default-branch head from the Git API; GitHub only for now (`:136-151`);
-  - the recipe at that commit: `.kodus/workspace.runtime.yaml` first, then `.kodus/workspace.yaml`
-    (`libs/runtime/contracts/enums.ts:119`, `runtime-setup-requester.service.ts:156-170`), at most 64 KiB
-    (`libs/runtime/contracts/runtime-commands.ts:125`);
-  - with no recipe, a deterministic inference from the repository files, no LLM (`:172-178`);
+  - the recipe saved on the environment in Kodus and its build files, pinned to that head for setup
+    (`libs/runtime/api/application/runtime-setup-requester.service.ts`, method `resolve`);
+  - when none is saved, deterministic inference from the repository files without an LLM;
   - parse and machine size against the plan's ceiling (`:181-204`);
   - a one-hour download token sealed to this setup's key (`:206-216`), the members' heads and tokens
     (`:237`, see [multi-repo.md](multi-repo.md)), and the LLM token Kody's author uses (`:225`).
@@ -79,10 +85,27 @@ sequenceDiagram
 
 ## 3. The recipe
 
-Four sources, first match wins:
+**Optional default branch tracking** (local tests only). An environment editor can send `followDefaultBranch: true`
+in the recipe PUT alongside valid `content` and the managed build files. Enable this only when the people who
+can merge to the primary repository's default branch are trusted to change the setup, including its commands
+and resource requests. The stored YAML remains a copy. Every new setup, including template builds, reads
+`.kodus/workspace.yaml` at the same primary SHA the Git API returned for that setup. It never uses a PR head,
+the SHA asserted by a webhook, or a repository copy of the managed files. The effective bundle keeps
+`origin: submitted` so that the same validation, shard ceiling and resource limits apply.
 
-1. **Committed** in the repository (the paths above).
-2. **Submitted** by the developer's own coding agent with their own model: `kodus env recipe submit` (the
+A default branch push goes through the existing setup trigger, its release gate, coalescing and
+`API_RUNTIME_PUSH_SETUP_DAILY_LIMIT`. Setting that limit to zero disables push setups. Saving the flag does
+not itself enable PR suites. A missing, unreadable or invalid YAML blocks setup before download token issuance.
+The product does not silently substitute the old YAML. The editor displays the last setup read-only. To change
+the auxiliary files, send the whole file set and reaffirm the flag. To stop tracking, PUT the intended YAML with
+`followDefaultBranch: false`. The CLI and one-click recipe edits cannot turn off tracking.
+
+For environments using the saved YAML, committing a workspace alone does not change setup. The CLI reads `.kodus/workspace.runtime.yaml` first, then `.kodus/workspace.yaml`. Submit
+the reviewed version after any change to the workspace or its build files. Suite discovery also checks
+the repository separately (`libs/runtime/api/application/suite-recipe.ts`). An explicitly submitted suite
+booted at the requested commit takes precedence.
+
+1. **Submitted** by the developer's own coding agent with their own model: `kodus env recipe submit` (the
    `kodus-runtime-setup` skill), the `/mcp/env` tool `env_recipe_submit`. The API checks it: submit blocks on the parse and the `.kodus/` build files
    under Kody's bounds (`libs/runtime/api/application/env-tools.service.ts` `recipeProblems`); `env_recipe_check` also reads the
    repository at its default-branch head and runs the checks Kody's own submissions pass (`checkAuthoredSubmission`,
@@ -104,8 +127,8 @@ Four sources, first match wins:
    build args and that a stage must declare them (Kodus adds those `ARG`s, and the Firebase emulator fetch, only to
    Dockerfiles Kody writes, not to files a developer sends), and the Firebase emulators mirror
    (`FIREBASE_EMULATORS_MIRROR`, `buildmirror.go`).
-3. **Inferred** by Kodus from the files, with no model (`runtime-setup-requester.service.ts:173-176`).
-4. **Written by Kody**, only when nothing is committed and inference failed
+2. **Inferred** by Kodus from the files, with no model.
+3. **Written by Kody**, only when nothing is submitted and inference failed
    (`environment-setup.service.ts:443`), and only for the default-branch head (`:935`;
    `libs/runtime/api/application/use-cases/recipe-author.use-case.ts:202`). The last setup's authored recipe comes
    first: at the same commit, one that booted is kept with no call (`environment-setup.service.ts:948`); at a new

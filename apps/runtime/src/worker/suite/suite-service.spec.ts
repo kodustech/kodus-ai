@@ -37,7 +37,7 @@ const request = (over: Partial<RuntimeSuiteRequested> = {}): RuntimeSuiteRequest
 
 const cancelError = () => Object.assign(new Error('workflow cancelled'), { name: 'DBOSWorkflowCancelledError' });
 
-function world(over: { superseded?: boolean; cadenceMs?: number; lazySkipped?: string[]; recipe?: string | null; files?: Array<{ path: string; content: string }>; machineSize?: { memoryMb: number; cpus: number }; ready?: boolean; specs?: FakeSuiteWorld['specs']; main?: string[]; setupMissing?: boolean; publisher?: boolean; map?: any; maps?: InMemorySuiteCoverageMaps; baselines?: InMemorySuiteBaselines; diffSince?: SuiteServiceDeps['diffSince']; evidence?: InMemoryEvidenceStore; shots?: Record<string, Buffer>; shadow?: { shadows: InMemorySuiteShadows; selection: InMemorySuiteSelectionState; alerts?: unknown[] } } = {}) {
+function world(over: { superseded?: boolean; cadenceMs?: number; lazySkipped?: string[]; recipe?: string | null; files?: Array<{ path: string; content: string }>; machineSize?: { memoryMb: number; cpus: number }; ready?: boolean; specs?: FakeSuiteWorld['specs']; main?: string[]; setupMissing?: boolean; publisher?: boolean; failEarlyPublish?: boolean; map?: any; maps?: InMemorySuiteCoverageMaps; baselines?: InMemorySuiteBaselines; diffSince?: SuiteServiceDeps['diffSince']; evidence?: InMemoryEvidenceStore; shots?: Record<string, Buffer>; shadow?: { shadows: InMemorySuiteShadows; selection: InMemorySuiteSelectionState; alerts?: unknown[] } } = {}) {
     const published: string[] = [];
     const finishedStates: string[] = [];
     const clock = new SuiteClock();
@@ -84,7 +84,11 @@ function world(over: { superseded?: boolean; cadenceMs?: number; lazySkipped?: s
         clock,
         ...(over.diffSince ? { diffSince: over.diffSince } : {}),
         ...(over.maps ? { maps: over.maps } : over.map ? { maps: { newest: async () => over.map, record: async () => ({ stored: true }) } } : {}),
-        ...(over.publisher ? { publisher: { started: async (c) => void published.push(`started:${c.mode}`), finished: async (_c, r, s) => void (published.push(`finished:${r.status}:${s.cwd}`), 'state' in r && finishedStates.push(r.state)), cancelled: async () => void published.push('cancelled') } } : {}),
+        ...(over.publisher ? { publisher: { testsFailed: async () => {
+            published.push(`tests:${cell.starts.length}`);
+            if (over.failEarlyPublish) throw new Error('broker unavailable');
+            return true;
+        }, started: async (c) => void published.push(`started:${c.mode}`), finished: async (_c, r, s) => void (published.push(`finished:${r.status}:${s.cwd}`), 'state' in r && finishedStates.push(r.state)), cancelled: async () => void published.push('cancelled') } } : {}),
     };
     return { service: new SuiteService(deps), finishedStates, clockNow: () => clock.now(), cell, runs, baselines, demand, tokens, baselineStarted, published };
 }
@@ -329,6 +333,18 @@ describe('running a suite as a workflow', () => {
         expect(w.cell.acquires).toEqual([]);
     });
 
+    it.each([false, true])('keeps a pre-existing failure red in tests mode and retries a failed publication at finish (broker down: %s)', async (failEarlyPublish) => {
+        const main = Array.from({ length: 6 }, (_, i) => `cypress/e2e/test-${i}.cy.ts`);
+        const failure = { fail: 'already broken' as const };
+        const specs = Object.fromEntries(main.map((path, i) => [path, i === 0 ? { pr: [failure, failure], main: [failure] } : {}]));
+        const w = world({ recipe: `${RECIPE}  ci_result: tests\n`, main, specs, publisher: true, failEarlyPublish });
+        const out = await w.service.run(request(), passthrough);
+        expect(out).toMatchObject({ status: 'ran', state: 'failed' });
+        expect(w.published).toEqual(['started:ci', 'tests:1', ...(failEarlyPublish ? ['finished:ran:apps/dashboard'] : [])]);
+        expect((await w.runs.get(ORG, 'sr-1'))?.classification?.tests[0].class).toBe('pre_existing');
+        expect(w.cell.starts.length).toBeGreaterThan(1);
+    });
+
     it('opens the check before the engine runs and closes it after, each as a publish step, with the suite directory for the annotation paths', async () => {
         const w = world({ publisher: true });
         const steps: string[] = [];
@@ -436,6 +452,24 @@ describe('running a suite as a workflow', () => {
         // Behavior: the recipe's PR selection, picked by the product, runs exactly its specs the suite lists, whatever the map says.
         describe('the PR selection the product sends', () => {
             const sel = { specs: ['cypress/e2e/b.cy.ts', 'cypress/e2e/gone.cy.ts'], total: 3, always: '@tier critical', areas: ['billing'] };
+            it('strict mode refuses an incomplete selection before any tests run', async () => {
+                for (const specs of [sel.specs, ['cypress/e2e/gone.cy.ts']]) {
+                    const w = world({ recipe: RECIPE + '  gate: strict\n' });
+                    const result = await w.service.run(request({ changedFiles: ['src/x.ts'], prSelection: { ...sel, specs } }), passthrough);
+                    expect(result).toMatchObject({ status: 'unavailable', reason: 'list_failed' });
+                    expect(w.cell.starts).toHaveLength(0);
+                }
+            });
+
+            it('strict mode accepts a complete selection and allows explicit retries', async () => {
+                for (const retry of [false, true]) {
+                    const w = world({ recipe: RECIPE + '  gate: strict\n' });
+                    const specs = ['cypress/e2e/b.cy.ts'];
+                    await w.service.run(request({ changedFiles: ['src/x.ts'], prSelection: retry ? sel : { ...sel, specs }, ...(retry ? { specs } : {}) }), passthrough);
+                    expect(w.cell.starts.flatMap((x) => x.specs)).toEqual(specs);
+                }
+            });
+
             it('runs its specs (those the suite lists), skips the coverage selection and says what chose them', async () => {
                 const w = world({ map: mapOf({ 'cypress/e2e/a.cy.ts': ['src/x.ts'], 'cypress/e2e/b.cy.ts': ['src/y.ts'] }) });
                 await w.service.run(request({ changedFiles: ['src/x.ts'], prSelection: sel }), passthrough);

@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
@@ -26,6 +26,7 @@ export interface UpdateEnvironmentRecipeInput {
     environmentId: string;
     content: string;
     files?: AuthoredFile[];
+    followDefaultBranch?: boolean;
     rebuild?: boolean;
 }
 
@@ -34,6 +35,7 @@ export interface UpdateEnvironmentRecipeResult {
     recipe: {
         content: string;
         files?: AuthoredFile[];
+        followDefaultBranch?: boolean;
         updatedAt: string;
     };
     setupRequested: boolean;
@@ -72,6 +74,9 @@ export class UpdateEnvironmentRecipeUseCase {
             repoIds: await environmentRepositoryIds(this.members, env),
         });
 
+        if (env.submittedRecipe?.followDefaultBranch && typeof input.followDefaultBranch !== 'boolean') {
+            throw new ConflictException('This environment follows the default branch. Edit .kodus/workspace.yaml there or explicitly set followDefaultBranch to false.');
+        }
         if (typeof input.content !== 'string' || !input.content.trim()) {
             throw new BadRequestException('Recipe content is required.');
         }
@@ -96,8 +101,10 @@ export class UpdateEnvironmentRecipeUseCase {
         }
 
         let files: AuthoredFile[] | undefined;
-        if (input.files && input.files.length > 0) {
-            const checked = AuthoredFilesSchema.safeParse(input.files);
+        // The YAML editor sends only content. An explicit empty array removes the saved bundle.
+        const buildFiles = input.files ?? env.submittedRecipe?.files;
+        if (buildFiles?.length) {
+            const checked = AuthoredFilesSchema.safeParse(buildFiles);
             if (!checked.success) throw new BadRequestException(checked.error.issues[0]?.message ?? 'Invalid .kodus/ files');
             files = checked.data;
         }
@@ -106,6 +113,7 @@ export class UpdateEnvironmentRecipeUseCase {
         const actor = input.user.uuid ? `user:${input.user.uuid}` : 'user:unknown';
         const submittedRecipe: SubmittedRecipe = {
             content: input.content,
+            ...(input.followDefaultBranch === true ? { followDefaultBranch: true } : {}),
             ...(files?.length ? { files } : {}),
             keyId: actor,
             submittedAt: now,
@@ -122,6 +130,7 @@ export class UpdateEnvironmentRecipeUseCase {
             environmentId: env.environmentId,
             recipe: {
                 content: submittedRecipe.content,
+                ...(submittedRecipe.followDefaultBranch ? { followDefaultBranch: true } : {}),
                 ...(submittedRecipe.files?.length ? { files: submittedRecipe.files } : {}),
                 updatedAt: now,
             },

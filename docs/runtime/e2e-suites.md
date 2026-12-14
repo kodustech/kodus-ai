@@ -112,9 +112,9 @@ suite:
     areas: { file: e2e/areas.json, tag: domain, when: { tag: tier, value: daily } }
 ```
 
-`suite.shards` is the customer's cost ceiling only when the customer committed the recipe in the repository. A recipe the environment
-booted (Kody's `authored` or Kodus's `inferred`, recorded on the setup) never sets it: the inference does not write it (a CI matrix
-entry is a runner, not a Runtime host) and a value found there is ignored, so the limit of the suite (`SUITE_LIMITS.shards`, 16) is the
+`suite.shards` is the customer's cost ceiling for a committed recipe or one explicitly submitted to Kodus.
+A generated recipe (`authored` or `inferred`) never sets it. The inference does not write it (a CI matrix
+entry is a runner, not a Runtime host) and a value found there is ignored, so the limit of the suite (`SUITE_LIMITS.shards`, 24) is the
 ceiling and the engine sizes the shards from the measured wall time (section 6). The worker (`suiteConfigOf`) and the product
 (`suiteOfRecipeAt`, one download token per shard) both apply `suiteShardCeiling` (`libs/runtime/protocol/recipe.ts`), so they agree.
 
@@ -133,7 +133,8 @@ Rules:
   block with `origin: inferred` like an inferred recipe; the user edits it in the recipe editor, and the web shows
   which keys were inferred. If nothing is certain the block is absent and the feature is off (no guess).
 - Suite changes on a PR's recipe never apply to that PR: the recipe is read from the default branch (S-52), as today.
-- **Where the block is read.** The recipe committed in the repository decides, a suite or none. With none committed, the
+- **Where the block is read.** An explicitly submitted suite booted at this commit takes precedence, including when tracking
+  the primary default branch YAML. Otherwise the first committed recipe decides, a suite or none. With none committed, the
   recipe the environment booted at the main commit decides the same way (Kody's or Kodus's, recorded on the setup;
   `suite-recipe.ts` `environmentRecipeAt`): the Runs already boot it, so a customer has e2e from the first pull
   request instead of after a commit of `.kodus/`. The command carries `suiteSource`, and the check says when the suite
@@ -434,7 +435,9 @@ unit-tested; not proven live.
   line matching `^//\s*@<tag>\s+(\S+)\s*$` (one token; `// @tier critical extra` is no value). `areas.tag` reads every line
   matching `^//\s*@<tag>\s+(.+?)\s*$`, split on whitespace.
 - **Areas.** `areas.file` is JSON at the PR head, relative to the repository root: `{ "<area>": ["<glob>", ...] }`. An area is
-  touched when a changed file of the PR matches one of its globs. Glob dialect: `**` as a whole segment is one or more
+  touched when a changed file of the PR matches one of its globs. Use `"*": ["app/router/**", "app/start.*"]` for shared
+  paths. A match reaches every spec with an area tag, even an area absent from the map. The `areas.when` filter still applies.
+  The selection records `*` among the matched keys. Glob dialect: `**` as a whole segment is one or more
   characters across `/`, `*` is any run without `/`, `?` stays a regex `?`, everything else is literal.
 - **Selected.** A spec whose first `always.tag` value is `always.value`, or (when its first `areas.when.tag` value is
   `areas.when.value`, if `when` is set) one of whose area tags is a touched area.
@@ -447,6 +450,9 @@ unit-tested; not proven live.
 - **Fail safe.** No rule, changed files unknown (a cut diff), a platform without a tree or batched read, a failed read, a
   missing or invalid map, a spec past `PR_SELECTION_LIMITS` (knobs.md), or nothing selected: no `prSelection`, logged with
   the reason, and the worker selects as without one. Never fewer specs.
+- **Strict gate.** In CI and Run mode, a PR selection containing any spec absent from the worker listing fails the check
+  as `list_failed` before execution. An explicit retry may run only its named specs. This guards a missing spec file,
+  not individual test cases inside a spec. Unit-tested only.
 - **Check.** The title says it, within the 140 characters of a commit status (areas cut first): `Passed · 26 of 74 specs (PR
   selection: always @tier critical + areas billing)`; the summary's selection line says the same.
 
@@ -464,6 +470,12 @@ SpecResult { spec, tests: [{ title, status: passed|failed|skipped|pending, attem
   because the command comes from CI and may not have one. Mochawesome JSON is a second adapter. Merging is the engine's
   own: it never needs a merged HTML report; the per-shard results go straight into one table (so Playwright blob
   merging, `npx playwright merge-reports`, is optional: only for the user's download).
+- The engine polls while the runner is writing. It validates XML before accepting a JUnit result and checks
+  the size of each chunk when a report exceeds the transport limit. A malformed, empty or short read stays
+  eligible for the next poll on the same host. With `gate: strict`, a suite or document declaring more tests,
+  failures or errors than its test cases account for also stays pending. Nested suites contribute to their parent.
+  Missing results follow the usual recovery path. These checks cannot infer omitted cases when a reporter
+  writes well-formed XML with no counts or with matching but incorrect counts.
 - `errorSignature` = the first error line with numbers, hashes, ports and selectors-with-generated-ids replaced, cut at
   200 chars. It decides "the same failure on both sides" in section 9.
 - **Runner-level retries** (Cypress `retries`, Playwright `retries`): kept as `attempts`. A test that failed and then
@@ -646,6 +658,16 @@ and a failure after a source change may be a real regression ([sources](#16-sour
 ## 10. Publishing
 
 ### 10.1 The GitHub check
+
+Standalone CI defaults to `suite.ci_result: classified`. Set `suite.ci_result: tests` when the check must fail on
+a failed test even if the same failure occurs on the base or passes on retry. This mode enables the strict gate for
+standalone CI. Proofs, baselines and shadows keep their configured behavior.
+
+The worker requests a failed check as soon as all planned specs have reported and the stored results confirm a failure.
+The Runtime page gets the diagnosis after the re-runs. The worker never sends an early success. Incomplete evidence
+waits for recovery. If the broker rejects the early message, the regular final publication retries with the same
+idempotency key. Removing the field restores the classified verdict. The early publication path has local test coverage.
+Live delivery to GitHub still needs verification.
 
 `libs/runtime-publish` already publishes a Run's check with its own key (`CheckPublisher`, `checkNameOf`,
 `publish-environment.ts:41`; the commit `awaiting_approval check with its own key` shows a second key per head).

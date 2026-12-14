@@ -26,14 +26,19 @@ import {
     type RuntimeReleaseGate,
     type RuntimeRepoTokenIssuer,
 } from '../domain/ports';
+import { RUNTIME_SUITE_READER, type RuntimeSuiteReader } from '../domain/suite';
 import { RUNTIME_PLATFORM_RESOLVER, repositoryHintOf, type RuntimePlatformResolver } from './runtime-run-enqueuer.service';
 import { botAuthored } from './run-request-builder.service';
 import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { suiteOfRecipeAt } from './suite-recipe';
 
+export function suiteCiId(env: Pick<ProductEnvironment, 'organizationId' | 'environmentId'>, prNumber: number, headSha: string, askedBy?: string): string {
+    return uuidV5From(sha256(`suite-ci:${env.organizationId}:${env.environmentId}:${prNumber}:${headSha}${askedBy ? `:asked:${askedBy}` : ''}`));
+}
+
 export type SuiteCiOutcome =
     | { status: 'requested'; suiteRunId: string }
-    | { status: 'skipped'; reason: 'not_released' | 'no_pull_request' | 'not_open' | 'draft' | 'fork' | 'no_setup' | 'no_suite' };
+    | { status: 'skipped'; reason: 'already_requested' | 'not_released' | 'no_pull_request' | 'head_changed' | 'not_open' | 'draft' | 'fork' | 'no_setup' | 'no_suite' };
 
 /**
  * CI mode (docs/runtime/e2e-suites.md sections 2.2, 10.3 and 11): a pull request asks for the repository's own e2e suite, with
@@ -60,6 +65,7 @@ export class RuntimeSuiteRequester {
         @Optional() @Inject(RUNTIME_RELEASE_GATE) private readonly release?: RuntimeReleaseGate,
         @Optional() @Inject(RuntimeSuiteInputs) inputs?: RuntimeSuiteInputs,
         @Inject(EnvironmentBindingInputs) private readonly bindings?: EnvironmentBindingInputs,
+        @Optional() @Inject(RUNTIME_SUITE_READER) private readonly suites?: Pick<RuntimeSuiteReader, 'exists'>,
     ) {
         this.inputs = inputs ?? new RuntimeSuiteInputs(git, repoTokens, config, setups);
     }
@@ -67,17 +73,29 @@ export class RuntimeSuiteRequester {
     private readonly inputs: RuntimeSuiteInputs;
 
     /** `askedBy`: the comment that asked for it by hand (`@kody proof --all`), a run of its own even on a head CI mode already ran. */
-    async requestCi(input: { environment: ProductEnvironment; prNumber: number; askedBy?: string }): Promise<SuiteCiOutcome> {
+    async requestCi(input: { environment: ProductEnvironment; prNumber: number; askedBy?: string; expectedHead?: string }): Promise<SuiteCiOutcome> {
         const env = input.environment;
         if (!(await this.release?.isEnabledFor(env.organizationId))) return { status: 'skipped', reason: 'not_released' };
         const orgTeam = { organizationId: env.organizationId, teamId: env.teamId };
         const repo = { repositoryId: env.repositoryId, repositoryName: env.repositoryName };
         const head = await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: input.prNumber });
         if (!head) return { status: 'skipped', reason: 'no_pull_request' };
+        if (input.expectedHead !== undefined && head.headSha !== input.expectedHead) return { status: 'skipped', reason: 'head_changed' };
         if (head.state && head.state !== 'open') return { status: 'skipped', reason: 'not_open' };
         // No timer on drafts (D13): the suite runs when the pull request turns ready for review.
         if (head.draft) return { status: 'skipped', reason: 'draft' };
         if (head.fork) return { status: 'skipped', reason: 'fork' };
+        const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, input.askedBy);
+        // Late delivery after webhook recovery: skip expensive Git reads, token issuance and the outbox write.
+        // Concurrent events and unavailable reads still use the same DBOS workflow id. The reconciler already
+        // checked for an existing run before handing us an expected head.
+        if (this.suites && input.expectedHead === undefined) {
+            try {
+                if (await this.suites.exists(env.organizationId, suiteRunId)) return { status: 'skipped', reason: 'already_requested' };
+            } catch {
+                this.logger.warn({ message: 'Runtime suite lookup unavailable, using workflow idempotency', context: RuntimeSuiteRequester.name, metadata: { suiteRunId } });
+            }
+        }
         // The main side is the commit the environment's template was built from: the setup's.
         const setup = servingSetup(await this.setups.get(env.organizationId, env.environmentId));
         const mainSha = setup?.sha;
@@ -88,8 +106,7 @@ export class RuntimeSuiteRequester {
         const platform = await this.platforms.findTypeIntegration(orgTeam, repositoryHintOf({ id: repo.repositoryId, fullName: repo.repositoryName }));
         if (!platform) return { status: 'skipped', reason: 'no_setup' };
 
-        const suiteRunId = uuidV5From(sha256(`suite-ci:${env.organizationId}:${env.environmentId}:${input.prNumber}:${head.headSha}${input.askedBy ? `:asked:${input.askedBy}` : ''}`));
-        const diff = await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber: input.prNumber, headSha: head.headSha });
+        const diff = await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber: input.prNumber, headSha: head.headSha, baseSha: head.baseSha });
         // A diff the product had to cut says nothing of the files it left out: unknown, so the whole suite runs.
         const { changedFiles, removedFiles } = this.inputs.changesOf(diff);
 

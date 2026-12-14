@@ -312,7 +312,7 @@ export interface GitIdentity {
 export interface RuntimeGitPort {
     getPullRequestHead(input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number }): Promise<PullRequestHead | null>;
     getPullRequestDiff(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; headSha: string },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; headSha: string; baseSha?: string },
     ): Promise<PullRequestDiff>;
     /** The Git identity of a Kodus user, or null when it cannot be told. */
     resolveGitIdentity(input: OrgTeam & { userId: string; email?: string }): Promise<GitIdentity | null>;
@@ -752,15 +752,17 @@ export interface KeptCheckResultsReader {
 export const RUNTIME_KEPT_CHECK_RESULTS_READER = Symbol.for('RuntimeApi.KeptCheckResultsReader');
 
 /** `runtime_settings` and `runtime_repository_settings`, product Postgres (§8), written by the API. */
-/** A repository whose Runtime runs without anyone asking (mode `rules`), and when its settings last changed. */
+/** An automatic Proof repository, or an explicitly enabled CI suite with on-request Proofs. */
 export interface AutomaticRepositoryRow {
+    /** Present only for a suite-only row. No Proof or member repository is triggered by it. */
+    suiteOnlyEnvironmentId?: string;
     organizationId: string;
     repositoryId: string;
     /** ISO time of the settings row's last write: the mode may have been turned on then. */
     updatedAt: string;
 }
 
-/** Repositories in mode `rules`, across organizations: only the lost-webhook reconciler (a system job) reads it. */
+/** Repositories with automatic work, across organizations: only the lost-webhook reconciler (a system job) reads it. */
 export interface AutomaticRepositoriesReader {
     listAutomaticAcrossOrganizations(limit: number): Promise<AutomaticRepositoryRow[]>;
 }
@@ -844,8 +846,8 @@ export interface ProductEnvironment {
     /** Run the e2e suite on every push as a CI check (docs/runtime/e2e-suites.md section 11); null or absent: the deployment's default (`API_RUNTIME_SUITE_CI`). */
     suiteCi?: boolean | null;
     /**
-     * The recipe a developer's own coding agent sent through a team key (env_recipe_submit, the Kodus CLI):
-     * set up from while the default branch has no recipe; a committed one always wins. Null or absent: none.
+     * The recipe and build files saved through the environment editor or CLI. The product setup requester
+     * uses this bundle until it is changed or removed.
      */
     submittedRecipe?: SubmittedRecipe | null;
     createdAt: string;
@@ -854,6 +856,8 @@ export interface ProductEnvironment {
 
 /** A recipe sent by a developer's agent: its text, its .kodus/ build files, which key sent it and when. */
 export interface SubmittedRecipe {
+    /** Opt in to YAML from the primary default branch at setup time. Files stay managed. */
+    followDefaultBranch?: boolean;
     content: string;
     files?: AuthoredFile[];
     keyId: string;

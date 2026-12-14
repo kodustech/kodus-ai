@@ -838,6 +838,7 @@ services:
             RUNTIME_RELEASE_VERSION: ${RUNTIME_RELEASE_VERSION-development}
             RUNTIME_ENV_DRIVER: hub
             RUNTIME_METRICS_PORT: '9465'
+            RUNTIME_SUITE_SHORT_CYPRESS_BATCHES: ${RUNTIME_SUITE_SHORT_CYPRESS_BATCHES:-0}
             # Previews are off until the preview domain is set (decision 1).
             RUNTIME_PREVIEW_DOMAIN: ${RUNTIME_PREVIEW_DOMAIN:-}
             # Opens the repo and Run tokens the product sends sealed (AES-256-GCM, bound to the Run

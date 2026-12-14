@@ -18,6 +18,10 @@ describe('the recipe as a cell gets it', () => {
         expect(recipeContentForCell(base)).toBe(base);
     });
 
+    it('keeps the CI result policy on the worker', () => {
+        expect(yaml.load(recipeContentForCell(`${base}  ci_result: tests\n`))).toEqual(yaml.load(base));
+    });
+
     it('leaves out suite.pr_selection and keeps everything else', () => {
         const withSelection = `${base}  pr_selection:\n    always: { tag: tier, value: critical }\n`;
         const out = yaml.load(recipeContentForCell(withSelection)) as { suite: Record<string, unknown>; services: unknown };

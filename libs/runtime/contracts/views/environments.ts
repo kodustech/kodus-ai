@@ -46,6 +46,7 @@ export interface RuntimeEnvironmentView {
      * Absent when Kody infers/authors the recipe automatically.
      */
     recipe?: {
+        followDefaultBranch?: boolean;
         content: string;
         files?: Array<{ path: string; content: string }>;
         updatedAt?: string;

@@ -132,3 +132,28 @@ describe('parseJUnit', () => {
         expect(() => parseJUnit('not xml at all')).toThrow(/JUnit/);
     });
 });
+
+describe('streamed JUnit reports', () => {
+    const prefix = '<testsuites tests="2"><testsuite file="a.cy.ts"><testcase name="first"/>';
+    it('rejects a prefix before the runner finishes writing the failing test', () => {
+        expect(() => parseJUnit(prefix)).toThrow(/JUnit/);
+        const completed = prefix + '<testcase name="second"><failure message="error"/></testcase></testsuite></testsuites>';
+        expect(parseJUnit(completed)[0].status).toBe('failed');
+    });
+
+    it('rejects missing tests and missing failures under a strict gate', () => {
+        for (const xml of [
+            prefix + '</testsuite></testsuites>',
+            '<testsuite file="a.cy.ts" failures="1"><testcase name="ok"/></testsuite>',
+            '<testsuites errors="1"><testsuite file="a.cy.ts"><testcase name="ok"/></testsuite></testsuites>',
+        ]) {
+            expect(() => parseJUnit(xml, { strict: true })).toThrow(/JUnit/);
+            expect(parseJUnit(xml)[0].status).toBe('passed');
+        }
+    });
+
+    it('counts nested suites once and keeps explicit skips', () => {
+        const xml = '<testsuites tests="2"><testsuite file="a.cy.ts" tests="2"><testcase name="first"/><testsuite tests="1"><testcase name="later"><skipped/></testcase></testsuite></testsuite></testsuites>';
+        expect(parseJUnit(xml, { strict: true })[0].tests.map((t) => t.status)).toEqual(['passed', 'skipped']);
+    });
+});

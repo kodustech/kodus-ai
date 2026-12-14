@@ -62,6 +62,8 @@ function replica(
         /** The team has two Git connections: a platform answers only for the repository a connection lists. */
         twoConnections?: boolean;
         stopped?: boolean | Error;
+        suiteUpdatedAt?: string;
+        recovery?: { exists: jest.Mock; onPullRequest: jest.Mock };
         triggerThrows?: number;
         forkPolicy?: 'skip' | 'require_approval' | 'run';
     } = {},
@@ -75,10 +77,11 @@ function replica(
         isOrganizationMember: async () => true,
         listOpenPullRequests: jest.fn(async () => prs),
     } as unknown as RuntimeGitPort & { listOpenPullRequests: jest.Mock; getPullRequestHead: jest.Mock };
-    const env = { environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: '', updatedAt: '', ...(opts.forkPolicy ? { forkPullRequests: opts.forkPolicy } : {}) };
+    const env = { suiteCi: !!opts.recovery, environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: '', updatedAt: opts.suiteUpdatedAt ?? '', ...(opts.forkPolicy ? { forkPullRequests: opts.forkPolicy } : {}) };
     const settings = opts.settings ?? [rules()];
     // Each repository with a settings row is the primary of its own environment; REPO's is env-1.
     const environments = {
+        get: async (org: string, id: string) => org === ORG && id === env.environmentId ? env as any : null,
         findByRepository: async (org: string, repo: string) =>
             org !== ORG ? null : repo === REPO ? (env as any) : settings.some((s) => s.repositoryId === repo) ? ({ ...env, environmentId: `env-${repo}`, repositoryId: repo, repositoryName: `acme/${repo}` } as any) : null,
     };
@@ -119,7 +122,7 @@ function replica(
     };
     const automatic = {
         listAutomaticAcrossOrganizations: async () =>
-            settings.filter((s) => s.mode === 'rules').map((s) => ({ organizationId: ORG, repositoryId: s.repositoryId, updatedAt: opts.settingsUpdatedAt ?? new Date(NOW.getTime() - 10 * 24 * HOUR).toISOString() })),
+            settings.filter((s) => s.mode === 'rules' || (s.mode === 'on_request' && opts.recovery)).map((s) => ({ ...(s.mode === 'on_request' ? { suiteOnlyEnvironmentId: env.environmentId } : {}), organizationId: ORG, repositoryId: s.repositoryId, updatedAt: opts.settingsUpdatedAt ?? new Date(NOW.getTime() - 10 * 24 * HOUR).toISOString() })),
     };
     const stops =
         opts.stopped === undefined
@@ -144,6 +147,8 @@ function replica(
         { execute },
         stops,
         metrics,
+        opts.recovery,
+        opts.recovery,
     );
     return { reconciler, git, execute, metrics, environments, setups, members, platforms, trigger };
 }
@@ -152,6 +157,59 @@ const requested = (db: Awaited<ReturnType<typeof shared>>) =>
     db.outbox.rows.filter((r) => r.payload.event_name === 'runtime.run.requested').map((r) => RuntimeRunRequestedSchema.parse((({ workflowType: _t, ...rest }) => rest)(r.payload.payload)));
 
 describe('Lost-webhook reconciler', () => {
+    it('recovers an explicitly enabled suite independently of an on-request Proof', async () => {
+        const recovery = { exists: jest.fn().mockResolvedValue(false), onPullRequest: jest.fn().mockResolvedValue({ status: 'requested', suiteRunId: 's' }) };
+        const db = await shared();
+        const { reconciler, execute } = replica(db, { settings: [rules({ mode: 'on_request' })], recovery });
+        await reconciler.tick(NOW);
+        await reconciler.tick(NOW);
+        expect(recovery.onPullRequest).toHaveBeenCalledTimes(1);
+        expect(execute).not.toHaveBeenCalled();
+        expect(requested(db)).toHaveLength(0);
+    });
+
+    it('does not backfill heads older than the suite switch', async () => {
+        const recovery = { exists: jest.fn(), onPullRequest: jest.fn() };
+        const db = await shared({ runs: [run()] });
+        await replica(db, { recovery, suiteUpdatedAt: NOW.toISOString() }).reconciler.tick(NOW);
+        expect(recovery.exists).not.toHaveBeenCalled();
+        expect(recovery.onPullRequest).not.toHaveBeenCalled();
+    });
+
+    it('two replicas recover only the missing suite even with the Proof claim settled', async () => {
+        const db = await shared({ runs: [run()] });
+        const key = { organizationId: ORG, repositoryId: REPO, prNumber: 7, headSha: SHA };
+        await db.ledger.claim(key);
+        await db.ledger.settle(key, 1, 'enqueued');
+        const recovery = { exists: jest.fn().mockResolvedValue(false), onPullRequest: jest.fn().mockResolvedValue({ status: 'requested', suiteRunId: 's' }) };
+        const replicas = [replica(db, { recovery }), replica(db, { recovery })];
+        await Promise.all(replicas.map((r) => r.reconciler.tick(NOW)));
+        expect(recovery.onPullRequest).toHaveBeenCalledTimes(1);
+        expect(recovery.onPullRequest).toHaveBeenCalledWith(expect.objectContaining({ prNumber: 7, headSha: SHA }), undefined, { environmentId: 'env-1', headSha: SHA });
+        for (const r of replicas) expect(r.execute).not.toHaveBeenCalled();
+    });
+
+    it('never treats unknown or existing suites as missing and retries a failed request', async () => {
+        const db = await shared({ runs: [run()] });
+        const recovery = {
+            exists: jest.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(true).mockResolvedValue(false),
+            onPullRequest: jest.fn().mockResolvedValueOnce({ status: 'skipped', reason: 'failed' }).mockResolvedValue({ status: 'requested', suiteRunId: 's' }),
+        };
+        const { reconciler } = replica(db, { recovery });
+        expect((await reconciler.tick(NOW)).skipped.runs_unreadable).toBe(1);
+        expect((await reconciler.tick(NOW)).skipped.already_ran).toBe(1);
+        expect(recovery.onPullRequest).not.toHaveBeenCalled();
+        for (let i = 0; i < 3; i++) await reconciler.tick(NOW);
+        expect(recovery.onPullRequest).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['cancelled', 'superseded'] as const)('does not recover a suite for a %s Proof', async (state) => {
+        const recovery = { exists: jest.fn(), onPullRequest: jest.fn() };
+        const db = await shared({ runs: [run({ state })] });
+        await replica(db, { recovery }).reconciler.tick(NOW);
+        expect(recovery.exists).not.toHaveBeenCalled();
+    });
+
     it('an open PR whose head a lost webhook never ran gets one Run, the one the webhook would have started', async () => {
         const db = await shared();
         const { reconciler, metrics } = replica(db);

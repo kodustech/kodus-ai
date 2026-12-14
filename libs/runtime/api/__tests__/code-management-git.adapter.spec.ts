@@ -80,6 +80,17 @@ describe('CodeManagementRuntimeGitAdapter: facts from the Git API (ADR-057)', ()
         expect(await person.getPullRequestHead(input)).not.toHaveProperty('authorIsBot');
     });
 
+    it('passes both refs to the diff cache only when the caller knows the base', async () => {
+        const getFilesByPullRequestId = jest.fn().mockResolvedValue([]);
+        const adapter = new CodeManagementRuntimeGitAdapter({ getFilesByPullRequestId } as any);
+        const headSha = 'a'.repeat(40);
+        const baseSha = 'b'.repeat(40);
+        await adapter.getPullRequestDiff({ ...input, headSha, baseSha });
+        await adapter.getPullRequestDiff({ ...input, headSha });
+        expect(getFilesByPullRequestId.mock.calls[0][0]).toMatchObject({ headSha, baseSha });
+        expect(getFilesByPullRequestId.mock.calls[1][0]).not.toHaveProperty('baseSha');
+    });
+
     it('says when the diff was cut (too many files or a patch too big), never hides it', async () => {
         const many = Array.from({ length: 501 }, (_, i) => ({ filename: `src/f${i}.md`, patch: '@@' }));
         const adapter = new CodeManagementRuntimeGitAdapter({ getFilesByPullRequestId: async () => many } as any);

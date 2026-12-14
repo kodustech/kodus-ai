@@ -44,7 +44,6 @@ import { RUN_TOKEN_DEFAULT_TTL_SECONDS, signSetupToken } from '../domain/run-tok
 import { RepositoryFullNameSchema } from '@libs/runtime/contracts/workspace';
 import { RuntimeEnvironmentMembers } from './environment-members.service';
 import { readBuildInputsDigest } from './build-inputs.reader';
-import { readCommittedBuildFiles } from './recipe-build-files.reader';
 import { inferRecipeAtCommit } from './recipe-inference.reader';
 import { sealForRuntime } from './secret-sealer';
 
@@ -179,13 +178,29 @@ export class RuntimeSetupRequester {
         }
         const ref = { sha: head.sha, branch: head.branch };
 
-        // Recipes live in Kodus DB (`env.submittedRecipe`), never read from the Git repository.
+        // Only an explicit environment opt-in changes the YAML source. Auxiliary files always come from the saved bundle.
         let recipe: NonNullable<Resolved['recipe']> = { path: RUNTIME_RECIPE_PATH, sha: head.sha, content: null };
         if (env.submittedRecipe) {
+            let content = env.submittedRecipe.content;
+            if (env.submittedRecipe.followDefaultBranch === true) {
+                let text;
+                try {
+                    text = await this.git.readFileAtCommit({ ...orgTeam, ...repo, path: RUNTIME_RECIPE_PATH, sha: head.sha, maxBytes: RUNTIME_RECIPE_MAX_BYTES });
+                } catch {
+                    return blocked('git_unavailable', `Could not read ${RUNTIME_RECIPE_PATH} at the default branch commit. Check access and file size, then retry.`, { ...base, ref });
+                }
+                if (text === null || text === 'unsupported_platform') {
+                    return blocked('recipe_unreadable', `Restore ${RUNTIME_RECIPE_PATH} on the default branch or disable default branch tracking.`, { ...base, ref });
+                }
+                if (!text.trim() || Buffer.byteLength(text) > RUNTIME_RECIPE_MAX_BYTES) {
+                    return blocked('recipe_invalid', `${RUNTIME_RECIPE_PATH} must contain YAML and fit within ${RUNTIME_RECIPE_MAX_BYTES} bytes.`, { ...base, ref });
+                }
+                content = text;
+            }
             recipe = {
                 path: RUNTIME_RECIPE_PATH,
                 sha: head.sha,
-                content: env.submittedRecipe.content,
+                content,
                 origin: 'submitted',
                 ...(env.submittedRecipe.files?.length ? { files: env.submittedRecipe.files } : {}),
             };
@@ -201,7 +216,9 @@ export class RuntimeSetupRequester {
         const parsed =
             recipe.content === null ? undefined : parseRecipe(recipe.content);
         if (parsed && parsed.ok === false)
-            return blocked('recipe_invalid', invalidRecipeMessage(recipe.path, parsed.error), { ...base, ref, recipe });
+            return blocked('recipe_invalid', env.submittedRecipe?.followDefaultBranch
+                ? `Correct ${recipe.path} on the default branch: ${parsed.error}`
+                : invalidRecipeMessage(recipe.path, parsed.error), { ...base, ref, recipe });
         const resources = resolveRecipeResources({
             ...(parsed?.ok && parsed.recipe.size
                 ? { recipe: parsed.recipe.size }

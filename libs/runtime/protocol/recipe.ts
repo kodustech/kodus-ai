@@ -178,13 +178,13 @@ export const SUITE_MAIN_RERUN_HOSTS = 6;
  */
 export const SUITE_TOKENS_BESIDE_SHARDS = 2 + SUITE_MAIN_RERUN_HOSTS;
 /**
- * The most hosts a suite spreads over. `suite.shards` is the customer's cost ceiling only when the customer committed the
- * recipe in the repository; a recipe the environment booted (Kody's or Kodus's) never sets it, so the limit of the suite
+ * The most hosts a suite spreads over. `suite.shards` is the customer's cost ceiling for committed and explicitly submitted
+ * recipes. Authored and inferred recipes never set it, so the limit of the suite
  * applies and the engine sizes the shards from the measured wall time. The worker (its engine) and the product (one download
  * token per shard) both ask here, so they cannot disagree.
  */
-export function suiteShardCeiling(declared: number | undefined, committedByCustomer: boolean): number {
-    return committedByCustomer && declared !== undefined ? declared : SUITE_LIMITS.shards;
+export function suiteShardCeiling(declared: number | undefined, declaredByCustomer: boolean): number {
+    return declaredByCustomer && declared !== undefined ? declared : SUITE_LIMITS.shards;
 }
 /** Where a runner writes its result files when the recipe names no `results.junit`. */
 export const DEFAULT_SUITE_RESULTS_GLOB = 'results/*.xml';
@@ -325,6 +325,7 @@ const RecipeSuiteSchema = z.strictObject({
         .optional()
         .describe('Pull request selection by spec header tags: a pull request runs the specs that always run plus the specs of the areas its changed files touch. Main baselines and shadow runs run the whole suite. Anything that cannot be read runs as if this were absent.'),
     retries: z.strictObject({ main: z.number().int().min(1).max(2).optional() }).optional(),
+    ci_result: z.enum(['tests', 'classified']).optional().describe('tests: in standalone CI, a failed test fails the check before regression analysis. Defaults to classified.'),
     gate: z.enum(['default', 'strict']).optional().describe('strict: any unclassified failure fails the check.'),
     fail_fast: z.boolean().optional().describe('false: the first pass never stops on a share of red specs in its first batch (default true; it also needs a main baseline). A dead local service still stops it.'),
 }).meta({
@@ -482,6 +483,7 @@ export interface RecipeSuite {
     /** suite.pr_selection, header_lines defaulted; absent: a pull request runs what the coverage selection picks. */
     prSelection?: RecipePrSelection;
     retriesMain?: number;
+    ciResult?: 'tests' | 'classified';
     gate: 'default' | 'strict';
     /** suite.fail_fast: false turns the ratio stop of the first pass off (the environment stop stays). */
     failFast: boolean;
@@ -896,6 +898,7 @@ export function parseRecipe(text: string): RecipeParseResult {
                   }
                 : {}),
             ...(x.retries?.main !== undefined ? { retriesMain: x.retries.main } : {}),
+            ...(x.ci_result ? { ciResult: x.ci_result } : {}),
             gate: x.gate ?? 'default',
             failFast: x.fail_fast ?? true,
         };
