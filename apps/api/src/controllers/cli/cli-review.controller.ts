@@ -1006,11 +1006,11 @@ export class CliReviewController {
      * the frontend can redirect to signup.
      *
      * NOTE on abuse protection. The fingerprint check here is a soft
-     * per-browser dedup: a caller can rotate the fingerprint. Two limits
-     * hold regardless: the hourly ceiling per API process in TrialRateLimiterService
-     * (every anonymous review counts) and the per-IP rate rule of the WAF
-     * in front of the ALB (RateLimitAnonymousReviews in kodus-infra, which
-     * covers this route and POST /cli/trial/review). We deliberately don't
+     * per-browser dedup: a caller can rotate the fingerprint. The bound that
+     * does not depend on it is the hourly ceiling per API process in
+     * TrialRateLimiterService (taken here, given back when the PR cannot be
+     * fetched). The WAF in front of the ALB adds a per-IP rule for this route
+     * and POST /cli/trial/review (RateLimitAnonymousReviews in kodus-infra). We deliberately don't
      * read req.ip here because without a tightly scoped `trust proxy`
      * config it's either useless (ALB IP for everyone) or spoofable
      * (X-Forwarded-For).
