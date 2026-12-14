@@ -762,9 +762,11 @@ export interface AutomaticRepositoryRow {
     updatedAt: string;
 }
 
+export type AutomaticRepositoryCursor = Partial<Record<'rules' | 'suites', Pick<AutomaticRepositoryRow, 'organizationId' | 'repositoryId'>>>;
+
 /** Repositories with automatic work, across organizations: only the lost-webhook reconciler (a system job) reads it. */
 export interface AutomaticRepositoriesReader {
-    listAutomaticAcrossOrganizations(limit: number): Promise<AutomaticRepositoryRow[]>;
+    listAutomaticAcrossOrganizations(limit: number, after?: AutomaticRepositoryCursor): Promise<AutomaticRepositoryRow[]>;
 }
 
 /** The org row of `runtime_settings`; null when the org saved nothing. */

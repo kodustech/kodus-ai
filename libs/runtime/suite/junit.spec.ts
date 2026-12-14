@@ -147,7 +147,7 @@ describe('streamed JUnit reports', () => {
             '<testsuite file="a.cy.ts" failures="1"><testcase name="ok"/></testsuite>',
             '<testsuites errors="1"><testsuite file="a.cy.ts"><testcase name="ok"/></testsuite></testsuites>',
         ]) {
-            expect(() => parseJUnit(xml, { strict: true })).toThrow(/JUnit/);
+            expect(() => parseJUnit(xml, { strict: true })).toThrow('incomplete JUnit report');
             expect(parseJUnit(xml)[0].status).toBe('passed');
         }
     });
@@ -156,7 +156,7 @@ describe('streamed JUnit reports', () => {
         const suite = '<testsuite file="a.cy.ts"><testcase name="ok"/></testsuite>';
         const counted = suite.replace('<testsuite ', '<testsuite tests="1" ');
         for (const xml of [suite, `<testsuites>${counted}${suite}</testsuites>`, `<testsuites tests="0">${suite}</testsuites>`]) {
-            expect(() => parseJUnit(xml, { strict: true })).toThrow(/JUnit/);
+            expect(() => parseJUnit(xml, { strict: true })).toThrow('missing or inconsistent JUnit test count');
             expect(parseJUnit(xml)[0].status).toBe('passed');
         }
         for (const xml of [`<testsuites tests="1">${suite}</testsuites>`, `<testsuites>${counted}</testsuites>`]) {

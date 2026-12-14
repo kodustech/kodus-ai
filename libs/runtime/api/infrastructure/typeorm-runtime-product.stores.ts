@@ -13,6 +13,7 @@ import {
     RUNTIME_WHO_CAN_ASK,
     type AutomaticRepositoriesReader,
     type AutomaticRepositoryRow,
+    type AutomaticRepositoryCursor,
     type EnvironmentRepository,
     type EnvironmentRepositoryPatch,
     type EnvironmentRepositoryStore,
@@ -383,22 +384,27 @@ export class TypeOrmRuntimeSettingsStore implements RuntimeSettingsStore, Runtim
         });
     }
 
-    async listAutomaticAcrossOrganizations(limit: number): Promise<AutomaticRepositoryRow[]> {
+    async listAutomaticAcrossOrganizations(limit: number, after: AutomaticRepositoryCursor = {}): Promise<AutomaticRepositoryRow[]> {
         // Reserve room for both sources even when either fills the entire scan budget.
         if (limit <= 0) return [];
-        const rows = await this.repos.find({ where: { mode: 'rules' }, order: { organizationId: 'ASC', repositoryId: 'ASC' }, take: limit });
+        const page = (mode: 'rules' | 'on_request', cursor: AutomaticRepositoryCursor['rules']) => {
+            const query = this.repos.createQueryBuilder('settings').where('settings.mode = :mode', { mode })
+                .orderBy('settings.organizationId').addOrderBy('settings.repositoryId').limit(limit);
+            if (cursor) query.andWhere('(settings.organizationId, settings.repositoryId) > (:organizationId, :repositoryId)', cursor);
+            return query;
+        };
+        const rows = await page('rules', after.rules).getMany();
         const result: AutomaticRepositoryRow[] = rows.map((m) => ({ organizationId: m.organizationId, repositoryId: m.repositoryId, updatedAt: new Date(m.updatedAt).toISOString() }));
         // Match RuntimeSuiteCiTrigger.ciEnvironmentOf: only the oldest enabled primary runs CI per repository.
-        const suites = await this.repos.createQueryBuilder('settings')
+        const suites = await page('on_request', after.suites)
             .innerJoin(RuntimeEnvironmentModel, 'env', 'env.organizationId = settings.organizationId AND env.repositoryId = settings.repositoryId')
-            .where('settings.mode = :mode AND env.suiteCi = TRUE', { mode: 'on_request' })
+            .andWhere('env.suiteCi = TRUE')
             .select('settings.organizationId', 'org')
             .addSelect('settings.repositoryId', 'repo')
             .addSelect('settings.updatedAt', 'saved')
             .addSelect('env.uuid', 'id')
-            .orderBy('settings.organizationId').addOrderBy('settings.repositoryId').addOrderBy('env.createdAt').addOrderBy('env.uuid')
+            .addOrderBy('env.createdAt').addOrderBy('env.uuid')
             .distinctOn(['settings.organizationId', 'settings.repositoryId'])
-            .limit(limit)
             .getRawMany<{ org: string; repo: string; saved: Date; id: string }>();
         const selected: AutomaticRepositoryRow[] = [];
         for (let i = 0; selected.length < limit && (i < result.length || i < suites.length); i++) {

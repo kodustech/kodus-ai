@@ -33,6 +33,10 @@ migration `CreateRuntimeReconciledHeads2026111500000000` (product Postgres).
   the requester returns `already_requested` before reading the diff, issuing download tokens or writing another command.
   A new manual request has its own id. If the lookup fails on a webhook or two events race before the run is stored,
   DBOS deduplicates the commands by workflow id. A failed lookup during reconciliation still defers recovery.
+- Each worker interleaves automatic Proof and suite-only repositories and keeps a separate position for each list.
+  When the scan fills, the next tick advances by at most the repository budget. A restart begins at the first page.
+  The ledger still guards repeat deliveries. For a shared primary, recovery follows the single CI target chosen for
+  normal pushes and requires its explicit opt-in. It does not fan out to every environment.
 - Automatic Proof recovery requires `rules` mode and an active setup. Members that trigger are listed with their
   environment. An `off` settings row never enrolls the repository. A regular `on_request` row without suite opt-in stays idle.
 - A PR not updated within the window (default 24 h) is left alone. The listing's `updatedAt` is the PR's last change of

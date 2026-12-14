@@ -214,6 +214,13 @@ const ORG_B = 'org-b';
             expect(rows).toHaveLength(2);
             expect(rows[0].suiteOnlyEnvironmentId).toBeUndefined();
             expect(rows[1]).toMatchObject({ organizationId: org, repositoryId: 'c', suiteOnlyEnvironmentId: first.environmentId });
+            const next = await store().listAutomaticAcrossOrganizations(2, {
+                rules: { organizationId: rows[0].organizationId, repositoryId: rows[0].repositoryId },
+                suites: { organizationId: org, repositoryId: 'c' },
+            });
+            expect(next.length).toBeGreaterThan(0);
+            expect(next).not.toContainEqual(rows[0]);
+            expect(next).not.toContainEqual(rows[1]);
             await environments.updateSettings(org, first.environmentId, { suiteCi: false });
             expect((await store().listAutomaticAcrossOrganizations(2))[1].suiteOnlyEnvironmentId).toBe(second.environmentId);
             await environments.updateSettings(org, second.environmentId, { suiteCi: false });

@@ -6,7 +6,7 @@ import { RuntimeRunRequestBuilder } from '../application/run-request-builder.ser
 import { RuntimeRunEnqueuer } from '../application/runtime-run-enqueuer.service';
 import { RuntimePullRequestTriggerUseCase } from '../application/use-cases/pull-request-trigger.use-case';
 import { RuntimeWebhookReconciler, type WebhookReconcilerMetrics } from '../application/webhook-reconciler.service';
-import type { OpenPullRequestSummary, PullRequestHead, RuntimeGitPort, RuntimeRepositorySettingsRecord } from '../domain/ports';
+import type { AutomaticRepositoryCursor, OpenPullRequestSummary, PullRequestHead, RuntimeGitPort, RuntimeRepositorySettingsRecord } from '../domain/ports';
 import { RECONCILE_MAX_ATTEMPTS, type WebhookReconcilerConfig } from '../domain/webhook-reconciler';
 import { loadWebhookReconcilerConfig } from '../infrastructure/runtime-api.config';
 import { BASE_SHA, clock, config, FakeOutbox, NOW, ORG, REPO, run, SECRET, SHA, runtimeReleaseGate, storeWith, TEAM } from './fixtures';
@@ -121,8 +121,8 @@ function replica(
         },
     };
     const automatic = {
-        listAutomaticAcrossOrganizations: async () =>
-            settings.filter((s) => s.mode === 'rules' || (s.mode === 'on_request' && opts.recovery)).map((s) => ({ ...(s.mode === 'on_request' ? { suiteOnlyEnvironmentId: env.environmentId } : {}), organizationId: ORG, repositoryId: s.repositoryId, updatedAt: opts.settingsUpdatedAt ?? new Date(NOW.getTime() - 10 * 24 * HOUR).toISOString() })),
+        listAutomaticAcrossOrganizations: async (_limit: number, after?: AutomaticRepositoryCursor) =>
+            settings.slice(after?.rules ? settings.findIndex((s) => s.repositoryId === after.rules?.repositoryId) + 1 : 0).filter((s) => s.mode === 'rules' || (s.mode === 'on_request' && opts.recovery)).map((s) => ({ ...(s.mode === 'on_request' ? { suiteOnlyEnvironmentId: env.environmentId } : {}), organizationId: ORG, repositoryId: s.repositoryId, updatedAt: opts.settingsUpdatedAt ?? new Date(NOW.getTime() - 10 * 24 * HOUR).toISOString() })),
     };
     const stops =
         opts.stopped === undefined
@@ -421,6 +421,9 @@ describe('Lost-webhook reconciler', () => {
         const capped = replica(db, { config: { repositoriesPerTick: 1 }, settings: two });
         expect((await capped.reconciler.tick(NOW)).skipped).toMatchObject({ repository_cap: 1 });
         expect(capped.git.listOpenPullRequests).toHaveBeenCalledTimes(1);
+        await capped.reconciler.tick(NOW);
+        await capped.reconciler.tick(NOW);
+        expect(capped.git.listOpenPullRequests.mock.calls.map(([input]) => input.repositoryId)).toEqual([REPO, 'repo-other', REPO]);
         const late = replica(db);
         expect((await late.reconciler.tick(NOW, Date.now() - 1)).skipped).toMatchObject({ deadline: 1 });
         expect(late.execute).not.toHaveBeenCalled();

@@ -14,6 +14,7 @@ import {
     RUNTIME_SETTINGS_STORE,
     type AutomaticRepositoriesReader,
     type AutomaticRepositoryRow,
+    type AutomaticRepositoryCursor,
     type OpenPullRequestSummary,
     type ProductEnvironmentStore,
     type RuntimeEnvironmentSetupReader,
@@ -163,6 +164,7 @@ export class RuntimeWebhookReconciler {
     private readonly logger = createLogger(RuntimeWebhookReconciler.name);
     /** Where the next tick starts among the organizations, so a capped tick does not always favour the same ones. */
     private orgOffset = 0;
+    private after: AutomaticRepositoryCursor = {};
 
     constructor(
         @Inject(RUNTIME_WEBHOOK_RECONCILER_CONFIG)
@@ -207,9 +209,26 @@ export class RuntimeWebhookReconciler {
             this.metrics.skipped(reason, count);
         };
 
-        const rows = await this.automatic.listAutomaticAcrossOrganizations(MAX_AUTOMATIC_REPOSITORIES);
+        const rows = await this.automatic.listAutomaticAcrossOrganizations(MAX_AUTOMATIC_REPOSITORIES, this.after);
+        // Advance each interleaved source independently, by at most a tick's repository budget.
+        // A short last page wraps on the next tick. Restarting a worker may revisit a page, as the ledger allows.
+        const next: AutomaticRepositoryCursor = {};
+        if (rows.length > this.config.repositoriesPerTick || rows.length === MAX_AUTOMATIC_REPOSITORIES) {
+            // With a one-repository budget the second source may still be waiting for its turn.
+            if (this.config.repositoriesPerTick === 1 && rows[0].suiteOnlyEnvironmentId === undefined && rows.some((r) => r.suiteOnlyEnvironmentId)) {
+                next.suites = this.after.suites;
+            }
+            for (const row of rows.slice(0, this.config.repositoriesPerTick)) {
+                next[row.suiteOnlyEnvironmentId ? 'suites' : 'rules'] = { organizationId: row.organizationId, repositoryId: row.repositoryId };
+            }
+        }
+        this.after = next;
         const byOrg = new Map<string, typeof rows>();
-        for (const row of rows) byOrg.set(row.organizationId, [...(byOrg.get(row.organizationId) ?? []), row]);
+        for (const row of rows) {
+            const group = byOrg.get(row.organizationId);
+            if (group) group.push(row);
+            else byOrg.set(row.organizationId, [row]);
+        }
         const orgs = [...byOrg.keys()];
         const start = orgs.length ? this.orgOffset % orgs.length : 0;
         this.orgOffset = start + 1;
@@ -415,11 +434,17 @@ export class RuntimeWebhookReconciler {
         try {
             const runs = await this.runs.list({ organizationId: target.organizationId, repositoryId: target.repositoryId, prNumber: pr.number, limit: RUNS_PER_PULL_REQUEST });
             // Any Run on the head counts, whatever its state: a Run cancelled on purpose is never started again.
-            const ran = (environmentId: string) => runs.some((r) => r.environmentId === environmentId && r.headSha === pr.headSha);
-            if (!answerable.every(ran)) return undefined;
+            const ran = new Set<string>();
+            let cancelled = false;
+            for (const run of runs) {
+                if (run.headSha !== pr.headSha) continue;
+                ran.add(run.environmentId);
+                if (run.environmentId === target.suiteEnvironmentId && (run.state === 'cancelled' || run.state === 'superseded')) cancelled = true;
+            }
+            if (!answerable.every((id) => ran.has(id))) return undefined;
             const environmentId = target.suiteEnvironmentId;
             if (!environmentId || !suiteDue || !this.suites || !this.suiteCi) return 'already_ran';
-            if (runs.some((r) => r.environmentId === environmentId && r.headSha === pr.headSha && (r.state === 'cancelled' || r.state === 'superseded'))) return 'already_ran';
+            if (cancelled) return 'already_ran';
             const id = suiteCiId({ organizationId: target.organizationId, environmentId }, pr.number, pr.headSha);
             return (await this.suites.exists(target.organizationId, id)) ? 'already_ran' : 'missing_suite';
         } catch {
