@@ -62,6 +62,21 @@ describe('GetOrganizationsByDomainUseCase', () => {
         ).resolves.toStrictEqual([{ uuid: 'org-1', name: 'Acme' }]);
     });
 
+    it('matches a domain saved with surrounding spaces', async () => {
+        const { useCase, organizationParametersService } = build();
+        organizationParametersService.findByKeyAndValue.mockResolvedValue([
+            {
+                configKey: OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                configValue: { enabled: true, domains: [' acme.dev '] },
+                organization: { uuid: 'org-1' },
+            },
+        ]);
+
+        await expect(
+            useCase.execute('acme.dev', verified('dev@acme.dev')),
+        ).resolves.toStrictEqual([{ uuid: 'org-1', name: 'Acme' }]);
+    });
+
     it.each([
         ['another domain', 'dev@other.dev'],
         ['no requester email', undefined],

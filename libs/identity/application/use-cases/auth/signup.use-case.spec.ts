@@ -26,6 +26,7 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
             },
             usersService: {
                 count: jest.fn().mockResolvedValue(0),
+                getLoginData: jest.fn().mockResolvedValue(undefined),
                 register: jest.fn().mockImplementation(async (u) => ({
                     ...u,
                     uuid: 'user-1',
@@ -340,7 +341,7 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
                 message: DISPOSABLE_EMAIL_MESSAGE,
                 error_key: DISPOSABLE_EMAIL_ERROR_KEY,
             });
-            expect(deps.usersService.count).not.toHaveBeenCalled();
+            expect(deps.usersService.getLoginData).not.toHaveBeenCalled();
             expect(deps.usersService.register).not.toHaveBeenCalled();
         });
 
@@ -393,7 +394,7 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
 
     it('answers a taken email with a 409 the sign-up form recognises', async () => {
         const deps = buildDeps();
-        deps.usersService.count.mockResolvedValue(1);
+        deps.usersService.getLoginData.mockResolvedValue({ uuid: 'user-0' });
 
         await expect(
             buildUseCase(deps).execute({
@@ -407,6 +408,28 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
                 error_key: 'DUPLICATE_USER_EMAIL',
             }),
         });
+        expect(deps.usersService.register).not.toHaveBeenCalled();
+    });
+
+    it('finds the account an address already has in another letter case', async () => {
+        const deps = buildDeps();
+        // The sign-in lookup matches the stored dev@acme.com for this input.
+        deps.usersService.getLoginData.mockImplementation(async (email) =>
+            email.toLowerCase() === 'dev@acme.com'
+                ? { uuid: 'user-0', email: 'dev@acme.com' }
+                : undefined,
+        );
+
+        await expect(
+            buildUseCase(deps).execute({
+                email: 'DEV@Acme.com',
+                name: 'Dev',
+                password: 'x',
+            } as any),
+        ).rejects.toMatchObject({ status: 409 });
+        expect(deps.usersService.getLoginData).toHaveBeenCalledWith(
+            'DEV@Acme.com',
+        );
         expect(deps.usersService.register).not.toHaveBeenCalled();
     });
 

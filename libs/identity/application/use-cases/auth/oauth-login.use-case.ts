@@ -20,6 +20,7 @@ import {
     IUsersService,
     USER_SERVICE_TOKEN,
 } from '@libs/identity/domain/user/contracts/user.service.contract';
+import { statusCanSignIn } from '@libs/identity/domain/user/user-status-access';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
 import { DISPOSABLE_EMAIL_ERROR_KEY, SignUpUseCase } from './signup.use-case';
@@ -73,34 +74,39 @@ export class OAuthLoginUseCase implements IUseCase {
                 // Only a provider that vouches for the address signs in to an
                 // account that already exists with it.
                 throw new UnauthorizedException('api.users.unauthorized');
+            } else if (!statusCanSignIn(user.status)) {
+                // A switched-off account is refused before anything about it
+                // changes.
+                throw new UnauthorizedException('api.users.unauthorized');
             } else if (!user.emailVerifiedAt) {
                 // First proof of an account created with a password: whoever
                 // set that password never proved the address, so it is
                 // replaced and the account's sessions end. The owner can set
                 // a password again through forgot-password. An account
-                // waiting on the proof is let in; a switched-off one stays off.
+                // waiting on the proof is let in.
                 const awaiting =
                     user.status === STATUS.PENDING ||
                     user.status === STATUS.PENDING_EMAIL;
-                const proof = {
-                    status: awaiting ? STATUS.ACTIVE : user.status,
-                    emailVerifiedAt: new Date(),
-                };
                 const updated = await this.usersService.update(
                     { uuid: user.uuid, status: user.status },
                     {
-                        ...proof,
+                        status: awaiting ? STATUS.ACTIVE : user.status,
+                        emailVerifiedAt: new Date(),
                         password: await this.authService.hashPassword(
                             randomBytes(32).toString('base64'),
                             10,
                         ),
                     },
                 );
-                // The session is issued from this object: it carries the new
-                // status only when the write landed.
+                // The session is issued from the stored row, so it carries
+                // the new status only when the write landed. The account is
+                // a UserEntity whose fields are getters: it is read again,
+                // never spread.
                 if (updated) {
                     await this.authService.revokeSessions(user.uuid);
-                    user = { ...user, ...proof };
+                    user = await this.authService.validateUser({
+                        email: verifiedEmail,
+                    });
                 }
             }
 

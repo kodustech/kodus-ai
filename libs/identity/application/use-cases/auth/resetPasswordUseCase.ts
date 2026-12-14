@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
+import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import {
     AUTH_SERVICE_TOKEN,
     IAuthService,
@@ -23,6 +24,11 @@ interface DecodedPayload {
 }
 
 import { requireTokenInput } from './auth-email-input';
+
+const AWAITING_CONFIRMATION: readonly string[] = [
+    STATUS.PENDING,
+    STATUS.PENDING_EMAIL,
+];
 
 @Injectable()
 export class ResetPasswordUseCase implements IUseCase {
@@ -73,6 +79,15 @@ export class ResetPasswordUseCase implements IUseCase {
             if (!updated) {
                 // Another request used this link first.
                 throw new BadRequestException('Invalid or expired reset link');
+            }
+            // An account waiting only on that proof is now active, as the
+            // confirmation link would have made it. A switched-off one stays
+            // off.
+            if (AWAITING_CONFIRMATION.includes(updated.status)) {
+                await this.usersService.update(
+                    { uuid: updated.uuid, status: updated.status },
+                    { status: STATUS.ACTIVE },
+                );
             }
             const userId = updated.uuid ?? decode.uuid;
             if (userId) {

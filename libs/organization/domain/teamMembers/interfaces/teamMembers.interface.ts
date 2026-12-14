@@ -40,6 +40,8 @@ export interface IInviteResult {
     status: 'invite_sent' | 'user_already_registered_in_other_organization';
     uuid?: string;
     message: string;
+    /** False when the install cannot send the invitation email. */
+    emailDeliveryConfigured?: boolean;
 }
 
 export interface IUpdateOrCreateMembersResponse {

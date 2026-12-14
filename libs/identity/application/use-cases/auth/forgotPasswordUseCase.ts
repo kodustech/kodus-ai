@@ -8,11 +8,20 @@ import {
 } from '@libs/identity/domain/auth/contracts/auth.service.contracts';
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
+import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 
 import { requireEmailInput } from './auth-email-input';
 
 // Same answer whether or not the email has an account.
-const RESET_LINK_SENT = { message: 'Reset link sent.' };
+const RESET_LINK_SENT = {
+    message: 'Reset link sent.',
+    emailDeliveryConfigured: true,
+};
+// An install without email says so, for every address alike.
+const NO_EMAIL_DELIVERY = {
+    message: 'Email is not set up on this install, so no link was sent.',
+    emailDeliveryConfigured: false,
+};
 
 @Injectable()
 export class ForgotPasswordUseCase implements IUseCase {
@@ -25,6 +34,9 @@ export class ForgotPasswordUseCase implements IUseCase {
 
     async execute(rawEmail: unknown) {
         const email = requireEmailInput(rawEmail);
+        if (!isEmailDeliveryConfigured()) {
+            return NO_EMAIL_DELIVERY;
+        }
 
         try {
             const user = await this.authService.validateUser({ email });

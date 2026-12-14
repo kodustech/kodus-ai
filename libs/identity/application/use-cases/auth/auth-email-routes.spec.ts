@@ -18,6 +18,27 @@ const user = (status: STATUS) => ({
     organization: { uuid: 'org-1', name: 'Acme' },
 });
 
+// These routes send email: the install has a provider unless a test says not.
+const EMAIL_ENV_KEYS = [
+    'API_NOTIFICATION_EMAIL_PROVIDER',
+    'API_SMTP_HOST',
+    'RESEND_API_KEY',
+];
+const savedEmailEnv: Record<string, string | undefined> = {};
+beforeEach(() => {
+    for (const key of EMAIL_ENV_KEYS) {
+        savedEmailEnv[key] = process.env[key];
+        delete process.env[key];
+    }
+    process.env.RESEND_API_KEY = 'configured';
+});
+afterEach(() => {
+    for (const key of EMAIL_ENV_KEYS) {
+        if (savedEmailEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEmailEnv[key];
+    }
+});
+
 describe('forgot-password does not reveal whether an account exists', () => {
     const makeSut = (found: unknown) => {
         const authService = {
@@ -52,7 +73,25 @@ describe('forgot-password does not reveal whether an account exists', () => {
 
         await expect(useCase.execute('member@acme.example')).resolves.toEqual({
             message: 'Reset link sent.',
+            emailDeliveryConfigured: true,
         });
+    });
+
+    it('says an install without email sent nothing, the same for every address', async () => {
+        delete process.env.RESEND_API_KEY;
+        const known = makeSut(user(STATUS.ACTIVE));
+        const unknown = makeSut(undefined);
+
+        const a = await known.useCase.execute('member@acme.example');
+        const b = await unknown.useCase.execute('nobody@acme.example');
+
+        expect(a).toEqual({
+            message:
+                'Email is not set up on this install, so no link was sent.',
+            emailDeliveryConfigured: false,
+        });
+        expect(b).toEqual(a);
+        expect(known.notificationService.emit).not.toHaveBeenCalled();
     });
 
     it.each([[undefined], [''], ['not-an-email'], [{ $ne: null }], [42]])(
@@ -110,6 +149,7 @@ describe('resend-email only mails accounts waiting on a confirmation', () => {
                 useCase.execute('member@acme.example'),
             ).resolves.toEqual({
                 message: 'Email sent successfully',
+                emailDeliveryConfigured: true,
             });
             expect(notificationService.emit).not.toHaveBeenCalled();
         },
@@ -119,7 +159,25 @@ describe('resend-email only mails accounts waiting on a confirmation', () => {
         const { useCase } = makeSut(null);
         await expect(useCase.execute('nobody@acme.example')).resolves.toEqual({
             message: 'Email sent successfully',
+            emailDeliveryConfigured: true,
         });
+    });
+
+    it('says an install without email sent nothing, the same for every address', async () => {
+        delete process.env.RESEND_API_KEY;
+        const waiting = makeSut(user(STATUS.PENDING_EMAIL));
+        const unknown = makeSut(null);
+
+        const a = await waiting.useCase.execute('member@acme.example');
+        const b = await unknown.useCase.execute('nobody@acme.example');
+
+        expect(a).toEqual({
+            message:
+                'Email is not set up on this install, so no link was sent.',
+            emailDeliveryConfigured: false,
+        });
+        expect(b).toEqual(a);
+        expect(waiting.notificationService.emit).not.toHaveBeenCalled();
     });
 
     it('refuses a malformed email with a 400', async () => {
@@ -187,9 +245,7 @@ describe('confirm-email never revives a switched-off account', () => {
         );
         await expect(
             useCase.execute('not-a-link', 'Chosen!Pass1'),
-        ).rejects.toBeInstanceOf(
-            BadRequestException,
-        );
+        ).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('answers 400 for a missing token', async () => {
@@ -289,6 +345,41 @@ describe('reset-password reports an invalid link as an error', () => {
             useCase.execute('valid', 'NewPass#123'),
         ).rejects.toBeInstanceOf(BadRequestException);
     });
+
+    it.each([STATUS.PENDING, STATUS.PENDING_EMAIL])(
+        'activates a %s account, since the link reaching the inbox is the proof it waited on',
+        async (status) => {
+            const { useCase, usersService } = makeSut(
+                jest.fn().mockResolvedValue({
+                    email: 'member@acme.example',
+                    uuid: 'user-1',
+                    matchedPasswordHash: 'old-hash',
+                }),
+                { uuid: 'user-1', status },
+            );
+            await useCase.execute('valid', 'NewPass#123');
+            expect(usersService.update).toHaveBeenLastCalledWith(
+                { uuid: 'user-1', status },
+                { status: STATUS.ACTIVE },
+            );
+        },
+    );
+
+    it.each([STATUS.ACTIVE, STATUS.INACTIVE, STATUS.REMOVED])(
+        'leaves the status of a %s account as it is',
+        async (status) => {
+            const { useCase, usersService } = makeSut(
+                jest.fn().mockResolvedValue({
+                    email: 'member@acme.example',
+                    uuid: 'user-1',
+                    matchedPasswordHash: 'old-hash',
+                }),
+                { uuid: 'user-1', status },
+            );
+            await useCase.execute('valid', 'NewPass#123');
+            expect(usersService.update).toHaveBeenCalledTimes(1);
+        },
+    );
 
     it('changes the password for a valid link', async () => {
         const { useCase, usersService } = makeSut(

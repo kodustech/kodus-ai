@@ -689,7 +689,27 @@ describe('TeamMemberService — deterministic logic', () => {
             email: 'invitee@acme.dev',
             status: 'invite_sent',
             message: 'Invite sent successfully',
+            emailDeliveryConfigured: true,
         };
+        const EMAIL_ENV_KEYS = [
+            'API_NOTIFICATION_EMAIL_PROVIDER',
+            'API_SMTP_HOST',
+            'RESEND_API_KEY',
+        ];
+        const savedEnv: Record<string, string | undefined> = {};
+        beforeEach(() => {
+            for (const key of EMAIL_ENV_KEYS) {
+                savedEnv[key] = process.env[key];
+                delete process.env[key];
+            }
+            process.env.RESEND_API_KEY = 'configured';
+        });
+        afterEach(() => {
+            for (const key of EMAIL_ENV_KEYS) {
+                if (savedEnv[key] === undefined) delete process.env[key];
+                else process.env[key] = savedEnv[key];
+            }
+        });
 
         const setup = ({
             orgMembers = [] as any[],
@@ -766,6 +786,27 @@ describe('TeamMemberService — deterministic logic', () => {
                 'owner@acme.dev',
             );
             expect(response).toEqual({ success: true, results: [invited] });
+        });
+
+        it('tells the admin when the install cannot send the invitation email', async () => {
+            delete process.env.RESEND_API_KEY;
+            const { service } = setup();
+
+            const response = await service.updateOrCreateMembers(
+                [member('invitee@acme.dev')] as any,
+                orgTeam,
+                'owner@acme.dev',
+            );
+
+            expect(response.results).toEqual([
+                {
+                    email: 'invitee@acme.dev',
+                    status: 'invite_sent',
+                    message:
+                        'Invited. Email is not set up on this install, so share the invite link.',
+                    emailDeliveryConfigured: false,
+                },
+            ]);
         });
 
         it('resends to a member of this team who has not accepted yet, without a new user', async () => {
@@ -861,6 +902,37 @@ describe('TeamMemberService — deterministic logic', () => {
                     invited,
                 ],
             });
+        });
+
+        it('rejects an email registered in another organization in another letter case', async () => {
+            const { service, usersService } = setup({
+                otherOrg: [{ email: 'taken@other.dev', uuid: 'u-x' }],
+            });
+
+            await service.updateOrCreateMembers(
+                [member('Taken@Other.dev'), member('invitee@acme.dev')] as any,
+                orgTeam,
+            );
+
+            expect(usersService.register).toHaveBeenCalledTimes(1);
+            expect(usersService.register).toHaveBeenCalledWith(
+                expect.objectContaining({ email: 'invitee@acme.dev' }),
+            );
+        });
+
+        it('reuses the member of this organization whose email differs only in letter case', async () => {
+            const pending = { uuid: 'u-1', status: STATUS.PENDING };
+            const { service, usersService } = setup({
+                orgMembers: [orgMember('team-1')],
+                users: { 'u-1': pending },
+            });
+
+            await service.updateOrCreateMembers(
+                [member('Invitee@Acme.dev')] as any,
+                orgTeam,
+            );
+
+            expect(usersService.register).not.toHaveBeenCalled();
         });
 
         it('rejects each of several emails registered in other organizations', async () => {

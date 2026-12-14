@@ -138,9 +138,13 @@ export class UserDatabaseRepository implements IUserRepository {
         emails: string[],
         organizationId: string,
     ): Promise<UserEntity[]> {
+        // Letter case does not make another address: "Bob@x" is the
+        // account "bob@x" already has.
         const queryBuilder = this.userRepository.createQueryBuilder('user');
         queryBuilder
-            .where('user.email IN (:...emails)', { emails })
+            .where('LOWER(user.email) IN (:...emails)', {
+                emails: emails.map((email) => email.toLowerCase()),
+            })
             .andWhere('user.organization.uuid != :organizationId', {
                 organizationId,
             });
@@ -334,25 +338,19 @@ export class UserDatabaseRepository implements IUserRepository {
                 `DELETE FROM profile_configs WHERE profile_id IN (SELECT uuid FROM profiles WHERE user_id = $1)`,
                 [uuid],
             );
-            await manager.query(
-                `DELETE FROM permissions WHERE user_id = $1`,
-                [uuid],
-            );
-            await manager.query(
-                `DELETE FROM profiles WHERE user_id = $1`,
-                [uuid],
-            );
-            await manager.query(
-                `DELETE FROM auth WHERE "userUuid" = $1`,
-                [uuid],
-            );
-            await manager.query(
-                `DELETE FROM team_member WHERE user_id = $1`,
-                [uuid],
-            );
-            await manager.query(`DELETE FROM users WHERE uuid = $1`, [
+            await manager.query(`DELETE FROM permissions WHERE user_id = $1`, [
                 uuid,
             ]);
+            await manager.query(`DELETE FROM profiles WHERE user_id = $1`, [
+                uuid,
+            ]);
+            await manager.query(`DELETE FROM auth WHERE "userUuid" = $1`, [
+                uuid,
+            ]);
+            await manager.query(`DELETE FROM team_member WHERE user_id = $1`, [
+                uuid,
+            ]);
+            await manager.query(`DELETE FROM users WHERE uuid = $1`, [uuid]);
         });
     }
 

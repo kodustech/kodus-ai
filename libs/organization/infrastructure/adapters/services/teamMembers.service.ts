@@ -28,6 +28,7 @@ import { createLogger } from '@libs/core/log/logger';
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
+import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 
 @Injectable()
 export class TeamMemberService implements ITeamMemberService {
@@ -258,7 +259,10 @@ export class TeamMemberService implements ITeamMemberService {
                 // Continue processing valid users but return partial success
                 const validEmails = emails.filter(
                     (email) =>
-                        !problematicUserIds.some((pu) => pu.email === email),
+                        !problematicUserIds.some(
+                            (pu) =>
+                                pu.email?.toLowerCase() === email.toLowerCase(),
+                        ),
                 );
 
                 if (validEmails.length === 0) {
@@ -316,11 +320,16 @@ export class TeamMemberService implements ITeamMemberService {
                     );
                 }
 
-                // Add successful result
+                // Add successful result. An install without email sends no
+                // invitation: the admin shares the invite link instead.
+                const emailDeliveryConfigured = isEmailDeliveryConfigured();
                 results.push({
                     email: member.email,
                     status: 'invite_sent',
-                    message: 'Invite sent successfully',
+                    message: emailDeliveryConfigured
+                        ? 'Invite sent successfully'
+                        : 'Invited. Email is not set up on this install, so share the invite link.',
+                    emailDeliveryConfigured,
                 });
             }
 
@@ -404,7 +413,10 @@ export class TeamMemberService implements ITeamMemberService {
 
         for (const member of members) {
             const foundMembers = membersOfOrganization?.filter(
-                (orgMember) => orgMember?.user?.email === member?.email,
+                (orgMember) =>
+                    !!member?.email &&
+                    orgMember?.user?.email?.toLowerCase() ===
+                        member.email.toLowerCase(),
             );
 
             if (foundMembers?.length > 0) {

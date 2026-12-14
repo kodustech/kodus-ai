@@ -165,8 +165,18 @@ export const ssoCheck = async (
 
     return res.data;
 };
-export const sendForgotPasswordMail = async (email: string) => {
-    return axiosApi.post(authUrl(API_ROUTES.forgotPassword), { email });
+// The API answers the same for every address; it only says whether this
+// install can send email at all.
+export const sendForgotPasswordMail = async (
+    email: string,
+): Promise<{ emailDeliveryConfigured: boolean }> => {
+    const response = await axiosApi.post(authUrl(API_ROUTES.forgotPassword), {
+        email,
+    });
+    return {
+        emailDeliveryConfigured:
+            response?.data?.data?.emailDeliveryConfigured !== false,
+    };
 };
 
 // The link's holder sets the account password; the answer carries the
@@ -188,10 +198,18 @@ export const confirmEmail = async (
     };
 };
 
-export const resendConfirmEmail = async (email: string) => {
-    return axiosAuthorized.post(authUrl(API_ROUTES.resendEmail), {
+export const resendConfirmEmail = async (
+    email: string,
+): Promise<{ emailDeliveryConfigured: boolean }> => {
+    const response = await axiosAuthorized.post<{
+        data?: { emailDeliveryConfigured?: boolean };
+    }>(authUrl(API_ROUTES.resendEmail), {
         email,
     });
+    return {
+        emailDeliveryConfigured:
+            response?.data?.emailDeliveryConfigured !== false,
+    };
 };
 
 export const resetPassword = async (newPassword: string, token: string) => {

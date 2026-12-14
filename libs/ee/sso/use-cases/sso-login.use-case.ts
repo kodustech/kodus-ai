@@ -15,6 +15,7 @@ import {
     IUsersService,
     USER_SERVICE_TOKEN,
 } from '@libs/identity/domain/user/contracts/user.service.contract';
+import { statusCanSignIn } from '@libs/identity/domain/user/user-status-access';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 import { SSOProtocol } from '@libs/ee/sso/domain/interfaces/ssoConfig.interface';
 import {
@@ -87,6 +88,12 @@ export class SSOLoginUseCase implements IUseCase {
                     SSOLoginRejection.ACCOUNT_OTHER_ORGANIZATION,
                     'SSO account belongs to another organization',
                 );
+            }
+
+            // A switched-off account is refused before anything about it
+            // changes.
+            if (user && !statusCanSignIn(user.status)) {
+                throw new UnauthorizedException('api.users.unauthorized');
             }
 
             if (!user) {
