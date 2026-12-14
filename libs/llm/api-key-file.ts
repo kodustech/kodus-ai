@@ -34,14 +34,44 @@ export class ApiKeyFileError extends Error {
     }
 }
 
-let cached: { path: string; version: string; token: string } | undefined;
+/** How long the last good token outlives a file that stopped giving one. Covers
+ *  a writer that truncates or recreates the file, caught before it finishes. */
+export const KEY_FILE_GRACE_MS = 10_000;
+
+let cached:
+    | {
+          path: string;
+          version: string;
+          token: string;
+          /** When the file stopped giving a token; unset while it gives one. */
+          failingSince?: number;
+      }
+    | undefined;
 
 /**
  * The token in the file, trimmed. Cached until the file changes; `stat` follows
- * the symlink the kubelet swaps, so a rotation is seen on the next call. Throws
- * `ApiKeyFileError`.
+ * the symlink the kubelet swaps, so a rotation is seen on the next call. A file
+ * that stops giving a token keeps its last one for `KEY_FILE_GRACE_MS`, then
+ * throws `ApiKeyFileError`; one that never gave a token throws at once.
  */
 export function readApiKeyFile(path: string): string {
+    const last = cached?.path === path ? cached : undefined;
+    try {
+        const { version, token } = loadToken(path, last);
+        cached = { path, version, token };
+        return token;
+    } catch (error) {
+        if (!last) throw error;
+        last.failingSince ??= Date.now();
+        if (Date.now() - last.failingSince >= KEY_FILE_GRACE_MS) throw error;
+        return last.token;
+    }
+}
+
+function loadToken(
+    path: string,
+    last?: { version: string; token: string },
+): { version: string; token: string } {
     let version: string;
     let content: string;
     try {
@@ -49,9 +79,7 @@ export function readApiKeyFile(path: string): string {
         // new token, which the next call reads again.
         const { ino, size, mtimeMs } = statSync(path);
         version = `${ino}:${size}:${mtimeMs}`;
-        if (cached?.path === path && cached.version === version) {
-            return cached.token;
-        }
+        if (last?.version === version) return last;
         content = readFileSync(path, 'utf8');
     } catch (error) {
         const code = (error as NodeJS.ErrnoException).code ?? 'unknown error';
@@ -66,14 +94,13 @@ export function readApiKeyFile(path: string): string {
     if (!TOKEN_PATTERN.test(token)) {
         throw new ApiKeyFileError('a file that does not hold a single token');
     }
-    cached = { path, version, token };
-    return token;
+    return { version, token };
 }
 
 /**
  * `inner` (default: the global fetch) with the file's current token as the
- * bearer token of every request. A file that stops being readable fails the
- * call before anything is sent.
+ * bearer token of every request. When `readApiKeyFile` throws, the call fails
+ * before anything is sent.
  */
 export function keyFileFetch(path: string, inner?: typeof fetch): typeof fetch {
     return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {

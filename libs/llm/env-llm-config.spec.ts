@@ -706,7 +706,7 @@ describe('describeEnvLLMConfig — declared provider (#1687)', () => {
         expect(
             describeEnvLLMConfig({
                 ...vars,
-                API_LLM_API_KEY_FILE: file,
+                API_LLM_API_KEY_FILE: join(dir, 'never-there'),
             } as any),
         ).toMatchObject({
             configured: false,

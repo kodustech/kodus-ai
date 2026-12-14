@@ -17,6 +17,7 @@ import { join } from 'path';
 import { generateText } from 'ai';
 import {
     keyFileFetch,
+    KEY_FILE_GRACE_MS,
     KEY_FILE_PLACEHOLDER,
     readApiKeyFile,
 } from './api-key-file';
@@ -70,12 +71,19 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    jest.restoreAllMocks();
     rmSync(dir, { recursive: true, force: true });
     for (const k of KEYS) {
         if (saved[k] === undefined) delete process.env[k];
         else process.env[k] = saved[k];
     }
 });
+
+/** Moves the clock `ms` past the real one (the timers keep running). */
+const advance = (ms: number) => {
+    const now = Date.now() + ms;
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+};
 
 const failure = (run: () => unknown): Error => {
     try {
@@ -121,6 +129,68 @@ describe('readApiKeyFile', () => {
         const { message } = failure(() => readApiKeyFile(file));
         expect(message).toContain('API_LLM_API_KEY_FILE');
         expect(message).not.toMatch(/secret/);
+    });
+
+    describe('a file caught while it is rewritten in place', () => {
+        const BROKEN: Array<[string, () => void]> = [
+            ['truncated', () => writeFileSync(file, '')],
+            ['removed', () => rmSync(file)],
+            ['malformed', () => writeFileSync(file, 'half a token')],
+        ];
+
+        it.each(BROKEN)(
+            '%s: keeps the last token, then takes the new one',
+            (_, breakIt) => {
+                writeFileSync(file, 'token-one');
+                expect(readApiKeyFile(file)).toBe('token-one');
+                breakIt();
+                expect(readApiKeyFile(file)).toBe('token-one');
+                writeFileSync(file, 'token-two-rotated');
+                expect(readApiKeyFile(file)).toBe('token-two-rotated');
+            },
+        );
+
+        it.each(BROKEN)(
+            '%s: throws once the grace since the first failure is over',
+            (_, breakIt) => {
+                writeFileSync(file, 'token-one');
+                readApiKeyFile(file);
+                breakIt();
+                advance(0);
+                expect(readApiKeyFile(file)).toBe('token-one');
+                advance(KEY_FILE_GRACE_MS - 1);
+                expect(readApiKeyFile(file)).toBe('token-one');
+                // Counted from the first failure, not from the last one.
+                advance(1);
+                const { message } = failure(() => readApiKeyFile(file));
+                expect(message).toContain('API_LLM_API_KEY_FILE');
+                expect(message).not.toContain('token-one');
+                expect(message).not.toContain(file);
+            },
+        );
+
+        it('starts a new grace after the file recovers', () => {
+            writeFileSync(file, 'token-one');
+            readApiKeyFile(file);
+            writeFileSync(file, '');
+            advance(0);
+            readApiKeyFile(file);
+            writeFileSync(file, 'token-two-rotated');
+            expect(readApiKeyFile(file)).toBe('token-two-rotated');
+            writeFileSync(file, '');
+            advance(KEY_FILE_GRACE_MS + 1);
+            expect(readApiKeyFile(file)).toBe('token-two-rotated');
+        });
+
+        it('never lends the token of another path', () => {
+            writeFileSync(file, 'token-one');
+            readApiKeyFile(file);
+            expect(
+                failure(() => readApiKeyFile(join(dir, 'other'))).message,
+            ).toContain('ENOENT');
+            // Nor does the failed path cost the good one its token.
+            expect(readApiKeyFile(file)).toBe('token-one');
+        });
     });
 });
 
@@ -192,9 +262,14 @@ describe.each([
         expect(sent).toEqual(['Bearer token-one']);
     });
 
-    it('fails as a configuration error, sending nothing, when the file goes away mid-review', async () => {
+    it('keeps the last token for a moment when the file goes away mid-review, then fails as a configuration error, sending nothing', async () => {
         const built = buildModelFromSlot();
         rmSync(file);
+        advance(0);
+        await call(built);
+        expect(sent).toEqual(['Bearer token-one']);
+        sent = [];
+        advance(KEY_FILE_GRACE_MS);
         const info = classifyLLMError(await call(built));
         expect(sent).toEqual([]);
         expect(info.category).toBe(LlmErrorCategory.CONFIG_INVALID);
@@ -215,6 +290,12 @@ describe.each([
         process.env.API_LLM_API_KEY = 'sk-explicit';
         await call(buildModelFromSlot());
         expect(sent).toEqual(['Bearer sk-explicit']);
+    });
+
+    it('sends the file token, not the API_OPEN_AI_API_KEY kept for embeddings', async () => {
+        process.env.API_OPEN_AI_API_KEY = 'sk-embeddings';
+        await call(buildModelFromSlot());
+        expect(sent).toEqual(['Bearer token-one']);
     });
 
     it('never sends the placeholder', async () => {
