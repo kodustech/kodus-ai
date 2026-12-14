@@ -18,6 +18,8 @@ export class SSOCheckUseCase implements IUseCase {
         const ssoConfig = await this.ssoConfigService.findOne({
             protocol: SSOProtocol.SAML,
             domains: [domain],
+            // A switched-off configuration must not hide an active one.
+            active: true,
         });
 
         // Only an active configuration is offered for sign-in.

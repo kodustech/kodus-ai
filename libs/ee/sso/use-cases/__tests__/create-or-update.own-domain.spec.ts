@@ -25,7 +25,7 @@ describe('CreateOrUpdateSSOConfigUseCase — the admin’s own domain', () => {
             ssoDomainVerificationService as any,
             { ssoConfigured: jest.fn() } as any,
         );
-        return { useCase };
+        return { useCase, ssoDomainVerificationService };
     };
 
     const enable = (useCase: CreateOrUpdateSSOConfigUseCase) =>
@@ -60,12 +60,15 @@ describe('CreateOrUpdateSSOConfigUseCase — the admin’s own domain', () => {
 
     it('on self-hosted, keeps trusting the admin’s own domain', async () => {
         (environment as any).API_CLOUD_MODE = false;
-        const { useCase } = makeSut();
+        const { useCase, ssoDomainVerificationService } = makeSut();
 
-        await expect(enable(useCase)).rejects.not.toMatchObject({
-            response: expect.objectContaining({
-                code: 'SSO_DOMAIN_VERIFICATION_REQUIRED',
-            }),
+        // The domain check passes, so the next gate (the connection test)
+        // is the one that answers.
+        await expect(enable(useCase)).rejects.toMatchObject({
+            response: { code: 'SSO_TEST_REQUIRED' },
         });
+        expect(
+            ssoDomainVerificationService.getDomainVerificationStatus,
+        ).not.toHaveBeenCalled();
     });
 });

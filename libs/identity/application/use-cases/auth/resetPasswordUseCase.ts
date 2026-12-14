@@ -3,6 +3,7 @@ import {
     Inject,
     Injectable,
     InternalServerErrorException,
+    UnauthorizedException,
 } from '@nestjs/common';
 
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
@@ -17,6 +18,8 @@ import {
 
 interface DecodedPayload {
     readonly email: string;
+    readonly uuid?: string;
+    readonly matchedPasswordHash?: string;
 }
 
 import { requireTokenInput } from './auth-email-input';
@@ -39,7 +42,12 @@ export class ResetPasswordUseCase implements IUseCase {
         let decode: DecodedPayload;
         try {
             decode = await this.authService.verifyForgotPassToken(token);
-        } catch {
+        } catch (error) {
+            // Only a rejected link is the caller's fault; anything else
+            // (the account lookup failing) is ours and surfaces as such.
+            if (!(error instanceof UnauthorizedException)) {
+                throw error;
+            }
             decode = undefined;
         }
         // An invalid or expired link is an error, so the screen does not
@@ -53,12 +61,21 @@ export class ResetPasswordUseCase implements IUseCase {
                 newPassword,
                 10,
             );
-            await this.usersService.update(
-                { email: decode.email },
-                { password },
-            );
+            const filter = decode.matchedPasswordHash
+                ? { uuid: decode.uuid, password: decode.matchedPasswordHash }
+                : { email: decode.email };
+            const updated = await this.usersService.update(filter, {
+                password,
+            });
+            if (!updated) {
+                // Another request used this link first.
+                throw new BadRequestException('Invalid or expired reset link');
+            }
             return { message: 'Password reset done' };
         } catch (error) {
+            if (error instanceof BadRequestException) {
+                throw error;
+            }
             throw new InternalServerErrorException(
                 'Something went wrong while resetting password',
                 { cause: error },

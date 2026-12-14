@@ -196,37 +196,51 @@ export class AuthService implements IAuthService {
         }
     }
     async verifyForgotPassToken(token: string) {
+        const invalidLink = () =>
+            new UnauthorizedException(
+                'Reset password token is invalid or has expired',
+            );
+
+        let payload: ReturnType<typeof assertEmailLinkPurpose>;
         try {
-            const payload = assertEmailLinkPurpose(
+            payload = assertEmailLinkPurpose(
                 this.jwtService.verify(token, {
                     secret: this.jwtConfig.secret,
                 }),
                 EMAIL_LINK_PURPOSE.RESET_PASSWORD,
             );
-            // Links mailed before the stamp existed have no purpose claim and
-            // keep working until they expire (24h).
-            if (payload.purpose === EMAIL_LINK_PURPOSE.RESET_PASSWORD) {
-                const user = await this.validateUser({
-                    email: payload.email as string,
-                });
-                if (
-                    !user ||
-                    user.uuid !== payload.uuid ||
-                    !sameStamp(
-                        payload.pws,
-                        passwordStamp(this.jwtConfig.secret, user.password),
-                    )
-                ) {
-                    throw new Error('Reset link was already used');
-                }
-            }
-            return payload;
         } catch (error) {
             throw new UnauthorizedException(
                 'Reset password token is invalid or has expired',
                 error,
             );
         }
+
+        // Links mailed before the stamp existed have no purpose claim and
+        // keep working until they expire (24h).
+        if (payload.purpose !== EMAIL_LINK_PURPOSE.RESET_PASSWORD) {
+            return payload;
+        }
+
+        // A failed lookup is not an invalid link: let it surface as is.
+        const user = await this.validateUser({
+            email: payload.email as string,
+        });
+        if (
+            !user ||
+            user.uuid !== payload.uuid ||
+            !sameStamp(
+                payload.pws,
+                passwordStamp(this.jwtConfig.secret, user.password),
+            )
+        ) {
+            throw invalidLink();
+        }
+
+        // The hash the link was checked against. The reset writes only
+        // while the account still has it, so one link changes the
+        // password once even when two requests race.
+        return { ...payload, matchedPasswordHash: user.password };
     }
 
     async createEmailToken(uuid: string, email: string): Promise<string> {
@@ -508,8 +522,8 @@ export class AuthService implements IAuthService {
     ): Promise<{ email: string; name?: string }> {
         const baseUrl = 'https://api.github.com';
         const headers = {
-            Authorization: `Bearer ${accessToken}`,
-            Accept: 'application/vnd.github+json',
+            'Authorization': `Bearer ${accessToken}`,
+            'Accept': 'application/vnd.github+json',
             'X-GitHub-Api-Version': '2022-11-28',
             'User-Agent': 'kodus-auth',
         };
@@ -525,7 +539,8 @@ export class AuthService implements IAuthService {
         // public email to a victim's address and impersonate that account.
         // Only an address confirmed by /user/emails is
         // acceptable — never seed the identity from the profile email alone.
-        const profileEmail: string | undefined = profile.data?.email ?? undefined;
+        const profileEmail: string | undefined =
+            profile.data?.email ?? undefined;
         let email: string | undefined;
         try {
             const emails = await axios.get(`${baseUrl}/user/emails`, {

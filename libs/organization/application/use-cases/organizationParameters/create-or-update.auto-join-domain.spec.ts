@@ -72,7 +72,11 @@ describe('auto-join can only be opened to the requester’s own domain', () => {
             { enabled: true, domains: ['ACME.io'] },
             org,
         );
-        expect(createOrUpdateConfig).toHaveBeenCalled();
+        expect(createOrUpdateConfig).toHaveBeenCalledWith(
+            OrganizationParametersKey.AUTO_JOIN_CONFIG,
+            { enabled: true, domains: ['ACME.io'] },
+            org,
+        );
     });
 
     it('keeps domains another admin already saved', async () => {
@@ -86,7 +90,11 @@ describe('auto-join can only be opened to the requester’s own domain', () => {
             { enabled: false, domains: ['acme-labs.com', 'acme.io'] },
             org,
         );
-        expect(createOrUpdateConfig).toHaveBeenCalled();
+        expect(createOrUpdateConfig).toHaveBeenCalledWith(
+            OrganizationParametersKey.AUTO_JOIN_CONFIG,
+            { enabled: false, domains: ['acme-labs.com', 'acme.io'] },
+            org,
+        );
     });
 
     it('lets system callers without an HTTP user through', async () => {
@@ -97,6 +105,10 @@ describe('auto-join can only be opened to the requester’s own domain', () => {
             { enabled: true, domains: ['acme.io'] },
             org,
         );
-        expect(createOrUpdateConfig).toHaveBeenCalled();
+        expect(createOrUpdateConfig).toHaveBeenCalledWith(
+            OrganizationParametersKey.AUTO_JOIN_CONFIG,
+            { enabled: true, domains: ['acme.io'] },
+            org,
+        );
     });
 });

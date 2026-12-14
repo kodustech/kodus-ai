@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 
@@ -183,12 +183,14 @@ describe('confirm-email never revives a switched-off account', () => {
 });
 
 describe('reset-password reports an invalid link as an error', () => {
-    const makeSut = (verify: jest.Mock) => {
+    const makeSut = (verify: jest.Mock, updated: unknown = {}) => {
         const authService = {
             verifyForgotPassToken: verify,
             hashPassword: jest.fn().mockResolvedValue('hash'),
         };
-        const usersService = { update: jest.fn().mockResolvedValue({}) };
+        const usersService = {
+            update: jest.fn().mockResolvedValue(updated),
+        };
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { ResetPasswordUseCase } = require('./resetPasswordUseCase');
         return {
@@ -202,12 +204,56 @@ describe('reset-password reports an invalid link as an error', () => {
 
     it('rejects an invalid or expired link with a 400 and changes nothing', async () => {
         const { useCase, usersService } = makeSut(
-            jest.fn().mockRejectedValue(new Error('jwt expired')),
+            jest
+                .fn()
+                .mockRejectedValue(new UnauthorizedException('jwt expired')),
         );
         await expect(
             useCase.execute('not-a-link', 'NewPass#123'),
         ).rejects.toBeInstanceOf(BadRequestException);
         expect(usersService.update).not.toHaveBeenCalled();
+    });
+
+    it('does not report a failed account lookup as a bad link', async () => {
+        const outage = new Error('connection refused');
+        const { useCase, usersService } = makeSut(
+            jest.fn().mockRejectedValue(outage),
+        );
+        await expect(useCase.execute('valid', 'NewPass#123')).rejects.toBe(
+            outage,
+        );
+        expect(usersService.update).not.toHaveBeenCalled();
+    });
+
+    it('writes only while the account still has the password the link was checked against', async () => {
+        const { useCase, usersService } = makeSut(
+            jest.fn().mockResolvedValue({
+                email: 'member@acme.example',
+                uuid: 'user-1',
+                matchedPasswordHash: 'old-hash',
+            }),
+        );
+        await expect(useCase.execute('valid', 'NewPass#123')).resolves.toEqual({
+            message: 'Password reset done',
+        });
+        expect(usersService.update).toHaveBeenCalledWith(
+            { uuid: 'user-1', password: 'old-hash' },
+            { password: 'hash' },
+        );
+    });
+
+    it('refuses the second of two concurrent uses of one link', async () => {
+        const { useCase } = makeSut(
+            jest.fn().mockResolvedValue({
+                email: 'member@acme.example',
+                uuid: 'user-1',
+                matchedPasswordHash: 'old-hash',
+            }),
+            null,
+        );
+        await expect(
+            useCase.execute('valid', 'NewPass#123'),
+        ).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('changes the password for a valid link', async () => {

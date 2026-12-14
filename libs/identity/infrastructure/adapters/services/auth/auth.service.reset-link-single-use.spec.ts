@@ -42,8 +42,24 @@ describe('AuthService password reset link is single use', () => {
         );
 
         await expect(svc.verifyForgotPassToken(link)).resolves.toMatchObject({
+            uuid: account.uuid,
             email: account.email,
+            purpose: 'reset-password',
+            matchedPasswordHash: account.password,
         });
+    });
+
+    it('lets a failed account lookup surface instead of calling the link invalid', async () => {
+        const outage = new Error('connection refused');
+        const lookup = jest.fn().mockResolvedValue({ ...account });
+        const svc = makeService(lookup);
+        const link = await svc.createForgotPassToken(
+            account.uuid,
+            account.email,
+        );
+        lookup.mockRejectedValue(outage);
+
+        await expect(svc.verifyForgotPassToken(link)).rejects.toBe(outage);
     });
 
     it('refuses the same link once the password has changed', async () => {

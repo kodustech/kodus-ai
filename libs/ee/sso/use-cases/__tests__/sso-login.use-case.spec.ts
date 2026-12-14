@@ -2,6 +2,7 @@ import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 
 import { SSOLoginUseCase } from '../sso-login.use-case';
+import { SSOLoginRejection } from '../../utils/sso-error.util';
 
 describe('SSOLoginUseCase', () => {
     const email = 'sso-user@kodus-test.com';
@@ -188,7 +189,10 @@ describe('SSOLoginUseCase', () => {
 
             await expect(
                 useCase.execute(profile, organizationId),
-            ).rejects.toThrow('SSO account belongs to another organization');
+            ).rejects.toMatchObject({
+                rejection: SSOLoginRejection.ACCOUNT_OTHER_ORGANIZATION,
+                message: 'SSO account belongs to another organization',
+            });
             expect(authService.login).not.toHaveBeenCalled();
         });
 
@@ -200,7 +204,11 @@ describe('SSOLoginUseCase', () => {
                     { ...profile, email: 'ceo@customer.example' },
                     organizationId,
                 ),
-            ).rejects.toThrow('SSO email domain is not configured');
+            ).rejects.toMatchObject({
+                rejection: SSOLoginRejection.EMAIL_DOMAIN_NOT_ALLOWED,
+                message:
+                    'SSO email domain is not configured for this organization',
+            });
             expect(authService.validateUser).not.toHaveBeenCalled();
             expect(signUpUseCase.execute).not.toHaveBeenCalled();
             expect(authService.login).not.toHaveBeenCalled();

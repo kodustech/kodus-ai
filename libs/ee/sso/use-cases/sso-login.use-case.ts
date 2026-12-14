@@ -21,6 +21,10 @@ import {
     ISSOConfigService,
     SSO_CONFIG_SERVICE_TOKEN,
 } from '../domain/contracts/ssoConfig.service.contract';
+import {
+    SSOLoginRejectedError,
+    SSOLoginRejection,
+} from '../utils/sso-error.util';
 
 // A successful SSO assertion is proof the IdP owns the email, so any
 // pre-existing account that never finished email confirmation can be
@@ -70,7 +74,8 @@ export class SSOLoginUseCase implements IUseCase {
                 String(d).trim().toLowerCase(),
             );
             if (!emailDomain || !allowedDomains.includes(emailDomain)) {
-                throw new UnauthorizedException(
+                throw new SSOLoginRejectedError(
+                    SSOLoginRejection.EMAIL_DOMAIN_NOT_ALLOWED,
                     'SSO email domain is not configured for this organization',
                 );
             }
@@ -78,7 +83,8 @@ export class SSOLoginUseCase implements IUseCase {
             let user = await this.authService.validateUser({ email });
 
             if (user && user.organization?.uuid !== organizationId) {
-                throw new UnauthorizedException(
+                throw new SSOLoginRejectedError(
+                    SSOLoginRejection.ACCOUNT_OTHER_ORGANIZATION,
                     'SSO account belongs to another organization',
                 );
             }
@@ -90,7 +96,9 @@ export class SSOLoginUseCase implements IUseCase {
                         name:
                             `${firstName || ''} ${lastName || ''}`.trim() ||
                             email,
-                        password: randomBytes(32).toString('base64').slice(0, 32),
+                        password: randomBytes(32)
+                            .toString('base64')
+                            .slice(0, 32),
                     },
                     { preVerified: true, organizationId },
                 );
