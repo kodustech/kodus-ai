@@ -11,8 +11,12 @@ import {
 export type { RateLimitResult };
 
 /**
- * Service for rate limiting trial CLI reviews
- * Uses cache to track request counts per fingerprint
+ * Service for rate limiting trial CLI reviews.
+ *
+ * The caller picks the fingerprint, so the per-fingerprint limit only keeps an
+ * honest client to its quota. Every anonymous review also counts toward one
+ * shared hourly ceiling, which bounds what the anonymous endpoints can spend
+ * however many fingerprints (or source IPs) a caller uses.
  */
 @Injectable()
 export class TrialRateLimiterService implements ITrialRateLimiterService {
@@ -20,6 +24,13 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
     private readonly RATE_LIMIT = 2; // 2 requests per window (trial users)
     private readonly WINDOW_MS = 60 * 60 * 1000; // 1 hour
     private readonly FALLBACK_LIMIT = 1; // More restrictive limit when cache fails
+    // Anonymous reviews accepted per window across every fingerprint.
+    static readonly GLOBAL_LIMIT = 300;
+    private readonly GLOBAL_KEY = 'cli:trial:ratelimit:all';
+    private fallbackGlobal: { windowStart: number; count: number } = {
+        windowStart: 0,
+        count: 0,
+    };
 
     // In-memory fallback for when cache fails
     private fallbackStore: Map<string, number[]> = new Map();
@@ -63,6 +74,10 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
             const resetAt = oldestTimestamp
                 ? new Date(oldestTimestamp + this.WINDOW_MS)
                 : new Date(now + this.WINDOW_MS);
+
+            if (allowed && !(await this.takeGlobalSlot(now))) {
+                return this.globalLimitReached(now);
+            }
 
             if (!allowed) {
                 this.logger.warn({
@@ -128,6 +143,10 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
             ? new Date(oldestTimestamp + this.WINDOW_MS)
             : new Date(now + this.WINDOW_MS);
 
+        if (allowed && !this.takeFallbackGlobalSlot(now)) {
+            return this.globalLimitReached(now);
+        }
+
         if (!allowed) {
             this.logger.warn({
                 message: 'Fallback rate limit exceeded',
@@ -144,6 +163,51 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
             allowed,
             remaining,
             resetAt,
+        };
+    }
+
+    /**
+     * Counts one anonymous review toward the shared ceiling. False once the
+     * current window is full. A fixed window: the counter starts over when it
+     * expires.
+     */
+    private async takeGlobalSlot(now: number): Promise<boolean> {
+        const current = await this.cacheService.getFromCache<{
+            windowStart: number;
+            count: number;
+        }>(this.GLOBAL_KEY);
+        const live = current && now - current.windowStart < this.WINDOW_MS;
+        const windowStart = live ? current.windowStart : now;
+        const count = (live ? current.count : 0) + 1;
+        if (count > TrialRateLimiterService.GLOBAL_LIMIT) return false;
+        await this.cacheService.addToCache(
+            this.GLOBAL_KEY,
+            { windowStart, count },
+            this.WINDOW_MS - (now - windowStart),
+        );
+        return true;
+    }
+
+    private takeFallbackGlobalSlot(now: number): boolean {
+        if (now - this.fallbackGlobal.windowStart >= this.WINDOW_MS) {
+            this.fallbackGlobal = { windowStart: now, count: 0 };
+        }
+        if (this.fallbackGlobal.count >= TrialRateLimiterService.GLOBAL_LIMIT)
+            return false;
+        this.fallbackGlobal.count += 1;
+        return true;
+    }
+
+    private globalLimitReached(now: number): RateLimitResult {
+        this.logger.warn({
+            message: 'Anonymous review ceiling reached',
+            context: TrialRateLimiterService.name,
+            metadata: { limit: TrialRateLimiterService.GLOBAL_LIMIT },
+        });
+        return {
+            allowed: false,
+            remaining: 0,
+            resetAt: new Date(now + this.WINDOW_MS),
         };
     }
 
