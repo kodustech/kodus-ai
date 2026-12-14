@@ -22,12 +22,6 @@ import { AuthProviders } from "./types";
 const authUrl = (route: string): string =>
     isServerSide ? pathToApiUrl(route) : apiProxyPath(route);
 
-export const checkForEmailExistence = (email: string): Promise<TODO> => {
-    return axiosApi.get(authUrl(API_ROUTES.checkForEmailExistence), {
-        params: { email },
-    });
-};
-
 export const loginEmailPassword = (credentials: {
     email: string;
     password: string;

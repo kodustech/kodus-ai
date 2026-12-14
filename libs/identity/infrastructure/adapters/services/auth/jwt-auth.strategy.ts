@@ -8,7 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 
-import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { sessionMatchesUser } from '@libs/identity/domain/auth/session-claims';
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
 import {
     AUTH_SERVICE_TOKEN,
@@ -43,15 +43,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
             email: payload.email,
         });
 
-        if (!user) {
-            throw new UnauthorizedException();
-        }
-
-        if (user.role !== payload.role) {
-            throw new UnauthorizedException();
-        }
-
-        if (user.status !== payload.status || user.status === STATUS.REMOVED) {
+        if (!sessionMatchesUser(payload, user, this.jwtConfig.secret)) {
             throw new UnauthorizedException();
         }
 

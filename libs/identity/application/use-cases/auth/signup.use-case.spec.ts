@@ -375,4 +375,23 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
             );
         });
     });
+
+    it('answers a taken email with a 409 the sign-up form recognises', async () => {
+        const deps = buildDeps();
+        deps.usersService.count.mockResolvedValue(1);
+
+        await expect(
+            buildUseCase(deps).execute({
+                email: 'dev@acme.com',
+                name: 'Dev',
+                password: 'x',
+            } as any),
+        ).rejects.toMatchObject({
+            status: 409,
+            response: expect.objectContaining({
+                error_key: 'DUPLICATE_USER_EMAIL',
+            }),
+        });
+        expect(deps.usersService.register).not.toHaveBeenCalled();
+    });
 });

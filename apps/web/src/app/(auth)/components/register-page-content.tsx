@@ -11,7 +11,6 @@ import { Link } from "@components/ui/link";
 import { MultiStep, useMultiStep } from "@components/ui/multi-step";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useDebouncedCallback } from "@hooks/use-debounced-callback";
-import { isAxiosError } from "axios";
 import {
     AlertTriangleIcon,
     ArrowLeft,
@@ -33,7 +32,7 @@ import {
 import type { TODO } from "src/core/types";
 import { cn } from "src/core/utils/components";
 import { readFirstTouchFromDocument } from "src/lib/attribution/first-touch";
-import { checkForEmailExistence, registerUser } from "src/lib/auth/fetchers";
+import { registerUser } from "src/lib/auth/fetchers";
 import { z } from "zod";
 
 import { OAuthButtons } from "./oauth";
@@ -212,8 +211,8 @@ const WithEmail = () => {
     );
 
     // Compute the button's validity synchronously from the watched values.
-    // handleSubmit still runs the full async validation (incl. the email
-    // existence check) on click, so this only gates the enabled state.
+    // handleSubmit still runs the full validation on click, so this only
+    // gates the enabled state.
     const { isSubmitting: isFormSubmitting } = useFormState({
         control: form.control,
     });
@@ -515,22 +514,7 @@ const formSchema = z
                 {
                     error: "Please use a corporate email address",
                 },
-            )
-            .refine(async (email) => {
-                try {
-                    await checkForEmailExistence(email);
-                    return true;
-                } catch (error) {
-                    // Only a 409 means the email is genuinely taken. Any other
-                    // failure (timeout, 5xx, network) must not lock the user out
-                    // of sign-up, so treat it as available and let submit surface
-                    // a real error if needed.
-                    if (isAxiosError(error) && error.response?.status === 409) {
-                        return false;
-                    }
-                    return true;
-                }
-            }, "The email is already in use"),
+            ),
         password: z
             .string({
                 error: (issue) =>

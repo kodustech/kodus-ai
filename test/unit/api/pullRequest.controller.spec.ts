@@ -55,6 +55,7 @@ const JWT_PAYLOAD = {
     status: STATUS.ACTIVE,
     organizationId: ORG_ID,
     sub: 'user-uuid-3333',
+    iat: Math.floor(Date.now() / 1000),
 };
 
 const VALID_JWT = 'valid.jwt.token';

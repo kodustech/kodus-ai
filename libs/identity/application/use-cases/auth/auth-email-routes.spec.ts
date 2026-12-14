@@ -187,6 +187,7 @@ describe('reset-password reports an invalid link as an error', () => {
         const authService = {
             verifyForgotPassToken: verify,
             hashPassword: jest.fn().mockResolvedValue('hash'),
+            revokeSessions: jest.fn().mockResolvedValue(undefined),
         };
         const usersService = {
             update: jest.fn().mockResolvedValue(updated),
@@ -199,8 +200,22 @@ describe('reset-password reports an invalid link as an error', () => {
                 usersService as any,
             ),
             usersService,
+            authService,
         };
     };
+
+    it('ends the sessions of the account whose password changed', async () => {
+        const { useCase, authService } = makeSut(
+            jest.fn().mockResolvedValue({
+                email: 'member@acme.example',
+                uuid: 'user-1',
+                matchedPasswordHash: 'old-hash',
+            }),
+            { uuid: 'user-1' },
+        );
+        await useCase.execute('valid', 'NewPass#123');
+        expect(authService.revokeSessions).toHaveBeenCalledWith('user-1');
+    });
 
     it('rejects an invalid or expired link with a 400 and changes nothing', async () => {
         const { useCase, usersService } = makeSut(

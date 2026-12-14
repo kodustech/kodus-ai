@@ -34,6 +34,7 @@ describe('JwtStrategy keeps accounts that are not ACTIVE out of the API', () => 
             email: user.email,
             role: user.role,
             status,
+            iat: Math.floor(Date.now() / 1000),
         };
         return { strategy, payload };
     };
