@@ -145,6 +145,8 @@ const TIER0 = {
     // the provider its first published run used (DeepSeek and Kimi native).
     // `deepseek-flash` is DeepSeek's id for the newest V4.1 Flash snapshot.
     'deepseek-v4.1-flash': { provider: 'openai_compatible', doModel: 'deepseek-flash', keyEnvs: ['API_DEEPSEEK_API_KEY'], baseURL: 'https://api.deepseek.com' },
+    // V4.1 Flash 1214 snapshot (2026-12-14): same API id, `deepseek-flash`, now served by the new snapshot.
+    'deepseek-v4.1-flash-1214': { provider: 'openai_compatible', doModel: 'deepseek-flash', keyEnvs: ['DEEPSEEK_BENCH_API_KEY'], baseURL: 'https://api.deepseek.com' },
     'kimi-k3.1-pro': { provider: 'openai_compatible', keyEnvs: ['API_MOONSHOT_API_KEY'], baseURL: 'https://api.moonshot.ai/v1' },
     // Amazon Ergo 1.0 on Bedrock, through the global inference profile (the base id is not served on demand).
     'amazon-ergo-1.0': { provider: 'amazon_bedrock', doModel: 'global.amazon.ergo-1.0', region: 'us-east-1', keyEnvs: ['AWS_BEARER_TOKEN_BEDROCK'] },
