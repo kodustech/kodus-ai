@@ -149,15 +149,20 @@ function isRateLimited(key: string): boolean {
     return false;
 }
 
+/** Decoding passes before a value that keeps changing is refused. */
+const MAX_DECODE_PASSES = 4;
+
 /**
  * Percent-decodes until the value stops changing, so "%252e" and "%2e" both
  * read as ".". Null when the value is not valid percent-encoding: a browser
  * always sends "%" as "%25", so a malformed escape is never a real path, and
- * reading it raw would let the rest of it skip the checks below.
+ * reading it raw would let the rest of it skip the checks below. Null too
+ * when it still changes after MAX_DECODE_PASSES: a half-decoded value would
+ * hide what the checks look for.
  */
 function decodeFully(value: string): string | null {
     let current = value;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i <= MAX_DECODE_PASSES; i++) {
         let next: string;
         try {
             next = decodeURIComponent(current);
@@ -167,7 +172,7 @@ function decodeFully(value: string): string | null {
         if (next === current) return current;
         current = next;
     }
-    return current;
+    return null;
 }
 
 function pathIsDenied(

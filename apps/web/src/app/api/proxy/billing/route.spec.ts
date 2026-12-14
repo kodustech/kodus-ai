@@ -236,12 +236,14 @@ describe("/api/proxy/billing/[...path]", () => {
         );
 
         it("refuses a portal path still percent-encoded after the decoding limit", async () => {
-            // "/" encoded once, then "%" encoded five more times.
+            // "/" encoded once, then "%" encoded five more times. The proxy
+            // refuses it before the tenant guard reads it; the guard's own
+            // refusal is in claimed-organization-ids.spec.ts.
             const res = await GET(
                 mockReq("GET"),
                 ctx([`portal%252525252F${OTHER_ORG}`, "team-1"]),
             );
-            expect(status(res)).toBe(403);
+            expect(status(res)).toBe(404);
             expect(fetchMock).not.toHaveBeenCalled();
         });
 

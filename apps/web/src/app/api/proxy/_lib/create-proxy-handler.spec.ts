@@ -116,6 +116,11 @@ describe("createProxyHandler", () => {
             [["x\\admin"]],
             [["x%5Cadmin"]],
             [["x%255Cadmin"]],
+            // Still encoded after the decoding limit: refused, not forwarded
+            // half-decoded.
+            [["x%252525255Cadmin"]],
+            [["x%25252525255Cadmin"]],
+            [["x", "%252525252e%252525252e", "admin"]],
         ])(
             "rejects encoded traversal or malformed escapes %j",
             async (segments) => {
