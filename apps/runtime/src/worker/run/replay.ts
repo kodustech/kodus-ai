@@ -318,7 +318,9 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
             const request = warmupOf(sent, i)!;
             const warm = masked(await env.probe(claims[side], request, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`)));
             if (isSecurityViolation(warm)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: warm.signature };
-            exitedBeforeProbe = isEnvError(warm) && 'services' in warm && !!warm.services?.length && request.spec.kind === 'http' && sent.spec.kind === 'http' && request.spec.method !== sent.spec.method;
+            // Sticky until a warm-up answers: a later lost link without services does not clear an exit already seen.
+            const sawExit = isEnvError(warm) && 'services' in warm && !!warm.services?.length && request.spec.kind === 'http' && sent.spec.kind === 'http' && request.spec.method !== sent.spec.method;
+            exitedBeforeProbe = answered(warm) ? false : exitedBeforeProbe || sawExit;
             if (answered(warm)) break;
             if (i < WARMUP_MAX_TRIES - 1) await sleep(WARMUP_INTERVAL_MS);
         }

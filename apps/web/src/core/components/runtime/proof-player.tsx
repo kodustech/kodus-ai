@@ -38,11 +38,11 @@ export const formatClock = (seconds: number) => {
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
-/** The chapters of the side that leads: each step from its start to the next one's (the last to the recording's end). */
 /** A step's start in the recording, or a dash when the recording has no mark for it: never a made-up 0:00. */
 export const clockOf = (at: number | undefined) =>
     at === undefined ? "–" : formatClock(at);
 
+/** The chapters of the side that leads: each step from its start to the next one's (the last to the recording's end). */
 export const chaptersOf = (
     marks: BrowserEvidenceView["video"]["pr"]["marks"],
     duration: number,
