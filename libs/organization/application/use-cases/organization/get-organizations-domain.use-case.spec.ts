@@ -28,14 +28,13 @@ describe('GetOrganizationsByDomainUseCase', () => {
         return { useCase, organizationParametersService };
     };
 
-    it('lists the organizations open to the requester email domain', async () => {
+    // The list carries only what the choose-workspace screen shows.
+    it('lists the organizations open to the requester email domain, without the owner email', async () => {
         const { useCase } = build();
 
         await expect(
             useCase.execute('ACME.dev', 'dev@acme.dev'),
-        ).resolves.toEqual([
-            { uuid: 'org-1', name: 'Acme', owner: 'owner@acme.dev' },
-        ]);
+        ).resolves.toStrictEqual([{ uuid: 'org-1', name: 'Acme' }]);
     });
 
     it.each([

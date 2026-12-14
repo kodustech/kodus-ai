@@ -31,6 +31,7 @@ import { InviteDataUserUseCase } from '@libs/identity/application/use-cases/user
 import { UpdateAnotherUserUseCase } from '@libs/identity/application/use-cases/user/update-another.use-case';
 import { SaveMarketingSurveyUseCase } from '@libs/identity/application/use-cases/profile/save-marketing-survey.use-case';
 import { AcceptUserInvitationDto } from '@libs/identity/dtos/accept-user-invitation.dto';
+import { EmailQueryDto, TokenQueryDto } from '../dtos/auth-requests.dto';
 import { JoinOrganizationDto } from '@libs/identity/dtos/join-organization.dto';
 import { UpdateAnotherUserDto } from '@libs/identity/dtos/update-another-user.dto';
 import { JoinOrganizationUseCase } from '@libs/organization/application/use-cases/onboarding/join-organization.use-case';
@@ -80,11 +81,8 @@ export class UsersController {
     })
     @ApiQuery({ name: 'email', type: String, required: true })
     @ApiOkResponse({ type: ApiBooleanResponseDto })
-    public async getEmail(
-        @Query('email')
-        email: string,
-    ) {
-        return await this.checkUserWithEmailUserUseCase.execute(email);
+    public async getEmail(@Query() query: EmailQueryDto) {
+        return await this.checkUserWithEmailUserUseCase.execute(query.email);
     }
 
     @Get('/invite')
@@ -95,11 +93,8 @@ export class UsersController {
     })
     @ApiQuery({ name: 'token', type: String, required: true })
     @ApiOkResponse({ type: ApiObjectResponseDto })
-    public async getInviteDate(
-        @Query('token')
-        token: string,
-    ) {
-        return await this.inviteDataUserUseCase.execute(token);
+    public async getInviteDate(@Query() query: TokenQueryDto) {
+        return await this.inviteDataUserUseCase.execute(query.token);
     }
 
     @Post('/invite/complete-invitation')

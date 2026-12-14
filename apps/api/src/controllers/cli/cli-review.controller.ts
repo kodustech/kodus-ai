@@ -402,7 +402,7 @@ export class CliReviewController {
                 !user ||
                 user.role !== payload.role ||
                 user.status !== payload.status ||
-                user.status === STATUS.REMOVED
+                user.status !== STATUS.ACTIVE
             ) {
                 throw new UnauthorizedException(
                     'User account is inactive or removed',
@@ -563,7 +563,7 @@ export class CliReviewController {
 
             if (
                 user.status !== payload.status ||
-                user.status === STATUS.REMOVED
+                user.status !== STATUS.ACTIVE
             ) {
                 throw new UnauthorizedException(
                     'User account is inactive or removed',

@@ -1,3 +1,35 @@
+import { UnauthorizedException } from '@nestjs/common';
+
+export enum SSOLoginRejection {
+    EMAIL_DOMAIN_NOT_ALLOWED = 'SSO_EMAIL_DOMAIN_NOT_ALLOWED',
+    ACCOUNT_OTHER_ORGANIZATION = 'SSO_ACCOUNT_OTHER_ORGANIZATION',
+}
+
+/** A sign-in the SSO login refused on purpose, with a code to map on. */
+export class SSOLoginRejectedError extends UnauthorizedException {
+    constructor(
+        readonly rejection: SSOLoginRejection,
+        message: string,
+    ) {
+        super(message);
+    }
+}
+
+const REJECTION_INFO: Record<SSOLoginRejection, SSORedirectErrorInfo> = {
+    [SSOLoginRejection.EMAIL_DOMAIN_NOT_ALLOWED]: {
+        reasonCode: 'sso-email-domain-not-allowed',
+        failureCode: SSOLoginRejection.EMAIL_DOMAIN_NOT_ALLOWED,
+        message:
+            'Your email domain is not enabled for SSO in this organization.',
+    },
+    [SSOLoginRejection.ACCOUNT_OTHER_ORGANIZATION]: {
+        reasonCode: 'sso-account-other-organization',
+        failureCode: SSOLoginRejection.ACCOUNT_OTHER_ORGANIZATION,
+        message:
+            'This email already has a Kodus account in another workspace. Sign in with your password or ask an admin to move it.',
+    },
+};
+
 export interface SSORedirectErrorInfo {
     reasonCode: string;
     failureCode: string;
@@ -33,6 +65,10 @@ const DEFAULT_SSO_ERROR: SSORedirectErrorInfo = {
 };
 
 export const mapSSOError = (error: unknown): SSORedirectErrorInfo => {
+    if (error instanceof SSOLoginRejectedError) {
+        return REJECTION_INFO[error.rejection];
+    }
+
     const rawMessage = extractErrorMessage(error);
 
     const message = String(rawMessage).toLowerCase();

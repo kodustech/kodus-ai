@@ -407,6 +407,36 @@ describe('CliReviewController', () => {
                 ).rejects.toThrow(UnauthorizedException);
             });
 
+            // The token's status matches the account; the CLI still only takes
+            // ACTIVE accounts.
+            it.each([STATUS.PENDING_EMAIL, STATUS.PENDING, STATUS.INACTIVE])(
+                'throws 401 when the account is %s, even with a token minted for that status',
+                async (status) => {
+                    mockJwtService.verify.mockReturnValue({
+                        ...JWT_PAYLOAD,
+                        status,
+                    });
+                    mockAuthService.validateUser.mockResolvedValue({
+                        email: USER_EMAIL,
+                        role: JWT_PAYLOAD.role,
+                        status,
+                    });
+                    mockTeamService.findById.mockResolvedValue(
+                        makeTeamEntity(),
+                    );
+
+                    await expect(
+                        controller.review(
+                            MINIMAL_BODY,
+                            undefined,
+                            BEARER_JWT,
+                            TEAM_ID,
+                        ),
+                    ).rejects.toThrow('User account is inactive or removed');
+                    expect(mockEnqueueCliReview.execute).not.toHaveBeenCalled();
+                },
+            );
+
             it('throws 401 when user account is removed', async () => {
                 mockAuthService.validateUser.mockResolvedValue({
                     email: USER_EMAIL,
@@ -747,6 +777,32 @@ describe('CliReviewController', () => {
 
                 expect(result.valid).toBe(false);
             });
+
+            it.each([STATUS.PENDING_EMAIL, STATUS.PENDING, STATUS.INACTIVE])(
+                'returns valid=false when the account is %s, even with a token minted for that status',
+                async (status) => {
+                    mockJwtService.verify.mockReturnValue({
+                        ...JWT_PAYLOAD,
+                        status,
+                    });
+                    mockAuthService.validateUser.mockResolvedValue({
+                        email: USER_EMAIL,
+                        role: JWT_PAYLOAD.role,
+                        status,
+                    });
+                    mockTeamService.findById.mockResolvedValue(
+                        makeTeamEntity(),
+                    );
+
+                    const result = await runValidate(
+                        undefined,
+                        BEARER_JWT,
+                        TEAM_ID,
+                    );
+
+                    expect(result.valid).toBe(false);
+                },
+            );
 
             it('returns valid=false when user is inactive', async () => {
                 mockAuthService.validateUser.mockResolvedValue({

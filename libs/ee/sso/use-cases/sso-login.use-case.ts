@@ -1,6 +1,6 @@
 import { randomBytes } from 'crypto';
 
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
@@ -16,6 +16,15 @@ import {
     USER_SERVICE_TOKEN,
 } from '@libs/identity/domain/user/contracts/user.service.contract';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
+import { SSOProtocol } from '@libs/ee/sso/domain/interfaces/ssoConfig.interface';
+import {
+    ISSOConfigService,
+    SSO_CONFIG_SERVICE_TOKEN,
+} from '../domain/contracts/ssoConfig.service.contract';
+import {
+    SSOLoginRejectedError,
+    SSOLoginRejection,
+} from '../utils/sso-error.util';
 
 // A successful SSO assertion is proof the IdP owns the email, so any
 // pre-existing account that never finished email confirmation can be
@@ -37,13 +46,48 @@ export class SSOLoginUseCase implements IUseCase {
         @Inject(USER_SERVICE_TOKEN)
         private readonly usersService: IUsersService,
         private readonly telemetry: TelemetryService,
+        @Inject(SSO_CONFIG_SERVICE_TOKEN)
+        private readonly ssoConfigService: ISSOConfigService,
     ) {}
 
     async execute(profile: any, organizationId: string) {
         try {
             const { email, firstName, lastName } = profile;
 
+            // The organization's IdP signs in only addresses on the
+            // domains this organization configured, and only accounts that
+            // already belong to it.
+            const ssoConfig = await this.ssoConfigService.findOne({
+                protocol: SSOProtocol.SAML,
+                organization: { uuid: organizationId },
+            });
+            if (!ssoConfig?.active) {
+                throw new UnauthorizedException('SSO config not found');
+            }
+
+            const emailDomain = String(email || '')
+                .split('@')
+                .pop()
+                ?.trim()
+                .toLowerCase();
+            const allowedDomains = (ssoConfig.domains || []).map((d) =>
+                String(d).trim().toLowerCase(),
+            );
+            if (!emailDomain || !allowedDomains.includes(emailDomain)) {
+                throw new SSOLoginRejectedError(
+                    SSOLoginRejection.EMAIL_DOMAIN_NOT_ALLOWED,
+                    'SSO email domain is not configured for this organization',
+                );
+            }
+
             let user = await this.authService.validateUser({ email });
+
+            if (user && user.organization?.uuid !== organizationId) {
+                throw new SSOLoginRejectedError(
+                    SSOLoginRejection.ACCOUNT_OTHER_ORGANIZATION,
+                    'SSO account belongs to another organization',
+                );
+            }
 
             if (!user) {
                 user = await this.signUpUseCase.execute(
@@ -52,7 +96,9 @@ export class SSOLoginUseCase implements IUseCase {
                         name:
                             `${firstName || ''} ${lastName || ''}`.trim() ||
                             email,
-                        password: randomBytes(32).toString('base64').slice(0, 32),
+                        password: randomBytes(32)
+                            .toString('base64')
+                            .slice(0, 32),
                     },
                     { preVerified: true, organizationId },
                 );

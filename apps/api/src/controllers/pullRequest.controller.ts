@@ -609,7 +609,7 @@ export class PullRequestController implements OnApplicationShutdown {
                 !user ||
                 user.role !== jwtPayload.role ||
                 user.status !== jwtPayload.status ||
-                user.status === STATUS.REMOVED
+                user.status !== STATUS.ACTIVE
             ) {
                 throw new UnauthorizedException(
                     'User account is inactive or removed',
