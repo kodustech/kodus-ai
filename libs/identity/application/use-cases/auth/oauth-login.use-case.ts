@@ -1,6 +1,11 @@
 import { randomBytes } from 'crypto';
 
-import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+    BadRequestException,
+    Inject,
+    Injectable,
+    UnauthorizedException,
+} from '@nestjs/common';
 
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
@@ -11,7 +16,7 @@ import {
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
-import { SignUpUseCase } from './signup.use-case';
+import { DISPOSABLE_EMAIL_ERROR_KEY, SignUpUseCase } from './signup.use-case';
 
 @Injectable()
 export class OAuthLoginUseCase implements IUseCase {
@@ -70,7 +75,25 @@ export class OAuthLoginUseCase implements IUseCase {
 
             return { accessToken, refreshToken };
         } catch (error) {
+            // The web sends the user back to sign-up with the reason, so the
+            // refusal of a disposable address is not a generic login error.
+            if (isDisposableEmailRefusal(error)) {
+                throw error;
+            }
             throw new UnauthorizedException('api.users.unauthorized');
         }
     }
+}
+
+function isDisposableEmailRefusal(error: unknown): boolean {
+    if (!(error instanceof BadRequestException)) {
+        return false;
+    }
+    const body = error.getResponse();
+    return (
+        typeof body === 'object' &&
+        body !== null &&
+        (body as { error_key?: unknown }).error_key ===
+            DISPOSABLE_EMAIL_ERROR_KEY
+    );
 }

@@ -1,4 +1,5 @@
 import { UserRole } from "@enums";
+import { isAxiosError } from "axios";
 import NextAuth, { NextAuthConfig } from "next-auth";
 import { JWT } from "next-auth/jwt";
 import CredentialsProvider from "next-auth/providers/credentials";
@@ -219,6 +220,13 @@ const authOptions: NextAuthConfig = {
                             return true;
                         }
                     } catch (error) {
+                        if (
+                            isAxiosError(error) &&
+                            error.response?.data?.error_key ===
+                                "DISPOSABLE_EMAIL"
+                        ) {
+                            return "/sign-up?reason=disposable-email";
+                        }
                         console.error("OAuth login error", error);
                         return false;
                     }

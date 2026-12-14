@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Button } from "@components/ui/button";
+import { Card, CardHeader } from "@components/ui/card";
 import { FormControl } from "@components/ui/form-control";
 import { Heading } from "@components/ui/heading";
 import { Input } from "@components/ui/input";
@@ -11,6 +13,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useDebouncedCallback } from "@hooks/use-debounced-callback";
 import { isAxiosError } from "axios";
 import {
+    AlertTriangleIcon,
     ArrowLeft,
     ArrowRight,
     CheckIcon,
@@ -39,10 +42,15 @@ import { OAuthButtons } from "./oauth";
 // check, so the two can't drift.
 const NAME_REGEX = /^[\p{L}\s'-]+$/u;
 const PASSWORD_REGEX = /^(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).+$/;
+const DISPOSABLE_EMAIL_MESSAGE =
+    "Disposable email addresses cannot be used to sign up. Use your work email.";
 
 const GetStarted = () => {
     const multiStep = useMultiStep();
     const form = useFormContext<z.infer<typeof formSchema>>();
+    // A GitHub/GitLab/Google sign-up refused for a disposable address comes
+    // back here from the OAuth callback with the reason.
+    const refusedReason = useSearchParams().get("reason");
     // Subscribe this component to the email field's state. The input is
     // uncontrolled (value={undefined} + defaultValue), so typing never
     // re-renders React on its own — setValue updates the RHF store silently.
@@ -75,6 +83,15 @@ const GetStarted = () => {
                     sprint!
                 </p>
             </div>
+
+            {refusedReason === "disposable-email" && (
+                <Card className="bg-danger/10 text-sm">
+                    <CardHeader className="flex-row items-center gap-4">
+                        <AlertTriangleIcon className="text-danger size-5" />
+                        <span>{DISPOSABLE_EMAIL_MESSAGE}</span>
+                    </CardHeader>
+                </Card>
+            )}
 
             <OAuthButtons isSignUp />
 
@@ -233,7 +250,22 @@ const WithEmail = () => {
                         message:
                             "An account using this email address is already registered.",
                     });
+                    // The email field is on the first step; this one does not
+                    // show it.
+                    multiStep.back();
                 }
+            }
+            // Fixed text, never the response body. Only when the field still
+            // holds the address that was refused: a late answer must not mark
+            // an email the user has since changed.
+            if (
+                err?.response?.data?.error_key === "DISPOSABLE_EMAIL" &&
+                form.getValues("email") === data.email
+            ) {
+                form.setError("email", {
+                    message: DISPOSABLE_EMAIL_MESSAGE,
+                });
+                multiStep.back();
             }
         }
     });
