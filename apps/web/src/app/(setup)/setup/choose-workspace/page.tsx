@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { Alert, AlertDescription, AlertTitle } from "@components/ui/alert";
 import { Button } from "@components/ui/button";
 import { Card, CardHeader } from "@components/ui/card";
 import { Checkbox } from "@components/ui/checkbox";
@@ -13,13 +14,36 @@ import { Page } from "@components/ui/page";
 import { Spinner } from "@components/ui/spinner";
 import { useConfig } from "@providers/ConfigProvider";
 import { joinOrganization } from "@services/users/fetch";
-import { ArrowRight } from "lucide-react";
+import { isAxiosError } from "axios";
+import { ArrowRight, MailIcon } from "lucide-react";
 import { useAuth } from "src/core/providers/auth.provider";
 import type { AwaitedReturnType } from "src/core/types";
 import { getOrganizationsByDomain } from "src/lib/auth/fetchers";
 
 import { StepIndicators } from "../_components/step-indicators";
 import { useGoToStep } from "../_hooks/use-goto-step";
+
+// The API refuses to join by email domain until the address is verified,
+// and says how to verify it (see join-organization.use-case.ts).
+const EMAIL_VERIFICATION_ERROR_KEYS = [
+    "EMAIL_CONFIRMATION_SENT",
+    "EMAIL_NOT_VERIFIED",
+] as const;
+
+type JoinBlocked = {
+    key: (typeof EMAIL_VERIFICATION_ERROR_KEYS)[number];
+    message: string;
+};
+
+const readJoinBlocked = (error: unknown): JoinBlocked | null => {
+    if (!isAxiosError(error)) return null;
+    const data = error.response?.data as
+        { error_key?: string; message?: string } | undefined;
+    const key = EMAIL_VERIFICATION_ERROR_KEYS.find(
+        (k) => k === data?.error_key,
+    );
+    return key && data?.message ? { key, message: data.message } : null;
+};
 
 export default function ChooseWorkspacePage() {
     const cfg = useConfig();
@@ -37,6 +61,7 @@ export default function ChooseWorkspacePage() {
         string | undefined
     >(undefined);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [joinBlocked, setJoinBlocked] = useState<JoinBlocked | null>(null);
 
     useEffect(() => {
         if (!domain) {
@@ -77,6 +102,7 @@ export default function ChooseWorkspacePage() {
         if (!userId) return;
 
         setIsSubmitting(true);
+        setJoinBlocked(null);
         try {
             await joinOrganization(userId, selectedOrganization);
 
@@ -84,6 +110,11 @@ export default function ChooseWorkspacePage() {
 
             window.location.href = "/";
         } catch (error) {
+            const blocked = readJoinBlocked(error);
+            if (blocked) {
+                setJoinBlocked(blocked);
+                return;
+            }
             console.error("Failed to update user:", error);
         } finally {
             setIsSubmitting(false);
@@ -145,6 +176,22 @@ export default function ChooseWorkspacePage() {
                     ))}
                 </div>
             </div>
+            {joinBlocked && (
+                <Alert
+                    variant={
+                        joinBlocked.key === "EMAIL_CONFIRMATION_SENT"
+                            ? "info"
+                            : "warning"
+                    }>
+                    <MailIcon />
+                    <AlertTitle>
+                        {joinBlocked.key === "EMAIL_CONFIRMATION_SENT"
+                            ? "Confirm your email first"
+                            : "Your email address isn't confirmed"}
+                    </AlertTitle>
+                    <AlertDescription>{joinBlocked.message}</AlertDescription>
+                </Alert>
+            )}
             <div className="flex flex-col gap-4">
                 <Button
                     size="lg"

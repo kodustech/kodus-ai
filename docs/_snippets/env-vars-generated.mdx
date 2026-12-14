@@ -110,6 +110,7 @@
 | `API_JWT_REFRESH_EXPIRES_IN` | – | string | ⚙️ Both | Cloud uses long-lived refresh (365d); self-hosted hardens to 7d. Override either side here without touching the other. |
 | `API_JWT_PRIVATE_KEY` | – | secret | ☁️ Cloud | RSA private key (PEM) used to sign RS256 tokens for integrated products (e.g. kodus-helpdesk cloud SSO). Newlines must be escaped as \\n in the env value. The matching public key is configured in the consuming service. |
 | `API_CRYPTO_KEY` | ✅ | secret | ⚙️ Both | Symmetric key for column-level encryption (DB). |
+| `API_SIGNUP_INVITE_ONLY` | – | boolean | 🏠 Self-hosted | Invite-only sign-up. When true, nobody creates an account on their own: the sign-up form and a first sign-in with GitHub, GitLab or Google are refused, and people get in through an invitation or the organization's SSO. The first account of an empty install is still allowed, so the admin can sign up. |
 
 ## LLM providers
 

@@ -7,7 +7,15 @@ import { Page } from "@components/ui/page";
 import AuthPageHeader from "../../components/auth-page-header";
 import { ConfirmEmailForm } from "./confirm-email-form.client";
 
-export const ConfirmEmailGuestView = () => {
+export const ConfirmEmailGuestView = ({
+    successPath = "/sign-in",
+    backHref = "/sign-in",
+    backLabel = "Back to Log in",
+}: {
+    successPath?: string;
+    backHref?: string;
+    backLabel?: string;
+}) => {
     const router = useRouter();
 
     return (
@@ -17,13 +25,13 @@ export const ConfirmEmailGuestView = () => {
 
                 <Page.Content className="flex-none gap-4">
                     <ConfirmEmailForm
-                        onSuccess={() => router.push("/sign-in")}
+                        onSuccess={() => router.push(successPath)}
                     />
 
                     <Link
                         className="mx-auto mt-4 text-center text-sm"
-                        href="/sign-in">
-                        Back to Log in
+                        href={backHref}>
+                        {backLabel}
                     </Link>
                 </Page.Content>
             </div>

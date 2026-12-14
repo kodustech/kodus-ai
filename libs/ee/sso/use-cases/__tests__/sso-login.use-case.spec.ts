@@ -1,5 +1,6 @@
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { SSOProtocol } from '@libs/ee/sso/domain/interfaces/ssoConfig.interface';
 
 import { SSOLoginUseCase } from '../sso-login.use-case';
 
@@ -21,6 +22,11 @@ describe('SSOLoginUseCase', () => {
 
         const usersService = {
             update: jest.fn(),
+            markEmailVerified: jest.fn(),
+        };
+
+        const ssoConfigService = {
+            findOne: jest.fn().mockResolvedValue(null),
         };
 
         const useCase = new SSOLoginUseCase(
@@ -28,9 +34,16 @@ describe('SSOLoginUseCase', () => {
             signUpUseCase as any,
             usersService as any,
             { userLoggedIn: jest.fn() } as any,
+            ssoConfigService as any,
         );
 
-        return { useCase, authService, signUpUseCase, usersService };
+        return {
+            useCase,
+            authService,
+            signUpUseCase,
+            usersService,
+            ssoConfigService,
+        };
     };
 
     it('creates a pre-verified (ACTIVE) user when the SSO identity is new', async () => {
@@ -156,5 +169,41 @@ describe('SSOLoginUseCase', () => {
         const loggedInUser = authService.login.mock.calls[0][0];
         expect(loggedInUser.organization).toEqual({ uuid: organizationId });
         expect(loggedInUser.status).toBe(STATUS.ACTIVE);
+    });
+    describe('email verification', () => {
+        const signIn = async (configured: boolean) => {
+            const sut = makeSut();
+            sut.authService.validateUser.mockResolvedValue({
+                uuid: 'u-1',
+                email,
+                status: STATUS.ACTIVE,
+                organization: { uuid: 'own-org' },
+            });
+            sut.ssoConfigService.findOne.mockResolvedValue(
+                configured ? { uuid: 'sso-1' } : null,
+            );
+            await sut.useCase.execute(profile, organizationId);
+            return sut;
+        };
+
+        it('records the address when the organization registered its domain for SSO', async () => {
+            const { usersService, ssoConfigService } = await signIn(true);
+
+            expect(ssoConfigService.findOne).toHaveBeenCalledWith({
+                protocol: SSOProtocol.SAML,
+                organization: { uuid: organizationId },
+                domains: ['kodus-test.com'],
+                active: true,
+            });
+            expect(usersService.markEmailVerified).toHaveBeenCalledWith(
+                'u-1',
+                email,
+            );
+        });
+
+        it('records nothing for an address outside those domains: the IdP can name any address', async () => {
+            const { usersService } = await signIn(false);
+            expect(usersService.markEmailVerified).not.toHaveBeenCalled();
+        });
     });
 });

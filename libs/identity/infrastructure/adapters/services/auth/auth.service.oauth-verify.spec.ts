@@ -81,7 +81,11 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
         );
         // As-is, not lower-cased: `getLoginData` is case-sensitive, so
         // lower-casing would miss a mixed-case account and create a new one.
-        expect(out).toEqual({ email: 'Real@X.com', name: 'Octo' });
+        expect(out).toEqual({
+            email: 'Real@X.com',
+            name: 'Octo',
+            emailVerified: true,
+        });
     });
 
     it('keeps the account identity: returns the profile email as-is when it is itself verified, not the primary', async () => {
@@ -114,7 +118,11 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
             AuthProvider.GITHUB,
             'valid',
         );
-        expect(out).toEqual({ email: 'Dev@Corp.com', name: 'Octo' });
+        expect(out).toEqual({
+            email: 'Dev@Corp.com',
+            name: 'Octo',
+            emailVerified: true,
+        });
     });
 
     it('does NOT return the profile email when it is present but unverified — falls back to the primary verified', async () => {
@@ -146,7 +154,11 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
             AuthProvider.GITHUB,
             'valid',
         );
-        expect(out).toEqual({ email: 'attacker@real.com', name: 'A' });
+        expect(out).toEqual({
+            email: 'attacker@real.com',
+            name: 'A',
+            emailVerified: true,
+        });
     });
 
     it('rejects and logs a sanitized reason that never leaks the token when /user/emails fails', async () => {
@@ -217,16 +229,48 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
         ).rejects.toBeInstanceOf(UnauthorizedException);
     });
 
-    it('returns the GitLab account email', async () => {
+    it('returns the GitLab account email, verified when GitLab confirmed it', async () => {
         const svc = makeService();
         mockedGet.mockResolvedValue({
-            data: { email: 'dev@gitlab.example', name: 'Dev', username: 'dev' },
+            data: {
+                email: 'dev@gitlab.example',
+                name: 'Dev',
+                username: 'dev',
+                confirmed_at: '2026-01-02T03:04:05Z',
+            },
         });
         const out = await svc.verifyOAuthProviderEmail(
             AuthProvider.GITLAB,
             'valid',
         );
-        expect(out).toEqual({ email: 'dev@gitlab.example', name: 'Dev' });
+        expect(out).toEqual({
+            email: 'dev@gitlab.example',
+            name: 'Dev',
+            emailVerified: true,
+        });
+    });
+
+    it('signs in a GitLab account whose address GitLab never confirmed, without vouching for it', async () => {
+        // A self-managed GitLab can let a user sign in with an address it
+        // never confirmed: the login still works, the address stays unverified.
+        const svc = makeService();
+        mockedGet.mockResolvedValue({
+            data: {
+                email: 'dev@gitlab.example',
+                name: 'Dev',
+                username: 'dev',
+                confirmed_at: null,
+            },
+        });
+        const out = await svc.verifyOAuthProviderEmail(
+            AuthProvider.GITLAB,
+            'valid',
+        );
+        expect(out).toEqual({
+            email: 'dev@gitlab.example',
+            name: 'Dev',
+            emailVerified: false,
+        });
     });
 
     it('rejects a GitLab token whose profile has no email', async () => {
@@ -255,7 +299,11 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
                 AuthProvider.GITLAB,
                 'valid',
             );
-            expect(out).toEqual({ email: 'dev@acme.internal', name: 'Dev' });
+            expect(out).toEqual({
+                email: 'dev@acme.internal',
+                name: 'Dev',
+                emailVerified: false,
+            });
             expect(mockedGet).toHaveBeenCalledWith(
                 'https://gitlab.acme.internal/api/v4/user',
                 expect.anything(),
@@ -306,7 +354,11 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
             AuthProvider.GOOGLE,
             'valid',
         );
-        expect(out).toEqual({ email: 'User@Gmail.com', name: 'U' });
+        expect(out).toEqual({
+            email: 'User@Gmail.com',
+            name: 'U',
+            emailVerified: true,
+        });
     });
 
     it('accepts the Google email_verified string "true"', async () => {
@@ -318,6 +370,10 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
             AuthProvider.GOOGLE,
             'valid',
         );
-        expect(out).toEqual({ email: 'g@gmail.com', name: 'G' });
+        expect(out).toEqual({
+            email: 'g@gmail.com',
+            name: 'G',
+            emailVerified: true,
+        });
     });
 });

@@ -16,6 +16,11 @@ import {
     USER_SERVICE_TOKEN,
 } from '@libs/identity/domain/user/contracts/user.service.contract';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
+import { SSOProtocol } from '@libs/ee/sso/domain/interfaces/ssoConfig.interface';
+import {
+    ISSOConfigService,
+    SSO_CONFIG_SERVICE_TOKEN,
+} from '../domain/contracts/ssoConfig.service.contract';
 
 // A successful SSO assertion is proof the IdP owns the email, so any
 // pre-existing account that never finished email confirmation can be
@@ -37,6 +42,8 @@ export class SSOLoginUseCase implements IUseCase {
         @Inject(USER_SERVICE_TOKEN)
         private readonly usersService: IUsersService,
         private readonly telemetry: TelemetryService,
+        @Inject(SSO_CONFIG_SERVICE_TOKEN)
+        private readonly ssoConfigService: ISSOConfigService,
     ) {}
 
     async execute(profile: any, organizationId: string) {
@@ -68,6 +75,12 @@ export class SSOLoginUseCase implements IUseCase {
                 user = await this.authService.validateUser({ email });
             }
 
+            await this.markEmailVerifiedForOrganizationDomain(
+                user.uuid,
+                email,
+                organizationId,
+            );
+
             const { accessToken, refreshToken } = await this.authService.login(
                 user,
                 AuthProvider.SSO,
@@ -95,6 +108,30 @@ export class SSOLoginUseCase implements IUseCase {
                 serviceName: SSOLoginUseCase.name,
             });
             throw error;
+        }
+    }
+
+    /**
+     * The assertion vouches for the address only within a domain the
+     * organization registered (and, in cloud, verified) for its SSO: its IdP
+     * can name any address, so one outside those domains proves nothing.
+     */
+    private async markEmailVerifiedForOrganizationDomain(
+        userId: string,
+        email: string,
+        organizationId: string,
+    ): Promise<void> {
+        const domain = String(email).split('@')[1]?.trim().toLowerCase();
+        if (!userId || !domain) return;
+
+        const ssoConfig = await this.ssoConfigService.findOne({
+            protocol: SSOProtocol.SAML,
+            organization: { uuid: organizationId },
+            domains: [domain],
+            active: true,
+        });
+        if (ssoConfig) {
+            await this.usersService.markEmailVerified(userId, email);
         }
     }
 }

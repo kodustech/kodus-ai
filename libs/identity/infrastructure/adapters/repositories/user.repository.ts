@@ -327,6 +327,26 @@ export class UserDatabaseRepository implements IUserRepository {
         }
     }
 
+    async markEmailVerified(uuid: string, email: string): Promise<void> {
+        await this.userRepository
+            .createQueryBuilder()
+            .update(UserModel)
+            .set({ emailVerifiedAt: () => 'now()' })
+            .where('uuid = :uuid', { uuid })
+            .andWhere('LOWER(email) = LOWER(:email)', { email })
+            .andWhere('email_verified_at IS NULL')
+            .execute();
+    }
+
+    async isEmailVerified(uuid: string): Promise<boolean> {
+        const user = await this.userRepository.findOne({
+            where: { uuid },
+            select: { uuid: true, emailVerifiedAt: true },
+        });
+
+        return !!user?.emailVerifiedAt;
+    }
+
     async delete(uuid: string): Promise<void> {
         await this.dataSource.transaction(async (manager) => {
             // Delete related records before removing the user

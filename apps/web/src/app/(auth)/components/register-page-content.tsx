@@ -7,6 +7,7 @@ import { Heading } from "@components/ui/heading";
 import { Input } from "@components/ui/input";
 import { Link } from "@components/ui/link";
 import { MultiStep, useMultiStep } from "@components/ui/multi-step";
+import { toast } from "@components/ui/toaster/use-toast";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useDebouncedCallback } from "@hooks/use-debounced-callback";
 import { isAxiosError } from "axios";
@@ -227,6 +228,16 @@ const WithEmail = () => {
                 redirectTo: "/setup",
             });
         } catch (err: TODO) {
+            // Invite-only server (API_SIGNUP_INVITE_ONLY): say so, the form
+            // cannot succeed.
+            if (err?.response?.data?.error_key === "SIGNUP_INVITE_ONLY") {
+                toast({
+                    title: "Sign-up is by invitation only",
+                    description: err.response.data.message,
+                    variant: "danger",
+                });
+                return;
+            }
             if (err?.response?.status === 409) {
                 if (err?.response?.data?.error_key === "DUPLICATE_USER_EMAIL") {
                     form.setError("email", {

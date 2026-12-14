@@ -156,6 +156,12 @@ export const proxy = auth(async (req) => {
         );
     }
 
+    // A confirmation link opened while signed in: an active account confirms
+    // its address before joining an organization by email domain.
+    if (isConfirmEmailPath && req.nextUrl.searchParams.has("token")) {
+        return next;
+    }
+
     // If you are on an authentication route and are already authenticated, redirect to /settings
     if (authPaths.some((path) => pathname.startsWith(path))) {
         return NextResponse.redirect(new URL("/settings", req.url), {

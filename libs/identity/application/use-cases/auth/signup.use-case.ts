@@ -34,6 +34,8 @@ import { CreateProfileUseCase } from '../profile/create.use-case';
 import { CreateTeamUseCase } from '@libs/organization/application/use-cases/team/create.use-case';
 import { SignUpDTO } from '@libs/identity/dtos/create-user-organization.dto';
 
+import { isSignupInviteOnly, SignupInviteOnlyException } from './signup-policy';
+
 export interface SignUpOptions {
     preVerified?: boolean;
     /**
@@ -67,6 +69,17 @@ export class SignUpUseCase implements IUseCase {
     ): Promise<Partial<IUser>> {
         const { email, password, name, firstTouch } = payload;
         const organizationId = options?.organizationId;
+
+        // Invite-only: an account that would create its own organization
+        // needs an invitation, unless it is the first one of the install.
+        // SSO, which proved membership, still provisions into its org.
+        if (
+            !organizationId &&
+            isSignupInviteOnly() &&
+            (await this.usersService.count({})) > 0
+        ) {
+            throw new SignupInviteOnlyException();
+        }
 
         try {
             const userExists = await this.checkIfUserAlreadyExists(email);

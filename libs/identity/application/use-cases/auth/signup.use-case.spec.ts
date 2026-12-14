@@ -2,6 +2,7 @@ import { environment } from '@libs/ee/configs/environment';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 
+import { SignupInviteOnlyException } from './signup-policy';
 import { SignUpUseCase } from './signup.use-case';
 
 describe('SignUpUseCase — user status when joining an existing org', () => {
@@ -298,6 +299,86 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
             ).not.toHaveBeenCalled();
             const registered = deps.usersService.register.mock.calls[0][0];
             expect(registered.organization).not.toHaveProperty('firstTouch');
+        });
+    });
+    describe('invite-only (API_SIGNUP_INVITE_ONLY)', () => {
+        let savedInviteOnly: string | undefined;
+
+        beforeEach(() => {
+            savedInviteOnly = process.env.API_SIGNUP_INVITE_ONLY;
+            process.env.API_SIGNUP_INVITE_ONLY = 'true';
+            environment.API_CLOUD_MODE = false;
+        });
+
+        afterEach(() => {
+            if (savedInviteOnly === undefined)
+                delete process.env.API_SIGNUP_INVITE_ONLY;
+            else process.env.API_SIGNUP_INVITE_ONLY = savedInviteOnly;
+        });
+
+        // count({}) answers "does the install have any account", count({email})
+        // whether this address is taken.
+        const withAccounts = (deps: ReturnType<typeof buildDeps>, n: number) =>
+            deps.usersService.count.mockImplementation(async (filter) =>
+                filter?.email ? 0 : n,
+            );
+
+        const publicSignUp = (deps: ReturnType<typeof buildDeps>) =>
+            buildUseCase(deps).execute({
+                email: 'outsider@acme.dev',
+                name: 'Outsider',
+                password: 'x',
+            } as any);
+
+        it('refuses an account that would create its own organization', async () => {
+            const deps = buildDeps();
+            withAccounts(deps, 3);
+            deps.organizationService.findOne.mockResolvedValue(null);
+
+            await expect(publicSignUp(deps)).rejects.toBeInstanceOf(
+                SignupInviteOnlyException,
+            );
+            expect(deps.usersService.register).not.toHaveBeenCalled();
+            expect(
+                deps.organizationService.createOrganizationWithTenant,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('lets the first account of an empty install sign up, so the admin gets in', async () => {
+            const deps = buildDeps();
+            withAccounts(deps, 0);
+            deps.organizationService.findOne.mockResolvedValue(null);
+
+            await publicSignUp(deps);
+
+            expect(deps.usersService.register).toHaveBeenCalled();
+        });
+
+        it('still provisions an SSO user into its organization', async () => {
+            const deps = buildDeps();
+            withAccounts(deps, 3);
+
+            await buildUseCase(deps).execute(
+                {
+                    email: 'sso@acme.dev',
+                    name: 'SSO User',
+                    password: 'x',
+                } as any,
+                { preVerified: true, organizationId: 'org-1' },
+            );
+
+            expect(deps.usersService.register).toHaveBeenCalled();
+        });
+
+        it('is off unless set to true', async () => {
+            process.env.API_SIGNUP_INVITE_ONLY = 'false';
+            const deps = buildDeps();
+            withAccounts(deps, 3);
+            deps.organizationService.findOne.mockResolvedValue(null);
+
+            await publicSignUp(deps);
+
+            expect(deps.usersService.register).toHaveBeenCalled();
         });
     });
 });

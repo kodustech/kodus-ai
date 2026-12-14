@@ -3,7 +3,6 @@ import { environment } from '@libs/ee/configs/environment';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { JoinOrganizationUseCase } from './join-organization.use-case';
 
-
 const joinableOrganizations = (orgs: { uuid: string }[]) => ({
     execute: jest.fn().mockResolvedValue(orgs),
 });
@@ -16,6 +15,7 @@ describe('JoinOrganizationUseCase', () => {
             findOne: jest.fn(),
             update: jest.fn(),
             find: jest.fn(),
+            isEmailVerified: jest.fn(),
         };
         const organizationService = {
             findOne: jest.fn(),
@@ -90,59 +90,39 @@ describe('JoinOrganizationUseCase', () => {
         environment.API_CLOUD_MODE = originalCloudMode;
     });
 
-    it('should set user as ACTIVE and skip confirmation email in self-hosted mode', async () => {
-        environment.API_CLOUD_MODE = false;
+    const EMAIL_ENV_KEYS = [
+        'API_NOTIFICATION_EMAIL_PROVIDER',
+        'API_SMTP_HOST',
+        'RESEND_API_KEY',
+    ] as const;
+    let savedEmailEnv: Record<string, string | undefined>;
 
-        const deps = createDeps();
-        const { organization } = setupDefaultFlow(deps);
-        deps.userService.update.mockResolvedValue({
-            status: STATUS.ACTIVE,
-            toObject: () => ({ status: STATUS.ACTIVE }),
-        });
+    const setEmailDelivery = (delivery: 'smtp' | 'resend' | 'none') => {
+        for (const key of EMAIL_ENV_KEYS) delete process.env[key];
+        if (delivery === 'smtp') {
+            process.env.API_NOTIFICATION_EMAIL_PROVIDER = 'smtp';
+            process.env.API_SMTP_HOST = 'smtp.acme.dev';
+        } else if (delivery === 'resend') {
+            process.env.RESEND_API_KEY = 're_test';
+        } else {
+            process.env.API_NOTIFICATION_EMAIL_PROVIDER = 'smtp';
+        }
+    };
 
-        const useCase = new JoinOrganizationUseCase(
-            deps.userService as any,
-            deps.organizationService as any,
-            deps.teamService as any,
-            deps.teamMembersService as any,
-            deps.profileService as any,
-            deps.authService as any,
-            deps.parametersService as any,
-            deps.notificationService as any,
-            { organizationJoined: jest.fn() } as any,
-            joinableOrganizations([{ uuid: 'org-new' }]) as any,
+    beforeEach(() => {
+        savedEmailEnv = Object.fromEntries(
+            EMAIL_ENV_KEYS.map((key) => [key, process.env[key]]),
         );
-        jest.spyOn(useCase, 'cleanUp').mockResolvedValue(undefined);
-
-        const result = await useCase.execute(
-            { userId: 'user-1', organizationId: 'org-new' },
-            { uuid: 'user-1', email: 'dev@acme.dev' },
-        );
-
-        expect(deps.userService.update).toHaveBeenCalledWith(
-            { uuid: 'user-1' },
-            {
-                role: expect.any(String),
-                status: STATUS.ACTIVE,
-                organization,
-            },
-        );
-        expect(deps.authService.createEmailToken).not.toHaveBeenCalled();
-        expect(deps.notificationService.emit).not.toHaveBeenCalled();
-        expect(result).toEqual({ status: STATUS.ACTIVE });
     });
 
-    it('should set user as PENDING_EMAIL and send confirmation email in cloud mode', async () => {
-        environment.API_CLOUD_MODE = true;
+    afterEach(() => {
+        for (const key of EMAIL_ENV_KEYS) {
+            if (savedEmailEnv[key] === undefined) delete process.env[key];
+            else process.env[key] = savedEmailEnv[key];
+        }
+    });
 
-        const deps = createDeps();
-        const { organization, team } = setupDefaultFlow(deps);
-        deps.authService.createEmailToken.mockResolvedValue('email-token');
-        deps.userService.update.mockResolvedValue({
-            status: STATUS.PENDING_EMAIL,
-            toObject: () => ({ status: STATUS.PENDING_EMAIL }),
-        });
-
+    const buildUseCase = (deps: ReturnType<typeof createDeps>) => {
         const useCase = new JoinOrganizationUseCase(
             deps.userService as any,
             deps.organizationService as any,
@@ -156,39 +136,136 @@ describe('JoinOrganizationUseCase', () => {
             joinableOrganizations([{ uuid: 'org-new' }]) as any,
         );
         jest.spyOn(useCase, 'cleanUp').mockResolvedValue(undefined);
+        return useCase;
+    };
 
-        const result = await useCase.execute(
-            { userId: 'user-1', organizationId: 'org-new' },
-            { uuid: 'user-1', email: 'dev@acme.dev' },
-        );
+    it.each([
+        ['self-hosted', false],
+        ['cloud', true],
+    ])(
+        '%s: a verified address joins as ACTIVE, with no confirmation email',
+        async (_mode, cloudMode) => {
+            environment.API_CLOUD_MODE = cloudMode;
+            setEmailDelivery('resend');
 
-        expect(deps.userService.update).toHaveBeenCalledWith(
-            { uuid: 'user-1' },
-            {
-                role: expect.any(String),
-                status: STATUS.PENDING_EMAIL,
-                organization,
-            },
-        );
-        expect(deps.authService.createEmailToken).toHaveBeenCalledWith(
-            'user-1',
-            'dev@kodus.io',
-        );
-        expect(deps.notificationService.emit).toHaveBeenCalledWith({
-            event: 'auth.email_confirmation',
-            payload: {
-                token: 'email-token',
-                email: 'dev@kodus.io',
-                organizationName: 'Kodus Org',
-                organizationAndTeamData: {
-                    organizationId: 'org-new',
-                    teamId: team.uuid,
+            const deps = createDeps();
+            const { organization } = setupDefaultFlow(deps);
+            deps.userService.isEmailVerified.mockResolvedValue(true);
+            deps.userService.update.mockResolvedValue({
+                status: STATUS.ACTIVE,
+                toObject: () => ({ status: STATUS.ACTIVE }),
+            });
+
+            const result = await buildUseCase(deps).execute(
+                { userId: 'user-1', organizationId: 'org-new' },
+                { uuid: 'user-1', email: 'dev@acme.dev' },
+            );
+
+            expect(deps.userService.isEmailVerified).toHaveBeenCalledWith(
+                'user-1',
+            );
+            expect(deps.userService.update).toHaveBeenCalledWith(
+                { uuid: 'user-1' },
+                {
+                    role: expect.any(String),
+                    status: STATUS.ACTIVE,
+                    organization,
                 },
+            );
+            expect(deps.authService.createEmailToken).not.toHaveBeenCalled();
+            expect(deps.notificationService.emit).not.toHaveBeenCalled();
+            expect(result).toEqual({ status: STATUS.ACTIVE });
+        },
+    );
+
+    describe('an address nobody verified does not join', () => {
+        const expectNoJoin = (deps: ReturnType<typeof createDeps>) => {
+            expect(deps.userService.update).not.toHaveBeenCalled();
+            expect(deps.teamMembersService.create).not.toHaveBeenCalled();
+            expect(deps.teamMembersService.update).not.toHaveBeenCalled();
+        };
+
+        it.each([
+            ['self-hosted with SMTP', false, 'smtp' as const],
+            ['cloud', true, 'resend' as const],
+        ])(
+            '%s: mails a confirmation link and refuses until it is opened',
+            async (_mode, cloudMode, delivery) => {
+                environment.API_CLOUD_MODE = cloudMode;
+                setEmailDelivery(delivery);
+
+                const deps = createDeps();
+                setupDefaultFlow(deps);
+                deps.userService.isEmailVerified.mockResolvedValue(false);
+                deps.authService.createEmailToken.mockResolvedValue(
+                    'email-token',
+                );
+
+                const error = await buildUseCase(deps)
+                    .execute(
+                        { userId: 'user-1', organizationId: 'org-new' },
+                        { uuid: 'user-1', email: 'dev@acme.dev' },
+                    )
+                    .catch((e) => e);
+
+                expect(error).toBeInstanceOf(ForbiddenException);
+                expect(error.getResponse()).toMatchObject({
+                    error_key: 'EMAIL_CONFIRMATION_SENT',
+                });
+                expectNoJoin(deps);
+                expect(deps.authService.createEmailToken).toHaveBeenCalledWith(
+                    'user-1',
+                    'dev@kodus.io',
+                );
+                // Sent from the caller's own organization: they are not a
+                // member of the one they asked to join.
+                expect(deps.notificationService.emit).toHaveBeenCalledWith({
+                    event: 'auth.email_confirmation',
+                    payload: {
+                        token: 'email-token',
+                        email: 'dev@kodus.io',
+                        organizationName: 'Kodus Org',
+                        organizationAndTeamData: { organizationId: 'org-old' },
+                    },
+                    organizationId: 'org-old',
+                    recipients: { kind: 'user', userId: 'user-1' },
+                });
             },
-            organizationId: 'org-new',
-            recipients: { kind: 'user', userId: 'user-1' },
-        });
-        expect(result).toEqual({ status: STATUS.PENDING_EMAIL });
+        );
+
+        it.each([
+            ['SMTP selected without a host', 'none' as const],
+            ['no Resend key', 'unset' as const],
+        ])(
+            'self-hosted with %s: refuses and says how to verify instead',
+            async (_label, delivery) => {
+                environment.API_CLOUD_MODE = false;
+                if (delivery === 'none') setEmailDelivery('none');
+                else for (const key of EMAIL_ENV_KEYS) delete process.env[key];
+
+                const deps = createDeps();
+                setupDefaultFlow(deps);
+                deps.userService.isEmailVerified.mockResolvedValue(false);
+
+                const error = await buildUseCase(deps)
+                    .execute(
+                        { userId: 'user-1', organizationId: 'org-new' },
+                        { uuid: 'user-1', email: 'dev@acme.dev' },
+                    )
+                    .catch((e) => e);
+
+                expect(error).toBeInstanceOf(ForbiddenException);
+                expect(error.getResponse()).toMatchObject({
+                    error_key: 'EMAIL_NOT_VERIFIED',
+                    message: expect.stringContaining('GitHub or GitLab'),
+                });
+                expectNoJoin(deps);
+                expect(
+                    deps.authService.createEmailToken,
+                ).not.toHaveBeenCalled();
+                expect(deps.notificationService.emit).not.toHaveBeenCalled();
+            },
+        );
     });
 
     describe('caller and organization come from the authenticated user', () => {

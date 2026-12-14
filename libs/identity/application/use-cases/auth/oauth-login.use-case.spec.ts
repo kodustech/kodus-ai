@@ -3,6 +3,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
 
 import { OAuthLoginUseCase } from './oauth-login.use-case';
+import { SignupInviteOnlyException } from './signup-policy';
 
 /**
  * Provider token gating — `/auth/oauth` issued a JWT based only on a
@@ -19,12 +20,14 @@ describe('OAuthLoginUseCase — provider token gating', () => {
         };
         const signUpUseCase = { execute: jest.fn() };
         const telemetry = { userLoggedIn: jest.fn() };
+        const usersService = { markEmailVerified: jest.fn() };
         const useCase = new OAuthLoginUseCase(
             authService as any,
             signUpUseCase as any,
             telemetry as any,
+            usersService as any,
         );
-        return { useCase, authService, signUpUseCase, telemetry };
+        return { useCase, authService, signUpUseCase, telemetry, usersService };
     };
 
     it('rejects when the provider token cannot be verified — no JWT issued', async () => {
@@ -171,5 +174,66 @@ describe('OAuthLoginUseCase — provider token gating', () => {
 
             expect(signUpUseCase.execute).not.toHaveBeenCalled();
         });
+    });
+    describe('email verification', () => {
+        const signIn = async (emailVerified: boolean) => {
+            const deps = makeDeps();
+            deps.authService.verifyOAuthProviderEmail.mockResolvedValue({
+                email: 'Dev@Acme.dev',
+                name: 'Dev',
+                emailVerified,
+            });
+            deps.authService.validateUser.mockResolvedValue({
+                uuid: 'u1',
+                organization: { uuid: 'o1' },
+            });
+            deps.authService.login.mockResolvedValue({
+                accessToken: 'a',
+                refreshToken: 'r',
+            });
+            await deps.useCase.execute(
+                'Dev',
+                'body@example.com',
+                'valid_token',
+                AuthProvider.GITLAB,
+            );
+            return deps;
+        };
+
+        it('records the address the provider vouched for', async () => {
+            const { usersService } = await signIn(true);
+            expect(usersService.markEmailVerified).toHaveBeenCalledWith(
+                'u1',
+                'Dev@Acme.dev',
+            );
+        });
+
+        it('records nothing when the provider did not confirm the address', async () => {
+            const { usersService } = await signIn(false);
+            expect(usersService.markEmailVerified).not.toHaveBeenCalled();
+        });
+    });
+
+    it('says sign-up is invite-only instead of a bare 401 when it creates no account', async () => {
+        const { useCase, authService, signUpUseCase } = makeDeps();
+        authService.verifyOAuthProviderEmail.mockResolvedValue({
+            email: 'new@example.com',
+            name: 'New',
+            emailVerified: true,
+        });
+        authService.validateUser.mockResolvedValue(undefined);
+        signUpUseCase.execute.mockRejectedValue(
+            new SignupInviteOnlyException(),
+        );
+
+        await expect(
+            useCase.execute(
+                'New',
+                'new@example.com',
+                'valid_token',
+                AuthProvider.GITHUB,
+            ),
+        ).rejects.toBeInstanceOf(SignupInviteOnlyException);
+        expect(authService.login).not.toHaveBeenCalled();
     });
 });

@@ -72,6 +72,8 @@ export function UserAuthForm() {
                 return "The SSO request expired. Start sign in again.";
             case "sso-auth-failed":
                 return "SSO authentication failed. Please try again or contact your administrator.";
+            case "signup-invite-only":
+                return "Sign-up on this server is by invitation only. Ask an organization admin to invite you.";
             default:
                 return null;
         }

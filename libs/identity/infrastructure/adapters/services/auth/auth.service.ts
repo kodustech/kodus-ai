@@ -211,7 +211,7 @@ export class AuthService implements IAuthService {
                 );
             }
             const token = await this.jwtService.signAsync(
-                { uuid, email },
+                { uuid, email, purpose: EMAIL_CONFIRMATION_PURPOSE },
                 {
                     secret: this.jwtConfig.secret,
                     expiresIn: '24h',
@@ -234,9 +234,15 @@ export class AuthService implements IAuthService {
 
     async verifyEmailToken(token: string): Promise<any> {
         try {
-            return this.jwtService.verify(token, {
+            const payload = this.jwtService.verify(token, {
                 secret: this.jwtConfig.secret,
             });
+            // Access tokens are signed with the same secret and carry the
+            // email too: only a token minted for confirmation is one.
+            if (payload?.purpose !== EMAIL_CONFIRMATION_PURPOSE) {
+                throw new Error('Not an email confirmation token');
+            }
+            return payload;
         } catch (e) {
             this.logger.error({
                 message: 'Email token verification failed',
@@ -439,7 +445,7 @@ export class AuthService implements IAuthService {
     async verifyOAuthProviderEmail(
         authProvider: AuthProvider,
         accessToken: string,
-    ): Promise<{ email: string; name?: string }> {
+    ): Promise<{ email: string; name?: string; emailVerified: boolean }> {
         if (!accessToken || typeof accessToken !== 'string') {
             throw new UnauthorizedException('Missing OAuth provider token');
         }
@@ -470,7 +476,7 @@ export class AuthService implements IAuthService {
 
     private async verifyGithubToken(
         accessToken: string,
-    ): Promise<{ email: string; name?: string }> {
+    ): Promise<{ email: string; name?: string; emailVerified: boolean }> {
         const baseUrl = 'https://api.github.com';
         const headers = {
             Authorization: `Bearer ${accessToken}`,
@@ -546,12 +552,14 @@ export class AuthService implements IAuthService {
         return {
             email,
             name: profile.data?.name || profile.data?.login,
+            // Only an address from the verified list gets here.
+            emailVerified: true,
         };
     }
 
     private async verifyGitlabToken(
         accessToken: string,
-    ): Promise<{ email: string; name?: string }> {
+    ): Promise<{ email: string; name?: string; emailVerified: boolean }> {
         // A self-hosted install points the web at its own GitLab through
         // WEB_GITLAB_OAUTH_URL (apps/web/src/core/config/auth.ts); honor the
         // same variable here so the token is validated against that instance.
@@ -579,12 +587,15 @@ export class AuthService implements IAuthService {
         return {
             email,
             name: profile.data?.name || profile.data?.username,
+            // A GitLab instance can let an account sign in with an address it
+            // never confirmed; `confirmed_at` says it did.
+            emailVerified: !!profile.data?.confirmed_at,
         };
     }
 
     private async verifyGoogleToken(
         accessToken: string,
-    ): Promise<{ email: string; name?: string }> {
+    ): Promise<{ email: string; name?: string; emailVerified: boolean }> {
         const profile = await axios.get(
             'https://www.googleapis.com/oauth2/v3/userinfo',
             {
@@ -604,7 +615,7 @@ export class AuthService implements IAuthService {
             );
         }
 
-        return { email, name: profile.data?.name };
+        return { email, name: profile.data?.name, emailVerified: true };
     }
 
     private async refreshThirdPartyToken(
@@ -690,6 +701,9 @@ export class AuthService implements IAuthService {
 
 /** Unique constraint on auth."refreshToken" (baseline migration). */
 const REFRESH_TOKEN_UNIQUE_CONSTRAINT = 'UQ_5fb5d6abb950a839551fe3c5de9';
+
+/** Marks a token as an email confirmation, so no other token passes for one. */
+const EMAIL_CONFIRMATION_PURPOSE = 'email_confirmation';
 
 function isRefreshTokenAlreadyStored(error: unknown): boolean {
     const candidate = error as {

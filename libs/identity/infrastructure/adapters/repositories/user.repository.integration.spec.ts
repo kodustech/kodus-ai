@@ -251,6 +251,40 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
             expect(user?.toObject().organization?.firstTouch).toBeUndefined();
         });
 
+        describe('email verification', () => {
+            it('records the address once, and reads it back', async () => {
+                if (!canRun) return;
+                const uuid = await insertUser(STATUS.ACTIVE);
+                const email = `user-repo-it-${uuid}@example.com`;
+
+                expect(await repository.isEmailVerified(uuid)).toBe(false);
+
+                // Case differences in the address are the same address.
+                await repository.markEmailVerified(uuid, email.toUpperCase());
+                expect(await repository.isEmailVerified(uuid)).toBe(true);
+
+                const [{ email_verified_at: first }] = await dataSource.query(
+                    'SELECT email_verified_at FROM users WHERE uuid = $1',
+                    [uuid],
+                );
+                await repository.markEmailVerified(uuid, email);
+                const [{ email_verified_at: second }] = await dataSource.query(
+                    'SELECT email_verified_at FROM users WHERE uuid = $1',
+                    [uuid],
+                );
+                expect(second).toEqual(first);
+            });
+
+            it('records nothing for an address that is not the account one', async () => {
+                if (!canRun) return;
+                const uuid = await insertUser(STATUS.ACTIVE);
+
+                await repository.markEmailVerified(uuid, 'someone@else.dev');
+
+                expect(await repository.isEmailVerified(uuid)).toBe(false);
+            });
+        });
+
         describe('delete', () => {
             const insertOrganization = async () => {
                 const organizationId = randomUUID();

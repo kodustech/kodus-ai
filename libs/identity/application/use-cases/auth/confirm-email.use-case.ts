@@ -18,8 +18,14 @@ import {
 } from '@libs/identity/domain/user/contracts/user.service.contract';
 
 interface DecodedPayload {
+    readonly uuid?: string;
     readonly email: string;
 }
+
+const UNCONFIRMED_STATUSES: readonly STATUS[] = [
+    STATUS.PENDING,
+    STATUS.PENDING_EMAIL,
+];
 
 @Injectable()
 export class ConfirmEmailUseCase implements IUseCase {
@@ -45,18 +51,18 @@ export class ConfirmEmailUseCase implements IUseCase {
                 email: decoded.email,
             });
 
-            if (!user) {
+            if (!user || (decoded.uuid && decoded.uuid !== user.uuid)) {
                 throw new UnauthorizedException('User not found');
             }
 
-            if (user.status === STATUS.ACTIVE) {
-                return { message: 'Email already confirmed' };
-            }
+            await this.usersService.markEmailVerified(user.uuid, user.email);
 
-            await this.usersService.update(
-                { email: decoded.email },
-                { status: STATUS.ACTIVE },
-            );
+            if (UNCONFIRMED_STATUSES.includes(user.status)) {
+                await this.usersService.update(
+                    { uuid: user.uuid },
+                    { status: STATUS.ACTIVE },
+                );
+            }
 
             return { message: 'Email confirmed successfully' };
         } catch (error) {

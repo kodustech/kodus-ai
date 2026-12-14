@@ -1,4 +1,5 @@
 import { UserRole } from "@enums";
+import { isAxiosError } from "axios";
 import NextAuth, { NextAuthConfig } from "next-auth";
 import { JWT } from "next-auth/jwt";
 import CredentialsProvider from "next-auth/providers/credentials";
@@ -209,6 +210,15 @@ const authOptions: NextAuthConfig = {
                         }
                     } catch (error) {
                         console.error("OAuth login error", error);
+                        // Invite-only server: a first sign-in does not
+                        // create the account; tell the person why.
+                        if (
+                            isAxiosError(error) &&
+                            error.response?.data?.error_key ===
+                                "SIGNUP_INVITE_ONLY"
+                        ) {
+                            return "/sign-in?reason=signup-invite-only";
+                        }
                         return false;
                     }
 

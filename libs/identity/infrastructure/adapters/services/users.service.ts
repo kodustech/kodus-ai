@@ -101,6 +101,14 @@ export class UsersService implements IUsersService {
         await this.userRepository.delete(uuid);
     }
 
+    public markEmailVerified(uuid: string, email: string): Promise<void> {
+        return this.userRepository.markEmailVerified(uuid, email);
+    }
+
+    public isEmailVerified(uuid: string): Promise<boolean> {
+        return this.userRepository.isEmailVerified(uuid);
+    }
+
     async findProfileIdsByOrganizationAndRole(
         organizationId: string,
         role: Role,

@@ -21,6 +21,13 @@ export interface IUserRepository {
         data: Partial<IUser>,
     ): Promise<UserEntity | undefined>;
     delete(uuid: string): Promise<void>;
+    /**
+     * Records that the account's current address was shown to be its
+     * holder's. Keeps the first time; a no-op when `email` is no longer the
+     * account's address.
+     */
+    markEmailVerified(uuid: string, email: string): Promise<void>;
+    isEmailVerified(uuid: string): Promise<boolean>;
 
     findProfileIdsByOrganizationAndRole(
         organizationId: string,

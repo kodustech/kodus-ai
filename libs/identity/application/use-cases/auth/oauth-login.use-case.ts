@@ -8,9 +8,14 @@ import {
     AUTH_SERVICE_TOKEN,
     IAuthService,
 } from '@libs/identity/domain/auth/contracts/auth.service.contracts';
+import {
+    IUsersService,
+    USER_SERVICE_TOKEN,
+} from '@libs/identity/domain/user/contracts/user.service.contract';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
+import { SignupInviteOnlyException } from './signup-policy';
 import { SignUpUseCase } from './signup.use-case';
 
 @Injectable()
@@ -20,6 +25,8 @@ export class OAuthLoginUseCase implements IUseCase {
         private readonly authService: IAuthService,
         private readonly signUpUseCase: SignUpUseCase,
         private readonly telemetry: TelemetryService,
+        @Inject(USER_SERVICE_TOKEN)
+        private readonly usersService: IUsersService,
     ) {}
 
     async execute(
@@ -53,6 +60,15 @@ export class OAuthLoginUseCase implements IUseCase {
                 });
             }
 
+            // The provider vouched for the address: the account may join an
+            // organization that auto-joins its email domain.
+            if (verified.emailVerified) {
+                await this.usersService.markEmailVerified(
+                    user.uuid,
+                    verifiedEmail,
+                );
+            }
+
             const { accessToken, refreshToken } = await this.authService.login(
                 user as IUser,
                 authProvider,
@@ -70,6 +86,9 @@ export class OAuthLoginUseCase implements IUseCase {
 
             return { accessToken, refreshToken };
         } catch (error) {
+            if (error instanceof SignupInviteOnlyException) {
+                throw error;
+            }
             throw new UnauthorizedException('api.users.unauthorized');
         }
     }

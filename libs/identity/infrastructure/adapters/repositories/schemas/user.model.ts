@@ -34,6 +34,15 @@ export class UserModel extends CoreModel {
     @Column({ type: 'enum', enum: STATUS, default: STATUS.PENDING })
     status: STATUS;
 
+    /**
+     * When the address was shown to belong to whoever holds the account: a
+     * confirmation link opened, or a sign-in through GitHub, GitLab, Google or
+     * the organization's SSO that vouched for it. Null until then; joining an
+     * organization by email domain requires it.
+     */
+    @Column({ name: 'email_verified_at', type: 'timestamptz', nullable: true })
+    emailVerifiedAt?: Date | null;
+
     @OneToOne('ProfileModel', 'user')
     profile: ProfileModel[];
 

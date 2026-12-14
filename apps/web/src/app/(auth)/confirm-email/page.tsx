@@ -10,8 +10,13 @@ export const metadata: Metadata = {
     title: "Confirm email",
 };
 
-export default async function ConfirmEmailPage() {
-    const session = await auth();
+export default async function ConfirmEmailPage(props: {
+    searchParams: Promise<{ token?: string }>;
+}) {
+    const [session, searchParams] = await Promise.all([
+        auth(),
+        props.searchParams,
+    ]);
 
     const normalizedStatus = session?.user?.status
         ? String(session.user.status).toLowerCase()
@@ -20,6 +25,19 @@ export default async function ConfirmEmailPage() {
     const requiresEmailConfirmation = normalizedStatus
         ? ["pending", "pending_email"].includes(normalizedStatus)
         : false;
+
+    // An active account opens a confirmation link to verify its address
+    // before joining an organization by email domain: confirm, then go back
+    // to choosing the organization.
+    if (session && !requiresEmailConfirmation && searchParams?.token) {
+        return (
+            <ConfirmEmailGuestView
+                successPath="/setup/choose-workspace"
+                backHref="/setup/choose-workspace"
+                backLabel="Back to choosing an organization"
+            />
+        );
+    }
 
     if (session && !requiresEmailConfirmation) {
         redirect("/settings");
