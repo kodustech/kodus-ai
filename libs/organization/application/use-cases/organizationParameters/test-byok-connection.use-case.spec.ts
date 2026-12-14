@@ -25,6 +25,7 @@ import {
     TestByokConnectionUseCase,
     assertSafeOpenAICompatibleUrl,
     describeProbe,
+    hostsOnlyForLog,
 } from './test-byok-connection.use-case';
 import { lookup as dnsLookup } from 'dns/promises';
 
@@ -1313,6 +1314,87 @@ describe('logs where the probe went and for which org', () => {
         expect(call?.metadata).toEqual({ organizationId: 'org-123' });
     });
 
+    it('a 404 logs the suggested URL by its host only', async () => {
+        probeSlotCall.mockRejectedValue(
+            Object.assign(new Error('Not Found'), { statusCode: 404 }),
+        );
+        const { uc, warn } = useCaseWithLogSpies();
+
+        const res = await uc.execute(
+            {
+                provider: 'openai_compatible',
+                apiKey: 'sk-test',
+                model: 'm',
+                baseURL:
+                    'https://user:hunter2@gateway.example.com:8443/secret-path?api-key=sk-leak',
+            },
+            'org-123',
+        );
+
+        expect(res.ok).toBe(false);
+        expect(res.message).toContain('secret-path/v1');
+        const call = (warn.mock.calls as LogCall[]).find((c) =>
+            String(c[0]?.message).includes('[LLM-ERROR]'),
+        )?.[0];
+        expect(call?.message).toContain('(host gateway.example.com:8443)');
+        expect(call?.message).not.toMatch(/hunter2|sk-leak|secret-path/);
+    });
+
+    it('a protocol mismatch logs the URL it names by its host only', async () => {
+        const { uc, warn } = useCaseWithLogSpies();
+
+        const res = await uc
+            .execute(
+                {
+                    provider: 'openai_compatible',
+                    apiKey: 'sk-test',
+                    model: 'm',
+                    baseURL:
+                        'https://gateway.example.com/secret-path/anthropic',
+                },
+                'org-123',
+            )
+            .catch((err: Error) => ({ ok: false, message: err.message }));
+
+        expect(res.ok).toBe(false);
+        expect(res.message).toContain('secret-path');
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).toContain('gateway.example.com');
+        expect(logged).not.toContain('secret-path');
+    });
+
+    it('a baseURL refused for its endpoint suffix logs the suggestion by its host only', async () => {
+        const { uc, warn } = useCaseWithLogSpies();
+
+        const outcome = await uc
+            .execute(
+                {
+                    provider: 'openai_compatible',
+                    apiKey: 'sk-test',
+                    model: 'm',
+                    baseURL:
+                        'https://gateway.example.com/secret-path/v1/chat/completions',
+                },
+                'org-123',
+            )
+            .catch((err: Error) => ({ ok: false, message: err.message }));
+
+        expect(outcome.message).toContain('secret-path');
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).toContain('gateway.example.com');
+        expect(logged).not.toContain('secret-path');
+    });
+
+    it('hostsOnlyForLog keeps the text and cuts every URL to its host', () => {
+        expect(
+            hostsOnlyForLog(
+                'Not found. Try https://u:p@gw.example.com:8443/a/b/v1?k=s.',
+            ),
+        ).toBe('Not found. Try (host gw.example.com:8443).');
+        expect(hostsOnlyForLog(undefined)).toBe('');
+        expect(hostsOnlyForLog('no url here')).toBe('no url here');
+    });
+
     it('a rejected baseURL logs the host it named and the org', async () => {
         const { uc, warn } = useCaseWithLogSpies();
 
@@ -1345,8 +1427,8 @@ describe('logs where the probe went and for which org', () => {
             provider: 'openai_compatible',
             apiKey: KEY,
             model: 'm',
-            providerOptions: OPTS,
-        } as any;
+            reasoningConfigOverride: OPTS,
+        };
 
         probeSlotCall.mockResolvedValueOnce({ latencyMs: 5 });
         await uc.execute(

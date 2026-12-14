@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
 
@@ -112,6 +112,59 @@ describe('OAuthLoginUseCase — provider token gating', () => {
         expect(signUpUseCase.execute).toHaveBeenCalledWith(
             expect.objectContaining({ email: 'new@example.com' }),
         );
+    });
+
+    describe('sign-up refused', () => {
+        const newUser = () => {
+            const deps = makeDeps();
+            deps.authService.verifyOAuthProviderEmail.mockResolvedValue({
+                email: 'someone@mailinator.com',
+                name: 'Someone',
+            });
+            deps.authService.validateUser.mockResolvedValue(null);
+            return deps;
+        };
+
+        it('passes a disposable email refusal through, so the web can say why', async () => {
+            const { useCase, signUpUseCase, authService } = newUser();
+            const refusal = new BadRequestException({
+                message:
+                    'Disposable email addresses cannot be used to sign up.',
+                error_key: 'DISPOSABLE_EMAIL',
+            });
+            signUpUseCase.execute.mockRejectedValue(refusal);
+
+            await expect(
+                useCase.execute(
+                    'Someone',
+                    'someone@mailinator.com',
+                    'valid_token',
+                    AuthProvider.GITHUB,
+                ),
+            ).rejects.toBe(refusal);
+            expect(authService.login).not.toHaveBeenCalled();
+        });
+
+        it('keeps any other sign-up failure a plain unauthorized', async () => {
+            const { useCase, signUpUseCase } = newUser();
+            signUpUseCase.execute.mockRejectedValue(
+                new BadRequestException({
+                    message: 'Something else',
+                    error_key: 'OTHER',
+                }),
+            );
+
+            await expect(
+                useCase.execute(
+                    'Someone',
+                    'someone@mailinator.com',
+                    'valid_token',
+                    AuthProvider.GITHUB,
+                ),
+            ).rejects.toEqual(
+                new UnauthorizedException('api.users.unauthorized'),
+            );
+        });
     });
 
     describe('first touch', () => {

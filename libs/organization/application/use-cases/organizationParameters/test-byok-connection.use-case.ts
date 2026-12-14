@@ -293,6 +293,22 @@ export function probeTargetForLog(baseURL?: string): string | undefined {
     }
 }
 
+/**
+ * A message for the log line, with every URL in it cut to its host. The
+ * messages shown in the form quote the URL the user typed (a suggested `/v1`,
+ * a protocol hint), and that path can carry a key.
+ */
+export function hostsOnlyForLog(text?: string): string {
+    if (!text) return '';
+    return text.replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
+        const trailing = /[.,;:)\]]+$/.exec(match)?.[0] ?? '';
+        const host = probeTargetForLog(
+            match.slice(0, match.length - trailing.length),
+        );
+        return `${host === '(invalid URL)' ? '(url)' : `(host ${host})`}${trailing}`;
+    });
+}
+
 /** The three fields a probe log line may read; nothing else leaves the input. */
 function probeFields(
     input?: TestByokInput,
@@ -368,7 +384,7 @@ export class TestByokConnectionUseCase {
                 : result;
         } catch (err) {
             this.logger.warn({
-                message: `${LLM_ERROR_TAG} BYOK connection test rejected: ${describeProbe(probeFields(input))} — ${(err as Error)?.message ?? 'invalid request'}`,
+                message: `${LLM_ERROR_TAG} BYOK connection test rejected: ${describeProbe(probeFields(input))} — ${hostsOnlyForLog((err as Error)?.message) || 'invalid request'}`,
                 context: TestByokConnectionUseCase.name,
                 metadata: { organizationId },
             });
@@ -390,14 +406,14 @@ export class TestByokConnectionUseCase {
             // drop is greppable in the logs, not just visible in the form:
             // `[LLM-SUCCESS].*warning=` sweeps exactly these.
             this.logger.log({
-                message: `${LLM_SUCCESS_TAG} BYOK connection test ok: ${where} latency=${result.latencyMs}ms${result.warning ? ` warning=${JSON.stringify(result.warning)}` : ''}`,
+                message: `${LLM_SUCCESS_TAG} BYOK connection test ok: ${where} latency=${result.latencyMs}ms${result.warning ? ` warning=${JSON.stringify(hostsOnlyForLog(result.warning))}` : ''}`,
                 context: TestByokConnectionUseCase.name,
                 metadata: { organizationId },
             });
             return;
         }
         this.logger.warn({
-            message: `${LLM_ERROR_TAG} BYOK connection test failed: ${where} code=${result.code}${result.httpStatus ? ` status=${result.httpStatus}` : ''}${result.providerMessage ? ` providerMsg=${JSON.stringify(result.providerMessage)}` : ''} — ${result.message ?? ''}`,
+            message: `${LLM_ERROR_TAG} BYOK connection test failed: ${where} code=${result.code}${result.httpStatus ? ` status=${result.httpStatus}` : ''}${result.providerMessage ? ` providerMsg=${JSON.stringify(hostsOnlyForLog(result.providerMessage))}` : ''} — ${hostsOnlyForLog(result.message)}`,
             context: TestByokConnectionUseCase.name,
             metadata: { organizationId },
         });
