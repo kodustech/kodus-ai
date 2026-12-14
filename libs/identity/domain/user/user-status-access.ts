@@ -25,3 +25,12 @@ export const INVITE_REUSABLE_USER_STATUSES: readonly STATUS[] = [
     STATUS.ACTIVE,
     STATUS.PENDING,
 ];
+
+/**
+ * Teams whose members an invitation reuses whatever the user's own status
+ * (pending_email, inactive): the member lookup goes by team, not by user.
+ */
+export const INVITE_REUSABLE_TEAM_STATUSES: readonly STATUS[] = [
+    STATUS.ACTIVE,
+    STATUS.PENDING,
+];

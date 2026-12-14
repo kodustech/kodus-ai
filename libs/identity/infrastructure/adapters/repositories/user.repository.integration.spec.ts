@@ -102,6 +102,7 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                 if (createdOrganizations.length) {
                     for (const table of [
                         'DELETE FROM team_cli_key WHERE team_id IN (SELECT uuid FROM teams WHERE organization_id = ANY($1))',
+                        'DELETE FROM team_member WHERE organization_id = ANY($1)',
                         'DELETE FROM notification_deliveries WHERE organization_id = ANY($1)',
                         'DELETE FROM cli_devices WHERE organization_id = ANY($1)',
                         'DELETE FROM teams WHERE organization_id = ANY($1)',
@@ -313,6 +314,78 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                 );
                 const { uuid: elsewhere } = await insertMixedCaseUser(
                     local,
+                    await insertOrganization(),
+                );
+
+                const found =
+                    await repository.findUsersWithEmailsInDifferentOrganizations(
+                        [local],
+                        organizationId,
+                    );
+
+                expect(found.map((user) => user.uuid)).toEqual([elsewhere]);
+            });
+
+            const addToTeam = async (
+                userId: string,
+                organizationId: string,
+                teamStatus: STATUS,
+            ) => {
+                const teamId = randomUUID();
+                await dataSource.query(
+                    'INSERT INTO teams (uuid, name, organization_id, status) VALUES ($1, $2, $3, $4)',
+                    [
+                        teamId,
+                        `user-repo-it-${teamId}`,
+                        organizationId,
+                        teamStatus,
+                    ],
+                );
+                await dataSource.query(
+                    'INSERT INTO team_member (name, user_id, organization_id, team_id) VALUES ($1, $2, $3, $4)',
+                    ['Bob', userId, organizationId, teamId],
+                );
+            };
+
+            // The invitation's member lookup goes by team, so it reuses such
+            // a user whatever the user's own status.
+            it.each([STATUS.PENDING_EMAIL, STATUS.INACTIVE])(
+                'does not report an address this organization has on a %s user of an active team',
+                async (status) => {
+                    if (!canRun) return;
+                    const local = `bob-${randomUUID()}@acme.dev`;
+                    const { organizationId, uuid } = await insertMixedCaseUser(
+                        local,
+                        undefined,
+                        status,
+                    );
+                    await addToTeam(uuid, organizationId, STATUS.ACTIVE);
+                    await insertMixedCaseUser(
+                        local.replace(/^bob/, 'Bob'),
+                        await insertOrganization(),
+                    );
+
+                    const found =
+                        await repository.findUsersWithEmailsInDifferentOrganizations(
+                            [local],
+                            organizationId,
+                        );
+
+                    expect(found).toEqual([]);
+                },
+            );
+
+            it('still reports the other organization when this one has the address only on an inactive user of an inactive team', async () => {
+                if (!canRun) return;
+                const local = `bob-${randomUUID()}@acme.dev`;
+                const { organizationId, uuid } = await insertMixedCaseUser(
+                    local,
+                    undefined,
+                    STATUS.INACTIVE,
+                );
+                await addToTeam(uuid, organizationId, STATUS.INACTIVE);
+                const { uuid: elsewhere } = await insertMixedCaseUser(
+                    local.replace(/^bob/, 'Bob'),
                     await insertOrganization(),
                 );
 

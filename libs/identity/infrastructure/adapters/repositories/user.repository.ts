@@ -13,7 +13,10 @@ import { UserModel } from './schemas/user.model';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { IUserRepository } from '@libs/identity/domain/user/contracts/user.repository.contract';
-import { INVITE_REUSABLE_USER_STATUSES } from '@libs/identity/domain/user/user-status-access';
+import {
+    INVITE_REUSABLE_TEAM_STATUSES,
+    INVITE_REUSABLE_USER_STATUSES,
+} from '@libs/identity/domain/user/user-status-access';
 import { UserEntity } from '@libs/identity/domain/user/entities/user.entity';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { mapSimpleModelToEntity } from '@libs/core/infrastructure/repositories/mappers';
@@ -143,9 +146,11 @@ export class UserDatabaseRepository implements IUserRepository {
         // account "bob@x" already has. An address one of this organization's
         // own users has (in any case) is that user's, even when a case
         // variant also exists elsewhere: older versions let both be created.
-        // Only a user the invitation will reuse counts
-        // (findInOrganizationByEmailIgnoringCase, same statuses); for any
-        // other, the invitation would register the address again.
+        // Only a user the invitation will reuse counts: one on a team it
+        // looks members up by (INVITE_REUSABLE_TEAM_STATUSES, whatever the
+        // user's status), or one its own lookup finds
+        // (findInOrganizationByEmailIgnoringCase, INVITE_REUSABLE_USER_STATUSES).
+        // For any other, the invitation would register the address again.
         const queryBuilder = this.userRepository.createQueryBuilder('user');
         queryBuilder
             .where('LOWER(user.email) IN (:...emails)', {
@@ -158,10 +163,22 @@ export class UserDatabaseRepository implements IUserRepository {
                 `NOT EXISTS (
                     SELECT 1 FROM users same_org
                      WHERE same_org.organization_id = :organizationId
-                       AND same_org.status IN (:...reusableStatuses)
                        AND LOWER(same_org.email) = LOWER(user.email)
+                       AND (
+                            same_org.status IN (:...reusableUserStatuses)
+                            OR EXISTS (
+                                SELECT 1 FROM team_member tm
+                                  JOIN teams t ON t.uuid = tm.team_id
+                                 WHERE tm.user_id = same_org.uuid
+                                   AND tm.organization_id = :organizationId
+                                   AND t.status IN (:...reusableTeamStatuses)
+                            )
+                       )
                 )`,
-                { reusableStatuses: [...INVITE_REUSABLE_USER_STATUSES] },
+                {
+                    reusableUserStatuses: [...INVITE_REUSABLE_USER_STATUSES],
+                    reusableTeamStatuses: [...INVITE_REUSABLE_TEAM_STATUSES],
+                },
             );
 
         const users = await queryBuilder.getMany();

@@ -29,7 +29,10 @@ import { NotificationService } from '@libs/notifications/application/notificatio
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
 import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
-import { INVITE_REUSABLE_USER_STATUSES } from '@libs/identity/domain/user/user-status-access';
+import {
+    INVITE_REUSABLE_TEAM_STATUSES,
+    INVITE_REUSABLE_USER_STATUSES,
+} from '@libs/identity/domain/user/user-status-access';
 
 @Injectable()
 export class TeamMemberService implements ITeamMemberService {
@@ -405,9 +408,11 @@ export class TeamMemberService implements ITeamMemberService {
             delete member.userId;
         }
 
+        // Same teams the other-organization check counts as this
+        // organization's (findUsersWithEmailsInDifferentOrganizations).
         const membersOfOrganization = await this.findManyByOrganizationId(
             organizationAndTeamData.organizationId,
-            [STATUS.ACTIVE, STATUS.PENDING],
+            [...INVITE_REUSABLE_TEAM_STATUSES],
         );
 
         if (!membersOfOrganization) {
