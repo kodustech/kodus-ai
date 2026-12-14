@@ -51,8 +51,14 @@ export const DISPOSABLE_EMAIL_MESSAGE =
     'Disposable email addresses cannot be used to sign up. Use your work or personal email.';
 
 export interface SignUpOptions {
-    /** The caller proved the person owns `email` (SSO, an OAuth provider). */
+    /** SSO: the company IdP attests the person and the address. */
     preVerified?: boolean;
+    /**
+     * The caller proved the person owns `email` (an OAuth provider that
+     * verified it). Records the proof; unlike `preVerified`, it exempts the
+     * address from no sign-up rule.
+     */
+    emailProven?: boolean;
     /**
      * Existing organization the account joins. Only for callers that already
      * proved membership (SSO); the public signup body cannot carry it.
@@ -134,8 +140,10 @@ export class SignUpUseCase implements IUseCase {
                 });
             }
 
+            const emailProven =
+                !!options?.preVerified || !!options?.emailProven;
             const status =
-                options?.preVerified || !environment.API_CLOUD_MODE
+                emailProven || !environment.API_CLOUD_MODE
                     ? STATUS.ACTIVE
                     : STATUS.PENDING;
             const user: Omit<IUser, 'uuid'> = {
@@ -143,7 +151,7 @@ export class SignUpUseCase implements IUseCase {
                 password,
                 role: Role.CONTRIBUTOR,
                 status,
-                emailVerifiedAt: options?.preVerified ? new Date() : null,
+                emailVerifiedAt: emailProven ? new Date() : null,
                 organization: {
                     name: generateRandomOrgName(name),
                 },

@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
+import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 
 import { OAuthLoginUseCase } from './oauth-login.use-case';
 
@@ -23,7 +24,7 @@ describe('OAuthLoginUseCase — provider token gating', () => {
         };
         const signUpUseCase = { execute: jest.fn() };
         const telemetry = { userLoggedIn: jest.fn() };
-        const usersService = { update: jest.fn() };
+        const usersService = { update: jest.fn().mockResolvedValue({}) };
         const useCase = new OAuthLoginUseCase(
             authService as any,
             signUpUseCase as any,
@@ -266,19 +267,59 @@ describe('OAuthLoginUseCase — provider token gating', () => {
 
                 expect(signUpUseCase.execute).toHaveBeenCalledWith(
                     expect.anything(),
-                    { preVerified: emailVerified },
+                    { emailProven: emailVerified },
                 );
             },
         );
 
-        it('records the proof on an existing account that lacked it', async () => {
+        it.each([
+            [STATUS.ACTIVE, STATUS.ACTIVE],
+            [STATUS.PENDING, STATUS.ACTIVE],
+            [STATUS.PENDING_EMAIL, STATUS.ACTIVE],
+            [STATUS.INACTIVE, STATUS.INACTIVE],
+        ])(
+            'records the proof on an existing %s account, which signs in as %s',
+            async (status, signedInAs) => {
+                const { useCase, authService, usersService } = makeDeps();
+                authService.verifyOAuthProviderEmail.mockResolvedValue({
+                    email: 'known@example.com',
+                    emailVerified: true,
+                });
+                authService.validateUser.mockResolvedValue({
+                    uuid: 'u1',
+                    status,
+                    organization: { uuid: 'o1' },
+                    emailVerifiedAt: null,
+                });
+                loginOk(authService);
+
+                await useCase.execute(
+                    'Known',
+                    'known@example.com',
+                    'valid_token',
+                    AuthProvider.GITHUB,
+                );
+
+                expect(usersService.update).toHaveBeenCalledWith(
+                    { uuid: 'u1', status },
+                    { status: signedInAs, emailVerifiedAt: expect.any(Date) },
+                );
+                expect(authService.login.mock.calls[0][0].status).toBe(
+                    signedInAs,
+                );
+            },
+        );
+
+        it('keeps the session status when the proof was not written', async () => {
             const { useCase, authService, usersService } = makeDeps();
+            usersService.update.mockResolvedValue(undefined);
             authService.verifyOAuthProviderEmail.mockResolvedValue({
                 email: 'known@example.com',
                 emailVerified: true,
             });
             authService.validateUser.mockResolvedValue({
                 uuid: 'u1',
+                status: STATUS.PENDING_EMAIL,
                 organization: { uuid: 'o1' },
                 emailVerifiedAt: null,
             });
@@ -291,9 +332,8 @@ describe('OAuthLoginUseCase — provider token gating', () => {
                 AuthProvider.GITHUB,
             );
 
-            expect(usersService.update).toHaveBeenCalledWith(
-                { uuid: 'u1' },
-                { emailVerifiedAt: expect.any(Date) },
+            expect(authService.login.mock.calls[0][0].status).toBe(
+                STATUS.PENDING_EMAIL,
             );
         });
 

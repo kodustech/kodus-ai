@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
+import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import {
     AUTH_SERVICE_TOKEN,
@@ -66,13 +67,27 @@ export class OAuthLoginUseCase implements IUseCase {
                             .slice(0, 32),
                         firstTouch,
                     },
-                    { preVerified: verified.emailVerified },
+                    { emailProven: verified.emailVerified },
                 );
             } else if (verified.emailVerified && !user.emailVerifiedAt) {
-                await this.usersService.update(
-                    { uuid: user.uuid },
-                    { emailVerifiedAt: new Date() },
+                // The provider proved the address: an account waiting on that
+                // proof is let in. A switched-off account stays off.
+                const awaiting =
+                    user.status === STATUS.PENDING ||
+                    user.status === STATUS.PENDING_EMAIL;
+                const proof = {
+                    status: awaiting ? STATUS.ACTIVE : user.status,
+                    emailVerifiedAt: new Date(),
+                };
+                const updated = await this.usersService.update(
+                    { uuid: user.uuid, status: user.status },
+                    proof,
                 );
+                // The session is issued from this object: it carries the new
+                // status only when the write landed.
+                if (updated) {
+                    user = { ...user, ...proof };
+                }
             }
 
             const { accessToken, refreshToken } = await this.authService.login(

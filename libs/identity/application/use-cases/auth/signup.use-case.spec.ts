@@ -354,6 +354,19 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
             );
         });
 
+        it('cloud refuses it even when an OAuth provider verified the address', async () => {
+            const { deps, run } = await signUp(true, 'a@mailinator.com', {
+                emailProven: true,
+            });
+
+            const err = await run.catch((e) => e);
+            expect(err.getResponse()).toEqual({
+                message: DISPOSABLE_EMAIL_MESSAGE,
+                error_key: DISPOSABLE_EMAIL_ERROR_KEY,
+            });
+            expect(deps.usersService.register).not.toHaveBeenCalled();
+        });
+
         it('cloud SSO (IdP-attested) is not checked', async () => {
             const { deps, run } = await signUp(true, 'a@mailinator.com', {
                 preVerified: true,
@@ -398,6 +411,12 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
     });
 
     describe('email proof', () => {
+        it('records the proof, without the SSO exemptions, for an OAuth-proven email', async () => {
+            const registered = await runWith(true, { emailProven: true });
+            expect(registered.emailVerifiedAt).toBeInstanceOf(Date);
+            expect(registered.status).toBe(STATUS.ACTIVE);
+        });
+
         it('records the proof only for a caller that vouches for the email', async () => {
             expect(
                 (await runWith(false, { preVerified: true })).emailVerifiedAt,
@@ -451,6 +470,12 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
             await selfSignUp(deps);
 
             expect(deps.usersService.register).toHaveBeenCalledTimes(1);
+            expect(
+                deps.organizationService.createOrganizationWithTenant,
+            ).toHaveBeenCalledTimes(1);
+            expect(deps.usersService.register.mock.calls[0][0].role).toBe(
+                Role.OWNER,
+            );
         });
 
         it('still provisions SSO accounts into their organization', async () => {
