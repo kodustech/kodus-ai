@@ -171,6 +171,12 @@ export class RecipeBuildFileDto {
 }
 
 export class UpdateEnvironmentRecipeDto {
+    @IsOptional()
+    @Type(() => Object) // Do not convert the string "false" to true.
+    @IsBoolean()
+    @ApiPropertyOptional({ description: 'Use .kodus/workspace.yaml at the primary default branch commit for each setup, retaining the supplied build files. False switches back to the supplied YAML.' })
+    followDefaultBranch?: boolean;
+
     @IsString()
     @IsNotEmpty()
     @MaxLength(65_536)
@@ -182,7 +188,7 @@ export class UpdateEnvironmentRecipeDto {
     @ArrayMaxSize(20)
     @ValidateNested({ each: true })
     @Type(() => RecipeBuildFileDto)
-    @ApiPropertyOptional({ description: 'Optional auxiliary .kodus/ build files.', type: [RecipeBuildFileDto] })
+    @ApiPropertyOptional({ description: 'Omit to keep the saved .kodus/ build files. Send an array to replace them or [] to remove them.', type: [RecipeBuildFileDto] })
     files?: RecipeBuildFileDto[];
 
     @IsOptional()

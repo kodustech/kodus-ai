@@ -1,11 +1,13 @@
+import { RUNTIME_RECIPE_MAX_BYTES } from '@libs/runtime/contracts/runtime-commands';
 import { runtimePushOutboxMessage, type RuntimeDefaultBranchPushObserved } from '@libs/runtime/run';
 
+import { RuntimeSetupRequester } from '../application/runtime-setup-requester.service';
 import { RuntimeDefaultBranchPushSetup } from '../application/default-branch-push-setup.service';
 import { RuntimeEnvironmentMembers } from '../application/environment-members.service';
 import { DEFAULT_PUSH_SETUP_DAILY_LIMIT, PUSH_SETUP_STALE_MS } from '../domain/push-setup';
-import type { DefaultBranchHead, ProductEnvironment } from '../domain/ports';
+import type { DefaultBranchHead, ProductEnvironment, RuntimeGitPort } from '../domain/ports';
 import { InMemoryPushSetupLedger } from '../testing';
-import { NOW, ORG, REPO, runtimeReleaseGate, SHA, TEAM } from './fixtures';
+import { FakeOutbox, clock, config, NOW, ORG, REPO, runtimeReleaseGate, SHA, TEAM } from './fixtures';
 
 const NEW_SHA = 'c'.repeat(40);
 const THIRD_SHA = 'd'.repeat(40);
@@ -75,6 +77,36 @@ function setup(opts: { env?: ProductEnvironment | null; head?: DefaultBranchHead
 const outcomes = async (svc: RuntimeDefaultBranchPushSetup, p = push()) => (await svc.onPush(p)).map((o) => (o.action === 'skipped' ? o.reason : o.action));
 
 describe('a push to an environment default branch sets it up again', () => {
+    it('reads only the trusted main YAML after a merge, keeps the managed files and ignores unrelated branches', async () => {
+        const files = [{ path: '.kodus/compose.yml', content: 'services: {}\n' }];
+        const tracked = env({ submittedRecipe: { content: 'version: 1\n# old', files, keyId: 'user', submittedAt: NOW.toISOString(), followDefaultBranch: true } });
+        const store = { get: async () => tracked, findByRepository: async () => tracked, markSetupRequested: jest.fn() };
+        const yaml = 'version: 1\n# merged\n';
+        const git = {
+            getDefaultBranchHead: async () => ({ status: 'ok' as const, branch: 'main', sha: NEW_SHA }),
+            readFileAtCommit: jest.fn(async () => yaml),
+        };
+        const outbox = new FakeOutbox();
+        const requester = new RuntimeSetupRequester(store as any, git as unknown as RuntimeGitPort, { issue: async () => 'fixture' }, outbox as any, clock, config());
+        const service = new RuntimeDefaultBranchPushSetup(
+            new InMemoryPushSetupLedger(), store, RuntimeEnvironmentMembers.primaryOnly(store), git,
+            { get: async () => record() }, requester, runtimeReleaseGate(true), { dailyLimit: 2 }, clock,
+        );
+        expect(await outcomes(service, push({ branch: 'feature' }))).toEqual(['not_default_branch']);
+        expect(git.readFileAtCommit).not.toHaveBeenCalled();
+        expect(await outcomes(service, push({ headSha: THIRD_SHA }))).toEqual(['requested']);
+        expect(git.readFileAtCommit).toHaveBeenCalledTimes(1);
+        expect(git.readFileAtCommit).toHaveBeenCalledWith({
+            organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop',
+            path: '.kodus/workspace.yaml', sha: NEW_SHA, maxBytes: RUNTIME_RECIPE_MAX_BYTES,
+        });
+        expect(outbox.rows).toHaveLength(1);
+        expect(outbox.rows[0].payload.payload).toMatchObject({
+            ref: { sha: NEW_SHA },
+            recipe: { sha: NEW_SHA, content: yaml, files, origin: 'submitted' },
+        });
+    });
+
     it('a push to the default branch of a repository in an environment requests one setup, at the commit the Git API reports', async () => {
         const t = setup();
         expect(await outcomes(t.svc)).toEqual(['requested']);

@@ -46,6 +46,9 @@ export interface RuntimeEnvironmentView {
      * Absent when Kody infers/authors the recipe automatically.
      */
     recipe?: {
+        followDefaultBranch?: boolean;
+        /** A tracked recipe has no setup snapshot yet. The empty string is not saved YAML. */
+        contentUnavailable?: boolean;
         content: string;
         files?: Array<{ path: string; content: string }>;
         updatedAt?: string;

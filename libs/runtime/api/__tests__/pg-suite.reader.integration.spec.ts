@@ -65,6 +65,9 @@ const at = (day: number, hour = 10) => new Date(Date.UTC(2026, 10, day, hour));
                  VALUES ('sr-1', 'shard', 'a.cy.ts', 'org-a', 0, 'failed', 4000, 'sig', '[{"title":"t","status":"failed","attempts":[{"status":"failed","ms":10,"error":"boom"}]}]', '[{"name":"trace.zip","key":"k","contentType":"application/zip","bytes":9}]'),
                         ('sr-1', 'rerun_main', 'a.cy.ts', 'org-a', 63, 'passed', 100, NULL, '[]', NULL)`,
             );
+            expect(await reader.exists('org-a', 'sr-1')).toBe(true);
+            expect(await reader.exists('org-b', 'sr-1')).toBe(false);
+            expect(await reader.exists('org-a', 'nope')).toBe(false);
             const got = await reader.get('org-a', 'sr-1');
             expect(got?.run).toMatchObject({ suiteRunId: 'sr-1', environmentId: 'env-1', mode: 'ci', state: 'failed', prNumber: 7, mainSha: SHA, baselineSha: SHA, baseDrift: 2, firstPassMs: 660_000, rerunMs: 180_000 });
             expect(got?.run.selection).toEqual({ mode: 'selected', selected: 1, total: 3, reachedBy: { 'src/x.ts': ['a.cy.ts'] } });

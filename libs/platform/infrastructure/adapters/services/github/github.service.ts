@@ -5828,6 +5828,7 @@ export class GithubService
             owner: this.ownerOf(repository, githubAuthDetail),
             repo: repository?.name,
             pull_number: prNumber,
+            per_page: 100,
         });
 
         const result = files.map((file) => ({
@@ -9918,10 +9919,31 @@ This is an experimental feature that generates committable changes. Review the d
                 `${params.path} is ${data.size} bytes, more than ${params.maxBytes}`,
             );
         }
-        const text = Buffer.from(
+        // The Contents API omits the bytes of large files. Use the immutable
+        // blob identified by that response, even if a branch moved meanwhile.
+        const size = data.size;
+        if (data.encoding === 'none') {
+            if (!data.sha || !Number.isSafeInteger(size) || size < 0) {
+                throw new Error(`Incomplete GitHub metadata for ${params.path}`);
+            }
+            const { data: blob } = await octokit.rest.git.getBlob({
+                owner,
+                repo: params.repository.name,
+                file_sha: data.sha,
+            });
+            if (blob.sha !== data.sha || blob.encoding !== 'base64') {
+                throw new Error(`Incomplete GitHub blob for ${params.path}`);
+            }
+            data = blob;
+        }
+        const bytes = Buffer.from(
             String(data.content ?? ''),
             data.encoding === 'base64' ? 'base64' : 'utf8',
-        ).toString('utf8');
+        );
+        if (typeof size === 'number' && bytes.length !== size) {
+            throw new Error(`Incomplete GitHub content for ${params.path}`);
+        }
+        const text = bytes.toString('utf8');
         if (Buffer.byteLength(text) > params.maxBytes) {
             throw new Error(
                 `${params.path} is larger than ${params.maxBytes} bytes`,

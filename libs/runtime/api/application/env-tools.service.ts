@@ -684,13 +684,16 @@ export class RuntimeEnvToolsService {
 
     /**
      * env_recipe_submit: keeps the recipe a developer's agent wrote for the environment and asks for a setup that boots it
-     * from zero. It boots while the default branch has no recipe (a committed one always wins), like a recipe Kody writes,
+     * from zero. The product setup requester uses the saved bundle until it is changed or removed,
      * and the Runtime page offers the PR that commits it once it booted twice. Never repaired by Kody: the agent reads
      * env_status and env_blockers and sends another.
      */
     async submitRecipe(p: EnvKeyPrincipal, input: EnvTarget & { recipe?: unknown; files?: unknown }): Promise<EnvRecipeSubmitResult> {
         this.require(p, TEAM_CLI_KEY_CAPABILITIES.ENV_FIX);
         const target = await this.recipeTarget(p, input);
+        if ('env' in target && target.env.submittedRecipe?.followDefaultBranch) {
+            throw new BadRequestException({ code: 'recipe_refused', message: 'This environment follows the default branch. Edit .kodus/workspace.yaml there.' });
+        }
         const checked = this.recipeProblems(input);
         if (checked.errors.length || !checked.recipe) {
             throw new BadRequestException({ code: 'recipe_refused', message: `Kodus refused the recipe: ${checked.errors.join('; ')}` });

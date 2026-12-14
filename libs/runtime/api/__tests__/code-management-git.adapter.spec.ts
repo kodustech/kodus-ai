@@ -80,6 +80,17 @@ describe('CodeManagementRuntimeGitAdapter: facts from the Git API (ADR-057)', ()
         expect(await person.getPullRequestHead(input)).not.toHaveProperty('authorIsBot');
     });
 
+    it('passes both refs to the diff cache only when the caller knows the base', async () => {
+        const getFilesByPullRequestId = jest.fn().mockResolvedValue([]);
+        const adapter = new CodeManagementRuntimeGitAdapter({ getFilesByPullRequestId } as any);
+        const headSha = 'a'.repeat(40);
+        const baseSha = 'b'.repeat(40);
+        await adapter.getPullRequestDiff({ ...input, headSha, baseSha });
+        await adapter.getPullRequestDiff({ ...input, headSha });
+        expect(getFilesByPullRequestId.mock.calls[0][0]).toMatchObject({ headSha, baseSha });
+        expect(getFilesByPullRequestId.mock.calls[1][0]).not.toHaveProperty('baseSha');
+    });
+
     it('says when the diff was cut (too many files or a patch too big), never hides it', async () => {
         const many = Array.from({ length: 501 }, (_, i) => ({ filename: `src/f${i}.md`, patch: '@@' }));
         const adapter = new CodeManagementRuntimeGitAdapter({ getFilesByPullRequestId: async () => many } as any);
@@ -202,12 +213,16 @@ describe('CodeManagementRuntimeGitAdapter: open pull requests (the lost-webhook 
             },
         };
         const adapter = new CodeManagementRuntimeGitAdapter(codeManagement as any);
-        const listed = await adapter.listOpenPullRequests({ organizationId: 'o', teamId: 't', repositoryId: '42', repositoryName: 'acme/shop' });
+        const listed = await adapter.listOpenPullRequests({ organizationId: 'o', teamId: 't', integrationId: 'installation-a', repositoryId: '42', repositoryName: 'acme/shop' });
         expect(listed).toEqual([
             { number: 7, headSha: 'a'.repeat(40), draft: false, updatedAt: '2026-11-13T10:00:00.000Z' },
             { number: 8, headSha: 'b'.repeat(40), draft: true },
         ]);
-        expect(asked[0]).toMatchObject({ organizationAndTeamData: { organizationId: 'o', teamId: 't' }, repository: { id: '42', name: 'acme/shop' }, filters: { state: PullRequestState.OPENED } });
+        expect(asked).toStrictEqual([{
+            organizationAndTeamData: { organizationId: 'o', teamId: 't', integrationId: 'installation-a' },
+            repository: { id: '42', name: 'acme/shop' },
+            filters: { state: PullRequestState.OPENED },
+        }]);
     });
 });
 

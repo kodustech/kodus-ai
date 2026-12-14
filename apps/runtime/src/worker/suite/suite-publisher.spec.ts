@@ -1,5 +1,5 @@
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
-import type { RuntimeSuitePublishRequested } from '@libs/runtime/run';
+import { RuntimeSuitePublishRequestedSchema, suitePublishKey, type RuntimeSuitePublishRequested } from '@libs/runtime/run';
 
 import { InMemorySuiteRuns } from './testing';
 import { SuitePublisher } from './suite-publisher';
@@ -13,19 +13,60 @@ const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
 const cmd = (over: Partial<RuntimeSuiteRequested> = {}): RuntimeSuiteRequested => ({ suiteRunId: ID, organizationId: ORG, environmentId: 'env-1', repositoryId: 'repo-1', mode: 'ci', prNumber: 7, prSha: B, mergeBase: A, mainSha: A, requestedAt: '2026-11-23T12:00:00.000Z', key: ID, ...over });
 
-async function world(over: { classification?: any; results?: any[]; state?: any; selection?: any; mode?: 'run' | 'ci' | 'shadow' } = {}) {
+async function world(over: { running?: boolean; classification?: any; results?: any[]; state?: any; selection?: any; mode?: 'run' | 'ci' | 'shadow' } = {}) {
     const runs = new InMemorySuiteRuns();
     const sent: RuntimeSuitePublishRequested[] = [];
     const publisher = new SuitePublisher(runs, { request: async (m) => void sent.push(m) });
     await runs.create({ suiteRunId: ID, organizationId: ORG, environmentId: 'env-1', repositoryId: 'repo-1', mode: over.mode ?? 'ci', prNumber: 7, prSha: B, mergeBase: A, mainSha: A, requestedAt: new Date('2026-11-23T12:00:00.000Z'), ...(over.selection ? { selection: over.selection } : {}) });
     if (over.results) await runs.recordResults(ORG, ID, { phase: 'shard', shard: 0 }, over.results);
-    await runs.finish(ORG, ID, over.state ?? 'failed', new Date('2026-11-23T12:20:00.000Z'), { ...(over.classification ? { classification: over.classification } : {}), baselineSha: A, baseDrift: 2 });
+    if (over.running) await runs.markRunning(ORG, ID);
+    else await runs.finish(ORG, ID, over.state ?? 'failed', new Date('2026-11-23T12:20:00.000Z'), { ...(over.classification ? { classification: over.classification } : {}), baselineSha: A, baseDrift: 2 });
     return { runs, sent, publisher };
 }
 const failing = { spec: 'a.cy.ts', status: 'failed' as const, durationMs: 5, tests: [{ title: 'works', status: 'failed', attempts: [{ status: 'failed', ms: 5, error: 'boom\n    at Context.eval (a.cy.ts:9:3)' }] }] };
 const classification = { tests: [{ spec: 'a.cy.ts', title: 'works', class: 'regression', blocks: true, finding: true, baseDrift: 2 }], massFailure: false, requestTemplateBuild: false };
 
 describe('publishing the suite check', () => {
+    it('uses one stable final key for a complete red CI pass and its replay while diagnosis runs', async () => {
+        const w = await world({ running: true, results: [failing] });
+        for (let i = 0; i < 2; i++) expect(await w.publisher.testsFailed(cmd(), ['a.cy.ts'], new Set())).toBe(true);
+        for (const m of w.sent) {
+            expect(RuntimeSuitePublishRequestedSchema.parse(m)).toMatchObject({
+                key: suitePublishKey(ID, 'final'),
+                check: { status: 'completed', conclusion: 'failure' },
+                report: { state: 'failed', totals: { failed: 1, notRun: 0 } },
+            });
+        }
+        expect(w.sent).toHaveLength(2);
+        expect((await w.runs.get(ORG, ID))?.state).toBe('running');
+    });
+
+    it('requires a stored failure outside quarantine and still checks the complete plan', async () => {
+        const held = new Set(['a.cy.ts']);
+        const w = await world({ running: true, results: [failing] });
+        expect(await w.publisher.testsFailed(cmd(), ['a.cy.ts'], held)).toBe(false);
+        expect(w.sent).toEqual([]);
+        const mixed = await world({ running: true, results: [failing, { ...failing, spec: 'active.cy.ts' }] });
+        expect(await mixed.publisher.testsFailed(cmd(), ['active.cy.ts'], held)).toBe(false);
+        expect(mixed.sent).toEqual([]);
+        expect(await mixed.publisher.testsFailed(cmd(), ['a.cy.ts', 'active.cy.ts'], held)).toBe(true);
+        expect(mixed.sent.map(m => m.check)).toEqual([{ status: 'completed', conclusion: 'failure' }]);
+    });
+
+    it('never closes early with missing, duplicate, invalid or unrelated evidence', async () => {
+        const w = await world({ running: true, results: [failing] });
+        for (const paths of [[], ['a.cy.ts', 'b.cy.ts'], ['a.cy.ts', 'a.cy.ts'], ['b.cy.ts']]) {
+            expect(await w.publisher.testsFailed(cmd(), paths, new Set())).toBe(false);
+        }
+        expect(await w.publisher.testsFailed(cmd({ mode: 'shadow' }), ['a.cy.ts'], new Set())).toBe(false);
+        expect(w.sent).toEqual([]);
+        for (const status of ['passed', 'failed', 'infra', 'not_run']) {
+            const invalid = await world({ running: true, results: [{ ...failing, status, tests: [] }] });
+            expect(await invalid.publisher.testsFailed(cmd(), ['a.cy.ts'], new Set())).toBe(false);
+            expect(invalid.sent).toEqual([]);
+        }
+    });
+
     it('a shadow run (the whole suite in the background, D14) never publishes: not when it starts, ends or is cancelled', async () => {
         const w = await world({ mode: 'shadow', results: [failing], classification });
         await w.publisher.started(cmd({ mode: 'shadow' }));

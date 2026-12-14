@@ -5,6 +5,14 @@ import { signUploadGrant } from '@libs/runtime/contracts/evidence';
 import { UploadGrantSchema } from '@libs/runtime/protocol/messages';
 
 describe('runtime config', () => {
+    it('enables short Cypress batches only when explicitly requested', () => {
+        const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
+        expect(loadWorkerConfig(base).suiteShortCypressBatches).toBe(false);
+        expect(loadWorkerConfig({ ...base, RUNTIME_SUITE_SHORT_CYPRESS_BATCHES: '0' }).suiteShortCypressBatches).toBe(false);
+        expect(loadWorkerConfig({ ...base, RUNTIME_SUITE_SHORT_CYPRESS_BATCHES: '1' }).suiteShortCypressBatches).toBe(true);
+        expect(() => loadWorkerConfig({ ...base, RUNTIME_SUITE_SHORT_CYPRESS_BATCHES: '2' })).toThrow('RUNTIME_SUITE_SHORT_CYPRESS_BATCHES must be 0 or 1');
+    });
+
     it.each([
         'http://host.orb.internal:3420/',
         'http://169.254.169.254/',

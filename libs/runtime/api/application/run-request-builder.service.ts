@@ -192,7 +192,7 @@ export class RuntimeRunRequestBuilder {
             throw new EnvironmentNotPreparedException();
         }
         const members = await this.membersOf(env, own.repositoryId);
-        const diff = input.diff ?? (await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber, headSha: head.headSha }));
+        const diff = input.diff ?? (await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber, headSha: head.headSha, baseSha: head.baseSha }));
         const now = this.now();
         const maxTokens = this.maxTokensFor(head.fork);
         // Every commit is pinned before any token is minted: a repository Kodus cannot read stops the Run with nothing issued.

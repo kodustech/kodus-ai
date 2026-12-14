@@ -139,6 +139,8 @@ export interface StoredSuiteSavings {
 
 /** Reads the suite tables of the Runtime Postgres; every read names the organization. */
 export interface RuntimeSuiteReader {
+    /** Any state counts, including a cancelled run. Never load test reports during reconciliation. */
+    exists(organizationId: string, suiteRunId: string): Promise<boolean>;
     /** A suite run with its plan and its stored results; null for an id the organization does not hold. */
     get(organizationId: string, suiteRunId: string): Promise<StoredSuiteRun | null>;
     /**

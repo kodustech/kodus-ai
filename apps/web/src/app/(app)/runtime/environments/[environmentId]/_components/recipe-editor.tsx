@@ -25,20 +25,26 @@ export const EnvironmentRecipeEditor = ({
     env: RuntimeEnvironment;
     canEdit: boolean;
 }) => {
+    const followsBranch = env.recipe?.followDefaultBranch === true;
     const savedContent =
         env.recipe?.content ?? env.setup?.recipe?.content ?? "";
     const [draft, setDraft] = useState(savedContent);
     const update = useUpdateEnvironmentRecipe();
 
     const dirty = draft !== savedContent;
-    const canSave = canEdit && draft.trim().length > 0 && dirty;
+    const canSave =
+        canEdit && !followsBranch && draft.trim().length > 0 && dirty;
 
-    const sourceLabel = env.recipe
-        ? "Stored in Kodus"
-        : env.setup?.recipe?.origin === "authored" ||
-            env.setup?.recipe?.origin === "inferred"
-          ? "Saved from last setup · edit and save to customize"
-          : "No recipe saved yet — paste your recipe YAML below or push it with Kodus CLI.";
+    const sourceLabel = env.recipe?.contentUnavailable
+        ? "Recipe unavailable until setup reads .kodus/workspace.yaml from the default branch"
+        : followsBranch
+          ? "Last setup · edit .kodus/workspace.yaml on the default branch"
+          : env.recipe
+            ? "Stored in Kodus"
+            : env.setup?.recipe?.origin === "authored" ||
+                env.setup?.recipe?.origin === "inferred"
+              ? "Saved from last setup · edit and save to customize"
+              : "No recipe saved yet. Paste your recipe YAML below or submit it with Kodus CLI.";
 
     const save = () => {
         if (!canSave || update.isPending) return;
@@ -73,9 +79,13 @@ export const EnvironmentRecipeEditor = ({
         <RuntimeSection
             id="recipe"
             title="Recipe"
-            description="Stored directly in Kodus. Defines how this environment builds, starts services, and checks health."
+            description={
+                followsBranch
+                    ? "Each setup reads the YAML from the default branch and uses the build files saved in Kodus."
+                    : "Stored directly in Kodus. Defines how this environment builds, starts services, and checks health."
+            }
             aside={
-                canEdit ? (
+                canEdit && !followsBranch ? (
                     <Button
                         type="button"
                         size="md"
@@ -101,10 +111,14 @@ export const EnvironmentRecipeEditor = ({
             </div>
             <textarea
                 aria-label="Environment recipe YAML"
-                value={draft}
+                value={followsBranch ? savedContent : draft}
                 onChange={(e) => setDraft(e.target.value)}
-                disabled={!canEdit || update.isPending}
-                placeholder={RECIPE_PLACEHOLDER}
+                disabled={!canEdit || followsBranch || update.isPending}
+                placeholder={
+                    env.recipe?.contentUnavailable
+                        ? undefined
+                        : RECIPE_PLACEHOLDER
+                }
                 rows={12}
                 spellCheck={false}
                 className="border-card-lv3 bg-card-lv1 text-text-primary placeholder:text-text-placeholder focus:ring-ring w-full rounded-lg border p-3.5 font-mono text-xs leading-relaxed focus:ring-2 focus:outline-none disabled:opacity-60"

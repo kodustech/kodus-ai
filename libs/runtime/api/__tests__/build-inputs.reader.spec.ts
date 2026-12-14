@@ -13,6 +13,34 @@ const gitOf = (files: Record<string, string>, over: Record<string, unknown> = {}
 const BASE = { 'package.json': '{"name":"shop","version":"1.0.0"}', 'pnpm-lock.yaml': 'lock: 1', Dockerfile: 'FROM node:22', 'docker-compose.yml': 'services: {}', 'src/app.ts': 'export {}' };
 
 describe('reading the build inputs digest of a commit (setup request)', () => {
+    it('batches manifests at the exact SHA and refuses an incomplete answer', async () => {
+        const files = Object.fromEntries(Array.from({ length: 159 }, (_, i) => [`p${i}/package.json`, '{}']));
+        const readFilesAtCommit = jest.fn(async ({ paths }: { paths: string[] }) => new Map(paths.map((p) => [p, files[p]])));
+        const listFileSizesAtCommit = async () => Object.keys(files).map((path) => ({ path, size: 2 }));
+        const expected = await readBuildInputsDigest(gitOf(files), target, RECIPE);
+        expect(expected).toBeDefined();
+        expect(await readBuildInputsDigest(gitOf(files, { readFilesAtCommit, listFileSizesAtCommit }), target, RECIPE)).toEqual(expected);
+        expect(readFilesAtCommit).toHaveBeenCalledTimes(4);
+        for (const [args] of readFilesAtCommit.mock.calls) {
+            expect(args).toMatchObject({ sha: target.sha });
+            expect(args.paths.length).toBeLessThanOrEqual(50);
+        }
+        readFilesAtCommit.mockResolvedValueOnce(new Map());
+        expect(await readBuildInputsDigest(gitOf(files, { readFilesAtCommit, listFileSizesAtCommit }), target, RECIPE)).toBeUndefined();
+    });
+
+    it('bounds unknown or large files and declines oversized inputs before downloading', async () => {
+        const files = Object.fromEntries(Array.from({ length: 13 }, (_, i) => [`p${i}/yarn.lock`, 'lock']));
+        const readFilesAtCommit = jest.fn(async ({ paths }: { paths: string[] }) => new Map(paths.map((p) => [p, files[p]])));
+        const git = gitOf(files, { readFilesAtCommit });
+        await readBuildInputsDigest(git, target, RECIPE);
+        expect(readFilesAtCommit.mock.calls.map(([q]) => q.paths.length)).toEqual([6, 6, 1]);
+        readFilesAtCommit.mockClear();
+        git.listFileSizesAtCommit = async () => [{ path: 'yarn.lock', size: 9 * 1024 * 1024 }];
+        expect(await readBuildInputsDigest(git, target, RECIPE)).toBeUndefined();
+        expect(readFilesAtCommit).not.toHaveBeenCalled();
+    });
+
     it('is the same for two commits that differ only in app source', async () => {
         const a = await readBuildInputsDigest(gitOf(BASE), target, RECIPE);
         const b = await readBuildInputsDigest(gitOf({ ...BASE, 'src/app.ts': 'export const x = 1', 'src/new.ts': '' }), target, RECIPE);

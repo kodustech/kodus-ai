@@ -43,6 +43,9 @@ function stored(over: { run?: Partial<StoredSuiteRun['run']>; results?: StoredSu
 
 class FakeSuiteReader implements RuntimeSuiteReader {
     runs: StoredSuiteRun[] = [];
+    async exists(organizationId: string, suiteRunId: string) {
+        return !!(await this.get(organizationId, suiteRunId));
+    }
     selection: StoredSelectionState = { off: false, fullPrsLeft: 0 };
     reads: string[] = [];
     async get(organizationId: string, suiteRunId: string) {

@@ -318,6 +318,7 @@
             "apps/web/src/app/(app)/runtime/environments/[environmentId]/_components/lessons.spec.tsx",
             "apps/web/src/app/(app)/runtime/environments/[environmentId]/_components/machine-size.spec.tsx",
             "apps/web/src/app/(app)/runtime/environments/[environmentId]/_components/next-step.spec.tsx",
+            "apps/web/src/app/(app)/runtime/environments/[environmentId]/_components/recipe-editor.spec.tsx",
             "apps/web/src/app/(app)/runtime/environments/[environmentId]/_components/repositories.spec.tsx",
             "apps/web/src/app/(app)/runtime/environments/[environmentId]/_components/warm-pool.spec.tsx",
             "apps/web/src/app/(app)/runtime/environments/[environmentId]/_page-component.spec.tsx",

@@ -13,6 +13,50 @@ const ENV_ID = '33333333-3333-4333-8333-333333333333';
 const KEY_ID = '44444444-4444-4444-8444-444444444444';
 
 describe('UpdateEnvironmentRecipeUseCase + RuntimeCliOrJwtGuard regressions', () => {
+    const saved = [{ path: '.kodus/compose.yml', content: 'services: {}\n' }, { path: '.kodus/Dockerfile', content: 'FROM node:24\n' }];
+    const replacement = [{ path: '.kodus/local.yml', content: 'services: {}\n' }];
+    it.each([
+        { change: 'preserves', files: undefined, expected: saved },
+        { change: 'replaces', files: replacement, expected: replacement },
+        { change: 'clears', files: [], expected: undefined },
+    ])('$change the saved build files when editing a recipe', async ({ files, expected }) => {
+        const setSubmittedRecipe = jest.fn();
+        const request = jest.fn();
+        const useCase = new UpdateEnvironmentRecipeUseCase(
+            {
+                get: async () => ({ environmentId: ENV_ID, organizationId: ORG, repositoryId: 'repo-1', submittedRecipe: { content: 'version: 1\n', files: saved } }),
+                setSubmittedRecipe,
+            } as any,
+            { ensure: async () => undefined } as any,
+            { request } as any,
+        );
+        const content = 'version: 1\n# changed\n';
+        const result = await useCase.execute({ user: { uuid: KEY_ID, organization: { uuid: ORG } } as any, environmentId: ENV_ID, content, files });
+        const stored = setSubmittedRecipe.mock.calls[0][2];
+        expect(stored.files).toEqual(expected);
+        expect(stored.content).toBe(content);
+        expect(result.recipe.files).toEqual(expected);
+        expect(request.mock.calls[0][0].submittedRecipe).toEqual(stored);
+    });
+
+    it('requires an explicit source choice to replace a tracked recipe and permits rollback', async () => {
+        const record = { environmentId: ENV_ID, organizationId: ORG, repositoryId: 'repo-1', submittedRecipe: { files: saved } };
+        const setSubmittedRecipe = jest.fn((_o, _id, value) => { record.submittedRecipe = value; });
+        const useCase = new UpdateEnvironmentRecipeUseCase(
+            { get: async () => record, setSubmittedRecipe } as any,
+            { ensure: async () => undefined } as any,
+            { request: jest.fn() } as any,
+        );
+        const input = { user: { uuid: KEY_ID, organization: { uuid: ORG } } as any, environmentId: ENV_ID, content: 'version: 1\n', rebuild: false };
+        await useCase.execute({ ...input, followDefaultBranch: true });
+        expect(record.submittedRecipe).toMatchObject({ files: saved, followDefaultBranch: true });
+        await expect(useCase.execute(input)).rejects.toThrow(/default branch/);
+        expect(setSubmittedRecipe).toHaveBeenCalledTimes(1);
+        await useCase.execute({ ...input, followDefaultBranch: false });
+        expect(record.submittedRecipe).not.toHaveProperty('followDefaultBranch');
+        expect(record.submittedRecipe.files).toEqual(saved);
+    });
+
     it('updates a DB recipe when machineSize config ceiling is configured', async () => {
         const setSubmittedRecipe = jest.fn(async () => undefined);
         const requestSetup = jest.fn(async () => undefined);

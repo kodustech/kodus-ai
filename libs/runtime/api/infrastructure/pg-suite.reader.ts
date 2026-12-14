@@ -39,6 +39,11 @@ export class PgSuiteReader implements RuntimeSuiteReader {
         private readonly reports: SqlQuery = db,
     ) {}
 
+    async exists(organizationId: string, suiteRunId: string): Promise<boolean> {
+        const result = await this.db.query('SELECT 1 FROM runtime.runtime_suite_runs WHERE organization_id = $1 AND suite_run_id = $2', [organizationId, suiteRunId]);
+        return result.rows.length !== 0;
+    }
+
     async get(organizationId: string, suiteRunId: string): Promise<StoredSuiteRun | null> {
         const runs = await this.db.query(
             `SELECT suite_run_id, organization_id, environment_id, repository_id, mode, state, pr_number, pr_sha, merge_base, main_sha, selection,

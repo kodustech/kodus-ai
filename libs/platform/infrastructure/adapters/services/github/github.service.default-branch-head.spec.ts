@@ -12,7 +12,7 @@ const organizationAndTeamData = { organizationId: 'org-1', teamId: 'team-1' };
 const repository = { id: '42', name: 'api', owner: 'acme' };
 const SHA = 'c'.repeat(40);
 
-function build(rest: Record<string, jest.Mock>): GithubService {
+function build(rest: Record<string, jest.Mock>, getBlob = jest.fn()): GithubService {
     const service = new GithubService(
         {} as any,
         {} as any,
@@ -27,7 +27,7 @@ function build(rest: Record<string, jest.Mock>): GithubService {
     } as any);
     (service as any).instanceOctokit = jest
         .fn()
-        .mockResolvedValue({ rest: { repos: rest } });
+        .mockResolvedValue({ rest: { repos: rest, git: { getBlob } } });
     return service;
 }
 
@@ -98,6 +98,39 @@ describe('GithubService.getFileContentAtRef', () => {
             ref: SHA,
             maxBytes,
         });
+
+    it('reads omitted content by blob SHA and respects the limit before fetching it', async () => {
+        const sha = 'd'.repeat(40);
+        const text = 'x'.repeat(1_048_577);
+        const getContent = jest.fn().mockResolvedValue({
+            data: { type: 'file', encoding: 'none', size: text.length, content: '', sha },
+        });
+        const getBlob = jest.fn().mockResolvedValue({
+            data: { sha, encoding: 'base64', content: Buffer.from(text).toString('base64') },
+        });
+        const service = build({ getContent }, getBlob);
+        const params = { organizationAndTeamData, repository, path: 'package-lock.json', ref: SHA };
+        await expect(service.getFileContentAtRef({ ...params, maxBytes: 1024 })).rejects.toThrow('more than');
+        expect(getBlob).not.toHaveBeenCalled();
+        const content = await service.getFileContentAtRef({ ...params, maxBytes: text.length });
+        expect(content?.length).toBe(text.length);
+        expect(content === text).toBe(true);
+        expect(getBlob).toHaveBeenCalledWith({ owner: 'acme', repo: 'api', file_sha: sha });
+    });
+
+    it('refuses incomplete blobs and accepts a genuinely empty file', async () => {
+        const sha = 'd'.repeat(40);
+        const getContent = jest.fn().mockResolvedValue({
+            data: { type: 'file', encoding: 'none', content: '', size: 4, sha },
+        });
+        const getBlob = jest.fn().mockResolvedValue({ data: { sha, encoding: 'base64', content: 'YQ==' } });
+        await expect(build({ getContent }, getBlob).getFileContentAtRef({
+            organizationAndTeamData, repository, path: 'yarn.lock', ref: SHA, maxBytes: 20,
+        })).rejects.toThrow('Incomplete');
+        await expect(read(jest.fn().mockResolvedValue({
+            data: { type: 'file', encoding: 'base64', size: 0, content: '' },
+        }))).resolves.toBe('');
+    });
 
     it('reads the file at the exact commit and decodes it', async () => {
         const getContent = jest.fn().mockResolvedValue({

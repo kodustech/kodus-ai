@@ -199,6 +199,8 @@ export interface WorkerConfig extends RuntimeConfig {
      * 3 GB image the push and pull took longer than the build they saved.
      */
     suiteSharedPrImage: boolean;
+    /** Allow additional Cypress CI shards with short queue batches when runner startup is cheap. */
+    suiteShortCypressBatches: boolean;
     /**
      * RUNTIME_WORKER_CONCURRENCY (1..global, default min(10, RUNTIME_GLOBAL_CONCURRENCY)): workflows one
      * replica runs at once on each machine-work queue (Runs, setups, suites; DBOS applies it per queue).
@@ -631,6 +633,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
         suiteMaxHosts: boundedInt(env, 'RUNTIME_SUITE_MAX_HOSTS', 20, 1, 64),
         suiteBaselineCadenceHours: boundedInt(env, 'RUNTIME_SUITE_BASELINE_CADENCE_HOURS', 24, 1, 720),
         suiteSharedPrImage: flag01(env, 'RUNTIME_SUITE_SHARED_PR_IMAGE'),
+        suiteShortCypressBatches: flag01(env, 'RUNTIME_SUITE_SHORT_CYPRESS_BATCHES'),
         workerConcurrency,
         roundSnapshots: flag01(env, 'RUNTIME_ROUND_SNAPSHOTS', '1'),
         capacityWaitMaxMs: boundedInt(env, 'RUNTIME_CAPACITY_WAIT_MAX_MS', 30 * 60_000, 0, 30 * 60_000),

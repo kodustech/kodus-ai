@@ -6,7 +6,7 @@ import { RuntimeRunRequestBuilder } from '../application/run-request-builder.ser
 import { RuntimeRunEnqueuer } from '../application/runtime-run-enqueuer.service';
 import { RuntimePullRequestTriggerUseCase } from '../application/use-cases/pull-request-trigger.use-case';
 import { RuntimeWebhookReconciler, type WebhookReconcilerMetrics } from '../application/webhook-reconciler.service';
-import type { OpenPullRequestSummary, PullRequestHead, RuntimeGitPort, RuntimeRepositorySettingsRecord } from '../domain/ports';
+import type { AutomaticRepositoryCursor, OpenPullRequestSummary, PullRequestHead, RuntimeGitPort, RuntimeRepositorySettingsRecord } from '../domain/ports';
 import { RECONCILE_MAX_ATTEMPTS, type WebhookReconcilerConfig } from '../domain/webhook-reconciler';
 import { loadWebhookReconcilerConfig } from '../infrastructure/runtime-api.config';
 import { BASE_SHA, clock, config, FakeOutbox, NOW, ORG, REPO, run, SECRET, SHA, runtimeReleaseGate, storeWith, TEAM } from './fixtures';
@@ -62,6 +62,8 @@ function replica(
         /** The team has two Git connections: a platform answers only for the repository a connection lists. */
         twoConnections?: boolean;
         stopped?: boolean | Error;
+        suiteUpdatedAt?: string;
+        recovery?: { exists: jest.Mock; onPullRequest: jest.Mock };
         triggerThrows?: number;
         forkPolicy?: 'skip' | 'require_approval' | 'run';
     } = {},
@@ -75,10 +77,11 @@ function replica(
         isOrganizationMember: async () => true,
         listOpenPullRequests: jest.fn(async () => prs),
     } as unknown as RuntimeGitPort & { listOpenPullRequests: jest.Mock; getPullRequestHead: jest.Mock };
-    const env = { environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: '', updatedAt: '', ...(opts.forkPolicy ? { forkPullRequests: opts.forkPolicy } : {}) };
+    const env = { suiteCi: !!opts.recovery, environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: '', updatedAt: opts.suiteUpdatedAt ?? '', ...(opts.forkPolicy ? { forkPullRequests: opts.forkPolicy } : {}) };
     const settings = opts.settings ?? [rules()];
     // Each repository with a settings row is the primary of its own environment; REPO's is env-1.
     const environments = {
+        get: async (org: string, id: string) => org === ORG && id === env.environmentId ? env as any : null,
         findByRepository: async (org: string, repo: string) =>
             org !== ORG ? null : repo === REPO ? (env as any) : settings.some((s) => s.repositoryId === repo) ? ({ ...env, environmentId: `env-${repo}`, repositoryId: repo, repositoryName: `acme/${repo}` } as any) : null,
     };
@@ -118,8 +121,8 @@ function replica(
         },
     };
     const automatic = {
-        listAutomaticAcrossOrganizations: async () =>
-            settings.filter((s) => s.mode === 'rules').map((s) => ({ organizationId: ORG, repositoryId: s.repositoryId, updatedAt: opts.settingsUpdatedAt ?? new Date(NOW.getTime() - 10 * 24 * HOUR).toISOString() })),
+        listAutomaticAcrossOrganizations: async (_limit: number, after?: AutomaticRepositoryCursor) =>
+            settings.slice(after?.rules ? settings.findIndex((s) => s.repositoryId === after.rules?.repositoryId) + 1 : 0).filter((s) => s.mode === 'rules' || (s.mode === 'on_request' && opts.recovery)).map((s) => ({ ...(s.mode === 'on_request' ? { suiteOnlyEnvironmentId: env.environmentId } : {}), organizationId: ORG, repositoryId: s.repositoryId, updatedAt: opts.settingsUpdatedAt ?? new Date(NOW.getTime() - 10 * 24 * HOUR).toISOString() })),
     };
     const stops =
         opts.stopped === undefined
@@ -130,7 +133,7 @@ function replica(
                       return opts.stopped as boolean;
                   },
               };
-    const platforms = { findTypeIntegration: platformOf };
+    const platforms = { findTypeIntegration: platformOf, connectionIdFor: jest.fn(async (): Promise<string | undefined> => 'installation-a') };
     const reconciler = new RuntimeWebhookReconciler(
         { ...on, ...opts.config },
         automatic,
@@ -144,6 +147,8 @@ function replica(
         { execute },
         stops,
         metrics,
+        opts.recovery,
+        opts.recovery,
     );
     return { reconciler, git, execute, metrics, environments, setups, members, platforms, trigger };
 }
@@ -152,6 +157,61 @@ const requested = (db: Awaited<ReturnType<typeof shared>>) =>
     db.outbox.rows.filter((r) => r.payload.event_name === 'runtime.run.requested').map((r) => RuntimeRunRequestedSchema.parse((({ workflowType: _t, ...rest }) => rest)(r.payload.payload)));
 
 describe('Lost-webhook reconciler', () => {
+    it('recovers an explicitly enabled suite independently of an on-request Proof', async () => {
+        const recovery = { exists: jest.fn().mockResolvedValue(false), onPullRequest: jest.fn().mockResolvedValue({ status: 'requested', suiteRunId: 's' }) };
+        const db = await shared();
+        const { reconciler, execute } = replica(db, { settings: [rules({ mode: 'on_request' })], recovery });
+        await reconciler.tick(NOW);
+        await reconciler.tick(NOW);
+        expect(recovery.onPullRequest).toHaveBeenCalledTimes(1);
+        expect([...db.ledger.rows.values()]).toContainEqual(expect.objectContaining({ state: 'decided', outcome: 'suite_requested', attempts: 1 }));
+        expect(execute).not.toHaveBeenCalled();
+        expect(requested(db)).toHaveLength(0);
+    });
+
+    it('does not backfill heads older than the suite switch', async () => {
+        const recovery = { exists: jest.fn(), onPullRequest: jest.fn() };
+        const db = await shared({ runs: [run()] });
+        await replica(db, { recovery, suiteUpdatedAt: NOW.toISOString() }).reconciler.tick(NOW);
+        expect(recovery.exists).not.toHaveBeenCalled();
+        expect(recovery.onPullRequest).not.toHaveBeenCalled();
+    });
+
+    it('two replicas recover only the missing suite even with the Proof claim settled', async () => {
+        const db = await shared({ runs: [run()] });
+        const key = { organizationId: ORG, repositoryId: REPO, prNumber: 7, headSha: SHA };
+        await db.ledger.claim(key);
+        await db.ledger.settle(key, 1, 'enqueued');
+        const recovery = { exists: jest.fn().mockResolvedValue(false), onPullRequest: jest.fn().mockResolvedValue({ status: 'requested', suiteRunId: 's' }) };
+        const replicas = [replica(db, { recovery }), replica(db, { recovery })];
+        await Promise.all(replicas.map((r) => r.reconciler.tick(NOW)));
+        expect(recovery.onPullRequest).toHaveBeenCalledTimes(1);
+        expect([...db.ledger.rows.values()]).toContainEqual(expect.objectContaining({ state: 'decided', outcome: 'suite_requested', attempts: 1 }));
+        expect(recovery.onPullRequest).toHaveBeenCalledWith(expect.objectContaining({ prNumber: 7, headSha: SHA }), undefined, { environmentId: 'env-1', headSha: SHA });
+        for (const r of replicas) expect(r.execute).not.toHaveBeenCalled();
+    });
+
+    it('never treats unknown or existing suites as missing and retries a failed request', async () => {
+        const db = await shared({ runs: [run()] });
+        const recovery = {
+            exists: jest.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(true).mockResolvedValue(false),
+            onPullRequest: jest.fn().mockResolvedValueOnce({ status: 'skipped', reason: 'failed' }).mockResolvedValue({ status: 'requested', suiteRunId: 's' }),
+        };
+        const { reconciler } = replica(db, { recovery });
+        expect((await reconciler.tick(NOW)).skipped.runs_unreadable).toBe(1);
+        expect((await reconciler.tick(NOW)).skipped.already_ran).toBe(1);
+        expect(recovery.onPullRequest).not.toHaveBeenCalled();
+        for (let i = 0; i < 3; i++) await reconciler.tick(NOW);
+        expect(recovery.onPullRequest).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['cancelled', 'superseded'] as const)('does not recover a suite for a %s Proof', async (state) => {
+        const recovery = { exists: jest.fn(), onPullRequest: jest.fn() };
+        const db = await shared({ runs: [run({ state })] });
+        await replica(db, { recovery }).reconciler.tick(NOW);
+        expect(recovery.exists).not.toHaveBeenCalled();
+    });
+
     it('an open PR whose head a lost webhook never ran gets one Run, the one the webhook would have started', async () => {
         const db = await shared();
         const { reconciler, metrics } = replica(db);
@@ -340,6 +400,27 @@ describe('Lost-webhook reconciler', () => {
         },
     );
 
+    it('requires an unambiguous installation even if both connections share a platform', async () => {
+        const r = replica(await shared(), { twoConnections: true, prs: [] });
+        r.platforms.connectionIdFor.mockResolvedValueOnce(undefined);
+        expect((await r.reconciler.tick(NOW)).skipped).toEqual({ platform_unreadable: 1 });
+        expect(r.git.listOpenPullRequests).not.toHaveBeenCalled();
+        await r.reconciler.tick(NOW);
+        expect(r.git.listOpenPullRequests.mock.calls).toStrictEqual([[{
+            organizationId: ORG, teamId: TEAM, integrationId: 'installation-a', repositoryId: REPO, repositoryName: 'acme/shop',
+        }]]);
+    });
+
+    it('resumes at the interrupted PR even when a new head appears at the front of the list', async () => {
+        const prs = [1, 2, 3].map((n) => openPr({ number: n, headSha: String(n).repeat(40) }));
+        const r = replica(await shared(), { prs, config: { perOrgPerTick: 1 } });
+        await r.reconciler.tick(NOW);
+        prs.unshift(openPr({ number: 4, headSha: '4'.repeat(40) }));
+        await r.reconciler.tick(NOW);
+        await r.reconciler.tick(NOW);
+        expect(r.execute.mock.calls.map(([event]) => (event as { prNumber: number }).prNumber)).toEqual([1, 2, 3]);
+    });
+
     it('hands at most the per-org cap per tick; the rest waits for the next ticks', async () => {
         const prs = [1, 2, 3, 4, 5].map((n) => openPr({ number: n, headSha: String(n).repeat(40) }));
         const db = await shared();
@@ -352,6 +433,17 @@ describe('Lost-webhook reconciler', () => {
         expect(r.execute).toHaveBeenCalledTimes(5);
     });
 
+    it('resumes a primary with more members than the tick can list', async () => {
+        const r = replica(await shared(), { prs: [], config: { repositoriesPerTick: 1 } });
+        const list = r.members.list.bind(r.members);
+        jest.spyOn(r.members, 'list').mockImplementation(async (env) => {
+            const [primary] = await list(env);
+            return [primary, { ...primary, repositoryId: 'member', repositoryName: 'acme/member', fullName: 'acme/member' }];
+        });
+        for (let i = 0; i < 3; i++) await r.reconciler.tick(NOW);
+        expect(r.git.listOpenPullRequests.mock.calls.map(([input]) => input.repositoryId)).toEqual([REPO, 'member', REPO]);
+    });
+
     it('lists at most the repository cap per tick, and hands nothing past the deadline', async () => {
         const db = await shared();
         const two = [rules(), rules({ repositoryId: 'repo-other' })];
@@ -359,10 +451,17 @@ describe('Lost-webhook reconciler', () => {
         await uncapped.reconciler.tick(NOW);
         expect(uncapped.git.listOpenPullRequests).toHaveBeenCalledTimes(2);
         const capped = replica(db, { config: { repositoriesPerTick: 1 }, settings: two });
+        expect((await capped.reconciler.tick(NOW, Date.now() - 1)).skipped).toEqual({ deadline: 1 });
+        expect(capped.git.listOpenPullRequests).not.toHaveBeenCalled();
         expect((await capped.reconciler.tick(NOW)).skipped).toMatchObject({ repository_cap: 1 });
         expect(capped.git.listOpenPullRequests).toHaveBeenCalledTimes(1);
+        // An interrupted continuation must neither forget the first page nor skip the unread second one.
+        expect((await capped.reconciler.tick(NOW, Date.now() - 1)).skipped).toEqual({ deadline: 1 });
+        await capped.reconciler.tick(NOW);
+        await capped.reconciler.tick(NOW);
+        expect(capped.git.listOpenPullRequests.mock.calls.map(([input]) => input.repositoryId)).toEqual([REPO, 'repo-other', REPO]);
         const late = replica(db);
-        expect((await late.reconciler.tick(NOW, Date.now() - 1)).skipped).toMatchObject({ deadline: 1 });
+        expect((await late.reconciler.tick(NOW, Date.now() - 1)).skipped).toEqual({ deadline: 1 });
         expect(late.execute).not.toHaveBeenCalled();
     });
 

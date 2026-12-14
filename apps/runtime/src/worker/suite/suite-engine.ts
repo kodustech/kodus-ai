@@ -30,6 +30,9 @@ import {
     perSpecOverheadMs,
     planReruns,
     queuePlan,
+    QUEUE_BATCH_MAX_SPECS,
+    QUEUE_BATCH_TARGET_MS,
+    QUEUE_MIN_PULL_MS,
     QUEUE_IDLE_POLL_MS,
     batchCapMs,
     splitAtCap,
@@ -108,11 +111,14 @@ export interface SuiteConfig {
     service?: string;
     /** `suite.gate`: `strict` fails the run on any unclassified failure; default leaves it neutral (D4). */
     gate?: 'default' | 'strict';
+    /** Standalone CI can report the runner's failures independently of attribution. */
+    ciTests?: boolean;
     /** `suite.fail_fast`: false turns the ratio stop off (the environment stop stays). Absent: on. */
     failFast?: boolean;
 }
 
 export interface SuiteInputs {
+    onTestsFailed?: (planned: readonly string[], quarantined: ReadonlySet<string>) => Promise<void>;
     config: SuiteConfig;
     /** The spec files this run executes, relative to `config.cwd` (the whole suite, or the selection). */
     specs: readonly SuiteSpecFile[];
@@ -163,6 +169,7 @@ export interface SuiteHostDemand {
     request(d: { organizationId: string; environmentId: string; suiteRunId: string; shards: readonly number[] }): Promise<void>;
     status(): Promise<SuiteShardHost[]>;
     end(): Promise<void>;
+    endShard?(shard: number): Promise<void>;
     /** The hosts the pool's provider account holds awake at once; undefined: no limit known. Absent: no limit. */
     maxHosts?(): Promise<number | undefined>;
     /** The hosts this run's organization may plan for on the pool, its fair share beside other orgs' demand; undefined or absent: no share known. */
@@ -216,6 +223,7 @@ export interface SuiteEngineDeps {
      * builds the PR side itself; on a large image the push and pull cost more than the parallel builds they save.
      */
     sharedPrImage?: boolean;
+    shortCypressBatches?: boolean;
 }
 
 /** How long the engine waits for the hosts it asked for before it goes on with the ones that came (design section 5). */
@@ -333,7 +341,7 @@ export function mainRerunGroups(specs: readonly string[], listed: readonly Suite
 /** Attempts to get a main host before main is given up on (9.5). */
 const MAIN_HOST_ATTEMPTS = 2;
 /** A spec path the engine puts in a command: no character the shell would read. */
-const SPEC_SAFE = /^[A-Za-z0-9_.\/@+-]{1,256}$/;
+const SPEC_SAFE = /^[A-Za-z0-9_./@+-]{1,256}$/;
 
 export interface FirstPassSpec {
     spec: string;
@@ -423,6 +431,7 @@ interface ShardRun {
     shard: number;
     planned: string[];
     claimId?: string;
+    releaseWhenIdle?: boolean;
     done: Map<string, SpecResult>;
     /** Specs that ended without a result, and why. */
     missing: Map<string, 'not_run' | 'infra'>;
@@ -447,6 +456,9 @@ interface ShardRun {
 interface RunCtx {
     /** How much one pull takes (`pullSize`): the shard's share of the run, in two pulls when a later pull's start is cheap. Absent: the queue's defaults. */
     pull?: { targetMs: number; maxSpecs: number };
+    /** First queue request in the short-batch policy, measured on the worker clock. */
+    shortBatches?: { firstPullAt?: number; reserve?: number };
+    pulling?: Set<number>;
     quarantined?: Awaited<ReturnType<PgSuiteQuarantine['quarantined']>>;
     /** The last moment the run waits in the fleet's queue, set by its first host wait: one bound for the whole run, not one per wait. */
     queueUntil?: number;
@@ -641,6 +653,12 @@ export class SuiteEngine {
         if (ctx.leaked) return await this.concludeLeaked(ctx, firstPass);
         // Cancelled: what ran is stored as it ran; nothing is re-run or judged.
         if (this.cancelled(ctx)) return await this.concludeCancelled(ctx, firstPass);
+        // Only publish a definitive failure here. Missing reports still get the normal recovery pass.
+        if (req.mode === 'ci' && ctx.inputs.config.ciTests && ctx.inputs.onTestsFailed &&
+            this.hasActiveFailure(ctx, firstPass) && firstPass.every(s => s.result)) {
+            await ctx.inputs.onTestsFailed(ctx.inputs.specs.map(s => s.path), new Set(ctx.quarantined?.keys()));
+            if (this.cancelled(ctx)) return await this.concludeCancelled(ctx, firstPass);
+        }
         if (req.mode === 'baseline') await this.retryBaselineLoss(ctx, firstPass);
         const classification = req.mode === 'baseline' ? undefined : await this.rerunPhase(ctx, firstPass);
         if (this.cancelled(ctx)) return await this.concludeCancelled(ctx, firstPass);
@@ -689,8 +707,9 @@ export class SuiteEngine {
         const headroom = Math.min((await this.d.headroom?.()) ?? Number.MAX_SAFE_INTEGER, await ceiling(this.d.demand.maxHosts?.bind(this.d.demand)), await ceiling(this.d.demand.fairShare?.bind(this.d.demand)));
         // The stored times are the wall time a spec costs a shard after the runner started; the start itself is stored once per shard (SHARD_START_KEY, see `wallObservations`).
         const timeLeftMs = inputs.deadlineAt !== undefined ? inputs.deadlineAt - clockNow(this.d) : undefined;
+        const totalMs = estimateTotalMs(inputs.specs, ctx.stats);
         const wanted = shardCount({
-            totalMs: estimateTotalMs(inputs.specs, ctx.stats),
+            totalMs,
             maxShards: inputs.config.maxShards,
             headroom,
             specCount: inputs.specs.length,
@@ -699,11 +718,20 @@ export class SuiteEngine {
             ...(ctx.stats[SHARD_CLAIM_KEY] ? { claimMs: ctx.stats[SHARD_CLAIM_KEY].p50Ms } : {}),
             ...longestOf(estimateDurations(inputs.specs, ctx.stats)),
         });
-        let asked = hostsToAsk(wanted, headroom);
-        // Coverage always claims one spec, so every planned shard can take work.
-        if (this.d.queue && ctx.stats[SHARD_START_KEY] && !this.collectsCoverage(ctx)) {
+        // Allow for the initial Cypress start on top of one minute of spec work per extra host.
+        // Grow only a measured Cypress CI plan. Never shrink an existing plan or exceed its limits.
+        const pullStartMs = ctx.stats[PULL_START_KEY]?.p50Ms;
+        const short = this.d.shortCypressBatches && req.mode === 'ci' && inputs.config.runner === 'cypress'
+            && this.d.queue && ctx.stats[SHARD_START_KEY] && totalMs !== undefined && totalMs >= 6 * QUEUE_MIN_PULL_MS
+            && pullStartMs !== undefined && pullStartMs <= QUEUE_MIN_PULL_MS / 2;
+        const target = short ? Math.max(wanted, Math.min(8, inputs.config.maxShards, inputs.specs.length, Math.ceil(totalMs / (QUEUE_MIN_PULL_MS + 35_000)))) : wanted;
+        let asked = hostsToAsk(target, headroom);
+        if (short) {
+            ctx.pull = { targetMs: QUEUE_MIN_PULL_MS, maxSpecs: QUEUE_BATCH_MAX_SPECS };
+            ctx.shortBatches = {};
+        } else if (this.d.queue && ctx.stats[SHARD_START_KEY] && !this.collectsCoverage(ctx)) {
             const entries = queueEntries({ specs: inputs.specs, stats: ctx.stats, failedBefore: inputs.order?.failedBefore ?? [], diffCoverage: inputs.order?.diffCoverage ?? {} });
-            const plan = queuePlan(entries, asked, estimateTotalMs(inputs.specs, ctx.stats), ctx.stats[PULL_START_KEY]?.p50Ms);
+            const plan = queuePlan(entries, asked, totalMs, pullStartMs);
             asked = plan.shards;
             ctx.pull = plan.pull;
         }
@@ -1074,7 +1102,13 @@ export class SuiteEngine {
         await this.markShard(ctx, shard.shard, 'running');
         try {
             if (queued) {
-                await this.pullLoop(ctx, shard, claim.claimId);
+                (ctx.pulling ??= new Set()).add(shard.shard);
+                try {
+                    await this.pullLoop(ctx, shard, claim.claimId);
+                } finally {
+                    ctx.pulling.delete(shard.shard);
+                    if (ctx.shortBatches?.reserve === shard.shard) delete ctx.shortBatches.reserve;
+                }
             } else {
                 if (runnable.length > 0) await this.runShard(ctx, shard, claim.claimId, runnable);
                 await this.stealPending(ctx, shard, claim.claimId);
@@ -1084,6 +1118,11 @@ export class SuiteEngine {
             if (queued) await settledCleanup(this.d.queue!.release(req.organizationId, req.suiteRunId, shard.shard, new Date(this.d.clock.now())), 'suite_queue');
             await settledCleanup(this.recordWorkload(ctx, shard.shard, shard.claimId!), 'suite_workload_states', { claimId: shard.claimId! });
             await this.markShard(ctx, shard.shard, 'finished');
+            if (shard.releaseWhenIdle) {
+                this.freeShardHost(ctx, shard.shard);
+                delete shard.claimId;
+                if (this.d.demand.endShard) await settledCleanup(this.d.demand.endShard(shard.shard), 'suite_cleanup');
+            }
         }
     }
 
@@ -1227,17 +1266,57 @@ export class SuiteEngine {
         const clock = this.d.clock;
         const durations = estimateDurations(inputs.specs, ctx.stats);
         const beat = () => settled(q.renew(org, req.suiteRunId, shard.shard, new Date(clock.now())), 'suite_queue', { claimId });
+        const timedCypress = req.mode === 'ci' && inputs.config.runner === 'cypress';
+        const end = Math.min((shard.startedAt ?? clock.now()) + inputs.config.shardTimeoutMs, inputs.deadlineAt ?? Infinity);
         for (let batchNo = 0; ; ) {
             if (ctx.stop.signal.aborted || this.cancelled(ctx) || ctx.leaked) return;
-            const left = Math.min(inputs.config.shardTimeoutMs - (clock.now() - (shard.startedAt ?? clock.now())), (inputs.deadlineAt ?? Infinity) - clock.now());
-            if (left <= 0) return;
+            if (clock.now() >= end) return;
             await q.requeueExpired(org, req.suiteRunId, new Date(clock.now()));
-            const batch = await q.claimNext({ organizationId: org, suiteRunId: req.suiteRunId, shard: shard.shard, now: new Date(clock.now()), ...(ctx.pull ? ctx.pull : {}), ...(this.collectsCoverage(ctx) ? { maxSpecs: 1 } : {}) });
+            const now = clock.now();
+            const left = end - now;
+            if (left <= 0) return;
+            // A nearly expired shard can claim several specs and time out before Cypress writes any results.
+            // Yield only to a runner already pulling with a full batch left. The last runner can still make progress.
+            const nearCap = timedCypress && left < QUEUE_MIN_PULL_MS;
+            if (nearCap && (inputs.deadlineAt ?? Infinity) - clock.now() >= QUEUE_MIN_PULL_MS) {
+                const hasTime = [...(ctx.pulling ?? [])].some((other) => {
+                    const start = ctx.shards.get(other)?.startedAt;
+                    return other !== shard.shard && start !== undefined && start + inputs.config.shardTimeoutMs - clock.now() >= QUEUE_MIN_PULL_MS;
+                });
+                if (hasTime) {
+                    shard.releaseWhenIdle = !shard.missing.size && [...shard.done.values()].every((r) => r.status === 'passed');
+                    return;
+                }
+            }
+            // A late runner starts with one spec while warm siblings pull the rest.
+            if (ctx.shortBatches) ctx.shortBatches.firstPullAt ??= now;
+            const late = batchNo === 0 && ctx.shortBatches?.firstPullAt !== undefined && now - ctx.shortBatches.firstPullAt >= QUEUE_MIN_PULL_MS;
+            // The queue includes the spec that crosses its target. Reserve half the remaining
+            // time for that overshoot and Cypress startup, without increasing the normal pull.
+            const targetMs = ctx.pull?.targetMs ?? QUEUE_BATCH_TARGET_MS;
+            const bounded = timedCypress && left < 2 * targetMs;
+            const batch = await q.claimNext({
+                organizationId: org,
+                suiteRunId: req.suiteRunId,
+                shard: shard.shard,
+                now: new Date(now),
+                ...ctx.pull,
+                ...(bounded ? { targetMs: Math.max(1, Math.floor(left / 2)) } : {}),
+                ...(nearCap || late || this.collectsCoverage(ctx) ? { maxSpecs: 1 } : {}),
+            });
             if (batch.length === 0) {
                 const c = await q.counts(org, req.suiteRunId);
                 // Nothing is queued any more: a shard whose claim is still booting is not waited for.
                 if (c.queued === 0) for (const resolve of ctx.drained.values()) resolve();
                 if (c.queued === 0 && c.claimed === 0) return;
+                // Keep one healthy runner polling for abandoned work. Hosts with failures stay for artifacts and retries.
+                if (c.queued === 0 && ctx.shortBatches && !shard.missing.size && [...shard.done.values()].every((r) => r.status === 'passed')) {
+                    ctx.shortBatches.reserve ??= shard.shard;
+                    if (ctx.shortBatches.reserve !== shard.shard) {
+                        shard.releaseWhenIdle = true;
+                        return;
+                    }
+                }
                 await clock.sleep(QUEUE_IDLE_POLL_MS);
                 await this.keepDemand(ctx);
                 continue;
@@ -1270,6 +1349,9 @@ export class SuiteEngine {
             // A runner that outlived the stop is still in the container: a second one must not start beside it, so this shard pulls no more.
             if (lost.length === 0) {
                 if (ran.survived) return;
+                // Another live runner can pick up omitted reports. Avoid reclaiming them immediately
+                // on the same runner, but let the last worker retry on its own.
+                if (!ran.timedOut && returned.length && [...(ctx.pulling ?? [])].some(other => other !== shard.shard)) return;
                 continue;
             }
             // The host or the runner failed: the specs go back to the others; what has no attempt left stays infra here, for the fresh host.
@@ -1585,7 +1667,10 @@ export class SuiteEngine {
         for (let at = 0; at < bytes; at += RESULT_CHUNK_BYTES) {
             const c = await exec(`tail -c +${at + 1} -- ${quote(f)} | head -c ${RESULT_CHUNK_BYTES} | base64 | tr -d '\\n'`);
             if (!answered(c) || c.exitCode !== 0 || c.truncated) return undefined;
-            parts.push(Buffer.from(c.stdout.trim(), 'base64'));
+            const chunk = Buffer.from(c.stdout.trim(), 'base64');
+            // An interrupted read or a file that grew since wc must be polled again.
+            if (chunk.length !== Math.min(RESULT_CHUNK_BYTES, bytes - at)) return undefined;
+            parts.push(chunk);
         }
         return Buffer.concat(parts).toString('utf8');
     }
@@ -1601,12 +1686,14 @@ export class SuiteEngine {
             if (text === undefined) continue;
             let parsed: SpecResult[];
             try {
-                parsed = f.endsWith('.json') ? parseMochawesome(text) : parseJUnit(text);
+                parsed = f.endsWith('.json') ? parseMochawesome(text) : parseJUnit(text, { strict: ctx.inputs.config.gate === 'strict' });
             } catch (e) {
                 // Tried again at the next poll; counted so a result file that never parses is seen.
                 degrade('suite_artifacts', e, { claimId: col.claimId });
                 continue;
             }
+            // Some reporters create a valid but empty document before the first test finishes.
+            if (parsed.length === 0) continue;
             col.seen.add(f);
             for (const p of parsed) {
                 const spec = plannedNameOf(p.spec, col.planned);
@@ -2185,7 +2272,9 @@ export class SuiteEngine {
                     observedAt: Date.parse(ctx.req.requestedAt),
                 });
             }
-            ctx.quarantined = await this.d.quarantine.quarantined(ctx.req);
+            // Tests mode can already have closed the check. Use the same quarantine snapshot for the
+            // persisted verdict and decisions. Observations above still apply to subsequent runs.
+            if (ctx.req.mode !== 'ci' || !ctx.inputs.config.ciTests) ctx.quarantined = await this.d.quarantine.quarantined(ctx.req);
             quarantineDecisions = firstPass.flatMap(result => {
                 const health = ctx.quarantined?.get(result.spec);
                 if (!health) return [];
@@ -2326,12 +2415,17 @@ export class SuiteEngine {
         });
     }
 
+    private hasActiveFailure(ctx: RunCtx, firstPass: readonly FirstPassSpec[]): boolean {
+        return firstPass.some(s => s.status === 'failed' && !ctx.quarantined?.has(s.spec));
+    }
+
     /**
      * The state a run ends in: `suiteVerdictOf` (libs/runtime/suite/verdict.ts) when it was classified. A baseline has no
      * classification: a red spec is a result of main, and a spec that never ran leaves it neutral (a baseline publishes nothing).
      */
     private stateOf(ctx: RunCtx, firstPass: FirstPassSpec[], classification: Classification | undefined): SuiteRunState {
         if (!classification) return firstPass.some((s) => s.status === 'failed') ? 'failed' : firstPass.some((s) => s.status === 'not_run' || s.status === 'infra') ? 'neutral' : 'passed';
+        if (ctx.req.mode === 'ci' && ctx.inputs.config.ciTests && this.hasActiveFailure(ctx, firstPass)) return 'failed';
         return suiteVerdictOf({
             quarantinedSpecs: new Set(ctx.quarantined?.keys()),
             classification,

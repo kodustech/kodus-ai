@@ -3,6 +3,7 @@
 # dev stack VM and prints the Run step by step, ending with the first milestone it did not reach.
 #
 #   ssh <vm> 'bash -s' -- <run-id-or-prefix> [--logs] < scripts/runtime/run-trace.sh
+#   ssh <vm> 'bash -s' -- <suite-id-or-prefix> --suite < scripts/runtime/run-trace.sh
 #   ssh <vm> 'bash -s' -- latest < scripts/runtime/run-trace.sh
 #
 # Read-only. The steps it checks are the ones in docs/runtime/run-path.md; "A Run failed: where to look" there says
@@ -15,6 +16,50 @@ LOGS="${2:-}"
 
 q() { docker exec -i db_postgres sh -c 'psql -U "$POSTGRES_USER" -d kodus_runtime -AtqF " | " -P null=-' ; }
 section() { printf '\n== %s\n' "$1"; }
+
+# A standalone CI suite need not have a Proof Run. Keep its id space separate, including for "latest".
+if [[ "$LOGS" == --suite ]]; then
+  if [[ "$RUN" == latest ]]; then
+    SID=$(echo "select suite_run_id from runtime.runtime_suite_runs order by requested_at desc limit 1" | q)
+  else
+    SID=$(echo "select suite_run_id from runtime.runtime_suite_runs where suite_run_id like '${RUN}%' limit 2" | q)
+  fi
+  [[ -n "$SID" ]] || { echo "no suite matches '$RUN'" >&2; exit 1; }
+  [[ "$SID" =~ ^[0-9a-f-]+$ ]] || { echo "ambiguous or invalid suite id for '$RUN'" >&2; exit 2; }
+  section "Suite | mode | state | selection | selected / total | seconds elapsed | first pass machine ms | rerun machine ms"
+  q <<SQL
+\set ON_ERROR_STOP on
+select left(suite_run_id,8), mode, state, coalesce(selection->>'by',selection->>'mode'),
+       concat(coalesce(selection->>'selected',selection->>'total'), ' / ', selection->>'total'),
+       round(extract(epoch from coalesce(finished_at, now()) - requested_at)), first_pass_ms, rerun_ms
+from runtime.runtime_suite_runs where suite_run_id='$SID';
+\echo Claims by side, state and reason | count | ready | longest admission to ready or release (s)
+select side, state, reason, count(*), count(ready_at),
+       round(max(extract(epoch from coalesce(ready_at,released_at,now())-admitted_at)))
+from runtime.runtime_claims where run_id='$SID' group by side,state,reason order by 1,2,3;
+\echo Shards | started | finished without starting | seconds to first start | seconds to last finish
+select count(*), count(s.started_at), count(*) filter(where s.started_at is null and s.finished_at is not null),
+       round(extract(epoch from min(s.started_at)-min(r.requested_at))),
+       case when count(*)=count(s.finished_at) then round(extract(epoch from max(s.finished_at)-min(r.requested_at))) end
+from runtime.runtime_suite_shards s join runtime.runtime_suite_runs r using(suite_run_id) where s.suite_run_id='$SID';
+\echo Queue by state | specs | retried | first lease | last finish
+select state,count(*),count(*) filter(where attempts>1),min(claimed_at),max(finished_at)
+from runtime.runtime_suite_queue where suite_run_id='$SID' group by state order by 1;
+\echo Results by phase and status | specs | test records | slowest spec (ms)
+select phase,status,count(*),sum(jsonb_array_length(tests::jsonb)),max(duration_ms)
+from runtime.runtime_suite_results where suite_run_id='$SID' group by phase,status order by 1,2;
+\echo Hosts linked to claims | still allocated | lifetime minutes rounded per host | estimated lifetime USD at configured rates
+with hosts as (
+  select distinct h.host_id,h.terminated_at,h.usd_per_hour,
+         ceil(extract(epoch from coalesce(h.terminated_at,now())-h.created_at)/60) as minutes
+  from runtime.runtime_claims c join runtime.runtime_cells ce using(cell_id)
+  join runtime.runtime_hosts h using(host_id) where c.run_id='$SID'
+)
+select count(*),count(*) filter(where terminated_at is null),sum(minutes),
+       case when count(usd_per_hour)=count(*) then round(sum(minutes*usd_per_hour/60)::numeric,4) end from hosts;
+SQL
+  exit 0
+fi
 
 if [[ "$RUN" == latest ]]; then
   RID=$(echo "select run_id from runtime.runtime_runs order by requested_at desc limit 1;" | q)

@@ -854,6 +854,9 @@ stale files, and falls back to a plain clone when the restore fails
   Dockerfiles, and the compose files the recipe names. The cell base is the other half of a template's identity and was
   already in its row and its name. The product reads the inputs (it holds the repository credentials;
   `build-inputs.reader.ts`) and sends one digest on the setup command (`buildInputsDigest`), which the setup record keeps.
+  It groups up to 50 paths per read, with a 48 MiB budget for file contents. Unknown sizes reserve the full 8 MiB
+  per file. When GitHub's Contents API returns `encoding: none`, the reader fetches the blob by SHA and checks
+  its decoded size. An omitted lockfile body must never hash as an empty file.
   A main push that changes only app source gives the same key, so the template stays and the commit's setup runs as before.
 - **Falls back to the commit.** When the product cannot tell (no listing on the platform, a Git failure, a listed file it
   cannot read, no input files, more than 300), or for a multi-repository environment (its bake is keyed by every

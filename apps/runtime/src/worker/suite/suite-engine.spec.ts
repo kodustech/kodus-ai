@@ -750,3 +750,40 @@ it('requires every expected title to pass on its first attempt for recovery', ()
     expect(cleanMainExecution(result,[])).toBe(false);
     expect(cleanMainExecution({...result,tests:[{...passed,attempts:[{status:'failed',ms:1},...passed.attempts]}]},['cart'])).toBe(false);
 });
+
+describe('partial runner reports under a strict gate', () => {
+    it.each(['truncated', 'missing_case', 'short_chunk'])('never passes a %s report', async (problem) => {
+        const w = world({ specs: { 'a.cy.ts': { ms: MIN } }, ...(problem === 'short_chunk' ? { reportPadBytes: 40000 } : {}) }, { gate: 'strict' });
+        const exec = w.cell.exec.bind(w.cell);
+        w.cell.exec = async (claim, req) => {
+            const out = await exec(claim, req);
+            if (!('stdout' in out) || !req.stepId.includes(':read:')) return out;
+            if (problem === 'short_chunk' && req.command.startsWith('wc -c')) return { ...out, stdout: String(Number(out.stdout) + 1) };
+            if (!req.command.startsWith('cat --')) return out;
+            if (problem === 'truncated') return { ...out, stdout: out.stdout.split('</testsuite>')[0] };
+            if (problem === 'missing_case') return { ...out, stdout: out.stdout.replace('tests="1"', 'tests="2"') };
+            return out;
+        };
+        const result = await w.engine.run(request(), w.inputs(['a.cy.ts']));
+        expect(result.state).toBe('failed');
+        expect(result.firstPass[0].status).not.toBe('passed');
+    });
+});
+
+describe('reading the same report again while the runner is active', () => {
+    it.each(['prefix', 'empty', 'complete'])('reads a late failure on the original host after the first poll (%s)', async (first) => {
+        const w = world({ specs: { 'a.cy.ts': { ms: 1000, pr: [{ fail: 'assertion failed' }] }, 'b.cy.ts': { ms: MIN } } }, { maxShards: 1, gate: 'strict' });
+        const exec = w.cell.exec.bind(w.cell);
+        let reads = 0;
+        w.cell.exec = async (claim, req) => {
+            const out = await exec(claim, req);
+            if (!('stdout' in out) || !req.command.startsWith('cat --') || !out.stdout.includes('file="a.cy.ts"')) return out;
+            if (claim !== w.cell.starts[0].claimId) return out;
+            if (++reads !== 1 || first === 'complete') return out;
+            return { ...out, stdout: first === 'empty' ? '<testsuites tests="0"/>' : '<testsuite file="a.cy.ts"><testcase name="first"/>' };
+        };
+        const result = await w.engine.run(request(), w.inputs(['a.cy.ts', 'b.cy.ts']));
+        expect(reads).toBeGreaterThanOrEqual(first === 'complete' ? 1 : 2);
+        expect(statusOf(result)['a.cy.ts']).toBe('failed');
+    });
+});
