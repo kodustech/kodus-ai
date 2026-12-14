@@ -74,3 +74,35 @@ func TestATLSAlertAndAProxyFailureHaveTheirOwnClass(t *testing.T) {
 		t.Fatalf("proxy: got %s", got)
 	}
 }
+
+// A real TLS peer that answers the ClientHello with a fatal alert: over TCP the error is a *net.OpError ("remote error"),
+// never a tls.AlertError, so the class and the facts must read it from there (review on #3037: "other; no_facts").
+func TestARealTLSAlertOverTCPIsNamedWithItsCode(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		buf := make([]byte, 4096)
+		_, _ = c.Read(buf)
+		// Alert record: content type 21, TLS 1.2, length 2, fatal (2), handshake_failure (40).
+		_, _ = c.Write([]byte{21, 3, 3, 0, 2, 2, 40})
+	}()
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}}
+	_, err = client.Post("https://"+ln.Addr().String()+"/upload?X-Amz-Signature=SECRET", "text/plain", strings.NewReader("x"))
+	if err == nil {
+		t.Fatal("expected a TLS alert")
+	}
+	if got := requestFailureClass(err); got != "tls_alert" {
+		t.Fatalf("class: got %s", got)
+	}
+	if got := failureFacts(err); !strings.Contains(got, "tls_alert=40") || strings.Contains(got, "SECRET") {
+		t.Fatalf("facts: got %s", got)
+	}
+}

@@ -108,7 +108,12 @@ export const ProofPlayer = ({
     const list = useRef<HTMLOListElement>(null);
     const [playing, setPlaying] = useState(false);
     const [time, setTime] = useState(0);
-    const [duration, setDuration] = useState(0);
+    // Each recording's own length: the one shown sizes the chapters, whichever view mounted it.
+    const [lengths, setLengths] = useState<Record<Side, number>>({
+        base: 0,
+        pr: 0,
+    });
+    const duration = lengths[lead];
     const [loop, setLoop] = useState(false);
     const [rate, setRate] = useState<(typeof RATES)[number]>(1);
     const chapters = chaptersOf(view.video[lead].marks, duration);
@@ -146,6 +151,9 @@ export const ProofPlayer = ({
     }, [current]);
 
     const play = (on: boolean) => {
+        // A recording that ended would restart alone from 0:00: both start again together from the first step.
+        if (on && videos().some(([, v]) => v.ended) && chapters[0])
+            seekTo(chapters[0].index);
         for (const [, v] of videos()) {
             if (on) v.play().catch(() => undefined);
             else v.pause();
@@ -168,7 +176,26 @@ export const ProofPlayer = ({
             return;
         }
         setTime(t);
-        onStep(stepAt(view.video[lead].marks, t));
+        // Skipped steps share one instant: a seek to one of them stays on it, not on the last step at that time.
+        const marks = view.video[lead].marks;
+        const here = stepAt(marks, t);
+        const mine = marks.find((m) => m.index === current);
+        const sameInstant =
+            !!mine && marks.find((m) => m.index === here)?.at === mine.at;
+        onStep(sameInstant ? current : here);
+    };
+    const onEnded = (side: Side) => {
+        const chapter = chapters.find((c) => c.index === current);
+        // The last step's chapter ends with the media: the loop starts it again from here, the browser having paused it.
+        if (loop && side === lead && chapter) {
+            seekTo(chapter.index);
+            for (const [, other] of videos())
+                other.play().catch(() => undefined);
+            return;
+        }
+        // Side by side, the shorter recording ends first: the other keeps playing, and the button still pauses both.
+        if (videos().every(([, other]) => other.ended || other.paused))
+            setPlaying(false);
     };
 
     if (!view.video.base.available && !view.video.pr.available) return null;
@@ -264,17 +291,19 @@ export const ProofPlayer = ({
                                             if (mark)
                                                 e.currentTarget.currentTime =
                                                     mark.at;
-                                            if (side === lead)
-                                                setDuration(
-                                                    e.currentTarget.duration,
-                                                );
+                                            const length =
+                                                e.currentTarget.duration;
+                                            setLengths((l) => ({
+                                                ...l,
+                                                [side]: Number.isFinite(length)
+                                                    ? length
+                                                    : 0,
+                                            }));
                                         }}
                                         onTimeUpdate={(e) =>
                                             onTime(side, e.currentTarget)
                                         }
-                                        onEnded={() =>
-                                            side === lead && setPlaying(false)
-                                        }
+                                        onEnded={() => onEnded(side)}
                                     />
                                 </figure>
                             ))}

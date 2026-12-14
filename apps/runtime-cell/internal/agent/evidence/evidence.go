@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/textproto"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -389,7 +390,7 @@ func requestFailureClass(err error) string {
 		return "eof"
 	case errors.As(err, &netErr) && netErr.Timeout():
 		return "timeout"
-	case errors.As(err, &tlsAlert):
+	case errors.As(err, &tlsAlert), tlsAlertCode(err) >= 0:
 		return "tls_alert"
 	case errors.Is(err, syscall.EPIPE):
 		return "broken_pipe"
@@ -416,14 +417,30 @@ func failureFacts(err error) string {
 			facts = append(facts, "errno="+strconv.Itoa(int(errno)))
 		}
 	}
-	var alert tls.AlertError
-	if errors.As(err, &alert) {
-		facts = append(facts, "tls_alert="+strconv.Itoa(int(alert)))
+	if code := tlsAlertCode(err); code >= 0 {
+		facts = append(facts, "tls_alert="+strconv.Itoa(code))
 	}
 	if len(facts) == 0 {
 		return "no_facts"
 	}
 	return strings.Join(facts, " ")
+}
+
+// tlsAlertCode is the TLS alert a request failed on, or -1. Over TCP, crypto/tls reports a peer's alert as a *net.OpError with
+// Op "remote error" (its own as "local error") whose Err is the unexported alert byte, which never unwraps to tls.AlertError
+// (that one is QUIC's): the code is read from the byte's value, the only thing it holds.
+func tlsAlertCode(err error) int {
+	var alert tls.AlertError
+	if errors.As(err, &alert) {
+		return int(alert)
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && (opErr.Op == "remote error" || opErr.Op == "local error") && opErr.Err != nil {
+		if v := reflect.ValueOf(opErr.Err); v.Kind() == reflect.Uint8 {
+			return int(v.Uint())
+		}
+	}
+	return -1
 }
 
 var knownNetOps = map[string]bool{"dial": true, "read": true, "write": true, "proxyconnect": true, "close": true}

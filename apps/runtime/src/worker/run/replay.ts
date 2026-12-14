@@ -229,10 +229,10 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     // A side without a round resets as before: the call names no round at all.
     const snapshotId = args.rounds?.[side];
     const reset = await (snapshotId ? env.reset(claims[side], args.pinnedImageId, snapshotId) : env.reset(claims[side], args.pinnedImageId));
-    if (isSecurityViolation(reset)) return { gate: toGateStep({ publicService: args.ready?.service, probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: reset.signature };
+    if (isSecurityViolation(reset)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: reset.signature };
     if (reset && 'code' in reset) {
         if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'reset', error: envErrorEvidence(reset) });
-        return { gate: toGateStep({ publicService: args.ready?.service, probe, side, round, stepId, result: reset }), leaked: false };
+        return { gate: toGateStep({ probe, side, round, stepId, result: reset }), leaked: false };
     }
     // Inside the round's step: a resumed workflow reads the round and never waits again.
     // What the health path answered is kept on the round: the gate reads it before it calls a route absent on main.
@@ -277,7 +277,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
         if (readiness.exited) {
             const lost = { code: 'transport_lost' as const, stepId, services: [readiness.exited] };
             if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'ready', error: { ...envErrorEvidence(lost), reason: exitedMessage(args.ready, readiness.exited) } });
-            return { gate: toGateStep({ publicService: args.ready?.service, probe, side, round, stepId, result: lost, afterReset: true, exitedBeforeProbe: true }), leaked: false };
+            return { gate: toGateStep({ probe, side, round, stepId, result: lost, afterReset: true, exitedBeforeProbe: true }), leaked: false };
         }
     }
     // The data the probe needs, made on this side's fresh machine (contracts/probe-given.ts). A given
@@ -286,26 +286,26 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     if (args.given?.length) {
         const g = await playGiven({ env, claimId: claims[side], probe: toPlay, given: args.given, stepIdOf: (i, t) => stableStepId(args.run.runId, args.run.attempt, `${name}:given:${i}:${t}`), sleep, ...(args.roles ? { roles: args.roles } : {}) });
         if ('error' in g) {
-            if (isSecurityViolation(g.error)) return { gate: toGateStep({ publicService: args.ready?.service, probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: g.error.signature };
+            if (isSecurityViolation(g.error)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: g.error.signature };
             if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'given', error: envErrorEvidence(g.error) });
-            return { gate: toGateStep({ publicService: args.ready?.service, probe, side, round, stepId, result: g.error }), leaked: false };
+            return { gate: toGateStep({ probe, side, round, stepId, result: g.error }), leaked: false };
         }
         if ('failure' in g) {
             if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'given', error: { code: 'given_failed', reason: g.failure } });
-            return { gate: toGateStep({ publicService: args.ready?.service, probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: g.failure, imageId: g.imageId } }), leaked: false };
+            return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: g.failure, imageId: g.imageId } }), leaked: false };
         }
         sent = g.probe;
     }
     // The probe's own role: its header read from this side's machine, the copy sent without `role`. The recorded round keeps the planned probe.
     const roleRead = await prepareRole(args.roles, { env, claimId: claims[side], probe: sent, stepId: stableStepId(args.run.runId, args.run.attempt, `${name}:role`) });
     if ('error' in roleRead) {
-        if (isSecurityViolation(roleRead.error)) return { gate: toGateStep({ publicService: args.ready?.service, probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: roleRead.error.signature };
+        if (isSecurityViolation(roleRead.error)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: roleRead.error.signature };
         if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'role', error: envErrorEvidence(roleRead.error) });
-        return { gate: toGateStep({ publicService: args.ready?.service, probe, side, round, stepId, result: roleRead.error }), leaked: false };
+        return { gate: toGateStep({ probe, side, round, stepId, result: roleRead.error }), leaked: false };
     }
     if ('failure' in roleRead) {
         if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'role', error: { code: 'given_failed', reason: roleRead.failure } });
-        return { gate: toGateStep({ publicService: args.ready?.service, probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: roleRead.failure, imageId: args.pinnedImageId } }), leaked: false };
+        return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: roleRead.failure, imageId: args.pinnedImageId } }), leaked: false };
     }
     sent = roleRead.probe;
     // Cold after the reset for this route: send it unrecorded until it answers, then measure. A round that
@@ -313,7 +313,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     if (warmupOf(sent, 0)) {
         for (let i = 0; i < WARMUP_MAX_TRIES; i++) {
             const warm = masked(await env.probe(claims[side], warmupOf(sent, i)!, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`)));
-            if (isSecurityViolation(warm)) return { gate: toGateStep({ publicService: args.ready?.service, probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: warm.signature };
+            if (isSecurityViolation(warm)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: warm.signature };
             if (answered(warm)) break;
             if (i < WARMUP_MAX_TRIES - 1) await sleep(WARMUP_INTERVAL_MS);
         }
@@ -323,7 +323,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     const capture = browser ? [...BROWSER_ROUND_CAPTURE] : [...ROUND_CAPTURE];
     // Masked the moment it comes back, before the security check, the canary check or the evidence read it.
     const raw = masked(await env.probe(claims[side], sent, stepId, evidenceRequestOf(args.evidence, at, capture, probe.spec.timeoutMs, knownBaseline, probe.evidence)));
-    if (isSecurityViolation(raw)) return { gate: toGateStep({ publicService: args.ready?.service, probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: raw.signature };
+    if (isSecurityViolation(raw)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: raw.signature };
     // The checkpoint keeps only the redacted result; the value never reaches a GateStep.
     let leaked = !!args.canaries?.length && containsCanary(JSON.stringify(raw), args.canaries);
     let result = leaked ? redactDeep(raw, args.canaries!) : raw;
@@ -337,7 +337,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     }
     // The first healthy base round of a browser probe is the baseline: its screenshots are `same` by definition.
     const isBaseline = browser && side === 'base' && !knownBaseline && !('code' in result) && result.transport === 'ok' && (result.vmHealth ?? 'ok') === 'ok' && !!result.browser?.steps?.length;
-    const gate = toGateStep({ publicService: args.ready?.service, probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
+    const gate = toGateStep({ publicService: probedService(probe) ?? args.ready?.service, probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
     // Inside the step: a resumed workflow does not write it twice. Only the redacted result, never a canary;
     // a round without one says why, so the Run page never links to nothing.
     if (args.evidence) {
@@ -364,6 +364,13 @@ export function playFirstBaseRound(args: Omit<RoundArgs, 'claims'> & { baseClaim
     // Only the base side plays here: no PR claim is read.
     return playRoundBody({ ...rest, claims: { base: baseClaimId, pr: '' } }, 'base', 1, undefined, false);
 }
+
+/**
+ * The service this probe calls: its own target when it names one, else none (the ready check's service is the fallback).
+ * Only the round that sent the probe is given it, so an exit before the probe (ready check, given, role) never reads as the
+ * app crashing on this request.
+ */
+const probedService = (probe: Probe): string | undefined => ('target' in probe.spec ? probe.spec.target?.service : undefined) || undefined;
 
 export async function replayProbe(args: ReplayArgs): Promise<ReplayResult> {
     const { probe, step } = args;

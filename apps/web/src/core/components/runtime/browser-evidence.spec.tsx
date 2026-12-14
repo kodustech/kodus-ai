@@ -285,3 +285,99 @@ describe("BrowserEvidence", () => {
         ).toHaveAttribute("data-type", "har");
     });
 });
+
+describe("the recording player (review on #3037)", () => {
+    const set = (v: HTMLVideoElement, props: Record<string, unknown>) => {
+        for (const [k, value] of Object.entries(props))
+            Object.defineProperty(v, k, { configurable: true, value });
+    };
+    const open = async (lanes = browserLanes()) => {
+        render(<BrowserEvidence runId="run-1" lanes={lanes} />);
+        await flush();
+        const rec = screen.getByRole("region", { name: "Recordings" });
+        const [base, pr] = [
+            within(rec).getByLabelText("Recording of base version"),
+            within(rec).getByLabelText("Recording of this PR"),
+        ] as HTMLVideoElement[];
+        return { rec, base, pr };
+    };
+    let play: jest.SpyInstance;
+    let pause: jest.SpyInstance;
+    beforeEach(() => {
+        play = jest
+            .spyOn(HTMLMediaElement.prototype, "play")
+            .mockResolvedValue(undefined);
+        pause = jest
+            .spyOn(HTMLMediaElement.prototype, "pause")
+            .mockImplementation(() => undefined);
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it("side by side, the shorter recording ending leaves the other playing and Pause still stops both", async () => {
+        const { rec, base, pr } = await open();
+        fireEvent.click(within(rec).getByRole("button", { name: "Play both" }));
+        set(base, { paused: false, ended: false });
+        set(pr, { paused: true, ended: true });
+        fireEvent.ended(pr);
+        fireEvent.click(within(rec).getByRole("button", { name: "Pause" }));
+        expect(pause.mock.contexts).toEqual(expect.arrayContaining([base, pr]));
+    });
+
+    it("plays both again from the first step when one had ended, never one alone from 0:00", async () => {
+        const { rec, base, pr } = await open();
+        set(pr, { ended: true });
+        base.currentTime = 3;
+        fireEvent.click(within(rec).getByRole("button", { name: "Play both" }));
+        expect(base.currentTime).toBeCloseTo(0.01);
+        expect(pr.currentTime).toBeCloseTo(0.02);
+        expect(play.mock.contexts).toEqual([base, pr]);
+    });
+
+    it("sizes the clock by the recording shown after switching from side by side to main", async () => {
+        const { rec, base, pr } = await open();
+        set(base, { duration: 4 });
+        set(pr, { duration: 9 });
+        fireEvent.loadedMetadata(base);
+        fireEvent.loadedMetadata(pr);
+        expect(rec).toHaveTextContent("0:00 / 0:09");
+        fireEvent.click(
+            within(rec).getByRole("button", { name: "base version" }),
+        );
+        expect(rec).toHaveTextContent("0:00 / 0:04");
+    });
+
+    it("stays on a skipped step it was sent to, though skipped steps share one instant", async () => {
+        const lanes = browserLanes();
+        const steps = lanes.pr.browser!.steps;
+        Object.assign(steps[2], { startMs: 3_620, endMs: 3_620 });
+        Object.assign(steps[3], { startMs: 3_620, endMs: 3_620 });
+        const { rec, pr } = await open(lanes);
+        fireEvent.click(
+            within(rec).getByRole("button", {
+                name: "Go to step 3 in both recordings",
+            }),
+        );
+        fireEvent.timeUpdate(pr);
+        expect(
+            within(rec).getByRole("button", {
+                name: "Go to step 3 in both recordings",
+            }),
+        ).toHaveAttribute("aria-current", "step");
+    });
+
+    it("loops the last step: at the end of the media it goes back to the step and plays again", async () => {
+        const { rec, pr } = await open();
+        fireEvent.click(
+            within(rec).getByRole("button", {
+                name: "Go to step 4 in both recordings",
+            }),
+        );
+        fireEvent.click(
+            within(rec).getByRole("button", { name: "Loop this step" }),
+        );
+        pr.currentTime = 6;
+        fireEvent.ended(pr);
+        expect(pr.currentTime).toBeCloseTo(1.09);
+        expect(play).toHaveBeenCalled();
+    });
+});
