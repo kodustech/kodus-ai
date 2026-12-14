@@ -10,10 +10,6 @@ import { REQUEST } from '@nestjs/core';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import { ActionType } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
-import {
-    AUTH_INTEGRATION_SERVICE_TOKEN,
-    IAuthIntegrationService,
-} from '@libs/integrations/domain/authIntegrations/contracts/auth-integration.service.contracts';
 import { IntegrationCategory } from '@libs/core/domain/enums/integration-category.enum';
 import {
     IIntegrationService,
@@ -58,9 +54,6 @@ export class CreateIntegrationUseCase implements IUseCase {
                 email: string;
             };
         },
-
-        @Inject(AUTH_INTEGRATION_SERVICE_TOKEN)
-        private readonly authIntegrationService: IAuthIntegrationService,
 
         private readonly ignoreBotsUseCase: IgnoreBotsUseCase,
 
@@ -238,44 +231,59 @@ export class CreateIntegrationUseCase implements IUseCase {
                 });
             });
 
-        this.authIntegrationService
-            .findOne({
-                organization: {
-                    uuid: organizationAndTeamData.organizationId,
-                },
-                team: {
-                    uuid: organizationAndTeamData.teamId,
-                },
-            })
-            .then((authIntegration) => {
-                this.eventEmitter.emit(AuditLogEvents.INTEGRATION, {
-                    organizationAndTeamData: {
-                        organizationId: organizationAndTeamData.organizationId,
-                        teamId: organizationAndTeamData.teamId,
+        if (result?.success && integrationId) {
+            const created = connectionsBefore
+                ? !connectionsBefore.has(integrationId)
+                : false;
+
+            this.integrationService
+                .findOne({
+                    uuid: integrationId,
+                    organization: {
+                        uuid: organizationAndTeamData.organizationId,
                     },
-                    userInfo: {
-                        userId: this.request.user?.uuid,
-                        userEmail: this.request.user?.email,
-                    },
-                    integration: {
-                        platform:
-                            params.integrationType?.toUpperCase() || 'UNKNOWN',
-                        integrationCategory: 'CODE_MANAGEMENT',
-                        authIntegration: authIntegration,
-                    },
-                    actionType: ActionType.CREATE,
+                    team: { uuid: organizationAndTeamData.teamId },
+                })
+                .then((integration) => {
+                    this.eventEmitter.emit(AuditLogEvents.INTEGRATION, {
+                        organizationAndTeamData: {
+                            organizationId:
+                                organizationAndTeamData.organizationId,
+                            teamId: organizationAndTeamData.teamId,
+                        },
+                        userInfo: {
+                            userId: this.request.user?.uuid,
+                            userEmail: this.request.user?.email,
+                        },
+                        integration: {
+                            platform:
+                                integration?.platform ??
+                                (params.integrationType?.toUpperCase() ||
+                                    'UNKNOWN'),
+                            integrationCategory:
+                                integration?.integrationCategory ??
+                                'CODE_MANAGEMENT',
+                            name: integration?.name ?? null,
+                            reviewEnabled: integration?.reviewEnabled,
+                            authIntegration: integration?.authIntegration,
+                        },
+                        actionType: created
+                            ? ActionType.CREATE
+                            : ActionType.EDIT,
+                        ...(created ? {} : { changes: { credentials: true } }),
+                    });
+                })
+                .catch((error) => {
+                    this.logger.error({
+                        message: 'Error fetching integration for audit log',
+                        error: error,
+                        context: CreateIntegrationUseCase.name,
+                        metadata: {
+                            organizationAndTeamData: organizationAndTeamData,
+                        },
+                    });
                 });
-            })
-            .catch((error) => {
-                this.logger.error({
-                    message: 'Error fetching auth integration for audit log',
-                    error: error,
-                    context: CreateIntegrationUseCase.name,
-                    metadata: {
-                        organizationAndTeamData: organizationAndTeamData,
-                    },
-                });
-            });
+        }
 
         return result;
     }

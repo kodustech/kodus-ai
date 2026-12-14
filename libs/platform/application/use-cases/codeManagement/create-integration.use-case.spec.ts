@@ -4,6 +4,8 @@ import {
     ServiceUnavailableException,
 } from '@nestjs/common';
 
+import { ActionType } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
+import { AuditLogEvents } from '@libs/ee/codeReviewSettingsLog/events/audit-log.events';
 import { CreateIntegrationUseCase } from './create-integration.use-case';
 
 jest.mock('@libs/core/log/logger', () => ({
@@ -91,9 +93,10 @@ const build = (
                 opts.selectionMode ? { mode: opts.selectionMode } : null,
             ),
     };
+    const eventEmitter = { emit: jest.fn() };
     const useCase = new CreateIntegrationUseCase(
         codeManagementService as any,
-        { emit: jest.fn() } as any,
+        eventEmitter as any,
         {
             user: {
                 organization: { uuid: ORG },
@@ -101,7 +104,6 @@ const build = (
                 email: 'owner@example.test',
             },
         } as any,
-        { findOne: jest.fn().mockResolvedValue(undefined) } as any,
         ignoreBots as any,
         { gitIntegrationChanged: jest.fn() } as any,
         integrationService as any,
@@ -118,6 +120,7 @@ const build = (
         connectionAccess,
         ignoreBots,
         parametersService,
+        eventEmitter,
     };
 };
 
@@ -374,10 +377,12 @@ describe('CreateIntegrationUseCase — connections', () => {
             newConnection: true,
             organizationAndTeamData: { teamId: TEAM },
         });
-        expect(codeManagementService.createAuthIntegration).toHaveBeenCalledTimes(
-            1,
-        );
-        expect(codeManagementService.createAuthIntegration).toHaveBeenCalledWith(
+        expect(
+            codeManagementService.createAuthIntegration,
+        ).toHaveBeenCalledTimes(1);
+        expect(
+            codeManagementService.createAuthIntegration,
+        ).toHaveBeenCalledWith(
             expect.objectContaining({
                 newConnection: true,
                 organizationAndTeamData: {
@@ -731,5 +736,87 @@ describe('CreateIntegrationUseCase — connections', () => {
                 parametersService.createOrUpdateConfig,
             ).not.toHaveBeenCalled();
         });
+    });
+});
+
+describe('CreateIntegrationUseCase — integration audit log', () => {
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    const connection = {
+        uuid: 'new-conn',
+        platform: 'GITLAB',
+        integrationCategory: 'CODE_MANAGEMENT',
+        name: 'Client repos',
+        reviewEnabled: true,
+        authIntegration: { authDetails: { org: 'acme' } },
+    };
+
+    it('logs a new connection as a creation against that connection', async () => {
+        const { useCase, eventEmitter } = build({
+            existingConnection: connection,
+        });
+
+        await useCase.execute({
+            integrationType: 'gitlab',
+            newConnection: true,
+            name: 'Client repos',
+            organizationAndTeamData: { teamId: TEAM },
+        });
+        await flush();
+
+        expect(eventEmitter.emit).toHaveBeenCalledWith(
+            AuditLogEvents.INTEGRATION,
+            expect.objectContaining({
+                actionType: ActionType.CREATE,
+                integration: expect.objectContaining({
+                    platform: 'GITLAB',
+                    name: 'Client repos',
+                    authIntegration: connection.authIntegration,
+                }),
+            }),
+        );
+    });
+
+    it('logs a token update on a named connection as an edit', async () => {
+        const { useCase, eventEmitter } = build({
+            existingConnection: connection,
+        });
+
+        await useCase.execute({
+            integrationType: 'gitlab',
+            authMode: 'TOKEN',
+            connectionId: 'new-conn',
+            organizationAndTeamData: { teamId: TEAM },
+        });
+        await flush();
+
+        const payload = eventEmitter.emit.mock.calls.find(
+            ([event]) => event === AuditLogEvents.INTEGRATION,
+        )?.[1];
+        expect(payload).toBeDefined();
+        expect(payload.actionType).toBe(ActionType.EDIT);
+        expect(payload.changes).toEqual({ credentials: true });
+        expect(payload.integration.authIntegration).toBe(
+            connection.authIntegration,
+        );
+        expect(payload.integration.name).toBe('Client repos');
+    });
+
+    it('logs a rewritten single connection as an edit, not a creation', async () => {
+        const { useCase, eventEmitter } = build({
+            existingConnection: connection,
+            workspaceConnections: [{ uuid: 'new-conn' }],
+        });
+
+        await useCase.execute({
+            integrationType: 'gitlab',
+            organizationAndTeamData: { teamId: TEAM },
+        });
+        await flush();
+
+        const payload = eventEmitter.emit.mock.calls.find(
+            ([event]) => event === AuditLogEvents.INTEGRATION,
+        )?.[1];
+        expect(payload).toBeDefined();
+        expect(payload.actionType).toBe(ActionType.EDIT);
     });
 });
