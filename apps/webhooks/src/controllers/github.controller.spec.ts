@@ -40,6 +40,36 @@ describe('GithubController push filtering', () => {
         controller = new GithubController({ execute: enqueue } as any);
     });
 
+    it('only enqueues named branches selected by an environment', async () => {
+        const query = jest
+            .fn()
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([{ found: 1 }]);
+        controller = new GithubController({ execute: enqueue } as any, {
+            query,
+        });
+        const payload = {
+            ref: 'refs/heads/bench/workspace-config',
+            after: 'a'.repeat(40),
+            repository: {
+                id: 123,
+                full_name: 'org/infra',
+                default_branch: 'main',
+            },
+        };
+        await send(payload);
+        expect(query).toHaveBeenCalledWith(expect.any(String), [
+            '123',
+            'org/infra',
+            'bench/workspace-config',
+        ]);
+        expect(enqueue).not.toHaveBeenCalled();
+        await send(payload);
+        expect(enqueue).toHaveBeenCalledTimes(1);
+        await send({ ...payload, deleted: true });
+        expect(query).toHaveBeenCalledTimes(2);
+    });
+
     it('enqueues a push that creates a merge queue branch', async () => {
         const payload = { ref: queueRef, created: true, deleted: false };
 
