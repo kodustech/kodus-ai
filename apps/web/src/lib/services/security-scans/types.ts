@@ -98,7 +98,13 @@ export type SecurityScan = {
         catalog: boolean;
         buckets: { name: string; observed: string; status: string }[];
         sources: {
-            repository: { fullName: string; revision: string };
+            repository: {
+                fullName: string;
+                revision: string;
+                id?: string;
+                host?: string;
+                platform?: string;
+            };
             partial: boolean;
             packages: {
                 name: string;

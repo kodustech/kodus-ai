@@ -30,7 +30,11 @@ it('keeps bounded samples, advisory priority and counts without raw files or pro
     const evidence = inventoryEvidence(report, ['supply']);
     expect(evidence.supply?.links).toBe(1500);
     expect(evidence.supply?.sample).toHaveLength(10);
-    expect(evidence.supply?.sample[0]).toContain('TEST-123');
+    expect(evidence.supply?.sample[0]).toBe('lib1499@1 TEST-123');
+    report.sources[0].packages[1499].name = 'a'.repeat(71) + '🐋tail';
+    expect(inventoryEvidence(report, ['supply']).supply?.sample[0]).toBe(
+        'a'.repeat(71) + '🐋@1 TEST-123',
+    );
     expect(JSON.stringify(evidence)).not.toMatch(/demo|hidden/);
     expect(inventoryEvidence(report, ['cloud'])).toEqual({
         partial: true,

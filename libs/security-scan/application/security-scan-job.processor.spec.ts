@@ -218,6 +218,13 @@ const finishedResult = (overrides = {}) => ({
 });
 
 describe('SecurityScanJobProcessor', () => {
+    async function trackRecord(scans: ReturnType<typeof setup>['scans']) {
+        const record = await scans.findById();
+        scans.update.mockImplementation(async (_id, changes) =>
+            Object.assign(record, changes),
+        );
+        scans.findById.mockImplementation(async () => record);
+    }
     it.each(['supply', 'infrastructure'])(
         'reviews %s with the configured model without issue reconciliation',
         async (analysis) => {
@@ -229,6 +236,7 @@ describe('SecurityScanJobProcessor', () => {
                     contextProfile: 'repository',
                 }),
             );
+            await trackRecord(scans);
             const review = { [analysis]: 'No matching files in the sample.' };
             const run = jest
                 .spyOn(LLM, 'run')
@@ -238,14 +246,15 @@ describe('SecurityScanJobProcessor', () => {
                 expect(lastUpdate(scans).status).toBe(
                     SecurityScanStatus.COMPLETED,
                 );
-                expect(
-                    scans.update.mock.calls.some(
-                        (args) =>
-                            (args[1] as any).applicationReport?.review?.[
-                                analysis
-                            ] === review[analysis],
-                    ),
-                ).toBe(true);
+                expect(await scans.findById()).toMatchObject({
+                    status: SecurityScanStatus.COMPLETED,
+                    applicationReport: { review },
+                });
+                expect(run).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        user: expect.stringMatching(/^`{3}\n\{.*\}\n`{3}$/),
+                    }),
+                );
                 expect(pricingResolver.resolve).toHaveBeenCalled();
                 expect(run).toHaveBeenCalledTimes(1);
             } finally {
@@ -266,18 +275,21 @@ describe('SecurityScanJobProcessor', () => {
                 contextProfile: 'repository',
             }),
         );
+        await trackRecord(scans);
         const run = jest
             .spyOn(LLM, 'run')
             .mockResolvedValue({ supply: 'Only one section' } as never);
         try {
             await processor.process('job-1');
             expect(run).toHaveBeenCalledTimes(1);
-            expect(lastUpdate(scans).status).toBe(SecurityScanStatus.FAILED);
-            expect(
-                scans.update.mock.calls.some(
-                    (args) => (args[1] as any).applicationReport?.sources,
-                ),
-            ).toBe(true);
+            const saved = await scans.findById();
+            expect(saved).toMatchObject({
+                status: SecurityScanStatus.FAILED,
+                applicationReport: {
+                    sources: [{ repository: { id: 'repo-1' } }],
+                },
+            });
+            expect(saved).not.toHaveProperty('applicationReport.review');
         } finally {
             run.mockRestore();
         }

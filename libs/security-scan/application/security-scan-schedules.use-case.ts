@@ -313,6 +313,10 @@ export class SecurityScanSchedulesUseCase {
                 }
                 // Earlier inventory schedules could be saved without a model budget.
                 requireScheduleBudget(schedule.budget);
+                if (schedule.contextProfile && !schedule.createdBy?.userId)
+                    throw new BadRequestException(
+                        'Application scans require an owner.',
+                    );
                 const scan = await this.startSecurityScan.execute({
                     organizationAndTeamData: {
                         organizationId: schedule.organizationId,

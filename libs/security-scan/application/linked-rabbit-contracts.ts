@@ -211,6 +211,13 @@ export class LinkedRabbitContracts {
                 return [];
         }
         const restricted = readScopes.filter((ids) => ids !== null);
+        // Match report visibility before assuming the environment role.
+        if (
+            scan.contextProfile &&
+            scan.contextProfile !== 'repository' &&
+            restricted.length
+        )
+            return [];
         return this.scanReads.repositoryScope(
             scan.organizationId,
             restricted[0]?.filter((id) =>

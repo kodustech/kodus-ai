@@ -13,7 +13,7 @@ import type { ContractRepository } from '../domain/rabbit-contract';
 import { checkProfile } from '../domain/cloud-profile';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 
-// Local exact-version index. Private package names never leave the worker.
+// Local exact-version index. No network calls for advisory lookup.
 function catalog(): Catalog {
     const result: Catalog = new Map();
     try {
@@ -87,6 +87,18 @@ export async function readContext(
             }
             const [, hash, size, path] = match;
             if (
+                (!analyses || analyses.includes('supply')) &&
+                /(^|\/)(yarn\.lock|bun\.lockb?|npm-shrinkwrap\.json|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|composer\.lock|Gemfile\.lock|go\.sum|packages\.lock\.json)$/.test(
+                    path,
+                )
+            )
+                partial = true;
+            if (
+                (!analyses || analyses.includes('infrastructure')) &&
+                /(^|\/)templates\/.*\.(tpl|ya?ml)$/.test(path)
+            )
+                partial = true;
+            if (
                 !/(^|\/)(package-lock\.json|pnpm-lock\.yaml|Dockerfile(\..*)?|[^/]+\.(tf|ya?ml))$/.test(
                     path,
                 )
@@ -107,24 +119,50 @@ export async function readContext(
             });
         }
         candidates.sort((a, b) => a.rank - b.rank);
-        for (const { hash, size, path } of candidates) {
-            if (files.size >= 60 || path.length > 200 || size > remaining) {
+        const selected: typeof candidates = [];
+        for (const candidate of candidates) {
+            const { size, path } = candidate;
+            if (
+                selected.length >= 60 ||
+                path.length > 200 ||
+                size > remaining
+            ) {
                 if (path.endsWith('.tf')) terraformIncomplete = true;
                 partial = true;
                 continue;
             }
             remaining -= size;
+            selected.push(candidate);
+        }
+        // Only validated object IDs enter the command. Git frames each binary blob
+        // with an identity and size. Never attribute a truncated blob to another path.
+        for (let i = 0; i < selected.length; i += 12) {
             readSignal.throwIfAborted();
-            const blob = await git(
-                'cat-file blob ' + hash + ' | base64 | tr -d "\\n"',
+            const group = selected.slice(i, i + 12);
+            const hashes = group.map((c) => c.hash).join(' ');
+            const result = await sandbox.run(
+                "printf '%s\\n' " +
+                    hashes +
+                    ' | git -C ' +
+                    dir +
+                    " cat-file --batch | base64 | tr -d '\\n'",
+                { timeoutMs: 15000, signal: readSignal },
             );
-            const bytes = Buffer.from(blob.stdout, 'base64');
-            if (blob.exitCode || bytes.length !== size) {
-                if (path.endsWith('.tf')) terraformIncomplete = true;
-                partial = true;
-                continue;
+            if (result.exitCode !== 0) throw Error();
+            const data = Buffer.from(result.stdout, 'base64');
+            let offset = 0;
+            for (const { hash, size, path } of group) {
+                const header = hash + ' blob ' + size + '\n';
+                if (
+                    data.toString('ascii', offset, offset + header.length) !==
+                    header
+                )
+                    throw Error();
+                offset += header.length;
+                if (data[offset + size] !== 10) throw Error();
+                files.set(path, data.toString('utf8', offset, offset + size));
+                offset += size + 1;
             }
-            files.set(path, bytes.toString('utf8'));
         }
     } catch {
         signal?.throwIfAborted();

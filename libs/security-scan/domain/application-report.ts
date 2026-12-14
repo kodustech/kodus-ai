@@ -93,10 +93,13 @@ export function inventory(
                 const packages = JSON.parse(body).packages;
                 if (!packages?.['']) throw Error();
                 for (const [location, pkg] of Object.entries<any>(packages)) {
+                    const importer = !location
+                        .split('/')
+                        .includes('node_modules');
                     const deps = {
                         ...pkg.dependencies,
                         ...pkg.optionalDependencies,
-                        ...(!location && pkg.devDependencies),
+                        ...(importer && pkg.devDependencies),
                     };
                     for (const name of Object.keys(deps)) {
                         if (--remaining <= 0 || location.length > 512)
@@ -120,7 +123,7 @@ export function inventory(
                             source.partial = true;
                             continue;
                         }
-                        const parent = location
+                        const parent = !importer
                             ? (pkg.name ??
                                   location.split('node_modules/').pop()) +
                               '@' +
@@ -220,21 +223,22 @@ export function compareBuckets(
     sources: Source[],
     observations: Map<string, string>,
 ): ApplicationReport['buckets'] {
+    const declarations = new Map<string, Set<string>>();
+    const incomplete = sources.some((s) => s.terraformIncomplete);
+    for (const source of sources)
+        for (const resource of source.resources) {
+            if (!resource.versioning) continue;
+            const values = declarations.get(resource.name) ?? new Set<string>();
+            values.add(resource.versioning);
+            declarations.set(resource.name, values);
+        }
     return [...observations].map(([name, observed]) => {
-        const expected = new Set(
-            sources.flatMap((s) =>
-                s.resources
-                    .filter((r) => r.name === name && r.versioning)
-                    .map((r) => r.versioning),
-            ),
-        );
+        const expected = declarations.get(name);
         return {
             name,
             observed,
             status:
-                observed === 'unknown' ||
-                expected.size !== 1 ||
-                sources.some((s) => s.terraformIncomplete)
+                observed === 'unknown' || expected?.size !== 1 || incomplete
                     ? 'unknown'
                     : expected.has(observed)
                       ? 'match'

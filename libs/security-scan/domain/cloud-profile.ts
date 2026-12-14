@@ -1,4 +1,7 @@
-import { ForbiddenException } from '@nestjs/common';
+import {
+    ForbiddenException,
+    ServiceUnavailableException,
+} from '@nestjs/common';
 import { z } from 'zod';
 
 const profile = z.object({
@@ -34,7 +37,9 @@ export function checkProfile(
             .array(profile)
             .parse(JSON.parse(process.env.DEEP_SCAN_AWS_PROFILES || '[]'));
     } catch {
-        /* never echo configuration */
+        throw new ServiceUnavailableException(
+            'AWS environment configuration is invalid. Contact your administrator.',
+        );
     }
     const matches = profiles.filter(
         (p) =>

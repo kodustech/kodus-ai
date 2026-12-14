@@ -59,7 +59,7 @@ function setup() {
     const start = {
         repositoryKeyOf: jest.fn(async () => repositoryKey),
         scanModelFor: jest.fn(async () => ({ model: {}, rates: {} })),
-        execute: jest.fn(async () => ({ uuid: 'scan-9' })),
+        execute: jest.fn(async (_input: unknown) => ({ uuid: 'scan-9' })),
     };
     const gate = { isEnabledFor: jest.fn(async () => true) };
     // The visible repositories, as the scans listing resolves them.
@@ -521,4 +521,21 @@ it('starts application context only for an opted-in schedule with its owner', as
             requestedBy: createdBy,
         }),
     );
+});
+
+it('skips an ownerless context schedule and keeps ordinary scans out of context', async () => {
+    const { useCase, schedules, start } = setup();
+    schedules.findDue.mockResolvedValue([
+        schedule({ contextProfile: 'dev' }),
+        schedule({ uuid: 'ordinary' }),
+    ]);
+    expect(await useCase.runDue(now)).toBe(1);
+    expect(start.execute).toHaveBeenCalledTimes(1);
+    expect(start.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+            scheduleId: 'ordinary',
+            requestedBy: { email: 'schedule' },
+        }),
+    );
+    expect(start.execute.mock.calls[0][0]).not.toHaveProperty('contextProfile');
 });

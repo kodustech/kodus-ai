@@ -130,6 +130,9 @@ class Worker {
             { getDefaultBranch: async () => 'main', getCloneParams } as any,
             { acquire: async () => ({ sandbox: worker }) } as any,
         );
+        expect(await service.scope({ ...scan, contextProfile: 'dev' })).toEqual(
+            [],
+        );
         const linked = await service.prepare(scan, await service.scope(scan));
         const report = await service.compare(scan, api as any, linked);
         expect(getCloneParams).toHaveBeenCalledTimes(1);

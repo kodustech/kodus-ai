@@ -36,6 +36,28 @@ it("exports a dependency graph and links identical versions across repositories"
         resources: [],
         partial: false,
     };
+    expect(
+        sharedPackages({
+            sources: ["a.test", "b.test"].map((host) => ({
+                ...source,
+                repository: {
+                    ...source.repository,
+                    host,
+                    id: "1",
+                    platform: "GITHUB",
+                },
+            })),
+            partial: false,
+            catalog: false,
+            buckets: [],
+        })[0],
+    ).toEqual([
+        "a@1",
+        new Set([
+            "org/app (GITHUB / a.test / 1)",
+            "org/app (GITHUB / b.test / 1)",
+        ]),
+    ]);
     expect(cyclone(source).dependencies).toEqual([
         { ref: "root", dependsOn: ["a@1"] },
         { ref: "a@1", dependsOn: ["b@2"] },

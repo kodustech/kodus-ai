@@ -150,3 +150,45 @@ it('keeps Terraform comparisons independent of unrelated package truncation', ()
         )[0].status,
     ).toBe('unknown');
 });
+it('counts npm workspace development and runtime dependencies as direct, excluding installed development dependencies', () => {
+    const lock = {
+        packages: {
+            '': {},
+            'packages/web': {
+                dependencies: { a: '1' },
+                devDependencies: { b: '2' },
+            },
+            'node_modules/a': { version: '1', devDependencies: { x: '3' } },
+            'node_modules/b': { version: '2' },
+        },
+    };
+    const source = inventory(
+        repo,
+        new Map([['package-lock.json', JSON.stringify(lock)]]),
+        new Map(),
+    );
+    expect(source.packages.map((p) => [p.parent, p.name, p.version])).toEqual([
+        ['root', 'a', '1'],
+        ['root', 'b', '2'],
+    ]);
+    expect(source.partial).toBe(false);
+});
+it('reports invalid cloud configuration without exposing its contents', () => {
+    const previous = process.env.DEEP_SCAN_AWS_PROFILES;
+    try {
+        process.env.DEEP_SCAN_AWS_PROFILES = '[private';
+        expect(() =>
+            checkProfile(
+                'dev',
+                { organizationId: 'o', teamId: 't' },
+                repo,
+                'u',
+            ),
+        ).toThrow(
+            'AWS environment configuration is invalid. Contact your administrator.',
+        );
+    } finally {
+        if (previous === undefined) delete process.env.DEEP_SCAN_AWS_PROFILES;
+        else process.env.DEEP_SCAN_AWS_PROFILES = previous;
+    }
+});

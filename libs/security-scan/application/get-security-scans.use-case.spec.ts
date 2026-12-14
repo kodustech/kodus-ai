@@ -209,3 +209,26 @@ it('withholds joint application evidence after access to a linked source is revo
         (await useCase.get('org', id, undefined, ['123'])).applicationReport,
     ).toBeUndefined();
 });
+it('withholds cloud evidence even when both restricted grants include the repository', async () => {
+    const { scans, useCase } = setup();
+    const applicationReport = {
+        sources: [],
+        buckets: [{ name: 'private-bucket' }],
+    };
+    const record = {
+        organizationId: 'org',
+        repository,
+        contextProfile: 'dev',
+        applicationReport,
+    };
+    scans.findById.mockResolvedValue(record);
+    expect(
+        (await useCase.get('org', id, ['123'], null)).applicationReport,
+    ).toBeUndefined();
+    expect(
+        (await useCase.get('org', id, undefined, ['123'])).applicationReport,
+    ).toBeUndefined();
+    expect(
+        (await useCase.get('org', id, undefined, null)).applicationReport,
+    ).toEqual(applicationReport);
+});

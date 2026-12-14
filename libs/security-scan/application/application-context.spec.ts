@@ -38,7 +38,9 @@ it('only reads regular Git blobs and propagates cancellation', async () => {
         })
         .mockResolvedValueOnce({
             exitCode: 0,
-            stdout: Buffer.from(body).toString('base64'),
+            stdout: Buffer.from(
+                hash + ' blob ' + body.length + '\n' + body + '\n',
+            ).toString('base64'),
         });
     const sandbox = { repoDir: '/repo', run } as unknown as SandboxInstance;
     const output = await readContext(sandbox, repository);
@@ -137,9 +139,21 @@ it('prioritizes lockfiles and infrastructure over a long CI directory', async ()
             ? hash
             : cmd.includes('ls-tree')
               ? tree
-              : Buffer.from(blobs[Number(cmd.match(/blob (\d)/)![1])]).toString(
-                    'base64',
-                ),
+              : Buffer.from(
+                    (cmd.match(/[0-9]{40}/g) ?? [])
+                        .map((hash) => {
+                            const body = blobs[Number(hash[0])];
+                            return (
+                                hash +
+                                ' blob ' +
+                                body.length +
+                                '\n' +
+                                body +
+                                '\n'
+                            );
+                        })
+                        .join(''),
+                ).toString('base64'),
     }));
     const output = await readContext(
         { repoDir: '/repo', run } as unknown as SandboxInstance,
@@ -148,5 +162,24 @@ it('prioritizes lockfiles and infrastructure over a long CI directory', async ()
     expect(output.packages[0]?.name).toBe('lib');
     expect(output.resources[0]?.name).toBe('node:24');
     expect(output.partial).toBe(true);
-    expect(run).toHaveBeenCalledTimes(62);
+    expect(run).toHaveBeenCalledTimes(7);
 });
+it.each(['yarn.lock', 'chart/templates/helper.tpl'])(
+    'marks uncovered input %s partial',
+    async (path) => {
+        const hash = 'a'.repeat(40);
+        const run = jest
+            .fn()
+            .mockResolvedValueOnce({ exitCode: 0, stdout: hash })
+            .mockResolvedValueOnce({
+                exitCode: 0,
+                stdout: '100644 blob ' + hash + ' 1\t' + path + '\0',
+            });
+        const source = await readContext(
+            { repoDir: '/repo', run } as unknown as SandboxInstance,
+            repository,
+        );
+        expect(source.partial).toBe(true);
+        expect(run).toHaveBeenCalledTimes(2);
+    },
+);

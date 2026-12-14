@@ -209,16 +209,47 @@ export function cyclone(source: Report["sources"][number]) {
             .map(([ref, children]) => ({ ref, dependsOn: [...children] })),
     };
 }
+function sourceKey(repo: Report["sources"][number]["repository"]) {
+    return JSON.stringify([repo.platform, repo.host, repo.id || repo.fullName]);
+}
 export function sharedPackages(report: Report) {
+    const names = new Map<string, string>();
+    const duplicates = new Set<string>();
+    for (const { repository: r } of report.sources) {
+        const key = sourceKey(r);
+        if (names.has(r.fullName) && names.get(r.fullName) !== key)
+            duplicates.add(r.fullName);
+        names.set(r.fullName, key);
+    }
+    const labels = new Map(
+        report.sources.map(({ repository: r }) => [
+            sourceKey(r),
+            duplicates.has(r.fullName)
+                ? r.fullName +
+                  " (" +
+                  [r.platform, r.host, r.id].filter(Boolean).join(" / ") +
+                  ")"
+                : r.fullName,
+        ]),
+    );
+
     const users = new Map<string, Set<string>>();
     for (const source of report.sources)
         for (const pkg of source.packages) {
             const id = pkg.name + "@" + pkg.version;
             const repos = users.get(id) ?? new Set<string>();
-            repos.add(source.repository.fullName);
+            repos.add(sourceKey(source.repository));
             users.set(id, repos);
         }
-    return [...users].filter(([, repos]) => repos.size > 1);
+    return [...users]
+        .filter(([, repos]) => repos.size > 1)
+        .map(
+            ([id, keys]) =>
+                [
+                    id,
+                    new Set([...keys].map((key) => labels.get(key)!)),
+                ] as const,
+        );
 }
 function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
     const [report, set] = useState<Report>();
@@ -388,7 +419,7 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                         report.sources.map((s) => (
                             <section
                                 className="space-y-3"
-                                key={s.repository.fullName}>
+                                key={sourceKey(s.repository)}>
                                 <div className="flex flex-wrap items-center gap-2">
                                     <BookMarked
                                         className="text-text-secondary size-4"
