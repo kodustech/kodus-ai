@@ -381,6 +381,27 @@ describe("the recording player (review on #3037)", () => {
         expect(play).toHaveBeenCalled();
     });
 
+    it("opened from a step link, it stays on the step the viewer moved to through Play, Pause and a view switch", async () => {
+        render(
+            <BrowserEvidence runId="run-1" lanes={browserLanes()} focusStep={1} />,
+        );
+        await flush();
+        const rec = screen.getByRole("region", { name: "Recordings" });
+        const step4 = () =>
+            within(rec).getByRole("button", {
+                name: "Go to step 4 in both recordings",
+            });
+        fireEvent.click(step4());
+        fireEvent.click(within(rec).getByRole("button", { name: "Play both" }));
+        fireEvent.click(within(rec).getByRole("button", { name: "Pause" }));
+        fireEvent.click(within(rec).getByRole("button", { name: "This PR" }));
+        expect(step4()).toHaveAttribute("aria-current", "step");
+        expect(
+            (within(rec).getByLabelText("Recording of this PR") as HTMLVideoElement)
+                .currentTime,
+        ).toBeCloseTo(1.09);
+    });
+
     it("after the PR's recording ended, a step clicked while playing plays both again from it", async () => {
         const { rec, base, pr } = await open();
         fireEvent.click(within(rec).getByRole("button", { name: "Play both" }));

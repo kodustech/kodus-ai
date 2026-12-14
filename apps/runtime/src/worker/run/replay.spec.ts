@@ -397,16 +397,18 @@ describe('a side that does not answer after its reset', () => {
 
     it('an app the warm-up already found exited never proves a crash on the write it warmed (review on #3037)', async () => {
         const web = { name: 'web', state: 'exited', exitCode: 1, logTail: ['unhandled rejection'] };
+        const migrate = { name: 'migrate', state: 'exited', exitCode: 0, logTail: [] };
         const ok = (stepId: string) => ({ stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1, http: { status: 200, headers: {}, body: '{}' }, requests: [] });
         const env = {
             reset: async () => undefined,
             // The PR's app passes the ready check, then exits on its own: its OPTIONS/HEAD warm-ups find it gone before the POST.
-            probe: async (c: string, _p: unknown, stepId: string) => (c === 'p' ? { code: 'vm_unhealthy', stepId, vmHealth: 'unreachable', services: [web] } : ok(stepId)),
+            // A one-shot migrate listed first: the round still names the app, web.
+            probe: async (c: string, _p: unknown, stepId: string) => (c === 'p' ? { code: 'vm_unhealthy', stepId, vmHealth: 'unreachable', services: [migrate, web] } : ok(stepId)),
         };
         const out = await replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env: env as any, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner });
         const pr = out.steps.filter((s) => s.side === 'pr');
         expect(pr.length).toBeGreaterThanOrEqual(1);
-        expect(pr.map((s) => [s.exitedBeforeProbe, s.exited])).toEqual(pr.map(() => [true, { name: 'web', exitCode: 1, logTail: ['unhandled rejection'] }]));
+        expect(pr.map((s) => [s.exitedBeforeProbe, s.exited])).toEqual(pr.map(() => [true, { name: 'web', exitCode: 1, logTail: ['unhandled rejection'], public: true }]));
         expect(kindOf(proveSideFromSteps('pr', out.steps, { claimId: 'p', probeId: probe.id }, 'img'))).not.toBe('app_crashed');
     });
 

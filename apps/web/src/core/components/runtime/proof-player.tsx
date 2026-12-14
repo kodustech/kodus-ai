@@ -149,9 +149,12 @@ export const ProofPlayer = ({
         [view, onStep, playing, show],
     );
 
+    // Only on arrival: later steps are the viewer's. A ref, not seekTo's identity, which changes on every Play, Pause and view switch.
+    const appliedStart = useRef(false);
     useEffect(() => {
-        // Only on arrival: later steps are the viewer's.
-        if (startAt !== undefined) seekTo(startAt);
+        if (appliedStart.current || startAt === undefined) return;
+        appliedStart.current = true;
+        seekTo(startAt);
     }, [startAt, seekTo]);
 
     useEffect(() => {

@@ -439,7 +439,7 @@ Fleet also reads the hub and worker variables marked "fleet" above. 12 fleet-onl
 
 | Variable | Where | Reads | Type / default | Effect | Must set? |
 |---|---|---|---|---|---|
-| `RUNTIME_FLEET_HOST_ALLOW` | `apps/runtime/src/shared/config.ts:platformHostsOf` | fleet | host names, comma separated, at most 20; default empty | added to every agent37 host's network policy on top of the pool's list (the S3 evidence bucket); a scheme, port or path is refused at start | yes with `RUNTIME_EVIDENCE_STORE=s3` and a pool with `network.allow` |
+| `RUNTIME_FLEET_HOST_ALLOW` | `apps/runtime/src/shared/config.ts:platformHostsOf` | fleet | host names, comma separated, at most 20; default empty | added to every agent37 host's network policy on top of the pool's list (the S3 evidence bucket); a scheme, port or path is refused at start. Every bucket shares S3's addresses: if agent37 matches addresses, the host can reach any bucket (claims still go through the cell's egress proxy, which does not get this list). Unmeasured: `EVIDENCE_HOST=<host> network-check.sh` checks it | yes with `RUNTIME_EVIDENCE_STORE=s3` and a pool with `network.allow` |
 | `RUNTIME_FLEET_HUB_PUBLIC_URL` | `apps/runtime/src/shared/config.ts:602` | fleet | https://host:port; dev: https://localhost:<hub port> | URL new hosts register at; required in production | yes |
 | `RUNTIME_FLEET_INSTALLATION` | `apps/runtime/src/shared/config.ts:605` | fleet | slug <= 63 chars; dev: dev-<hash> | tag on every host of this installation; the orphan pass lists and destroys by it | yes in production |
 | `RUNTIME_FLEET_SYSTEM_DATABASE_URL` | `apps/runtime/src/shared/config.ts:611` | fleet | url, RUNTIME_DATABASE_URL name + _fleet | fleet own DBOS system database; must differ from the Runtime DB | no |
