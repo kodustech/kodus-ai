@@ -98,6 +98,8 @@ export class PublicPrReviewUseCase {
         try {
             pr = await this.githubPublicPrService.fetch(prUrl);
         } catch (err) {
+            // Nothing ran yet: the ceiling slot goes back.
+            this.trialRateLimiter.releaseGlobalSlot();
             if (err instanceof PublicPrFetchError) {
                 return {
                     ok: false,

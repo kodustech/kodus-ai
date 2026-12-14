@@ -143,4 +143,83 @@ describe('TrialRateLimiterService', () => {
             jest.useRealTimers();
         }
     });
+
+    it('does not spend the quota of a request the ceiling turns away', async () => {
+        jest.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z') });
+        try {
+            const limiter = new TrialRateLimiterService(memoryCache() as any);
+            for (let i = 0; i < limit; i++) {
+                await limiter.checkRateLimit(`fp-${i}`);
+            }
+
+            jest.setSystemTime(new Date('2026-01-01T00:50:00Z'));
+            // The CLI sends a review and retries a 429 twice.
+            for (let i = 0; i < 3; i++) {
+                expect((await limiter.checkRateLimit('user')).allowed).toBe(
+                    false,
+                );
+            }
+
+            jest.setSystemTime(new Date('2026-01-01T01:00:01Z'));
+            const status = await limiter.getRateLimitStatus('user');
+
+            expect(status).toMatchObject({ allowed: true, remaining: 2 });
+            expect((await limiter.checkRateLimit('user')).allowed).toBe(true);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it('takes one slot when the cache write fails after the check', async () => {
+        const store = new Map<string, unknown>();
+        const failingWrite = {
+            getFromCache: jest.fn(
+                async (key: string) => store.get(key) ?? null,
+            ),
+            addToCache: jest.fn(async () => {
+                throw new Error('cache down');
+            }),
+        };
+        const limiter = new TrialRateLimiterService(failingWrite as any);
+
+        for (let i = 0; i < limit; i++) {
+            expect((await limiter.checkRateLimit(`fp-${i}`)).allowed).toBe(
+                true,
+            );
+        }
+
+        expect((await limiter.checkRateLimit('one-more')).allowed).toBe(false);
+    });
+
+    it('gives a released slot back to the next caller', async () => {
+        const limiter = new TrialRateLimiterService(memoryCache() as any);
+        for (let i = 0; i < limit; i++) {
+            await limiter.checkRateLimit(`fp-${i}`);
+        }
+        expect((await limiter.checkRateLimit('blocked')).allowed).toBe(false);
+
+        limiter.releaseGlobalSlot();
+
+        expect((await limiter.checkRateLimit('next')).allowed).toBe(true);
+    });
+
+    it('reports a fingerprint as limited while the ceiling is full', async () => {
+        jest.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z') });
+        try {
+            const limiter = new TrialRateLimiterService(memoryCache() as any);
+            for (let i = 0; i < limit; i++) {
+                await limiter.checkRateLimit(`fp-${i}`);
+            }
+
+            const status = await limiter.getRateLimitStatus('fresh');
+
+            expect(status.allowed).toBe(false);
+            expect(status.remaining).toBe(2);
+            expect(status.resetAt?.toISOString()).toBe(
+                '2026-01-01T01:00:00.000Z',
+            );
+        } finally {
+            jest.useRealTimers();
+        }
+    });
 });

@@ -46,6 +46,7 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
         const key = `cli:trial:ratelimit:${fingerprint}`;
         const now = Date.now();
         const windowStart = now - this.WINDOW_MS;
+        let slotTaken = false;
 
         try {
             // Get current request timestamps
@@ -57,6 +58,13 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
 
             // Filter out old timestamps outside the window
             timestamps = timestamps.filter((ts) => ts > windowStart);
+
+            // The ceiling is decided before this request is written down, so a
+            // request it turns away does not use up the fingerprint's quota.
+            if (timestamps.length < this.RATE_LIMIT) {
+                if (!this.takeGlobalSlot(now)) return this.globalLimitReached();
+                slotTaken = true;
+            }
 
             // Add current request
             timestamps.push(now);
@@ -77,10 +85,6 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
             const resetAt = oldestTimestamp
                 ? new Date(oldestTimestamp + this.WINDOW_MS)
                 : new Date(now + this.WINDOW_MS);
-
-            if (allowed && !this.takeGlobalSlot(now)) {
-                return this.globalLimitReached();
-            }
 
             if (!allowed) {
                 this.logger.warn({
@@ -108,8 +112,9 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
                 metadata: { fingerprint },
             });
 
-            // Use in-memory fallback with more restrictive limit
-            return this.checkRateLimitFallback(fingerprint);
+            // Use in-memory fallback with more restrictive limit. A slot
+            // already taken above is not taken twice.
+            return this.checkRateLimitFallback(fingerprint, slotTaken);
         }
     }
 
@@ -117,7 +122,10 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
      * In-memory fallback rate limiter with more restrictive limits
      * Used when cache is unavailable
      */
-    private checkRateLimitFallback(fingerprint: string): RateLimitResult {
+    private checkRateLimitFallback(
+        fingerprint: string,
+        slotTaken = false,
+    ): RateLimitResult {
         const now = Date.now();
         const windowStart = now - this.WINDOW_MS;
 
@@ -133,6 +141,15 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
         // Filter out old timestamps
         timestamps = timestamps.filter((ts) => ts > windowStart);
 
+        if (timestamps.length < this.FALLBACK_LIMIT) {
+            if (!slotTaken && !this.takeGlobalSlot(now)) {
+                return this.globalLimitReached();
+            }
+        } else if (slotTaken) {
+            // Turned away here after the cache path took a slot for it.
+            this.releaseGlobalSlot();
+        }
+
         // Add current request
         timestamps.push(now);
         this.fallbackStore.set(fingerprint, timestamps);
@@ -145,10 +162,6 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
         const resetAt = oldestTimestamp
             ? new Date(oldestTimestamp + this.WINDOW_MS)
             : new Date(now + this.WINDOW_MS);
-
-        if (allowed && !this.takeGlobalSlot(now)) {
-            return this.globalLimitReached();
-        }
 
         if (!allowed) {
             this.logger.warn({
@@ -183,6 +196,22 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
         }
         this.globalWindow.count += 1;
         return true;
+    }
+
+    /**
+     * Gives back the slot of a request that ended before it cost anything
+     * (an unparseable or unreachable PR URL), so such requests cannot fill
+     * the ceiling for everyone else.
+     */
+    releaseGlobalSlot(): void {
+        if (this.globalWindow.count > 0) this.globalWindow.count -= 1;
+    }
+
+    private ceilingFull(now: number): boolean {
+        return (
+            now - this.globalWindow.start < this.WINDOW_MS &&
+            this.globalWindow.count >= TrialRateLimiterService.GLOBAL_LIMIT
+        );
     }
 
     private globalLimitReached(): RateLimitResult {
@@ -229,9 +258,19 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
             timestamps = timestamps.filter((ts) => ts > windowStart);
 
             const count = timestamps.length;
-            const allowed = count < this.RATE_LIMIT;
             const remaining = Math.max(0, this.RATE_LIMIT - count);
 
+            if (remaining > 0 && this.ceilingFull(now)) {
+                // The quota is left but no review would run before the
+                // ceiling's window ends.
+                return {
+                    allowed: false,
+                    remaining,
+                    resetAt: new Date(this.globalWindow.start + this.WINDOW_MS),
+                };
+            }
+
+            const allowed = count < this.RATE_LIMIT;
             const oldestTimestamp = timestamps[0];
             const resetAt = oldestTimestamp
                 ? new Date(oldestTimestamp + this.WINDOW_MS)
@@ -250,6 +289,13 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
                 metadata: { fingerprint },
             });
 
+            if (this.ceilingFull(now)) {
+                return {
+                    allowed: false,
+                    remaining: this.RATE_LIMIT,
+                    resetAt: new Date(this.globalWindow.start + this.WINDOW_MS),
+                };
+            }
             return {
                 allowed: true,
                 remaining: this.RATE_LIMIT,
