@@ -34,7 +34,7 @@ describe('ConfirmEmailUseCase', () => {
             await useCase.execute('token');
 
             expect(usersService.update).toHaveBeenCalledWith(
-                { uuid: 'u-1', status },
+                { email: 'dev@acme.dev', status },
                 { status: STATUS.ACTIVE, emailVerifiedAt: expect.any(Date) },
             );
         },
@@ -51,7 +51,7 @@ describe('ConfirmEmailUseCase', () => {
         await useCase.execute('token');
 
         expect(usersService.update).toHaveBeenCalledWith(
-            { uuid: 'u-1', status: STATUS.ACTIVE },
+            { email: 'dev@acme.dev', status: STATUS.ACTIVE },
             { status: STATUS.ACTIVE, emailVerifiedAt: expect.any(Date) },
         );
     });

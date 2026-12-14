@@ -78,7 +78,7 @@ export class ConfirmEmailUseCase implements IUseCase {
             }
 
             await this.usersService.update(
-                { uuid: user.uuid, status: user.status },
+                { email: decoded.email, status: user.status },
                 { status: STATUS.ACTIVE, emailVerifiedAt: new Date() },
             );
 

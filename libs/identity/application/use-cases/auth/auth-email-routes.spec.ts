@@ -92,10 +92,20 @@ describe('resend-email only mails accounts waiting on a confirmation', () => {
         },
     );
 
+    // A self-hosted password sign-up is ACTIVE without having proved its email.
+    it('sends the link to an ACTIVE account that never proved its email', async () => {
+        const { useCase, notificationService } = makeSut(user(STATUS.ACTIVE));
+        await useCase.execute('member@acme.example');
+        expect(notificationService.emit).toHaveBeenCalledTimes(1);
+    });
+
     it.each([STATUS.ACTIVE, STATUS.INACTIVE, STATUS.REMOVED])(
-        'sends nothing to a %s account, with the same answer',
+        'sends nothing to a proven %s account, with the same answer',
         async (status) => {
-            const { useCase, notificationService } = makeSut(user(status));
+            const { useCase, notificationService } = makeSut({
+                ...user(status),
+                emailVerifiedAt: new Date(),
+            });
             await expect(
                 useCase.execute('member@acme.example'),
             ).resolves.toEqual({
@@ -158,7 +168,7 @@ describe('confirm-email never revives a switched-off account', () => {
             await useCase.execute('token');
             expect(usersService.update).toHaveBeenCalledWith(
                 { email: 'member@acme.example', status },
-                { status: STATUS.ACTIVE },
+                { status: STATUS.ACTIVE, emailVerifiedAt: expect.any(Date) },
             );
         },
     );
