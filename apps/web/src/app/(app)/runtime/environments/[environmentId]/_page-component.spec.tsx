@@ -209,7 +209,7 @@ describe("Environment page", () => {
         mockEnvironment.data = env({ setup: setup() });
         mockLessons.data = [{ lessonId: "l1" }];
         render(<EnvironmentDetailPage environmentId="env-1" />);
-        expect(screen.getByText("Build & topology recipe")).toBeVisible();
+        expect(screen.getByText("Environment configuration source")).toBeVisible();
         fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
         expect(fold("Simulate on past PRs")).toHaveAttribute("id", "simulation");
         expect(section("What Kody learned")).toBeInTheDocument();

@@ -154,3 +154,61 @@ describe('UpdateEnvironmentRecipeUseCase + RuntimeCliOrJwtGuard regressions', ()
         expect(jwtReq[RUNTIME_PRINCIPAL]).toEqual({ kind: 'user', user: jwtReq.user });
     });
 });
+
+describe('environment configuration source', () => {
+    const gitSource = { repositoryId: 'infra', path: 'env/shop.yaml', branch: 'stable', buildFiles: ['.kodus/compose.yml'] };
+    const input = { user: { uuid: KEY_ID, organization: { uuid: ORG } } as any, environmentId: ENV_ID, gitSource };
+    const sha = 'c'.repeat(40);
+    function setup() {
+        const env = { environmentId: ENV_ID, organizationId: ORG, teamId: TEAM, repositoryId: 'shop', repositoryName: 'acme/shop' };
+        const setSubmittedRecipe = jest.fn();
+        const request = jest.fn();
+        const ensure = jest.fn();
+        const git = {
+            getDefaultBranchHead: jest.fn().mockResolvedValue({ status: 'ok', sha, branch: 'stable' }),
+            readFileAtCommit: jest.fn(async ({ path }: { path: string }) => path === gitSource.path ? 'version: 1' : 'services: {}'),
+        };
+        const list = jest.fn().mockResolvedValue({ teamId: TEAM, repositories: [{ repositoryId: 'infra', repositoryName: 'acme/infra' }] });
+        const useCase = new UpdateEnvironmentRecipeUseCase({ get: async () => env, setSubmittedRecipe } as any, { ensure } as any, { request } as any, undefined, undefined, git as any, { list });
+        return { useCase, request, ensure, git, setSubmittedRecipe, list };
+    }
+    it('validates and pins all files before saving, without adding the source to the workspace', async () => {
+        const w = setup();
+        const check = await w.useCase.execute({ ...input, validateOnly: true });
+        expect(check.setupRequested).toBe(false);
+        expect(w.setSubmittedRecipe).not.toHaveBeenCalled();
+        expect(w.request).not.toHaveBeenCalled();
+        expect(w.ensure.mock.calls[0][0].repoIds).toEqual(['shop', 'infra']);
+        const repo = { organizationId: ORG, teamId: TEAM, repositoryId: 'infra', repositoryName: 'acme/infra' };
+        expect(w.git.getDefaultBranchHead.mock.calls).toEqual([[{ ...repo, branch: 'stable' }]]);
+        expect(w.git.readFileAtCommit.mock.calls).toEqual([
+            [{ ...repo, path: gitSource.path, sha, maxBytes: RUNTIME_RECIPE_MAX_BYTES }],
+            [{ ...repo, path: '.kodus/compose.yml', sha, maxBytes: 16384 }],
+        ]);
+        await w.useCase.execute(input);
+        expect(w.setSubmittedRecipe.mock.calls[0][2]).toEqual({
+            content: 'version: 1', gitSource: { ...gitSource, repositoryName: 'acme/infra' },
+            files: [{ path: '.kodus/compose.yml', content: 'services: {}' }], keyId: 'user:' + KEY_ID, submittedAt: expect.any(String),
+        });
+        expect(w.request.mock.calls[0][0].repositoryId).toBe('shop');
+    });
+
+    it.each([{ path: '../other.yml' }, { branch: 'refs/pull/4/head' }, { buildFiles: ['../Dockerfile'] }, { repositoryId: 'not-connected' }])('refuses unsafe or disconnected sources before reading Git (%j)', async patch => {
+        const w = setup();
+        await expect(w.useCase.execute({ ...input, gitSource: { ...gitSource, ...patch } })).rejects.toThrow();
+        expect(w.git.getDefaultBranchHead).not.toHaveBeenCalled();
+        expect(w.setSubmittedRecipe).not.toHaveBeenCalled();
+    });
+
+    it('does not replace Cloud settings when a tracked file or the requested branch cannot be read', async () => {
+        const w = setup();
+        w.git.readFileAtCommit.mockResolvedValueOnce('version: 1').mockResolvedValueOnce('');
+        await expect(w.useCase.execute(input)).rejects.toThrow(/compose.yml/);
+        w.git.getDefaultBranchHead.mockResolvedValueOnce({ status: 'ok', sha, branch: 'main' });
+        await expect(w.useCase.execute(input)).rejects.toThrow(/branch/);
+        w.git.readFileAtCommit.mockResolvedValueOnce('version: 123');
+        await expect(w.useCase.execute(input)).rejects.toThrow(/Invalid recipe/);
+        expect(w.setSubmittedRecipe).not.toHaveBeenCalled();
+        expect(w.request).not.toHaveBeenCalled();
+    });
+});

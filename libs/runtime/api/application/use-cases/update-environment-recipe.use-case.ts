@@ -11,11 +11,17 @@ import { parseRecipe, RECIPE_PATH } from '@libs/runtime/protocol/recipe';
 
 import {
     RUNTIME_API_CONFIG,
+    RUNTIME_GIT_PORT,
+    RUNTIME_ORG_REPOSITORIES,
+    type RuntimeGitPort,
+    type RuntimeOrgRepositories,
+    type GitRecipeSource,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
     type ProductEnvironmentStore,
     type RuntimeApiConfig,
     type SubmittedRecipe,
 } from '../../domain/ports';
+import { parseGitSource, readGitRecipe, resolveGitSource, RecipeSourceError, type GitSourceInput } from '../git-recipe';
 import { environmentRepositoryIds, RuntimeEnvironmentMembers } from '../environment-members.service';
 import type { RuntimeAuthorization } from '../run-access.service';
 import { RuntimeSetupRequester } from '../runtime-setup-requester.service';
@@ -24,7 +30,9 @@ import { orgOf, validId } from './environment-view';
 export interface UpdateEnvironmentRecipeInput {
     user: Partial<IUser>;
     environmentId: string;
-    content: string;
+    content?: string;
+    gitSource?: GitSourceInput;
+    validateOnly?: boolean;
     files?: AuthoredFile[];
     followDefaultBranch?: boolean;
     rebuild?: boolean;
@@ -33,6 +41,7 @@ export interface UpdateEnvironmentRecipeInput {
 export interface UpdateEnvironmentRecipeResult {
     environmentId: string;
     recipe: {
+        gitSource?: GitRecipeSource;
         content: string;
         files?: AuthoredFile[];
         followDefaultBranch?: boolean;
@@ -42,9 +51,8 @@ export interface UpdateEnvironmentRecipeResult {
 }
 
 /**
- * PUT /runtime/environments/:id/recipe — saves the environment's recipe directly
- * in Kodus DB (validated against the canonical recipe schema) and triggers a
- * setup rebuild unless `rebuild: false`.
+ * Cloud and Git use the same schema and resource checks. Validation stops
+ * before persistence. Saving requests a setup unless `rebuild: false`.
  */
 @Injectable()
 export class UpdateEnvironmentRecipeUseCase {
@@ -60,6 +68,8 @@ export class UpdateEnvironmentRecipeUseCase {
         @Optional()
         @Inject(RUNTIME_API_CONFIG)
         private readonly config?: Pick<RuntimeApiConfig, 'machineSize'>,
+        @Inject(RUNTIME_GIT_PORT) private readonly git?: RuntimeGitPort,
+        @Inject(RUNTIME_ORG_REPOSITORIES) private readonly repositories?: RuntimeOrgRepositories,
     ) {}
 
     async execute(input: UpdateEnvironmentRecipeInput): Promise<UpdateEnvironmentRecipeResult> {
@@ -67,26 +77,57 @@ export class UpdateEnvironmentRecipeUseCase {
         const env = validId(input.environmentId) ? await this.environments.get(organizationId, input.environmentId) : null;
         if (!env || env.organizationId !== organizationId) throw new NotFoundException('Environment not found');
 
+        const ids = await environmentRepositoryIds(this.members, env);
+        const tracked = env.submittedRecipe?.gitSource;
+        let requested: GitSourceInput | undefined;
+        if (input.gitSource !== undefined) {
+            try {
+                requested = parseGitSource(input.gitSource);
+            } catch (error) {
+                throw new BadRequestException(error instanceof RecipeSourceError ? error.message : 'Invalid Git configuration.');
+            }
+        }
+        const changingSource = !!requested || !!tracked || !!env.submittedRecipe?.followDefaultBranch || input.followDefaultBranch === true;
         await this.authorization.ensure({
             user: input.user,
-            action: Action.Update,
+            action: changingSource ? Action.Manage : Action.Update,
             resource: ResourceType.RuntimeEnvironment,
-            repoIds: await environmentRepositoryIds(this.members, env),
+            repoIds: [...new Set([...ids, ...(requested ? [requested.repositoryId] : [])])],
         });
 
-        if (env.submittedRecipe?.followDefaultBranch && typeof input.followDefaultBranch !== 'boolean') {
+        if (input.gitSource && (input.followDefaultBranch !== undefined || input.content !== undefined || input.files !== undefined)) {
+            throw new BadRequestException('Choose a single recipe source.');
+        }
+        if (tracked && !input.gitSource && input.followDefaultBranch !== false) {
+            throw new ConflictException('This environment follows Git. Switch to Cloud explicitly to edit the YAML.');
+        }
+        if (!input.gitSource && env.submittedRecipe?.followDefaultBranch && typeof input.followDefaultBranch !== 'boolean') {
             throw new ConflictException('This environment follows the default branch. Edit .kodus/workspace.yaml there or explicitly set followDefaultBranch to false.');
         }
-        if (typeof input.content !== 'string' || !input.content.trim()) {
+        let content = input.content;
+        let gitSource: GitRecipeSource | undefined;
+        let buildFiles = input.files ?? env.submittedRecipe?.files;
+        if (requested) {
+            if (!this.git || !this.repositories) throw new BadRequestException('Git configuration is unavailable.');
+            try {
+                gitSource = await resolveGitSource(env, requested, this.repositories);
+                const snapshot = await readGitRecipe(this.git, env, gitSource);
+                content = snapshot.content;
+                buildFiles = snapshot.files ?? buildFiles;
+            } catch (error) {
+                throw new BadRequestException(error instanceof RecipeSourceError ? error.message : 'Cannot read the Git configuration. Check repository access.');
+            }
+        }
+        if (typeof content !== 'string' || !content.trim()) {
             throw new BadRequestException('Recipe content is required.');
         }
-        if (Buffer.byteLength(input.content, 'utf8') > RUNTIME_RECIPE_MAX_BYTES) {
+        if (Buffer.byteLength(content, 'utf8') > RUNTIME_RECIPE_MAX_BYTES) {
             throw new BadRequestException(`Recipe exceeds the ${RUNTIME_RECIPE_MAX_BYTES} byte limit.`);
         }
 
-        const parsed = parseRecipe(input.content);
+        const parsed = parseRecipe(content);
         if (parsed.ok === false) {
-            throw new BadRequestException(`Invalid recipe (${RECIPE_PATH}): ${parsed.error}`);
+            throw new BadRequestException(`Invalid recipe (${gitSource?.path ?? RECIPE_PATH}): ${parsed.error}`);
         }
 
         if (this.config?.machineSize) {
@@ -102,7 +143,6 @@ export class UpdateEnvironmentRecipeUseCase {
 
         let files: AuthoredFile[] | undefined;
         // The YAML editor sends only content. An explicit empty array removes the saved bundle.
-        const buildFiles = input.files ?? env.submittedRecipe?.files;
         if (buildFiles?.length) {
             const checked = AuthoredFilesSchema.safeParse(buildFiles);
             if (!checked.success) throw new BadRequestException(checked.error.issues[0]?.message ?? 'Invalid .kodus/ files');
@@ -112,16 +152,17 @@ export class UpdateEnvironmentRecipeUseCase {
         const now = new Date().toISOString();
         const actor = input.user.uuid ? `user:${input.user.uuid}` : 'user:unknown';
         const submittedRecipe: SubmittedRecipe = {
-            content: input.content,
+            content,
+            ...(gitSource ? { gitSource } : {}),
             ...(input.followDefaultBranch === true ? { followDefaultBranch: true } : {}),
             ...(files?.length ? { files } : {}),
             keyId: actor,
             submittedAt: now,
         };
 
-        await this.environments.setSubmittedRecipe(organizationId, env.environmentId, submittedRecipe);
+        if (!input.validateOnly) await this.environments.setSubmittedRecipe(organizationId, env.environmentId, submittedRecipe);
 
-        const rebuild = input.rebuild !== false;
+        const rebuild = !input.validateOnly && input.rebuild !== false;
         if (rebuild) {
             await this.setups.request({ ...env, submittedRecipe }, input.user);
         }
@@ -130,6 +171,7 @@ export class UpdateEnvironmentRecipeUseCase {
             environmentId: env.environmentId,
             recipe: {
                 content: submittedRecipe.content,
+                ...(gitSource ? { gitSource } : {}),
                 ...(submittedRecipe.followDefaultBranch ? { followDefaultBranch: true } : {}),
                 ...(submittedRecipe.files?.length ? { files: submittedRecipe.files } : {}),
                 updatedAt: now,

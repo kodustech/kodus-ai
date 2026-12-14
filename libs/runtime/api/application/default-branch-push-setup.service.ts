@@ -58,7 +58,7 @@ export class RuntimeDefaultBranchPushSetup {
         @Inject(RUNTIME_PUSH_SETUP_LEDGER)
         private readonly ledger: PushSetupLedger,
         @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE)
-        private readonly environments: Pick<ProductEnvironmentStore, 'get'>,
+        private readonly environments: Pick<ProductEnvironmentStore, 'get' | 'listByRecipeRepository'>,
         @Inject(RuntimeEnvironmentMembers)
         private readonly members: RuntimeEnvironmentMembers,
         @Inject(RUNTIME_GIT_PORT)
@@ -94,29 +94,41 @@ export class RuntimeDefaultBranchPushSetup {
         if (!(await this.release?.isEnabledFor(ev.organizationId))) return [{ action: 'skipped', reason: 'not_enabled' }];
 
         const memberships = await this.members.environmentsOf(ev.organizationId, ev.repository.id);
-        if (!memberships.length) return [];
-
-        const head = await this.git.getDefaultBranchHead({
-            organizationId: ev.organizationId,
-            teamId: ev.teamId,
-            repositoryId: ev.repository.id,
-            repositoryName: ev.repository.fullName ?? ev.repository.name,
+        const sources = (await this.environments.listByRecipeRepository?.(ev.organizationId, ev.repository.id) ?? []).filter(env => {
+            const source = env.submittedRecipe?.gitSource;
+            return source && env.organizationId === ev.organizationId && env.teamId === ev.teamId &&
+                source.repositoryId === ev.repository.id && source.repositoryName === (ev.repository.fullName ?? ev.repository.name) &&
+                (!source.branch || source.branch === ev.branch);
         });
-        if (head.status !== 'ok') {
-            this.logger.warn({
-                message: 'Runtime push setup: the default branch head could not be read',
-                context: RuntimeDefaultBranchPushSetup.name,
-                metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, status: head.status },
-            });
-            return [{ action: 'skipped', reason: 'unreadable_head' }];
-        }
-        if (head.branch !== ev.branch) return [{ action: 'skipped', reason: 'not_default_branch' }];
+        if (!memberships.length && !sources.length) return [];
 
+        const repo = { organizationId: ev.organizationId, teamId: ev.teamId, repositoryId: ev.repository.id, repositoryName: ev.repository.fullName ?? ev.repository.name };
+        const targets = new Map<string, { env: ProductEnvironment; isPrimary: boolean; sha: string }>();
         const out: PushSetupOutcome[] = [];
-        for (const m of memberships) {
-            const key = { organizationId: m.env.organizationId, environmentId: m.env.environmentId };
-            await this.ledger.markPending(key, head.sha, this.now());
-            out.push(await this.settle(m.env, head.sha, { repositoryId: ev.repository.id, isPrimary: m.member.role === 'primary' }));
+        const defaultHead = memberships.length || sources.some(env => !env.submittedRecipe?.gitSource?.branch)
+            ? await this.git.getDefaultBranchHead(repo) : undefined;
+        if (defaultHead?.status === 'ok' && defaultHead.branch === ev.branch) {
+            for (const { env, member } of memberships) {
+                targets.set(env.environmentId, { env, isPrimary: member.role === 'primary', sha: defaultHead.sha });
+            }
+        }
+        if (sources.length) {
+            // A webhook never chooses the ref. Only a branch already selected by an editor can trigger a named-branch read.
+            const selected = sources.some(env => env.submittedRecipe?.gitSource?.branch);
+            const head = defaultHead?.status === 'ok' && defaultHead.branch === ev.branch ? defaultHead
+                : selected ? await this.git.getDefaultBranchHead({ ...repo, branch: ev.branch }) : defaultHead;
+            if (head?.status === 'ok' && head.branch === ev.branch) {
+                for (const env of sources) {
+                    if (!env.submittedRecipe?.gitSource?.branch && head !== defaultHead) continue;
+                    if (!targets.has(env.environmentId)) targets.set(env.environmentId, { env, isPrimary: false, sha: head.sha });
+                }
+            } else if (selected) return [{ action: 'skipped', reason: 'unreadable_head' }];
+        }
+        if (!targets.size) return [{ action: 'skipped', reason: defaultHead?.status === 'ok' ? 'not_default_branch' : 'unreadable_head' }];
+        for (const { env, sha, isPrimary } of targets.values()) {
+            const key = { organizationId: env.organizationId, environmentId: env.environmentId };
+            await this.ledger.markPending(key, sha, this.now());
+            out.push(await this.settle(env, sha, { repositoryId: ev.repository.id, isPrimary }));
         }
         return out;
     }

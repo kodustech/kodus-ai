@@ -153,7 +153,7 @@ export class RuntimeEnvironmentsController {
     @CheckPolicies(checkPermissions({ action: Action.Update, resource: ResourceType.RuntimeEnvironment }))
     @ApiOperation({
         summary: 'Save environment recipe',
-        description: 'Validates and saves the environment recipe YAML directly in Kodus DB and triggers a rebuild unless rebuild is false.',
+        description: 'Validate a Cloud recipe or Git source. Set validateOnly to skip persistence and setup. Saving requests setup unless rebuild is false.',
     })
     updateRecipe(@Req() req: UserRequest, @Param('id') id: string, @Body() body: UpdateEnvironmentRecipeDto) {
         return this.updateEnvironmentRecipeUseCase.execute({
@@ -162,6 +162,8 @@ export class RuntimeEnvironmentsController {
             content: body.content,
             files: body.files,
             followDefaultBranch: body.followDefaultBranch,
+            gitSource: body.gitSource,
+            validateOnly: body.validateOnly,
             rebuild: body.rebuild,
         });
     }

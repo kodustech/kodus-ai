@@ -592,30 +592,23 @@ export const createRuntimeEnvironment = (
 /** Saves the environment recipe YAML directly in Kodus DB and triggers a rebuild unless rebuild is false. */
 export const updateEnvironmentRecipe = ({
     environmentId,
-    content,
-    files,
-    rebuild,
+    ...payload
 }: {
     environmentId: string;
-    content: string;
+    content?: string;
     files?: Array<{ path: string; content: string }>;
+    gitSource?: { repositoryId: string; branch?: string; path: string; buildFiles?: string[] };
+    followDefaultBranch?: boolean;
+    validateOnly?: boolean;
     rebuild?: boolean;
 }) =>
     runtimeFetch<{
         environmentId: string;
-        recipe: {
-            content: string;
-            files?: Array<{ path: string; content: string }>;
-            updatedAt: string;
-        };
+        recipe: NonNullable<RuntimeEnvironment["recipe"]>;
         setupRequested: boolean;
     }>(RUNTIME_PATHS.ENVIRONMENT_RECIPE(environmentId), {
         method: "PUT",
-        body: JSON.stringify({
-            content,
-            ...(files?.length ? { files } : {}),
-            ...(rebuild !== undefined ? { rebuild } : {}),
-        }),
+        body: JSON.stringify(payload),
     });
 
 /** Opens the PR that adds the recipe Kodus inferred, once it booted on two clean machines. */

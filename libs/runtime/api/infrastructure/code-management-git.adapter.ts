@@ -352,9 +352,10 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
         return out;
     }
 
-    async getDefaultBranchHead(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<DefaultBranchHead> {
+    async getDefaultBranchHead(input: OrgTeam & { repositoryId: string; repositoryName: string; branch?: string }): Promise<DefaultBranchHead> {
         const organizationAndTeamData = { organizationId: input.organizationId, teamId: input.teamId };
         const head = await this.codeManagement.getDefaultBranchHead({
+            ...(input.branch ? { branch: input.branch } : {}),
             organizationAndTeamData,
             repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) } as { id: string; name: string; owner?: string },
         });
@@ -363,7 +364,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             const platform = await this.codeManagement.getTypeIntegration(organizationAndTeamData).catch(() => null);
             return { status: 'unsupported_platform', platform: platform ?? null };
         }
-        if (!head || !/^[0-9a-f]{40}$/.test(head.sha)) return { status: 'not_found' };
+        if (!head || (input.branch && head.branch !== input.branch) || !/^[0-9a-f]{40}$/.test(head.sha)) return { status: 'not_found' };
         return { status: 'ok', branch: head.branch, sha: head.sha };
     }
 

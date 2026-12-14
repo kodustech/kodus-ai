@@ -85,7 +85,43 @@ sequenceDiagram
 
 ## 3. The recipe
 
-**Optional default branch tracking** (local tests only). An environment editor can send `followDefaultBranch: true`
+### Choosing the configuration source
+
+Open **Environment configuration source** on the environment page. Cloud keeps the submitted YAML in Kodus.
+Git is optional. A manager can select a connected repository, a branch (blank follows the default), and a
+relative path (defaults to `.kodus/workspace.yaml`). Only select a trusted branch. Its maintainers can
+change executable commands, and the selected files become visible to readers of the environment.
+
+For a workspace with `shop` and `api`, the file can live in either repo or in a separate `platform-infra`
+repo in the same team. Selecting a source adds no workspace members or checkout tokens. Commands still run
+against the application workspace, so keep scripts there and call them from the YAML. The same setup can
+be used for development, previews and verification. CI suites are optional. No pipeline import is required.
+
+For example, validate with PUT `/runtime/environments/:id/recipe` using the connected repository ID.
+
+```json
+{
+  "gitSource": {
+    "repositoryId": "4711",
+    "branch": "stable",
+    "path": "environments/shop.yaml",
+    "buildFiles": [".kodus/Dockerfile", ".kodus/compose.yaml"]
+  },
+  "validateOnly": true
+}
+```
+
+**Validate** reads the files from one commit and checks syntax and limits without saving or booting.
+**Save & rebuild** reads and checks again, saves, then requests setup. A failed boot does not roll back
+the source. Each setup resolves the current branch again. Missing or invalid inputs block setup.
+Omit `buildFiles` to keep the bundle stored in Kodus. Git accepts up to four distinct build files directly
+under `.kodus/`, each up to 16 KiB and together up to 48 KiB. To stop syncing, select Cloud and review
+the YAML and files before saving (`content`, `files`, and `followDefaultBranch: false`).
+GitHub and GitLab pushes to the selected branch use the same release gate, coalescing and daily limit
+as default branch pushes. The Git API determines the commit. A configuration-only repository does
+not trigger PR verification for the workspace.
+
+**Legacy default branch tracking** (local tests only). An environment manager can send `followDefaultBranch: true`
 in the recipe PUT alongside valid `content` and the managed build files. Enable this only when the people who
 can merge to the primary repository's default branch are trusted to change the setup, including its commands
 and resource requests. The stored YAML remains a copy. Every new setup, including template builds, reads

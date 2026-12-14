@@ -1,3 +1,4 @@
+import { MembershipPullRequestGate } from '../infrastructure/membership-pull-request.gate';
 import { randomUUID } from 'crypto';
 
 import { Pool } from 'pg';
@@ -64,6 +65,22 @@ const ORG_B = 'org-b';
 
     describe('TypeOrmProductEnvironmentStore', () => {
         const store = () => new TypeOrmProductEnvironmentStore(source.getRepository(RuntimeEnvironmentModel));
+        it('allows only the chosen configuration branch to rebuild the owning environment, never PR events', async () => {
+            const env = await store().create({ organizationId: ORG_A, teamId: 'a', repositoryId: 'checkout', repositoryName: 'org/checkout' });
+            const gitSource = { repositoryId: 'infra', repositoryName: 'org/infra', branch: 'release', path: 'shop.yaml' };
+            await store().setSubmittedRecipe(ORG_A, env.environmentId, { gitSource, content: 'version: 1', submittedAt: new Date().toISOString(), keyId: 'owner' });
+            const gate = new MembershipPullRequestGate(source.getRepository(RuntimeEnvironmentRepositoryModel), source.getRepository(RuntimeEnvironmentModel));
+            const push = { organizationId: ORG_A, repositoryId: 'infra', branch: 'release', defaultBranch: false };
+            expect(await gate.shouldRecord(push)).toBe(false);
+            expect(await gate.shouldRecordPush(push)).toBe(true);
+            expect(await gate.shouldRecordPush({ ...push, organizationId: ORG_B })).toBe(false);
+            expect(await gate.shouldRecordPush({ ...push, branch: 'main', defaultBranch: true })).toBe(false);
+            expect((await store().listByRecipeRepository(ORG_A, 'infra')).map(e => e.environmentId)).toEqual([env.environmentId]);
+            expect(await store().listByRecipeRepository(ORG_B, 'infra')).toEqual([]);
+            await store().setSubmittedRecipe(ORG_A, env.environmentId, { content: 'version: 1', submittedAt: new Date().toISOString(), keyId: 'owner' });
+            expect(await gate.shouldRecordPush(push)).toBe(false);
+        });
+
         const create = (organizationId: string, repositoryId = randomUUID()) =>
             store().create({ organizationId, teamId: `team-${organizationId}`, repositoryId, repositoryName: 'acme/shop' });
 

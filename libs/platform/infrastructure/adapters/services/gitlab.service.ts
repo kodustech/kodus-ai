@@ -6064,6 +6064,7 @@ export class GitlabService implements Omit<
      * empty project.
      */
     async getDefaultBranchHead(params: {
+        branch?: string;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; owner?: string };
     }): Promise<{ branch: string; sha: string } | null> {
@@ -6071,8 +6072,7 @@ export class GitlabService implements Omit<
             await this.getAuthDetails(params.organizationAndTeamData),
         );
         try {
-            const project = await gitlabAPI.Projects.show(params.repository.id);
-            const branch = project?.default_branch;
+            const branch = params.branch ?? (await gitlabAPI.Projects.show(params.repository.id))?.default_branch;
             if (!branch) return null;
             const head = await gitlabAPI.Branches.show(
                 params.repository.id,

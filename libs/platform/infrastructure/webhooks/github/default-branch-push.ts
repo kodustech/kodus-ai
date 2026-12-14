@@ -6,9 +6,8 @@ export interface DefaultBranchPush {
 }
 
 /**
- * A push that moved the repository's default branch (docs/runtime/fork-from-checkpoint.md R6), as far as the payload
- * says: a branch ref (never a tag), not a deletion, on the repository's own default branch, of a repository that is not
- * a fork. A first filter only: the Runtime reads the default branch and its head from the Git API before it acts.
+ * The default branch by default. Other branches are candidates only when the caller
+ * checks for a configured source before recording. Runtime resolves the head via Git.
  */
 export function defaultBranchPushOf(
     event: string,
@@ -20,6 +19,7 @@ export function defaultBranchPushOf(
               repository?: { default_branch?: string; fork?: boolean };
           }
         | undefined,
+    includeConfigurationBranches = false,
 ): DefaultBranchPush | null {
     const ref = payload?.ref;
     const branch = ref?.startsWith(BRANCH_REF) ? ref.slice(BRANCH_REF.length) : '';
@@ -28,7 +28,7 @@ export function defaultBranchPushOf(
         !branch ||
         payload?.deleted === true ||
         payload?.repository?.fork === true ||
-        payload?.repository?.default_branch !== branch ||
+        (!includeConfigurationBranches && payload?.repository?.default_branch !== branch) ||
         typeof payload?.after !== 'string' ||
         !/^[0-9a-f]{40}$/.test(payload.after) ||
         /^0+$/.test(payload.after)

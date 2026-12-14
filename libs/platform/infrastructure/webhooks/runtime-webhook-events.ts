@@ -45,6 +45,8 @@ export interface RuntimePullRequestFacts {
 }
 
 export interface RuntimeDefaultBranchPushFacts {
+    /** False for a named configuration branch. Never admits a generic member push. */
+    defaultBranch?: boolean;
     platform: PlatformType;
     repository: { id: string; name: string; fullName?: string };
     branch: string;
@@ -141,7 +143,11 @@ export class RuntimeWebhookEvents {
             const context = await this.deps.context.getContext(input.platform, input.repository.id, input.source);
             const { organizationId, teamId } = context?.organizationAndTeamData ?? {};
             if (!organizationId || !teamId) return;
-            if (!(await this.deps.gate.shouldRecord({ organizationId, repositoryId: input.repository.id }))) return;
+            const ref = { organizationId, repositoryId: input.repository.id };
+            const allowed = this.deps.gate.shouldRecordPush
+                ? await this.deps.gate.shouldRecordPush({ ...ref, branch: input.branch, defaultBranch: input.defaultBranch !== false })
+                : input.defaultBranch !== false && await this.deps.gate.shouldRecord(ref);
+            if (!allowed) return;
             const payload: RuntimeDefaultBranchPushObserved = {
                 organizationId,
                 teamId,

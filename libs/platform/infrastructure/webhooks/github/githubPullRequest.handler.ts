@@ -102,12 +102,12 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
 
         // Pushes are handled for merge queue branches, to report Kody's check
         // on the commit the queue tests, and, where the Runtime is on, for the
-        // default branch (an environment's setup, R6).
+        // default branch and explicitly configured environment branches.
         if (params.event === 'push') {
             return (
                 isMergeQueuePush(params.event, params.payload) ||
                 (!!this.runtimeGate &&
-                    defaultBranchPushOf(params.event, params.payload) !== null)
+                    defaultBranchPushOf(params.event, params.payload, !!this.runtimeGate?.shouldRecordPush) !== null)
             );
         }
 
@@ -924,11 +924,11 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         return this.runtime.commandContext(String(payload?.repository?.id ?? ''));
     }
 
-    /** A push to the repository's default branch, for the Runtime (R6). */
+    /** Forward a candidate push to the Runtime gate. */
     private async recordDefaultBranchPushForRuntime(
         params: IWebhookEventParams,
     ): Promise<void> {
-        const push = defaultBranchPushOf(params.event, params.payload);
+        const push = defaultBranchPushOf(params.event, params.payload, !!this.runtimeGate?.shouldRecordPush);
         const repository = params.payload?.repository;
         if (!this.runtime.enabled || !push || !repository?.id || !repository?.name) {
             return;
@@ -940,6 +940,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                 name: repository.name,
                 ...(repository.full_name ? { fullName: repository.full_name } : {}),
             },
+            defaultBranch: push.branch === repository.default_branch,
             branch: push.branch,
             headSha: push.after,
             correlationId: params.correlationId,

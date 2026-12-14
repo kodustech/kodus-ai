@@ -86,24 +86,27 @@ export function gitlabRuntimeEventOf(payload: any): RuntimePullRequestEvent | un
     }
 }
 
-/** The branch of a push to the project's default branch, with its new head; null for any other push or a deleted branch. */
+/** Default branch push or a candidate for the configuration gate. Ignore deleted branches. */
 export function gitlabDefaultBranchPushOf(
     event: string,
     payload: any,
+    includeConfigurationBranches = false,
 ): { branch: string; after: string } | null {
     if (event !== 'Push Hook') return null;
     const defaultBranch = payload?.project?.default_branch;
+    const branch = typeof payload?.ref === 'string' && payload.ref.startsWith('refs/heads/') ? payload.ref.slice(11) : '';
     const after = String(payload?.after ?? '').toLowerCase();
     if (
         typeof defaultBranch !== 'string' ||
         !defaultBranch ||
-        payload?.ref !== `refs/heads/${defaultBranch}` ||
+        !branch ||
+        (!includeConfigurationBranches && branch !== defaultBranch) ||
         !FULL_SHA.test(after) ||
         ZERO_SHA.test(after)
     ) {
         return null;
     }
-    return { branch: defaultBranch, after };
+    return { branch, after };
 }
 
 const labelTitles = (labels: unknown): string[] =>
@@ -212,12 +215,11 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         if (params.platformType !== PlatformType.GITLAB) {
             return false;
         }
-        // A push matters only to the Runtime, and only on the default branch
-        // (an environment's setup, R6).
+        // Runtime filters candidates by membership and configured branch before recording.
         if (params.event === 'Push Hook') {
             return (
                 !!this.runtimeGate &&
-                gitlabDefaultBranchPushOf(params.event, params.payload) !== null
+                gitlabDefaultBranchPushOf(params.event, params.payload, !!this.runtimeGate?.shouldRecordPush) !== null
             );
         }
         return ['Merge Request Hook', 'Note Hook'].includes(params.event);
@@ -911,11 +913,11 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         });
     }
 
-    /** A push to the project's default branch, for the Runtime (R6). */
+    /** Forward a candidate push to the Runtime gate. */
     private async recordDefaultBranchPushForRuntime(
         params: IWebhookEventParams,
     ): Promise<void> {
-        const push = gitlabDefaultBranchPushOf(params.event, params.payload);
+        const push = gitlabDefaultBranchPushOf(params.event, params.payload, !!this.runtimeGate?.shouldRecordPush);
         const repository = this.runtimeRepositoryOf(params.payload);
         if (!this.runtime.enabled || !push || !repository.id || !repository.name) {
             return;
@@ -923,6 +925,7 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         await this.runtime.recordDefaultBranchPush({
             platform: PlatformType.GITLAB,
             repository,
+            defaultBranch: push.branch === params.payload?.project?.default_branch,
             branch: push.branch,
             headSha: push.after,
             correlationId: params.correlationId,

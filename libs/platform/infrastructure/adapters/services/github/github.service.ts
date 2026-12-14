@@ -9796,6 +9796,7 @@ This is an experimental feature that generates committable changes. Review the d
      * cache: the Runtime setup boots exactly this commit). Null on 404.
      */
     async getDefaultBranchHead(params: {
+        branch?: string;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; owner?: string };
     }): Promise<{ branch: string; sha: string } | null> {
@@ -9813,11 +9814,7 @@ This is an experimental feature that generates committable changes. Review the d
         );
         const repo = params.repository.name;
         try {
-            const { data: info } = await octokit.rest.repos.get({
-                owner,
-                repo,
-            });
-            const branch = info?.default_branch;
+            const branch = params.branch ?? (await octokit.rest.repos.get({ owner, repo })).data?.default_branch;
             if (!branch) return null;
             const { data } = await octokit.rest.repos.getBranch({
                 owner,

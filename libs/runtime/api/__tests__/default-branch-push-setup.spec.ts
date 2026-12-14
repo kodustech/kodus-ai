@@ -248,3 +248,34 @@ describe('a push to an environment default branch sets it up again', () => {
         expect(t.ledger.rows.get(`${ORG}\u0000env-1`)?.count).toBe(0);
     });
 });
+
+it('rebuilds from the linked configuration repository at its trusted SHA without checking it out', async () => {
+    const source = { repositoryId: 'infra', repositoryName: 'acme/infra', path: 'configs/shop.yaml', branch: 'stable', buildFiles: ['.kodus/Dockerfile'] };
+    const tracked = env({ submittedRecipe: { content: 'version: 1\n# old', keyId: 'user', submittedAt: NOW.toISOString(), gitSource: source } });
+    const store = { get: async () => tracked, listByRecipeRepository: async () => [tracked], findByRepository: async () => null, markSetupRequested: jest.fn() };
+    const git = {
+        getDefaultBranchHead: jest.fn(async ({repositoryId}: {repositoryId: string}) => repositoryId === 'infra'
+            ? { status: 'ok' as const, branch: 'stable', sha: NEW_SHA }
+            : { status: 'ok' as const, branch: 'main', sha: SHA }),
+        readFileAtCommit: jest.fn(async ({path}: {path: string}) => path === source.path ? 'version: 1\n# current' : 'FROM node:24'),
+    };
+    const outbox = new FakeOutbox();
+    const issue = jest.fn(async () => 'fixture');
+    const repositories = { list: async () => ({ teamId: TEAM, repositories: [source] }) };
+    const requester = new RuntimeSetupRequester(store as any, git as unknown as RuntimeGitPort, { issue }, outbox as any, clock, config(), undefined, undefined, undefined, repositories);
+    const service = new RuntimeDefaultBranchPushSetup(new InMemoryPushSetupLedger(), store, RuntimeEnvironmentMembers.primaryOnly(store), git, { get: async () => record() }, requester, runtimeReleaseGate(true), { dailyLimit: 2 }, clock);
+    const repository = { id: 'infra', name: 'infra', fullName: 'acme/infra' };
+    expect(await outcomes(service, push({ repository, branch: 'other' }))).toEqual([]);
+    expect(git.getDefaultBranchHead).not.toHaveBeenCalled();
+    expect(await outcomes(service, push({ repository, branch: 'stable', headSha: THIRD_SHA }))).toEqual(['requested']);
+    expect(outbox.rows[0].payload.payload.recipe).toEqual({
+        origin: 'submitted', path: '.kodus/workspace.yaml', sha: SHA, content: 'version: 1\n# current',
+        files: [{ path: '.kodus/Dockerfile', content: 'FROM node:24' }],
+    });
+    expect(git.readFileAtCommit.mock.calls.map(([file]) => file)).toEqual([
+        { organizationId: ORG, teamId: TEAM, repositoryId: 'infra', repositoryName: 'acme/infra', sha: NEW_SHA, path: source.path, maxBytes: RUNTIME_RECIPE_MAX_BYTES },
+        { organizationId: ORG, teamId: TEAM, repositoryId: 'infra', repositoryName: 'acme/infra', sha: NEW_SHA, path: '.kodus/Dockerfile', maxBytes: 16384 },
+    ]);
+    expect(issue.mock.calls).toEqual([[{ organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop' }]]);
+    expect(outbox.rows[0].payload.payload.workspace).toBeUndefined();
+});

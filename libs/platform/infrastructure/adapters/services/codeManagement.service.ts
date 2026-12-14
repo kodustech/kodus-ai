@@ -1743,6 +1743,7 @@ export class CodeManagementService implements ICodeManagementService {
      * read it here (the caller reports that as unsupported, not as missing).
      */
     async getDefaultBranchHead(params: {
+        branch?: string;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; owner?: string };
     }): Promise<{ branch: string; sha: string } | null | undefined> {

@@ -474,6 +474,7 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
      * Optional: a provider without it cannot set up a Kody Runtime environment.
      */
     getDefaultBranchHead?(params: {
+        branch?: string;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; owner?: string };
     }): Promise<{ branch: string; sha: string } | null>;

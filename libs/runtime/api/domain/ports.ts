@@ -350,8 +350,8 @@ export interface RuntimeGitPort {
      * reactions (Bitbucket, Azure Repos) does nothing. May throw; the caller treats it as best effort.
      */
     acknowledgeComment?(input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; commentId: string }): Promise<void>;
-    /** The default branch and its head SHA, the commit an environment setup boots (§6). */
-    getDefaultBranchHead(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<DefaultBranchHead>;
+    /** Resolve the default branch for setup, or an explicit configuration branch, to its current SHA. */
+    getDefaultBranchHead(input: OrgTeam & { repositoryId: string; repositoryName: string; branch?: string }): Promise<DefaultBranchHead>;
     /**
      * One file at an exact commit: its text, null when it is not there, or
      * `unsupported_platform` when this platform cannot read it here. Throws on
@@ -856,8 +856,19 @@ export interface ProductEnvironment {
     updatedAt: string;
 }
 
+export interface GitRecipeSource {
+    repositoryId: string;
+    repositoryName: string;
+    /** Omit to follow the repository's current default branch. */
+    branch?: string;
+    path: string;
+    /** Absent keeps the auxiliary files managed by Kodus. */
+    buildFiles?: string[];
+}
+
 /** A recipe sent by a developer's agent: its text, its .kodus/ build files, which key sent it and when. */
 export interface SubmittedRecipe {
+    gitSource?: GitRecipeSource;
     /** Opt in to YAML from the primary default branch at setup time. Files stay managed. */
     followDefaultBranch?: boolean;
     content: string;
@@ -880,6 +891,8 @@ export type ProductEnvironmentSettings = Partial<{
 
 /** Every read and write names the org: another org's environment reads as absent and is never written. */
 export interface ProductEnvironmentStore {
+    /** Environments that read a configuration repository, regardless of workspace membership. */
+    listByRecipeRepository?(organizationId: string, repositoryId: string): Promise<ProductEnvironment[]>;
     listByOrganization(organizationId: string): Promise<ProductEnvironment[]>;
     get(organizationId: string, environmentId: string): Promise<ProductEnvironment | null>;
     findByRepository(organizationId: string, repositoryId: string): Promise<ProductEnvironment | null>;
