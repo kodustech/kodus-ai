@@ -1132,7 +1132,8 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
               }
             | { skipped: true }
             | { inProgress: true }
-            | { personApproves: true };
+            | { personApproves: true }
+            | { approvalDismissed: true };
 
         type Said = 'approved' | 'held';
         const said = (kind?: string): Said =>
@@ -1143,6 +1144,10 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
         const apply = async (step: Step) => {
             if ('personApproves' in step) {
                 hostApproved = true;
+                return;
+            }
+            if ('approvalDismissed' in step) {
+                hostApproved = false;
                 return;
             }
             if ('skipped' in step) {
@@ -1200,6 +1205,33 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             comment = undefined;
         });
 
+        it('rewrites the note on the next review when the rewrite failed once', async () => {
+            await apply({ review: 'approve' });
+            await apply({ review: 'no-match' });
+            expect(surfaces().comment).toBe('held');
+            // The push is undone and the note cannot be rewritten.
+            commentManager.postApprovalReason.mockRejectedValueOnce(
+                new Error('secondary rate limit'),
+            );
+            await apply({ review: 'approve' });
+            comment = 'held';
+            expect(surfaces()).toMatchObject({ card: 'approved' });
+            // Another in-scope push: the note is tried again.
+            await apply({ review: 'approve' });
+            expect(commentManager.postApprovalReason).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.anything(),
+                expect.anything(),
+                expect.anything(),
+                'approve',
+            );
+            expect(surfaces()).toEqual({
+                comment: 'approved',
+                card: 'approved',
+                list: 'approved',
+            });
+        });
+
         it.each<[string, Step[], Said]>([
             [
                 'R1 approves, R2 is skipped',
@@ -1239,13 +1271,34 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
                     { review: 'no-match', status: 'partial_error' },
                     { review: 'approve' },
                 ],
-                'held',
+                'approved',
             ],
             [
                 'the same, when R2 never recorded its analyzed commit',
                 [
                     { review: 'approve' },
                     { review: 'no-match', unanalyzed: true },
+                    { review: 'approve' },
+                ],
+                'approved',
+            ],
+            [
+                'R1 approves, two out-of-scope pushes, then one that matches',
+                [
+                    { review: 'approve' },
+                    { review: 'no-match' },
+                    { review: 'no-match' },
+                    { review: 'approve' },
+                ],
+                'approved',
+            ],
+            [
+                'R1 approves, its approval is dismissed, R2 matches no policy, a person approves, R3 matches',
+                [
+                    { review: 'approve' },
+                    { approvalDismissed: true },
+                    { review: 'no-match' },
+                    { personApproves: true },
                     { review: 'approve' },
                 ],
                 'held',
