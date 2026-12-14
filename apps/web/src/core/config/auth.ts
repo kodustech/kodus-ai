@@ -125,17 +125,28 @@ const authOptions: NextAuthConfig = {
     callbacks: {
         redirect: ({ url }) => url, // let middleware control redirects
         authorized: ({ auth }) => !!auth,
-        async jwt({ token, user, trigger, session: _session }) {
+        async jwt({ token, user, trigger }) {
             // on trigger update
+            // The session fields come only from tokens the server obtained:
+            // update() takes nothing from the request body and refreshes here,
+            // with the refresh token the encrypted session already holds.
             if (trigger === "update") {
-                const session = _session as JWT;
+                try {
+                    const newTokens = await refreshAccessToken({
+                        refreshToken: token.refreshToken,
+                    });
 
-                return {
-                    ...token,
-                    ...session,
-                    reason: undefined,
-                    ...getDataFromPayload(session.accessToken),
-                };
+                    return {
+                        ...token,
+                        accessToken: newTokens.accessToken,
+                        refreshToken: newTokens.refreshToken,
+                        reason: undefined,
+                        ...getDataFromPayload(newTokens.accessToken),
+                    } as JWT;
+                } catch (e) {
+                    console.error(e);
+                    return null;
+                }
             }
 
             // on token expiration

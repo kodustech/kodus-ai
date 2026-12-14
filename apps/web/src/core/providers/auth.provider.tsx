@@ -5,7 +5,6 @@ import { toast } from "@components/ui/toaster/use-toast";
 import type { Session } from "next-auth";
 import type { JWT } from "next-auth/jwt";
 import { SessionProvider, useSession } from "next-auth/react";
-import { refreshAccessToken } from "src/lib/auth/fetchers";
 
 export const AuthProvider = (props: {
     children: React.PropsWithChildren["children"];
@@ -44,10 +43,10 @@ export const useAuth = () => {
         accessToken: data?.user.accessToken!,
         refreshToken,
         organizationId: data?.user.organizationId,
+        // The server refreshes with the refresh token in the session cookie;
+        // nothing the browser sends on update() is trusted (see auth.ts).
         refreshAccessTokens: async () => {
-            const newTokens = await refreshAccessToken({ refreshToken });
-
-            const updatedToken = await update(newTokens);
+            const updatedToken = await update({});
 
             return updatedToken;
         },
