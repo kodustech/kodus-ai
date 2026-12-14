@@ -16,7 +16,7 @@ export function claimedOrganizationIds(
     // The path is read the way billing will: decoded, with "\\" as "/".
     const path = decodedPath(upstreamPath);
     if (path === null) {
-        ids.push(INVALID); // malformed %-escape: refuse, do not throw
+        ids.push(INVALID); // malformed or never settles: refuse, do not throw
     } else {
         const portal = path.match(/^\/+portal\/+([^/]+)/i);
         if (portal) ids.push(portal[1]);
@@ -58,18 +58,25 @@ function formFieldValues(encoded: string): string[] {
     return ids;
 }
 
-/** Fully percent-decoded, with "\\" read as "/"; null when malformed. */
+/** Decoding passes before a path that keeps changing is refused. */
+const MAX_DECODE_PASSES = 4;
+
+/**
+ * Fully percent-decoded, with "\\" read as "/". Null when malformed, or when
+ * it still decodes further after MAX_DECODE_PASSES: such a path is refused,
+ * never matched half-decoded.
+ */
 function decodedPath(path: string): string | null {
     let current = path;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i <= MAX_DECODE_PASSES; i++) {
         let next: string;
         try {
             next = decodeURIComponent(current);
         } catch {
             return null;
         }
-        if (next === current) break;
+        if (next === current) return current.replace(/\\/g, "/");
         current = next;
     }
-    return current.replace(/\\/g, "/");
+    return null;
 }

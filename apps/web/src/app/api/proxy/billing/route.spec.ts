@@ -230,10 +230,20 @@ describe("/api/proxy/billing/[...path]", () => {
             "does not forward a portal path that names a tenant with backslashes %j",
             async (path) => {
                 const res = await GET(mockReq("GET"), ctx(path));
-                expect([403, 404]).toContain(status(res));
+                expect(status(res)).toBe(404);
                 expect(fetchMock).not.toHaveBeenCalled();
             },
         );
+
+        it("refuses a portal path still percent-encoded after the decoding limit", async () => {
+            // "/" encoded once, then "%" encoded five more times.
+            const res = await GET(
+                mockReq("GET"),
+                ctx([`portal%252525252F${OTHER_ORG}`, "team-1"]),
+            );
+            expect(status(res)).toBe(403);
+            expect(fetchMock).not.toHaveBeenCalled();
+        });
 
         it("reads the tenant of a portal path whose separator is percent-encoded", async () => {
             const res = await GET(
