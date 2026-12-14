@@ -657,7 +657,16 @@ const evidenceLink = (p: ReportPath, links: RuntimeLinks) => {
     if (!links.run) return '';
     if (p.browserStep) {
         const step = p.browserStep.index + 1;
-        return link(`Watch step ${step}`, `${links.run}?step=${step}#${findingAnchor(p.probeId)}`);
+        // Through URL, so a run link that already carries a query or a fragment keeps them and still gets the step.
+        // A link that is not an absolute URL keeps the plain form rather than failing the comment.
+        let href = `${links.run}?step=${step}#${findingAnchor(p.probeId)}`;
+        if (URL.canParse(links.run)) {
+            const url = new URL(links.run);
+            url.searchParams.set('step', String(step));
+            url.hash = findingAnchor(p.probeId);
+            href = url.toString();
+        }
+        return link(`Watch step ${step}`, href);
     }
     return link(isBrowserPath(p) ? 'Screenshots and video' : 'Command and output', links.run);
 };
