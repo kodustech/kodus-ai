@@ -409,7 +409,7 @@ describe('a side that does not answer after its reset', () => {
         const pr = out.steps.filter((s) => s.side === 'pr');
         expect(pr.length).toBeGreaterThanOrEqual(1);
         expect(pr.map((s) => [s.exitedBeforeProbe, s.exited])).toEqual(pr.map(() => [true, { name: 'web', exitCode: 1, logTail: ['unhandled rejection'], public: true }]));
-        expect(kindOf(proveSideFromSteps('pr', out.steps, { claimId: 'p', probeId: probe.id }, 'img'))).not.toBe('app_crashed');
+        expect(kindOf(proveSideFromSteps('pr', out.steps, { claimId: 'p', probeId: probe.id }, 'img'))).toBe('machine_lost');
     });
 
     it('an exit a warm-up saw stays seen when a later warm-up only lost the link (code review on #3037)', async () => {
@@ -428,7 +428,27 @@ describe('a side that does not answer after its reset', () => {
         const out = await replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env: env as any, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner, sleep: async () => undefined } as any);
         const pr = out.steps.filter((s) => s.side === 'pr');
         expect(pr.map((s) => s.exitedBeforeProbe)).toEqual(pr.map(() => true));
-        expect(kindOf(proveSideFromSteps('pr', out.steps, { claimId: 'p', probeId: probe.id }, 'img'))).not.toBe('app_crashed');
+        expect(kindOf(proveSideFromSteps('pr', out.steps, { claimId: 'p', probeId: probe.id }, 'img'))).toBe('machine_lost');
+    });
+
+    it('a sidecar the warm-up found exited does not hide the app crashing on the write (code review on #3042)', async () => {
+        const web = { name: 'web', state: 'exited', exitCode: 1, logTail: ['TypeError'] };
+        const worker = { name: 'worker', state: 'exited', exitCode: 1, logTail: [] };
+        const ok = (stepId: string) => ({ stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1, http: { status: 200, headers: {}, body: '{}' }, requests: [] });
+        // On the PR: the first warm-up of each round finds only a sidecar exited, the next ones lose the link, the POST finds web exited.
+        let warmups = 0;
+        const env = {
+            reset: async () => void (warmups = 0),
+            probe: async (c: string, p: { id: string }, stepId: string) => {
+                if (c !== 'p') return ok(stepId);
+                if (!isWarmupProbe(p)) return { code: 'vm_unhealthy', stepId, vmHealth: 'unreachable', services: [worker, web] };
+                return warmups++ === 0 ? { code: 'vm_unhealthy', stepId, vmHealth: 'unreachable', services: [worker] } : { code: 'transport_lost', stepId };
+            },
+        };
+        const out = await replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env: env as any, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner, sleep: async () => undefined } as any);
+        const pr = out.steps.filter((s) => s.side === 'pr');
+        expect(pr.map((s) => s.exitedBeforeProbe)).toEqual(pr.map(() => undefined));
+        expect(kindOf(proveSideFromSteps('pr', out.steps, { claimId: 'p', probeId: probe.id }, 'img'))).toBe('app_crashed');
     });
 
     it('stops when both sides never answer, naming both', async () => {

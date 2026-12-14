@@ -768,7 +768,9 @@ describe('browser probe paths (ADR-071)', () => {
     });
 
     it('keeps the step on a Run link that already carries a query', () => {
-        expect(renderSuggestionReply(failingStep, { ...links, run: `${RUN_URL}?tab=findings` })).toContain(`[Watch step 4](${RUN_URL}?tab=findings&step=4#finding-orders-page)`);
+        expect(renderSuggestionReply(failingStep, { ...links, run: `${RUN_URL}?tab=findings` })).toBe(
+            `**Ran it: confirmed.** I sent \`GET /\` (reaches \`public/app.js\`) to main and to this pull request: 4/4 steps on main, 3/4 steps here. [Watch step 4](${RUN_URL}?tab=findings&step=4#finding-orders-page)`,
+        );
     });
 
     it('renders the demo-shop comment', () => {
