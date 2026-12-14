@@ -475,6 +475,7 @@ SpecResult { spec, tests: [{ title, status: passed|failed|skipped|pending, attem
   eligible for the next poll on the same host. With `gate: strict`, a suite or document declaring more tests,
   failures or errors than its test cases account for also stays pending. Nested suites contribute to their parent.
   A strict report must account for every test case with a matching document total or counts on the suites.
+  A retried case that eventually passes can explain one failure or error in a header while keeping its passing status.
   Missing counts leave the report pending for recovery. Counts that match but omit the same cases as the XML
   cannot be detected from that report alone. Permissive mode still accepts reports without counts.
 - `errorSignature` = the first error line with numbers, hashes, ports and selectors-with-generated-ids replaced, cut at
@@ -662,7 +663,9 @@ and a failure after a source change may be a real regression ([sources](#16-sour
 
 Standalone CI defaults to `suite.ci_result: classified`. Set `suite.ci_result: tests` when the check must fail on
 a failed test even if the same failure occurs on the base or passes on retry. This mode enables the strict gate for
-standalone CI. Proofs, baselines and shadows keep their configured behavior.
+standalone CI. Quarantined specs still run and must report results. Their assertion failures alone do not block
+the PR. The early check and final verdict use the quarantine in effect at run start. Changes made during diagnosis
+apply to later runs. Infrastructure failures still count. Proofs, baselines and shadows keep their configured behavior.
 
 The worker requests a failed check as soon as all planned specs have reported and the stored results confirm a failure.
 The Runtime page gets the diagnosis after the re-runs. The worker never sends an early success. Incomplete evidence

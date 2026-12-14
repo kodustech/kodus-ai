@@ -112,7 +112,9 @@ export function parseJUnit(xml: string, options: { strict?: boolean } = {}): Spe
             const spec = specOf(c, here, documentFile) ?? '(unknown spec)';
             const { attempts, status } = attemptsOf(c);
             total++;
-            if (status === 'failed') failed++;
+            // Some reporters include a recovered attempt in the header. Each case can explain at most
+            // one failure there, even if it retried several times. Its final status still drives the verdict.
+            if (attempts.some(attempt => attempt.status === 'failed')) failed++;
             const tests = bySpec.get(spec) ?? [];
             tests.push({ title: attr(c, 'name') ?? '', status, attempts });
             bySpec.set(spec, tests);

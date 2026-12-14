@@ -118,7 +118,7 @@ export interface SuiteConfig {
 }
 
 export interface SuiteInputs {
-    onTestsFailed?: (planned: readonly string[]) => Promise<void>;
+    onTestsFailed?: (planned: readonly string[], quarantined: ReadonlySet<string>) => Promise<void>;
     config: SuiteConfig;
     /** The spec files this run executes, relative to `config.cwd` (the whole suite, or the selection). */
     specs: readonly SuiteSpecFile[];
@@ -655,8 +655,8 @@ export class SuiteEngine {
         if (this.cancelled(ctx)) return await this.concludeCancelled(ctx, firstPass);
         // Only publish a definitive failure here. Missing reports still get the normal recovery pass.
         if (req.mode === 'ci' && ctx.inputs.config.ciTests && ctx.inputs.onTestsFailed &&
-            firstPass.some(s => s.status === 'failed') && firstPass.every(s => s.result)) {
-            await ctx.inputs.onTestsFailed(ctx.inputs.specs.map(s => s.path));
+            this.hasActiveFailure(ctx, firstPass) && firstPass.every(s => s.result)) {
+            await ctx.inputs.onTestsFailed(ctx.inputs.specs.map(s => s.path), new Set(ctx.quarantined?.keys()));
             if (this.cancelled(ctx)) return await this.concludeCancelled(ctx, firstPass);
         }
         if (req.mode === 'baseline') await this.retryBaselineLoss(ctx, firstPass);
@@ -2272,7 +2272,9 @@ export class SuiteEngine {
                     observedAt: Date.parse(ctx.req.requestedAt),
                 });
             }
-            ctx.quarantined = await this.d.quarantine.quarantined(ctx.req);
+            // Tests mode can already have closed the check. Use the same quarantine snapshot for the
+            // persisted verdict and decisions. Observations above still apply to subsequent runs.
+            if (ctx.req.mode !== 'ci' || !ctx.inputs.config.ciTests) ctx.quarantined = await this.d.quarantine.quarantined(ctx.req);
             quarantineDecisions = firstPass.flatMap(result => {
                 const health = ctx.quarantined?.get(result.spec);
                 if (!health) return [];
@@ -2413,13 +2415,17 @@ export class SuiteEngine {
         });
     }
 
+    private hasActiveFailure(ctx: RunCtx, firstPass: readonly FirstPassSpec[]): boolean {
+        return firstPass.some(s => s.status === 'failed' && !ctx.quarantined?.has(s.spec));
+    }
+
     /**
      * The state a run ends in: `suiteVerdictOf` (libs/runtime/suite/verdict.ts) when it was classified. A baseline has no
      * classification: a red spec is a result of main, and a spec that never ran leaves it neutral (a baseline publishes nothing).
      */
     private stateOf(ctx: RunCtx, firstPass: FirstPassSpec[], classification: Classification | undefined): SuiteRunState {
         if (!classification) return firstPass.some((s) => s.status === 'failed') ? 'failed' : firstPass.some((s) => s.status === 'not_run' || s.status === 'infra') ? 'neutral' : 'passed';
-        if (ctx.req.mode === 'ci' && ctx.inputs.config.ciTests && firstPass.some(s => s.status === 'failed')) return 'failed';
+        if (ctx.req.mode === 'ci' && ctx.inputs.config.ciTests && this.hasActiveFailure(ctx, firstPass)) return 'failed';
         return suiteVerdictOf({
             quarantinedSpecs: new Set(ctx.quarantined?.keys()),
             classification,

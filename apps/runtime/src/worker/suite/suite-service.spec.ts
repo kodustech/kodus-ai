@@ -358,6 +358,36 @@ describe('running a suite as a workflow', () => {
         expect(w.cell.starts.length).toBeGreaterThan(1);
     });
 
+    it.each([false, true])('keeps quarantined failures out of the tests-mode check (also has active failure: %s)', async (activeFailure) => {
+        const main = Array.from({ length: 12 }, (_, i) => `cypress/e2e/test-${i}.cy.ts`);
+        const failure = { fail: 'already broken' as const };
+        const broken = { pr: [failure, failure], main: [failure] };
+        const specs = Object.fromEntries(main.map((path, i) => [path, i === 0 || (activeFailure && i === 1) ? broken : {}]));
+        const w = world({ recipe: `${RECIPE}  ci_result: tests\n`, main, specs });
+        const sent: RuntimeSuitePublishRequested[] = [];
+        const publisher = new SuitePublisher(w.runs, { request: async m => void sent.push(m) });
+        const early = jest.spyOn(publisher, 'testsFailed');
+        const health = (spec: string) => ({ spec, version: '1', reason: 'manual', expected: [], failing: [] });
+        const held = new Map([[main[0], health(main[0])]]);
+        const quarantine = {
+            registerSpecs: async () => {},
+            quarantined: async () => new Map(held),
+            // Diagnosis can quarantine another spec for future runs. It cannot change this check retroactively.
+            observe: async () => { if (activeFailure) held.set(main[1], health(main[1])); },
+        };
+        const result = await new SuiteService({ ...w.deps, publisher, quarantine }).run(request(), passthrough);
+        expect(early).toHaveBeenCalledTimes(activeFailure ? 1 : 0);
+        const state = activeFailure ? 'failed' : 'passed';
+        expect(result).toMatchObject({ status: 'ran', state });
+        expect(sent.map(m => m.check)).toEqual([
+            { status: 'in_progress' },
+            { status: 'completed', conclusion: activeFailure ? 'failure' : 'success' },
+        ]);
+        const stored = await w.runs.get(ORG, 'sr-1');
+        expect(stored?.state).toBe(state);
+        expect(stored?.quarantineDecisions?.map(d => d.spec)).toEqual([main[0]]);
+    });
+
     it('opens the check before the engine runs and closes it after, each as a publish step, with the suite directory for the annotation paths', async () => {
         const w = world({ publisher: true });
         const steps: string[] = [];

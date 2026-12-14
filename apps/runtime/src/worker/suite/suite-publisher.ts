@@ -51,7 +51,7 @@ export class SuitePublisher {
     }
 
     /** Fail the CI check before diagnosis, using the same idempotency key as the final fallback. */
-    async testsFailed(cmd: RuntimeSuiteRequested, planned: readonly string[], cwd?: string): Promise<boolean> {
+    async testsFailed(cmd: RuntimeSuiteRequested, planned: readonly string[], quarantined: ReadonlySet<string>, cwd?: string): Promise<boolean> {
         if (cmd.mode !== 'ci' || !planned.length) return false;
         const run = await this.runs.get(cmd.organizationId, cmd.suiteRunId);
         if (!run || run.mode !== 'ci' || run.state !== 'running') return false;
@@ -63,7 +63,7 @@ export class SuitePublisher {
             if (!pending.delete(r.spec) || !['passed', 'failed', 'skipped'].includes(r.status) || !r.tests.length) return false;
             const hasFailure = r.tests.some(t => typeof t === 'object' && t !== null && 'status' in t && t.status === 'failed');
             if (hasFailure !== (r.status === 'failed')) return false;
-            failed ||= hasFailure;
+            failed ||= hasFailure && !quarantined.has(r.spec);
         }
         if (!failed) return false;
         const report = buildSuiteReport({

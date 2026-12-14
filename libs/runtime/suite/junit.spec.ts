@@ -164,6 +164,15 @@ describe('streamed JUnit reports', () => {
         }
     });
 
+    it.each([['failures', 'flakyFailure'], ['errors', 'flakyError']])('accounts for a recovered %s attempt without changing its final verdict', (header, tag) => {
+        const xml = `<testsuites tests="1" ${header}="1"><testsuite file="a.cy.ts" tests="1" ${header}="1"><testcase name="retry"><${tag} message="first try"/></testcase></testsuite></testsuites>`;
+        const [spec] = parseJUnit(xml, { strict: true });
+        expect(spec.status).toBe('passed');
+        expect(spec.tests[0].attempts.map(a => a.status)).toEqual(['failed', 'passed']);
+        const retriedTwice = xml.replace('</testcase>', `<${tag} message="second try"/></testcase>`);
+        expect(() => parseJUnit(retriedTwice.replace(`${header}="1"`, `${header}="2"`), { strict: true })).toThrow('incomplete JUnit report');
+    });
+
     it('counts nested suites once and keeps explicit skips', () => {
         const xml = '<testsuites tests="2"><testsuite file="a.cy.ts" tests="2"><testcase name="first"/><testsuite tests="1"><testcase name="later"><skipped/></testcase></testsuite></testsuite></testsuites>';
         expect(parseJUnit(xml, { strict: true })[0].tests.map((t) => t.status)).toEqual(['passed', 'skipped']);

@@ -27,7 +27,7 @@ import { mainHistoryOf } from './suite-adapters';
 import { suiteConfigOf, type ResolvedSuite } from './suite-config';
 import { bootingAsRuns, execInService, type SuiteEnvironment } from './suite-environment';
 import { recipeForClaimOf } from '../setup/recipe-for-claim';
-import { type SuiteHostDemand, SuiteEngine, type SuiteTemplates } from './suite-engine';
+import { type SuiteHostDemand, SuiteEngine, type SuiteInputs, type SuiteTemplates } from './suite-engine';
 import { type SpecListing, TemplateSpecLister } from './spec-lister';
 import { ExecArtifactSource, SuiteArtifactKeeper } from './suite-artifacts';
 import type { SuitePublisher } from './suite-publisher';
@@ -171,9 +171,9 @@ export class SuiteService {
         const publisher = cmd.mode === 'shadow' ? undefined : this.d.publisher;
         const suite = { ...(started.suite.config.cwd ? { cwd: started.suite.config.cwd } : {}), ...(started.suite.config.gate ? { gate: started.suite.config.gate } : {}) };
         let closed = false;
-        const onTestsFailed = async (planned: readonly string[]) => {
+        const onTestsFailed: SuiteInputs['onTestsFailed'] = async (planned, quarantined) => {
             // Failure to enqueue here falls back to the retried final publish step.
-            if (publisher?.testsFailed) closed = await settled(publisher.testsFailed(cmd, planned, suite.cwd), 'suite_run_finish', undefined, false);
+            if (publisher?.testsFailed) closed = await settled(publisher.testsFailed(cmd, planned, quarantined, suite.cwd), 'suite_run_finish', undefined, false);
         };
         try {
             if (publisher) await step('publish:suite-started', () => publisher.started(cmd));
@@ -217,7 +217,7 @@ export class SuiteService {
         return { suite, imageId: setup.imageId ?? 'latest', expose: setup.expose ?? [], ...(recipe ? { recipe } : {}), ...(setup.machineSize ? { size: setup.machineSize } : {}) };
     }
 
-    private async runEngine(cmd: RuntimeSuiteRequested, s: Started, deadlineAt?: number, signal?: AbortSignal, canaries?: readonly Canary[], onTestsFailed?: (planned: readonly string[]) => Promise<void>): Promise<SuiteServiceResult> {
+    private async runEngine(cmd: RuntimeSuiteRequested, s: Started, deadlineAt?: number, signal?: AbortSignal, canaries?: readonly Canary[], onTestsFailed?: SuiteInputs['onTestsFailed']): Promise<SuiteServiceResult> {
         const { runs, clock } = this.d;
         const held = await runs.get(cmd.organizationId, cmd.suiteRunId);
         if (held?.finishedAt) return { status: 'ran', suiteRunId: cmd.suiteRunId, state: held.state, replayed: true };
