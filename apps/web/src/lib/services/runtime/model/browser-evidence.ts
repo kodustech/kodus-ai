@@ -48,7 +48,8 @@ export type VideoSide = {
     stepId: string;
     available: boolean;
     /** Where each step starts in this side's video, in seconds. */
-    marks: Array<{ index: number; at: number }>;
+    /** Each step's start and end in the recording, in seconds: its chapter. */
+    marks: Array<{ index: number; at: number; end: number }>;
 };
 
 export type BrowserEvidenceView = {
@@ -105,6 +106,7 @@ const marksOf = (b: BrowserLane) =>
     b.steps.map((s) => ({
         index: s.index,
         at: Math.max(0, (s.startMs - (b.videoStartMs ?? 0)) / 1000),
+        end: Math.max(0, (s.endMs - (b.videoStartMs ?? 0)) / 1000),
     }));
 
 export const buildBrowserEvidence = (

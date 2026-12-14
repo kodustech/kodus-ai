@@ -147,15 +147,19 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
             left--;
         }
         if (waiting > 0) d.log('fleet.pool.waiting_for_room', { poolId: p.poolId, waiting, started: made });
+        // A Run's host that has no machine yet holds no slot of the account: those past the room left wait for room too (its
+        // workflow's create is refused, QA 2026-12-13: a warm host held the slot while two Runs' hosts waited 14 minutes and timed out).
+        const starved = waiting + Math.max(0, reserved - Math.max(0, left));
         // A warm host is a guess about the next Run; demand that waits for room is a real one. Every ready warm host this demand
         // could use was bound above, so a warm host still idle serves none of it and only holds the room it waits for.
-        if (waiting > 0 && warm.length) await reclaimWarm(p, warm, waiting, d);
-        // Runs first: warm hosts are made only on a pass that made none for a Run, left none waiting, and has room left.
-        // A full account (an environment template build, another installation) would refuse every warm create, every pass.
-        if (warmEnabled(p, d)) await topUpWarm(p, warm, made === 0 && waiting === 0 && left > 0, out, d);
+        if (starved > 0 && warm.length) await reclaimWarm(p, warm, starved, d);
+        // Runs first: warm hosts are made only on a pass that made none for a Run, left none waiting, and has room left past the
+        // slots kept for Runs' hosts with no machine yet. A full account would refuse every warm create, every pass.
+        const idlePass = made === 0 && starved === 0 && left - reserved > 0;
+        if (warmEnabled(p, d)) await topUpWarm(p, warm, idlePass, out, d);
         // Spares the same way: a create they spend is never one a waiting Run needed. Made in the background; their rows count them.
         const provider = d.providerFor(p.pool.provider);
-        if (d.spares && p.pool.perRun.spares && provider && made === 0 && waiting === 0 && left > 0) {
+        if (d.spares && p.pool.perRun.spares && provider && idlePass) {
             await refillSpares(p.poolId, p.pool, provider, d.spares).catch((e) => d.log('fleet.spare.refill_failed', { poolId: p.poolId, error: (e as Error).name }));
         }
     }

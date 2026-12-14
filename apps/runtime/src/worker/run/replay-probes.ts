@@ -25,7 +25,7 @@ import {
 } from '@libs/runtime/gate';
 import type { IntentProbe } from '@libs/runtime/contracts/run-plan';
 import type { Probe } from '@libs/runtime/probe';
-import { ProbeVerdict } from '@libs/runtime/run';
+import { kindOf, ProbeVerdict } from '@libs/runtime/run';
 import type { LeafChangeSet } from '@libs/runtime/run/leaf-changes';
 import { redactPatterns } from '@libs/runtime/redaction';
 
@@ -144,7 +144,8 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
         // What the probe covered comes from the observer's request log on both
         // sides, never from the label the agent wrote.
         const requestsOf = (side: 'base' | 'pr') => steps.filter((x) => x.side === side).flatMap((x) => x.requests ?? []);
-        const entryPoint = coveredEntryPoint(planned.entryPoint, t.verdictEntryPoints, { base: requestsOf('base'), pr: requestsOf('pr') });
+        const proof = probeProofOf(steps, planned.probe.id, ready);
+        const entryPoint = coveredEntryPoint(planned.entryPoint, t.verdictEntryPoints, { base: requestsOf('base'), pr: requestsOf('pr') }, { prCrashed: kindOf(proof.pr) === 'app_crashed' });
         // A route the diff adds that main answers as absent is new behavior, not a regression (decideNewEndpoint).
         const addedByDiff = t.entryPoints.some((e) => e.id === entryPoint && e.added === true);
         const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff });
@@ -199,7 +200,7 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
             stabilityPolicy: policy.snapshot,
             baseStepIds: steps.filter((x) => x.side === 'base').map((x) => x.stepId),
             prStepIds: steps.filter((x) => x.side === 'pr').map((x) => x.stepId),
-            proof: probeProofOf(steps, planned.probe.id, ready),
+            proof,
             ...(lanes ? { lanes } : {}),
             ...(responseDiff ? { responseDiff } : {}),
             ...(statusChange ? { statusChange } : {}),
@@ -345,7 +346,8 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             break;
         }
         const requestsOf = (side: 'base' | 'pr') => steps.filter((x) => x.side === side).flatMap((x) => x.requests ?? []);
-        const entryPoint = coveredEntryPoint(ip.entryPoint, t.verdictEntryPoints, { base: requestsOf('base'), pr: requestsOf('pr') });
+        const proof = probeProofOf(steps, ip.probe.id, ready);
+        const entryPoint = coveredEntryPoint(ip.entryPoint, t.verdictEntryPoints, { base: requestsOf('base'), pr: requestsOf('pr') }, { prCrashed: kindOf(proof.pr) === 'app_crashed' });
         const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff: t.entryPoints.some((e) => e.id === entryPoint && e.added === true) });
         const intended = decideIntendedChange(added, steps, { diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) });
         const skewed = skewedByIdentity(intended, ip.probe, ready.identityMismatch);
@@ -375,7 +377,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             stabilityPolicy: policy.snapshot,
             baseStepIds: steps.filter((x) => x.side === 'base').map((x) => x.stepId),
             prStepIds: steps.filter((x) => x.side === 'pr').map((x) => x.stepId),
-            proof: probeProofOf(steps, ip.probe.id, ready),
+            proof,
             ...(lanes ? { lanes } : {}),
             ...(responseDiff ? { responseDiff } : {}),
             ...(statusChange ? { statusChange } : {}),
