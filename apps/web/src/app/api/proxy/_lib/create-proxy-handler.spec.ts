@@ -105,6 +105,15 @@ describe("createProxyHandler", () => {
             [["%61dmin", "x%zz"]],
             [["%2e%2e%zz", "admin"]],
             [["x", "%"]],
+            [["ad\tmin", "x"]],
+            [["x", ".\t.", "admin"]],
+            [["x", ".\n.", "admin"]],
+            [["adm\rin"]],
+            [["x", "%09"]],
+            [["users-with-license?organizationId=other"]],
+            [["users-with-license%3ForganizationId=other"]],
+            [["x#frag"]],
+            [["x", "%00"]],
         ])(
             "rejects encoded traversal or malformed escapes %j",
             async (segments) => {

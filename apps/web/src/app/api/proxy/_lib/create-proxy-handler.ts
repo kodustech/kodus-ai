@@ -184,16 +184,27 @@ function pathIsDenied(
 }
 
 /**
+ * Characters the upstream URL parser would not keep as plain path text:
+ * control characters (fetch drops tab, LF and CR, so "ad\tmin" would arrive
+ * as "admin") and "?" / "#", which would start a query or fragment of their
+ * own that the tenant checks never read.
+ */
+const REREAD_BY_URL_PARSER = /[\u0000-\u001f\u007f?#]/;
+
+/**
  * Normalize the path segments to prevent directory-traversal abuse
  * (`..`, empty, dot). A segment is read the way the upstream URL will be:
  * decoded, and split on "/" and "\", so "%2e%2e" or "x%2F..%2Fadmin" cannot
- * climb past the denylist once fetch resolves the URL. Returns null when the
- * path is unsafe so the caller can 404 without forwarding.
+ * climb past the denylist once fetch resolves the URL, and a segment the URL
+ * parser would rewrite (REREAD_BY_URL_PARSER) is refused. Returns null when
+ * the path is unsafe so the caller can 404 without forwarding.
  */
 function normalizeUpstreamPath(segments: string[]): string | null {
     for (const segment of segments) {
         const decoded = decodeFully(segment);
-        if (decoded === null || decoded.includes("\0")) return null;
+        if (decoded === null || REREAD_BY_URL_PARSER.test(decoded)) {
+            return null;
+        }
         const parts = decoded.split(/[\\/]/);
         if (parts.some((part) => part === ".." || part === ".")) {
             return null;

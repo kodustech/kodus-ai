@@ -206,13 +206,6 @@ describe("/api/proxy/billing/[...path]", () => {
                 "",
                 JSON.stringify({ organizationId: { toString: null } }),
             ],
-            [
-                "malformed portal path",
-                "GET",
-                ["portal", "%E0%A4%A", "team-1"],
-                "",
-                undefined,
-            ],
         ])(
             "refuses another org's id in the %s",
             async (_where, method, path, search, body) => {
@@ -228,6 +221,24 @@ describe("/api/proxy/billing/[...path]", () => {
                 expect(fetchMock).not.toHaveBeenCalled();
             },
         );
+
+        it("refuses a malformed portal path before reading any org id", async () => {
+            const res = await GET(
+                mockReq("GET"),
+                ctx(["portal", "%E0%A4%A", "team-1"]),
+            );
+            expect(status(res)).toBe(404);
+            expect(fetchMock).not.toHaveBeenCalled();
+        });
+
+        it("refuses a query smuggled into the path, which the tenant check cannot read", async () => {
+            const res = await GET(
+                mockReq("GET"),
+                ctx([`users-with-license?organizationId=${OTHER_ORG}`]),
+            );
+            expect(status(res)).toBe(404);
+            expect(fetchMock).not.toHaveBeenCalled();
+        });
 
         it("forwards its own org's request, signed over the exact bytes sent", async () => {
             const prev = process.env.API_BILLING_WEBHOOK_SECRET;
