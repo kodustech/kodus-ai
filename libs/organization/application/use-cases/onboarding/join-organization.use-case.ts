@@ -207,7 +207,19 @@ export class JoinOrganizationUseCase implements IUseCase {
                 });
             }
 
-            await this.cleanUp(originalOrgId);
+            // The account has moved: removing the organization it leaves is
+            // housekeeping and must not turn the join into an error. It fails
+            // when rows still point at that organization, e.g. the delivery
+            // of the confirmation email the account received there.
+            await this.cleanUp(originalOrgId).catch((error) =>
+                this.logger.warn({
+                    message: `join_org step=cleanup_failed ${(error as Error)?.message}`,
+                    error,
+                    context: JoinOrganizationUseCase.name,
+                    serviceName: JoinOrganizationUseCase.name,
+                    metadata: { userId, organizationId: originalOrgId },
+                }),
+            );
 
             void this.telemetry.organizationJoined({
                 userId: user.uuid,

@@ -185,6 +185,38 @@ describe('JoinOrganizationUseCase', () => {
         expect(result).toEqual({ status: STATUS.PENDING_EMAIL });
     });
 
+    it('completes the join when removing the organization left behind fails', async () => {
+        const deps = createDeps();
+        setupDefaultFlow(deps, new Date());
+        deps.userService.update.mockResolvedValue({
+            status: STATUS.ACTIVE,
+            toObject: () => ({ status: STATUS.ACTIVE }),
+        });
+
+        const useCase = new JoinOrganizationUseCase(
+            deps.userService as any,
+            deps.organizationService as any,
+            deps.teamService as any,
+            deps.teamMembersService as any,
+            deps.profileService as any,
+            deps.authService as any,
+            deps.parametersService as any,
+            deps.notificationService as any,
+            { organizationJoined: jest.fn() } as any,
+            joinableOrganizations([{ uuid: 'org-new' }]) as any,
+        );
+        jest.spyOn(useCase, 'cleanUp').mockRejectedValue(
+            new Error('still referenced from table "notification_deliveries"'),
+        );
+
+        await expect(
+            useCase.execute(
+                { userId: 'user-1', organizationId: 'org-new' },
+                { uuid: 'user-1', email: 'dev@acme.dev' },
+            ),
+        ).resolves.toEqual({ status: STATUS.ACTIVE });
+    });
+
     describe('caller and organization come from the authenticated user', () => {
         const build = (deps: ReturnType<typeof createDeps>, joinable: any) =>
             new JoinOrganizationUseCase(
