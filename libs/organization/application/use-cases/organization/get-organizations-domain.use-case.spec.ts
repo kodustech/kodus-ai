@@ -113,7 +113,7 @@ describe('GetOrganizationsByDomainUseCase', () => {
                     email: 'dev@acme.dev',
                     emailVerifiedAt: null,
                 }),
-            ).resolves.toHaveLength(1);
+            ).resolves.toStrictEqual([{ uuid: 'org-1', name: 'Acme' }]);
         });
     });
 });

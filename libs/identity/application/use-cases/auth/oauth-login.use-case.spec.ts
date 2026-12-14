@@ -327,12 +327,11 @@ describe('OAuthLoginUseCase — provider token gating', () => {
                 emailVerified: true,
             });
             authService.validateUser.mockResolvedValue(undefined);
-            signUpUseCase.execute.mockRejectedValue(
-                new ForbiddenException({
-                    message: 'invite only',
-                    error_key: 'SIGNUP_INVITE_ONLY',
-                }),
-            );
+            const refusal = new ForbiddenException({
+                message: 'invite only',
+                error_key: 'SIGNUP_INVITE_ONLY',
+            });
+            signUpUseCase.execute.mockRejectedValue(refusal);
 
             await expect(
                 useCase.execute(
@@ -341,7 +340,7 @@ describe('OAuthLoginUseCase — provider token gating', () => {
                     'valid_token',
                     AuthProvider.GITHUB,
                 ),
-            ).rejects.toBeInstanceOf(ForbiddenException);
+            ).rejects.toBe(refusal);
         });
     });
 });

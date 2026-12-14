@@ -48,6 +48,11 @@ import {
     sameStamp,
 } from './email-link-token';
 
+/** A provider's confirmation time: a string that parses as a date. */
+function isProviderTimestamp(value: unknown): boolean {
+    return typeof value === 'string' && !Number.isNaN(Date.parse(value));
+}
+
 @Injectable()
 export class AuthService implements IAuthService {
     protected jwtConfig: JWT;
@@ -670,7 +675,7 @@ export class AuthService implements IAuthService {
             name: profile.data?.name || profile.data?.username,
             // A self-managed GitLab may run with email confirmation off; the
             // address counts as proven only when GitLab says it confirmed it.
-            emailVerified: !!profile.data?.confirmed_at,
+            emailVerified: isProviderTimestamp(profile.data?.confirmed_at),
         };
     }
 

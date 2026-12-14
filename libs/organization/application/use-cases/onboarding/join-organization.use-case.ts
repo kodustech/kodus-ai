@@ -213,7 +213,7 @@ export class JoinOrganizationUseCase implements IUseCase {
             // of the confirmation email the account received there.
             await this.cleanUp(originalOrgId).catch((error) =>
                 this.logger.warn({
-                    message: `join_org step=cleanup_failed ${(error as Error)?.message}`,
+                    message: 'join_org step=cleanup_failed',
                     error,
                     context: JoinOrganizationUseCase.name,
                     serviceName: JoinOrganizationUseCase.name,

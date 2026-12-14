@@ -156,6 +156,12 @@ export const proxy = auth(async (req) => {
         );
     }
 
+    // A signed-in ACTIVE account may still hold an unproven email (a
+    // self-hosted password sign-up): let the link it opens be submitted.
+    if (isConfirmEmailPath && req.nextUrl.searchParams.has("token")) {
+        return next;
+    }
+
     // If you are on an authentication route and are already authenticated, redirect to /settings
     if (authPaths.some((path) => pathname.startsWith(path))) {
         return NextResponse.redirect(new URL("/settings", req.url), {

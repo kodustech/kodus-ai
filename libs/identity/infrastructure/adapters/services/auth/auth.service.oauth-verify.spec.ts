@@ -268,8 +268,37 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
         });
         await expect(
             svc.verifyOAuthProviderEmail(AuthProvider.GITLAB, 'valid'),
-        ).resolves.toMatchObject({ emailVerified: true });
+        ).resolves.toEqual({
+            email: 'dev@gitlab.example',
+            name: 'Dev',
+            emailVerified: true,
+        });
     });
+
+    it.each([
+        ['not a date', 'yes'],
+        ['a non-string value', { at: '2026-01-01' }],
+        ['true', true],
+    ])(
+        'leaves a GitLab email unproven when confirmed_at is %s',
+        async (_label, confirmedAt) => {
+            const svc = makeService();
+            mockedGet.mockResolvedValue({
+                data: {
+                    email: 'dev@gitlab.example',
+                    name: 'Dev',
+                    confirmed_at: confirmedAt,
+                },
+            });
+            await expect(
+                svc.verifyOAuthProviderEmail(AuthProvider.GITLAB, 'valid'),
+            ).resolves.toEqual({
+                email: 'dev@gitlab.example',
+                name: 'Dev',
+                emailVerified: false,
+            });
+        },
+    );
 
     it('validates a self-hosted GitLab token against WEB_GITLAB_OAUTH_URL', async () => {
         // A self-hosted install sets only WEB_GITLAB_OAUTH_URL (the documented

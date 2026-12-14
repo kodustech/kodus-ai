@@ -159,6 +159,38 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
         });
 
         // JoinOrganizationUseCase: sets the organization relation.
+        // ConfirmEmailUseCase, SsoLoginUseCase, OAuthLoginUseCase: the proof is
+        // stored and an ACTIVE account keeps its status.
+        it('stores when an account proved its email', async () => {
+            if (!canRun) return;
+            const uuid = await insertUser(STATUS.ACTIVE);
+            const provenAt = new Date('2026-12-14T12:00:00.000Z');
+
+            await repository.update(
+                {
+                    email: `user-repo-it-${uuid}@example.com`,
+                    status: STATUS.ACTIVE,
+                },
+                { status: STATUS.ACTIVE, emailVerifiedAt: provenAt },
+            );
+
+            const row = await dataSource
+                .getRepository(UserModel)
+                .findOneBy({ uuid });
+            expect(row?.status).toBe(STATUS.ACTIVE);
+            expect(row?.emailVerifiedAt).toEqual(provenAt);
+        });
+
+        it('leaves a new account without the proof', async () => {
+            if (!canRun) return;
+            const uuid = await insertUser(STATUS.ACTIVE);
+
+            const row = await dataSource
+                .getRepository(UserModel)
+                .findOneBy({ uuid });
+            expect(row?.emailVerifiedAt).toBeNull();
+        });
+
         it('persists a relation set by the update', async () => {
             if (!canRun) return;
             const uuid = await insertUser(STATUS.ACTIVE);

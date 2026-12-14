@@ -1,3 +1,5 @@
+import { BadRequestException } from '@nestjs/common';
+
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 
 import { ConfirmEmailUseCase } from './confirm-email.use-case';
@@ -76,7 +78,9 @@ describe('ConfirmEmailUseCase', () => {
             emailVerifiedAt: null,
         });
 
-        await expect(useCase.execute('token')).rejects.toThrow();
+        await expect(useCase.execute('token')).rejects.toThrow(
+            new BadRequestException('Invalid or expired token'),
+        );
         expect(usersService.update).not.toHaveBeenCalled();
     });
 
@@ -87,7 +91,9 @@ describe('ConfirmEmailUseCase', () => {
             emailVerifiedAt: null,
         });
 
-        await expect(useCase.execute('token')).rejects.toThrow();
+        await expect(useCase.execute('token')).rejects.toThrow(
+            new BadRequestException('Invalid or expired token'),
+        );
         expect(usersService.update).not.toHaveBeenCalled();
     });
 });

@@ -1,3 +1,5 @@
+import { ForbiddenException } from '@nestjs/common';
+
 import { environment } from '@libs/ee/configs/environment';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
@@ -429,9 +431,12 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
                 filter?.email ? 0 : 1,
             );
 
-            await expect(selfSignUp(deps)).rejects.toMatchObject({
-                status: 403,
-                response: { error_key: 'SIGNUP_INVITE_ONLY' },
+            const refusal = await selfSignUp(deps).catch((e) => e);
+            expect(refusal).toBeInstanceOf(ForbiddenException);
+            expect(refusal.getResponse()).toEqual({
+                message:
+                    'Sign-up on this instance is by invitation only. Ask an admin of your organization for an invite.',
+                error_key: 'SIGNUP_INVITE_ONLY',
             });
             expect(deps.usersService.register).not.toHaveBeenCalled();
             expect(
@@ -445,7 +450,7 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
 
             await selfSignUp(deps);
 
-            expect(deps.usersService.register).toHaveBeenCalled();
+            expect(deps.usersService.register).toHaveBeenCalledTimes(1);
         });
 
         it('still provisions SSO accounts into their organization', async () => {
@@ -459,7 +464,7 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
                 { preVerified: true, organizationId: 'org-1' },
             );
 
-            expect(deps.usersService.register).toHaveBeenCalled();
+            expect(deps.usersService.register).toHaveBeenCalledTimes(1);
         });
     });
 });
