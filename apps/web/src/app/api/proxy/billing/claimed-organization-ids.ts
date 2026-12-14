@@ -13,13 +13,13 @@ export function claimedOrganizationIds(
     // same field, so every bracketed spelling counts.
     const ids: string[] = [];
     ids.push(...formFieldValues(search.replace(/^\?/, "")));
-    const portal = upstreamPath.match(/^\/portal\/([^/]+)/i);
-    if (portal) {
-        try {
-            ids.push(decodeURIComponent(portal[1]));
-        } catch {
-            ids.push(INVALID); // malformed %-escape: refuse, do not throw
-        }
+    // The path is read the way billing will: decoded, with "\\" as "/".
+    const path = decodedPath(upstreamPath);
+    if (path === null) {
+        ids.push(INVALID); // malformed %-escape: refuse, do not throw
+    } else {
+        const portal = path.match(/^\/+portal\/+([^/]+)/i);
+        if (portal) ids.push(portal[1]);
     }
     const body = rawBody.trim();
     if (body) {
@@ -56,4 +56,20 @@ function formFieldValues(encoded: string): string[] {
         if (/^organizationId(\[[^\]]*\])*$/.test(key)) ids.push(value);
     }
     return ids;
+}
+
+/** Fully percent-decoded, with "\\" read as "/"; null when malformed. */
+function decodedPath(path: string): string | null {
+    let current = path;
+    for (let i = 0; i < 4; i++) {
+        let next: string;
+        try {
+            next = decodeURIComponent(current);
+        } catch {
+            return null;
+        }
+        if (next === current) break;
+        current = next;
+    }
+    return current.replace(/\\/g, "/");
 }

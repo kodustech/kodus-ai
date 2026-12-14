@@ -14,12 +14,9 @@ import type { AddressInfo } from "node:net";
 // @ts-expect-error -- Next ships its compiled `compression` without types.
 import compression from "next/dist/compiled/compression";
 
-jest.mock("server-only", () => ({}), { virtual: true });
+import { __testing, createProxyHandler } from "./create-proxy-handler";
 
-import {
-    __testing,
-    createProxyHandler,
-} from "./create-proxy-handler";
+jest.mock("server-only", () => ({}), { virtual: true });
 
 /** The middleware Next's router server wraps every response with. */
 type NextCompression = () => (
@@ -91,7 +88,9 @@ describe("createProxyHandler", () => {
         });
 
         it("normalizeUpstreamPath returns null for traversal", () => {
-            expect(__testing.normalizeUpstreamPath(["a", "..", "b"])).toBeNull();
+            expect(
+                __testing.normalizeUpstreamPath(["a", "..", "b"]),
+            ).toBeNull();
         });
 
         it.each([
@@ -114,6 +113,9 @@ describe("createProxyHandler", () => {
             [["users-with-license%3ForganizationId=other"]],
             [["x#frag"]],
             [["x", "%00"]],
+            [["x\\admin"]],
+            [["x%5Cadmin"]],
+            [["x%255Cadmin"]],
         ])(
             "rejects encoded traversal or malformed escapes %j",
             async (segments) => {
@@ -246,7 +248,9 @@ describe("createProxyHandler", () => {
                 value: { aborted: true },
                 configurable: true,
             });
-            fetchMock.mockRejectedValueOnce(new Error("The operation was aborted"));
+            fetchMock.mockRejectedValueOnce(
+                new Error("The operation was aborted"),
+            );
 
             const handler = createProxyHandler({
                 resolveUpstream: (p) => `http://upstream${p}`,
@@ -370,9 +374,7 @@ describe("createProxyHandler", () => {
             req.headers.set("authorization", "Bearer stale");
             await handler.GET(req, ctx(["x"]));
             const [, init] = fetchMock.mock.calls[0];
-            expect(
-                (init.headers as Headers).get("authorization"),
-            ).toBeNull();
+            expect((init.headers as Headers).get("authorization")).toBeNull();
         });
     });
 

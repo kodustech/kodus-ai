@@ -222,6 +222,28 @@ describe("/api/proxy/billing/[...path]", () => {
             },
         );
 
+        it.each([
+            [[`portal%5C${OTHER_ORG}%5Cteam-1`]],
+            [[`portal\\${OTHER_ORG}\\team-1`]],
+            [["portal", `${OTHER_ORG}%5Cteam-1`]],
+        ])(
+            "does not forward a portal path that names a tenant with backslashes %j",
+            async (path) => {
+                const res = await GET(mockReq("GET"), ctx(path));
+                expect([403, 404]).toContain(status(res));
+                expect(fetchMock).not.toHaveBeenCalled();
+            },
+        );
+
+        it("reads the tenant of a portal path whose separator is percent-encoded", async () => {
+            const res = await GET(
+                mockReq("GET"),
+                ctx([`portal%2F${OTHER_ORG}`, "team-1"]),
+            );
+            expect(status(res)).toBe(403);
+            expect(fetchMock).not.toHaveBeenCalled();
+        });
+
         it("refuses a malformed portal path before reading any org id", async () => {
             const res = await GET(
                 mockReq("GET"),
