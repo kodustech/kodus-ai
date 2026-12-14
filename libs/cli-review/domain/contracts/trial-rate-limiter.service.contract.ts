@@ -18,4 +18,6 @@ export interface RateLimitResult {
 export interface ITrialRateLimiterService {
     checkRateLimit(fingerprint: string): Promise<RateLimitResult>;
     getRateLimitStatus(fingerprint: string): Promise<RateLimitResult>;
+    /** Gives back the ceiling slot of a request that ended before any cost. */
+    releaseGlobalSlot(): void;
 }
