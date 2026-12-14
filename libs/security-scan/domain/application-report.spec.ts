@@ -185,7 +185,7 @@ it('reports invalid cloud configuration without exposing its contents', () => {
                 'u',
             ),
         ).toThrow(
-            'AWS environment configuration is invalid. Contact your administrator.',
+            /^AWS environment configuration is invalid\. Contact your administrator\.$/,
         );
     } finally {
         if (previous === undefined) delete process.env.DEEP_SCAN_AWS_PROFILES;

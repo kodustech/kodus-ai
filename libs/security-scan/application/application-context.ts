@@ -134,34 +134,37 @@ export async function readContext(
             remaining -= size;
             selected.push(candidate);
         }
-        // Only validated object IDs enter the command. Git frames each binary blob
-        // with an identity and size. Never attribute a truncated blob to another path.
-        for (let i = 0; i < selected.length; i += 12) {
+        for (const group of blobGroups(selected)) {
             readSignal.throwIfAborted();
-            const group = selected.slice(i, i + 12);
-            const hashes = group.map((c) => c.hash).join(' ');
-            const result = await sandbox.run(
-                "printf '%s\\n' " +
-                    hashes +
-                    ' | git -C ' +
-                    dir +
-                    " cat-file --batch | base64 | tr -d '\\n'",
-                { timeoutMs: 15000, signal: readSignal },
-            );
-            if (result.exitCode !== 0) throw Error();
-            const data = Buffer.from(result.stdout, 'base64');
-            let offset = 0;
-            for (const { hash, size, path } of group) {
-                const header = hash + ' blob ' + size + '\n';
-                if (
-                    data.toString('ascii', offset, offset + header.length) !==
-                    header
-                )
-                    throw Error();
-                offset += header.length;
-                if (data[offset + size] !== 10) throw Error();
-                files.set(path, data.toString('utf8', offset, offset + size));
-                offset += size + 1;
+            try {
+                const contents = await readBlobs(
+                    sandbox,
+                    dir,
+                    group,
+                    readSignal,
+                );
+                for (const [path, body] of contents) files.set(path, body);
+            } catch {
+                readSignal.throwIfAborted();
+                // A failed frame invalidates this batch only. Retry each file
+                // independently, never attaching a partial body to its path.
+                for (const file of group) {
+                    readSignal.throwIfAborted();
+                    try {
+                        const recovered = await readBlobs(
+                            sandbox,
+                            dir,
+                            [file],
+                            readSignal,
+                        );
+                        files.set(file.path, recovered.get(file.path)!);
+                    } catch {
+                        readSignal.throwIfAborted();
+                        partial = true;
+                        if (file.path.endsWith('.tf'))
+                            terraformIncomplete = true;
+                    }
+                }
             }
         }
     } catch {
@@ -173,6 +176,85 @@ export async function readContext(
     if (terraformIncomplete) source.terraformIncomplete = true;
     source.partial ||= partial;
     return source;
+}
+
+type BlobEntry = { hash: string; size: number; path: string };
+// 720 KiB expands to 960 KiB of base64, below the local process and
+// sandbox stdout limits. Include Git framing in the byte count.
+const MAX_FRAME_BYTES = 720 * 1024;
+const headerFor = ({ hash, size }: BlobEntry) => hash + ' blob ' + size + '\n';
+const frameSize = (file: BlobEntry) => headerFor(file).length + file.size + 1;
+
+function* blobGroups(files: BlobEntry[]) {
+    let batch: BlobEntry[] = [];
+    let bytes = 0;
+    for (const file of files) {
+        const size = frameSize(file);
+        if (
+            batch.length &&
+            (batch.length >= 12 || bytes + size > MAX_FRAME_BYTES)
+        ) {
+            yield batch;
+            batch = [];
+            bytes = 0;
+        }
+        batch.push(file);
+        bytes += size;
+    }
+    if (batch.length) yield batch;
+}
+
+async function readBlobs(
+    sandbox: SandboxInstance,
+    dir: string,
+    group: BlobEntry[],
+    signal: AbortSignal,
+) {
+    const size = group.reduce((total, file) => total + frameSize(file), 0);
+    const hashes = group.map((c) => c.hash).join(' ');
+    const parts: Buffer[] = [];
+    // Oversized individual files are read as bounded ranges of the same
+    // immutable Git frame. Only validated object IDs enter the command.
+    for (let start = 0; start < size; start += MAX_FRAME_BYTES) {
+        signal.throwIfAborted();
+        const length = Math.min(MAX_FRAME_BYTES, size - start);
+        const range =
+            size > MAX_FRAME_BYTES
+                ? ' | tail -c +' + (start + 1) + ' | head -c ' + length
+                : '';
+        const result = await sandbox.run(
+            "printf '%s\\n' " +
+                hashes +
+                ' | git -C ' +
+                dir +
+                ' cat-file --batch' +
+                range +
+                " | base64 | tr -d '\\n'",
+            { timeoutMs: 15000, signal },
+        );
+        const bytes = Buffer.from(result.stdout, 'base64');
+        if (result.exitCode !== 0 || bytes.length !== length)
+            throw Error('Incomplete Git batch');
+        parts.push(bytes);
+    }
+    const data = Buffer.concat(parts);
+    const files = new Map<string, string>();
+    let offset = 0;
+    for (const file of group) {
+        const header = headerFor(file);
+        if (
+            !data
+                .subarray(offset, offset + header.length)
+                .equals(Buffer.from(header))
+        )
+            throw Error('Unexpected Git frame');
+        offset += header.length;
+        if (data[offset + file.size] !== 10)
+            throw Error('Incomplete Git frame');
+        files.set(file.path, data.toString('utf8', offset, offset + file.size));
+        offset += file.size + 1;
+    }
+    return files;
 }
 
 export async function buildReport(

@@ -183,3 +183,76 @@ it.each(['yarn.lock', 'chart/templates/helper.tpl'])(
         expect(run).toHaveBeenCalledTimes(2);
     },
 );
+it('isolates an unreadable blob and still collects the next batch', async () => {
+    const hash = 'a'.repeat(40),
+        broken = 'b'.repeat(40),
+        body = 'FROM node:24';
+    const tree = Array.from(
+        { length: 13 },
+        (_, i) =>
+            '100644 blob ' +
+            (i ? hash : broken) +
+            ' ' +
+            body.length +
+            '\tDockerfile.' +
+            i +
+            '\0',
+    ).join('');
+    const run = jest.fn(async (cmd: string) => ({
+        exitCode: 0,
+        stdout: cmd.includes('rev-parse')
+            ? hash
+            : cmd.includes('ls-tree')
+              ? tree
+              : cmd.includes(broken)
+                ? 'YQ=='
+                : Buffer.from(
+                      hash + ' blob ' + body.length + '\n' + body + '\n',
+                  ).toString('base64'),
+    }));
+    const source = await readContext(
+        { repoDir: '/repo', run } as unknown as SandboxInstance,
+        repository,
+    );
+    expect(source.partial).toBe(true);
+    expect(source.resources.map((r) => r.path)).toEqual(
+        Array.from({ length: 12 }, (_, i) => 'Dockerfile.' + (i + 1)),
+    );
+});
+it('splits oversized frames and bounds output including base64 expansion', async () => {
+    const hash = 'a'.repeat(40),
+        body = 'FROM node:24\n' + '#'.repeat(1400000);
+    const frame = Buffer.from(
+        hash + ' blob ' + body.length + '\n' + body + '\n',
+    );
+    let offset = 0;
+    const run = jest.fn(async (cmd: string) => {
+        if (cmd.includes('rev-parse')) return { exitCode: 0, stdout: hash };
+        if (cmd.includes('ls-tree'))
+            return {
+                exitCode: 0,
+                stdout:
+                    '100644 blob ' +
+                    hash +
+                    ' ' +
+                    body.length +
+                    '\tDockerfile\0',
+            };
+        const [_, start, count] = cmd.match(
+            /tail -c \+(\d+) \| head -c (\d+)/,
+        )!;
+        const stdout = frame
+            .subarray(Number(start) - 1, Number(start) - 1 + Number(count))
+            .toString('base64');
+        offset += Number(count);
+        return { exitCode: 0, stdout: stdout.slice(0, 1048576) };
+    });
+    const source = await readContext(
+        { repoDir: '/repo', run } as unknown as SandboxInstance,
+        repository,
+    );
+    expect(source.partial).toBe(false);
+    expect(source.resources.map((r) => r.name)).toEqual(['node:24']);
+    expect(offset).toBe(frame.length);
+    expect(run).toHaveBeenCalledTimes(4);
+});
