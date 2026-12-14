@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { Badge } from "@components/ui/badge";
 import { Page } from "@components/ui/page";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
 import { useIssues } from "@services/issues/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { useSecurityScans } from "@services/security-scans/hooks";
@@ -159,19 +160,13 @@ export default function DeepScanPage() {
                         <Page.Title>Deep scan</Page.Title>
                         <Badge>Alpha</Badge>
                     </div>
-                    <p className="text-text-secondary max-w-2xl text-sm">
-                        Choose one or more analyses per run or schedule. All
-                        selected analyses share your organization&apos;s AI
-                        model and one budget.
-                    </p>
-                    <p className="text-text-tertiary max-w-2xl text-xs">
-                        Deep scan is an experimental alpha, free on every plan
-                        while it is: it changes often, and some findings will
-                        not be exploitable. Check each before acting on it.
+                    <p className="text-text-secondary text-sm">
+                        Review AI findings and evidence across your
+                        repositories.
                     </p>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                     <ScanHistoryButton scans={allScans} />
                     <SchedulesButton />
                     <RunSecurityScanButton />
@@ -179,54 +174,70 @@ export default function DeepScanPage() {
             </Page.Header>
 
             <Page.Content>
-                <nav aria-label="Analysis" className="flex flex-wrap gap-2">
-                    {Object.entries({
-                        overview: "Overview",
-                        ...analysisNames,
-                    }).map(([id, name]) => (
-                        <button
-                            key={id}
-                            type="button"
-                            aria-pressed={view === id}
-                            onClick={() => setView(id as typeof view)}
-                            className="hover:bg-card-lv2 aria-pressed:bg-card-lv3 rounded-md px-3 py-2 text-sm aria-pressed:font-semibold">
-                            {name}
-                        </button>
-                    ))}
-                </nav>
-                {view === "overview" && (
-                    <ScanStatusBanner scans={scans} filtered={!!repositoryId} />
-                )}
-                {!showCode && repositoryPicker}
-                {showCode && (
-                    <>
-                        <SeveritySummary
-                            findings={findings}
-                            selected={severity}
-                            onSelect={(next) => {
-                                setSeverity(next);
-                                if (next) setStatus("open");
-                            }}
-                        />
+                <Tabs
+                    value={view}
+                    onValueChange={(value) => setView(value as typeof view)}
+                    className="min-w-0">
+                    <div className="overflow-x-auto">
+                        <TabsList
+                            aria-label="Analysis"
+                            className="text-text-secondary min-w-max">
+                            {Object.entries({
+                                overview: "Overview",
+                                ...analysisNames,
+                            }).map(([id, name]) => (
+                                <TabsTrigger value={id} key={id}>
+                                    {name}
+                                </TabsTrigger>
+                            ))}
+                        </TabsList>
+                    </div>
+                    <TabsContent
+                        key={view}
+                        value={view}
+                        className="min-w-0 gap-5 pt-5">
+                        {view === "overview" && (
+                            <ScanStatusBanner
+                                scans={scans}
+                                filtered={!!repositoryId}
+                            />
+                        )}
+                        {!showCode && repositoryPicker}
+                        {showCode && (
+                            <>
+                                <SeveritySummary
+                                    findings={findings}
+                                    selected={severity}
+                                    onSelect={(next) => {
+                                        setSeverity(next);
+                                        if (next) setStatus("open");
+                                    }}
+                                />
 
-                        <FindingsList
-                            repositoryFilter={repositoryPicker}
-                            findings={findings}
-                            shown={shown}
-                            loading={isLoading}
-                            status={status}
-                            onStatusChange={setStatus}
-                            severity={severity}
-                        />
-                        <LinkedContractFindings
-                            scans={allScans}
-                            selection={selectedRepository}
-                        />
-                    </>
-                )}
-                {view !== "code" && (
-                    <ApplicationResults key={view} scans={scans} view={view} />
-                )}
+                                <FindingsList
+                                    repositoryFilter={repositoryPicker}
+                                    findings={findings}
+                                    shown={shown}
+                                    loading={isLoading}
+                                    status={status}
+                                    onStatusChange={setStatus}
+                                    severity={severity}
+                                />
+                                <LinkedContractFindings
+                                    scans={allScans}
+                                    selection={selectedRepository}
+                                />
+                            </>
+                        )}
+                        {view !== "code" && (
+                            <ApplicationResults
+                                key={view}
+                                scans={scans}
+                                view={view}
+                            />
+                        )}
+                    </TabsContent>
+                </Tabs>
             </Page.Content>
 
             <IssueDetailsRightSheet issues={shown} />

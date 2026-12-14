@@ -143,3 +143,48 @@ it("allows standalone inventories and requires a named cloud environment", () =>
             .disabled,
     ).toBe(false);
 });
+
+it("shows only the selected analysis and expands long dependency lists in batches", async () => {
+    const scan = {
+        uuid: "two",
+        repository: { fullName: "org/shop" },
+        analyses: ["supply", "infrastructure"],
+        contextProfile: "repository",
+        createdAt: "2026-12-12",
+        status: "completed",
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        applicationReport: {
+            catalog: true,
+            partial: false,
+            buckets: [],
+            review: {
+                supply: "Check the lockfile",
+                infrastructure: "Check the deployment",
+            },
+            sources: [
+                {
+                    repository: { fullName: "org/shop", revision: "abc" },
+                    resources: [],
+                    packages: Array.from({ length: 26 }, (_, i) => ({
+                        name: "pkg" + i,
+                        parent: "root",
+                        version: "1",
+                        path: "package-lock.json",
+                        advisories: [],
+                    })),
+                    partial: false,
+                },
+            ],
+        },
+    } as SecurityScan);
+    render(<ApplicationResults scans={[scan]} view="supply" />);
+    fireEvent.click(screen.getByText("org/shop"));
+    expect(await screen.findByText("Check the lockfile")).toBeTruthy();
+    expect(screen.queryByText("Check the deployment")).toBeNull();
+    fireEvent.click(screen.getByText(/26 dependency links/));
+    expect(screen.queryByText("pkg25@1")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Show more/ }));
+    expect(screen.getByText("pkg25@1")).toBeTruthy();
+});

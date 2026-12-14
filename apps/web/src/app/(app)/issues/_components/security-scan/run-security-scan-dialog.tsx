@@ -198,20 +198,19 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
 
     return (
         <Dialog open onOpenChange={(next) => !next && onClose()}>
-            <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto">
-                <DialogHeader>
+            <DialogContent className="max-h-[92dvh] w-[calc(100%-2rem)] max-w-xl gap-0 overflow-hidden p-0">
+                <DialogHeader className="shrink-0 border-b px-6 py-4">
                     <DialogTitle className="flex items-center gap-2">
                         Run deep scan <Badge>Alpha</Badge>
                     </DialogTitle>
                     <DialogDescription>
-                        Choose one or more analyses. Your AI model reviews the
-                        selected evidence within one shared budget.
+                        Selected analyses share one AI model and spending limit.
                     </DialogDescription>
                 </DialogHeader>
 
                 <form
                     id="run-security-scan"
-                    className="flex flex-col gap-5"
+                    className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 py-4"
                     onSubmit={(ev) => {
                         ev.preventDefault();
                         submit();
@@ -293,124 +292,125 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                             </FormControl.Root>
                         </>
                     )}
-                    <FormControl.Root>
-                        <FormControl.Label htmlFor="security-scan-model">
-                            Model
-                        </FormControl.Label>
-                        <FormControl.Input>
-                            <Select
-                                value={modelId}
-                                disabled={submitting}
-                                onValueChange={(v) => {
-                                    setModelId(v);
-                                    setApiError(undefined);
-                                }}>
-                                <SelectTrigger
-                                    id="security-scan-model"
-                                    size="md"
-                                    loading={scanModels.isLoading}>
-                                    <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    <SelectItem value={ROUTING_MODEL}>
-                                        {scanModels.routingLabel}
-                                    </SelectItem>
-                                    {scanModels.models.map((model) => (
-                                        <SelectItem
-                                            key={model.id}
-                                            value={model.id}>
-                                            {model.label}
+                    <div className="grid items-start gap-4 sm:grid-cols-2 [&>*]:min-w-0">
+                        <FormControl.Root>
+                            <FormControl.Label htmlFor="security-scan-model">
+                                Model
+                            </FormControl.Label>
+                            <FormControl.Input>
+                                <Select
+                                    value={modelId}
+                                    disabled={submitting}
+                                    onValueChange={(v) => {
+                                        setModelId(v);
+                                        setApiError(undefined);
+                                    }}>
+                                    <SelectTrigger
+                                        id="security-scan-model"
+                                        size="md"
+                                        loading={scanModels.isLoading}>
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value={ROUTING_MODEL}>
+                                            {scanModels.routingLabel}
                                         </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                        </FormControl.Input>
-                        <FormControl.Helper>
-                            Only for this scan; the routing in AI providers
-                            stays as it is.
-                        </FormControl.Helper>
-                    </FormControl.Root>
+                                        {scanModels.models.map((model) => (
+                                            <SelectItem
+                                                key={model.id}
+                                                value={model.id}>
+                                                {model.label}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                            </FormControl.Input>
+                            <FormControl.Helper>
+                                Applies to this run only.
+                            </FormControl.Helper>
+                        </FormControl.Root>
 
-                    {limitBy === "usd" ? (
-                        <FormControl.Root>
-                            <FormControl.Label htmlFor="security-scan-max-usd">
-                                Spend limit (USD, optional)
-                            </FormControl.Label>
-                            <FormControl.Input>
-                                <Input
-                                    id="security-scan-max-usd"
-                                    size="md"
-                                    type="text"
-                                    inputMode="decimal"
-                                    min={1}
-                                    step="any"
-                                    placeholder="No limit"
-                                    value={maxUsd}
-                                    disabled={submitting}
-                                    error={limitError}
-                                    leftIcon={
-                                        <span className="text-text-secondary text-sm">
-                                            $
-                                        </span>
-                                    }
-                                    onChange={(ev) =>
-                                        setMaxUsd(ev.target.value)
-                                    }
+                        {limitBy === "usd" ? (
+                            <FormControl.Root>
+                                <FormControl.Label htmlFor="security-scan-max-usd">
+                                    Spend limit (USD, optional)
+                                </FormControl.Label>
+                                <FormControl.Input>
+                                    <Input
+                                        id="security-scan-max-usd"
+                                        size="md"
+                                        type="text"
+                                        inputMode="decimal"
+                                        min={1}
+                                        step="any"
+                                        placeholder="No limit"
+                                        value={maxUsd}
+                                        disabled={submitting}
+                                        error={limitError}
+                                        leftIcon={
+                                            <span className="text-text-secondary text-sm">
+                                                $
+                                            </span>
+                                        }
+                                        onChange={(ev) =>
+                                            setMaxUsd(ev.target.value)
+                                        }
+                                    />
+                                </FormControl.Input>
+                                {limitError ? (
+                                    <FormControl.Error>
+                                        {limitError}
+                                    </FormControl.Error>
+                                ) : (
+                                    <FormControl.Helper>
+                                        Leave blank for no cap.
+                                    </FormControl.Helper>
+                                )}
+                                <LimitToggle
+                                    label="Limit by tokens instead"
+                                    onClick={() => setLimitBy("tokens")}
                                 />
-                            </FormControl.Input>
-                            {limitError ? (
-                                <FormControl.Error>
-                                    {limitError}
-                                </FormControl.Error>
-                            ) : (
-                                <FormControl.Helper>
-                                    Leave it empty to scan the whole repository.
-                                </FormControl.Helper>
-                            )}
-                            <LimitToggle
-                                label="Limit by tokens instead"
-                                onClick={() => setLimitBy("tokens")}
-                            />
-                        </FormControl.Root>
-                    ) : (
-                        <FormControl.Root>
-                            <FormControl.Label htmlFor="security-scan-max-tokens">
-                                Token limit (optional)
-                            </FormControl.Label>
-                            <FormControl.Input>
-                                <Input
-                                    id="security-scan-max-tokens"
-                                    size="md"
-                                    type="text"
-                                    inputMode="numeric"
-                                    min={1}
-                                    step={1}
-                                    placeholder="No limit"
-                                    value={maxTokens}
-                                    disabled={submitting}
-                                    error={limitError}
-                                    onChange={(ev) =>
-                                        setMaxTokens(ev.target.value)
-                                    }
+                            </FormControl.Root>
+                        ) : (
+                            <FormControl.Root>
+                                <FormControl.Label htmlFor="security-scan-max-tokens">
+                                    Token limit (optional)
+                                </FormControl.Label>
+                                <FormControl.Input>
+                                    <Input
+                                        id="security-scan-max-tokens"
+                                        size="md"
+                                        type="text"
+                                        inputMode="numeric"
+                                        min={1}
+                                        step={1}
+                                        placeholder="No limit"
+                                        value={maxTokens}
+                                        disabled={submitting}
+                                        error={limitError}
+                                        onChange={(ev) =>
+                                            setMaxTokens(ev.target.value)
+                                        }
+                                    />
+                                </FormControl.Input>
+                                {limitError ? (
+                                    <FormControl.Error>
+                                        {limitError}
+                                    </FormControl.Error>
+                                ) : (
+                                    <FormControl.Helper>
+                                        {limit
+                                            ? `${formatTokenCount(limitValue ?? 0)} input and output tokens.`
+                                            : "Leave blank for no cap."}
+                                    </FormControl.Helper>
+                                )}
+                                <LimitToggle
+                                    label="Limit by USD instead"
+                                    onClick={() => setLimitBy("usd")}
                                 />
-                            </FormControl.Input>
-                            {limitError ? (
-                                <FormControl.Error>
-                                    {limitError}
-                                </FormControl.Error>
-                            ) : (
-                                <FormControl.Helper>
-                                    {limit
-                                        ? `${formatTokenCount(limitValue ?? 0)} input and output tokens.`
-                                        : "Leave it empty to scan the whole repository."}
-                                </FormControl.Helper>
-                            )}
-                            <LimitToggle
-                                label="Limit by USD instead"
-                                onClick={() => setLimitBy("usd")}
-                            />
-                        </FormControl.Root>
-                    )}
+                            </FormControl.Root>
+                        )}
+                    </div>
                     {apiError && (
                         <Alert variant="danger">
                             <XCircleIcon />
@@ -419,7 +419,10 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                     )}
                 </form>
 
-                <DialogFooter>
+                <DialogFooter className="bg-card-lv1 mt-0 shrink-0 items-center border-t px-6 py-3">
+                    <span className="text-text-secondary mr-auto text-xs">
+                        {choice.analyses.length} selected
+                    </span>
                     <Button size="md" variant="cancel" onClick={onClose}>
                         Cancel
                     </Button>

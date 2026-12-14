@@ -8,13 +8,34 @@ import {
     type Analysis,
     type SecurityScan,
 } from "@services/security-scans/types";
+import {
+    BookMarked,
+    Boxes,
+    Check,
+    ChevronDown,
+    CircleAlert,
+    CircleCheck,
+    Cloud,
+    Download,
+    FileSearch,
+    GitCommitHorizontal,
+    Layers3,
+    ShieldCheck,
+    Sparkles,
+} from "lucide-react";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
+const icons = {
+    code: ShieldCheck,
+    supply: Boxes,
+    infrastructure: Layers3,
+    cloud: Cloud,
+};
 const descriptions: Record<Analysis, string> = {
-    code: "Analyze code with your AI provider.",
-    supply: "Review dependency evidence and advisories. Export an SBOM.",
-    infrastructure: "Read Terraform, Docker, Kubernetes and Helm.",
-    cloud: "Interpret S3 versioning. Add Infrastructure to compare declarations.",
+    code: "Source code and security findings",
+    supply: "Dependencies, advisories and SBOM",
+    infrastructure: "Terraform, Docker, K8s and Helm",
+    cloud: "AWS S3 bucket versioning",
 };
 export function useAnalysisSelection(initial?: {
     analyses?: Analysis[];
@@ -65,39 +86,53 @@ export function ContextOptions({
         choice;
     return (
         <fieldset disabled={disabled} className="space-y-2 text-sm">
-            <legend className="text-text-primary font-medium">
-                What do you want to analyze?
-            </legend>
-            {(Object.keys(analysisNames) as Analysis[]).map((id) => {
-                const checked = analyses.includes(id);
-                return (
-                    <label
-                        key={id}
-                        className="flex cursor-pointer items-start gap-2">
-                        <input
-                            className="mt-1"
-                            type="checkbox"
-                            aria-label={analysisNames[id]}
-                            checked={checked}
-                            onChange={() =>
-                                setAnalyses(
-                                    checked
-                                        ? analyses.filter((a) => a !== id)
-                                        : [...analyses, id],
-                                )
-                            }
-                        />
-                        <span>
-                            <span className="font-medium">
+            <legend className="text-text-primary font-medium">Analyses</legend>
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-2">
+                {(Object.keys(analysisNames) as Analysis[]).map((id) => {
+                    const checked = analyses.includes(id);
+                    const Icon = icons[id];
+                    return (
+                        <label
+                            key={id}
+                            className="group border-card-lv3 hover:bg-card-lv2 has-checked:border-primary-light/70 has-checked:bg-primary-light/5 has-focus-visible:ring-primary-light relative flex cursor-pointer flex-col gap-1 rounded-xl border p-3 has-focus-visible:ring-2">
+                            <input
+                                className="peer sr-only"
+                                type="checkbox"
+                                aria-label={analysisNames[id]}
+                                checked={checked}
+                                onChange={() =>
+                                    setAnalyses(
+                                        checked
+                                            ? analyses.filter((a) => a !== id)
+                                            : [...analyses, id],
+                                    )
+                                }
+                            />
+                            <span
+                                aria-hidden
+                                className="border-card-lv3 peer-checked:bg-primary-light peer-checked:border-primary-light text-background absolute top-3 right-3 grid size-4 place-items-center rounded-[5px] border">
+                                {checked && (
+                                    <Check className="size-3" strokeWidth={3} />
+                                )}
+                            </span>
+                            <span className="flex items-center gap-2 pr-5 font-medium">
+                                <Icon
+                                    aria-hidden
+                                    className={
+                                        checked
+                                            ? "text-primary-light size-4"
+                                            : "text-text-secondary size-4"
+                                    }
+                                />
                                 {analysisNames[id]}
                             </span>
                             <span className="text-text-secondary block text-xs">
                                 {descriptions[id]}
                             </span>
-                        </span>
-                    </label>
-                );
-            })}
+                        </label>
+                    );
+                })}
+            </div>
             {!analyses.length && (
                 <p role="alert">Select at least one analysis.</p>
             )}
@@ -106,7 +141,7 @@ export function ContextOptions({
                     AWS environment
                     <input
                         required
-                        className="mt-1 w-full rounded-md border p-2"
+                        className="bg-card-lv2 mt-1 w-full rounded-lg border px-3 py-2"
                         placeholder="Environment name from your administrator"
                         value={environment}
                         maxLength={48}
@@ -211,21 +246,56 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
     }
     return (
         <details
+            className="group/report"
             onToggle={(e) => {
                 if (e.currentTarget.open && !report) void load();
             }}>
-            <summary className="cursor-pointer py-2">
-                {scan.repository.fullName} ·{" "}
-                {analysisLabel(scan) || "Application context"}{" "}
-                {scan.contextProfile !== "repository" && scan.contextProfile} ·{" "}
-                {new Date(scan.createdAt).toLocaleString()}
-                {scan.status === "failed" &&
-                    (code ? " · Security scan failed" : " · Scan failed")}
-                {scan.status === "stopped_by_budget" && " · Budget reached"}
+            <summary className="hover:bg-card-lv2/60 flex cursor-pointer list-none flex-wrap items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+                {scan.status === "completed" ? (
+                    <CircleCheck
+                        aria-label="Completed"
+                        className="text-success size-4 shrink-0"
+                    />
+                ) : (
+                    <CircleAlert className="text-warning size-4 shrink-0" />
+                )}
+                <div className="min-w-0 flex-1 basis-44">
+                    <div className="truncate font-medium">
+                        {scan.repository.fullName}
+                    </div>
+                    <div className="text-text-secondary mt-0.5 flex flex-wrap items-center gap-1 text-xs">
+                        {analysisLabel(scan) || "Application context"}{" "}
+                        {scan.contextProfile !== "repository" &&
+                            scan.contextProfile}
+                        {scan.status === "failed" && (
+                            <span className="text-danger">
+                                {code ? "Security scan failed" : "Scan failed"}
+                            </span>
+                        )}
+                        {scan.status === "stopped_by_budget" &&
+                            " · Budget reached"}
+                    </div>
+                </div>
+                <time
+                    className="text-text-secondary text-xs tabular-nums"
+                    dateTime={scan.createdAt}>
+                    {new Date(scan.createdAt).toLocaleString(undefined, {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                    })}
+                </time>
+                <ChevronDown
+                    aria-hidden
+                    className="text-text-secondary size-4 transition-transform group-open/report:rotate-180 motion-reduce:transition-none"
+                />
             </summary>
-            {message}
+            {message && (
+                <p role="status" className="text-text-secondary px-4 pb-4">
+                    {message}
+                </p>
+            )}
             {report && (
-                <div className="max-h-96 space-y-3 overflow-auto p-2 break-all">
+                <div className="space-y-4 border-t p-4 [overflow-wrap:anywhere]">
                     {report.review &&
                         (
                             Object.keys(report.review) as Array<
@@ -236,11 +306,15 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                             .map((k) => (
                                 <section
                                     key={k}
-                                    className="bg-card-lv2 space-y-1 rounded-md p-3 break-words">
-                                    <h4 className="font-medium">
+                                    className="bg-card-lv2/70 space-y-2 rounded-xl p-4">
+                                    <h4 className="text-primary-light flex items-center gap-2 text-xs font-semibold">
+                                        <Sparkles
+                                            aria-hidden
+                                            className="size-4"
+                                        />
                                         {analysisNames[k]} · AI analysis
                                     </h4>
-                                    <p className="whitespace-pre-wrap">
+                                    <p className="leading-6 whitespace-pre-wrap">
                                         {report.review?.[k]}
                                     </p>
                                 </section>
@@ -257,7 +331,7 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                         </p>
                     )}
                     {supply && (
-                        <p>
+                        <p className="text-text-secondary text-xs">
                             {report.catalog
                                 ? "Advisories from the configured exact-version catalog only."
                                 : "No advisory catalog configured."}
@@ -275,109 +349,150 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                             ))}
                         </details>
                     )}
-                    {view !== "supply" &&
-                        report.buckets.map((b) => (
-                            <p key={b.name}>
-                                S3 · {b.name} · versioning {b.observed} ·{" "}
-                                {b.status}
-                                {report.sources.flatMap((s) =>
-                                    s.resources
-                                        .filter(
-                                            (r) =>
-                                                r.name === b.name &&
-                                                r.versioning,
-                                        )
-                                        .map(
-                                            (r) =>
-                                                " ← " +
-                                                s.repository.fullName +
-                                                "/" +
-                                                r.path +
-                                                " (" +
-                                                r.versioning +
-                                                ")",
-                                        ),
-                                )}
-                            </p>
-                        ))}
+                    {view !== "supply" && report.buckets.length > 0 && (
+                        <EvidenceTable
+                            title={report.buckets.length + " S3 buckets"}
+                            headers={[
+                                "Bucket",
+                                "Versioning",
+                                "Result",
+                                "Declarations",
+                            ]}
+                            rows={report.buckets.map((b) => [
+                                b.name,
+                                b.observed,
+                                b.status,
+                                report.sources
+                                    .flatMap((s) =>
+                                        s.resources
+                                            .filter(
+                                                (r) =>
+                                                    r.name === b.name &&
+                                                    r.versioning,
+                                            )
+                                            .map(
+                                                (r) =>
+                                                    s.repository.fullName +
+                                                    "/" +
+                                                    r.path +
+                                                    " (" +
+                                                    r.versioning +
+                                                    ")",
+                                            ),
+                                    )
+                                    .join(", ") || "—",
+                            ])}
+                        />
+                    )}
                     {view !== "cloud" &&
                         report.sources.map((s) => (
-                            <section key={s.repository.fullName}>
-                                <strong>
-                                    {s.repository.fullName} ·{" "}
-                                    {s.repository.revision.slice(0, 8)}
-                                </strong>
-                                {supply && (
-                                    <button
-                                        type="button"
-                                        className="ml-3 underline"
-                                        onClick={() => {
-                                            const a =
-                                                document.createElement("a");
-                                            a.href = URL.createObjectURL(
-                                                new Blob(
-                                                    [
-                                                        JSON.stringify(
-                                                            cyclone(s),
-                                                            null,
-                                                            2,
+                            <section
+                                className="space-y-3"
+                                key={s.repository.fullName}>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <BookMarked
+                                        className="text-text-secondary size-4"
+                                        aria-hidden
+                                    />
+                                    <strong className="font-medium">
+                                        {s.repository.fullName}
+                                    </strong>
+                                    <code className="text-text-secondary bg-card-lv2 inline-flex items-center gap-1 rounded px-2 py-1 text-xs">
+                                        <GitCommitHorizontal
+                                            className="size-3.5"
+                                            aria-hidden
+                                        />
+                                        {s.repository.revision.slice(0, 8)}
+                                    </code>
+                                    {supply && (
+                                        <button
+                                            type="button"
+                                            className="bg-card-lv2 hover:bg-card-lv3 ml-auto inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium"
+                                            onClick={() => {
+                                                const a =
+                                                    document.createElement("a");
+                                                a.href = URL.createObjectURL(
+                                                    new Blob(
+                                                        [
+                                                            JSON.stringify(
+                                                                cyclone(s),
+                                                                null,
+                                                                2,
+                                                            ),
+                                                        ],
+                                                        {
+                                                            type: "application/json",
+                                                        },
+                                                    ),
+                                                );
+                                                a.download = "bom.json";
+                                                a.click();
+                                                setTimeout(
+                                                    () =>
+                                                        URL.revokeObjectURL(
+                                                            a.href,
                                                         ),
-                                                    ],
-                                                    {
-                                                        type: "application/json",
-                                                    },
-                                                ),
-                                            );
-                                            a.download = "bom.json";
-                                            a.click();
-                                            setTimeout(
-                                                () =>
-                                                    URL.revokeObjectURL(a.href),
-                                                1000,
-                                            );
-                                        }}>
-                                        Download CycloneDX
-                                    </button>
-                                )}
+                                                    1000,
+                                                );
+                                            }}>
+                                            <Download
+                                                className="size-3.5"
+                                                aria-hidden
+                                            />
+                                            Download CycloneDX
+                                        </button>
+                                    )}
+                                </div>
                                 {infrastructure && (
-                                    <p>
-                                        {s.resources.length} infrastructure
-                                        resources
-                                    </p>
+                                    <EvidenceTable
+                                        title={
+                                            s.resources.length +
+                                            " infrastructure resources"
+                                        }
+                                        headers={[
+                                            "Resource",
+                                            "Type",
+                                            "Source",
+                                            "Versioning",
+                                        ]}
+                                        rows={s.resources.map((r) => [
+                                            r.name,
+                                            r.kind,
+                                            r.path,
+                                            r.versioning || "—",
+                                        ])}
+                                    />
                                 )}
-                                {infrastructure &&
-                                    s.resources.map((r, i) => (
-                                        <p key={i}>
-                                            {r.path} → {r.kind} · {r.name}{" "}
-                                            {r.versioning}
-                                        </p>
-                                    ))}
                                 {supply && (
-                                    <details>
-                                        <summary className="cursor-pointer">
-                                            {s.packages.length} dependency links
-                                            ·{" "}
-                                            {
-                                                s.packages.filter(
-                                                    (p) => p.advisories.length,
-                                                ).length
-                                            }{" "}
-                                            with advisories
-                                        </summary>
-                                        {[...s.packages]
+                                    <EvidenceTable
+                                        title={
+                                            s.packages.length +
+                                            " dependency links"
+                                        }
+                                        headers={[
+                                            "Dependency",
+                                            "Parent",
+                                            "Lockfile",
+                                            "Advisories",
+                                        ]}
+                                        rows={[...s.packages]
                                             .sort(
                                                 (a, b) =>
                                                     b.advisories.length -
                                                     a.advisories.length,
                                             )
-                                            .map((p, i) => (
-                                                <p key={i}>
-                                                    {p.path} · {p.parent} →{" "}
-                                                    {p.name}@{p.version}{" "}
-                                                    {p.advisories.join(", ")}
-                                                </p>
-                                            ))}
-                                    </details>
+                                            .map((p) => [
+                                                p.name + "@" + p.version,
+                                                p.parent,
+                                                p.path,
+                                                p.advisories.join(", ") || "—",
+                                            ])}
+                                        advisories={
+                                            s.packages.filter(
+                                                (p) => p.advisories.length,
+                                            ).length
+                                        }
+                                    />
                                 )}
                             </section>
                         ))}
@@ -404,18 +519,111 @@ export function ApplicationResults({
     );
     if (!reports.length)
         return view === "overview" ? null : (
-            <p>No {analysisNames[view]} reports yet.</p>
+            <div className="text-text-secondary flex flex-col items-center gap-2 rounded-xl border border-dashed p-10 text-sm">
+                <FileSearch className="size-6" aria-hidden />
+                No {analysisNames[view]} reports yet.
+            </div>
         );
     return (
-        <section className="rounded-lg border p-4 text-sm">
-            <h3 className="font-medium">
+        <section className="bg-card-lv1 overflow-hidden rounded-xl border text-sm">
+            <h3 className="text-text-secondary flex items-center gap-2 border-b px-4 py-3 text-xs font-medium">
                 {view === "overview"
                     ? "Application context"
-                    : analysisNames[view]}
+                    : analysisNames[view] + " reports"}
+                <span className="bg-card-lv3 rounded-md px-1.5 tabular-nums">
+                    {reports.length}
+                </span>
             </h3>
-            {reports.map((scan) => (
-                <Result view={view} key={scan.uuid} scan={scan} />
-            ))}
+            <div className="divide-y">
+                {reports.map((scan) => (
+                    <Result view={view} key={scan.uuid} scan={scan} />
+                ))}
+            </div>
         </section>
+    );
+}
+
+function EvidenceTable({
+    title,
+    headers,
+    rows,
+    advisories,
+}: {
+    title: string;
+    headers: string[];
+    rows: string[][];
+    advisories?: number;
+}) {
+    const [limit, setLimit] = useState(25);
+    return (
+        <details className="group/evidence rounded-xl border">
+            <summary className="hover:bg-card-lv2 flex cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium [&::-webkit-details-marker]:hidden">
+                <ChevronDown
+                    aria-hidden
+                    className="text-text-secondary size-4 -rotate-90 group-open/evidence:rotate-0"
+                />
+                {title}
+                {advisories !== undefined && (
+                    <span
+                        className={
+                            advisories
+                                ? "text-primary-light"
+                                : "text-text-secondary"
+                        }>
+                        {advisories} with advisories
+                    </span>
+                )}
+            </summary>
+            {rows.length > 0 && (
+                <div className="max-h-80 overflow-auto rounded-b-xl border-t">
+                    <table className="w-full min-w-[34rem] text-left text-xs">
+                        <thead className="bg-card-lv2 text-text-secondary sticky top-0">
+                            <tr>
+                                {headers.map((h) => (
+                                    <th
+                                        scope="col"
+                                        key={h}
+                                        className="px-3 py-2 font-medium">
+                                        {h}
+                                    </th>
+                                ))}
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                            {rows.slice(0, limit).map((row, index) => (
+                                <tr
+                                    key={index}
+                                    className="text-text-secondary hover:bg-card-lv2/50">
+                                    {row.map((value, i) => (
+                                        <td
+                                            key={i}
+                                            className="first:text-text-primary max-w-64 px-3 py-2.5 first:font-mono">
+                                            <span
+                                                className={
+                                                    advisories !== undefined &&
+                                                    i === 3 &&
+                                                    value !== "—"
+                                                        ? "text-primary-light"
+                                                        : ""
+                                                }>
+                                                {value}
+                                            </span>
+                                        </td>
+                                    ))}
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                    {rows.length > limit && (
+                        <button
+                            type="button"
+                            className="text-primary-light px-3 py-2 text-xs"
+                            onClick={() => setLimit((n) => n + 25)}>
+                            Show more ({rows.length - limit} remaining)
+                        </button>
+                    )}
+                </div>
+            )}
+        </details>
     );
 }
