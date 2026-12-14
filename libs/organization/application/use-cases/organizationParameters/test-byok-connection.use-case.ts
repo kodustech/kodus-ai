@@ -277,6 +277,46 @@ function bodyText(body: unknown): string | undefined {
     }
 }
 
+/**
+ * Where a Test pointed the probe, for the log line: the host only. The path
+ * and query can carry a key (`?api-key=`), and `URL.host` leaves out any
+ * `user:pass@`. Undefined when the request named no baseURL (the provider's
+ * own endpoint was used).
+ */
+export function probeTargetForLog(baseURL?: string): string | undefined {
+    const raw = baseURL?.trim();
+    if (!raw) return undefined;
+    try {
+        return new URL(raw).host || '(no host)';
+    } catch {
+        return '(invalid URL)';
+    }
+}
+
+/** The three fields a probe log line may read; nothing else leaves the input. */
+function probeFields(
+    input?: TestByokInput,
+): Pick<TestByokInput, 'provider' | 'model' | 'baseURL'> {
+    return {
+        provider: input?.provider,
+        model: input?.model,
+        baseURL: input?.baseURL,
+    };
+}
+
+/**
+ * provider, model and, when the request named one, the host probed. Takes
+ * only those three fields, so the API key and the pasted provider options
+ * never reach the log line.
+ */
+export function describeProbe(
+    input?: Pick<TestByokInput, 'provider' | 'model' | 'baseURL'>,
+): string {
+    const { provider, model, baseURL } = input ?? {};
+    const host = probeTargetForLog(baseURL);
+    return `provider=${provider} model=${model ?? '(none)'}${host ? ` host=${host}` : ''}`;
+}
+
 @Injectable()
 export class TestByokConnectionUseCase {
     private readonly logger = createLogger(TestByokConnectionUseCase.name);
@@ -317,7 +357,7 @@ export class TestByokConnectionUseCase {
                 );
             }
             const result = await this.runTest(input);
-            this.logTestOutcome(input, result);
+            this.logTestOutcome(input, result, organizationId);
             // Everything this use case does is a REAL call to the provider, so
             // a pass here is the strong claim. Stamping it once at the boundary
             // rather than on each of the six success returns keeps the next one
@@ -328,16 +368,21 @@ export class TestByokConnectionUseCase {
                 : result;
         } catch (err) {
             this.logger.warn({
-                message: `${LLM_ERROR_TAG} BYOK connection test rejected: provider=${input?.provider} model=${input?.model ?? '(none)'} — ${(err as Error)?.message ?? 'invalid request'}`,
+                message: `${LLM_ERROR_TAG} BYOK connection test rejected: ${describeProbe(probeFields(input))} — ${(err as Error)?.message ?? 'invalid request'}`,
                 context: TestByokConnectionUseCase.name,
+                metadata: { organizationId },
             });
             throw err;
         }
     }
 
     /** Emit the tagged success/failure line for a completed (non-thrown) test. */
-    private logTestOutcome(input: TestByokInput, result: TestByokResult): void {
-        const where = `provider=${input?.provider} model=${input?.model ?? '(none)'}`;
+    private logTestOutcome(
+        input: TestByokInput,
+        result: TestByokResult,
+        organizationId?: string,
+    ): void {
+        const where = describeProbe(probeFields(input));
         if (result.ok) {
             // A degraded success — connected, but an override the user pasted
             // reached no parameter — carries a `warning` the UI shows. Fold it
@@ -347,12 +392,14 @@ export class TestByokConnectionUseCase {
             this.logger.log({
                 message: `${LLM_SUCCESS_TAG} BYOK connection test ok: ${where} latency=${result.latencyMs}ms${result.warning ? ` warning=${JSON.stringify(result.warning)}` : ''}`,
                 context: TestByokConnectionUseCase.name,
+                metadata: { organizationId },
             });
             return;
         }
         this.logger.warn({
             message: `${LLM_ERROR_TAG} BYOK connection test failed: ${where} code=${result.code}${result.httpStatus ? ` status=${result.httpStatus}` : ''}${result.providerMessage ? ` providerMsg=${JSON.stringify(result.providerMessage)}` : ''} — ${result.message ?? ''}`,
             context: TestByokConnectionUseCase.name,
+            metadata: { organizationId },
         });
     }
 

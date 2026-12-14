@@ -39,6 +39,8 @@ import { OAuthButtons } from "./oauth";
 // check, so the two can't drift.
 const NAME_REGEX = /^[\p{L}\s'-]+$/u;
 const PASSWORD_REGEX = /^(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).+$/;
+const DISPOSABLE_EMAIL_MESSAGE =
+    "Disposable email addresses cannot be used to sign up. Use your work or personal email.";
 
 const GetStarted = () => {
     const multiStep = useMultiStep();
@@ -234,6 +236,17 @@ const WithEmail = () => {
                             "An account using this email address is already registered.",
                     });
                 }
+            }
+            // Fixed text, never the response body. Only when the field still
+            // holds the address that was refused: a late answer must not mark
+            // an email the user has since changed.
+            if (
+                err?.response?.data?.error_key === "DISPOSABLE_EMAIL" &&
+                form.getValues("email") === data.email
+            ) {
+                form.setError("email", {
+                    message: DISPOSABLE_EMAIL_MESSAGE,
+                });
             }
         }
     });

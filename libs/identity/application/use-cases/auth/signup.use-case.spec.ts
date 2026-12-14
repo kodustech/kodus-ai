@@ -2,7 +2,11 @@ import { environment } from '@libs/ee/configs/environment';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 
-import { SignUpUseCase } from './signup.use-case';
+import {
+    DISPOSABLE_EMAIL_ERROR_KEY,
+    DISPOSABLE_EMAIL_MESSAGE,
+    SignUpUseCase,
+} from './signup.use-case';
 
 describe('SignUpUseCase — user status when joining an existing org', () => {
     // Matrix: (CLOUD vs SELF-HOSTED) × (self-claim vs IdP-verified).
@@ -20,18 +24,16 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
             },
             usersService: {
                 count: jest.fn().mockResolvedValue(0),
-                register: jest
-                    .fn()
-                    .mockImplementation(async (u) => ({
+                register: jest.fn().mockImplementation(async (u) => ({
+                    ...u,
+                    uuid: 'user-1',
+                    organization: org,
+                    toObject: () => ({
                         ...u,
                         uuid: 'user-1',
                         organization: org,
-                        toObject: () => ({
-                            ...u,
-                            uuid: 'user-1',
-                            organization: org,
-                        }),
-                    })),
+                    }),
+                })),
             },
             teamMembersService: {
                 create: jest.fn().mockResolvedValue({ uuid: 'tm-1' }),
@@ -298,6 +300,79 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
             ).not.toHaveBeenCalled();
             const registered = deps.usersService.register.mock.calls[0][0];
             expect(registered.organization).not.toHaveProperty('firstTouch');
+        });
+    });
+
+    // Cloud signup refuses disposable email domains, in the API itself so
+    // every client gets the same rule.
+    describe('disposable email domains', () => {
+        const signUp = async (
+            cloudMode: boolean,
+            email: string,
+            options?: Parameters<SignUpUseCase['execute']>[1],
+        ) => {
+            environment.API_CLOUD_MODE = cloudMode;
+            const deps = buildDeps();
+            // Owner path: the generated org name must be free.
+            if (!options?.organizationId) {
+                deps.organizationService.findOne.mockResolvedValue(null);
+            }
+            const run = buildUseCase(deps).execute(
+                { email, name: 'Someone', password: 'Str0ngP@ss!' } as any,
+                options,
+            );
+            return { deps, run };
+        };
+
+        it.each([
+            'someone@mailinator.com',
+            'x@sub.mailinator.com',
+            'Someone@MAILINATOR.COM',
+        ])('cloud refuses %s before touching the database', async (email) => {
+            const { deps, run } = await signUp(true, email);
+
+            const err = await run.catch((e) => e);
+            expect(err.getStatus()).toBe(400);
+            // The web form keys off error_key to show this on the email field.
+            expect(err.getResponse()).toEqual({
+                message: DISPOSABLE_EMAIL_MESSAGE,
+                error_key: DISPOSABLE_EMAIL_ERROR_KEY,
+            });
+            expect(deps.usersService.count).not.toHaveBeenCalled();
+            expect(deps.usersService.register).not.toHaveBeenCalled();
+        });
+
+        it('cloud still accepts an ordinary free mailbox', async () => {
+            const { deps, run } = await signUp(true, 'jane@gmail.com');
+
+            await expect(run).resolves.toBeDefined();
+            expect(deps.usersService.register).toHaveBeenCalledTimes(1);
+            expect(deps.usersService.register.mock.calls[0][0].email).toBe(
+                'jane@gmail.com',
+            );
+        });
+
+        it('cloud SSO (IdP-attested) is not checked', async () => {
+            const { deps, run } = await signUp(true, 'a@mailinator.com', {
+                preVerified: true,
+                organizationId: 'org-1',
+            });
+
+            await expect(run).resolves.toBeDefined();
+            expect(deps.usersService.register).toHaveBeenCalledTimes(1);
+            expect(deps.usersService.register.mock.calls[0][0].email).toBe(
+                'a@mailinator.com',
+            );
+        });
+
+        it('self-hosted is not checked', async () => {
+            const { deps, run } = await signUp(false, 'a@mailinator.com');
+
+            await expect(run).resolves.toBeDefined();
+            expect(deps.usersService.register).toHaveBeenCalledTimes(1);
+            expect(deps.usersService.register.mock.calls[0][0].email).toBe(
+                'a@mailinator.com',
+            );
         });
     });
 });
