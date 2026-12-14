@@ -133,7 +133,7 @@ function replica(
                       return opts.stopped as boolean;
                   },
               };
-    const platforms = { findTypeIntegration: platformOf };
+    const platforms = { findTypeIntegration: platformOf, connectionIdFor: jest.fn(async (): Promise<string | undefined> => 'installation-a') };
     const reconciler = new RuntimeWebhookReconciler(
         { ...on, ...opts.config },
         automatic,
@@ -400,6 +400,25 @@ describe('Lost-webhook reconciler', () => {
         },
     );
 
+    it('requires an unambiguous installation even if both connections share a platform', async () => {
+        const r = replica(await shared(), { twoConnections: true, prs: [] });
+        r.platforms.connectionIdFor.mockResolvedValueOnce(undefined);
+        expect((await r.reconciler.tick(NOW)).skipped).toEqual({ platform_unreadable: 1 });
+        expect(r.git.listOpenPullRequests).not.toHaveBeenCalled();
+        await r.reconciler.tick(NOW);
+        expect(r.git.listOpenPullRequests).toHaveBeenCalledWith(expect.objectContaining({ integrationId: 'installation-a', repositoryId: REPO }));
+    });
+
+    it('resumes at the interrupted PR even when a new head appears at the front of the list', async () => {
+        const prs = [1, 2, 3].map((n) => openPr({ number: n, headSha: String(n).repeat(40) }));
+        const r = replica(await shared(), { prs, config: { perOrgPerTick: 1 } });
+        await r.reconciler.tick(NOW);
+        prs.unshift(openPr({ number: 4, headSha: '4'.repeat(40) }));
+        await r.reconciler.tick(NOW);
+        await r.reconciler.tick(NOW);
+        expect(r.execute.mock.calls.map(([event]) => (event as { prNumber: number }).prNumber)).toEqual([1, 2, 3]);
+    });
+
     it('hands at most the per-org cap per tick; the rest waits for the next ticks', async () => {
         const prs = [1, 2, 3, 4, 5].map((n) => openPr({ number: n, headSha: String(n).repeat(40) }));
         const db = await shared();
@@ -430,17 +449,17 @@ describe('Lost-webhook reconciler', () => {
         await uncapped.reconciler.tick(NOW);
         expect(uncapped.git.listOpenPullRequests).toHaveBeenCalledTimes(2);
         const capped = replica(db, { config: { repositoriesPerTick: 1 }, settings: two });
-        expect((await capped.reconciler.tick(NOW, Date.now() - 1)).skipped).toMatchObject({ deadline: 1 });
+        expect((await capped.reconciler.tick(NOW, Date.now() - 1)).skipped).toEqual({ deadline: 1 });
         expect(capped.git.listOpenPullRequests).not.toHaveBeenCalled();
         expect((await capped.reconciler.tick(NOW)).skipped).toMatchObject({ repository_cap: 1 });
         expect(capped.git.listOpenPullRequests).toHaveBeenCalledTimes(1);
         // An interrupted continuation must neither forget the first page nor skip the unread second one.
-        expect((await capped.reconciler.tick(NOW, Date.now() - 1)).skipped).toMatchObject({ deadline: 1 });
+        expect((await capped.reconciler.tick(NOW, Date.now() - 1)).skipped).toEqual({ deadline: 1 });
         await capped.reconciler.tick(NOW);
         await capped.reconciler.tick(NOW);
         expect(capped.git.listOpenPullRequests.mock.calls.map(([input]) => input.repositoryId)).toEqual([REPO, 'repo-other', REPO]);
         const late = replica(db);
-        expect((await late.reconciler.tick(NOW, Date.now() - 1)).skipped).toMatchObject({ deadline: 1 });
+        expect((await late.reconciler.tick(NOW, Date.now() - 1)).skipped).toEqual({ deadline: 1 });
         expect(late.execute).not.toHaveBeenCalled();
     });
 

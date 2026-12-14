@@ -335,7 +335,7 @@ export interface RuntimeGitPort {
      * gives no full SHA for is left out, never guessed.
      */
     listOpenPullRequests?(
-        input: OrgTeam & { repositoryId: string; repositoryName: string },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string },
     ): Promise<OpenPullRequestSummary[] | 'unsupported_platform'>;
     /**
      * How the PR's head stands against `main` (the commit the environment's template was built from) by the platform's compare

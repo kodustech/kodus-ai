@@ -35,7 +35,9 @@ migration `CreateRuntimeReconciledHeads2026111500000000` (product Postgres).
   DBOS deduplicates the commands by workflow id. A failed lookup during reconciliation still defers recovery.
 - Each worker interleaves automatic Proof and suite-only repositories and keeps a separate position for each list.
   Each position advances only through consecutive processed rows. An interrupted target stays eligible for the next
-  tick, including when the deadline expired part way through its PR list. A restart begins at the first page.
+  tick. A PR list interrupted by a limit resumes at the first unhandled PR number and wraps to the beginning.
+  The reconciler pins the unique Git connection for the listing. An ambiguous installation defers the read,
+  and a change of connection or a worker restart discards the corresponding progress.
   The ledger still guards repeat deliveries. For a shared primary, recovery follows the single CI target chosen for
   normal pushes and requires its explicit opt-in. It does not fan out to every environment.
 - Automatic Proof recovery requires `rules` mode and an active setup. Members that trigger are listed with their

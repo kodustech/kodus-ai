@@ -213,12 +213,12 @@ describe('CodeManagementRuntimeGitAdapter: open pull requests (the lost-webhook 
             },
         };
         const adapter = new CodeManagementRuntimeGitAdapter(codeManagement as any);
-        const listed = await adapter.listOpenPullRequests({ organizationId: 'o', teamId: 't', repositoryId: '42', repositoryName: 'acme/shop' });
+        const listed = await adapter.listOpenPullRequests({ organizationId: 'o', teamId: 't', integrationId: 'installation-a', repositoryId: '42', repositoryName: 'acme/shop' });
         expect(listed).toEqual([
             { number: 7, headSha: 'a'.repeat(40), draft: false, updatedAt: '2026-11-13T10:00:00.000Z' },
             { number: 8, headSha: 'b'.repeat(40), draft: true },
         ]);
-        expect(asked[0]).toMatchObject({ organizationAndTeamData: { organizationId: 'o', teamId: 't' }, repository: { id: '42', name: 'acme/shop' }, filters: { state: PullRequestState.OPENED } });
+        expect(asked[0]).toMatchObject({ organizationAndTeamData: { organizationId: 'o', teamId: 't', integrationId: 'installation-a' }, repository: { id: '42', name: 'acme/shop' }, filters: { state: PullRequestState.OPENED } });
     });
 });
 

@@ -332,10 +332,10 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
      * failed reads as empty (the platform services log and return []), so the
      * reconciler then hands nothing.
      */
-    async listOpenPullRequests(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<OpenPullRequestSummary[]> {
+    async listOpenPullRequests(input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string }): Promise<OpenPullRequestSummary[]> {
         const prs =
             (await this.codeManagement.getPullRequests({
-                organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+                organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId, ...(input.integrationId ? { integrationId: input.integrationId } : {}) },
                 // Every platform service finds the repository by id; Forgejo reads owner/repo from the name.
                 repository: { id: input.repositoryId, name: input.repositoryName },
                 filters: { state: PullRequestState.OPENED },

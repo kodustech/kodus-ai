@@ -119,6 +119,7 @@ export interface ReconcileTickSummary {
 interface Target {
     /** Source settings rows. Several environments can share a member, and one row can expand to several targets. */
     sources: Set<AutomaticRepositoryRow>;
+    connectionKey?: string;
     organizationId: string;
     teamId: string;
     repositoryId: string;
@@ -169,6 +170,7 @@ export class RuntimeWebhookReconciler {
     /** Where the next tick starts among the organizations, so a capped tick does not always favour the same ones. */
     private orgOffset = 0;
     private after: AutomaticRepositoryCursor = {};
+    private readonly resumePr = new Map<string, { target: string; number: number }>();
     private readonly visitedMembers = new Map<string, Set<string>>();
 
     constructor(
@@ -186,7 +188,9 @@ export class RuntimeWebhookReconciler {
         @Inject(RUNTIME_GIT_PORT)
         private readonly git: Pick<RuntimeGitPort, 'listOpenPullRequests'>,
         @Inject(RUNTIME_PLATFORM_RESOLVER)
-        private readonly platforms: RuntimePlatformResolver,
+        private readonly platforms: RuntimePlatformResolver & {
+            connectionIdFor(scope: { organizationId: string; teamId: string }, repo: ReturnType<typeof repositoryHintOf>): Promise<string | undefined>;
+        },
         @Inject(RUNTIME_RECONCILED_HEAD_STORE)
         private readonly ledger: ReconciledHeadStore,
         @Inject(RuntimePullRequestTriggerUseCase)
@@ -225,6 +229,7 @@ export class RuntimeWebhookReconciler {
             if (group) group.push(row);
             else byOrg.set(row.organizationId, [row]);
         }
+        for (const org of this.resumePr.keys()) if (!byOrg.has(org)) this.resumePr.delete(org);
         const orgs = [...byOrg.keys()];
         const start = orgs.length ? this.orgOffset % orgs.length : 0;
         this.orgOffset = start + 1;
@@ -250,8 +255,6 @@ export class RuntimeWebhookReconciler {
             orgLoop: for (; index < targets.length; index++) {
                 const target = targets[index];
                 const platformKey = targetKey(target.teamId, target.repositoryId, target.repositoryName);
-                // A primary with more triggering members than one tick can list must resume at its unread member.
-                if ([...target.sources].every((row) => this.visitedMembers.get(rowKey(row))?.has(platformKey))) continue;
                 if (repositoriesLeft <= 0 || Date.now() > deadline) {
                     skip(repositoriesLeft <= 0 ? 'repository_cap' : 'deadline');
                     over = true;
@@ -283,14 +286,32 @@ export class RuntimeWebhookReconciler {
                     skip('platform_not_reconciled');
                     continue;
                 }
+                // A platform alone can still mean two installations on different hosts. Pin the unique
+                // connection selected for this team and repository, or leave the head for a later tick.
+                const integrationId = await this.platforms.connectionIdFor(
+                    { organizationId, teamId: target.teamId },
+                    repositoryHintOf({ id: target.repositoryId, fullName: target.repositoryName }),
+                );
+                if (!integrationId) {
+                    skip('platform_unreadable');
+                    continue;
+                }
+                const identity = JSON.stringify([platformKey, platform, integrationId]);
+                target.connectionKey = identity;
+                // A primary with more triggering members than one tick can list must resume at its unread member.
+                if ([...target.sources].every((row) => this.visitedMembers.get(rowKey(row))?.has(identity))) continue;
                 repositoriesLeft--;
                 summary.repositories++;
-                const listed = await this.listOpen(target);
+                const listed = await this.listOpen(target, integrationId);
                 if (listed === 'unsupported' || listed === 'failed') {
                     skip(listed === 'unsupported' ? 'listing_unsupported' : 'listing_failed');
                     continue;
                 }
-                for (const pr of listed) {
+                // Resume by number, not list position. A closed PR or a changed connection starts a fresh scan.
+                const resume = this.resumePr.get(organizationId);
+                const startAt = resume?.target === identity ? listed.findIndex((pr) => pr.number === resume.number) : -1;
+                if (resume?.target === identity) this.resumePr.delete(organizationId);
+                for (const pr of startAt > 0 ? [...listed.slice(startAt), ...listed.slice(0, startAt)] : listed) {
                     summary.pullRequests++;
                     const reason = await this.leaveAlone(target, pr, now);
                     if (reason && reason !== 'missing_suite') {
@@ -298,10 +319,12 @@ export class RuntimeWebhookReconciler {
                         continue;
                     }
                     if (handedInOrg >= this.config.perOrgPerTick) {
+                        this.resumePr.set(organizationId, { target: identity, number: pr.number });
                         skip('org_cap');
                         break orgLoop;
                     }
                     if (summary.handed >= this.config.perTick || Date.now() > deadline) {
+                        this.resumePr.set(organizationId, { target: identity, number: pr.number });
                         skip(summary.handed >= this.config.perTick ? 'tick_cap' : 'deadline');
                         over = true;
                         break orgLoop;
@@ -326,11 +349,12 @@ export class RuntimeWebhookReconciler {
                 for (const row of target.sources) processed.delete(row);
             }
             for (const target of targets.slice(0, index)) {
+                if (!target.connectionKey) continue;
                 for (const row of target.sources) {
                     if (processed.has(row)) continue;
                     const key = rowKey(row);
                     const visited = this.visitedMembers.get(key) ?? new Set<string>();
-                    visited.add(targetKey(target.teamId, target.repositoryId, target.repositoryName));
+                    visited.add(target.connectionKey);
                     this.visitedMembers.set(key, visited);
                 }
             }
@@ -446,10 +470,11 @@ export class RuntimeWebhookReconciler {
         return [...targets.values()];
     }
 
-    private async listOpen(target: Target): Promise<OpenPullRequestSummary[] | 'unsupported' | 'failed'> {
+    private async listOpen(target: Target, integrationId: string): Promise<OpenPullRequestSummary[] | 'unsupported' | 'failed'> {
         if (!this.git.listOpenPullRequests) return 'unsupported';
         try {
             const listed = await this.git.listOpenPullRequests({
+                integrationId,
                 organizationId: target.organizationId,
                 teamId: target.teamId,
                 repositoryId: target.repositoryId,
