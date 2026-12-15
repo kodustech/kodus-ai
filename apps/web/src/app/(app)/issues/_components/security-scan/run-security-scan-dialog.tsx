@@ -29,7 +29,10 @@ import {
     securityScansPath,
     startSecurityScan,
 } from "@services/security-scans/fetch";
-import type { SecurityScanMode } from "@services/security-scans/types";
+import type {
+    SecurityScan,
+    SecurityScanMode,
+} from "@services/security-scans/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { ShieldIcon, XCircleIcon } from "lucide-react";
@@ -45,6 +48,7 @@ import {
 } from "../../../deep-scan/_components/application-context";
 import { IncludeLinkedRepositories } from "../../../deep-scan/_components/include-linked-repositories";
 import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
+import { ScanCost } from "../../../deep-scan/_components/scan-cost";
 import { useScanModels } from "../../../deep-scan/_components/use-scan-models";
 import {
     formatTokenCount,
@@ -62,7 +66,11 @@ const ROUTING_MODEL = "__routing";
  * permission, granted per repository, so the button hides without it and the
  * picker lists only the repositories it covers.
  */
-export const RunSecurityScanButton = () => {
+export const RunSecurityScanButton = ({
+    history,
+}: {
+    history: SecurityScan[];
+}) => {
     const canStartScan = usePermission(
         Action.Create,
         ResourceType.SecurityScan,
@@ -81,12 +89,23 @@ export const RunSecurityScanButton = () => {
                 Run deep scan
             </Button>
 
-            {open && <RunSecurityScanDialog onClose={() => setOpen(false)} />}
+            {open && (
+                <RunSecurityScanDialog
+                    history={history}
+                    onClose={() => setOpen(false)}
+                />
+            )}
         </>
     );
 };
 
-const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
+const RunSecurityScanDialog = ({
+    onClose,
+    history,
+}: {
+    onClose: () => void;
+    history: SecurityScan[];
+}) => {
     const queryClient = useQueryClient();
     const { teamId } = useSelectedTeamId();
     const { organizationId } = useAuth();
@@ -425,7 +444,33 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                     )}
                 </form>
 
-                <DialogFooter className="bg-card-lv1 mt-0 shrink-0 items-center border-t px-6 py-3">
+                <ScanCost
+                    history={history}
+                    scope={
+                        repositoryId && teamId && choice.valid
+                            ? {
+                                  repositoryId,
+                                  teamId,
+                                  mode: choice.code ? mode : "incremental",
+                                  analyses: choice.analyses,
+                                  modelId:
+                                      modelId === ROUTING_MODEL
+                                          ? undefined
+                                          : modelId,
+                                  contextProfile: choice.contextProfile,
+                                  linked:
+                                      choice.linked &&
+                                      includeLinkedRepositories,
+                              }
+                            : undefined
+                    }
+                    cap={
+                        limitValue === undefined
+                            ? undefined
+                            : { unit: limitBy, value: limitValue }
+                    }
+                />
+                <DialogFooter className="bg-card-lv1 mt-0 shrink-0 items-center px-6 py-3">
                     <span className="text-text-secondary mr-auto text-xs">
                         {choice.analyses.length} selected
                     </span>

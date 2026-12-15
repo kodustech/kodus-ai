@@ -74,3 +74,27 @@ describe("ScanStatusBanner filtered to a repository", () => {
         expect(screen.queryByText("No repository scanned yet")).toBeNull();
     });
 });
+
+it("keeps mapping indeterminate and respects reduced motion", () => {
+    const mapping = scan("a", "acme/api", "running");
+    delete mapping.coverage;
+    const { container, rerender } = render(
+        <ScanStatusBanner scans={[mapping]} />,
+    );
+    expect(screen.getByRole("progressbar").hasAttribute("aria-valuenow")).toBe(
+        false,
+    );
+    const sweep = () =>
+        container
+            .getElementsByClassName(
+                "motion-safe:animate-[spin_3s_linear_infinite]",
+            )
+            .item(0);
+    expect(sweep()).toBeTruthy();
+    rerender(<ScanStatusBanner scans={[scan("a", "acme/api", "running")]} />);
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(
+        "40",
+    );
+    rerender(<ScanStatusBanner scans={[scan("a", "acme/api", "completed")]} />);
+    expect(sweep()).toBeNull();
+});

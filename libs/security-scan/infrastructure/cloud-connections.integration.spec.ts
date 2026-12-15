@@ -107,7 +107,7 @@ const gate = resolveMongoTestGate('kodus_test', false);
             const http = jest
                 .spyOn(global, 'fetch')
                 .mockImplementation(async (url, options) => {
-                    if (String(url).includes('sts.googleapis.com')) {
+                    if (String(url) === 'https://sts.googleapis.com/v1/token') {
                         token = JSON.parse(String(options?.body)).subjectToken;
                         return Response.json({ access_token: 'mock' });
                     }

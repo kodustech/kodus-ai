@@ -169,7 +169,7 @@ export default function DeepScanPage() {
                 <div className="flex flex-wrap items-center gap-2">
                     <ScanHistoryButton scans={allScans} />
                     <SchedulesButton />
-                    <RunSecurityScanButton />
+                    <RunSecurityScanButton history={allScans} />
                 </div>
             </Page.Header>
 
