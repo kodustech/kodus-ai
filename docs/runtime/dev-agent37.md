@@ -76,7 +76,9 @@ A cell (Go) fix reaches the pool only through a new template. `scripts/runtime/d
 scripts/runtime/dev-agent37/build-cell-base.sh --name kodus-cell-dev --dev --dry-run
 ```
 
-Drop `--dry-run` to run it. Flags: `--name` (a name used before gets its next revision), `--dev` (the cell runs with `-dev`; never for production), `--installer DIR` and `--installer-ref REF` (a `kodus-installer` checkout, default `../kodus-installer` at HEAD; a clean git archive of the ref is packed, never the working tree), `--disk-gb N` (the data disk, 20 to 100, default 100), `--keep` (keep the build VM), `--dry-run` (build and pack, create nothing). The agent37 key is read from `AGENT37_KEY_FILE` (default `~/.agent37/key`) through a file descriptor. It needs go, git, curl, python3, tar and shasum.
+Drop `--dry-run` to run it. Flags: `--name` (a name used before gets its next revision), `--dev` (the cell runs with `-dev`; never for production), `--installer DIR` and `--installer-ref REF` (a `kodus-installer` checkout, default `../kodus-installer` at HEAD; a clean git archive of the ref is packed, never the working tree), `--disk-gb N` (the data disk, 20 to 100, default 100), `--keep` (keep the build VM), `--dry-run` (build and pack, create nothing). The agent37 key is read from `AGENT37_KEY_FILE` (default `~/.agent37/key`) through a file descriptor. It needs go, git, curl, python3, tar, shasum and rsync.
+
+From CI: the workflow "Runtime: cell base (agent37 template)" (`.github/workflows/runtime-cell-base.yml`, run by hand) runs the same script on a GitHub runner with the key from the environment `runtime-agent37` (secret `AGENT37_API_KEY`). Inputs: `name`, `installer_ref` (default `kody-runtime/self-hosted`: `scripts/runtime/cell-host.sh` is not on the installer's main yet) and `dev`.
 
 Steps it takes:
 

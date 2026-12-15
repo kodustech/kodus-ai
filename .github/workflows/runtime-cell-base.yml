@@ -1,0 +1,89 @@
+name: "Runtime: cell base (agent37 template)"
+
+# Builds a Kody Runtime cell base on agent37 from this ref with
+# scripts/runtime/dev-agent37/build-cell-base.sh (cell binaries built here,
+# the cell installed by kodus-installer's scripts/runtime/cell-host.sh) and
+# saves it as an agent37 template. A pool uses it once its
+# hostClass.agent37.base names the template and `runtime-fleet apply` ran
+# (kodus-infra stacks/aws/runtime-control-plane README, step 8;
+# docs/runtime/pilot-runbook.md section 10).
+#
+# Environment runtime-agent37 (GitHub settings, not this file): required
+# reviewers and the secret AGENT37_API_KEY (the agent37 account the fleet's
+# pools use). The key goes to a 0600 file the script reads through a file
+# descriptor; it is never on a command line or printed.
+# Never runs on pull requests: it creates a billed VM.
+
+on:
+    workflow_dispatch:
+        inputs:
+            name:
+                description: "Template name, kodus-cell-<release>-<backend> (e.g. kodus-cell-pilot-2-2-22-gvisor)"
+                required: true
+            installer_ref:
+                description: "kodus-installer ref with scripts/runtime/cell-host.sh"
+                required: true
+                default: kody-runtime/self-hosted
+            dev:
+                description: "Dev base (-dev cell): never for production pools"
+                type: boolean
+                default: false
+
+concurrency:
+    group: runtime-cell-base-${{ inputs.name }}
+    cancel-in-progress: false
+
+permissions:
+    contents: read
+
+jobs:
+    build:
+        name: Build and save the template
+        runs-on: ubuntu-latest
+        environment: runtime-agent37
+        timeout-minutes: 120
+        steps:
+            - name: Inputs
+              env:
+                  NAME: ${{ inputs.name }}
+              run: |
+                  set -euo pipefail
+                  [[ $NAME =~ ^[a-z][a-z0-9-]{1,62}$ ]] || { echo "::error::name: 2 to 63 lowercase letters, digits and hyphens, starting with a letter"; exit 1; }
+
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  repository: ${{ github.repository_owner }}/kodus-installer
+                  ref: ${{ inputs.installer_ref }}
+                  path: .installer
+                  persist-credentials: false
+
+            - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+              with:
+                  go-version-file: apps/runtime-cell/go.mod
+                  cache: false
+
+            - name: Build the base
+              env:
+                  AGENT37_API_KEY: ${{ secrets.AGENT37_API_KEY }}
+                  NAME: ${{ inputs.name }}
+                  DEV: ${{ inputs.dev }}
+              run: |
+                  set -euo pipefail
+                  [ -n "$AGENT37_API_KEY" ] || { echo "::error::Set the secret AGENT37_API_KEY in the environment runtime-agent37"; exit 1; }
+                  umask 077
+                  key="$RUNNER_TEMP/agent37-key"
+                  printf '%s' "$AGENT37_API_KEY" > "$key"
+                  unset AGENT37_API_KEY
+                  trap 'rm -f "$key"' EXIT
+                  args=(--name "$NAME" --installer "$GITHUB_WORKSPACE/.installer" --installer-ref HEAD)
+                  [ "$DEV" = true ] && args+=(--dev)
+                  AGENT37_KEY_FILE="$key" ./scripts/runtime/dev-agent37/build-cell-base.sh "${args[@]}"
+                  {
+                    echo "### Cell base \`$NAME\` is ready"
+                    echo "kodus-ai \`${GITHUB_SHA::9}\`, installer \`$(git -C .installer rev-parse --short=9 HEAD)\`$([ "$DEV" = true ] && echo ', **-dev**')."
+                    echo "Next: set \`hostClass.agent37.base: $NAME\` in the pool documents (\`fleet/pools\` secret) and run the fleet apply task."
+                  } >> "$GITHUB_STEP_SUMMARY"

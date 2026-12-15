@@ -17,7 +17,7 @@
 #   --dry-run          build and pack, print what it would do, create nothing
 #
 # The agent37 key is read from AGENT37_KEY_FILE (default ~/.agent37/key) into curl through a file descriptor: it is
-# never on a command line, in the environment of a child, or printed. Needs go, git, curl, python3, tar, shasum.
+# never on a command line, in the environment of a child, or printed. Needs go, git, curl, python3, tar, shasum, rsync.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -50,7 +50,7 @@ die() {
 
 [[ $NAME =~ ^[a-z][a-z0-9-]{1,62}$ ]] || die "--name: 2 to 63 lowercase letters, digits and hyphens, starting with a letter"
 [[ $DISK =~ ^[0-9]+$ ]] && [ "$DISK" -ge 20 ] && [ "$DISK" -le 100 ] || die "--disk-gb: 20 to 100"
-for c in go git curl python3 tar shasum; do command -v "$c" >/dev/null || die "$c is not installed"; done
+for c in go git curl python3 tar shasum rsync; do command -v "$c" >/dev/null || die "$c is not installed"; done
 [ "$DRY" = 1 ] || [ -r "$KEY_FILE" ] || die "no agent37 key at $KEY_FILE"
 git -C "$INSTALLER" rev-parse --verify -q "$INSTALLER_REF^{commit}" >/dev/null || die "$INSTALLER has no commit $INSTALLER_REF"
 
@@ -118,8 +118,11 @@ cp -R "$ROOT/apps/runtime-cell/builder-image" "$STAGE/pkg/builder-image"
 # The browser runner (ADR-071): without it the cell runs no browser probe, so a Run records no screen and no video.
 rsync -a --exclude node_modules "$ROOT/apps/runtime-cell/browser-runner/" "$STAGE/pkg/browser-runner/"
 cp "$HERE/entrypoint.sh" "$HERE/base-setup.sh" "$STAGE/pkg/"
-# No macOS metadata in the package (bsdtar would add xattr headers GNU tar warns about).
-COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$STAGE" -czf "$STAGE/pkg.tgz" pkg
+# No macOS metadata in the package (bsdtar would add xattr headers GNU tar warns about). GNU tar (a Linux runner,
+# .github/workflows/runtime-cell-base.yml) has no --no-mac-metadata and adds none.
+TAR_FLAGS=(--no-xattrs)
+tar --version 2>/dev/null | grep -q bsdtar && TAR_FLAGS+=(--no-mac-metadata)
+COPYFILE_DISABLE=1 tar "${TAR_FLAGS[@]}" -C "$STAGE" -czf "$STAGE/pkg.tgz" pkg
 SUM=$(shasum -a 256 "$STAGE/pkg.tgz" | cut -d' ' -f1)
 log "   pkg.tgz $(du -h "$STAGE/pkg.tgz" | cut -f1) sha256 $SUM"
 

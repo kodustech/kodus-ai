@@ -1,0 +1,187 @@
+name: "Runtime: OpenBao image"
+
+# Builds docker/openbao/Dockerfile (linux/arm64), pushes it to the ECR
+# repository of kodus-infra stacks/aws/runtime-openbao (kodus-runtime/<name>,
+# immutable tags) and opens the kodus-infra PR that pins openbao_image by
+# digest. The apply stays manual: OpenBao is the org secret store.
+#   - a push to main that changes docker/openbao/** opens the QA PR;
+#   - production: run by hand with environment=prod (production approval).
+
+on:
+    push:
+        branches: [ main ]
+        paths:
+            - "docker/openbao/**"
+            - "scripts/gitops/update-openbao-tfvars-deploy.sh"
+            - ".github/workflows/runtime-openbao-image.yml"
+    workflow_dispatch:
+        inputs:
+            environment:
+                description: "Stack to deploy to"
+                type: choice
+                options: [ qa, prod ]
+                default: qa
+
+concurrency:
+    group: runtime-openbao-image-${{ inputs.environment || 'qa' }}
+    cancel-in-progress: false
+
+permissions:
+    contents: read
+
+jobs:
+    build_push_and_open_pr:
+        name: Build/push the OpenBao image and open the infra PR
+        runs-on: ubuntu-latest
+        environment: ${{ inputs.environment == 'prod' && 'production' || 'qa' }}
+        permissions:
+            contents: read
+            id-token: write
+            # Trivy findings to the repo's Security tab.
+            security-events: write
+        env:
+            STACK_ENV: ${{ inputs.environment || 'qa' }}
+            INFRA_REPO: ${{ vars.INFRA_REPO }}
+            INFRA_BASE_BRANCH: ${{ vars.INFRA_BASE_BRANCH }}
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Names
+              run: |
+                  set -euo pipefail
+                  for v in INFRA_REPO INFRA_BASE_BRANCH; do
+                    if [ -z "${!v:-}" ]; then echo "Missing required variable: $v"; exit 1; fi
+                  done
+                  if [ -z "${{ vars.INFRA_GITHUB_APP_ID }}" ]; then echo "Missing variable: INFRA_GITHUB_APP_ID"; exit 1; fi
+                  {
+                    echo "ECR_REPOSITORY=kodus-runtime/kodus-$STACK_ENV-openbao"
+                    echo "TFVARS_PATH=envs/aws/$STACK_ENV/runtime-openbao.tfvars"
+                    echo "ATLANTIS_PROJECT=aws-$STACK_ENV-runtime-openbao"
+                    echo "IMAGE_TAG=${GITHUB_SHA::12}"
+                    echo "TITLE_PREFIX=$( [ "$STACK_ENV" = prod ] && echo PROD || echo QA )"
+                  } >> "$GITHUB_ENV"
+                  repo="$INFRA_REPO"
+                  if [[ "$repo" == */* ]]; then owner="${repo%%/*}"; name="${repo#*/}"
+                  else owner="${{ github.repository_owner }}"; name="$repo"; fi
+                  echo "INFRA_REPO_OWNER=$owner" >> "$GITHUB_ENV"
+                  echo "INFRA_REPO_NAME=$name" >> "$GITHUB_ENV"
+
+            - name: Get infra repo token (GitHub App)
+              id: infra_token
+              uses: actions/create-github-app-token@5d869da34e18e7287c1daad50e0b8ea0f506ce69 # v1.11.0
+              with:
+                  app-id: ${{ vars.INFRA_GITHUB_APP_ID }}
+                  private-key: ${{ secrets.INFRA_GITHUB_APP_PRIVATE_KEY }}
+                  owner: ${{ env.INFRA_REPO_OWNER }}
+                  repositories: ${{ env.INFRA_REPO_NAME }}
+
+            - name: Configure AWS Credentials (OIDC)
+              uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
+              with:
+                  role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+                  aws-region: ${{ secrets.AWS_REGION }}
+
+            - name: Login to Amazon ECR
+              id: login-ecr
+              uses: aws-actions/amazon-ecr-login@19d944daaa35f0fa1d3f7f8af1d3f2e5de25c5b7 # v2.1.4
+
+            - name: Mask ECR registry
+              run: echo "::add-mask::${{ steps.login-ecr.outputs.registry }}"
+
+            - name: Set up QEMU
+              uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4.0.0
+              with:
+                  platforms: arm64
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+            # Immutable tags: a rerun of the same commit reuses the pushed image.
+            - name: Build and push
+              id: image
+              env:
+                  ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+              run: |
+                  set -euo pipefail
+                  existing=$(./scripts/gitops/ecr-digest.sh "$ECR_REPOSITORY" "$IMAGE_TAG")
+                  if [ -z "$existing" ]; then
+                    docker buildx build --platform linux/arm64 \
+                      -f docker/openbao/Dockerfile \
+                      -t "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
+                      --push docker/openbao
+                  else
+                    echo "$ECR_REPOSITORY:$IMAGE_TAG already pushed, not rebuilt"
+                  fi
+                  d=$(./scripts/gitops/ecr-digest.sh "$ECR_REPOSITORY" "$IMAGE_TAG")
+                  if [ -z "$d" ]; then echo "Could not resolve the digest of $ECR_REPOSITORY:$IMAGE_TAG"; exit 1; fi
+                  echo "image=$ECR_REGISTRY/$ECR_REPOSITORY@$d" >> "$GITHUB_OUTPUT"
+
+            # Advisory, like the product images (exit-code 0).
+            - name: Trivy scan
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              env:
+                  TRIVY_PLATFORM: linux/arm64
+              with:
+                  image-ref: ${{ steps.image.outputs.image }}
+                  format: "sarif"
+                  output: "trivy-openbao.sarif"
+                  severity: "CRITICAL,HIGH"
+                  ignore-unfixed: true
+                  limit-severities-for-sarif: true
+                  exit-code: "0"
+
+            - name: Upload Trivy SARIF
+              uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+              with:
+                  sarif_file: trivy-openbao.sarif
+                  category: trivy-${{ env.STACK_ENV }}-runtime-openbao
+
+            - name: Checkout infra repo
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  repository: ${{ env.INFRA_REPO }}
+                  ref: ${{ env.INFRA_BASE_BRANCH }}
+                  token: ${{ steps.infra_token.outputs.token }}
+                  path: infra
+
+            - name: Update tfvars
+              run: |
+                  set -euo pipefail
+                  ./scripts/gitops/update-openbao-tfvars-deploy.sh "infra/$TFVARS_PATH" "${{ steps.image.outputs.image }}"
+                  cd infra
+                  changed="$(git diff --name-only)"
+                  if [ -z "$changed" ]; then echo "openbao_image is already this image; nothing to deploy."; exit 0; fi
+                  if [ "$changed" != "$TFVARS_PATH" ]; then echo "Unexpected changed file: $changed"; exit 1; fi
+
+            - name: Create PR (OpenBao image)
+              uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+              with:
+                  token: ${{ steps.infra_token.outputs.token }}
+                  path: infra
+                  branch: deploy/${{ env.STACK_ENV }}-openbao-${{ env.IMAGE_TAG }}
+                  base: ${{ env.INFRA_BASE_BRANCH }}
+                  title: "${{ env.TITLE_PREFIX }} Runtime Deploy: OpenBao ${{ env.IMAGE_TAG }}"
+                  commit-message: "${{ env.STACK_ENV }}: deploy openbao ${{ env.IMAGE_TAG }}"
+                  body: |
+                      ## Kody Runtime OpenBao image
+                      Pins `openbao_image` by digest, built from kodus-ai `docker/openbao/Dockerfile` at `${{ env.IMAGE_TAG }}`.
+
+                      ## Atlantis Commands
+                      ```bash
+                      atlantis plan -p ${{ env.ATLANTIS_PROJECT }}
+                      ```
+                      ```bash
+                      atlantis apply -p ${{ env.ATLANTIS_PROJECT }}
+                      ```
+
+                      Check after the apply: the target group healthy and `sealed-or-uninit` OK
+                      (stacks/aws/runtime-openbao/README.md).
+
+                      ## Rollback
+                      Revert this PR and apply via Atlantis.
+
+                      ---
+                      *Triggered by: @${{ github.actor }}*
