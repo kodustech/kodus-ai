@@ -1,4 +1,4 @@
-import { attachClassification, LlmErrorCategory } from '../../error-classifier';
+import { KodusRouteUnavailable } from './route-error';
 import {
     alertRoute,
     degraded,
@@ -44,13 +44,14 @@ export function withinCap(primary: Route, candidate: Route) {
 
 type KeyFor = (vendor: Vendor) => string;
 
-function unavailable(message: string) {
-    return attachClassification(new Error(message), {
-        provider: 'kodus',
-        category: LlmErrorCategory.GATEWAY_UNAVAILABLE,
-        rawMessage: message,
-        friendlyMessage: 'The selected Kodus route is temporarily unavailable.',
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((accept, fail) => {
+        resolve = accept;
+        reject = fail;
     });
+    return { promise, resolve, reject };
 }
 
 // Only an error before connecting proves that a second dispatch is safe.
@@ -199,7 +200,7 @@ export function gatewayFetch(
                 circuit.retryAt = Date.now() + 60_000;
             const signal = init.signal ?? undefined;
             signal?.throwIfAborted();
-            const streamed = Promise.withResolvers<Response>();
+            const streamed = deferred<Response>();
             const limited = runWithKodusPlatformLimiter(
                 { upstream, abortSignal: signal },
                 async () => {
@@ -231,7 +232,9 @@ export function gatewayFetch(
                         recordTransportFailure(route, signal);
                         if (connectionRefused(err)) return null;
                         // Do not leak raw provider errors into SDK retry classification.
-                        throw unavailable('Unconfirmed Kodus completion');
+                        throw new KodusRouteUnavailable(
+                            'Unconfirmed Kodus completion',
+                        );
                     }
                     if (reply.status === 429) {
                         failed(route, 'rate limited');
@@ -247,7 +250,7 @@ export function gatewayFetch(
                     if (reply.status === 408 || reply.status >= 500) {
                         failed(route, 'ambiguous response');
                         await reply.body?.cancel().catch(() => undefined);
-                        throw unavailable(
+                        throw new KodusRouteUnavailable(
                             'Unconfirmed Kodus completion HTTP ' + reply.status,
                         );
                     }
@@ -266,7 +269,9 @@ export function gatewayFetch(
                     } else if (reply.ok && reply.body) {
                         const bytes = await reply.arrayBuffer().catch(() => {
                             recordTransportFailure(route, signal);
-                            throw unavailable('Interrupted Kodus completion');
+                            throw new KodusRouteUnavailable(
+                                'Interrupted Kodus completion',
+                            );
                         });
                         let outputTokens: number | undefined;
                         try {
@@ -352,7 +357,7 @@ export function gatewayFetch(
                     },
                 },
             );
-        throw unavailable(
+        throw new KodusRouteUnavailable(
             'No available Kodus route within the verified price limit for ' +
                 offering.id,
         );
@@ -371,7 +376,7 @@ export function gatewayFetch(
                     await pending;
                     continue;
                 }
-                const cancelled = Promise.withResolvers<never>();
+                const cancelled = deferred<never>();
                 const abort = () => cancelled.reject(signal.reason);
                 signal.addEventListener('abort', abort, { once: true });
                 try {
@@ -381,7 +386,7 @@ export function gatewayFetch(
                 }
                 continue;
             }
-            const lock = Promise.withResolvers<void>();
+            const lock = deferred<void>();
             selecting.set(scope, lock.promise);
             try {
                 return await dispatch(url, init);

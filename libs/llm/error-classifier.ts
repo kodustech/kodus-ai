@@ -1,3 +1,4 @@
+import { KodusRouteUnavailable } from './providers/kodus/route-error';
 import { extractProviderMessage } from './review-error-diagnostics';
 import { AgentContextWindowTooSmallError } from './errors';
 import { isRoutingRefusal } from './routing-refusal';
@@ -125,6 +126,15 @@ export function classifyLLMError(
     // than any status or wording match below.
     const attached = getClassification(err);
     if (attached) return attached;
+    if (err instanceof KodusRouteUnavailable) {
+        return {
+            provider: 'kodus',
+            category: LlmErrorCategory.GATEWAY_UNAVAILABLE,
+            rawMessage: err.message,
+            friendlyMessage:
+                'The selected Kodus route is temporarily unavailable.',
+        };
+    }
     // `err.message` is typed string but at runtime can be null (malformed
     // Error-like objects) — guard so the `rawMessage.toLowerCase()` fallback
     // never throws "Cannot read properties of null (reading 'toLowerCase')".

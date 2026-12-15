@@ -63,7 +63,7 @@ export class BuildUsageSummaryUseCase {
             this.tokenUsageService.getSummaryByModel(query),
         ]);
 
-        const enrichedRows = (
+        const enrichedRows = mergePricedRows(
             await Promise.all(byModel.map((row) => this.enrich(row, overrides)))
         ).sort((a, b) => a.model.localeCompare(b.model));
 
@@ -137,7 +137,7 @@ export class BuildUsageSummaryUseCase {
     ): Promise<UsageOverviewReportContract> {
         const overview = await this.tokenUsageService.getUsageOverview(query);
 
-        const enrichedRows = (
+        const enrichedRows = mergePricedRows(
             await Promise.all(
                 overview.byModel.map((row) => this.enrich(row, overrides)),
             )
@@ -221,4 +221,31 @@ function addCost(a: CostBreakdown, b: CostBreakdown): CostBreakdown {
         cacheWrite: a.cacheWrite + b.cacheWrite,
         total: a.total + b.total,
     };
+}
+
+
+// A customer key and a gateway route can share a canonical model name.
+// Sum only after applying each source's rates so the BYOK model row has
+// exactly one match and the Costs page does not drop either charge.
+function mergePricedRows(rows: EnrichedModelUsage[]): EnrichedModelUsage[] {
+    const merged = new Map<string, EnrichedModelUsage>();
+    for (const row of rows) {
+        const previous = merged.get(row.model);
+        if (!previous) {
+            merged.set(row.model, row);
+            continue;
+        }
+        merged.set(row.model, {
+            model: row.model,
+            input: previous.input + row.input,
+            output: previous.output + row.output,
+            total: previous.total + row.total,
+            outputReasoning: previous.outputReasoning + row.outputReasoning,
+            cacheRead: (previous.cacheRead ?? 0) + (row.cacheRead ?? 0),
+            cacheWrite: (previous.cacheWrite ?? 0) + (row.cacheWrite ?? 0),
+            cost: addCost(previous.cost, row.cost),
+            pricingSource: previous.kodusCost ? row.pricingSource : previous.pricingSource,
+        });
+    }
+    return Array.from(merged.values());
 }
