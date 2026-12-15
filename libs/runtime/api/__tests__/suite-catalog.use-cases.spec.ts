@@ -88,7 +88,7 @@ it('rejects attempts to quarantine a Mocha hook before enqueueing', async () => 
     const calls = create.mock.calls.length;
     await expect(catalog.change(user, 'env', 'toggleTest', {
         ...input, title: 'cart "before each" hook for "coupon"', signature: 'known',
-    })).rejects.toThrow('Quarantine requires a test title, not a hook');
+    })).rejects.toThrow(/^Quarantine requires a test title, not a hook$/);
     expect(create).toHaveBeenCalledTimes(calls);
 });
 it('requires a known signature for a manual test quarantine', async () => {
