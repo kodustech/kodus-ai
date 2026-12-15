@@ -7,6 +7,9 @@ const fields = [
     "humanReviewLabelEnabled",
     "humanReviewLabelName",
     "reviewMode",
+    "runtimeEnabled",
+    "runtimePolicy.mode",
+    "runtimePolicy.riskUnavailable",
     "riskReviewRouting.noRisk",
     "riskReviewRouting.riskFound",
 ];

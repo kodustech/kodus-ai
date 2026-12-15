@@ -11,6 +11,7 @@ import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/pri
 import {
     capCustomAgentComments,
     collectSingleComments,
+    storedSingleCommentFindings,
     customAgentSeverityVerdict,
     customAgentWriting,
     indexCustomAgents,
@@ -477,9 +478,13 @@ describe('collectSingleComments', () => {
         const out = collectSingleComments([inline, a, b], agents);
 
         expect(out.inline).toEqual([inline]);
-        expect(out.grouped).toEqual([a, b]);
         expect(out.prLevel).toHaveLength(1);
         const [comment] = out.prLevel;
+        // Each grouped finding names the PR-level comment that carries it.
+        expect(out.grouped).toEqual([
+            { ...a, singleCommentId: comment.id },
+            { ...b, singleCommentId: comment.id },
+        ]);
         expect(comment.customAgent).toEqual({
             id: 'one',
             name: 'Agent one',
@@ -535,5 +540,53 @@ describe('collectSingleComments', () => {
         expect(comment.suggestionContent).toContain(
             '2. `src/ledger/post.ts:12`',
         );
+    });
+});
+
+describe('storedSingleCommentFindings', () => {
+    const sent = (id: string, deliveryStatus: string) =>
+        ({
+            comment: { suggestion: { id } },
+            deliveryStatus,
+        }) as any;
+
+    it('stores a finding as delivered only when its PR-level comment was posted', () => {
+        const posted = finding('one', { singleCommentId: 'c-1' });
+        const failed = finding('two', { singleCommentId: 'c-2' });
+
+        const out = storedSingleCommentFindings(
+            [posted, failed],
+            [sent('c-1', DeliveryStatus.SENT), sent('c-2', DeliveryStatus.FAILED)],
+        );
+
+        expect(out).toEqual([
+            {
+                ...posted,
+                priorityStatus: PriorityStatus.PRIORITIZED,
+                deliveryStatus: DeliveryStatus.SENT_IN_SINGLE_COMMENT,
+            },
+            {
+                ...failed,
+                priorityStatus: PriorityStatus.PRIORITIZED,
+                deliveryStatus: DeliveryStatus.NOT_SENT,
+                notSentReason: 'custom-agent-single-comment-not-sent',
+            },
+        ]);
+    });
+
+    it('never gives a finding a comment of its own', () => {
+        const [out] = storedSingleCommentFindings(
+            [finding('one', { singleCommentId: 'c-1' })],
+            [sent('c-1', DeliveryStatus.SENT)],
+        );
+        expect(out).not.toHaveProperty('comment');
+    });
+
+    it('stores nothing as delivered when no PR-level comment ran', () => {
+        const [out] = storedSingleCommentFindings(
+            [finding('one', { singleCommentId: 'c-1' })],
+            undefined,
+        );
+        expect(out.deliveryStatus).toBe(DeliveryStatus.NOT_SENT);
     });
 });

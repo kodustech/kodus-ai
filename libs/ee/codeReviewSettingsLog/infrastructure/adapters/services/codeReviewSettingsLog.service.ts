@@ -44,8 +44,6 @@ import {
     CODE_REVIEW_SETTINGS_LOG_REPOSITORY_TOKEN,
     ICodeReviewSettingsLogRepository,
 } from '@libs/ee/codeReviewSettingsLog/domain/contracts/codeReviewSettingsLog.repository.contract';
-import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
-import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { ICodeReviewSettingsLog } from '@libs/ee/codeReviewSettingsLog/domain/interfaces/codeReviewSettingsLog.interface';
 import { CodeReviewSettingsLogEntity } from '@libs/ee/codeReviewSettingsLog/domain/entities/codeReviewSettingsLog.entity';
 
@@ -54,8 +52,6 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
     constructor(
         @Inject(CODE_REVIEW_SETTINGS_LOG_REPOSITORY_TOKEN)
         private readonly codeReviewSettingsLogRepository: ICodeReviewSettingsLogRepository,
-
-        private readonly permissionValidationService: PermissionValidationService,
         private readonly kodyRulesLogHandler: KodyRulesLogHandler,
         private readonly codeReviewConfigLogHandler: CodeReviewConfigLogHandler,
         private readonly repositoriesLogHandler: RepositoriesLogHandler,
@@ -68,24 +64,9 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
         private readonly cliKeyLogHandler: CliKeyLogHandler,
     ) {}
 
-    /**
-     * Verifica se a organização tem permissão para usar audit logs (feature enterprise)
-     * Audit logs só estão disponíveis para planos MANAGED/ENTERPRISE
-     * NÃO disponível para: FREE, BYOK, Self-hosted
-     */
-    private async shouldAllowAuditLogs(
-        organizationAndTeamData: OrganizationAndTeamData,
-    ): Promise<boolean> {
-        const shouldLimit =
-            await this.permissionValidationService.shouldLimitResources(
-                organizationAndTeamData,
-                CodeReviewSettingsLogService.name,
-            );
-
-        // Se limita recursos (FREE/BYOK/sem licença) = NÃO permite audit logs
-        // Se NÃO limita (MANAGED/ENTERPRISE) = PERMITE audit logs
-        return !shouldLimit;
-    }
+    // Every plan writes its entries: the Cockpit timeline reads them to mark
+    // config changes (#2964). Reading the audit log itself stays an
+    // enterprise feature (EnterpriseTierGuard on CodeReviewSettingLogController).
 
     async create(
         codeReviewSettingsLog: Omit<ICodeReviewSettingsLog, 'uuid'>,
@@ -101,17 +82,22 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
         return this.codeReviewSettingsLogRepository.find(filter);
     }
 
+    async findByOrganizationInRange(
+        organizationId: string,
+        from: Date,
+        to: Date,
+    ): Promise<CodeReviewSettingsLogEntity[]> {
+        return this.codeReviewSettingsLogRepository.findByOrganizationInRange(
+            organizationId,
+            from,
+            to,
+        );
+    }
+
     // Kody Rules
     public async registerKodyRulesLog(
         params: KodyRuleLogParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.kodyRulesLogHandler.logKodyRuleAction(params);
     }
 
@@ -119,13 +105,6 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
     public async registerCodeReviewConfigLog(
         params: CodeReviewConfigLogParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.codeReviewConfigLogHandler.logCodeReviewConfig(params);
     }
 
@@ -133,26 +112,12 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
     public async registerRepositoriesLog(
         params: RepositoriesLogParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.repositoriesLogHandler.logRepositoriesAction(params);
     }
 
     public async registerRepositoryConfigurationRemoval(
         params: RepositoryConfigRemovalParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.repositoriesLogHandler.logRepositoryConfigurationRemoval(
             params,
         );
@@ -161,13 +126,6 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
     public async registerDirectoryConfigurationRemoval(
         params: DirectoryConfigRemovalParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.repositoriesLogHandler.logDirectoryConfigurationRemoval(
             params,
         );
@@ -177,13 +135,6 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
     public async registerIntegrationLog(
         params: IntegrationLogParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.integrationLogHandler.logIntegrationAction(params);
     }
 
@@ -191,13 +142,6 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
     public async registerUserStatusLog(
         params: UserStatusLogParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.userStatusLogHandler.logUserStatusChanges(params);
     }
 
@@ -205,13 +149,6 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
     public async registerPullRequestMessagesLog(
         params: PullRequestMessagesLogParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.pullRequestMessagesLogHandler.logPullRequestMessagesAction(
             params,
         );
@@ -221,13 +158,6 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
     public async registerUserInviteLog(
         params: UserInviteLogParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.userInviteLogHandler.logUserInviteAction(params);
     }
 
@@ -235,26 +165,12 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
     public async registerUserRoleChangeLog(
         params: UserRoleChangeLogParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.userManagementLogHandler.logUserRoleChange(params);
     }
 
     public async registerUserDeletionLog(
         params: UserDeleteLogParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.userManagementLogHandler.logUserDeletion(params);
     }
 
@@ -262,13 +178,6 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
     public async registerUserRepoAccessLog(
         params: UserRepoAccessLogParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.userManagementLogHandler.logUserRepoAccessChange(params);
     }
 
@@ -276,25 +185,11 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
     public async registerOrgSettingsLog(
         params: OrgSettingsLogParams,
     ): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.orgSettingsLogHandler.logOrgSettingsChange(params);
     }
 
     // CLI Keys
     public async registerCliKeyLog(params: CliKeyLogParams): Promise<void> {
-        const canAudit = await this.shouldAllowAuditLogs(
-            params.organizationAndTeamData,
-        );
-        if (!canAudit) {
-            return;
-        }
-
         await this.cliKeyLogHandler.logCliKeyAction(params);
     }
 }

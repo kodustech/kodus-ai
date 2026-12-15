@@ -172,6 +172,39 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         return this.pullRequestsModel.db.collection('pullRequests');
     }
 
+    async findSuggestionCommentId(scope: {
+        organizationId: string;
+        repositoryId: string;
+        prNumber: number;
+        suggestionId: string;
+    }): Promise<number | null> {
+        const pr = (await this.getNativeCollection().findOne(
+            {
+                'number': scope.prNumber,
+                'organizationId': scope.organizationId,
+                'repository.id': scope.repositoryId,
+                'files.suggestions.id': scope.suggestionId,
+            },
+            {
+                projection: {
+                    '_id': 0,
+                    'files.suggestions.id': 1,
+                    'files.suggestions.comment.id': 1,
+                },
+            },
+        )) as {
+            files?: Array<{
+                suggestions?: Array<{ id?: string; comment?: { id?: number } }>;
+            }>;
+        } | null;
+        const commentId = pr?.files
+            ?.flatMap((f) => f.suggestions ?? [])
+            .find((s) => s.id === scope.suggestionId)?.comment?.id;
+        return typeof commentId === 'number' && Number.isSafeInteger(commentId)
+            ? commentId
+            : null;
+    }
+
     async findCustomAgentSuggestionRows(
         scope: CustomAgentFindingsScope,
     ): Promise<CustomAgentSuggestionRow[]> {
@@ -1958,11 +1991,14 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         prNumbers: number[],
         status: string | string[],
         pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
+        includeAgentComments = false,
+        signal?: AbortSignal,
     ): Promise<IPullRequestWithDeliveredSuggestions[]> {
         const statusFilter = Array.isArray(status) ? { $in: status } : status;
 
-        const read = (match: Record<string, unknown>) =>
-            this.pullRequestsModel
+        const read = (match: Record<string, unknown>) => {
+            signal?.throwIfAborted();
+            return this.pullRequestsModel
                 .aggregate([
                     { $match: { ...match, status: statusFilter } },
                     // Keep only what the stages below read before unwinding: each
@@ -1978,12 +2014,61 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                             'url': 1,
                             'repository.id': 1,
                             'repository.name': 1,
+                            ...(includeAgentComments && {
+                                'prLevelSuggestions.id': 1,
+                                'prLevelSuggestions.comment': 1,
+                                'prLevelSuggestions.deliveryStatus': 1,
+                                'prLevelSuggestions.customAgent.id': 1,
+                            }),
                             'files.suggestions.id': 1,
                             'files.suggestions.deliveryStatus': 1,
                             'files.suggestions.comment': 1,
                             'approvalReasonDeliveryFailure': 1,
                         },
                     },
+                    // A summary is one reaction target, even with N file findings.
+                    // Keep it out of the approval reader that shares this query.
+                    ...(includeAgentComments
+                        ? [
+                              {
+                                  $set: {
+                                      files: {
+                                          $concatArrays: [
+                                              { $ifNull: ['$files', []] },
+                                              [
+                                                  {
+                                                      suggestions: {
+                                                          $filter: {
+                                                              input: {
+                                                                  $ifNull: [
+                                                                      '$prLevelSuggestions',
+                                                                      [],
+                                                                  ],
+                                                              },
+                                                              as: 'summary',
+                                                              cond: {
+                                                                  $ne: [
+                                                                      {
+                                                                          $ifNull:
+                                                                              [
+                                                                                  '$$summary.customAgent.id',
+                                                                                  null,
+                                                                              ],
+                                                                      },
+                                                                      null,
+                                                                  ],
+                                                              },
+                                                          },
+                                                      },
+                                                  },
+                                              ],
+                                          ],
+                                      },
+                                      prLevelSuggestions: '$$REMOVE',
+                                  },
+                              },
+                          ]
+                        : []),
                     {
                         $unwind: '$files',
                     },
@@ -2019,6 +2104,20 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                                     id: '$files.suggestions.id',
                                     deliveryStatus:
                                         '$files.suggestions.deliveryStatus',
+                                    ...(includeAgentComments && {
+                                        // Only the PR projection above includes customAgent.
+                                        prLevel: {
+                                            $ne: [
+                                                {
+                                                    $ifNull: [
+                                                        '$files.suggestions.customAgent.id',
+                                                        null,
+                                                    ],
+                                                },
+                                                null,
+                                            ],
+                                        },
+                                    }),
                                     comment: '$files.suggestions.comment',
                                 },
                             },
@@ -2041,8 +2140,12 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         },
                     },
                 ])
-                .option({ maxTimeMS: MONGO_QUERY_MAX_TIME_MS })
+                .option({
+                    maxTimeMS: MONGO_QUERY_MAX_TIME_MS,
+                    ...(signal && { signal }),
+                })
                 .exec() as Promise<IPullRequestWithDeliveredSuggestions[]>;
+        };
 
         // A PR number alone also matches every other repository's PR with
         // that number, each one a whole document fetched and unwound for

@@ -4,6 +4,7 @@ import {
     PlatformType,
 } from "src/core/types";
 import { axiosAuthorized } from "src/core/utils/axios";
+import { extractRejectionMessage } from "src/core/utils/extract-error-message";
 
 import {
     clearConnectionIntent,
@@ -88,7 +89,9 @@ export const createOrUpdateRepositoriesInChunks = async (
         success: 0,
         failed: 0,
         errors: [],
+        refusals: [],
     };
+    const refusals = new Set<string>();
 
     for (let i = 0; i < chunks.length; i++) {
         const type = i === 0 ? "replace" : "append";
@@ -104,10 +107,13 @@ export const createOrUpdateRepositoriesInChunks = async (
         } catch (error) {
             results.failed += chunks[i].length;
             results.errors.push(`Chunk ${i + 1} failed`);
+            const refusal = extractRejectionMessage(error);
+            if (refusal) refusals.add(refusal);
         }
         onProgress?.(results.success + results.failed, repositories.length);
     }
 
+    results.refusals = [...refusals];
     return results;
 };
 
@@ -243,20 +249,36 @@ export const finishOnboarding = (params: {
 export const deleteIntegration = async (
     teamId: string,
     connectionId?: string,
+    /** Where the workspace plan goes: another connection's id, or "next". */
+    workspacePlanTo?: string,
 ) => {
     return axiosAuthorized.deleted<any>(
         CODE_MANAGEMENT_API_PATHS.DELETE_INTEGRATION,
-        { params: { teamId, ...(connectionId ? { connectionId } : {}) } },
+        {
+            params: {
+                teamId,
+                ...(connectionId ? { connectionId } : {}),
+                ...(workspacePlanTo ? { workspacePlanTo } : {}),
+            },
+        },
     );
 };
 
 export const deleteIntegrationAndRepositories = async (
     teamId: string,
     connectionId?: string,
+    /** Where the workspace plan goes: another connection's id, or "next". */
+    workspacePlanTo?: string,
 ) => {
     return axiosAuthorized.deleted<any>(
         CODE_MANAGEMENT_API_PATHS.DELETE_INTEGRATION_AND_REPOSITORIES,
-        { params: { teamId, ...(connectionId ? { connectionId } : {}) } },
+        {
+            params: {
+                teamId,
+                ...(connectionId ? { connectionId } : {}),
+                ...(workspacePlanTo ? { workspacePlanTo } : {}),
+            },
+        },
     );
 };
 

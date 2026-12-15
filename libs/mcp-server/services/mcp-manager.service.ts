@@ -3,6 +3,8 @@ import {
     KODUS_ISSUES_INTEGRATION_ID,
     KODUS_MCP_INTEGRATION_ID,
     KODUS_MCP_TOKEN_AUDIENCE,
+    MCP_MANAGER_TOKEN_AUDIENCE,
+    MCP_MANAGER_TOKEN_ISSUER,
 } from '../utils/mcp-auth.constants';
 import { createLogger } from '@libs/core/log/logger';
 import { TransportType } from '../mcp-adapter';
@@ -163,6 +165,9 @@ export class MCPManagerService {
             },
             {
                 secret: process.env.API_JWT_SECRET || '',
+                expiresIn: '5m',
+                issuer: MCP_MANAGER_TOKEN_ISSUER,
+                audience: MCP_MANAGER_TOKEN_AUDIENCE,
             },
         );
     }

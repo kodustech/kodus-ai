@@ -86,6 +86,7 @@ export class IntegrationConfigService implements IIntegrationConfigService {
     async repositoryIdsListedByOtherConnections(
         organizationId: string,
         integrationId: string,
+        ownServer?: { platform: PlatformType; host?: string | null },
     ): Promise<Set<string>> {
         const lists =
             (await this.integrationConfigRepository.findRepositoryListsOfOrganization(
@@ -96,7 +97,11 @@ export class IntegrationConfigService implements IIntegrationConfigService {
                 host: list.host,
             });
         const own = lists.find((list) => list.integrationId === integrationId);
-        const server = own ? serverOf(own) : undefined;
+        const server = own
+            ? serverOf(own)
+            : ownServer
+              ? serverOf(ownServer)
+              : undefined;
         return new Set(
             lists
                 .filter(

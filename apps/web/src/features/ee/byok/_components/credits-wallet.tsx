@@ -237,11 +237,7 @@ export const CreditsWalletStrip = () => {
         <div
             id="kodus-credits"
             data-testid="kodus-credits-wallet"
-            /* No surface of its own: this sits inside the provider group's
-               card, and the notices inside it carry surfaces too, so a tinted
-               panel here made three nested boxes. A rule and space separate it
-               just as well — what AutoTopUpRow already does below. */
-            className="border-card-lv3/60 mb-3 flex flex-col gap-3 border-b px-1 pb-4">
+            className="flex flex-col gap-3">
             {credits.neverFunded && (
                 <div
                     className="bg-primary-light/10 text-text-primary flex items-start gap-2 rounded-md px-3 py-2 text-sm"
@@ -266,7 +262,7 @@ export const CreditsWalletStrip = () => {
                 <div className="flex min-w-0 flex-col gap-1">
                     <span className="text-text-secondary flex items-center gap-2 text-xs">
                         <CoinsIcon size={13} />
-                        Kodus credits
+                        Prepaid balance
                         {!known && !credits.loading ? (
                             <Badge variant="helper" size="xs">
                                 Unavailable
@@ -312,9 +308,9 @@ export const CreditsWalletStrip = () => {
                     <span className="text-text-tertiary max-w-md text-xs text-pretty">
                         {known || credits.loading ? (
                             <>
-                                Pays for the models below, per token at the list
-                                price shown on each model. A {markup}% platform
-                                fee is added when you top up.
+                                Covers Kodus-routed AI models and Runtime
+                                compute above your monthly allowance. A{" "}
+                                {markup}% platform fee is added when you top up.
                             </>
                         ) : (
                             <>

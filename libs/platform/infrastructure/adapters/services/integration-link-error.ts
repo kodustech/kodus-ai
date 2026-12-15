@@ -26,7 +26,8 @@ const UNREACHABLE_HOST_CODES = new Set([
 
 /**
  * Network failures that pass: a slow or flaky host, or our own egress. Not
- * the user's URL to fix, and an outage must show up as an error.
+ * the user's URL to fix, and an outage must show up as an error. The
+ * `UND_ERR_*` codes are fetch's (undici), under octokit's RequestError.
  */
 const TRANSIENT_NETWORK_CODES = new Set([
     'ETIMEDOUT',
@@ -34,19 +35,25 @@ const TRANSIENT_NETWORK_CODES = new Set([
     'ECONNABORTED',
     'EAI_AGAIN',
     'ENETUNREACH',
+    'UND_ERR_SOCKET',
+    'UND_ERR_CONNECT_TIMEOUT',
+    'UND_ERR_HEADERS_TIMEOUT',
+    'UND_ERR_BODY_TIMEOUT',
 ]);
 
 const MAX_CAUSE_DEPTH = 5;
 
 type Headers = { get?: (name: string) => unknown } & Record<string, unknown>;
 
+type RequestLike = { method?: unknown; url?: unknown };
+
 type ErrorLike = {
     code?: unknown;
     status?: unknown;
     message?: unknown;
     headers?: Headers;
-    request?: unknown;
-    config?: unknown;
+    request?: RequestLike;
+    config?: RequestLike & { baseURL?: unknown };
     response?: { status?: unknown; headers?: Headers };
     cause?: unknown;
 };
@@ -115,6 +122,33 @@ function hostAnswer(
         }
     }
     return undefined;
+}
+
+/** Whether a headers collection, plain or fetch's, holds any header. */
+function hasHeaders(headers: Headers | undefined): boolean {
+    if (!headers) {
+        return false;
+    }
+    if (typeof (headers as unknown as globalThis.Headers).keys === 'function') {
+        return !(headers as unknown as globalThis.Headers).keys().next().done;
+    }
+    return Object.keys(headers).length > 0;
+}
+
+/**
+ * octokit and the Bitbucket Cloud client report a request the host never
+ * answered (a dropped connection, a fetch failure) as a 500 with the request
+ * and no response; Bitbucket's keeps only the message of the network error.
+ * A host's own 500 comes with what it answered: octokit's `response`,
+ * Bitbucket's `headers`.
+ */
+function isUnanswered(link: ErrorLike): boolean {
+    return (
+        link.status === 500 &&
+        link.request !== undefined &&
+        link.response === undefined &&
+        !hasHeaders(link.headers)
+    );
 }
 
 /** A header's value, or undefined when absent (fetch's `get` answers null). */
@@ -214,6 +248,12 @@ export function toIntegrationLinkError(
     if (!answer) {
         return err;
     }
+    if (isUnanswered(answer.link)) {
+        return new ServiceUnavailableException(
+            `Kodus could not reach the ${provider} host. Try again in a few minutes, and check that the host accepts connections from Kodus.`,
+            { cause: err },
+        );
+    }
     if (isRateLimited(answer.status, answer.link)) {
         return new ServiceUnavailableException(
             `${provider} is rate-limiting Kodus (${answer.status}). Try again in a few minutes.`,
@@ -233,9 +273,130 @@ export function isIntegrationLinkRefusal(err: unknown): err is HttpException {
 }
 
 /**
+ * The host error behind an answer this module mapped (kept as `cause`), or
+ * undefined for an answer our own code raised. The logger keeps an error's
+ * own fields, never its cause, so the cause is what gets logged.
+ */
+export function hostErrorBehind(linkError: unknown): Error | undefined {
+    return linkError instanceof HttpException &&
+        linkError.cause instanceof Error
+        ? linkError.cause
+        : undefined;
+}
+
+const ABSOLUTE_URL = /^([a-z][a-z\d+\-.]*:)?\/\//i;
+
+/** axios's join of `baseURL` and a relative `url`. */
+function joinUrl(baseURL: unknown, url: string): string {
+    if (typeof baseURL !== 'string' || !baseURL || ABSOLUTE_URL.test(url)) {
+        return url;
+    }
+    return `${baseURL.replace(/\/+$/, '')}/${url.replace(/^\/+/, '')}`;
+}
+
+/** A URL without credentials, query or fragment: those can carry secrets. */
+function bareUrl(url: string): string {
+    try {
+        const parsed = new URL(url);
+        return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+    } catch {
+        // No scheme: protocol-relative ("//user:pw@host/path") or a bare path.
+        const path = url.split(/[?#]/, 1)[0];
+        return path.startsWith('//')
+            ? `//${path.slice(2).replace(/^[^/]*@/, '')}`
+            : path;
+    }
+}
+
+/**
+ * The request the HTTP client sent, as "METHOD url": axios keeps it on
+ * `config`, octokit and the Bitbucket client on `request`, a fetch client
+ * (gitbeaker) on its cause's `request`.
+ */
+function hostRequest(chain: ErrorLike[]): string | undefined {
+    for (const link of chain) {
+        if (link instanceof HttpException) {
+            continue;
+        }
+        const sent =
+            typeof link.config?.url === 'string'
+                ? {
+                      method: link.config.method,
+                      url: joinUrl(link.config.baseURL, link.config.url),
+                  }
+                : typeof link.request?.url === 'string'
+                  ? { method: link.request.method, url: link.request.url }
+                  : undefined;
+        if (sent) {
+            const method =
+                typeof sent.method === 'string'
+                    ? `${sent.method.toUpperCase()} `
+                    : '';
+            return `${method}${bareUrl(sent.url as string)}`;
+        }
+    }
+    return undefined;
+}
+
+/** When a rate limit lifts, from the answer's headers. */
+function rateLimitDetails(link: ErrorLike): Record<string, string> {
+    const details: Record<string, string> = {};
+    for (const headers of [link.response?.headers, link.headers]) {
+        const retryAfter = header(headers, 'retry-after');
+        if (retryAfter !== undefined && details.retryAfter === undefined) {
+            details.retryAfter = String(retryAfter).slice(0, 64);
+        }
+        const reset =
+            header(headers, 'x-ratelimit-reset') ??
+            header(headers, 'ratelimit-reset');
+        // A date out of range throws on toISOString, and this runs while
+        // logging a failure: an unreadable header is left out instead.
+        const resetAt = new Date(Number(reset) * 1000);
+        if (
+            reset !== undefined &&
+            details.rateLimitReset === undefined &&
+            !Number.isNaN(resetAt.getTime())
+        ) {
+            details.rateLimitReset = resetAt.toISOString();
+        }
+    }
+    return details;
+}
+
+/**
+ * What the host answered, as named log fields: the stored log record keeps
+ * only an error's name, message and stack. Never headers or body beyond the
+ * rate-limit timing.
+ */
+function hostDetails(err: unknown): Record<string, unknown> {
+    const chain = causeChain(err);
+    const details: Record<string, unknown> = {};
+    const code =
+        networkCode(chain, UNREACHABLE_HOST_CODES) ??
+        networkCode(chain, TRANSIENT_NETWORK_CODES);
+    if (code) {
+        details.networkCode = code;
+    }
+    const answer = code ? undefined : hostAnswer(chain);
+    if (answer && !isUnanswered(answer.link)) {
+        details.hostStatus = answer.status;
+    }
+    const request = hostRequest(chain);
+    if (request) {
+        details.hostRequest = request;
+    }
+    if (answer && isRateLimited(answer.status, answer.link)) {
+        Object.assign(details, rateLimitDetails(answer.link));
+    }
+    return details;
+}
+
+/**
  * One log per failed link: a refusal as a warning with the reason the user
- * sees, a fault as an error with the original error. `metadata` must carry
- * named fields only: link params hold tokens.
+ * sees, a fault as an error, each with what the host said when there was a
+ * host error behind it. A token link's own catch may have mapped the error
+ * already, so `err` can be the answer itself. `metadata` must carry named
+ * fields only: link params hold tokens.
  */
 export function logIntegrationLinkFailure(
     logger: Pick<SimpleLogger, 'warn' | 'error'>,
@@ -248,18 +409,21 @@ export function logIntegrationLinkFailure(
     },
 ): void {
     const { provider, context, err, linkError, metadata } = params;
+    const hostError = hostErrorBehind(linkError);
+    const details = hostDetails(hostError ?? err);
     if (isIntegrationLinkRefusal(linkError)) {
         logger.warn({
             message: `${provider} integration refused`,
             context,
-            metadata: { ...metadata, reason: linkError.message },
+            ...(hostError && { error: hostError }),
+            metadata: { ...metadata, ...details, reason: linkError.message },
         });
         return;
     }
     logger.error({
         message: `Failed to create ${provider} integration`,
         context,
-        error: err,
-        metadata,
+        error: hostError ?? err,
+        metadata: { ...metadata, ...details },
     });
 }

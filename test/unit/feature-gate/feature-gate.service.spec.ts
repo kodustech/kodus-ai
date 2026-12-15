@@ -75,6 +75,7 @@ function fakePostHog(impl?: (feature: string) => Promise<boolean>): {
 describe('FeatureGateService', () => {
     afterEach(() => {
         delete process.env.BETA_FEATURES;
+        delete process.env.ALPHA_FEATURES;
         mockedSnapshot.current = emptySnapshot();
         mockedEnvironment.API_CLOUD_MODE = true;
         jest.resetModules();
@@ -526,6 +527,50 @@ describe('FeatureGateService', () => {
 
             await expect(
                 svc.isEnabled(FEATURE_KEYS.githubEnterpriseServerPat, orgCtx),
+            ).resolves.toBe(false);
+        });
+
+        it('returns true for alpha features when ALPHA_FEATURES=true, without PostHog', async () => {
+            process.env.ALPHA_FEATURES = 'true';
+            mockedSnapshot.current = snapshotWith(FEATURE_KEYS.ultraReview, {
+                stage: 'alpha',
+                audience: ['cloud', 'self-hosted'],
+            });
+            const posthog = fakePostHog();
+            const svc = new FeatureGateService(posthog as never);
+
+            await expect(
+                svc.isEnabled(FEATURE_KEYS.ultraReview, orgCtx),
+            ).resolves.toBe(true);
+            expect(posthog.isFeatureEnabled).not.toHaveBeenCalled();
+        });
+
+        it('turns the betas on with ALPHA_FEATURES alone, like the cloud alpha track', async () => {
+            process.env.ALPHA_FEATURES = 'true';
+            mockedSnapshot.current = snapshotWith(
+                FEATURE_KEYS.githubEnterpriseServerPat,
+                {
+                    stage: 'beta',
+                    audience: ['cloud', 'self-hosted'],
+                },
+            );
+            const svc = new FeatureGateService(fakePostHog() as never);
+
+            await expect(
+                svc.isEnabled(FEATURE_KEYS.githubEnterpriseServerPat, orgCtx),
+            ).resolves.toBe(true);
+        });
+
+        it('keeps a cloud-only alpha off even with ALPHA_FEATURES=true', async () => {
+            process.env.ALPHA_FEATURES = 'true';
+            mockedSnapshot.current = snapshotWith(FEATURE_KEYS.kodusProvider, {
+                stage: 'alpha',
+                audience: ['cloud'],
+            });
+            const svc = new FeatureGateService(fakePostHog() as never);
+
+            await expect(
+                svc.isEnabled(FEATURE_KEYS.kodusProvider, orgCtx),
             ).resolves.toBe(false);
         });
 

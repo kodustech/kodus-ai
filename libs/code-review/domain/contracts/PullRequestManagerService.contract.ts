@@ -12,9 +12,16 @@ export const PULL_REQUEST_MANAGER_SERVICE_TOKEN = Symbol(
  * Which diff `getChangedFiles` returned: the changes since the reviewed commit
  * (`incremental`), the PR's changes since then rebuilt after a rebase
  * (`interdiff`), the whole PR because neither could be read (`full`), or the
- * whole PR because there was no reviewed commit to start from (`none`).
+ * whole PR because there was no reviewed commit to start from (`none`), or
+ * files read at the reviewed commit and at the head and diffed here
+ * (`contents`), when the provider's diff could not say what changed.
  */
-export type ChangedFilesSource = 'incremental' | 'interdiff' | 'full' | 'none';
+export type ChangedFilesSource =
+    | 'incremental'
+    | 'interdiff'
+    | 'full'
+    | 'none'
+    | 'contents';
 
 /**
  * What the last review read the PR against: its base branch, and the base
@@ -30,6 +37,27 @@ export type ChangedFilesOptions = {
 };
 
 export interface IPullRequestManagerService {
+    /**
+     * What changed in each of `filenames` between two commits, read at both
+     * and diffed here: files that changed (with their patch), files deleted
+     * by `toSha`, files that could not be read at one of them; undefined
+     * when the platform cannot read a file at an exact commit.
+     */
+    getFilePatchesBetweenCommits(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; fullName?: string };
+        filenames: string[];
+        fromSha: string;
+        toSha: string;
+    }): Promise<
+        | {
+              files: Pick<FileChange, 'filename' | 'patch'>[];
+              removed: string[];
+              unreadable: string[];
+          }
+        | undefined
+    >;
+
     getPullRequestDetails(
         organizationAndTeamData: OrganizationAndTeamData,
         repository: { name: string; id: any; fullName?: string },

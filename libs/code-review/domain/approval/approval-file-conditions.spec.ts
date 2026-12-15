@@ -135,3 +135,47 @@ it.each([
         );
     },
 );
+
+describe('detail for the app', () => {
+    it('names the files outside the included paths, at most five, and counts the rest', () => {
+        const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((name) =>
+            file(`src/${name}.ts`),
+        );
+        expect(
+            evaluate({ includedFiles: ['docs/**'] }, [
+                file('docs/readme.md'),
+                ...files,
+            ]),
+        ).toEqual({
+            matches: false,
+            code: 'outside-included-files',
+            detail: {
+                files: files.slice(0, 5).map((f) => f.filename),
+                moreFiles: 2,
+            },
+        });
+    });
+
+    it('names the excluded file that was changed', () => {
+        expect(
+            evaluate({ excludedFiles: ['**/*.lock'] }, [
+                file('docs/a.md'),
+                file('yarn.lock'),
+            ]),
+        ).toEqual({
+            matches: false,
+            code: 'excluded-file',
+            detail: { files: ['yarn.lock'] },
+        });
+    });
+
+    it('reports the counted lines against the limit', () => {
+        expect(
+            evaluate({ maxChangedLines: 10 }, [file('src/a.ts', 8, 4)]),
+        ).toEqual({
+            matches: false,
+            code: 'line-limit-exceeded',
+            detail: { changedLines: 12, maxChangedLines: 10 },
+        });
+    });
+});

@@ -43,6 +43,7 @@ describe('CreateOrUpdateKodyRulesUseCase (centralized pending states)', () => {
     let centralizedConfigPrServiceMock: {
         createMutationPullRequestIfEnabled: jest.Mock;
         getCentralizedRepositoryIfEnabled: jest.Mock;
+        scopeToRepositoryConnection: jest.Mock;
         resolveRepositoryFolderName: jest.Mock;
         resolveDirectoryGroupFolderName: jest.Mock;
         buildCentralizedPath: jest.Mock;
@@ -60,6 +61,9 @@ describe('CreateOrUpdateKodyRulesUseCase (centralized pending states)', () => {
         centralizedConfigPrServiceMock = {
             createMutationPullRequestIfEnabled: jest.fn(),
             getCentralizedRepositoryIfEnabled: jest.fn(),
+            scopeToRepositoryConnection: jest.fn(
+                async (organizationAndTeamData) => organizationAndTeamData,
+            ),
             resolveRepositoryFolderName: jest.fn(),
             resolveDirectoryGroupFolderName: jest.fn().mockResolvedValue(null),
             buildCentralizedPath: jest.fn(),
@@ -603,5 +607,144 @@ describe('CreateOrUpdateKodyRulesUseCase (centralized pending states)', () => {
         expect(result).toEqual(
             expect.objectContaining({ uuid: 'pending-rule-1' }),
         );
+    });
+
+    describe('a workspace with several Git connections', () => {
+        // Connection A has a centralized config; connection B has none.
+        beforeEach(() => {
+            centralizedConfigPrServiceMock.scopeToRepositoryConnection.mockImplementation(
+                async (organizationAndTeamData, repositoryId, ruleSource) => {
+                    if (ruleSource?.sourceConnectionId) {
+                        return {
+                            ...organizationAndTeamData,
+                            integrationId: ruleSource.sourceConnectionId,
+                        };
+                    }
+                    return repositoryId === 'repo-b'
+                        ? {
+                              ...organizationAndTeamData,
+                              integrationId: 'conn-b',
+                          }
+                        : organizationAndTeamData;
+                },
+            );
+            centralizedConfigPrServiceMock.getCentralizedRepositoryIfEnabled.mockImplementation(
+                async (organizationAndTeamData) =>
+                    organizationAndTeamData.integrationId === 'conn-b'
+                        ? null
+                        : { id: 'central-repo-id', name: 'central-repo' },
+            );
+            centralizedConfigPrServiceMock.createMutationPullRequestIfEnabled.mockResolvedValue(
+                { mode: 'direct' },
+            );
+        });
+
+        it("saves a rule of a repository whose connection has no centralized config, while another connection's has one", async () => {
+            kodyRulesServiceMock.findById.mockResolvedValue(null);
+            kodyRulesServiceMock.createOrUpdate.mockResolvedValue({
+                uuid: 'rule-b',
+            } as any);
+
+            const result = await useCase.execute(
+                {
+                    type: KodyRulesType.STANDARD,
+                    title: 'Avoid debug logs',
+                    rule: 'Do not commit debug logs',
+                    severity: 'medium' as any,
+                    scope: KodyRulesScope.FILE,
+                    path: '**/*',
+                    origin: KodyRulesOrigin.MANUAL,
+                    repositoryId: 'repo-b',
+                    examples: [],
+                },
+                'org-1',
+                undefined,
+                false,
+                'team-1',
+            );
+
+            expect(kodyRulesServiceMock.createOrUpdate).toHaveBeenCalledTimes(
+                1,
+            );
+            expect(
+                kodyRulesServiceMock.createOrUpdate.mock.calls[0][1],
+            ).toMatchObject({
+                repositoryId: 'repo-b',
+                rule: 'Do not commit debug logs',
+            });
+            expect(result).toEqual(expect.objectContaining({ uuid: 'rule-b' }));
+        });
+
+        it("saves a global rule that connection B's own config synced once that config is off", async () => {
+            const synced = {
+                uuid: 'rule-g',
+                type: KodyRulesType.STANDARD,
+                title: 'Global of B',
+                rule: 'Rule text',
+                severity: 'medium',
+                scope: KodyRulesScope.FILE,
+                path: '**/*',
+                origin: KodyRulesOrigin.MANUAL,
+                repositoryId: 'global',
+                status: KodyRulesStatus.ACTIVE,
+                centralizedConfig: {
+                    path: '.kody-rules/review/global-of-b.yml',
+                    status: KodyRuleCentralizedStatus.SYNCED,
+                    sourceRepositoryId: 'cfg-b',
+                    sourceConnectionId: 'conn-b',
+                    connectionScoped: true,
+                },
+            };
+            kodyRulesServiceMock.findById.mockResolvedValue(synced as any);
+            kodyRulesServiceMock.createOrUpdate.mockResolvedValue({
+                uuid: 'rule-g',
+            } as any);
+
+            await useCase.execute(
+                { ...synced, rule: 'Edited text', examples: [] } as any,
+                'org-1',
+                undefined,
+                false,
+                'team-1',
+            );
+
+            expect(kodyRulesServiceMock.createOrUpdate).toHaveBeenCalledTimes(
+                1,
+            );
+            expect(
+                kodyRulesServiceMock.createOrUpdate.mock.calls[0][1],
+            ).toMatchObject({
+                uuid: 'rule-g',
+                repositoryId: 'global',
+                rule: 'Edited text',
+            });
+        });
+
+        it('still refuses a direct write on a repository whose connection has a centralized config', async () => {
+            kodyRulesServiceMock.findById.mockResolvedValue(null);
+
+            await expect(
+                useCase.execute(
+                    {
+                        type: KodyRulesType.STANDARD,
+                        title: 'Avoid debug logs',
+                        rule: 'Do not commit debug logs',
+                        severity: 'medium' as any,
+                        scope: KodyRulesScope.FILE,
+                        path: '**/*',
+                        origin: KodyRulesOrigin.MANUAL,
+                        repositoryId: 'repo-a',
+                        examples: [],
+                    },
+                    'org-1',
+                    undefined,
+                    false,
+                    'team-1',
+                ),
+            ).rejects.toThrow(
+                'Centralized config is enabled, but rule mutation was not routed through centralized PR flow',
+            );
+            expect(kodyRulesServiceMock.createOrUpdate).not.toHaveBeenCalled();
+        });
     });
 });

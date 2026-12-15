@@ -1,3 +1,4 @@
+import { AxiosError, AxiosHeaders } from "axios";
 import type { NextAuthConfig } from "next-auth";
 
 /**
@@ -103,5 +104,47 @@ describe("NextAuth signIn callback — first touch", () => {
 
         expect(loginOAuth.mock.calls[0][4]).toBeUndefined();
         expect(loginOAuth.mock.calls[1][4]).toBeUndefined();
+    });
+});
+
+describe("NextAuth signIn callback — sign-up refused", () => {
+    beforeAll(async () => {
+        await import("./auth");
+    });
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        cookieValue.mockReturnValue(undefined);
+    });
+
+    const apiError = (status: number, data: unknown) =>
+        new AxiosError("Request failed", "ERR_BAD_REQUEST", undefined, null, {
+            status,
+            statusText: "",
+            headers: {},
+            config: { headers: new AxiosHeaders() },
+            data,
+        });
+
+    it("sends a disposable email back to sign-up with the reason", async () => {
+        const error = jest.spyOn(console, "error").mockImplementation(() => {});
+        loginOAuth.mockRejectedValue(
+            apiError(400, { error_key: "DISPOSABLE_EMAIL" }),
+        );
+
+        await expect(signInWithGithub()).resolves.toBe(
+            "/sign-up?reason=disposable-email",
+        );
+        error.mockRestore();
+    });
+
+    it("refuses any other failure without a reason", async () => {
+        const error = jest.spyOn(console, "error").mockImplementation(() => {});
+        loginOAuth.mockRejectedValue(
+            apiError(401, { message: "api.users.unauthorized" }),
+        );
+
+        await expect(signInWithGithub()).resolves.toBe(false);
+        error.mockRestore();
     });
 });

@@ -7,6 +7,7 @@ import {
 import { PassportStrategy } from '@nestjs/passport';
 import { Request } from 'express';
 import { MultiSamlStrategy } from '@node-saml/passport-saml';
+import { isUUID } from 'class-validator';
 
 import {
     SSOConnectionTestSessionStatus,
@@ -51,7 +52,9 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
                         const relayState =
                             req?.body?.RelayState || req?.query?.RelayState;
 
-                        if (!organizationId) {
+                        // The id comes from the URL and the guard runs before
+                        // any pipe, so it is checked here.
+                        if (!organizationId || !isUUID(organizationId)) {
                             return done(
                                 new Error('No Organization ID provided'),
                             );
@@ -97,7 +100,9 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
                             },
                         });
 
-                        if (!ssoConfig) {
+                        // A switched-off configuration must not start or
+                        // finish a login; test sessions are handled above.
+                        if (!ssoConfig || !ssoConfig.active) {
                             return done(new Error('SSO config not found'));
                         }
 

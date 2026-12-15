@@ -1,0 +1,91 @@
+import { Inject, Injectable } from '@nestjs/common';
+import type { ConfiguredRoles, SuiteBindings } from '@libs/runtime/contracts/environment-bindings';
+import {
+    ENVIRONMENT_CONFIGURATION_STORE,
+    type AccountRecord,
+    type BindingOwner,
+    type CredentialPointer,
+    type EnvironmentConfigurationStore,
+} from '../domain/environment-configuration';
+import { RUNTIME_API_CONFIG, type RuntimeApiConfig } from '../domain/ports';
+import { sealForRuntime } from './secret-sealer';
+
+@Injectable()
+export class EnvironmentBindingInputs {
+    constructor(
+        @Inject(ENVIRONMENT_CONFIGURATION_STORE) private readonly store: EnvironmentConfigurationStore,
+        @Inject(RUNTIME_API_CONFIG) private readonly config: RuntimeApiConfig,
+    ) {}
+    async pin(owner: BindingOwner, runId: string, trusted: boolean, servingRevision?: string) {
+        const { variables, accounts, previousSuiteOverrides } = await this.store.list(owner, {
+            revision: servingRevision,
+        });
+        const plain: Record<string, string> = {};
+        const credentials: Record<string, string> = {};
+        const roles: ConfiguredRoles = {};
+        const app: Record<string, string> = {};
+        const seal = (
+            row: CredentialPointer | undefined,
+            consumer: string,
+            destination: string,
+            target: { header?: string; scheme?: string; service?: string } = {},
+        ) => {
+            if (!row?.secretRef || !row.secretVersion) throw new Error('Missing credential binding for ' + destination);
+            return sealForRuntime(
+                this.config,
+                JSON.stringify({
+                    organizationId: owner.organizationId,
+                    environmentId: owner.environmentId,
+                    consumer,
+                    destination,
+                    ...target,
+                    ref: row.secretRef,
+                    version: row.secretVersion,
+                }),
+                runId,
+            );
+        };
+        const source = (account: AccountRecord) =>
+            account.variableId ? variables.find((v) => v.id === account.variableId) : account;
+        for (const row of variables) {
+            if (row.kind === 'plain') {
+                // Both is baked with the app. The suite reads it from the serving recipe.
+                if (row.scope === 'e2e' && row.plainValue !== null) plain[row.name] = row.plainValue;
+            } else if (trusted) {
+                if (row.scope !== 'app') credentials[row.name] = seal(row, 'suite', row.name);
+                if (row.scope !== 'e2e') app[row.name] = seal(row, 'app', row.name);
+            }
+        }
+        for (const [name, value] of Object.entries(previousSuiteOverrides ?? {})) {
+            if (value === null) delete plain[name];
+            else plain[name] = value;
+        }
+        if (trusted)
+            for (const row of accounts) {
+                if (row.emailEnv && row.email) plain[row.emailEnv] = row.email;
+                const alias = row.passwordEnv ?? row.tokenEnv;
+                if (alias) credentials[alias] = seal(source(row), 'suite', alias);
+                if (row.method === 'header_token' && row.header && row.service) {
+                    roles[row.role] = {
+                        header: row.header,
+                        service: row.service,
+                        ...(row.scheme ? { scheme: row.scheme } : {}),
+                        reference: seal(source(row), 'probe', row.role, {
+                            header: row.header,
+                            service: row.service,
+                            scheme: row.scheme ?? undefined,
+                        }),
+                    };
+                }
+            }
+        const suite: SuiteBindings | undefined =
+            Object.keys(plain).length || Object.keys(credentials).length || Object.keys(app).length
+                ? { plain, credentials, ...(Object.keys(app).length ? { app } : {}) }
+                : undefined;
+        return {
+            suite,
+            roles: Object.keys(roles).length ? roles : undefined,
+            app: Object.keys(app).length ? app : undefined,
+        };
+    }
+}

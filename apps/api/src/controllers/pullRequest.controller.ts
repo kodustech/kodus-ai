@@ -2,8 +2,9 @@ import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-re
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
 import {
     AccessTokenClaims,
-    verifySessionUser,
-} from '@libs/identity/domain/auth/session-user';
+    sessionMatchesUser,
+} from '@libs/identity/domain/auth/session-claims';
+import { statusCanUseApp } from '@libs/identity/domain/user/user-status-access';
 import {
     AUTH_SERVICE_TOKEN,
     IAuthService,
@@ -28,6 +29,7 @@ import {
     GetAwaitingPullRequestsUseCase,
     AwaitingPullRequest,
 } from '@libs/code-review/application/use-cases/dashboard/get-awaiting-pull-requests.use-case';
+import { GetPrDecisionUseCase } from '@libs/code-review/application/use-cases/approval/get-pr-decision.use-case';
 import { GetPullRequestFilesUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-files.use-case';
 import { GetPullRequestSuggestionsUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-suggestions.use-case';
 import {
@@ -130,6 +132,7 @@ export class PullRequestController implements OnApplicationShutdown {
         private readonly getPullRequestAuthorsUseCase: GetPullRequestAuthorsUseCase,
         private readonly getPullRequestSuggestionsUseCase: GetPullRequestSuggestionsUseCase,
         private readonly getPullRequestFilesUseCase: GetPullRequestFilesUseCase,
+        private readonly getPrDecisionUseCase: GetPrDecisionUseCase,
         private readonly codeManagementService: CodeManagementService,
         private readonly backfillHistoricalPRsUseCase: BackfillHistoricalPRsUseCase,
         @Inject(REQUEST)
@@ -602,25 +605,30 @@ export class PullRequestController implements OnApplicationShutdown {
                 throw new UnauthorizedException('Invalid or expired JWT token');
             }
 
+            // Only an access token names an organization.
             if (!jwtPayload.organizationId) {
                 throw new UnauthorizedException('Invalid JWT payload');
             }
 
-            const session = verifySessionUser(
-                jwtPayload,
-                await this.authService.validateUser({
-                    email: jwtPayload.email,
-                }),
-            );
+            const user = await this.authService.validateUser({
+                email: jwtPayload.email,
+            });
 
-            if (!session.ok || !session.organizationId) {
+            if (
+                !sessionMatchesUser(jwtPayload, user, this.jwtConfig.secret) ||
+                !statusCanUseApp(user.status)
+            ) {
                 throw new UnauthorizedException(
-                    'User account is inactive or removed',
+                    'This account cannot use this session. Sign in to the app to continue.',
                 );
             }
 
-            organizationId = session.organizationId;
-            jwtUser = session.user;
+            // The organization comes from the database, never from the token.
+            organizationId = user.organization?.uuid;
+            if (!organizationId) {
+                throw new UnauthorizedException('Invalid JWT payload');
+            }
+            jwtUser = user;
         } else {
             throw new UnauthorizedException('Team API key or JWT required');
         }
@@ -806,6 +814,49 @@ export class PullRequestController implements OnApplicationShutdown {
             repositoryId,
             repositoryName,
             prNumber: parseInt(prNumber, 10),
+        });
+    }
+
+    @Get('/decision')
+    @ApiBearerAuth('jwt')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(
+        checkRepoPermissions({
+            action: Action.Read,
+            resource: ResourceType.PullRequests,
+            repo: { key: { query: 'repositoryId' } },
+        }),
+    )
+    @ApiOperation({
+        summary: 'Get the approval decision of the latest review run',
+        description:
+            'Returns what the latest code review run stored for this PR: the approval decision, the result of each approval policy and the risk assessment. It reads the stored result and never runs a new assessment.',
+    })
+    public async getPullRequestDecision(
+        @Query('repositoryId') repositoryId: string,
+        @Query('prNumber') prNumber: string,
+        @Query('teamId') teamId: string,
+        @Query('repositoryName') repositoryName?: string,
+    ) {
+        const organizationId = this.request.user?.organization?.uuid;
+        const number = Number.parseInt(prNumber, 10);
+        // The execution lookup resolves the team's automations first; without
+        // a team it finds none and would answer "no decision" for a PR that has one.
+        if (
+            !organizationId ||
+            !repositoryId ||
+            !teamId ||
+            !Number.isInteger(number)
+        ) {
+            throw new NotFoundException('Missing required parameters');
+        }
+
+        return this.getPrDecisionUseCase.execute({
+            organizationId,
+            teamId,
+            repositoryId,
+            repositoryName,
+            prNumber: number,
         });
     }
 

@@ -22,7 +22,17 @@ import {
     IUsersService,
     USER_SERVICE_TOKEN,
 } from '@libs/identity/domain/user/contracts/user.service.contract';
+import { statusCanSignIn } from '@libs/identity/domain/user/user-status-access';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
+import { SSOProtocol } from '@libs/ee/sso/domain/interfaces/ssoConfig.interface';
+import {
+    ISSOConfigService,
+    SSO_CONFIG_SERVICE_TOKEN,
+} from '../domain/contracts/ssoConfig.service.contract';
+import {
+    SSOLoginRejectedError,
+    SSOLoginRejection,
+} from '../utils/sso-error.util';
 
 // A successful SSO assertion is proof the IdP owns the email, so any
 // pre-existing account that never finished email confirmation can be
@@ -44,6 +54,8 @@ export class SSOLoginUseCase implements IUseCase {
         @Inject(USER_SERVICE_TOKEN)
         private readonly usersService: IUsersService,
         private readonly telemetry: TelemetryService,
+        @Inject(SSO_CONFIG_SERVICE_TOKEN)
+        private readonly ssoConfigService: ISSOConfigService,
     ) {}
 
     /** SSO must never sign anyone (back) into a deleting organization. */
@@ -61,7 +73,54 @@ export class SSOLoginUseCase implements IUseCase {
 
             const { email, firstName, lastName } = profile;
 
+            // The organization's IdP signs in only addresses on the
+            // domains this organization configured, and only accounts that
+            // already belong to it.
+            const ssoConfig = await this.ssoConfigService.findOne({
+                protocol: SSOProtocol.SAML,
+                organization: { uuid: organizationId },
+            });
+            if (!ssoConfig?.active) {
+                throw new UnauthorizedException('SSO config not found');
+            }
+
+            const emailDomain = String(email || '')
+                .split('@')
+                .pop()
+                ?.trim()
+                .toLowerCase();
+            const allowedDomains = (ssoConfig.domains || []).map((d) =>
+                String(d).trim().toLowerCase(),
+            );
+            if (!emailDomain || !allowedDomains.includes(emailDomain)) {
+                throw new SSOLoginRejectedError(
+                    SSOLoginRejection.EMAIL_DOMAIN_NOT_ALLOWED,
+                    'SSO email domain is not configured for this organization',
+                );
+            }
+
             let user = await this.authService.validateUser({ email });
+
+            if (user && user.organization?.uuid !== organizationId) {
+                throw new SSOLoginRejectedError(
+                    SSOLoginRejection.ACCOUNT_OTHER_ORGANIZATION,
+                    'SSO account belongs to another organization',
+                );
+            }
+
+            // A switched-off account is refused before anything about it
+            // changes.
+            if (user && !statusCanSignIn(user.status)) {
+                throw user.status === STATUS.REMOVED
+                    ? new SSOLoginRejectedError(
+                          SSOLoginRejection.ACCOUNT_REMOVED,
+                          'SSO account was removed',
+                      )
+                    : new SSOLoginRejectedError(
+                          SSOLoginRejection.ACCOUNT_INACTIVE,
+                          'SSO account is inactive',
+                      );
+            }
 
             if (!user) {
                 user = await this.signUpUseCase.execute(
@@ -70,15 +129,40 @@ export class SSOLoginUseCase implements IUseCase {
                         name:
                             `${firstName || ''} ${lastName || ''}`.trim() ||
                             email,
-                        password: randomBytes(32).toString('base64').slice(0, 32),
+                        password: randomBytes(32)
+                            .toString('base64')
+                            .slice(0, 32),
                     },
                     { preVerified: true, organizationId },
                 );
-            } else if (UNCONFIRMED_STATUSES.includes(user.status as STATUS)) {
+            } else if (
+                UNCONFIRMED_STATUSES.includes(user.status as STATUS) ||
+                !user.emailVerifiedAt
+            ) {
+                // First proof of an account created with a password: whoever
+                // set that password never proved the address, so it is
+                // replaced and the account's sessions end.
+                const firstProof = !user.emailVerifiedAt;
                 await this.usersService.update(
-                    { email },
-                    { status: STATUS.ACTIVE },
+                    { uuid: user.uuid },
+                    {
+                        status: UNCONFIRMED_STATUSES.includes(
+                            user.status as STATUS,
+                        )
+                            ? STATUS.ACTIVE
+                            : user.status,
+                        emailVerifiedAt: user.emailVerifiedAt ?? new Date(),
+                        ...(firstProof && {
+                            password: await this.authService.hashPassword(
+                                randomBytes(32).toString('base64'),
+                                10,
+                            ),
+                        }),
+                    },
                 );
+                if (firstProof) {
+                    await this.authService.revokeSessions(user.uuid);
+                }
                 // Re-fetch so the freshly persisted ACTIVE status flows
                 // into the issued token. `UserEntity` exposes `status` as a
                 // read-only getter and relations (organization) as

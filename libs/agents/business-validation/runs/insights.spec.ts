@@ -524,6 +524,100 @@ describe('pullRequestView · what the PR page shows (#2763)', () => {
         });
     });
 
+    it('names the documents a met task was checked without (#2724 QA)', () => {
+        const unread = ['artifact #4 qa.md (over the 3-document limit)'];
+        const view = pullRequestView({
+            latest: run({
+                outcome: 'validated',
+                passed: true,
+                tasks: [
+                    {
+                        tracker: 'GitHub',
+                        id: '#81',
+                        readAt: '2026-12-04T20:00:00.000Z',
+                        passed: true,
+                        requirements: [],
+                        outOfScope: [],
+                        unreadDocuments: unread,
+                    },
+                ],
+            }),
+            checks: 1,
+        });
+
+        // Passes, not met: what's in qa.md wasn't checked (#2724 QA retest).
+        expect(view?.status).toBe('open');
+        expect(view?.tasks[0].unreadDocuments).toEqual(unread);
+    });
+
+    it('names a task the judge ran out of time on beside a met one (#2747)', () => {
+        const notJudged = [
+            {
+                tracker: 'Linear',
+                id: 'KOD-2',
+                timeout: { model: 'gpt-5.5', seconds: 300 },
+            },
+        ];
+        const view = pullRequestView({
+            latest: run({ outcome: 'validated', passed: true, notJudged }),
+            checks: 1,
+        });
+
+        // Not met while a task wasn't checked: it passes, not all checked (#2747).
+        expect(view?.status).toBe('open');
+        expect(view?.notJudged).toEqual(notJudged);
+    });
+
+    it('names a task too thin to check beside a met one, with what Kody did not read (#2724)', () => {
+        const thinTasks = [
+            {
+                tracker: 'GitHub',
+                id: '#81',
+                unreadDocuments: ['qa.md (over the 3-document limit)'],
+            },
+        ];
+        const view = pullRequestView({
+            latest: run({ outcome: 'validated', passed: true, thinTasks }),
+            checks: 1,
+        });
+
+        // Not met while a task wasn't checked: it passes, not all checked (#2747).
+        expect(view?.status).toBe('open');
+        expect(view?.thinTasks).toEqual(thinTasks);
+    });
+
+    it('names the model and the limit of a judge that ran out of time (#2747 QA)', () => {
+        const view = pullRequestView({
+            latest: run({
+                outcome: 'skipped',
+                skipReason: 'judge_timeout',
+                timeout: { model: 'deepseek-v4.1-flash', seconds: 300 },
+            }),
+            checks: 1,
+        });
+
+        expect(view?.notCheckedReason).toBe('judge_timeout');
+        expect(view?.timeout).toEqual({
+            model: 'deepseek-v4.1-flash',
+            seconds: 300,
+        });
+    });
+
+    it('names them on a skipped re-check too, under the result that stands', () => {
+        const view = pullRequestView({
+            latest: run({ outcome: 'validated', passed: true }),
+            skippedSince: run({
+                outcome: 'skipped',
+                skipReason: 'judge_timeout',
+                timeout: { seconds: 300 },
+            }),
+            checks: 2,
+        });
+
+        expect(view?.status).toBe('met');
+        expect(view?.skippedSince?.timeout).toEqual({ seconds: 300 });
+    });
+
     it('keeps the exact reason, so a PR naming too many tasks is not told it names none', () => {
         expect(
             pullRequestView({
@@ -677,5 +771,169 @@ describe('a preview posted from the settings page (review of #2900)', () => {
 
         expect(pullRequestsIn(runs, 'met').total).toBe(1);
         expect(pullRequestsIn(runs, 'not_met').total).toBe(0);
+    });
+});
+
+describe('a pass that leaves a requirement open (QA retest of #2763)', () => {
+    // A PARTIAL never fails the check (`taskPasses`), so the run passes.
+    const partialPass = (over: Partial<ValidationRunRecord> = {}) =>
+        run({
+            pullRequestNumber: 85,
+            passed: true,
+            tasks: [
+                task([
+                    requirement({ requirement: 'Retry', state: 'met' }),
+                    requirement({ requirement: 'Log', state: 'met' }),
+                    requirement({ requirement: 'Backoff', state: 'partial' }),
+                ]),
+            ],
+            ...over,
+        });
+
+    it('is not "Met" on the PR card, nor a gap to fix: it passes with something open, as Kody\'s comment says', () => {
+        expect(
+            pullRequestView({ latest: partialPass(), checks: 1 })?.status,
+        ).toBe('open');
+    });
+
+    it('reads a "part of" PR that passes with a MISSING the same way, and says it is part of the task', () => {
+        const partOf = partialPass({
+            tasks: [
+                {
+                    ...task([
+                        requirement({ requirement: 'Retry', state: 'met' }),
+                        requirement({
+                            requirement: 'Backoff',
+                            state: 'missing',
+                        }),
+                    ]),
+                    intent: 'part_of',
+                },
+            ],
+        });
+
+        const view = pullRequestView({ latest: partOf, checks: 1 });
+        expect(view?.status).toBe('open');
+        expect(view?.tasks[0].partOf).toBe(true);
+    });
+
+    it('keeps "gaps" for a check that fails: there is something to fix', () => {
+        const failing = partialPass({
+            passed: false,
+            tasks: [task([requirement({ state: 'missing' })])],
+        });
+
+        const view = pullRequestView({ latest: failing, checks: 1 });
+        expect(view?.status).toBe('gaps');
+        expect(view?.tasks[0].partOf).toBeUndefined();
+    });
+
+    it('is counted once in the Cockpit: not met, with the gap still open', () => {
+        const runs = [partialPass()];
+
+        expect(summarizeIntent(runs).met).toBe(0);
+        expect(pullRequestsIn(runs, 'met').total).toBe(0);
+        expect(pullRequestsIn(runs, 'not_met').pullRequests[0].details).toEqual(
+            [{ state: 'partial', text: 'Backoff' }],
+        );
+        expect(pullRequestsIn(runs, 'gaps_open').total).toBe(1);
+        expect(summarizeStatus(runs).stats.metRate).toBe(0);
+    });
+
+    it('is met once a reviewer waives the open requirement', () => {
+        const waived = partialPass({
+            tasks: [
+                task([
+                    requirement({ state: 'met' }),
+                    requirement({ state: 'partial', accepted }),
+                ]),
+            ],
+        });
+
+        expect(pullRequestView({ latest: waived, checks: 1 })?.status).toBe(
+            'met',
+        );
+        expect(pullRequestsIn([waived], 'met').total).toBe(1);
+        expect(pullRequestsIn([waived], 'gaps_open').total).toBe(0);
+    });
+});
+
+describe('a pass with a task Kody did not check (QA retest of #2747)', () => {
+    const judged = (over: Partial<ValidationRunRecord> = {}) =>
+        run({
+            pullRequestNumber: 22,
+            passed: true,
+            tasks: [task([requirement({ requirement: 'AC1', state: 'met' })])],
+            notJudged: [
+                {
+                    tracker: 'GitHub',
+                    id: '#15',
+                    timeout: { model: 'deepseek-v4.1-flash', seconds: 300 },
+                },
+            ],
+            ...over,
+        });
+
+    it('is not met in the Cockpit: it is in not met, naming the task not checked', () => {
+        const runs = [judged()];
+
+        expect(summarizeIntent(runs).met).toBe(0);
+        expect(pullRequestsIn(runs, 'met').total).toBe(0);
+        expect(pullRequestsIn(runs, 'not_met').pullRequests[0].details).toEqual(
+            [{ state: 'not_checked', text: '#15' }],
+        );
+        expect(summarizeStatus(runs).stats.metRate).toBe(0);
+    });
+
+    it('is not met with a task too thin to check either', () => {
+        const runs = [
+            judged({
+                notJudged: undefined,
+                thinTasks: [{ tracker: 'GitHub', id: '#81', title: 'Signup' }],
+            }),
+        ];
+
+        expect(pullRequestsIn(runs, 'met').total).toBe(0);
+        expect(pullRequestsIn(runs, 'not_met').pullRequests[0].details).toEqual(
+            [{ state: 'not_checked', text: '#81 · Signup' }],
+        );
+    });
+
+    it('is met again once every task is checked', () => {
+        expect(pullRequestsIn([judged({ notJudged: [] })], 'met').total).toBe(
+            1,
+        );
+    });
+});
+
+describe('a pass with a document Kody did not read (QA retest of #2724)', () => {
+    const partlyRead = run({
+        pullRequestNumber: 30,
+        passed: true,
+        tasks: [
+            {
+                ...task([requirement({ requirement: 'AC1', state: 'met' })]),
+                id: '#24',
+                unreadDocuments: [
+                    'artifact #4 qa.md (over the 3-document limit)',
+                ],
+            },
+        ],
+    });
+
+    it('is not met in the Cockpit: it is in not met, naming the document not read', () => {
+        const runs = [partlyRead];
+
+        expect(summarizeIntent(runs).met).toBe(0);
+        expect(pullRequestsIn(runs, 'met').total).toBe(0);
+        expect(pullRequestsIn(runs, 'not_met').pullRequests[0].details).toEqual(
+            [
+                {
+                    state: 'not_read',
+                    text: '#24: artifact #4 qa.md (over the 3-document limit)',
+                },
+            ],
+        );
+        expect(summarizeStatus(runs).stats.metRate).toBe(0);
     });
 });

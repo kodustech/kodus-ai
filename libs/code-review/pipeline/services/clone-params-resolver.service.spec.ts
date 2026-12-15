@@ -34,10 +34,14 @@ describe('CloneParamsResolverService (CLI mode, self-managed host)', () => {
     const REMOTE = `https://${SELF_MANAGED_HOST}/group/repo.git`;
 
     let service: CloneParamsResolverService;
-    let codeManagementService: { getCloneParams: jest.Mock };
+    let codeManagementService: {
+        getCloneParams: jest.Mock;
+        connectionIdFor: jest.Mock;
+    };
 
     beforeEach(() => {
         codeManagementService = {
+            connectionIdFor: jest.fn().mockResolvedValue(undefined),
             // Stands in for CodeManagementService resolving the team's
             // connected self-managed GitLab.
             getCloneParams: jest.fn(async (params: any) => ({
@@ -84,6 +88,76 @@ describe('CloneParamsResolverService (CLI mode, self-managed host)', () => {
 
         expect(result?.authToken).toBe(GITLAB_TOKEN);
         expect(result?.platform).toBe(PlatformType.GITLAB);
+    });
+});
+
+/**
+ * The CLI names a repository only by its remote. With several Git
+ * connections in the workspace, the clone has to be routed to the connection
+ * listing that repository, found by its full name, not by a placeholder id.
+ */
+describe('CloneParamsResolverService (CLI mode, several Git connections)', () => {
+    const REMOTE = 'https://github.com/acme-two/storefront.git';
+
+    const build = (connectionId?: string) => {
+        const codeManagementService = {
+            connectionIdFor: jest.fn().mockResolvedValue(connectionId),
+            getCloneParams: jest.fn(async () => ({
+                url: 'https://github.com/acme-two/storefront',
+                provider: PlatformType.GITHUB,
+                auth: { type: 'token', token: 'token-of-b' },
+            })),
+        };
+        return {
+            service: new CloneParamsResolverService(
+                codeManagementService as any,
+            ),
+            codeManagementService,
+        };
+    };
+
+    it('clones through the connection listing the repository', async () => {
+        const { service, codeManagementService } = build('conn-b');
+
+        const result = await service.resolve(
+            pipelineContext(),
+            cliContext(REMOTE, PlatformType.GITHUB),
+        );
+
+        expect(codeManagementService.connectionIdFor).toHaveBeenCalledWith(
+            { organizationId: 'org-1', teamId: 'team-1' },
+            { fullName: 'acme-two/storefront', name: 'storefront' },
+        );
+        expect(codeManagementService.getCloneParams).toHaveBeenCalledWith(
+            expect.objectContaining({
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                    integrationId: 'conn-b',
+                },
+            }),
+            PlatformType.GITHUB,
+        );
+        expect(result?.authToken).toBe('token-of-b');
+    });
+
+    it('keeps the workspace scope when no single connection lists the repository', async () => {
+        const { service, codeManagementService } = build(undefined);
+
+        await service.resolve(
+            pipelineContext(),
+            cliContext(REMOTE, PlatformType.GITHUB),
+        );
+
+        expect(codeManagementService.getCloneParams).toHaveBeenCalledWith(
+            expect.objectContaining({
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+            }),
+            PlatformType.GITHUB,
+        );
     });
 });
 

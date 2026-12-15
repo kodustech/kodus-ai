@@ -27,13 +27,13 @@ import { checkPermissions } from '@libs/identity/infrastructure/adapters/service
 
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { AcceptUserInvitationUseCase } from '@libs/identity/application/use-cases/user/accept-user-invitation.use-case';
-import { CheckUserWithEmailUserUseCase } from '@libs/identity/application/use-cases/user/check-user-email.use-case';
 import { GetInvitationTokenUseCase } from '@libs/identity/application/use-cases/user/get-invitation-token.use-case';
 import { GetUserUseCase } from '@libs/identity/application/use-cases/user/get-user.use-case';
 import { InviteDataUserUseCase } from '@libs/identity/application/use-cases/user/invite-data.use-case';
 import { UpdateAnotherUserUseCase } from '@libs/identity/application/use-cases/user/update-another.use-case';
 import { SaveMarketingSurveyUseCase } from '@libs/identity/application/use-cases/profile/save-marketing-survey.use-case';
 import { AcceptUserInvitationDto } from '@libs/identity/dtos/accept-user-invitation.dto';
+import { EmailQueryDto, TokenQueryDto } from '../dtos/auth-requests.dto';
 import { JoinOrganizationDto } from '@libs/identity/dtos/join-organization.dto';
 import { UpdateAnotherUserDto } from '@libs/identity/dtos/update-another-user.dto';
 import { JoinOrganizationUseCase } from '@libs/organization/application/use-cases/onboarding/join-organization.use-case';
@@ -66,7 +66,6 @@ export class UsersController {
     constructor(
         private readonly inviteDataUserUseCase: InviteDataUserUseCase,
         private readonly acceptUserInvitationUseCase: AcceptUserInvitationUseCase,
-        private readonly checkUserWithEmailUserUseCase: CheckUserWithEmailUserUseCase,
         private readonly joinOrganizationUseCase: JoinOrganizationUseCase,
         private readonly updateAnotherUserUseCase: UpdateAnotherUserUseCase,
         private readonly getUserUseCase: GetUserUseCase,
@@ -78,19 +77,18 @@ export class UsersController {
         private readonly request: UserRequest,
     ) {}
 
+    // Kept for older web builds. Sign-up reports a taken email on submit.
     @Get('/email')
     @Public()
     @ApiOperation({
         summary: 'Check user email',
-        description: 'Return whether a user exists for the given email.',
+        deprecated: true,
+        description: 'Deprecated. Always returns false.',
     })
-    @ApiQuery({ name: 'email', type: String, required: true })
+    @ApiQuery({ name: 'email', type: String, required: false })
     @ApiOkResponse({ type: ApiBooleanResponseDto })
-    public async getEmail(
-        @Query('email')
-        email: string,
-    ) {
-        return await this.checkUserWithEmailUserUseCase.execute(email);
+    public getEmail(@Query() _query: EmailQueryDto): boolean {
+        return false;
     }
 
     @Get('/invite')
@@ -101,11 +99,8 @@ export class UsersController {
     })
     @ApiQuery({ name: 'token', type: String, required: true })
     @ApiOkResponse({ type: ApiObjectResponseDto })
-    public async getInviteDate(
-        @Query('token')
-        token: string,
-    ) {
-        return await this.inviteDataUserUseCase.execute(token);
+    public async getInviteDate(@Query() query: TokenQueryDto) {
+        return await this.inviteDataUserUseCase.execute(query.token);
     }
 
     @Post('/invite/complete-invitation')

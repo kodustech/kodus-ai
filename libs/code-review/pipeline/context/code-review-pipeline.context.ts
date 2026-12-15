@@ -70,6 +70,7 @@ export type PullRequestType = {
     repository: Repository;
     isDraft: boolean;
     tags?: string[];
+    labelsUnavailable?: boolean;
     stats: {
         total_additions: number;
         total_deletions: number;
@@ -146,6 +147,9 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     changedFiles?: FileChange[];
     /** Path inventory of the PR for rules that also examine prior rounds. */
     prFilePaths?: string[];
+    /** Every file of the PR, every round and ignored ones included, when a
+     *  custom agent links a spec (#2921): a spec counts only for its PR. */
+    specPullRequestFiles?: string[];
 
     /** List of files ignored by configuration patterns */
     ignoredFiles?: string[];
@@ -266,6 +270,13 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     rebaseInterdiffFiles?: FileChange[];
 
     validSuggestionsByPR?: ISuggestionByPR[];
+    /**
+     * Findings of `single-comment` custom agents, delivered inside one
+     * PR-level comment each (`singleCommentId`). CreateFileCommentsStage
+     * stores them with the file suggestions, without posting them, so the
+     * implementation check judges each one (#2964).
+     */
+    singleCommentFindings?: Partial<CodeSuggestion>[];
     validCrossFileSuggestions?: CodeSuggestion[];
 
     /** Business logic validation results — merged into PR-level comments by CreatePrLevelCommentsStage. */
@@ -326,6 +337,8 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     mainReviewCompleted?: boolean;
     noPendingReviewFindings?: boolean;
     unchangedReviewedHead?: boolean;
+    /** A rebase that changed nothing since a clean review: that review's readiness, at the rebased head (#2896). */
+    rebasedHumanReview?: { headSha: string; baseSha: string; reason: string };
     unresolvedHumanReview?: { commentIds: string[]; metadataKey: string };
     approvalDecision?: ApprovalDecision;
     approvalPolicyEligibility?: import('../services/approval-policies.service').ApprovalEligibilityCache;
@@ -340,6 +353,8 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     /** Shared pre-review result, including disabled and unavailable states. */
     riskAssessment?: RiskAssessmentResult;
     /** Intentional automatic skips, including reviews stopped before dispatch. */
+    /** Custom agents a run condition kept from starting: confirmed risk
+     *  (`risk-not-found`, …) or pull-request conditions (`condition N: …`). */
     customAgentRiskSkips?: Array<{ id: string; reason: string }>;
     /** Complete base-to-head diff; never filtered for incremental review or ignorePaths. */
     fullPrFiles?: FileChange[];
@@ -414,6 +429,12 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      */
     sandboxSuperseded?: boolean;
 
+    /**
+     * Why the review has no sandbox when it is a capacity matter (the wait for
+     * one outlasted SANDBOX_QUEUE_MAX_WAIT_MS). Shown in the SANDBOX_UNAVAILABLE
+     * warning so the admin sees "waited N min for capacity", not a mystery.
+     */
+    sandboxUnavailableReason?: string;
     /**
      * Why the review has no sandbox, in words for the team, when the reason
      * is theirs to act on: today only a Git host that refused Kodus's shared

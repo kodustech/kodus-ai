@@ -423,6 +423,167 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             },
         );
 
+        it.each(['unchanged', 'changed'])(
+            // Whether a rebase changed anything is decided by the rebase stage
+            // and the handler (their specs); this follows their result to the label.
+            'puts the label back when the run after a rebase carries the clean review to the new head (#2896, %s)',
+            async (mode) => {
+                const executions = new EntitySchema({
+                    name: 'automation_execution',
+                    columns: {
+                        uuid: { type: 'uuid', primary: true },
+                        status: { type: String },
+                        dataExecution: { type: 'jsonb' },
+                        createdAt: { type: Date },
+                        repositoryId: { type: String },
+                        pullRequestNumber: { type: Number },
+                        teamAutomation: { type: 'uuid' },
+                    },
+                });
+                const pool = new DataSource({
+                    ...db.options,
+                    entities: [executions],
+                    extra: { max: 1 },
+                });
+                await pool.initialize();
+                try {
+                    await pool.query(
+                        'CREATE TEMP TABLE automation_execution(uuid uuid PRIMARY KEY,status text,"dataExecution" jsonb,"createdAt" timestamptz DEFAULT clock_timestamp(),"repositoryId" text,"pullRequestNumber" int,"teamAutomation" uuid)',
+                    );
+                    const pr = { ...target, prNumber: 43 };
+                    const url = 'https://github.com/test/sample/pull/43';
+                    const live = {
+                        head: { sha: 'clean' },
+                        base: { sha: 'base' },
+                        state: 'open',
+                        prURL: url,
+                    };
+                    const labels = new Set<string>();
+                    const service = new HumanReviewReconciliationService(
+                        pool,
+                        {
+                            getPullRequest: async () => ({
+                                ...live,
+                                labels: [...labels],
+                            }),
+                            updateHumanReviewLabel: async ({ name, add }) => {
+                                if (add) labels.add(name);
+                                else labels.delete(name);
+                            },
+                        } as any,
+                        new AutomationExecutionRepository(
+                            pool.getRepository(executions) as any,
+                        ) as any,
+                        {
+                            getApprovalLabelConfig: async () => ({
+                                humanReviewLabelEnabled: true,
+                                humanReviewLabelName: 'ready',
+                            }),
+                        } as any,
+                    );
+                    const reason = 'Automatic approval is disabled.';
+                    const handler = jest.fn().mockResolvedValueOnce({
+                        statusInfo: { status: 'success' },
+                        humanReview: {
+                            headSha: 'clean',
+                            baseSha: 'base',
+                            reason,
+                        },
+                    });
+                    const automation = new AutomationCodeReviewService(
+                        {} as any,
+                        {} as any,
+                        {
+                            find: async () => [],
+                            findLatestExecutionByFilters: async () => null,
+                            createCodeReview: async (run) => {
+                                const id = randomUUID();
+                                await pool.query(
+                                    'INSERT INTO automation_execution VALUES ($1,$2,$3,DEFAULT,$4,$5,$6)',
+                                    [
+                                        id,
+                                        run.status,
+                                        run.dataExecution,
+                                        run.repositoryId,
+                                        run.pullRequestNumber,
+                                        run.teamAutomation.uuid,
+                                    ],
+                                );
+                                return { execution: { uuid: id } };
+                            },
+                            updateCodeReview: async ({ uuid: id }, run) => {
+                                await pool.query(
+                                    'UPDATE automation_execution SET status=$2,"dataExecution"=$3 WHERE uuid=$1',
+                                    [id, run.status, run.dataExecution],
+                                );
+                            },
+                        } as any,
+                        { findOne: async () => ({ name: 'test' }) } as any,
+                        { handlePullRequest: handler } as any,
+                        {
+                            acquire: async () => ({
+                                isReleased: () => false,
+                                release: async () => {},
+                            }),
+                        } as any,
+                        { execute: async () => {} } as any,
+                        service,
+                    );
+                    const run = () =>
+                        automation.run!({
+                            ...pr,
+                            platformType: PlatformType.GITHUB,
+                            pullRequest: getMappedPlatform(
+                                PlatformType.GITHUB,
+                            ).mapPullRequest({
+                                payload: {
+                                    pull_request: { number: 43, html_url: url },
+                                } as never,
+                            }),
+                            branch: 'feature',
+                            action: 'synchronize',
+                        });
+                    await run();
+                    expect([...labels]).toEqual(['ready']);
+
+                    // Rebased onto a newer base and force-pushed.
+                    live.head.sha = 'rebased';
+                    live.base.sha = 'base-2';
+                    await service.refresh(pr, false, true);
+                    expect([...labels]).toEqual([]);
+
+                    // The pipeline's verdict on the rebase: no change since
+                    // the clean review keeps it ready at the new head; a
+                    // changed file gets reviewed and, here, a finding.
+                    handler.mockResolvedValueOnce(
+                        mode === 'unchanged'
+                            ? {
+                                  statusInfo: {
+                                      status: 'skipped',
+                                      message: 'Rebase Without Changes',
+                                  },
+                                  humanReview: {
+                                      headSha: 'rebased',
+                                      baseSha: 'base-2',
+                                      reason,
+                                  },
+                              }
+                            : { statusInfo: { status: 'success' } },
+                    );
+                    await run();
+                    expect([...labels]).toEqual(
+                        mode === 'unchanged' ? ['ready'] : [],
+                    );
+                } finally {
+                    await pool.query(
+                        "DELETE FROM kodus_workflow.human_review_labels WHERE target->>'teamAutomationId'=$1 AND target->>'prNumber'='43'",
+                        [target.teamAutomationId],
+                    );
+                    await pool.destroy();
+                }
+            },
+        );
+
         it('adds, invalidates, retries and renames only the owned label, checking the latest run and live head', async () => {
             let head = 'first';
             let state = 'open';

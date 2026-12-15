@@ -22,6 +22,12 @@ const EXACT_MARKERS = [
  */
 const PATTERN_MARKERS = [
     /@?kody\s+(start(-review)?|review)\b|start-review/i,
+    // The `@kody runtime` command itself, anchored: a human thread that only
+    // mentions "Kody Runtime" stays in what the review reads.
+    /^\s*@kody\s+runtime(?=\s|$)/i,
+    // The Kody Runtime's own comments and replies (`<!-- kody-runtime:comment -->`,
+    // `<!-- kody-runtime:comment env=… -->`, `<!-- kody-runtime:skipped:… -->`).
+    /<!--\s*kody-runtime:/i,
 ] as const;
 
 /**
@@ -60,6 +66,29 @@ export const KODY_REVIEW_COMMAND_PATTERN =
 export const KODY_REVIEW_MARKER_PATTERN = /<!--\s*kody-codereview\s*-->/i;
 export const KODY_MENTION_NON_REVIEW_PATTERN =
     /^\s*@kody\b(?!\s+(start-review|review)(?=\s|$))/i;
+
+/**
+ * Kody Proof on-demand trigger (`@kody proof`, with `@kody runtime` kept as an
+ * alias). Not a review command: the GitHub handler hands it to the Runtime
+ * trigger, which checks who asked and starts a Run when the repository is in an
+ * environment. Anywhere else it stays what it was before: a chat mention.
+ */
+export const KODY_RUNTIME_COMMAND_PATTERN =
+    /^\s*@kody\s+(?:proof|runtime)(?=\s|$)/i;
+
+/**
+ * `@kody proof --all`: the Proof Run and a Proof Flows run (the repository's e2e suite, in its own lifecycle with its own
+ * check) on the same PR, started together and never tied to each other. Plain `@kody proof` runs the Proof agent only.
+ */
+export const KODY_RUNTIME_ALL_COMMAND_PATTERN =
+    /^\s*@kody\s+(?:proof|runtime)(?=\s)[ \t]+[^\n]*?(?<![\w-])--all(?![\w-])/i;
+
+export const isRuntimeAllCommand = (text: string | undefined | null): boolean => !!text && KODY_RUNTIME_ALL_COMMAND_PATTERN.test(text);
+
+export const isRuntimeCommand = (text: string | undefined | null): boolean => {
+    if (!text) return false;
+    return KODY_RUNTIME_COMMAND_PATTERN.test(text);
+};
 
 /**
  * Force re-review flag. Customers add `--force` to bypass the "no new

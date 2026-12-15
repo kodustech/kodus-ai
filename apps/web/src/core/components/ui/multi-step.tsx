@@ -47,7 +47,11 @@ export const MultiStep = <T extends Record<string, React.FC>>(
 
     const back = useCallback(() => {
         if (history.length === 1) return props.onBackwardImpossible?.();
-        setHistory((history) => history.slice(0, -1));
+        // A late back() (an async handler finishing after the user already
+        // went back) must not empty the history: that renders no step.
+        setHistory((history) =>
+            history.length > 1 ? history.slice(0, -1) : history,
+        );
     }, [history, props.onBackwardImpossible]);
 
     const finish = useCallback(() => {

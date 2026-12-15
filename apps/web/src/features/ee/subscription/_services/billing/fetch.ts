@@ -9,6 +9,7 @@ import type {
     CreditCheckoutResult,
     CreditLedgerEntry,
     OrganizationLicense,
+    OrganizationWideLicense,
     Plan,
     PlanType,
     TrialExtensionRequest,
@@ -255,12 +256,17 @@ export type UserWithLicense = {
 export const getUsersWithLicense = async (params: {
     teamId: string;
     connectionId?: string;
+    /** Bounds the read where the seats are optional to the page. */
+    signal?: AbortSignal;
 }): Promise<Array<UserWithLicense>> => {
     if (isSelfHosted) {
         try {
             return await authorizedFetch<Array<UserWithLicense>>(
                 pathToApiUrl("/license/users"),
-                { params: { connectionId: params.connectionId } },
+                {
+                    params: { connectionId: params.connectionId },
+                    signal: params.signal,
+                },
             );
         } catch {
             return [];
@@ -274,6 +280,26 @@ export const getUsersWithLicense = async (params: {
             teamId: params.teamId,
             connectionId: params.connectionId,
         },
+        signal: params.signal,
+    });
+};
+
+/**
+ * The Git connections a workspace holds a licence row for in billing, and its
+ * primary. One billing read, with no call to the Git providers. Server-side
+ * only: billing's `/connections` takes the service token.
+ */
+export const getWorkspaceConnectionLicenses = async (params: {
+    teamId: string;
+    signal?: AbortSignal;
+}): Promise<{
+    primaryConnectionId: string | null;
+    connections: Array<{ connectionId: string }>;
+}> => {
+    const organizationId = await getOrganizationId();
+    return billingFetch(`connections`, {
+        params: { organizationId, teamId: params.teamId },
+        signal: params.signal,
     });
 };
 
@@ -370,9 +396,33 @@ export const assignOrDeassignUserLicense = async (params: {
     });
 };
 
-export const validateOrganizationLicense = async (params: {
+/**
+ * The plan of one workspace: its primary Git connection's, or with
+ * `connectionId` that connection's. What a review in that scope runs on.
+ */
+export const validateOrganizationLicense = (params: {
     teamId: string;
     connectionId?: string;
+}): Promise<OrganizationLicense> => readOrganizationLicense(params);
+
+/**
+ * The organization's plan, read org-wide: with no team, billing answers with
+ * the best valid plan among the organization's workspaces and their Git
+ * connections, so a plan bought for any connection counts. Organization-level
+ * gates (Cockpit, SSO, activity logs) read it, like the API's
+ * `CockpitTierGuard` and `EnterpriseTierGuard`. Self-hosted has one license
+ * for the install, so both reads give the same answer there.
+ */
+export const validateOrganizationWideLicense = (options?: {
+    /** Bounds the read where the plan is optional to the page. */
+    signal?: AbortSignal;
+}): Promise<OrganizationWideLicense> =>
+    readOrganizationLicense({ signal: options?.signal });
+
+const readOrganizationLicense = async (params: {
+    teamId?: string;
+    connectionId?: string;
+    signal?: AbortSignal;
 }): Promise<OrganizationLicense> => {
     if (isSelfHosted) {
         // Check if there's a self-hosted license key activated
@@ -384,7 +434,10 @@ export const validateOrganizationLicense = async (params: {
                 planType?: string;
                 numberOfLicenses?: number;
                 expiresAt?: string;
-            }>(pathToApiUrl("/license/org-status"));
+            }>(
+                pathToApiUrl("/license/org-status"),
+                params.signal ? { signal: params.signal } : undefined,
+            );
 
             if (
                 result?.valid &&
@@ -413,6 +466,7 @@ export const validateOrganizationLicense = async (params: {
             teamId: params.teamId,
             connectionId: params.connectionId,
         },
+        signal: params.signal,
     });
 };
 

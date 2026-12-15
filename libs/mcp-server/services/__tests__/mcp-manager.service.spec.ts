@@ -6,6 +6,10 @@ import {
     KODUS_MCP_INTEGRATION_ID,
     MCPManagerService,
 } from '../mcp-manager.service';
+import {
+    MCP_MANAGER_TOKEN_AUDIENCE,
+    MCP_MANAGER_TOKEN_ISSUER,
+} from '../../utils/mcp-auth.constants';
 
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
@@ -100,6 +104,13 @@ describe('MCPManagerService', () => {
                 audience: 'kodus-mcp-server',
                 issuer: 'kodus-mcp-server',
                 expiresIn: '1h',
+            }),
+        );
+        expect(jwtService.sign).toHaveBeenCalledWith(
+            { organizationId: 'org-123' },
+            expect.objectContaining({
+                audience: MCP_MANAGER_TOKEN_AUDIENCE,
+                issuer: MCP_MANAGER_TOKEN_ISSUER,
             }),
         );
         expect(connections).toEqual([

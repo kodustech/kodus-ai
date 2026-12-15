@@ -305,7 +305,7 @@ describe('recent reviews (#2066)', () => {
             expect(line(results, 'reviews.not_run')).toBeUndefined();
             expect(line(results, 'reviews.command_skipped')).toMatchObject({
                 status: 'info',
-                title: '4 `@kody -v` request(s) in the last 7 days did not run (4 custom agents need BETA_FEATURES=true); the regular reviews were not affected.',
+                title: '4 `@kody -v` request(s) in the last 7 days did not run (4 custom agents need BETA_FEATURES=true or ALPHA_FEATURES=true); the regular reviews were not affected.',
             });
         });
 

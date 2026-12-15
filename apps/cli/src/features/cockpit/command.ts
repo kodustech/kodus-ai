@@ -21,7 +21,7 @@ type Highlight = {
 
 const TAB_DESCRIPTIONS: Record<CockpitTab, string> = {
     'kodus-review':
-        'Kodus Review tab: implementation rate (weekly, by category and severity), ignored criticals, 👍/👎 feedback, review outcomes, repository and Kody Rules health.',
+        'Kodus Review tab: implementation rate (weekly, by category, severity and custom agent), change markers, ignored criticals, 👍/👎 feedback, review outcomes, repository and Kody Rules health.',
     'intent':
         'Delivered as asked tab: pull requests checked against their task (business logic validation runs).',
     'productivity':
@@ -100,6 +100,75 @@ function printProductivity(metrics: Record<string, unknown>): void {
     );
 }
 
+type CustomAgentRow = {
+    agentName?: string;
+    sent?: number;
+    implemented?: number;
+    notMeasured?: number;
+    thumbsUp?: number;
+    thumbsDown?: number;
+    implementationRate?: number;
+};
+
+type TimelineMarkerRow = {
+    date?: string;
+    kind?: string;
+    title?: string;
+    details?: unknown;
+};
+
+function printCustomAgents(
+    metrics: Record<string, unknown>,
+    failed: Set<string>,
+): void {
+    if (!('implementationRateByCustomAgent' in metrics)) {
+        return;
+    }
+    if (failed.has('implementationRateByCustomAgent')) {
+        cliInfo('Custom agents: unavailable');
+        return;
+    }
+    const rows = metrics.implementationRateByCustomAgent;
+    if (!Array.isArray(rows) || rows.length === 0) {
+        cliInfo('Custom agents: no suggestions in this period');
+        return;
+    }
+    cliInfo('Custom agents:');
+    for (const row of rows as CustomAgentRow[]) {
+        cliInfo(
+            `  ${row.agentName ?? '-'}: ${formatPercent(row.implementationRate)} — ${formatNumber(row.implemented)}/${formatNumber(row.sent)} implemented, ${formatNumber(row.notMeasured)} not measured, ${formatNumber(row.thumbsUp)} 👍 ${formatNumber(row.thumbsDown)} 👎`,
+        );
+    }
+}
+
+function printTimelineMarkers(
+    metrics: Record<string, unknown>,
+    failed: Set<string>,
+): void {
+    if (!('timelineMarkers' in metrics)) {
+        return;
+    }
+    if (failed.has('timelineMarkers')) {
+        cliInfo('Changes: unavailable');
+        return;
+    }
+    const rows = metrics.timelineMarkers;
+    if (!Array.isArray(rows) || rows.length === 0) {
+        return;
+    }
+    cliInfo('Changes in this period:');
+    const sorted = [...(rows as TimelineMarkerRow[])].sort((a, b) =>
+        String(a.date ?? '').localeCompare(String(b.date ?? '')),
+    );
+    for (const row of sorted) {
+        const day = typeof row.date === 'string' ? row.date.slice(0, 10) : '-';
+        cliInfo(`  ${day} [${row.kind ?? '-'}] ${row.title ?? ''}`);
+        for (const detail of Array.isArray(row.details) ? row.details : []) {
+            cliInfo(chalk.dim(`      ${String(detail)}`));
+        }
+    }
+}
+
 function printKodusReview(
     metrics: Record<string, unknown>,
     failed: Set<string>,
@@ -107,23 +176,35 @@ function printKodusReview(
     const weekly = (metrics.implementationRateWeekly ?? []) as Array<{
         sent?: number;
         implemented?: number;
+        notImplementedThumbsDown?: number;
     }>;
     const totals = (Array.isArray(weekly) ? weekly : []).reduce<{
         sent: number;
         implemented: number;
+        rejected: number;
     }>(
         (acc, row) => ({
             sent: acc.sent + (row.sent ?? 0),
             implemented: acc.implemented + (row.implemented ?? 0),
+            rejected: acc.rejected + (row.notImplementedThumbsDown ?? 0),
         }),
-        { sent: 0, implemented: 0 },
+        { sent: 0, implemented: 0, rejected: 0 },
     );
     const rate = totals.sent > 0 ? totals.implemented / totals.sent : null;
+    // An API that does not compute the 👎 cut leaves the field out: then the
+    // count is unknown, not zero, and the clause is left out as the web does.
+    const thumbsDownKnown =
+        Array.isArray(weekly) &&
+        weekly.length > 0 &&
+        weekly.every((row) => typeof row.notImplementedThumbsDown === 'number');
     // A failed series sums to zero: say it is unavailable instead.
     cliInfo(
         failed.has('implementationRateWeekly')
             ? 'Suggestions: unavailable'
-            : `Suggestions: ${totals.sent} sent, ${totals.implemented} implemented (${formatPercent(rate)})`,
+            : `Suggestions: ${totals.sent} sent, ${totals.implemented} implemented (${formatPercent(rate)}), ${totals.sent - totals.implemented} not implemented` +
+                  (thumbsDownKnown
+                      ? `, of which ${totals.rejected} with 👎`
+                      : ''),
     );
 
     const ignored = metrics.ignoredCriticals as { count?: number } | null;
@@ -155,6 +236,9 @@ function printKodusReview(
             );
         }
     }
+
+    printCustomAgents(metrics, failed);
+    printTimelineMarkers(metrics, failed);
 
     cliInfo(
         chalk.dim(

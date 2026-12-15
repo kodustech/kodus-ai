@@ -19,8 +19,9 @@ import {
 } from '@libs/organization/domain/team/contracts/team.service.contract';
 import {
     AccessTokenClaims,
-    verifySessionUser,
-} from '@libs/identity/domain/auth/session-user';
+    sessionMatchesUser,
+} from '@libs/identity/domain/auth/session-claims';
+import { statusCanUseApp } from '@libs/identity/domain/user/user-status-access';
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
 
 export interface ValidateCliKeyInput {
@@ -201,19 +202,24 @@ export class ValidateCliKeyUseCase {
                 return buildInvalidPayload('Invalid or expired JWT token');
             }
 
-            const session = verifySessionUser(
-                jwtPayload,
-                await this.authService.validateUser({
-                    email: jwtPayload.email,
-                }),
-            );
-            if (!session.ok || !session.organizationId) {
+            const user = await this.authService.validateUser({
+                email: jwtPayload.email,
+            });
+            // The organization comes from the database, never from the token.
+            const sessionOrganizationId = user?.organization?.uuid;
+            if (
+                !sessionMatchesUser(
+                    jwtPayload,
+                    user,
+                    this.jwtConfig.secret,
+                ) ||
+                !statusCanUseApp(user.status) ||
+                !sessionOrganizationId
+            ) {
                 return buildInvalidPayload(
-                    'User account is inactive or removed',
+                    'This account cannot use this session. Sign in to the app to continue.',
                 );
             }
-            const user = session.user;
-            const sessionOrganizationId = session.organizationId;
 
             // Resolve team: prefer queryTeamId lookup, fall back to first
             // team for the org (CLI compat: CLI sends orgId as teamId).

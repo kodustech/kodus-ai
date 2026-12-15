@@ -695,11 +695,9 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         },
     );
 
-    // Issue #1313 Fase 1b: this execute() override bypasses super.execute
-    // (see class docstring), so the base provider's loopParams-forwarding
-    // pattern for previousDecisions never applies here — this is the ONLY
-    // place that can thread it into the sharded judge.
-    it('forwards input.previousDecisions to judgeKodyRulesSharded (issue #1313)', async () => {
+    // The repeat check at the end of the review owns repeats and reversals
+    // against the whole history; the shards no longer read it.
+    it('does not send prior-round decisions to the sharded judge', async () => {
         const { provider } = makeProvider([{ violations: [] }]);
         const previousDecisions = [
             {
@@ -728,7 +726,7 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         );
         const lastCall =
             mockJudge.mock.calls[mockJudge.mock.calls.length - 1][0];
-        expect(lastCall.previousDecisions).toBe(previousDecisions);
+        expect(lastCall).not.toHaveProperty('previousDecisions');
     });
 
     // #2509: the provider's mechanical-atom filter reads the review unit, not the

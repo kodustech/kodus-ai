@@ -1,6 +1,7 @@
 import { SuggestionService } from './suggestion.service';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
+import { IMPLEMENTATION_CHECK_VERSION } from '@libs/platformData/domain/pullRequests/implementation-status';
 
 const org = { organizationId: 'org-1', teamId: 'team-1' };
 
@@ -14,12 +15,14 @@ const sent = (id: string, relevantFile = 'app/a.rb', extra = {}) => ({
 
 const decidedRecord = (verdict: ImplementationStatus) => ({
     checkedAt: expect.any(String),
+    version: IMPLEMENTATION_CHECK_VERSION,
     outcome: 'decided',
     verdict,
 });
 
 const unmeasuredRecord = (reason: string) => ({
     checkedAt: expect.any(String),
+    version: IMPLEMENTATION_CHECK_VERSION,
     outcome: 'unmeasured',
     reason,
 });
@@ -105,6 +108,40 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         expect(
             aiAnalysisService.checkSuggestionImplementation,
         ).not.toHaveBeenCalled();
+    });
+
+    it('checks a finding delivered inside a single comment like one of its own', async () => {
+        answerAll(ImplementationStatus.IMPLEMENTED);
+
+        await check(
+            [
+                sent('s-in-summary', 'app/a.rb', {
+                    deliveryStatus: DeliveryStatus.SENT_IN_SINGLE_COMMENT,
+                    singleCommentId: 'pr-level-1',
+                }),
+            ],
+            [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@\n-a\n+b' }],
+        );
+
+        expect(writesFor('s-in-summary')).toEqual([
+            [
+                's-in-summary',
+                {
+                    implementationStatus: ImplementationStatus.IMPLEMENTED,
+                    implementationCheck: decidedRecord(
+                        ImplementationStatus.IMPLEMENTED,
+                    ),
+                    updatedAt: expect.any(String),
+                },
+                org,
+                {
+                    implementationStatusNotIn: [
+                        ImplementationStatus.IMPLEMENTED,
+                    ],
+                    returnDocument: false,
+                },
+            ],
+        ]);
     });
 
     it('skips with NO_RELEVANT_CHANGES when no suggested file changed', async () => {
@@ -421,6 +458,87 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         expect(result.unmeasured).toEqual([
             { id: 's-1', reason: 'diff_too_large' },
         ]);
+    });
+
+    it('checks only the hunks near the suggestion when the whole patch is too big (#2964)', async () => {
+        permissionValidationService.resolveTaskSlot.mockResolvedValue({
+            provider: 'openai',
+            model: 'gpt-x',
+            maxInputTokens: 3000,
+        });
+        const far = Array.from({ length: 20 }, (_, i) => {
+            const at = 1000 + i * 200;
+            return `@@ -${at},1 +${at},1 @@\n-${'old '.repeat(60)}\n+${'new '.repeat(60)}`;
+        }).join('\n');
+        const near = '@@ -10,1 +10,1 @@\n-const total = a / b;\n+const total = b ? a / b : 0;';
+
+        await check(
+            [sent('s-1', 'app/a.rb', { relevantLinesStart: 10, relevantLinesEnd: 10 })],
+            [{ filename: 'app/a.rb', patch: `${near}\n${far}` }],
+        );
+
+        const [call] = aiAnalysisService.checkSuggestionImplementation.mock.calls;
+        expect(call[0].file.patch).toBe(near);
+    });
+
+    describe('on a patch cut to the hunks near the suggestion', () => {
+        const cut = () => {
+            permissionValidationService.resolveTaskSlot.mockResolvedValue({
+                provider: 'openai',
+                model: 'gpt-x',
+                maxInputTokens: 3000,
+            });
+            const far = Array.from({ length: 20 }, (_, i) => {
+                const at = 1000 + i * 200;
+                return `@@ -${at},1 +${at},1 @@\n-${'old '.repeat(60)}\n+${'new '.repeat(60)}`;
+            }).join('\n');
+            return check(
+                [sent('s-1', 'app/a.rb', { relevantLinesStart: 10, relevantLinesEnd: 10 })],
+                [
+                    {
+                        filename: 'app/a.rb',
+                        patch: `@@ -10,1 +10,1 @@\n-a / b\n+b ? a / b : 0\n${far}`,
+                    },
+                ],
+            );
+        };
+
+        it('keeps an implemented verdict: the fix is in what the model saw', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            const result = await cut();
+            expect(result.unmeasured).toEqual([]);
+            expect(result.decided).toBe(1);
+        });
+
+        it('leaves not implemented unmeasured: the fix may be in the hunks left out', async () => {
+            answerAll(ImplementationStatus.NOT_IMPLEMENTED);
+            const result = await cut();
+            expect(result.unmeasured).toEqual([
+                { id: 's-1', reason: 'diff_too_large' },
+            ]);
+            expect(result.decided).toBe(0);
+        });
+    });
+
+    it('still records diff_too_large when the hunks near the suggestion do not fit either', async () => {
+        permissionValidationService.resolveTaskSlot.mockResolvedValue({
+            provider: 'openai',
+            model: 'gpt-x',
+            maxInputTokens: 1000,
+        });
+
+        const result = await check(
+            [sent('s-1', 'app/a.rb', { relevantLinesStart: 10, relevantLinesEnd: 10 })],
+            [
+                {
+                    filename: 'app/a.rb',
+                    patch: `@@ -10,1 +10,1 @@\n+${'x'.repeat(10_000)}\n@@ -900,1 +900,1 @@\n+y`,
+                },
+            ],
+        );
+
+        expect(aiAnalysisService.checkSuggestionImplementation).not.toHaveBeenCalled();
+        expect(result.unmeasured).toEqual([{ id: 's-1', reason: 'diff_too_large' }]);
     });
 
     it('counts a dense patch at its real tokens, not at 3 characters a token (#2233)', async () => {

@@ -315,6 +315,7 @@ describe('repository scope — CLI suggestions with a user JWT', () => {
                     role: 'contributor',
                     status: 'active',
                     organizationId: 'org-1',
+                    iat: Math.floor(Date.now() / 1000),
                 }),
             },
             jwtConfig: { secret: 's' },

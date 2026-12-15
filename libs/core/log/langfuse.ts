@@ -1,3 +1,4 @@
+import { getGlobalLogger, LogLevel } from '@langfuse/core';
 import { LangfuseSpanProcessor } from '@langfuse/otel';
 import {
     getActiveTraceId,
@@ -45,11 +46,41 @@ function installBeforeExitFlush(): void {
     });
 }
 
-/** The cached `LangfuseSpanProcessor`, or `null` when tracing is disabled
- *  (env vars unset). Only `registerLangfuseStandalone()` registers it. */
-function createLangfuseSpanProcessor(): LangfuseSpanProcessor | null {
+/**
+ * Caps the Langfuse SDK's console logger at INFO. At DEBUG
+ * (`LANGFUSE_DEBUG=true` or `LANGFUSE_LOG_LEVEL=DEBUG`) its span processor
+ * prints every ended span with all its attributes — the prompt
+ * (`gen_ai.input.messages`) and the model's answer (`gen_ai.output.messages`),
+ * which carry customer repository content — to the process's plain logs. The
+ * spans still go to Langfuse whole; only the console copy is dropped.
+ */
+export function keepSpanContentOutOfLogs(): void {
+    const logger = getGlobalLogger();
+    if (logger.isLevelEnabled(LogLevel.DEBUG)) logger.setLevel(LogLevel.INFO);
+}
+
+/**
+ * Build (and cache) the `LangfuseSpanProcessor` without registering it on a
+ * TracerProvider. The processor must be wired into the global provider by
+ * the caller — either via `Sentry.init({ openTelemetrySpanProcessors })`
+ * when Sentry's OTel setup runs, or via `registerLangfuseStandalone()`
+ * when it doesn't.
+ *
+ * Why split create from register: `@opentelemetry/sdk-trace-base@2.x`
+ * removed `addSpanProcessor` from `BasicTracerProvider`, so processors can
+ * only be passed via constructor `spanProcessors`. And once Sentry calls
+ * `trace.setGlobalTracerProvider(...)`, the OTel ProxyTracerProvider
+ * silently ignores any later `register()` — meaning a NodeTracerProvider
+ * spun up after Sentry never receives spans. This function defers that
+ * choice to the caller, where the order is known.
+ *
+ * Returns `null` when tracing is disabled (env vars unset). Idempotent.
+ */
+export function createLangfuseSpanProcessor(): LangfuseSpanProcessor | null {
     if (spanProcessor) return spanProcessor;
     if (!shouldTrace()) return null;
+
+    keepSpanContentOutOfLogs();
 
     spanProcessor = new LangfuseSpanProcessor({
         environment:
@@ -139,6 +170,9 @@ export interface LangfuseTraceAttributes {
      *  — see `withLangfuseTrace`. */
     metadata?: Record<string, string | undefined>;
     tags?: string[];
+    /** What the run was asked. Langfuse v4 reads a trace's input from its
+     *  root observation, which `withLangfuseTrace` opens. */
+    input?: unknown;
 }
 
 /**
@@ -162,8 +196,13 @@ export function pullRequestSessionId(meta: {
 }
 
 /**
- * Run `fn` with Langfuse trace-level attributes propagated to every span it
- * opens — including the AI SDK spans the agent runner produces downstream.
+ * Run `fn` as one Langfuse trace: trace-level attributes propagated to every
+ * span it opens — including the AI SDK spans the agent runner produces
+ * downstream — under one root observation named `traceName`.
+ *
+ * The root is what Langfuse v4 needs: it has no trace-level input/output and
+ * reads both from the root observation, and without a shared parent every
+ * model call inside `fn` starts a trace of its own.
  *
  * Pass-through no-op when tracing is disabled, so callers wrap unconditionally
  * and pay nothing when Langfuse is off.
@@ -171,11 +210,13 @@ export function pullRequestSessionId(meta: {
 export function withLangfuseTrace<T>(
     attrs: LangfuseTraceAttributes,
     fn: () => Promise<T>,
+    /** What of `fn`'s result the trace records as its output. */
+    output?: (result: T) => unknown,
 ): Promise<T> {
     if (!shouldTrace()) {
         return fn();
     }
-    const { metadata, ...rest } = attrs;
+    const { metadata, input, ...rest } = attrs;
     return propagateAttributes(
         {
             ...rest,
@@ -190,7 +231,21 @@ export function withLangfuseTrace<T>(
                   }
                 : {}),
         },
-        fn,
+        () =>
+            startActiveObservation(attrs.traceName, async (root) => {
+                if (input !== undefined) {
+                    updateObservation(root, attrs.traceName, () => ({
+                        input,
+                    }));
+                }
+                const result = await fn();
+                if (output) {
+                    updateObservation(root, attrs.traceName, () => ({
+                        output: output(result),
+                    }));
+                }
+                return result;
+            }),
     );
 }
 

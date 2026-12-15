@@ -2,6 +2,7 @@ import { IntegrationCategory } from '@libs/core/domain/enums/integration-categor
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
+import { IntegrationRepository } from '../repositories/integration.repository';
 import { IntegrationService } from './integration.service';
 
 const mockLogger = {
@@ -171,6 +172,50 @@ describe('IntegrationService.resolveCodeManagementConnection', () => {
         });
 
         expect(result.integration?.uuid).toBe('gh-b');
+    });
+
+    it('falls back to the name when no listing carries the full name (owner renamed)', async () => {
+        const { service } = makeService(
+            [
+                connection('gh-a', PlatformType.GITHUB),
+                connection('gh-b', PlatformType.GITHUB),
+            ],
+            {
+                'gh-a': [{ id: '1', name: 'api', full_name: 'acme/api' }],
+                'gh-b': [{ id: '2', name: 'shop', full_name: 'old-name/shop' }],
+            },
+        );
+
+        const result = await service.resolveCodeManagementConnection(ORG_TEAM, {
+            repository: {
+                name: 'shop',
+                fullName: 'new-name/shop',
+                fullNameFromOwner: true,
+            },
+        });
+
+        expect(result.integration?.uuid).toBe('gh-b');
+        expect(result.ambiguous).toBe(false);
+    });
+
+    it('keeps a full name the caller sent exact: no listing for it stays unresolved', async () => {
+        const { service } = makeService(
+            [
+                connection('gh-a', PlatformType.GITHUB),
+                connection('gh-b', PlatformType.GITHUB),
+            ],
+            {
+                'gh-a': [{ id: '1', name: 'api', full_name: 'acme/api' }],
+                'gh-b': [{ id: '2', name: 'shop', full_name: 'orgA/shop' }],
+            },
+        );
+
+        const result = await service.resolveCodeManagementConnection(ORG_TEAM, {
+            repository: { name: 'shop', fullName: 'orgB/shop' },
+        });
+
+        expect(result.integration).toBeUndefined();
+        expect(result.ambiguous).toBe(true);
     });
 
     it('narrows candidates by platform before matching the repository', async () => {
@@ -510,5 +555,46 @@ describe('IntegrationService — repeated resolution', () => {
         await service.resolveCodeManagementConnection(ORG_TEAM);
 
         expect(integrationRepository.find).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe('IntegrationService — a failed connection read is not an absence', () => {
+    beforeEach(() => jest.clearAllMocks());
+
+    // The real repository catches the TypeORM error and answers undefined: a
+    // database blip must reach the caller as an error (the broker retries),
+    // not as "this workspace has no Git connection" (the event is dropped).
+    const throughRealRepository = (find: jest.Mock) =>
+        new IntegrationService(
+            new IntegrationRepository({ find } as any),
+            {} as any,
+        );
+
+    it('throws when the read fails, and does not remember the failure', async () => {
+        const find = jest
+            .fn()
+            .mockRejectedValueOnce(new Error('Connection terminated unexpectedly'))
+            .mockResolvedValueOnce([
+                connection('gh-a', PlatformType.GITHUB) as any,
+            ]);
+        const service = throughRealRepository(find);
+        const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+        await expect(
+            service.resolveCodeManagementConnection(ORG_TEAM),
+        ).rejects.toThrow('could not be read');
+        const after = await service.resolveCodeManagementConnection(ORG_TEAM);
+
+        expect(after.integration?.uuid).toBe('gh-a');
+        log.mockRestore();
+    });
+
+    it('still answers no connection when the read succeeds empty', async () => {
+        const service = throughRealRepository(jest.fn().mockResolvedValue([]));
+
+        const result = await service.resolveCodeManagementConnection(ORG_TEAM);
+
+        expect(result.platform).toBeNull();
+        expect(result.ambiguous).toBe(false);
     });
 });

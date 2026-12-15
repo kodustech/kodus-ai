@@ -585,6 +585,9 @@ export class SelfHostedDoctorService {
                             'suggestion.createdAt': {
                                 $gte: since.toISOString(),
                             },
+                            // Counted once, as their single-comment agent's
+                            // PR-level comment (#2964).
+                            'suggestion.singleCommentId': { $exists: false },
                         },
                     },
                     {

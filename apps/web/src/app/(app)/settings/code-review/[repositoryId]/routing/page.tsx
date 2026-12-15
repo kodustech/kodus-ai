@@ -2,11 +2,14 @@
 
 import { Suspense, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { RuntimeRoutingSection } from "@components/runtime/repository-runtime-settings";
 import { Button } from "@components/ui/button";
 import { Card, CardContent, CardHeader } from "@components/ui/card";
 import { Heading } from "@components/ui/heading";
+import { Label } from "@components/ui/label";
 import { Link } from "@components/ui/link";
 import { Page } from "@components/ui/page";
+import { RadioGroup } from "@components/ui/radio-group";
 import {
     Select,
     SelectContent,
@@ -19,8 +22,13 @@ import { toast } from "@components/ui/toaster/use-toast";
 import { getLLMConfigStatus } from "@services/organizationParameters/fetch";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
+import { runtimeKeys } from "@services/runtime/queries";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, LockKeyholeIcon } from "lucide-react";
+import {
+    ArrowUpRight,
+    ChevronRightIcon,
+    LockKeyholeIcon,
+} from "lucide-react";
 import {
     Controller,
     useFormContext,
@@ -29,12 +37,16 @@ import {
 } from "react-hook-form";
 import {
     useCodeReviewModelData,
+    useFeatureFlags,
     useInitialTeamId,
 } from "src/app/(app)/settings/_components/context";
 import { useCodeReviewRouteParams } from "src/app/(app)/settings/_hooks";
+import { isReleasedTo } from "src/core/config/feature-flags";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
+import { cn } from "src/core/utils/components";
 import { unformatConfig } from "src/core/utils/helpers";
 import { PerRepositoryPanel } from "src/features/ee/byok/_components/per-repository-panel";
+import { ProviderAvatar } from "src/features/ee/byok/_components/provider-avatar";
 import {
     hasRoutingProvider,
     routingHref,
@@ -50,10 +62,16 @@ import { getCentralizedPrToastPayload } from "../../_utils/centralized-pr-feedba
 import { reviewSettingsSaveErrorMessage } from "../../_utils/settings-save-conflict";
 import { BYOKModelSelectorSection } from "../general/_components/byok-model-selector";
 import { confirmOffCatalogModelSave } from "../general/_components/confirm-scope-model";
+import { OrganizationModels } from "./_components/organization-models";
 import {
-    OrganizationModels,
-    OtherTaskModels,
-} from "./_components/organization-models";
+    ProofPolicyControl,
+    resolvedRuntimePolicy,
+} from "./_components/proof-policy-control";
+import { RoutingPrPreview } from "./_components/routing-pr-preview";
+import {
+    runtimePolicySummary,
+    type RuntimePolicy,
+} from "./_components/runtime-policy-preview";
 import { useOrganizationRouting } from "./_components/use-organization-routing";
 import {
     modeLabel,
@@ -61,6 +79,16 @@ import {
     useUltraModeInUse,
     type Mode,
 } from "./_components/use-review-routing";
+
+function scrollToModelAnchor(anchor: string) {
+    const element = [
+        ...document.querySelectorAll<HTMLElement>("[data-routing-anchor]"),
+    ].find((node) => node.dataset.routingAnchor === anchor);
+    if (!element) return;
+    const details = element.closest("details");
+    if (details) details.open = true;
+    element.scrollIntoView({ behavior: "smooth", block: "center" });
+}
 
 type ModeField =
     | "reviewMode.value"
@@ -74,6 +102,7 @@ function ModeRow({
     description,
     modelFor,
     routing,
+    linkToModel = false,
 }: {
     label: string;
     name: ModeField;
@@ -83,6 +112,7 @@ function ModeRow({
     modelFor?: (mode: Mode) => string;
     /** The page's routing, with the trio being edited on it. */
     routing: ReturnType<typeof useReviewRouting>;
+    linkToModel?: boolean;
 }) {
     const form = useFormContext<CodeReviewFormType>();
     return (
@@ -94,10 +124,29 @@ function ModeRow({
                 const effective = routing.effectiveMode(
                     field.value ?? fallback,
                 );
+                const resolvedModel = (modelFor ?? routing.modelFor)(effective);
+                const provider = routing.providerFor(effective);
+                const ultraHint = effective === "ultra";
+                const modelAnchor =
+                    effective === "ultra"
+                        ? "ultra"
+                        : effective === "heavy"
+                          ? "task:codeReviewHeavy"
+                          : "task:codeReview";
+                const modelMeta = (
+                    <>
+                        {!ultraHint && <ProviderAvatar provider={provider} />}
+                        <span className="sr-only">Effective model · </span>
+                        <span className="truncate">{resolvedModel}</span>
+                    </>
+                );
                 return (
-                    <div role="group" aria-label={label}>
-                        <div className="grid max-w-3xl grid-cols-1 items-start gap-4 py-5 sm:grid-cols-[12rem_minmax(0,1fr)]">
-                            <div>
+                    <div
+                        role="group"
+                        aria-label={label}
+                        className="px-5 py-3.5 sm:px-6">
+                        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5">
+                            <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
                                     <span className="text-text-primary text-sm font-medium">
                                         {label}
@@ -108,19 +157,20 @@ function ModeRow({
                                     />
                                 </div>
                                 {description && (
-                                    <p className="text-text-secondary mt-1 text-sm leading-6">
+                                    <p className="text-text-tertiary mt-0.5 text-xs leading-5">
                                         {description}
                                     </p>
                                 )}
                             </div>
-                            <div className="min-w-0 space-y-2">
+                            <div className="flex w-full flex-wrap items-center gap-4 sm:w-auto sm:flex-nowrap">
                                 <Select
                                     value={field.value ?? fallback}
                                     onValueChange={field.onChange}
                                     disabled={disabled || field.disabled}>
                                     <SelectTrigger
                                         aria-label={label}
-                                        className="max-w-48">
+                                        size="sm"
+                                        className="min-h-9 w-36 shrink-0 rounded-lg text-[13px] font-medium">
                                         <SelectValue>
                                             {modeLabel(effective)}
                                         </SelectValue>
@@ -154,32 +204,45 @@ function ModeRow({
                                         )}
                                     </SelectContent>
                                 </Select>
-                                <p className="text-text-secondary text-sm break-words">
-                                    {(modelFor ?? routing.modelFor)(effective)}
-                                </p>
-                                {(field.value ?? fallback) === "heavy" &&
-                                    !routing.heavyAllowed && (
-                                        <p className="text-text-secondary text-xs">
-                                            Heavy requires Teams or Enterprise.
-                                            Reviews use Balanced.
-                                        </p>
-                                    )}
-                                {(field.value ?? fallback) === "ultra" &&
-                                    (!routing.ultraEnabled ||
-                                        !routing.ultraAllowed ||
-                                        !routing.ultraSet) && (
-                                        <p className="text-warning text-xs">
-                                            {!routing.ultraEnabled
-                                                ? "Ultra review is not available for this organization yet."
-                                                : !routing.ultraAllowed
-                                                  ? "Ultra requires Teams or Enterprise, or a trial with three of your own models."
-                                                  : "Ultra needs three different models under Models."}{" "}
-                                            Reviews in this mode do not run
-                                            until then.
-                                        </p>
-                                    )}
+                                {linkToModel ? (
+                                    <button
+                                        type="button"
+                                        title={`Change ${modeLabel(effective)} model under Models`}
+                                        onClick={() =>
+                                            scrollToModelAnchor(modelAnchor)
+                                        }
+                                        className="text-text-tertiary hover:text-text-secondary inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-md py-1 text-xs transition-colors sm:w-44">
+                                        {modelMeta}
+                                    </button>
+                                ) : (
+                                    <div
+                                        title={resolvedModel}
+                                        className="text-text-tertiary inline-flex min-w-0 items-center gap-2 py-1 text-xs sm:w-44">
+                                        {modelMeta}
+                                    </div>
+                                )}
                             </div>
                         </div>
+                        {(field.value ?? fallback) === "heavy" &&
+                            !routing.heavyAllowed && (
+                                <p className="text-text-secondary mt-2 text-xs">
+                                    Heavy requires Teams or Enterprise. Reviews
+                                    use Balanced.
+                                </p>
+                            )}
+                        {(field.value ?? fallback) === "ultra" &&
+                            (!routing.ultraEnabled ||
+                                !routing.ultraAllowed ||
+                                !routing.ultraSet) && (
+                                <p className="text-warning mt-2 text-xs">
+                                    {!routing.ultraEnabled
+                                        ? "Ultra review is not available for this organization yet."
+                                        : !routing.ultraAllowed
+                                          ? "Ultra requires Teams or Enterprise, or a trial with three of your own models."
+                                          : "Ultra needs three different models under Models."}{" "}
+                                    Reviews in this mode do not run until then.
+                                </p>
+                            )}
                     </div>
                 );
             }}
@@ -196,10 +259,27 @@ function RoutingSettings() {
     const queryClient = useQueryClient();
     const [saving, setSaving] = useState(false);
     const form = useFormContext<CodeReviewFormType>();
-    const [scopePin, legacyPin] = useWatch({
+    const [
+        scopePin,
+        legacyPin,
+        watchedRuntimeMode,
+        watchedRuntimeEnabled,
+        watchedRuntimeFallback,
+    ] = useWatch({
         control: form.control,
-        name: ["byokModelId.value", "byokModel.value"],
+        name: [
+            "byokModelId.value",
+            "byokModel.value",
+            "runtimePolicy.mode.value",
+            "runtimeEnabled.value",
+            "runtimePolicy.riskUnavailable.value",
+        ],
     });
+    const currentRuntimePolicy = resolvedRuntimePolicy(
+        watchedRuntimeMode as RuntimePolicy | undefined,
+        watchedRuntimeEnabled as boolean | undefined,
+        watchedRuntimeFallback as "off" | "manual" | undefined,
+    );
     const { dirtyFields, isSubmitting, isValid } = useFormState({
         control: form.control,
     });
@@ -224,6 +304,14 @@ function RoutingSettings() {
     );
     const canEditModels = canCreateModels && canReadModels;
     const globalScope = repositoryId === "global" && !directoryId;
+    // Runtime routing is owned by a repository. Folders use the same policy.
+    const runtimeReleased = isReleasedTo("kodyRuntime", useFeatureFlags());
+    const canReadRuntime = usePermission(
+        Action.Read,
+        ResourceType.CodeReviewSettings,
+        repositoryId,
+    );
+    const showRuntime = runtimeReleased && canReadRuntime && !directoryId;
     const ultraInUse = useUltraModeInUse();
     const organization = useOrganizationRouting({
         ultraInUse,
@@ -262,22 +350,30 @@ function RoutingSettings() {
         window.addEventListener("hashchange", scrollToAnchor);
         return () => window.removeEventListener("hashchange", scrollToAnchor);
     }, [organization.ready]);
-    const reviewDirty = !!(
+    const reviewRoutingDirty = !!(
         dirtyFields.reviewMode ||
         dirtyFields.riskReviewRouting ||
         dirtyFields.byokModelId ||
         dirtyFields.byokModel
     );
+    const runtimeDirty = !!(
+        dirtyFields.runtimeEnabled || dirtyFields.runtimePolicy
+    );
+    const reviewDirty = reviewRoutingDirty || runtimeDirty;
+    const runtimeOnlyChange =
+        runtimeDirty && !reviewRoutingDirty && !organization.dirty;
     const anyDirty = reviewDirty || organization.dirty;
     const reset = () => {
         form.resetField("reviewMode");
+        form.resetField("runtimeEnabled.value");
+        form.resetField("runtimePolicy");
         form.resetField("riskReviewRouting");
         form.resetField("byokModelId");
         form.resetField("byokModel");
         organization.reset();
     };
     const refreshStatus = () =>
-        queryClient.query({
+        queryClient.fetchQuery({
             queryKey: routingStatusQueryKey(teamId),
             queryFn: getLLMConfigStatus,
             staleTime: 0,
@@ -295,7 +391,58 @@ function RoutingSettings() {
         let providerDisconnected = false;
         let reviewSavedFirst = false;
         setSaving(true);
+        const saveReview = async () => {
+            if (!reviewDirty) return;
+            const result = await saveSettings(data, {
+                prepare: (current) => {
+                    const config = unformatConfig(current);
+                    return {
+                        savedFormData: current,
+                        codeReviewConfig: {
+                            ...(reviewRoutingDirty && {
+                                reviewMode: config.reviewMode ?? "balanced",
+                                riskReviewRouting: config.riskReviewRouting,
+                                ...(dirtyFields.byokModelId
+                                    ? { byokModelId: config.byokModelId }
+                                    : {}),
+                            }),
+                            ...(runtimeDirty && {
+                                runtimeEnabled:
+                                    config.runtimePolicy?.mode !== undefined
+                                        ? config.runtimePolicy.mode !== "off"
+                                        : config.runtimeEnabled,
+                                ...(config.runtimePolicy && {
+                                    runtimePolicy: config.runtimePolicy,
+                                }),
+                            }),
+                        },
+                    };
+                },
+            });
+            if (runtimeDirty && !result.centralizedPr) {
+                await queryClient.invalidateQueries({
+                    queryKey: runtimeKeys.all,
+                });
+            }
+            return result;
+        };
         try {
+            if (runtimeOnlyChange) {
+                if (!canEdit)
+                    throw new RoutingSettingsError(
+                        "You cannot edit review settings.",
+                    );
+                const result = await saveReview();
+                toast(
+                    result?.centralizedPr
+                        ? getCentralizedPrToastPayload(
+                              result.centralizedPr,
+                              "Routing change proposed.",
+                          )
+                        : { description: "Settings saved", variant: "success" },
+                );
+                return;
+            }
             const freshStatus = await refreshStatus();
             if (!hasRoutingProvider(freshStatus)) {
                 toast({
@@ -329,26 +476,6 @@ function RoutingSettings() {
             const modeFirst =
                 !!(dirtyFields.reviewMode || dirtyFields.riskReviewRouting) &&
                 organization.breaksUltraTrio;
-            const saveReview = () =>
-                reviewDirty
-                    ? saveSettings(data, {
-                          prepare: (current) => {
-                              const config = unformatConfig(current);
-                              return {
-                                  savedFormData: current,
-                                  codeReviewConfig: {
-                                      reviewMode:
-                                          config.reviewMode ?? "balanced",
-                                      riskReviewRouting:
-                                          config.riskReviewRouting,
-                                      ...(dirtyFields.byokModelId
-                                          ? { byokModelId: config.byokModelId }
-                                          : {}),
-                                  },
-                              };
-                          },
-                      })
-                    : Promise.resolve(undefined);
             let result = modeFirst ? await saveReview() : undefined;
             if (modeFirst) reviewSavedFirst = true;
             if (modeFirst && result?.centralizedPr) {
@@ -431,6 +558,7 @@ function RoutingSettings() {
     };
     const submit = () =>
         reviewDirty ? form.handleSubmit(save)() : save(form.getValues());
+
     if (
         (!llmConfigStatus && isCheckingProvider) ||
         (!llmConfigStatus && !providerStatusError)
@@ -456,6 +584,15 @@ function RoutingSettings() {
                             Choose how Kody reviews each PR.
                         </Page.Description>
                     </Page.TitleContainer>
+                    {showRuntime && (
+                        <Page.SaveActions
+                            isDirty={runtimeOnlyChange}
+                            isSaving={saving || isSubmitting}
+                            canSave={canEdit && isValid}
+                            onSave={submit}
+                            onReset={reset}
+                        />
+                    )}
                 </Page.Header>
                 <Page.Content>
                     <Card color="lv1">
@@ -552,8 +689,219 @@ function RoutingSettings() {
                     onReset={reset}
                 />
             </Page.Header>
-            <Page.Content className="gap-6">
+            <Page.Content className="gap-7">
                 <CentralizedConfigReadOnlyAlert />
+                <section className="flex flex-col gap-4">
+                    <div className="flex flex-col gap-0.5">
+                        <h2 className="text-text-tertiary text-xs font-semibold tracking-wider uppercase">
+                            Pull request behavior
+                        </h2>
+                        <p className="text-text-secondary text-xs">
+                            Decides which review depth runs when a PR opens.
+                        </p>
+                    </div>
+                    <Card
+                        color="lv1"
+                        role="region"
+                        aria-label="Review mode"
+                        className="border-card-lv3/60 scroll-mt-64 border md:scroll-mt-32">
+                        <CardHeader className="border-card-lv3/45 flex-row flex-wrap items-start justify-between gap-4 border-b px-5 py-4 sm:px-6">
+                            <div className="flex flex-col gap-0.5">
+                                <Heading variant="h3">Review mode</Heading>
+                                <p className="text-text-secondary text-sm">
+                                    {routing.active
+                                        ? "Choose review depth for each risk result."
+                                        : "One mode applies to all PRs."}
+                                </p>
+                            </div>
+                            <Link
+                                href={riskHref}
+                                noHoverUnderline
+                                className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors">
+                                <span
+                                    aria-hidden
+                                    className={cn(
+                                        "size-2 rounded-full",
+                                        routing.active
+                                            ? "bg-success"
+                                            : "bg-text-tertiary",
+                                    )}
+                                />
+                                Risk assessment:{" "}
+                                {routing.active ? "On" : "Off"}
+                                <ArrowUpRight className="size-3.5" />
+                            </Link>
+                        </CardHeader>
+                        <CardContent className="p-0">
+                            <div className="divide-card-lv3/45 divide-y">
+                                {routing.active ? (
+                                    <>
+                                        <ModeRow
+                                            routing={routing}
+                                            label="No risk found"
+                                            name="riskReviewRouting.noRisk.value"
+                                            fallback="balanced"
+                                            linkToModel={
+                                                globalScope && canReadModels
+                                            }
+                                            disabled={
+                                                !canEdit ||
+                                                !!isCheckingProvider ||
+                                                saving
+                                            }
+                                            modelFor={routing.modelFor}
+                                        />
+                                        <ModeRow
+                                            routing={routing}
+                                            label="Risk found"
+                                            name="riskReviewRouting.riskFound.value"
+                                            fallback="heavy"
+                                            linkToModel={
+                                                globalScope && canReadModels
+                                            }
+                                            disabled={
+                                                !canEdit ||
+                                                !!isCheckingProvider ||
+                                                saving
+                                            }
+                                            modelFor={routing.modelFor}
+                                        />
+                                    </>
+                                ) : (
+                                    <ModeRow
+                                        routing={routing}
+                                        label="All PRs"
+                                        name="reviewMode.value"
+                                        fallback="balanced"
+                                        linkToModel={
+                                            globalScope && canReadModels
+                                        }
+                                        disabled={
+                                            !canEdit ||
+                                            !!isCheckingProvider ||
+                                            saving
+                                        }
+                                        modelFor={routing.modelFor}
+                                    />
+                                )}
+                            </div>
+                            {/* A route stored on Ultra with risk assessment off
+                                still counts (the API refuses clearing the trio
+                                over it), so it shows here and can be changed. */}
+                            {!routing.active && routing.ultraRouteSaved && (
+                                <div className="border-card-lv3/45 divide-card-lv3/45 divide-y border-t">
+                                    <ModeRow
+                                        routing={routing}
+                                        label="No risk found"
+                                        description="Runs when risk assessment is on."
+                                        name="riskReviewRouting.noRisk.value"
+                                        fallback="balanced"
+                                        linkToModel={
+                                            globalScope && canReadModels
+                                        }
+                                        disabled={
+                                            !canEdit ||
+                                            !!isCheckingProvider ||
+                                            saving
+                                        }
+                                        modelFor={routing.modelFor}
+                                    />
+                                    <ModeRow
+                                        routing={routing}
+                                        label="Risk found"
+                                        description="Runs when risk assessment is on."
+                                        name="riskReviewRouting.riskFound.value"
+                                        fallback="heavy"
+                                        linkToModel={
+                                            globalScope && canReadModels
+                                        }
+                                        disabled={
+                                            !canEdit ||
+                                            !!isCheckingProvider ||
+                                            saving
+                                        }
+                                        modelFor={routing.modelFor}
+                                    />
+                                </div>
+                            )}
+                            {routing.active && (
+                                <div className="border-card-lv3/45 border-t">
+                                    <ModeRow
+                                        routing={routing}
+                                        label="Risk assessment unavailable"
+                                        description="Automatic approval stays blocked."
+                                        name="reviewMode.value"
+                                        fallback="balanced"
+                                        linkToModel={
+                                            globalScope && canReadModels
+                                        }
+                                        disabled={
+                                            !canEdit ||
+                                            !!isCheckingProvider ||
+                                            saving
+                                        }
+                                        modelFor={routing.modelFor}
+                                    />
+                                </div>
+                            )}
+                            <details className="group border-card-lv3/45 border-t">
+                                <summary className="hover:bg-card-lv2/30 focus-visible:bg-card-lv2/50 focus-visible:ring-primary-light/40 flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm outline-none transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-inset sm:px-6 [&::-webkit-details-marker]:hidden">
+                                    <span className="flex items-center gap-2">
+                                        <ChevronRightIcon
+                                            aria-hidden
+                                            className="text-text-tertiary size-4 shrink-0 transition-transform group-open:rotate-90"
+                                        />
+                                        <span className="text-text-secondary font-medium">
+                                            Manual commands
+                                        </span>
+                                    </span>
+                                    <span className="flex items-center gap-1.5 font-mono text-[11px]">
+                                        <code className="border-card-lv3/50 bg-card-lv2 text-text-secondary rounded-md border px-1.5 py-0.5">
+                                            --balanced
+                                        </code>
+                                        <code className="border-card-lv3/50 bg-card-lv2 text-text-secondary rounded-md border px-1.5 py-0.5">
+                                            --heavy
+                                        </code>
+                                        {routing.ultraEnabled && (
+                                            <code className="border-card-lv3/50 bg-card-lv2 text-text-secondary rounded-md border px-1.5 py-0.5">
+                                                --ultra
+                                            </code>
+                                        )}
+                                    </span>
+                                </summary>
+                                <div className="bg-background/35 border-card-lv3/35 border-t px-5 py-3.5 sm:px-6">
+                                    <p className="text-text-secondary text-sm leading-6">
+                                        {routing.ultraEnabled ? (
+                                            <>
+                                                An explicit <code>--heavy</code>
+                                                , <code>--balanced</code> or{" "}
+                                                <code>--ultra</code> command
+                                                takes priority.
+                                            </>
+                                        ) : (
+                                            <>
+                                                An explicit <code>--heavy</code>{" "}
+                                                or <code>--balanced</code>{" "}
+                                                command takes priority.
+                                            </>
+                                        )}
+                                    </p>
+                                </div>
+                            </details>
+                        </CardContent>
+                    </Card>
+                </section>
+                <section className="flex flex-col gap-4">
+                    <div className="flex flex-col gap-0.5">
+                        <h2 className="text-text-tertiary text-xs font-semibold tracking-wider uppercase">
+                            AI models
+                        </h2>
+                        <p className="text-text-secondary text-xs">
+                            {globalScope
+                                ? "Organization-wide models that power the review modes above."
+                                : "Inherited from Global. Override a single review model for this scope below."}
+                        </p>
+                    </div>
                 {globalScope && canReadModels ? (
                     <OrganizationModels
                         controller={organization}
@@ -565,205 +913,119 @@ function RoutingSettings() {
                     <Card
                         color="lv1"
                         role="region"
-                        aria-label="Organization models">
-                        <CardHeader className="flex-row flex-wrap items-center justify-between gap-4">
-                            <Heading variant="h3">Organization models</Heading>
+                        aria-label="Models"
+                        className="border-card-lv3/60 border">
+                        <CardHeader className="border-card-lv3/45 flex-row flex-wrap items-start justify-between gap-4 border-b px-5 py-4 sm:px-6">
+                            <div className="flex flex-col gap-0.5">
+                                <Heading variant="h3">Models</Heading>
+                                {!globalScope && (
+                                    <p className="text-text-secondary text-sm">
+                                        Configured at the organization level and
+                                        inherited by this repository.
+                                    </p>
+                                )}
+                            </div>
                             {!globalScope && (
                                 <Link
                                     href={routingHref()}
-                                    className="text-text-secondary inline-flex items-center gap-1 text-sm">
-                                    View organization routing{" "}
+                                    noHoverUnderline
+                                    className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors">
+                                    View organization routing
                                     <ArrowUpRight className="size-3.5" />
                                 </Link>
                             )}
                         </CardHeader>
-                        <CardContent>
-                            <dl className="divide-card-lv3 divide-y text-sm">
+                        <CardContent className="p-0">
+                            <dl className="divide-card-lv3/45 divide-y text-sm">
                                 {[
                                     {
                                         label: "Default model",
                                         value: routing.defaultModel,
+                                        provider: routing.defaultProvider,
                                     },
                                     {
                                         label: "Fallback model",
                                         value: routing.fallbackModel,
+                                        provider: routing.fallbackProvider,
                                     },
+                                    {
+                                        label: "Balanced review",
+                                        value: routing.modelFor("balanced"),
+                                        provider:
+                                            routing.providerFor("balanced"),
+                                    },
+                                    ...(routing.heavyAllowed
+                                        ? [
+                                              {
+                                                  label: "Heavy review",
+                                                  value: routing.modelFor(
+                                                      "heavy",
+                                                  ),
+                                                  provider:
+                                                      routing.providerFor(
+                                                          "heavy",
+                                                      ),
+                                              },
+                                          ]
+                                        : []),
                                     ...(routing.active
                                         ? [
                                               {
                                                   label: "Risk assessment",
-                                                  value: routing.riskModelInherited
-                                                      ? "Uses default model"
-                                                      : routing.riskModel,
+                                                  value: routing.riskModel,
+                                                  provider:
+                                                      routing.riskProvider,
                                               },
                                           ]
                                         : []),
-                                ].map((model) => (
-                                    <div
-                                        key={model.label}
-                                        className="grid grid-cols-1 gap-2 py-3 sm:grid-cols-[12rem_minmax(0,1fr)] sm:items-center">
-                                        <dt className="text-text-secondary">
-                                            {model.label}
-                                        </dt>
-                                        <dd className="text-text-primary min-w-0 font-medium break-words">
-                                            {model.value}
-                                        </dd>
-                                    </div>
-                                ))}
+                                ].map((model) => {
+                                    const usesRepoOverride =
+                                        (model.label === "Balanced review" ||
+                                            model.label === "Heavy review") &&
+                                        !!(scopePin || legacyPin);
+                                    return (
+                                        <div
+                                            key={model.label}
+                                            className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-3 sm:px-6">
+                                            <dt className="text-text-secondary">
+                                                {model.label}
+                                            </dt>
+                                            <div className="flex flex-wrap items-center gap-2.5">
+                                                {!globalScope && (
+                                                    <dd
+                                                        className={
+                                                            usesRepoOverride
+                                                                ? "border-primary-light/35 bg-primary-light/12 text-primary-light rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                                                                : "bg-card-lv2/70 text-text-tertiary rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                                        }>
+                                                        {usesRepoOverride
+                                                            ? "Uses the review model override"
+                                                            : "Inherited from Global"}
+                                                    </dd>
+                                                )}
+                                                <dd className="border-card-lv3/45 bg-card-lv2/60 text-text-primary inline-flex min-h-8 items-center gap-2 rounded-lg border px-2.5 text-xs font-medium sm:w-56">
+                                                    {model.provider && (
+                                                        <ProviderAvatar
+                                                            provider={
+                                                                model.provider
+                                                            }
+                                                        />
+                                                    )}
+                                                    <span className="truncate">
+                                                        {model.value}
+                                                    </span>
+                                                </dd>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
                             </dl>
                         </CardContent>
                     </Card>
                 )}
-                <Card
-                    color="lv1"
-                    role="region"
-                    aria-label="Review mode"
-                    className="scroll-mt-64 md:scroll-mt-32">
-                    <CardHeader>
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex items-center gap-2">
-                                <Heading variant="h3">Review mode</Heading>
-                            </div>
-                            <Link
-                                href={riskHref}
-                                className="text-text-secondary inline-flex items-center gap-1 text-sm">
-                                Risk assessment: {routing.active ? "On" : "Off"}{" "}
-                                <ArrowUpRight className="size-3.5" />
-                            </Link>
-                        </div>
-                        <p className="text-text-secondary mt-2 text-sm leading-6">
-                            {routing.active
-                                ? "Review mode follows the risk result."
-                                : "One mode applies to all PRs."}
-                        </p>
-                    </CardHeader>
-                    <CardContent>
-                        <div className="divide-card-lv3 mt-2 divide-y">
-                            {routing.active ? (
-                                <>
-                                    <ModeRow
-                                        routing={routing}
-                                        label="No risk found"
-                                        name="riskReviewRouting.noRisk.value"
-                                        fallback="balanced"
-                                        disabled={
-                                            !canEdit ||
-                                            !!isCheckingProvider ||
-                                            saving
-                                        }
-                                        modelFor={routing.modelFor}
-                                    />
-                                    <ModeRow
-                                        routing={routing}
-                                        label="Risk found"
-                                        name="riskReviewRouting.riskFound.value"
-                                        fallback="heavy"
-                                        disabled={
-                                            !canEdit ||
-                                            !!isCheckingProvider ||
-                                            saving
-                                        }
-                                        modelFor={routing.modelFor}
-                                    />
-                                </>
-                            ) : (
-                                <ModeRow
-                                    routing={routing}
-                                    label="All PRs"
-                                    name="reviewMode.value"
-                                    fallback="balanced"
-                                    disabled={
-                                        !canEdit ||
-                                        !!isCheckingProvider ||
-                                        saving
-                                    }
-                                    modelFor={routing.modelFor}
-                                />
-                            )}
-                        </div>
-                        {/* A route stored on Ultra with risk assessment off
-                            still counts (the API refuses clearing the trio
-                            over it), so it shows here and can be changed. */}
-                        {!routing.active && routing.ultraRouteSaved && (
-                            <div className="border-card-lv3 divide-card-lv3 divide-y border-t">
-                                <ModeRow
-                                    routing={routing}
-                                    label="No risk found"
-                                    description="Runs when risk assessment is on."
-                                    name="riskReviewRouting.noRisk.value"
-                                    fallback="balanced"
-                                    disabled={
-                                        !canEdit ||
-                                        !!isCheckingProvider ||
-                                        saving
-                                    }
-                                    modelFor={routing.modelFor}
-                                />
-                                <ModeRow
-                                    routing={routing}
-                                    label="Risk found"
-                                    description="Runs when risk assessment is on."
-                                    name="riskReviewRouting.riskFound.value"
-                                    fallback="heavy"
-                                    disabled={
-                                        !canEdit ||
-                                        !!isCheckingProvider ||
-                                        saving
-                                    }
-                                    modelFor={routing.modelFor}
-                                />
-                            </div>
-                        )}
-                        {routing.active && (
-                            <div className="border-card-lv3 border-t">
-                                <ModeRow
-                                    routing={routing}
-                                    label="Risk assessment unavailable"
-                                    description="Uses the default review mode. Automatic approval stays blocked."
-                                    name="reviewMode.value"
-                                    fallback="balanced"
-                                    disabled={
-                                        !canEdit ||
-                                        !!isCheckingProvider ||
-                                        saving
-                                    }
-                                    modelFor={routing.modelFor}
-                                />
-                            </div>
-                        )}
-                        <details className="border-card-lv3 border-t pt-4 text-sm">
-                            <summary className="text-text-secondary cursor-pointer">
-                                Manual commands
-                            </summary>
-                            <p className="text-text-secondary mt-3 leading-6">
-                                {routing.ultraEnabled ? (
-                                    <>
-                                        An explicit <code>--heavy</code>,{" "}
-                                        <code>--balanced</code> or{" "}
-                                        <code>--ultra</code> command takes
-                                        priority.
-                                    </>
-                                ) : (
-                                    <>
-                                        An explicit <code>--heavy</code> or{" "}
-                                        <code>--balanced</code> command takes
-                                        priority.
-                                    </>
-                                )}
-                            </p>
-                        </details>
-                    </CardContent>
-                </Card>
                 {(!globalScope || scopePin || legacyPin) && (
                     <BYOKModelSelectorSection
                         disabled={!!isCheckingProvider || saving}
-                    />
-                )}
-                {globalScope && canReadModels && (
-                    <OtherTaskModels
-                        controller={organization}
-                        heavyAllowed={routing.heavyAllowed}
-                        canEdit={canEditModels}
                     />
                 )}
                 {globalScope && canReadModels && organization.ready && (
@@ -778,6 +1040,7 @@ function RoutingSettings() {
                         )}
                     />
                 )}
+                </section>
             </Page.Content>
         </Page.Root>
     );

@@ -19,23 +19,19 @@ describe('ExternalStep', () => {
     it('erases the organization from every processor, with its users, and reports what each kept', async () => {
         const posthog = {
             processor: 'posthog',
-            eraseOrganization: jest
-                .fn()
-                .mockResolvedValue({
-                    processor: 'posthog',
-                    status: 'not_configured',
-                    count: 0,
-                }),
+            eraseOrganization: jest.fn().mockResolvedValue({
+                processor: 'posthog',
+                status: 'not_configured',
+                count: 0,
+            }),
         };
         const langfuse = {
             processor: 'langfuse',
-            eraseOrganization: jest
-                .fn()
-                .mockResolvedValue({
-                    processor: 'langfuse',
-                    status: 'purged',
-                    count: 12,
-                }),
+            eraseOrganization: jest.fn().mockResolvedValue({
+                processor: 'langfuse',
+                status: 'purged',
+                count: 12,
+            }),
         };
         const context = ctx();
 
@@ -62,13 +58,11 @@ describe('ExternalStep', () => {
         };
         const ok = {
             processor: 'resend',
-            eraseOrganization: jest
-                .fn()
-                .mockResolvedValue({
-                    processor: 'resend',
-                    status: 'purged',
-                    count: 1,
-                }),
+            eraseOrganization: jest.fn().mockResolvedValue({
+                processor: 'resend',
+                status: 'purged',
+                count: 1,
+            }),
         };
 
         await expect(make([failing, ok]).run(ctx())).rejects.toThrow(

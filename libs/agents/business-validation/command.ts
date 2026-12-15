@@ -47,7 +47,12 @@ export function replyFor(
     }
     const verdict =
         outcome.kind === 'validated'
-            ? `${outcome.checks.map((c) => c.task.id).join(', ')} ${verdictWords(outcome)}`
+            ? `${outcome.checks.map((c) => c.task.id).join(', ')} ${verdictWords(outcome)}${
+                  // As the comment's headline says it (#2724).
+                  outcome.checks.some((c) => c.task.unreadDocuments?.length)
+                      ? ' · coverage incomplete'
+                      : ''
+              }`
             : undefined;
     if (comment === 'none') {
         return outcome.kind === 'validated'

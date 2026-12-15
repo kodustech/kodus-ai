@@ -179,6 +179,8 @@ export interface SecurityScanRecord {
     mode?: SecurityScanMode;
     /** The schedule that started it, when a schedule did. */
     scheduleId?: string;
+    includeLinkedRepositories?: boolean;
+    contractReport?: import('./rabbit-contract').RabbitContractReport;
     requestedBy?: { userId?: string; email?: string };
     error?: string;
     startedAt?: string;
