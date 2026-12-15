@@ -1,0 +1,59 @@
+---
+title: "Deep Scan (Alpha)"
+description: "Enable repository security scans on a self-hosted Kodus installation."
+icon: "shield"
+---
+
+<Warning>
+  **ALPHA:** Deep Scan is experimental. Review findings before acting on them.
+  The opt-in opens alpha features on this installation, not just Deep Scan.
+</Warning>
+
+Deep Scan reads a connected repository's default branch and puts findings in Kody Issues. It is available on every plan during the alpha; no Enterprise license is required. You need a connected Git repository and an **AI providers** model using your own API key (BYOK). Route **Deep scan** to that model, or let it use your organization's default BYOK model. The Kodus provider cannot run scans.
+
+Use Kodus **2.2.15 or later** for the API, web and worker images. The installer must include [kodus-installer#100](https://github.com/kodustech/kodus-installer/pull/100). The `security-scan` worker is a separate process using the regular `kodus-ai-worker` image with `WORKER_ROLE=security-scan`; keep the existing `worker` running for code reviews. Allow 4 GB of memory for the scan worker. With Helm, its writable `/tmp` defaults to 10 GiB for repository clones.
+
+## Docker Compose and Coolify
+
+From an updated `kodus-installer` checkout, put these values in `.env` (or Coolify's environment variables):
+
+```env
+IMAGE_TAG=2.2.15
+ALPHA_FEATURES=true
+```
+
+Apply the new image and flag to the API and web, then start the optional worker. From the installer root:
+
+```bash
+docker compose up -d --no-deps --pull always --force-recreate api kodus-web worker
+docker compose --profile security-scan up -d --no-deps --pull always worker-security-scan
+docker compose --profile security-scan ps worker-security-scan
+docker compose --profile security-scan logs --tail=100 worker-security-scan
+```
+
+`--no-deps` prevents Compose from starting bundled PostgreSQL, MongoDB or RabbitMQ when your installation uses external services. The scan worker has `mem_limit: 4g`; ensure the host has enough memory for it **and** the review worker. In Coolify, use `coolify/docker-compose.yml`, set `COMPOSE_PROFILES=security-scan`, and redeploy the API, web and worker services after changing the variables. Confirm `worker-security-scan` appears in the deployed services. [Coolify setup](https://github.com/kodustech/kodus-installer/blob/main/coolify/README.md) covers its Compose resource.
+
+## Helm
+
+The installer chart with `worker-security-scan` is on installer `main`. Chart 0.4.2 does not contain this service; until chart 0.5.0 is published, use an installer checkout containing #100 and the values file from your existing release:
+
+```bash
+cd kodus-installer/charts/kodus
+helm dependency build
+helm upgrade <release> . -n <namespace> -f <your-values.yaml> \
+  --set imageTag=2.2.15 \
+  --set-string global.config.ALPHA_FEATURES=true \
+  --set services.worker-security-scan.enabled=true
+kubectl -n <namespace> rollout status deployment/<release>-worker-security-scan
+kubectl -n <namespace> logs deployment/<release>-worker-security-scan --tail=100
+```
+
+Keep your existing secrets and datastore values in `<your-values.yaml>`. Check any `services.<name>.image.tag` or digest overrides: they take precedence over `imageTag` and must also point to compatible 2.2.15 or later images. The scan Deployment has one replica by default, a 4 GiB memory limit and a 10 GiB writable `/tmp`; it does not use the worker HPA. See [Kubernetes deployment](/en/how_to_deploy/deploy_kodus/kubernetes) for chart upgrades.
+
+## Run and check a scan
+
+Open **Deep scan** in the sidebar, select a connected repository and start a scan. Check its status and findings there or in **Kody Issues**. The worker's internal `/health` endpoint listens on port 3334 and checks its scan queue; `docker compose ps`, pod readiness and the worker logs are the quickest operator checks. The scan start endpoint returns **503** when no scan worker consumes the queue. Check that the service is running, healthy and connected to RabbitMQ, and that its image and `WORKER_ROLE=security-scan` match the configuration above.
+
+The default local sandbox can **read** the repository without an E2B account. It cannot run reproduction tests: that path needs the sandbox's root channel, which local mode does not provide. For isolated reproduction tests, configure `API_E2B_KEY` and `SANDBOX_PROVIDER=e2b` on the worker, then recreate it. E2B is a paid third-party service. See [Sandbox configuration](/en/how_to_deploy/deploy_kodus/sandbox).
+
+To turn Deep Scan off, remove `ALPHA_FEATURES=true` from the API and web configuration and recreate those services. Stop the optional worker with `docker compose --profile security-scan stop worker-security-scan`, or set `services.worker-security-scan.enabled=false` on the next Helm upgrade. Existing findings remain in Kody Issues.

@@ -33,6 +33,7 @@ graph LR
 | `webhooks` | `kodus-ai-webhook` | 3332 | Receives events from GitHub, GitLab, Bitbucket, Azure Repos and Forgejo and enqueues a job for each. |
 | `kodus-mcp-manager` | `kodus-mcp-manager` | 3101 | Optional. Brokers MCP plugins. See [MCP Manager](/en/how_to_deploy/deploy_kodus/mcp_manager). |
 | `worker-analytics` | `kodus-ai-worker` | 3334 (health, internal) | Optional, Enterprise. Same image as `worker` with `WORKER_ROLE=analytics`. See [Analytics Worker](/en/how_to_deploy/deploy_kodus/analytics_worker). |
+| `worker-security-scan` | `kodus-ai-worker` | 3334 (health, internal) | Optional, alpha. Runs repository Deep Scans with `WORKER_ROLE=security-scan`. See [Deep Scan (Alpha)](/en/how_to_deploy/deploy_kodus/deep_scan). |
 
 Images are published as `ghcr.io/kodustech/<image>`. The five application images share one version tag per release; the RabbitMQ image (`kodus-rabbitmq`) has its own.
 
