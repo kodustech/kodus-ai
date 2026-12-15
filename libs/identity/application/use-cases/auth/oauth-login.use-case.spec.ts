@@ -289,12 +289,19 @@ describe('OAuthLoginUseCase — provider token gating', () => {
                     email: 'known@example.com',
                     emailVerified: true,
                 });
-                authService.validateUser.mockResolvedValue({
-                    uuid: 'u1',
-                    status,
-                    organization: { uuid: 'o1' },
-                    emailVerifiedAt: null,
-                });
+                authService.validateUser
+                    .mockResolvedValueOnce({
+                        uuid: 'u1',
+                        status,
+                        organization: { uuid: 'o1' },
+                        emailVerifiedAt: null,
+                    })
+                    .mockResolvedValueOnce({
+                        uuid: 'u1',
+                        status: signedInAs,
+                        organization: { uuid: 'o1' },
+                        emailVerifiedAt: new Date(),
+                    });
                 loginOk(authService);
 
                 await useCase.execute(
@@ -319,6 +326,55 @@ describe('OAuthLoginUseCase — provider token gating', () => {
                 );
             },
         );
+
+        it('signs in with the stored account, not a copy of the entity, after recording the proof', async () => {
+            // The account comes back as an entity: its fields are getters
+            // over private state, which a spread does not copy.
+            class StoredUser {
+                constructor(
+                    private readonly _uuid: string,
+                    private readonly _status: STATUS,
+                    private readonly _verifiedAt: Date | null,
+                ) {}
+                get uuid() {
+                    return this._uuid;
+                }
+                get status() {
+                    return this._status;
+                }
+                get organization() {
+                    return { uuid: 'o1' };
+                }
+                get emailVerifiedAt() {
+                    return this._verifiedAt;
+                }
+            }
+            const { useCase, authService } = makeDeps();
+            authService.verifyOAuthProviderEmail.mockResolvedValue({
+                email: 'known@example.com',
+                emailVerified: true,
+            });
+            const proven = new StoredUser('u1', STATUS.ACTIVE, new Date());
+            authService.validateUser
+                .mockResolvedValueOnce(
+                    new StoredUser('u1', STATUS.ACTIVE, null),
+                )
+                .mockResolvedValueOnce(proven);
+            loginOk(authService);
+
+            await useCase.execute(
+                'Known',
+                'known@example.com',
+                'valid_token',
+                AuthProvider.GITHUB,
+            );
+
+            expect(authService.login.mock.calls[0][0]).toBe(proven);
+            expect(authService.login.mock.calls[0][0].uuid).toBe('u1');
+            expect(authService.login.mock.calls[0][0].organization).toEqual({
+                uuid: 'o1',
+            });
+        });
 
         it('keeps the session status when the proof was not written', async () => {
             const { useCase, authService, usersService } = makeDeps();

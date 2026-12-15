@@ -96,11 +96,19 @@ export class OAuthLoginUseCase implements IUseCase {
                         ),
                     },
                 );
-                // The session is issued from this object: it carries the new
-                // status only when the write landed.
+                // The session is issued from the stored account, read again
+                // once the write landed: the user read above is an entity
+                // whose fields a spread would drop (uuid, organization).
                 if (updated) {
                     await this.authService.revokeSessions(user.uuid);
-                    user = { ...user, ...proof };
+                    user = await this.authService.validateUser({
+                        email: verifiedEmail,
+                    });
+                    if (!user) {
+                        throw new UnauthorizedException(
+                            'api.users.unauthorized',
+                        );
+                    }
                 }
             }
 
