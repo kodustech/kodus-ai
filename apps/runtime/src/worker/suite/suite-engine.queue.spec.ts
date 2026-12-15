@@ -527,3 +527,31 @@ describe('the dynamic spec queue in the first pass', () => {
         });
     });
 });
+
+describe('overlapping diagnosis with the tail of a CI queue', () => {
+    const paths = Array.from({ length: 24 }, (_, i) => `case-${String(i).padStart(2, '0')}.cy.ts`);
+    const red = paths[5];
+    const slow = paths[0];
+    async function scenario(mode: 'ci' | 'shadow', flaky: boolean) {
+        const specs: FakeSuiteWorld['specs'] = Object.fromEntries(paths.map((p) => [p, { ms: p === slow ? 8 * MIN : 12_000 }]));
+        specs[red].pr = flaky ? [{ fail: 'bad' }, 'pass'] : [{ fail: 'bad' }];
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 5 } });
+        await wrongStats(w, paths);
+        const result = await w.engine.run(request({ mode }), w.inputs(paths));
+        const at = (phase: 'shard' | 'rerun_pr', spec: string) => w.runs.recordedAt('sr-1', phase, spec)!;
+        return { ...w, result, retry: at('rerun_pr', red), last: at('shard', slow) };
+    }
+    it.each([true, false])('uses an idle PR host once, before the straggler, flaky=%s', async (flaky) => {
+        const w = await scenario('ci', flaky);
+        expect(w.retry).toBeLessThan(w.last);
+        expect(w.result.firstPass).toHaveLength(paths.length);
+        expect(w.result.classification?.tests[0].class).toBe(flaky ? 'flaky' : 'regression');
+        expect(w.result.state).toBe(flaky ? 'passed' : 'failed');
+        expect(w.cell.starts.filter((s) => s.specs.includes(red) && w.cell.claims.get(s.claimId)?.side === 'pr')).toHaveLength(2);
+        expect([...w.cell.claims.values()].every((c) => c.releasedAt !== undefined)).toBe(true);
+    });
+    it('leaves shadow runs sequential', async () => {
+        const w = await scenario('shadow', false);
+        expect(w.retry).toBeGreaterThanOrEqual(w.last);
+    });
+});
