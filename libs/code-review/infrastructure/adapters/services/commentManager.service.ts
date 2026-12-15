@@ -1358,21 +1358,34 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
                 commentBody = `${commentBody}\n\n${extraLine}`;
             }
 
-            await this.codeManagementService.updateIssueComment(
-                {
-                    organizationAndTeamData,
-                    prNumber,
-                    commentId,
-                    repository: {
-                        name: repository.name,
-                        id: repository.id,
-                    },
-                    body: commentBody,
-                    noteId,
-                    threadId,
+            const commentRequest = {
+                organizationAndTeamData,
+                prNumber,
+                repository: {
+                    name: repository.name,
+                    id: repository.id,
                 },
-                undefined,
-            );
+                body: commentBody,
+            };
+            // The start comment could not be posted, so there is none to edit:
+            // the result goes in a comment of its own.
+            if ([commentId, noteId, threadId].every((id) => id == null)) {
+                const posted =
+                    await this.codeManagementService.createIssueComment(
+                        commentRequest,
+                        undefined,
+                    );
+                if (!posted) {
+                    throw new Error(
+                        `Could not post the review result for PR#${prNumber}`,
+                    );
+                }
+            } else {
+                await this.codeManagementService.updateIssueComment(
+                    { ...commentRequest, commentId, noteId, threadId },
+                    undefined,
+                );
+            }
 
             this.logger.log({
                 message: `Updated overall comment for PR#${prNumber}`,

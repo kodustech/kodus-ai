@@ -958,6 +958,67 @@ describe('CommentManagerService GitLab status note reuse (#1721)', () => {
     });
 });
 
+describe('CommentManagerService.updateOverallComment — no start comment', () => {
+    const createIssueComment = jest.fn();
+    const updateIssueComment = jest.fn();
+    const service = new CommentManagerService(
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { createIssueComment, updateIssueComment } as any,
+        {} as any,
+    );
+    const finish = (commentId?: number, threadId?: number) =>
+        service.updateOverallComment(
+            { organizationId: 'org', teamId: 'team' } as any,
+            13,
+            { id: 'repo-1', name: 'repo' },
+            commentId,
+            undefined,
+            PlatformType.GITHUB,
+            [],
+            { languageResultPrompt: LanguageValue.ENGLISH } as any,
+            threadId,
+            'Review done',
+        );
+
+    beforeEach(() => {
+        createIssueComment.mockReset();
+        updateIssueComment.mockReset();
+    });
+
+    it('posts the result in a new comment', async () => {
+        createIssueComment.mockResolvedValue({ id: 1 });
+
+        await finish();
+
+        expect(createIssueComment).toHaveBeenCalledWith(
+            expect.objectContaining({ prNumber: 13, body: 'Review done' }),
+            undefined,
+        );
+        expect(updateIssueComment).not.toHaveBeenCalled();
+    });
+
+    it('fails when the host takes that one neither', async () => {
+        createIssueComment.mockResolvedValue(null);
+
+        await expect(finish()).rejects.toThrow(
+            'Could not post the review result for PR#13',
+        );
+    });
+
+    it.each([
+        [7, undefined],
+        [undefined, 9],
+    ])('edits the start comment when there is one', async (id, threadId) => {
+        await finish(id, threadId);
+
+        expect(updateIssueComment).toHaveBeenCalledTimes(1);
+        expect(createIssueComment).not.toHaveBeenCalled();
+    });
+});
+
 /**
  * QA M11 on #2671: a rename-only PR got two findings posted at PR level and
  * no line comment, then the end-of-review comment was edited to "No issues

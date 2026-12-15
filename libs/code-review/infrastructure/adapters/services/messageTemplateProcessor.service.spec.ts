@@ -24,7 +24,8 @@ describe('MessageTemplateProcessor', () => {
                     changedFiles: [
                         {
                             filename: 'src/foo.ts',
-                            blob_url: 'https://github.com/x/y/blob/main/src/foo.ts',
+                            blob_url:
+                                'https://github.com/x/y/blob/main/src/foo.ts',
                             status: 'modified',
                             additions: 10,
                             deletions: 2,
@@ -166,6 +167,70 @@ describe('MessageTemplateProcessor', () => {
         });
     });
 
+    describe('@changedFiles size budget', () => {
+        const GITHUB_LIMIT = 65_536;
+        const filesOf = (count: number) =>
+            Array.from({ length: count }, (_, i) => {
+                const filename = `packages/example/src/module/file-${i}.ts`;
+                return {
+                    filename,
+                    blob_url: `https://github.com/acme/example/blob/${'a'.repeat(40)}/${encodeURIComponent(filename)}`,
+                    status: 'modified',
+                    additions: 10,
+                    deletions: 2,
+                    changes: 12,
+                } as any;
+            });
+        const render = (template: string, count: number, over = {}) =>
+            processor.processTemplate(template, {
+                changedFiles: filesOf(count),
+                language: 'en-US',
+                platformType: PlatformType.GITHUB,
+                ...over,
+            });
+        const listed = (body: string) => body.match(/file-\d+\.ts\]/g)?.length;
+
+        it('keeps the start comment of a 2,000-file PR under the GitHub limit', async () => {
+            const body = await render('@changedFiles\n\n@changeSummary', 2000);
+
+            expect(body.length).toBeLessThan(GITHUB_LIMIT);
+            // Whole rows only, and the rest is counted.
+            expect(listed(body)).toBeGreaterThan(100);
+            expect(body).toContain(`| … +${2000 - listed(body)} |`);
+            expect(body.match(/<\/details>/g)).toHaveLength(2);
+            // The totals still cover every file.
+            expect(body).toContain('2000');
+        });
+
+        it('lists every file when the table fits', async () => {
+            const body = await render('@changedFiles', 100);
+
+            expect(listed(body)).toBe(100);
+            expect(body).not.toContain('… +');
+        });
+
+        it('leaves room for @agentPrompt in the same comment', async () => {
+            const body = await render('@changedFiles\n\n@agentPrompt', 2000, {
+                lineComments: Array.from({ length: 80 }, (_, i) => ({
+                    comment: {
+                        path: `src/${i}.ts`,
+                        line: i + 1,
+                        suggestion: { llmPrompt: 'x'.repeat(2_000) },
+                    },
+                })),
+            });
+
+            expect(body.length).toBeLessThan(GITHUB_LIMIT);
+            expect(listed(body)).toBeGreaterThan(10);
+        });
+
+        it('splits the budget when the template repeats the table', async () => {
+            const body = await render('@changedFiles\n\n@changedFiles', 2000);
+
+            expect(body.length).toBeLessThan(GITHUB_LIMIT);
+        });
+    });
+
     describe('handler registry', () => {
         it('exposes the default placeholders', () => {
             expect(new Set(processor.getAvailablePlaceholders())).toEqual(
@@ -223,29 +288,20 @@ describe('MessageTemplateProcessor', () => {
         });
 
         it('supports async custom handlers', async () => {
-            processor.registerHandler(
-                'asyncOne',
-                async () => 'resolved value',
-            );
+            processor.registerHandler('asyncOne', async () => 'resolved value');
 
-            const result = await processor.processTemplate(
-                'X: @asyncOne',
-                {},
-            );
+            const result = await processor.processTemplate('X: @asyncOne', {});
 
             expect(result).toBe('X: resolved value');
         });
 
         it('overrides an existing default handler when registered with the same name', async () => {
-            processor.registerHandler(
-                'changedFiles',
-                () => '__OVERRIDDEN__',
-            );
+            processor.registerHandler('changedFiles', () => '__OVERRIDDEN__');
 
-            const result = await processor.processTemplate(
-                '@changedFiles',
-                { changedFiles: [], language: 'en-US' },
-            );
+            const result = await processor.processTemplate('@changedFiles', {
+                changedFiles: [],
+                language: 'en-US',
+            });
 
             expect(result).toBe('__OVERRIDDEN__');
         });

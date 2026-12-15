@@ -109,6 +109,36 @@ describe('UpdateCommentsAndGenerateSummaryStage - lineComments forwarding', () =
         );
     });
 
+    // The start comment was refused, so there are no ids to edit. Reading them
+    // anyway threw, and the PR never got the result of the review.
+    it.each([
+        ['a custom end message', {}],
+        [
+            'the default end message',
+            {
+                pullRequestMessagesConfig: {
+                    startReviewMessage: {
+                        status: PullRequestMessageStatus.ACTIVE,
+                        content: 'Review started',
+                    },
+                },
+            },
+        ],
+    ])('publishes %s when the start comment is missing', async (_, over) => {
+        const { stage, commentManagerService } = makeStage();
+
+        await (stage as any).executeStage(
+            baseContext({ initialCommentData: undefined, ...over }),
+        );
+
+        expect(
+            commentManagerService.updateOverallComment,
+        ).toHaveBeenCalledTimes(1);
+        const [, , , commentId, noteId] =
+            commentManagerService.updateOverallComment.mock.calls[0];
+        expect([commentId, noteId]).toEqual([undefined, undefined]);
+    });
+
     // KRC-16 (#1826): a Kody Rule skipped for unsatisfied context is reported to
     // the PR through context.reviewWarnings. Verifier round 2 severed all three
     // passes of that argument and the whole suite stayed green — the wiring

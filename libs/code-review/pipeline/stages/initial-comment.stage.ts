@@ -15,6 +15,9 @@ export class InitialCommentStage extends BasePipelineStage<CodeReviewPipelineCon
     stageName = 'InitialCommentStage';
     readonly label = 'Preparing Initial Feedback';
     readonly visibility = StageVisibility.PRIMARY;
+    // The review runs without it, and the end of the review posts its result
+    // in a comment of its own: not a failed review.
+    readonly errorSeverity = 'partial' as const;
 
     private readonly logger = createLogger(InitialCommentStage.name);
 
