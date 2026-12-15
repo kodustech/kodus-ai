@@ -14,7 +14,10 @@
  */
 import { REGISTRY } from './providers';
 import { resolveTemperaturePolicy } from './providers/kernel/temperature';
-import { NON_REASONING_TRAITS } from './providers/kernel/reasoning-traits';
+import {
+    NON_REASONING_TRAITS,
+    alwaysReasons,
+} from './providers/kernel/reasoning-traits';
 import type { NormalizedModel } from './byok-config';
 
 export interface ModelTuningInput {
@@ -29,6 +32,24 @@ export interface ModelTuningInput {
 export interface ModelTuningIssue {
     field: 'temperature' | 'reasoning';
     message: string;
+}
+
+/**
+ * True for a model that reasons on every call and refuses to have that turned
+ * off. Shared by the connect Test and the form's capability hint so the two
+ * cannot disagree about whether Off is a valid choice.
+ */
+export function reasoningOffUnavailable(
+    input: Pick<ModelTuningInput, 'provider' | 'model'>,
+): boolean {
+    const module =
+        input.provider && REGISTRY.has(input.provider)
+            ? REGISTRY.get(input.provider)
+            : undefined;
+    if (!module) return false;
+    const cfg = input as NormalizedModel;
+    const traits = module.reasoningTraits?.(cfg) ?? NON_REASONING_TRAITS;
+    return alwaysReasons(traits);
 }
 
 /**
@@ -71,14 +92,11 @@ export function validateModelTuning(
 
     // Turning reasoning OFF on a model that reasons unconditionally is a
     // contradiction the runtime can't honor — surface it rather than ignore it.
-    if (input.reasoningEffort === 'none') {
-        const traits = module.reasoningTraits?.(cfg) ?? NON_REASONING_TRAITS;
-        if (traits.thinksByDefault && !traits.canDisableThinking) {
-            issues.push({
-                field: 'reasoning',
-                message: `${label} always reasons and can't be turned off. Remove the "off" reasoning setting.`,
-            });
-        }
+    if (input.reasoningEffort === 'none' && reasoningOffUnavailable(input)) {
+        issues.push({
+            field: 'reasoning',
+            message: `${label} always reasons and can't be turned off. Remove the "off" reasoning setting.`,
+        });
     }
 
     return issues;

@@ -29,6 +29,7 @@ export const CAPABILITY_KINDS = {
             temperature: { kind: 'unsupported' },
             supportsReasoning: false,
             reasoningAlwaysOn: true,
+            reasoningOffUnavailable: true,
             reasoningOptions: [],
         },
     },
@@ -41,6 +42,7 @@ export const CAPABILITY_KINDS = {
             temperature: { kind: 'unsupported' },
             supportsReasoning: true,
             reasoningAlwaysOn: true,
+            reasoningOffUnavailable: true,
             reasoningOptions: ['low', 'medium', 'high'],
         },
     },
@@ -72,6 +74,7 @@ export const CAPABILITY_KINDS = {
         caps: {
             temperature: { kind: 'fixed', value: 1 },
             supportsReasoning: true,
+            reasoningOffUnavailable: true,
             reasoningOptions: [],
         },
     },

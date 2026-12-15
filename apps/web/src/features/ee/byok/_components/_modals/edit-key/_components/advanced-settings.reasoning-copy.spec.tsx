@@ -214,17 +214,22 @@ describe("ByokAdvancedSettings — reasoning copy per production capability kind
     });
 
     describe("a Kimi brand model that always thinks (moonshot kimi-k3.1-pro)", () => {
-        // The brand exposes reasoning, so the form must not show the
-        // always-on copy or lock the levels behind it.
+        // The brand exposes reasoning, so the form must not say the model has
+        // no reasoning or that its level cannot be set. It still cannot turn
+        // thinking off, so Off is locked and the copy says so.
         const kind = CAPABILITY_KINDS.brandAlwaysThinking;
 
-        it("shows neither copy and leaves the levels open", () => {
+        it("locks Off, keeps the levels open, and says why", () => {
             renderKind(kind);
             expect(screen.queryByText(ALWAYS_ON_COPY)).not.toBeInTheDocument();
             expect(
                 screen.queryByText(UNSUPPORTED_COPY),
             ).not.toBeInTheDocument();
-            for (const level of ["Off", "Low", "Medium", "High", "Custom"]) {
+            expect(
+                screen.getByText(/always reasons, so it can.t be turned off/),
+            ).toBeInTheDocument();
+            expect(toggle("Off")).toBeDisabled();
+            for (const level of ["Low", "Medium", "High", "Custom"]) {
                 expect(toggle(level)).toBeEnabled();
             }
         });

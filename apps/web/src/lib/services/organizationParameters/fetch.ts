@@ -415,6 +415,9 @@ export type ModelUiCapabilities = {
     /** It always reasons, and no level can be set for it on this endpoint.
      *  The API sends it only when true; absent means the model does not. */
     reasoningAlwaysOn?: boolean;
+    /** Off is not a valid reasoning choice for this model: it always reasons
+     *  and refuses to be turned off. Set only when true. */
+    reasoningOffUnavailable?: boolean;
     reasoningOptions: Array<"low" | "medium" | "high">;
     /** Provider-owned example for the "Custom" reasoning-override textarea. */
     reasoningOverrideExample?: string;

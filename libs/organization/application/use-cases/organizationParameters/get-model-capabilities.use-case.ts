@@ -2,6 +2,7 @@ import { REGISTRY } from '@libs/llm/providers';
 import { resolveTemperaturePolicy } from '@libs/llm/providers/kernel/temperature';
 import type { ProviderBuildConfig } from '@libs/llm/providers/kernel/types';
 import type { TemperaturePolicy } from '@libs/llm/providers/kernel/model-types';
+import { reasoningOffUnavailable } from '@libs/llm/validate-model-tuning';
 import { ProviderService } from '@libs/core/infrastructure/services/providers/provider.service';
 import { BadRequestException, Injectable } from '@nestjs/common';
 
@@ -40,6 +41,10 @@ export interface ModelUiCapabilities {
     supportsReasoning: boolean;
     /** It always reasons, and no level can be set for it (#2036). */
     reasoningAlwaysOn?: boolean;
+    /** Off is not a valid reasoning choice for this model: it always reasons
+     *  and refuses to be turned off (the same predicate the connect Test uses).
+     *  True even when levels can still be picked. Set only when true. */
+    reasoningOffUnavailable?: boolean;
     /** The valid canonical reasoning levels for this model (from the module's
      *  reasoningConfig). Empty when reasoning is unsupported or uses a non-level
      *  (budget) config — the UI then offers the generic effort scale / Custom. */
@@ -116,6 +121,9 @@ export class GetModelCapabilitiesUseCase {
                 : {}),
             supportsReasoning: caps.supportsReasoning ?? false,
             ...(caps.reasoningAlwaysOn ? { reasoningAlwaysOn: true } : {}),
+            ...(reasoningOffUnavailable({ provider, model: modelId })
+                ? { reasoningOffUnavailable: true }
+                : {}),
             reasoningOptions,
             reasoningOverrideExample: providerModule.reasoningOverrideExample?.(
                 provider,

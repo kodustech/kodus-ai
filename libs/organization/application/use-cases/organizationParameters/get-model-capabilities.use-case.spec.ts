@@ -119,6 +119,19 @@ describe('GetModelCapabilitiesUseCase — provider-owned UI capability hints', (
             }
         });
 
+        it('marks Off unavailable on Claude Opus 5.5 even though levels are offered', () => {
+            const c = useCase.execute('anthropic', 'claude-opus-5-5');
+            expect(c.supportsReasoning).toBe(true);
+            expect(c.reasoningOptions.length).toBeGreaterThan(0);
+            expect(c.reasoningOffUnavailable).toBe(true);
+        });
+
+        it('omits reasoningOffUnavailable for a model that can stop reasoning', () => {
+            expect(useCase.execute('openai', 'gpt-5.4')).not.toHaveProperty(
+                'reasoningOffUnavailable',
+            );
+        });
+
         it('never says a model it knows nothing about always reasons', () => {
             for (const [provider, model] of [
                 ['anthropic_compatible', 'llama-3.3-70b-instruct'],
