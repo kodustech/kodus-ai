@@ -16,6 +16,7 @@ import { CheckIcon, Eye, EyeClosed, LogInIcon } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import { cn } from "src/core/utils/components";
 import { resetPassword, sendForgotPasswordMail } from "src/lib/auth/fetchers";
+import { PASSWORD_PATTERN, PASSWORD_SYMBOL } from "src/lib/auth/password-rule";
 import { z } from "zod";
 
 import AuthPageHeader from "../../components/auth-page-header";
@@ -30,7 +31,7 @@ const resetPassFormSchema = z
             .min(8, {
                 error: "Invalid password",
             })
-            .regex(/^(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).+$/, {
+            .regex(PASSWORD_PATTERN, {
                 error: "Password must include at least 1 uppercase letter, 1 number, and 1 special character",
             }),
         confirmPassword: z.string({
@@ -131,7 +132,7 @@ function ResetPasswordForm() {
             },
             hasSymbol: {
                 text: "1 symbol",
-                valid: /[^a-zA-Z0-9\s]/.test(password),
+                valid: PASSWORD_SYMBOL.test(password),
             },
         }),
         [password],

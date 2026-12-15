@@ -33,6 +33,7 @@ import type { TODO } from "src/core/types";
 import { cn } from "src/core/utils/components";
 import { readFirstTouchFromDocument } from "src/lib/attribution/first-touch";
 import { registerUser } from "src/lib/auth/fetchers";
+import { PASSWORD_PATTERN, PASSWORD_SYMBOL } from "src/lib/auth/password-rule";
 import { SIGNUP_INVITE_ONLY_ERROR_KEY } from "src/lib/auth/types";
 import { z } from "zod";
 
@@ -41,7 +42,6 @@ import { OAuthButtons } from "./oauth";
 // Shared between the zod schema and the Sign up button's synchronous validity
 // check, so the two can't drift.
 const NAME_REGEX = /^[\p{L}\s'-]+$/u;
-const PASSWORD_REGEX = /^(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).+$/;
 const DISPOSABLE_EMAIL_MESSAGE =
     "Disposable email addresses cannot be used to sign up. Use your work email.";
 
@@ -205,7 +205,7 @@ const WithEmail = () => {
             },
             hasSymbol: {
                 text: "1 symbol",
-                valid: /[^a-zA-Z0-9\s]/.test(password),
+                valid: PASSWORD_SYMBOL.test(password),
             },
         }),
         [password],
@@ -222,7 +222,7 @@ const WithEmail = () => {
         !!name?.trim() &&
         NAME_REGEX.test(name.trim()) &&
         (password?.length ?? 0) >= 8 &&
-        PASSWORD_REGEX.test(password ?? "") &&
+        PASSWORD_PATTERN.test(password ?? "") &&
         !!confirmPassword &&
         password === confirmPassword;
 
@@ -533,7 +533,7 @@ const formSchema = z
             .min(8, {
                 error: "Invalid password",
             })
-            .regex(PASSWORD_REGEX, {
+            .regex(PASSWORD_PATTERN, {
                 error: "Password must include at least 1 uppercase letter, 1 number, and 1 special character",
             }),
         confirmPassword: z.string({

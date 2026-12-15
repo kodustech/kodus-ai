@@ -13,6 +13,7 @@ import { Button } from "src/core/components/ui/button";
 import { Input } from "src/core/components/ui/input";
 import { cn } from "src/core/utils/components";
 import { completeUserInvitation } from "src/lib/auth/fetchers";
+import { PASSWORD_PATTERN, PASSWORD_SYMBOL } from "src/lib/auth/password-rule";
 import { z } from "zod";
 
 import { invitationRefusalMessage } from "./invitation-refusal";
@@ -36,7 +37,7 @@ const formSchema = z
             .min(8, {
                 error: "Invalid password",
             })
-            .regex(/^(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).+$/, {
+            .regex(PASSWORD_PATTERN, {
                 error: "Password must include at least 1 uppercase letter, 1 number, and 1 special character",
             }),
         confirmPassword: z.string({
@@ -100,7 +101,7 @@ export const AcceptInviteForm = (props: {
             },
             hasSymbol: {
                 text: "1 symbol",
-                valid: /[^a-zA-Z0-9\s]/.test(password),
+                valid: PASSWORD_SYMBOL.test(password),
             },
         }),
         [password],

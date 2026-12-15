@@ -1,10 +1,5 @@
-import {
-    IsEmail,
-    IsNotEmpty,
-    IsString,
-    IsStrongPassword,
-    MaxLength,
-} from 'class-validator';
+import { IsEmail, IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import { IsAccountPassword } from '@libs/identity/dtos/account-password';
 import { ApiProperty } from '@nestjs/swagger';
 
 // Upper bounds for the auth request fields, well above anything a real
@@ -64,13 +59,7 @@ export class ResetPasswordRequestDto {
     // number and a symbol, so a reset sets the same kind of password signup does.
     @ApiProperty({ format: 'password', example: '{{newPassword}}' })
     @IsString()
-    @IsStrongPassword({
-        minLength: 8,
-        minLowercase: 0,
-        minUppercase: 1,
-        minNumbers: 1,
-        minSymbols: 1,
-    })
+    @IsAccountPassword()
     @MaxLength(AUTH_PASSWORD_MAX_LENGTH)
     newPassword: string;
 }
@@ -86,13 +75,7 @@ export class ConfirmEmailRequestDto {
     // sign-up and reset.
     @ApiProperty({ format: 'password', example: '{{password}}' })
     @IsString()
-    @IsStrongPassword({
-        minLength: 8,
-        minLowercase: 0,
-        minUppercase: 1,
-        minNumbers: 1,
-        minSymbols: 1,
-    })
+    @IsAccountPassword()
     @MaxLength(AUTH_PASSWORD_MAX_LENGTH)
     password: string;
 }
