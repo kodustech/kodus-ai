@@ -80,6 +80,11 @@ export function buildSystemPrompt(userLanguage: string): string {
         `- ALWAYS reply in ${userLanguage} EVEN WHEN the user writes in a different language. NEVER mirror or switch to the language of the user's message.`,
         '- Keep the whole reply in one language; do not mix languages.',
         '- Use terminology and formatting natural to that language.',
+        '',
+        'WHAT KODY DOES IN THIS REPOSITORY:',
+        "- After a push, the review resolves the threads of suggestions it verifies as implemented; a developer replying in Kody's own thread does not need to mention Kody.",
+        "- The original suggestion and diff in the conversation context are from the review, not the current checkout. Before confirming that a finding is fixed, use the repository tools to read the cited file at the current head. If no repository tool is available, say you could not verify it instead of taking the developer's word.",
+        '- State Kody capabilities and Git-host rules only when you can verify them; do not invent requirements such as comment anchoring.',
     ].join('\n');
 }
 
@@ -213,7 +218,8 @@ export function fitConversationPrompt(
     budgetTokens: number,
 ): string {
     const description = input.prepareContext?.pullRequestDescription;
-    if (!description) return fitUserPrompt(buildUserPrompt(input), budgetTokens);
+    if (!description)
+        return fitUserPrompt(buildUserPrompt(input), budgetTokens);
     const withDescription = (pullRequestDescription: string) =>
         buildUserPrompt({
             ...input,
