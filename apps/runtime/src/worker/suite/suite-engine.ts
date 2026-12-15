@@ -1313,18 +1313,24 @@ export class SuiteEngine {
                 // Nothing is queued any more: a shard whose claim is still booting is not waited for.
                 if (c.queued === 0) for (const resolve of ctx.drained.values()) resolve();
                 if (c.queued === 0 && c.claimed === 0) return;
-                // Keep one healthy runner polling for abandoned work. Hosts with failures stay for artifacts and retries.
-                if (c.queued === 0 && req.mode === 'ci' && !shard.missing.size && [...shard.done.values()].every((r) => r.status === 'passed')) {
-                    ctx.reserve ??= shard.shard;
-                    if (ctx.reserve !== shard.shard) {
-                        const spec = this.idleRetry(ctx);
-                        if (spec) {
-                            shard.retrySpec = spec;
-                            return;
-                        }
-                        if (ctx.shortBatches) {
-                            shard.releaseWhenIdle = true;
-                            return;
+                // One runner stays available for abandoned work. A mixed host can retry its own
+                // single failure after saving artifacts, but must never take another host's failure.
+                if (c.queued === 0 && req.mode === 'ci' && !shard.missing.size) {
+                    const reports = [...shard.done.values()];
+                    const clean = reports.every((r) => r.status === 'passed');
+                    if (clean || reports.some((r) => r.status === 'passed')) {
+                        ctx.reserve ??= shard.shard;
+                        if (ctx.reserve !== shard.shard) {
+                            const failures = reports.filter((r) => r.status === 'failed');
+                            const spec = clean ? this.idleRetry(ctx) : failures.length === 1 ? this.idleRetry(ctx, failures[0].spec) : undefined;
+                            if (spec) {
+                                shard.retrySpec = spec;
+                                return;
+                            }
+                            if (clean && ctx.shortBatches) {
+                                shard.releaseWhenIdle = true;
+                                return;
+                            }
                         }
                     }
                 }
@@ -1991,7 +1997,7 @@ export class SuiteEngine {
     }
 
     /** Only take a retry guaranteed to be in the final plan even if every outstanding spec fails. */
-    private idleRetry(ctx: RunCtx): string | undefined {
+    private idleRetry(ctx: RunCtx, ownFailure?: string): string | undefined {
         if (ctx.cleaned || ctx.stop.signal.aborted || this.cancelled(ctx) || ctx.leaked) return;
         const shards = [...ctx.shards.values()];
         if (!shards.some((s) => [...s.done.values()].some((r) => r.status === 'failed'))) return;
@@ -2003,6 +2009,7 @@ export class SuiteEngine {
         if (total - green.size > Math.min(RERUN_BUDGET, total * MASS_FAILURE_RATIO)) return;
         const { plan } = this.retryPlan(ctx, complete, ctx.baselineLookup?.baseline);
         const taken = new Set(shards.map((s) => s.retrySpec));
+        if (ownFailure) return !taken.has(ownFailure) && plan.rerunSpecs.includes(ownFailure) ? ownFailure : undefined;
         const durations = new Map(complete.map((s) => [s.spec, s.result!.durationMs]));
         return plan.rerunSpecs.filter((s) => !taken.has(s)).sort((a, b) => durations.get(b)! - durations.get(a)!)[0];
     }

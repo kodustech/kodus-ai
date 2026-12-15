@@ -614,7 +614,8 @@ Notes:
   so again (dev 2026-12-09: 15 such specs held a full suite 8.6 min on the PR side). One whose error differs, or that main passed,
   is re-run as before. Such a spec is never `flaky`: a failure that would pass on a retry is reported `pre_existing`.
 - In queued CI, once all work is assigned, one healthy host stays available to pick up abandoned work. Other idle
-  hosts may start one PR re-run each from a completed batch. Even if every outstanding spec fails, the run must
+  hosts may start one PR re-run each from a completed batch. A host with both passes and failures can only retry
+  its own single failing spec, after collecting artifacts. Even if every outstanding spec fails, the run must
   stay within both the mass-failure threshold and the re-run budget. Individual reports count toward this bound
   before a batch ends. The normal diagnosis step joins these re-runs and the publication policy is unchanged.
 - In standalone CI with `ci_result: tests`, when there is no full baseline and main is the merge base, a spec

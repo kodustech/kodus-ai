@@ -570,6 +570,25 @@ describe('overlapping diagnosis with the tail of a CI queue', () => {
         expect(w.runs.recordedAt('sr-1', 'rerun_pr', red)).toBeLessThan(w.runs.recordedAt('sr-1', 'shard', paths[23])!);
     });
 
+    it('uses a mixed host for its own failure when the only clean host is still busy', async () => {
+        const specs: FakeSuiteWorld['specs'] = Object.fromEntries(paths.map((p, i) => [p, { ms: i === 23 ? 8 * MIN : i >= 18 ? 5_000 : 15_000 }]));
+        const reds = [paths[1], paths[7], paths[13]];
+        for (const path of reds) specs[path].pr = [{ fail: 'bad' }, 'pass'];
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 4 } });
+        await wrongStats(w, paths);
+        const claim = w.queue.claimNext.bind(w.queue);
+        w.queue.claimNext = (q) => claim({ ...q, targetMs: 30 * MIN, maxSpecs: 6 });
+        const result = await w.engine.run(request(), w.inputs(paths));
+        expect(result.classification?.tests.map((t) => t.class)).toEqual(['flaky', 'flaky', 'flaky']);
+        const last = w.runs.recordedAt('sr-1', 'shard', paths[23])!;
+        expect(reds.filter((p) => w.runs.recordedAt('sr-1', 'rerun_pr', p)! < last)).toHaveLength(2);
+        for (const path of reds) {
+            const starts = w.cell.starts.filter((s) => s.specs.includes(path) && w.cell.claims.get(s.claimId)?.side === 'pr');
+            expect(starts).toHaveLength(2);
+            expect(starts[1].claimId).toBe(starts[0].claimId);
+        }
+    });
+
     it('cancels a running retry with the first pass, releases all claims and publishes no diagnosis', async () => {
         const w = await scenario('ci', false, true);
         expect(w.result.state).toBe('cancelled');
