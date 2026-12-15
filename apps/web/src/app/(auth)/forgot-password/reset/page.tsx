@@ -11,12 +11,17 @@ import { Link } from "@components/ui/link";
 import { Page } from "@components/ui/page";
 import { toast } from "@components/ui/toaster/use-toast";
 import { zodResolver } from "@hookform/resolvers/zod";
+import {
+    isAccountPassword,
+    PASSWORD_NUMBER,
+    PASSWORD_SYMBOL,
+    PASSWORD_UPPERCASE,
+} from "@libs/identity/domain/account-password";
 import { isAxiosError } from "axios";
 import { CheckIcon, Eye, EyeClosed, LogInIcon } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import { cn } from "src/core/utils/components";
 import { resetPassword, sendForgotPasswordMail } from "src/lib/auth/fetchers";
-import { PASSWORD_PATTERN, PASSWORD_SYMBOL } from "src/lib/auth/password-rule";
 import { z } from "zod";
 
 import AuthPageHeader from "../../components/auth-page-header";
@@ -31,7 +36,7 @@ const resetPassFormSchema = z
             .min(8, {
                 error: "Invalid password",
             })
-            .regex(PASSWORD_PATTERN, {
+            .refine(isAccountPassword, {
                 error: "Password must include at least 1 uppercase letter, 1 number, and 1 special character",
             }),
         confirmPassword: z.string({
@@ -124,11 +129,11 @@ function ResetPasswordForm() {
             },
             hasUppercaseLetter: {
                 text: "1 uppercase letter",
-                valid: /[A-Z]/.test(password),
+                valid: PASSWORD_UPPERCASE.test(password),
             },
             hasNumber: {
                 text: "1 number",
-                valid: /\d/.test(password),
+                valid: PASSWORD_NUMBER.test(password),
             },
             hasSymbol: {
                 text: "1 symbol",

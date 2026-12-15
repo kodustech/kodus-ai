@@ -7,13 +7,18 @@ import { FormControl } from "@components/ui/form-control";
 import { Input } from "@components/ui/input";
 import { toast } from "@components/ui/toaster/use-toast";
 import { zodResolver } from "@hookform/resolvers/zod";
+import {
+    isAccountPassword,
+    PASSWORD_NUMBER,
+    PASSWORD_SYMBOL,
+    PASSWORD_UPPERCASE,
+} from "@libs/identity/domain/account-password";
 import { isAxiosError } from "axios";
 import { CheckIcon, Eye, EyeClosed } from "lucide-react";
 import { signIn } from "next-auth/react";
 import { Controller, useForm } from "react-hook-form";
 import { cn } from "src/core/utils/components";
 import { confirmEmail } from "src/lib/auth/fetchers";
-import { PASSWORD_PATTERN, PASSWORD_SYMBOL } from "src/lib/auth/password-rule";
 import { z } from "zod";
 
 // The link proves who reads the inbox, not who chose the account's password.
@@ -36,7 +41,7 @@ const confirmEmailFormSchema = z
             .min(8, {
                 error: "Invalid password",
             })
-            .regex(PASSWORD_PATTERN, {
+            .refine(isAccountPassword, {
                 error: "Password must include at least 1 uppercase letter, 1 number, and 1 special character",
             }),
         confirmPassword: z.string({
@@ -144,8 +149,11 @@ export const ConfirmEmailForm = ({
     const passwordRules = useMemo(
         () => [
             { text: "8 characters", valid: (password?.length ?? 0) >= 8 },
-            { text: "1 uppercase letter", valid: /[A-Z]/.test(password ?? "") },
-            { text: "1 number", valid: /\d/.test(password ?? "") },
+            {
+                text: "1 uppercase letter",
+                valid: PASSWORD_UPPERCASE.test(password ?? ""),
+            },
+            { text: "1 number", valid: PASSWORD_NUMBER.test(password ?? "") },
             {
                 text: "1 symbol",
                 valid: PASSWORD_SYMBOL.test(password ?? ""),

@@ -12,6 +12,12 @@ import { MultiStep, useMultiStep } from "@components/ui/multi-step";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useDebouncedCallback } from "@hooks/use-debounced-callback";
 import {
+    isAccountPassword,
+    PASSWORD_NUMBER,
+    PASSWORD_SYMBOL,
+    PASSWORD_UPPERCASE,
+} from "@libs/identity/domain/account-password";
+import {
     AlertTriangleIcon,
     ArrowLeft,
     ArrowRight,
@@ -33,7 +39,6 @@ import type { TODO } from "src/core/types";
 import { cn } from "src/core/utils/components";
 import { readFirstTouchFromDocument } from "src/lib/attribution/first-touch";
 import { registerUser } from "src/lib/auth/fetchers";
-import { PASSWORD_PATTERN, PASSWORD_SYMBOL } from "src/lib/auth/password-rule";
 import { SIGNUP_INVITE_ONLY_ERROR_KEY } from "src/lib/auth/types";
 import { z } from "zod";
 
@@ -197,11 +202,11 @@ const WithEmail = () => {
             },
             hasUppercaseLetter: {
                 text: "1 uppercase letter",
-                valid: /[A-Z]/.test(password),
+                valid: PASSWORD_UPPERCASE.test(password),
             },
             hasNumber: {
                 text: "1 number",
-                valid: /\d/.test(password),
+                valid: PASSWORD_NUMBER.test(password),
             },
             hasSymbol: {
                 text: "1 symbol",
@@ -222,7 +227,7 @@ const WithEmail = () => {
         !!name?.trim() &&
         NAME_REGEX.test(name.trim()) &&
         (password?.length ?? 0) >= 8 &&
-        PASSWORD_PATTERN.test(password ?? "") &&
+        isAccountPassword(password ?? "") &&
         !!confirmPassword &&
         password === confirmPassword;
 
@@ -533,7 +538,7 @@ const formSchema = z
             .min(8, {
                 error: "Invalid password",
             })
-            .regex(PASSWORD_PATTERN, {
+            .refine(isAccountPassword, {
                 error: "Password must include at least 1 uppercase letter, 1 number, and 1 special character",
             }),
         confirmPassword: z.string({
