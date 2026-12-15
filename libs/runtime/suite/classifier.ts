@@ -20,7 +20,7 @@ export interface SuiteFailure {
 
 /** What a re-run of one test said. */
 export type Rerun =
-    | { result: 'passed' }
+    | { result: 'passed'; quarantineMismatch?: boolean }
     | { result: 'failed'; errorSignature: string; timedOut: boolean; quarantineMismatch?: boolean }
     | { result: 'infra' }
     /** A finished report without this title is distinct from a re-run that never completed. */
@@ -217,8 +217,11 @@ export function classifyFailures(i: ClassifyInput): Classification {
     const reached = new Set(i.diffReachedSpecs);
 
     const ambiguousRetry = (spec: string, title: string) => {
-        const retry = i.prRerun[testKey(spec, title)];
-        return retry?.result === 'failed' && retry.quarantineMismatch;
+        const key = testKey(spec, title);
+        const retry = i.prRerun[key];
+        const main = i.main.state === 'ran' ? i.main.results[key] : undefined;
+        return (retry && 'quarantineMismatch' in retry && retry.quarantineMismatch) ||
+            (retry?.result === 'failed' && main && 'quarantineMismatch' in main && main.quarantineMismatch);
     };
     const make = (
         f: { spec: string; title: string; timedOut?: boolean },

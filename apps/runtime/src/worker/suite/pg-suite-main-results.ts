@@ -13,6 +13,8 @@ export const HISTORY_KEEP = 30;
 export const HISTORY_DAYS = 30;
 
 export interface MainTestResult {
+    /** A single unambiguous attempt. Older rows omit this evidence. */
+    reusable?: boolean;
     title: string;
     status: 'passed' | 'failed' | 'skipped' | 'pending';
     errorSignature?: string;

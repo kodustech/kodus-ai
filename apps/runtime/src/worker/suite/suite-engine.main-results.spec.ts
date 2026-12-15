@@ -82,6 +82,20 @@ describe('main results kept per spec', () => {
         expect(classOf(second.out)).toEqual({ 'reg.cy.ts': 'regression' });
     });
 
+    it.each([false, undefined])('reruns main when the stored attempt evidence is ambiguous or legacy (%s)', async (reusable) => {
+        const store = new InMemorySuiteMainResults();
+        const scenario = { specs: { ...oks, 'reg.cy.ts': { pr: [{ fail: ERR }] } } };
+        await run(scenario, store);
+        const [stored] = store.records;
+        const [row] = stored.rows;
+        expect(row.tests[0].reusable).toBe(true);
+        const seeded = new InMemorySuiteMainResults();
+        await seeded.record({ ...stored, rows: [{ ...row, tests: row.tests.map(t => ({ ...t, reusable })) }] });
+        const second = await run(scenario, seeded, { suiteRunId: 'sr-2', key: 'sr-2' });
+        expect(usedMainHost(second.cell)).toBe(true);
+        expect(classOf(second.out)).toEqual({ 'reg.cy.ts': 'regression' });
+    });
+
     // A stored failure is reused too: a spec red on main stays pre-existing for the next PR without a host.
     it('reuses a stored failure on main as pre-existing, with no main host', async () => {
         const store = new InMemorySuiteMainResults();
@@ -160,7 +174,7 @@ describe('diagnosing a quarantined failure from exact main evidence', () => {
     async function scenario(change = '') {
         const clock = new SuiteClock();
         const store = new InMemorySuiteMainResults();
-        const match = { title, status: 'failed' as const, errorSignature: signature };
+        const match = { title, reusable: change !== 'ambiguous', status: 'failed' as const, errorSignature: signature };
         const record = { organizationId: ORG, environmentId: ENV, suiteRunId: 'prior-run', mainSha: MAIN, suiteDigest: 'digest', source: 'rerun' as const, observedAt: new Date(clock.now()) };
         const row = { spec, status: 'failed' as const, errorSignature: signature, tests: [match] };
         await store.record({ ...record, rows: [row] });
@@ -224,6 +238,7 @@ describe('diagnosing a quarantined failure from exact main evidence', () => {
         'error',
         'flaky',
         'classified',
+        'ambiguous',
     ])('keeps the PR retry for %s', async (change) => {
         expect((await scenario(change)).starts).toHaveLength(2);
     });

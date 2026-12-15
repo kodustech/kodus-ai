@@ -9,6 +9,7 @@ import {
     type SuiteFailure,
     testKey,
 } from './classifier';
+import { suiteVerdictOf } from './verdict';
 import { suppressibleAssertion } from './quarantine';
 
 const fail = (spec: string, title = 't', over: Partial<SuiteFailure> = {}): SuiteFailure => ({ spec, title, kind: 'test', timedOut: false, errorSignature: 'AssertionError: boom', ...over });
@@ -96,6 +97,21 @@ describe('planReruns (9.4)', () => {
 });
 
 describe('classifyFailures, section 9.3 rows', () => {
+    it('does not exempt a regression when a failing hook replaced the test on main', () => {
+        const test = classifyOne({ pr: failed(), main: mainRan({
+            result: 'failed', errorSignature: 'hook error', timedOut: false, quarantineMismatch: true,
+        }) });
+        const verdict = suiteVerdictOf({
+            classification: { tests: [test], massFailure: false, requestTemplateBuild: false },
+            firstPass: [{ spec: test.spec, status: 'failed' }], gate: 'strict', specsPlanned: 1, ranCount: 1,
+            quarantinedTests: new Map([[test.spec, [{ title: test.title, signature: 'AssertionError: boom' }]]]),
+        });
+        expect(verdict).toEqual({ state: 'failed', causes: ['unproven_failure'] });
+    });
+    it('retains conflicting evidence from a passing retry', () => {
+        const test = classifyOne({ pr: { result: 'passed', quarantineMismatch: true } });
+        expect(test.quarantineMismatch).toBe(true);
+    });
     it('failed, PR passed on re-run: flaky, blocks nothing', () => {
         expect(classifyOne({ pr: passed, main: mainRan(failed()) })).toMatchObject({ class: 'flaky', blocks: false, finding: false });
     });

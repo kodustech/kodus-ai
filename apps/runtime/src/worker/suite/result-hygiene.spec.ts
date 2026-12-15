@@ -59,3 +59,15 @@ it('does not grant a different test the exception for a matching truncated prefi
     expect(other).toEqual([{ ...failed, title, quarantineIneligible: true }]);
     expect(fullyQuarantined(JSON.parse(JSON.stringify(other)), known)).toBe(false);
 });
+
+it('retains title ambiguity even if the duplicate pass falls beyond the storage limit', () => {
+    const pass = { status: 'passed' as const, attempts: [{ status: 'passed' as const, ms: 1 }] };
+    const tests = [
+        { title: 'dup', status: 'failed' as const, attempts: [{ status: 'failed' as const, ms: 1, error: 'known' }] },
+        ...Array.from({ length: MAX_TESTS_PER_SPEC - 1 }, (_, i) => ({ ...pass, title: String(i) })),
+        { ...pass, title: 'dup' },
+    ];
+    const saved = cleanSpecResult(result({ tests }), []).result.tests;
+    expect(saved.filter((test) => test.title === 'dup')).toEqual([{ ...tests[0], quarantineIneligible: true }]);
+    expect(fullyQuarantined(saved, [{ title: 'dup', signature: 'known' }])).toBe(false);
+});

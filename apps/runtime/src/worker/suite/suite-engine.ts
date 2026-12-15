@@ -588,7 +588,7 @@ interface RunCtx {
 /** The test's last failed attempt as a signature: what makes two failures "the same". */
 const signatureOf = (t: TestResult) => errorSignature([...t.attempts].reverse().find((a) => a.status === 'failed')?.error);
 
-export function testRerun(title: string, tests: readonly TestResult[]): Rerun {
+export function testRerun(title: string, tests: readonly TestResult[], firstSignature?: string): Rerun {
     const matches = tests.filter((t) => t.title === title);
     if (!matches.length) {
         // A failing hook explains the missing test but cannot inherit its exception.
@@ -598,7 +598,13 @@ export function testRerun(title: string, tests: readonly TestResult[]): Rerun {
     const test = matches[0];
     if (matches.length !== 1 || (test.status !== 'passed' && test.status !== 'failed'))
         return { result: 'not_run', missingTitle: true };
-    if (test.status === 'passed') return { result: 'passed' };
+    if (test.status === 'passed') {
+        // A runner can report failed native attempts before the successful retry.
+        const retried = test.attempts.some((attempt) => attempt.status === 'failed');
+        const mismatch = test.quarantineIneligible ||
+            (retried && (!firstSignature || quarantineSignature(test.attempts) !== firstSignature));
+        return mismatch ? { result: 'passed', quarantineMismatch: true } : { result: 'passed' };
+    }
     return {
         result: 'failed', errorSignature: signatureOf(test), timedOut: false,
         ...(test.quarantineIneligible || !quarantineSignature(test.attempts) ? { quarantineMismatch: true } : {}),
@@ -2065,6 +2071,7 @@ export class SuiteEngine {
         const known = new Map<string, { title: string; signature: string }>();
         for (const [spec, { mainSha, observations }] of found ?? []) {
             if (mainSha !== req.mergeBase) continue;
+            if (observations.some(o => o.tests.some(t => t.status === 'failed' && t.reusable !== true))) continue;
             const match = consistentFailureAt(observations);
             if (
                 match &&
@@ -2386,6 +2393,8 @@ export class SuiteEngine {
             const outcome = mainOutcomeAt(f.observations);
             if (outcome !== 'passed' && outcome !== 'failed') continue;
             const last = f.observations[f.observations.length - 1];
+            // A synthesized attempt would erase native retries or duplicate titles.
+            if (last.tests.some(t => t.reusable !== true)) continue;
             out.set(spec, {
                 spec,
                 status: outcome,
@@ -2422,7 +2431,7 @@ export class SuiteEngine {
                 runId: ctx.req.suiteRunId, sha: mainSha, observedAt: Date.parse(ctx.req.requestedAt),
             }, observations);
         }
-        const rows = results.filter((r) => r.status === 'passed' || r.status === 'failed').map((r) => ({ spec: r.spec, status: r.status as 'passed' | 'failed', ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests.map((t) => ({ title: t.title, status: t.status, ...(t.status === 'failed' ? { errorSignature: signatureOf(t) } : {}) })) }));
+        const rows = results.filter((r) => r.status === 'passed' || r.status === 'failed').map((r) => ({ spec: r.spec, status: r.status as 'passed' | 'failed', ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests.map((t) => ({ title: t.title, status: t.status, reusable: !t.quarantineIneligible && t.attempts.length === 1 && t.attempts[0].status === t.status, ...(t.status === 'failed' ? { errorSignature: signatureOf(t) } : {}) })) }));
         if (!store || rows.length === 0) return;
         await settled(store.record({ organizationId: ctx.req.organizationId, environmentId: ctx.req.environmentId, suiteRunId: ctx.req.suiteRunId, mainSha, suiteDigest: this.digestOf(ctx), source, observedAt: new Date(this.d.clock.now()), rows }), 'suite_baseline');
     }
@@ -2448,7 +2457,7 @@ export class SuiteEngine {
                 out[testKey(f.spec, f.title)] = hostLost || why === 'infra' ? { result: 'infra' } : { result: 'not_run' };
                 continue;
             }
-            out[testKey(f.spec, f.title)] = testRerun(f.title, spec.tests);
+            out[testKey(f.spec, f.title)] = testRerun(f.title, spec.tests, f.errorSignature);
         }
         return out;
     }

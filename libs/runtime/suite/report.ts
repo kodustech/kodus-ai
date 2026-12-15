@@ -89,7 +89,7 @@ export interface SuiteSelectionReport {
 }
 
 export interface SuiteReport {
-    quarantineDecisions?: QuarantineDecision[];
+    quarantineDecisions?: Array<Omit<QuarantineDecision, 'suppressed'>>;
     state: SuiteReportState;
     mode: 'run' | 'ci';
     mainSha: string;
@@ -206,7 +206,12 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
     const neutralReason = i.unavailable ? neutralReasonOfUnavailable(i.run.state, i.unavailable) : neutralReasonOf({ state: i.run.state, ...(i.classification ? { classification: i.classification } : {}), ...(i.gate ? { gate: i.gate } : {}), selectionMode: i.selection.mode });
     const finished = i.run.finishedAt ? Date.parse(i.run.finishedAt) - Date.parse(i.run.requestedAt) : undefined;
     return {
-        ...(i.quarantineDecisions ? { quarantineDecisions: i.quarantineDecisions } : {}),
+        // The worker uses signatures to classify annotations. Older consumers accept only these fields.
+        ...(i.quarantineDecisions ? {
+            quarantineDecisions: i.quarantineDecisions.map(({ spec, version, reason, executed, suppressedTitles, newTitles }) => ({
+                spec, version, reason, executed, suppressedTitles, newTitles,
+            })),
+        } : {}),
         state: i.run.state,
         mode: i.run.mode,
         mainSha: i.run.mainSha,

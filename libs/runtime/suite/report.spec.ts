@@ -157,20 +157,16 @@ it('preserves the raw regression beside its quarantine decision',() => {
             suppressed: [{ title: 'a works', signature: 'known' }],
         },
     ];
-    expect(
-        buildSuiteReport(
-            input({
-                quarantineDecisions,
-                classification: classification(
-                    test('a', 'regression', { prSignature: 'known' }),
-                ),
-                results: [row('a', 'failed')],
-            }),
-        ),
-    ).toMatchObject({
+    const report = buildSuiteReport(input({
         quarantineDecisions,
-        classes: { regression: 1 },
-        totals: { failed: 1 },
-        annotations: [{ level: 'warning' }],
-    });
+        classification: classification(test('a', 'regression', { prSignature: 'known' })),
+        results: [row('a', 'failed')],
+    }));
+    expect(report.quarantineDecisions).toEqual([{
+        spec: 'a', version: 1, reason: 'flaky', executed: true,
+        suppressedTitles: ['a works'], newTitles: [],
+    }]);
+    expect(report.classes.regression).toBe(1);
+    expect(report.totals.failed).toBe(1);
+    expect(report.annotations.map((annotation) => annotation.level)).toEqual(['warning']);
 });

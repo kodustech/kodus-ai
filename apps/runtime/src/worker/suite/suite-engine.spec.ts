@@ -666,6 +666,12 @@ describe('a failed test its re-run reports without it', () => {
             expect(testRerun('cart', [{ ...pass, status }])).toMatchObject({ result: 'not_run' });
         expect(testRerun('cart', [pass, pass])).toMatchObject({ result: 'not_run' });
     });
+    it('checks failed attempts even when the last native retry passes', () => {
+        const pass = t('cart', 'passed');
+        const tests = [{ ...pass, attempts: [...t('cart', 'failed', 'new').attempts, ...pass.attempts] }];
+        expect(testRerun('cart', tests, 'known')).toEqual({ result: 'passed', quarantineMismatch: true });
+        expect(testRerun('cart', tests, 'new')).toEqual({ result: 'passed' });
+    });
     it('keeps conflicting native retry evidence out of quarantine', () => {
         const last = t('cart', 'failed', 'known');
         expect(testRerun('cart', [{ ...last, attempts: [

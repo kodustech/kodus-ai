@@ -2,6 +2,10 @@
 
 > Verified locally with PostgreSQL. Publication on a connected repository still needs a live run.
 
+## Rollout
+
+Deploy the Runtime workers first. Wait for migration 83 to finish, apply the updated reader grants and drain older workers before deploying the API and web app. Older workers cannot consume test policy commands. During the rollout, published checks keep the previous message format. Failure signatures stay in the worker's stored decisions.
+
 ## Criteria and decisions
 
 - Identity is `(organization_id, environment_id, repository_id, spec, title)`. The title is the runner's full test title. A missing title cannot be quarantined. `spec` is retained for catalog and flow grouping, but its legacy quarantine state grants no exception.

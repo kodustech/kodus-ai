@@ -28,13 +28,20 @@ export function cleanSpecResult(r: SpecResult, canaries: readonly Canary[]): Cle
         if (list.length > 0 && containsCanary(text, list)) leaked = true;
         return redactCanaries(redactPatterns(text).text, list);
     };
+    // The display cap can remove a duplicate, making a failed title look unique on replay.
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const test of r.tests) {
+        if (seen.has(test.title)) duplicates.add(test.title);
+        seen.add(test.title);
+    }
     const kept = keptTests(r.tests);
     const tests: TestResult[] = kept.map((t) => {
         const sanitized = clean(t.title);
         const last = sanitized.charCodeAt(MAX_TITLE_CHARS - 1);
         const limit = last >= 0xd800 && last <= 0xdbff ? MAX_TITLE_CHARS - 1 : MAX_TITLE_CHARS;
         const title = sanitized.slice(0, limit);
-        const lostEvidence = t.quarantineIneligible || title !== t.title || t.attempts.length > MAX_ATTEMPTS_PER_TEST;
+        const lostEvidence = t.quarantineIneligible || duplicates.has(t.title) || title !== t.title || t.attempts.length > MAX_ATTEMPTS_PER_TEST;
         return {
             title,
             ...(lostEvidence ? { quarantineIneligible: true as const } : {}),
