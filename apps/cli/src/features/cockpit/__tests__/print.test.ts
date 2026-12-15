@@ -149,6 +149,41 @@ describe('cockpit terminal output', () => {
         );
     });
 
+    it('collapses repeated same-day timeline markers in terminal output', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.mocked(cockpitService.getTab).mockResolvedValue({
+            ...base,
+            tab: 'kodus-review' as const,
+            metrics: {
+                implementationRateWeekly: [],
+                timelineMarkers: [
+                    ...Array.from({ length: 5 }, (_, i) => ({
+                        date: `2026-10-08T10:0${i}:00.000Z`,
+                        kind: 'config',
+                        title: 'Kody Rule Created (kodus-ai)',
+                        details: [`Created "Rule ${i}"`],
+                    })),
+                    {
+                        date: '2026-10-15T09:00:00.000Z',
+                        kind: 'method',
+                        title: 'Implementation check v2',
+                        details: [],
+                    },
+                ],
+            },
+            errors: {},
+        });
+
+        await cockpitTabAction('kodus-review', {});
+
+        const text = output(log);
+        expect(text).toContain(
+            '2026-10-08 [config] Kody Rule Created (kodus-ai) (×5)',
+        );
+        expect(text).not.toContain('Created "Rule 0"');
+        expect(text).toContain('2026-10-15 [method] Implementation check v2');
+    });
+
     it('says when no custom agent sent a suggestion, or when the read failed', async () => {
         const log = vi.spyOn(console, 'log').mockImplementation(() => {});
         vi.mocked(cockpitService.getTab).mockResolvedValueOnce({

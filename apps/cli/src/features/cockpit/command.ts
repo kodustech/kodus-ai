@@ -141,6 +141,8 @@ function printCustomAgents(
     }
 }
 
+const MAX_CLI_TIMELINE_GROUPS = 12;
+
 function printTimelineMarkers(
     metrics: Record<string, unknown>,
     failed: Set<string>,
@@ -160,12 +162,69 @@ function printTimelineMarkers(
     const sorted = [...(rows as TimelineMarkerRow[])].sort((a, b) =>
         String(a.date ?? '').localeCompare(String(b.date ?? '')),
     );
+
+    const groups: Array<{
+        day: string;
+        kind: string;
+        title: string;
+        rows: TimelineMarkerRow[];
+    }> = [];
+    const byKey = new Map<string, (typeof groups)[number]>();
+
     for (const row of sorted) {
         const day = typeof row.date === 'string' ? row.date.slice(0, 10) : '-';
-        cliInfo(`  ${day} [${row.kind ?? '-'}] ${row.title ?? ''}`);
-        for (const detail of Array.isArray(row.details) ? row.details : []) {
+        const kind = row.kind ?? '-';
+        const title = row.title ?? '';
+        const key = `${day}\0${kind}\0${title}`;
+        const existing = byKey.get(key);
+        if (existing) {
+            existing.rows.push(row);
+        } else {
+            const group = { day, kind, title, rows: [row] };
+            byKey.set(key, group);
+            groups.push(group);
+        }
+    }
+
+    const methodGroups = groups.filter((g) => g.kind === 'method');
+    const otherGroups = groups.filter((g) => g.kind !== 'method');
+    const otherLimit = Math.max(
+        0,
+        MAX_CLI_TIMELINE_GROUPS - methodGroups.length,
+    );
+    const kept = new Set<(typeof groups)[number]>([
+        ...methodGroups,
+        ...(otherLimit > 0 ? otherGroups.slice(-otherLimit) : []),
+    ]);
+    const hiddenEvents = otherGroups
+        .slice(0, Math.max(0, otherGroups.length - otherLimit))
+        .reduce((sum, g) => sum + g.rows.length, 0);
+
+    for (const group of groups) {
+        if (!kept.has(group)) {
+            continue;
+        }
+        if (group.rows.length > 1) {
+            cliInfo(
+                `  ${group.day} [${group.kind}] ${group.title} (×${group.rows.length})`,
+            );
+            continue;
+        }
+        cliInfo(`  ${group.day} [${group.kind}] ${group.title}`);
+        const details = Array.isArray(group.rows[0].details)
+            ? group.rows[0].details
+            : [];
+        for (const detail of details) {
             cliInfo(chalk.dim(`      ${String(detail)}`));
         }
+    }
+
+    if (hiddenEvents > 0) {
+        cliInfo(
+            chalk.dim(
+                `  ... and ${hiddenEvents} earlier ${hiddenEvents === 1 ? 'change' : 'changes'} (use --json for all)`,
+            ),
+        );
     }
 }
 
