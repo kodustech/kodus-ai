@@ -357,7 +357,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                     _id: {
                         model: '$attributes.tu.model',
                         quote: '$attributes.kodusReceipt.pricing',
-                        priced: { $isNumber: '$attributes.kodusAmountUsd' },
+                        priced: { $gt: ['$attributes.kodusAmountUsd', -1] },
                         // Input bracket, mapped to the per-model tier below
                         // (derived from the catalog thresholds, not baked).
                         tier: this._bracketExpr(distinct),
@@ -864,7 +864,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                         model: '$model',
                         tier: '$tier',
                         quote: '$quote',
-                        priced: { $isNumber: '$billed' },
+                        priced: { $gt: ['$billed', -1] },
                         ...groupById,
                     },
                     billed: { $sum: '$billed' },
