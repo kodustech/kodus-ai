@@ -55,6 +55,49 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
         );
     };
 
+    it.each([true, false])(
+        'does not label historical Kodus spend as own-key usage (receipt first: %s)',
+        async (first) => {
+            const model = 'fireworks/accounts/fireworks/models/glm-5p3-flash';
+            const old = {
+                model,
+                input: 60000000,
+                total: 60000000,
+                output: 0,
+                outputReasoning: 0,
+            };
+            const current = {
+                ...old,
+                input: 10000000,
+                total: 10000000,
+                kodusCost: {
+                    input: 1.5,
+                    output: 0,
+                    cacheRead: 0,
+                    cacheWrite: 0,
+                    total: 1.5,
+                },
+                kodusRates: [{ inputPerMillion: 0.15, outputPerMillion: 0.5 }],
+            };
+            const zero = { default: 0 };
+            const report = await makeUseCase(
+                first ? [current, old] : [old, current],
+                {
+                    [model]: {
+                        input: { default: 0.15 / 1e6 },
+                        output: zero,
+                        cacheRead: zero,
+                        cacheWrite: zero,
+                    },
+                },
+            ).execute({} as any);
+            expect(report.byModel).toHaveLength(1);
+            expect(report.byModel[0].cost.total).toBe(10.5);
+            expect(report.byModel[0].ownKeyCostUsd).toBeUndefined();
+            expect(report.byModel[0].kodusRates).toEqual(current.kodusRates);
+        },
+    );
+
     it('prices the gateway and customer key separately before combining the same model', async () => {
         const row = {
             model: 'kimi-k3.1-pro',

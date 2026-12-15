@@ -15,6 +15,12 @@ import { PricingResolver } from './pricing-resolver';
 
 const UNKNOWN_MODEL = '(unknown)';
 
+// Before receipts, Kodus stored the upstream prefix ahead of the Fireworks
+// account path. Direct customer keys store just accounts/fireworks/models/...
+export function isLegacyKodusModel(model: string): boolean {
+    return model.trim().startsWith('fireworks/accounts/fireworks/models/');
+}
+
 /**
  * A usage row carrying token counts and (optionally) the model that produced
  * them. When `byTier` is set, the row's totals are already split by bracket:
@@ -80,7 +86,9 @@ export class ModelCostCalculator {
         return Array.from(totals, ([model, spentUsd]) => ({
             model,
             spentUsd,
-            ...(gateway.has(model) && { kodusSpentUsd: gateway.get(model) }),
+            ...(isLegacyKodusModel(model)
+                ? { kodusSpentUsd: spentUsd }
+                : gateway.has(model) && { kodusSpentUsd: gateway.get(model) }),
         }));
     }
 

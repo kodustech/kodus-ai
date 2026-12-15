@@ -75,6 +75,34 @@ describe('ModelCostCalculator', () => {
         calculator = new ModelCostCalculator(pricingResolver);
     });
 
+    it('attributes pre-receipt usage only to the prefixed Kodus model', async () => {
+        const own = 'accounts/fireworks/models/glm-5p3-flash';
+        const model = 'fireworks/' + own;
+        const row = { model, input: 60000000, output: 0, outputReasoning: 0 };
+        const rate = {
+            input: 0.15 / 1e6,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+        };
+        const kodusCost = {
+            input: 1.5,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 1.5,
+        };
+        expect(
+            await calculator.spendByModel(
+                [row, { ...row, kodusCost }, { ...row, model: own }],
+                { [model]: rate, [own]: rate },
+            ),
+        ).toEqual([
+            { model, spentUsd: 10.5, kodusSpentUsd: 10.5 },
+            { model: own, spentUsd: 9 },
+        ]);
+    });
+
     it('uses actual daily debits across upstream changes without consulting model names', async () => {
         const row = {
             model: 'kimi-k3.1-pro',
