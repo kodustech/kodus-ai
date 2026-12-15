@@ -1,3 +1,4 @@
+import { suiteCiId } from '../application/suite-requester.service';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { RuntimeRunRequestedSchema } from '@libs/runtime/run';
 
@@ -62,6 +63,7 @@ function replica(
         /** The team has two Git connections: a platform answers only for the repository a connection lists. */
         twoConnections?: boolean;
         stopped?: boolean | Error;
+        suiteCiEvents?: string[];
         suiteUpdatedAt?: string;
         recovery?: { exists: jest.Mock; onPullRequest: jest.Mock };
         triggerThrows?: number;
@@ -77,7 +79,7 @@ function replica(
         isOrganizationMember: async () => true,
         listOpenPullRequests: jest.fn(async () => prs),
     } as unknown as RuntimeGitPort & { listOpenPullRequests: jest.Mock; getPullRequestHead: jest.Mock };
-    const env = { suiteCi: !!opts.recovery, environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: '', updatedAt: opts.suiteUpdatedAt ?? '', ...(opts.forkPolicy ? { forkPullRequests: opts.forkPolicy } : {}) };
+    const env = { suiteCiEvents: opts.suiteCiEvents, suiteCi: !!opts.recovery, environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: '', updatedAt: opts.suiteUpdatedAt ?? '', ...(opts.forkPolicy ? { forkPullRequests: opts.forkPolicy } : {}) };
     const settings = opts.settings ?? [rules()];
     // Each repository with a settings row is the primary of its own environment; REPO's is env-1.
     const environments = {
@@ -157,6 +159,28 @@ const requested = (db: Awaited<ReturnType<typeof shared>>) =>
     db.outbox.rows.filter((r) => r.payload.event_name === 'runtime.run.requested').map((r) => RuntimeRunRequestedSchema.parse((({ workflowType: _t, ...rest }) => rest)(r.payload.payload)));
 
 describe('Lost-webhook reconciler', () => {
+    it('looks up the same base-specific run as an approval when push recovery is also enabled', async () => {
+        const recovery = { exists: jest.fn().mockResolvedValue(true), onPullRequest: jest.fn() };
+        const db = await shared();
+        const baseSha = 'b'.repeat(40);
+        const { reconciler } = replica(db, {
+            settings: [rules({ mode: 'on_request' })], recovery,
+            suiteCiEvents: ['approved', 'synchronize'], prs: [openPr({ baseSha })],
+        });
+        await reconciler.tick(NOW);
+        expect(recovery.exists).toHaveBeenCalledWith(ORG, suiteCiId({ organizationId: ORG, environmentId: 'env-1' }, 7, SHA, undefined, baseSha));
+        expect(recovery.onPullRequest).not.toHaveBeenCalled();
+    });
+
+    it('never infers an approval from an updated PR', async () => {
+        const recovery = { exists: jest.fn(), onPullRequest: jest.fn() };
+        const db = await shared();
+        const { reconciler } = replica(db, { settings: [rules({ mode: 'on_request' })], recovery, suiteCiEvents: ['approved'] });
+        await reconciler.tick(NOW);
+        expect(recovery.exists).not.toHaveBeenCalled();
+        expect(recovery.onPullRequest).not.toHaveBeenCalled();
+    });
+
     it('recovers an explicitly enabled suite independently of an on-request Proof', async () => {
         const recovery = { exists: jest.fn().mockResolvedValue(false), onPullRequest: jest.fn().mockResolvedValue({ status: 'requested', suiteRunId: 's' }) };
         const db = await shared();

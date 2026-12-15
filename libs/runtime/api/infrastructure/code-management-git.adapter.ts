@@ -347,7 +347,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             if (!Number.isSafeInteger(number) || number < 1 || typeof headSha !== 'string' || !FULL_SHA.test(headSha)) continue;
             if (pr.state !== undefined && pr.state !== PullRequestState.OPENED) continue;
             const updated = typeof pr.updated_at === 'string' && Number.isFinite(Date.parse(pr.updated_at)) ? new Date(pr.updated_at).toISOString() : undefined;
-            out.push({ number, headSha: headSha.toLowerCase(), ...(typeof pr.isDraft === 'boolean' ? { draft: pr.isDraft } : {}), ...(updated ? { updatedAt: updated } : {}) });
+            out.push({ number, ...(pr.base?.sha && FULL_SHA.test(pr.base.sha) ? { baseSha: pr.base.sha.toLowerCase() } : {}), headSha: headSha.toLowerCase(), ...(typeof pr.isDraft === 'boolean' ? { draft: pr.isDraft } : {}), ...(updated ? { updatedAt: updated } : {}) });
         }
         return out;
     }

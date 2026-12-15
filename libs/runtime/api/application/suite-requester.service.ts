@@ -32,8 +32,10 @@ import { botAuthored } from './run-request-builder.service';
 import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { suiteOfRecipeAt } from './suite-recipe';
 
-export function suiteCiId(env: Pick<ProductEnvironment, 'organizationId' | 'environmentId'>, prNumber: number, headSha: string, askedBy?: string): string {
-    return uuidV5From(sha256(`suite-ci:${env.organizationId}:${env.environmentId}:${prNumber}:${headSha}${askedBy ? `:asked:${askedBy}` : ''}`));
+export function suiteCiId(env: Pick<ProductEnvironment, 'organizationId' | 'environmentId'>, prNumber: number, headSha: string, askedBy?: string, baseSha?: string): string {
+    // Preserve existing IDs for manual requests and policies without approval.
+    const suffix = askedBy ? `:asked:${askedBy}` : baseSha ? `:base:${baseSha}` : '';
+    return uuidV5From(sha256(`suite-ci:${env.organizationId}:${env.environmentId}:${prNumber}:${headSha}${suffix}`));
 }
 
 export type SuiteCiOutcome =
@@ -46,7 +48,7 @@ export type SuiteCiOutcome =
  * head and files from the Git API (ADR-057, never the webhook), the recipe at the template's commit (how many claims, so how
  * many download tokens: the cell revokes a token once it fetched with it) and writes the publish target the check is written
  * under (`runtime_run_targets`, keyed by the suite run id) before the command. The same push is the same suite run (its id derives
- * from the PR and the head), so a trigger delivered twice starts one. A fork is not offered CI mode: its code waits for a maintainer.
+ * from the PR and the head, plus the base when approvals are enabled), so a trigger delivered twice starts one. A fork is not offered CI mode: its code waits for a maintainer.
  */
 @Injectable()
 export class RuntimeSuiteRequester {
@@ -73,19 +75,20 @@ export class RuntimeSuiteRequester {
     private readonly inputs: RuntimeSuiteInputs;
 
     /** `askedBy`: the comment that asked for it by hand (`@kody proof --all`), a run of its own even on a head CI mode already ran. */
-    async requestCi(input: { environment: ProductEnvironment; prNumber: number; askedBy?: string; expectedHead?: string }): Promise<SuiteCiOutcome> {
+    async requestCi(input: { environment: ProductEnvironment; prNumber: number; askedBy?: string; eventHead?: string; expectedHead?: string }): Promise<SuiteCiOutcome> {
         const env = input.environment;
         if (!(await this.release?.isEnabledFor(env.organizationId))) return { status: 'skipped', reason: 'not_released' };
         const orgTeam = { organizationId: env.organizationId, teamId: env.teamId };
         const repo = { repositoryId: env.repositoryId, repositoryName: env.repositoryName };
         const head = await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: input.prNumber });
         if (!head) return { status: 'skipped', reason: 'no_pull_request' };
+        if (input.eventHead !== undefined && head.headSha !== input.eventHead) return { status: 'skipped', reason: 'head_changed' };
         if (input.expectedHead !== undefined && head.headSha !== input.expectedHead) return { status: 'skipped', reason: 'head_changed' };
         if (head.state && head.state !== 'open') return { status: 'skipped', reason: 'not_open' };
         // No timer on drafts (D13): the suite runs when the pull request turns ready for review.
         if (head.draft) return { status: 'skipped', reason: 'draft' };
         if (head.fork) return { status: 'skipped', reason: 'fork' };
-        const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, input.askedBy);
+        const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, input.askedBy, env.suiteCiEvents?.includes('approved') ? head.baseSha : undefined);
         // Late delivery after webhook recovery: skip expensive Git reads, token issuance and the outbox write.
         // Concurrent events and unavailable reads still use the same DBOS workflow id. The reconciler already
         // checked for an existing run before handing us an expected head.

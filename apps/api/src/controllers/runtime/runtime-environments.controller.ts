@@ -246,12 +246,12 @@ export class RuntimeEnvironmentsController {
     @CheckPolicies(checkPermissions({ action: Action.Manage, resource: ResourceType.RuntimeEnvironment }))
     @ApiOperation({
         summary: 'Update environment settings',
-        description: "The diagnostic hold (a failed default-branch setup kept alive until its hard TTL, never a PR), the machine size (a preset, null for the cell's default), what a PR from a fork does (skip, require_approval, run) and the warm pool size (up to the plan's ceiling, null for its default). The e2e suite: suiteCi (run on every push as a CI check; null follows the deployment's default) and suiteSelection (run only the specs the change reaches; the Runtime applies it).",
+        description: "The diagnostic hold (a failed default-branch setup kept alive until its hard TTL, never a PR), the machine size (a preset, null for the cell's default), what a PR from a fork does (skip, require_approval, run) and the warm pool size (up to the plan's ceiling, null for its default). The e2e suite: suiteCi (enable automatic checks on suiteCiEvents, defaulting to open, reopen, ready and push; null follows the deployment's default) and suiteSelection (run only the specs the change reaches; the Runtime applies it).",
     })
     updateEnvironmentSettings(@Req() req: UserRequest, @Param('id') id: string, @Body() body: UpdateEnvironmentSettingsDto) {
         // Only the fields sent: an absent field is left as it is, a null pool size is the plan's default.
         // The validated DTO carries every declared field, undefined when not sent: those are absent.
-        const fields = Object.fromEntries((['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteSelection'] as const).filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
+        const fields = Object.fromEntries((['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteCiEvents', 'suiteSelection'] as const).filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
         return this.updateEnvironmentSettingsUseCase.execute({ user: req.user, environmentId: id, body: fields });
     }
 

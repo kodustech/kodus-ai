@@ -461,6 +461,22 @@ describe('GitHubPullRequestHandler', () => {
                 .map(([row]) => row)
                 .filter((row) => row?.payload?.event_name === 'runtime.pull_request.observed');
 
+        it('records only submitted approvals for this head without starting a code review', async () => {
+            const payload: any = makeGitHubPullRequestWebhookPayload('opened');
+            const sha = 'a'.repeat(40);
+            payload.pull_request.head.sha = sha;
+            const input = { event: 'pull_request_review', platformType: PlatformType.GITHUB, payload } as any;
+            for (const [action, state, commit_id] of [['dismissed', 'approved', sha], ['submitted', 'commented', sha], ['submitted', 'approved', 'b'.repeat(40)], ['submitted', 'approved', sha]]) {
+                payload.action = action;
+                payload.review = { state, commit_id };
+                expect(handler.canHandle(input)).toBe(action === 'submitted' && state === 'approved' && commit_id === sha);
+                await handler.execute(input);
+            }
+            expect(runtimeRows()).toHaveLength(1);
+            expect(runtimeRows()[0].payload.payload).toMatchObject({ event: 'approved', headSha: sha, prNumber: 42 });
+            expect(enqueueCodeReviewJobUseCase.execute).not.toHaveBeenCalled();
+        });
+
         it('records each pull request event for the Runtime trigger in the outbox', async () => {
             const payload: any = makeGitHubPullRequestWebhookPayload('opened');
             payload.pull_request.head.sha = 'a'.repeat(40);

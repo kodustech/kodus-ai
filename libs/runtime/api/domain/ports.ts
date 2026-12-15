@@ -1,3 +1,4 @@
+import type { SuiteCiEvent } from '@libs/runtime/contracts/suite-ci-events';
 import type { AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import type { KeptCheckOutcomeKind, KeptCheckProbe, KeptCheckStaleReason } from '@libs/runtime/contracts/kept-check';
 import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
@@ -285,6 +286,7 @@ export const RUNTIME_LINKED_TASKS = Symbol.for('RuntimeApi.LinkedTasks');
  * pushed before it.
  */
 export interface OpenPullRequestSummary {
+    baseSha?: string;
     number: number;
     headSha: string;
     draft?: boolean;
@@ -845,8 +847,9 @@ export interface ProductEnvironment {
     poolUsage?: PoolUsage | null;
     /** The org's secrets in this environment's previews; absent: none (decision 4). */
     previewSecrets?: PreviewSecrets;
-    /** Run the e2e suite on every push as a CI check (docs/runtime/e2e-suites.md section 11); null or absent: the deployment's default (`API_RUNTIME_SUITE_CI`). */
+    /** Run the e2e suite on selected PR events as a CI check (docs/runtime/e2e-suites.md section 11); null or absent: the deployment's default (`API_RUNTIME_SUITE_CI`). */
     suiteCi?: boolean | null;
+    suiteCiEvents?: SuiteCiEvent[] | null;
     /**
      * The recipe and build files saved through the environment editor or CLI. The product setup requester
      * uses this bundle until it is changed or removed.
@@ -887,6 +890,7 @@ export type ProductEnvironmentSettings = Partial<{
     poolPolicy: PoolPolicy | null;
     previewSecrets: PreviewSecrets;
     suiteCi: boolean | null;
+    suiteCiEvents: SuiteCiEvent[] | null;
 }>;
 
 /** Every read and write names the org: another org's environment reads as absent and is never written. */

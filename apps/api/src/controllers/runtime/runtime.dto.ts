@@ -1,3 +1,4 @@
+import { SUITE_CI_EVENTS, type SuiteCiEvent } from '@libs/runtime/contracts/suite-ci-events';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
     ArrayMaxSize,
@@ -292,9 +293,17 @@ export class UpdateEnvironmentSettingsDto {
     @ApiPropertyOptional({
         type: Boolean,
         nullable: true,
-        description: "Run the repository's e2e suite on every push as a CI check; null follows the deployment's default.",
+        description: "Run the repository's e2e suite on selected PR events; null follows the deployment's default.",
     })
     suiteCi?: boolean | null;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMinSize(1)
+    @ArrayUnique()
+    @IsIn(SUITE_CI_EVENTS, { each: true })
+    @ApiPropertyOptional({ enum: [...SUITE_CI_EVENTS], isArray: true, nullable: true })
+    suiteCiEvents?: SuiteCiEvent[] | null;
 
     @IsOptional()
     @IsBoolean()

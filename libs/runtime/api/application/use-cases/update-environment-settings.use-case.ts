@@ -1,3 +1,4 @@
+import { validSuiteCiEvents, type SuiteCiEvent } from '@libs/runtime/contracts/suite-ci-events';
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
@@ -33,14 +34,14 @@ import { orgOf, validId } from './environment-view';
  * A pool change goes to the Runtime through the outbox: the worker asks the
  * environment's cell.
  *
- * The e2e suite (docs/runtime/e2e-suites.md section 13): `suiteCi` (run on every
- * push as a CI check; null follows the deployment's default) is this
+ * The e2e suite (docs/runtime/e2e-suites.md section 13): `suiteCi` (run on the events
+ * selected by suiteCiEvents; null follows the deployment's default) is this
  * environment's own setting. `suiteSelection` (run only the specs the change
  * reaches) is the Runtime's state, so it goes through the outbox and is never a
  * product column. The suite's gate and shard ceiling are the recipe's
  * (`suite.gate`, `suite.shards`): read-only in Settings, edited in the file.
  */
-const SETTINGS_KEYS: readonly string[] = ['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteSelection'];
+const SETTINGS_KEYS: readonly string[] = ['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteCiEvents', 'suiteSelection'];
 
 @Injectable()
 export class UpdateEnvironmentSettingsUseCase {
@@ -75,6 +76,7 @@ export class UpdateEnvironmentSettingsUseCase {
             poolPolicy?: unknown;
             previewSecrets?: unknown;
             suiteCi?: unknown;
+            suiteCiEvents?: unknown;
             suiteSelection?: unknown;
         } | null;
         const keys = body ? Object.keys(body) : [];
@@ -86,11 +88,12 @@ export class UpdateEnvironmentSettingsUseCase {
             ('machineSize' in body! && body!.machineSize !== null && !isMachineSizePreset(body!.machineSize)) ||
             ('forkPullRequests' in body! && !isForkPullRequestPolicy(body!.forkPullRequests)) ||
             ('previewSecrets' in body! && !(PREVIEW_SECRETS as readonly unknown[]).includes(body!.previewSecrets)) ||
+            ('suiteCiEvents' in body! && body!.suiteCiEvents !== null && !validSuiteCiEvents(body!.suiteCiEvents)) ||
             ('suiteCi' in body! && body!.suiteCi !== null && typeof body!.suiteCi !== 'boolean') ||
             ('suiteSelection' in body! && typeof body!.suiteSelection !== 'boolean')
         ) {
             throw new BadRequestException(
-                "Body must be { diagnosticHold?: boolean, machineSize?: 'small' | 'medium' | 'large' | null, forkPullRequests?: 'skip' | 'require_approval' | 'run', poolSize?: number | null, poolPolicy?: object | null, previewSecrets?: 'none' | 'run', suiteCi?: boolean | null, suiteSelection?: boolean }",
+                "Body must be { diagnosticHold?: boolean, machineSize?: 'small' | 'medium' | 'large' | null, forkPullRequests?: 'skip' | 'require_approval' | 'run', poolSize?: number | null, poolPolicy?: object | null, previewSecrets?: 'none' | 'run', suiteCi?: boolean | null, suiteCiEvents?: nonempty unique SuiteCiEvent[] | null, suiteSelection?: boolean }",
             );
         }
         let poolPolicy: PoolPolicy | null | undefined;
@@ -134,6 +137,7 @@ export class UpdateEnvironmentSettingsUseCase {
             ...(poolSize !== undefined ? { poolSize } : {}),
             ...(poolPolicy !== undefined ? { poolPolicy } : {}),
             ...(body!.previewSecrets === 'none' || body!.previewSecrets === 'run' ? { previewSecrets: body!.previewSecrets } : {}),
+            ...('suiteCiEvents' in body! ? { suiteCiEvents: body!.suiteCiEvents as SuiteCiEvent[] | null } : {}),
             ...('suiteCi' in body! ? { suiteCi: body!.suiteCi as boolean | null } : {}),
         };
         if (typeof body!.suiteSelection === 'boolean' && !this.suiteSelection) throw new BadRequestException('Spec selection cannot be changed here');

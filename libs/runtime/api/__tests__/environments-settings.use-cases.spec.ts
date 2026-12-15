@@ -717,6 +717,19 @@ describe("The e2e suite's settings (docs/runtime/e2e-suites.md section 13)", () 
     const updateOf = (s: Awaited<ReturnType<typeof setup>>) =>
         new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, new RuntimeSuiteSelection(s.outbox as any, clock));
 
+    it('allows only owners to choose a nonempty set of known triggers or restore defaults', async () => {
+        const s = await setup();
+        const { environmentId } = await s.create.execute({ user: owner, repositoryId: REPO });
+        const update = updateOf(s);
+        const patch = (suiteCiEvents: unknown, user = owner) => update.execute({ user, environmentId, body: { suiteCiEvents } });
+        for (const bad of [[], ['unknown'], ['opened', 'opened'], 'approved', [1]]) await expect(patch(bad)).rejects.toBeInstanceOf(BadRequestException);
+        await expect(patch(['approved'], contributor)).rejects.toBeInstanceOf(ForbiddenException);
+        await patch(['opened', 'approved']);
+        expect(s.environments.settingsWrites.at(-1)).toEqual({ suiteCiEvents: ['opened', 'approved'] });
+        await patch(null);
+        expect(s.environments.settingsWrites.at(-1)).toEqual({ suiteCiEvents: null });
+    });
+
     it('"run on every push" is the environment\'s own switch: true, false, or null for the deployment\'s default, and nothing else', async () => {
         const s = await setup();
         const env = await s.create.execute({ user: owner, repositoryId: REPO });

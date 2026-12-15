@@ -689,8 +689,9 @@ export const updateEnvironmentSettings = ({
     poolSize?: number | null;
     poolPolicy?: PoolPolicy | null;
     previewSecrets?: "none" | "run";
-    /** Run the e2e suite on every push as a CI check; null follows the deployment's default. */
+    /** Run the e2e suite on selected PR events as a CI check; null follows the deployment's default. */
     suiteCi?: boolean | null;
+    suiteCiEvents?: import("@libs/runtime/contracts/suite-ci-events").SuiteCiEvent[] | null;
     /** Run only the specs the change reaches (false: the whole suite on every pull request). */
     suiteSelection?: boolean;
 }) =>

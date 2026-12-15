@@ -38,6 +38,21 @@ function world(o: { exists?: (org: string, id: string) => Promise<boolean>; head
 const commands = (ob: FakeOutbox) => ob.rows.filter((r) => r.payload.event_name === 'runtime.suite.requested').map((r) => r.payload.payload);
 
 describe('asking for the suite of a pull request (CI mode)', () => {
+    it('pins the approved revision, deduplicates repeated reviews and reruns after a base change', async () => {
+        const head = { baseSha: BASE };
+        const stored = new Set<string>();
+        const w = world({ head, exists: async (_, id) => stored.has(id) });
+        const input = { environment: { ...env(), suiteCiEvents: ['approved'] as ProductEnvironment['suiteCiEvents'] }, prNumber: 42, eventHead: HEAD };
+        expect(await w.step.requestCi({ ...input, eventHead: MAIN })).toMatchObject({ reason: 'head_changed' });
+        expect(await w.step.requestCi(input)).toMatchObject({ status: 'requested' });
+        stored.add(commands(w.outbox)[0].suiteRunId);
+        expect(await w.step.requestCi(input)).toMatchObject({ reason: 'already_requested' });
+        head.baseSha = MAIN;
+        expect(await w.step.requestCi(input)).toMatchObject({ status: 'requested' });
+        expect(commands(w.outbox)).toHaveLength(2);
+        expect(stored.has(commands(w.outbox)[1].suiteRunId)).toBe(false);
+    });
+
     it('a webhook arriving after recovery does not issue more tokens or queue the same suite again', async () => {
         const stored = new Set<string>();
         const exists = jest.fn(async (org: string, id: string) => org === ORG && stored.has(id));

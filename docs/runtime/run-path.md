@@ -80,7 +80,9 @@ A Run boots the image its environment's setup baked. No active setup with an ima
 
 ## 3. The e2e suite path
 
-One entry: the product asks (`RuntimeSuiteRequested`, CI mode or baseline). CI mode starts on the PR's events where `suiteCi` is on, and on `@kody proof --all` (`isRuntimeAllCommand`, event field `flows`; `RuntimeSuiteCiTrigger.onPullRequest`), whatever the switch. A Run never starts or stops a suite (step 17).
+One entry: the product asks (`RuntimeSuiteRequested`, CI mode or baseline). CI mode starts on PR events selected by `suiteCiEvents` where `suiteCi` is on, and on `@kody proof --all` (`isRuntimeAllCommand`, event field `flows`; `RuntimeSuiteCiTrigger.onPullRequest`), whatever the switch. A Run never starts or stops a suite (step 17).
+
+GitHub `pull_request_review.submitted` with state `approved` is a suite-only event. The review commit must match both the webhook head and the Git head read before dispatch. Polling can recover a missing `synchronize` only where selected. It cannot reconstruct missed approvals. See `suite-ci-trigger.spec.ts` and `suite-requester.spec.ts` for local coverage. Live delivery is pending verification.
 
 | # | What happens | Process, code | Proof | How it fails | Knobs | Status |
 |---|---|---|---|---|---|---|

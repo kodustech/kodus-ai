@@ -1,3 +1,4 @@
+import type { SuiteCiEvent } from '@libs/runtime/contracts/suite-ci-events';
 import { Check, Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 
 import type { EnvironmentRepositoryRole, ForkPullRequestPolicy } from '@libs/runtime/contracts/enums';
@@ -74,9 +75,12 @@ export class RuntimeEnvironmentModel extends CoreModel {
     @Column({ name: 'preview_secrets', type: 'varchar', length: 8, default: 'none' })
     previewSecrets: PreviewSecrets;
 
-    /** Run the e2e suite on every push as a CI check (docs/runtime/e2e-suites.md section 11); null: the deployment's default (API_RUNTIME_SUITE_CI). */
+    /** Run the e2e suite on selected PR events as a CI check (docs/runtime/e2e-suites.md section 11); null: the deployment's default (API_RUNTIME_SUITE_CI). */
     @Column({ name: 'suite_ci', type: 'boolean', nullable: true })
     suiteCi: boolean | null;
+
+    @Column({ name: 'suite_ci_events', type: 'jsonb', nullable: true })
+    suiteCiEvents: SuiteCiEvent[] | null;
 
     /** The recipe a developer's agent sent through a team key (env_recipe_submit); null: none. */
     @Column({ name: 'submitted_recipe', type: 'jsonb', nullable: true })

@@ -202,8 +202,8 @@ export interface RuntimeEnvironmentSuiteView {
         /** The shadow check stopped selection: `off` until a person resumes it, or the whole suite for the next `fullPrsLeft` pull requests. */
         brake?: { off: boolean; fullPrsLeft: number; miss?: { prNumber: number; specs: string[] } };
     };
-    /** Run on every push as a CI check: the environment's setting, else the deployment's default. */
-    ci: { enabled: boolean; source: 'environment' | 'deployment' };
+    /** Run on selected PR events as a CI check: the environment's setting, else the deployment's default. */
+    ci: { enabled: boolean; source: 'environment' | 'deployment'; events?: import('../suite-ci-events').SuiteCiEvent[] };
 }
 
 /** One line of the usage report's e2e suite table. */

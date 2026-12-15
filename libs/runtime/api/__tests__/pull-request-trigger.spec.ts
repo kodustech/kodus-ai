@@ -173,6 +173,13 @@ function fakePlatform(noConnection = false) {
 const stripType = ({ workflowType: _t, ...rest }: any) => rest;
 
 describe('the suite CI trigger on a PR event', () => {
+    it('passes approval only to Flows and skips the Proof decision', async () => {
+        const suiteCi = { onPullRequest: jest.fn() };
+        const s = await setup({ suiteCi });
+        expect(await s.useCase.execute(event({ event: 'approved' }))).toEqual({ action: 'skipped', reason: 'suite_only' });
+        expect(suiteCi.onPullRequest).toHaveBeenCalledWith(expect.objectContaining({ event: 'approved' }));
+    });
+
     it.each(['opened', 'synchronize', 'ready_for_review'])('is asked on %s, after the Run decision, with the event as the Git API read it later', async (name) => {
         const suiteCi = { onPullRequest: jest.fn(async () => ({ status: 'skipped', reason: 'disabled' })) };
         const s = await setup({ suiteCi });

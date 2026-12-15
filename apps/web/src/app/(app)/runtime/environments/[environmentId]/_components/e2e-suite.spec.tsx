@@ -189,7 +189,7 @@ describe("Settings, e2e suite", () => {
             name: "Run only the specs the change reaches",
         });
         const ci = screen.getByRole("switch", {
-            name: "Run on every push, as a CI check",
+            name: "Run Flows automatically",
         });
         expect(selection).toBeChecked();
         expect(ci).not.toBeChecked();
@@ -209,11 +209,40 @@ describe("Settings, e2e suite", () => {
         );
     });
 
+    it("saves selected events, protects the last choice and restores a failed edit", () => {
+        show(
+            suite({
+                ci: {
+                    enabled: true,
+                    source: "environment",
+                    events: ["approved"],
+                },
+            }),
+        );
+        const approval = screen.getByLabelText(
+            "Current commit approved on GitHub",
+        );
+        const push = screen.getByLabelText("New commits pushed");
+        expect(approval).toBeDisabled();
+        expect(push).not.toBeChecked();
+        fireEvent.click(push);
+        expect(update).toHaveBeenCalledWith(
+            {
+                environmentId: "env-1",
+                suiteCiEvents: ["synchronize", "approved"],
+            },
+            expect.anything(),
+        );
+        act(() => update.mock.calls[0][1].onError(new Error("boom")));
+        expect(push).not.toBeChecked();
+        expect(approval).toBeDisabled();
+    });
+
     it("says where the CI default comes from, and rolls back when a save fails", () => {
         show(suite({ ci: { enabled: true, source: "deployment" } }));
         expect(screen.getByText(/Default: on/i)).toBeInTheDocument();
         const ci = screen.getByRole("switch", {
-            name: "Run on every push, as a CI check",
+            name: "Run Flows automatically",
         });
         expect(ci).toBeChecked();
         fireEvent.click(ci);

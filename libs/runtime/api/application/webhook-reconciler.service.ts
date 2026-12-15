@@ -128,6 +128,7 @@ interface Target {
     floors: Map<string, number>;
     suiteEnvironmentId?: string;
     suiteEnabledSince?: number;
+    suiteByBase?: boolean;
 }
 
 const targetKey = (teamId: string, repositoryId: string, repositoryName: string) => JSON.stringify([teamId, repositoryId, repositoryName]);
@@ -332,7 +333,7 @@ export class RuntimeWebhookReconciler {
                     const key: ReconciledHeadKey = { organizationId, repositoryId: target.repositoryId, prNumber: pr.number, headSha: pr.headSha };
                     // The Proof may already have a settled claim. Namespace the independent suite claim by its deterministic ID.
                     if (reason === 'missing_suite' && target.suiteEnvironmentId) {
-                        key.headSha = 'suite:' + suiteCiId({ organizationId, environmentId: target.suiteEnvironmentId }, pr.number, pr.headSha);
+                        key.headSha = 'suite:' + suiteCiId({ organizationId, environmentId: target.suiteEnvironmentId }, pr.number, pr.headSha, undefined, target.suiteByBase ? pr.baseSha : undefined);
                     }
                     const attempt = await this.ledger.claim(key);
                     if (attempt === null) {
@@ -425,8 +426,10 @@ export class RuntimeWebhookReconciler {
             const setup = await this.setups.get(organizationId, env.environmentId).catch(failed('setup_unreadable', row.repositoryId, env.environmentId));
             if (setup === 'unreadable' || setup?.state !== 'active') continue;
             const floor = Math.max(windowFloor, Date.parse(row.updatedAt) || 0, Date.parse(setup.finishedAt ?? '') || 0);
+            // Polling can recover a push, never infer an approval or an opening from an updated PR.
+            const recoverSuite = env.suiteCi === true && (env.suiteCiEvents?.includes('synchronize') ?? true);
             if (row.suiteOnlyEnvironmentId) {
-                if (env.repositoryId !== row.repositoryId || env.suiteCi !== true || env.environmentId !== row.suiteOnlyEnvironmentId) continue;
+                if (env.repositoryId !== row.repositoryId || !recoverSuite || env.environmentId !== row.suiteOnlyEnvironmentId) continue;
                 // Never borrow a member's Git connection just because its provider-local id matches.
                 const key = targetKey(env.teamId, env.repositoryId, env.repositoryName);
                 const target: Target = targets.get(key) ?? {
@@ -434,6 +437,7 @@ export class RuntimeWebhookReconciler {
                     organizationId, teamId: env.teamId, repositoryId: row.repositoryId, repositoryName: env.repositoryName, floors: new Map(),
                 };
                 target.suiteEnvironmentId = env.environmentId;
+                target.suiteByBase = env.suiteCiEvents?.includes('approved');
                 target.suiteEnabledSince = Math.max(floor, Date.parse(env.updatedAt) || 0);
                 target.sources.add(row);
                 targets.set(key, target);
@@ -451,8 +455,9 @@ export class RuntimeWebhookReconciler {
                     repositoryName: repo.fullName || repo.repositoryName,
                     floors: new Map<string, number>(),
                 };
-                if (env.suiteCi === true && repo.repositoryId === env.repositoryId) {
+                if (recoverSuite && repo.repositoryId === env.repositoryId) {
                     target.suiteEnvironmentId = env.environmentId;
+                    target.suiteByBase = env.suiteCiEvents?.includes('approved');
                     target.suiteEnabledSince = Math.max(floor, Date.parse(env.updatedAt) || 0);
                 }
                 target.floors.set(env.environmentId, floor);
@@ -508,8 +513,8 @@ export class RuntimeWebhookReconciler {
             if (!answerable.every((id) => ran.has(id))) return undefined;
             const environmentId = target.suiteEnvironmentId;
             if (!environmentId || !suiteDue || !this.suites || !this.suiteCi) return 'already_ran';
-            if (cancelled) return 'already_ran';
-            const id = suiteCiId({ organizationId: target.organizationId, environmentId }, pr.number, pr.headSha);
+            if (cancelled || (target.suiteByBase && !pr.baseSha)) return 'already_ran';
+            const id = suiteCiId({ organizationId: target.organizationId, environmentId }, pr.number, pr.headSha, undefined, target.suiteByBase ? pr.baseSha : undefined);
             return (await this.suites.exists(target.organizationId, id)) ? 'already_ran' : 'missing_suite';
         } catch {
             return 'runs_unreadable';

@@ -56,7 +56,7 @@ import {
 } from '@libs/runtime-publish/domain/pull-request-observation-gate';
 import { SyncAllRepositoriesUseCase } from '@libs/platform/application/use-cases/codeManagement/sync-all-repositories.use-case';
 import { isNewRepositoryEvent } from './new-repository-event';
-import { requestedReviewerOf } from './review-request';
+import { isCurrentApproval, requestedReviewerOf } from './review-request';
 import type { HostAccount } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 
@@ -112,6 +112,9 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         }
 
         // Verify if the event is one of the supported events
+        if (params.event === 'pull_request_review') {
+            return isCurrentApproval(params.payload);
+        }
         const supportedEvents = [
             'pull_request',
             'issue_comment',
@@ -157,6 +160,30 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         }
 
         switch (event) {
+            case 'pull_request_review': {
+                const { payload } = params;
+                if (!isCurrentApproval(payload) || !payload.repository?.id) return;
+                const repository = {
+                    id: String(payload.repository.id),
+                    name: payload.repository.name,
+                    fullName: payload.repository.full_name,
+                };
+                const context = await this.webhookContextService.getContext(
+                    PlatformType.GITHUB,
+                    repository.id,
+                    githubWebhookSource(payload),
+                );
+                if (!context?.organizationAndTeamData) return;
+                await this.recordPullRequestEventForRuntime({
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    repository,
+                    prNumber: payload.pull_request.number,
+                    event: 'approved',
+                    pullRequest: payload.pull_request,
+                    correlationId: params.correlationId,
+                });
+                return;
+            }
             case 'pull_request': {
                 const requestedReviewer = requestedReviewerOf(
                     event,

@@ -189,6 +189,12 @@ export class RuntimePullRequestTriggerUseCase {
             return { action: 'skipped', reason: 'not_enabled' };
         }
         const facts: DecisionFacts = {};
+        // A submitted approval is a suite signal only. It must never supersede a Proof.
+        if (ev.event === 'approved') {
+            const outcome = { action: 'skipped', reason: 'suite_only' } as const;
+            await this.askSuite(ev, facts, outcome);
+            return outcome;
+        }
         let outcome: TriggerOutcome;
         try {
             outcome = await this.decide(ev, facts, opts.closeOnlyWhenConfirmed === true);

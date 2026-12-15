@@ -56,7 +56,7 @@ export interface RuntimeDefaultBranchPushFacts {
     source?: Parameters<WebhookContextService['getContext']>[2];
 }
 
-const EVENTS: ReadonlySet<RuntimePullRequestEvent> = new Set(['opened', 'reopened', 'ready_for_review', 'synchronize', 'closed', 'comment']);
+const EVENTS: ReadonlySet<RuntimePullRequestEvent> = new Set(['opened', 'reopened', 'ready_for_review', 'synchronize', 'approved', 'closed', 'comment']);
 const SHA = /^[0-9a-f]{40}$/;
 
 export class RuntimeWebhookEvents {

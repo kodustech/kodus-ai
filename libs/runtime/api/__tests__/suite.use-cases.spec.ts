@@ -88,7 +88,7 @@ async function world(o: { suite?: StoredSuiteRun | null; recipe?: string | null;
     const issued: string[] = [];
     const inputs = new RuntimeSuiteInputs(git as any, { issue: async () => (issued.push('t'), `ghs_${issued.length}`) } as any, config(), { get: async () => ({ sha: MAIN }) } as any);
     const retrier = new RuntimeSuiteRetrier(git as any, inputs, outbox as any, clock, targets);
-    const environments = { get: async (org: string, id: string) => (o.env === null ? null : [env()].find((e) => e.organizationId === org && e.environmentId === id) ?? null), findByRepository: async () => null } as any;
+    const environments = { get: async (org: string, id: string) => (o.env === null ? null : [o.env ?? env()].find((e) => e.organizationId === org && e.environmentId === id) ?? null), findByRepository: async () => null } as any;
     const members = new RuntimeEnvironmentMembers(environments, { listByEnvironment: async () => [], listByRepository: async () => [] } as any);
     const selection = new RuntimeSuiteSelection(outbox as any, clock);
     return {
@@ -201,6 +201,12 @@ describe('GET /runtime/runs/:id/suite/artifacts', () => {
 });
 
 describe('GET /runtime/environments/:id/suite', () => {
+    it('returns the chosen events even when automatic checks are off', async () => {
+        const w = await world({ env: env({ suiteCi: false, suiteCiEvents: ['approved'] }) });
+        const view = await w.environmentSuite.execute({ user: owner, environmentId: 'env-1' });
+        expect(view.ci).toEqual({ enabled: false, source: 'environment', events: ['approved'] });
+    });
+
     it('reads what the recipe declares at the main commit, the last baseline and the selection state', async () => {
         const w = await world();
         const v = await w.environmentSuite.execute({ user: owner, environmentId: 'env-1' });

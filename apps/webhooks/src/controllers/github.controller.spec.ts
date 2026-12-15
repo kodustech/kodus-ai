@@ -40,6 +40,29 @@ describe('GithubController push filtering', () => {
         controller = new GithubController({ execute: enqueue } as any);
     });
 
+    it('enqueues only submitted approvals matching the PR head', async () => {
+        const sha = 'a'.repeat(40);
+        for (const [action, state, commit_id] of [
+            ['submitted', 'approved', sha],
+            ['dismissed', 'approved', sha],
+            ['submitted', 'changes_requested', sha],
+            ['submitted', 'approved', 'b'.repeat(40)],
+        ]) {
+            controller.handleWebhook({
+                headers: { 'x-github-event': 'pull_request_review' },
+                body: {
+                    action,
+                    repository: { id: 42 },
+                    pull_request: { head: { sha } },
+                    review: { state, commit_id },
+                },
+            } as any, makeRes());
+        }
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(enqueue).toHaveBeenCalledTimes(1);
+        expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ event: 'pull_request_review' }));
+    });
+
     it('only enqueues named branches selected by an environment', async () => {
         const query = jest
             .fn()

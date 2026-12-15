@@ -720,6 +720,11 @@ This supersedes the Run-mode stage (decided 2026-12-03) and "the suite ends with
 - Proof Flows (the e2e suite) runs on its own lifecycle, in CI mode (10.3): on the PR's own events where the environment's
   `suiteCi` switch (or `API_RUNTIME_SUITE_CI`) is on, and when a person asks with `@kody proof --all`. It publishes only its own
   check (10.1) and is never cut by a Run ending. It stops on a new head or the PR closed (`SuiteCanceller`).
+- Select automatic events in Flows or the environment settings. A null `suiteCiEvents` keeps opening, reopening, ready for review and pushes.
+  To skip pushes and check again on approval, set `["opened","reopened","ready_for_review","approved"]`. Choose only `["approved"]`
+  to wait for a GitHub approval. The GitHub integration needs pull request review events. Each event works independently.
+  With approval enabled, automatic requests share an ID per environment, PR, head and base, including after failure. A new base
+  allows another request on a selected event. Execution still uses the PR head. Manual requests retain their own IDs.
 - `@kody proof --all` asks for both at once: a Proof Run and a Proof Flows run on the same PR, started together, never
   coupled. The comment asks for the suite even where `suiteCi` is off (a person asked), only from someone `whoCanAsk`
   allows, and each such comment is a run of its own (`suiteRunId` includes the comment id, `requestCi` `askedBy`). Plain
@@ -1010,7 +1015,7 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
     stored; the key is found server side), `GET /runtime/environments/:id/suite` (Settings) and `POST
     /runtime/environments/:id/suite/selection/resume`; the usage report gains `suite`. **Where each setting lives.** The recipe owns the
     command, the specs, the results, the shard ceiling (`suite.shards`) and the gate (`suite.gate`, D4): Settings shows them read-only with
-    "Edit .kodus/workspace.yaml", never a control. The environment owns two switches: "run on every push as a CI check" is a product column
+    "Edit .kodus/workspace.yaml", never a control. The environment owns two switches: "Run Flows automatically" is a product column
     (`runtime_environments.suite_ci`, null follows `API_RUNTIME_SUITE_CI`), and "run only the specs the change reaches" is the Runtime's state
     (`runtime_suite_selection_state`, which the shadow check also writes): the product asks through `runtime.suite.selection_changed` on
     the control lane and never writes it; a brake the shadow check set shows as "paused" with Resume selection, a person's off as the

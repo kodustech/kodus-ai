@@ -10,7 +10,7 @@ import { EnqueueWebhookUseCase } from '@libs/platform/application/use-cases/webh
 import { defaultBranchPushOf } from '@libs/platform/infrastructure/webhooks/github/default-branch-push';
 import { isMergeQueuePush } from '@libs/platform/infrastructure/webhooks/github/merge-queue-ref';
 import { isNewRepositoryEvent } from '@libs/platform/infrastructure/webhooks/github/new-repository-event';
-import { requestedReviewerOf } from '@libs/platform/infrastructure/webhooks/github/review-request';
+import { isCurrentApproval, requestedReviewerOf } from '@libs/platform/infrastructure/webhooks/github/review-request';
 
 @Public()
 @Controller('github')
@@ -53,6 +53,7 @@ export class GithubController {
             'pull_request',
             'issue_comment',
             'pull_request_review_comment',
+            'pull_request_review',
             'push',
         ];
         // Only a configured source can admit another branch. Check it after
@@ -67,7 +68,9 @@ export class GithubController {
                 : undefined;
         if (
             !isNewRepositoryEvent(event, payload) &&
-            (!supportedEvents.includes(event) || (candidate && !branch))
+            (!supportedEvents.includes(event) ||
+                (event === 'pull_request_review' && !isCurrentApproval(payload)) ||
+                (candidate && !branch))
         ) {
             return res
                 .status(HttpStatus.OK)
