@@ -162,12 +162,16 @@ export class PgSuiteFlowsStore {
         offset: number,
     ) {
         return this.page<SpecEvent>(
-            `WITH entries AS (SELECT event_key AS "eventKey",actor,reason,from_state AS "fromState",to_state AS "toState",suite_run_id AS "suiteRunId",sha,evidence,created_at AS "createdAt"
-  FROM runtime.runtime_suite_spec_events WHERE organization_id=$1 AND environment_id=$2 AND repository_id=$3 AND spec=$4)`,
+            `WITH entries AS (
+  SELECT event_key AS "eventKey",NULL::text AS title,actor,reason,from_state AS "fromState",to_state AS "toState",suite_run_id AS "suiteRunId",sha,evidence,created_at AS "createdAt"
+  FROM runtime.runtime_suite_spec_events WHERE organization_id=$1 AND environment_id=$2 AND repository_id=$3 AND spec=$4
+  UNION ALL
+  SELECT event_key,title,actor,reason,from_state,to_state,suite_run_id,sha,evidence,created_at
+  FROM runtime.runtime_suite_test_quarantine_events WHERE organization_id=$1 AND environment_id=$2 AND repository_id=$3 AND spec=$4)`,
             [org, env, repo, spec],
             limit,
             offset,
-            '"createdAt" DESC,"eventKey"',
+            '"createdAt" DESC,"eventKey",title',
         );
     }
     runs(

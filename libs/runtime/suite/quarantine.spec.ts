@@ -1,4 +1,4 @@
-import { transitionQuarantine, type QuarantineHealth } from './quarantine';
+import { fullyQuarantined, transitionQuarantine, type QuarantineHealth } from './quarantine';
 
 const active: QuarantineHealth = {
     state: 'active',
@@ -174,4 +174,11 @@ it('never enters automatically when disabled or forbidden, and always requires m
             observedAt: 1,
         }),
     ).toMatchObject({ state: 'quarantined', signature: null });
+});
+
+it('requires a failed assertion to exempt a failed spec', () => {
+    const known = [{ title: 'pay', signature: 'timeout message', version: 1, reason: 'manual' }];
+    expect(fullyQuarantined([], known)).toBe(false);
+    expect(fullyQuarantined([{ title: 'pay', status: 'passed', attempts: [] }], known)).toBe(false);
+    expect(fullyQuarantined([{ title: 'pay', status: 'skipped', attempts: [] }], undefined)).toBe(false);
 });

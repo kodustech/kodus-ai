@@ -1,4 +1,4 @@
-import { quarantineSignature } from '@libs/runtime/suite/quarantine';
+import { fullyQuarantined, quarantineSignature } from '@libs/runtime/suite/quarantine';
 import { createHash } from 'crypto';
 import type { PgSuiteQuarantine } from './pg-suite-quarantine';
 import { SUITE_ARTIFACT_BUDGET_BYTES } from '@libs/runtime/contracts/evidence';
@@ -1815,18 +1815,7 @@ export class SuiteEngine {
                     const known = ctx.quarantined?.get(spec);
                     const quarantinedFailure =
                         result.status === 'failed' &&
-                        !!known &&
-                        result.tests.some((t) => t.status === 'failed') &&
-                        result.tests
-                            .filter((t) => t.status === 'failed')
-                            .every((t) =>
-                                result.tests.filter((x) => x.title === t.title).length === 1 && known.some(
-                                    (k) =>
-                                        k.title === t.title &&
-                                        !!k.signature &&
-                                        k.signature === quarantineSignature(t.attempts),
-                                ),
-                            ) &&
+                        fullyQuarantined(result.tests, known) &&
                         !ctx.specTimedOut.has(spec);
                     ctx.finished.push({
                         spec,
@@ -2705,18 +2694,7 @@ export class SuiteEngine {
                 s.status === 'failed' &&
                 (ctx.specTimedOut.has(s.spec) ||
                     !s.result ||
-                    s.result.tests.some(
-                        (t) =>
-                            t.status === 'failed' &&
-                            (s.result!.tests.filter((x) => x.title === t.title).length !== 1 || !ctx.quarantined
-                                ?.get(s.spec)
-                                ?.some(
-                                    (k) =>
-                                        k.title === t.title &&
-                                        !!k.signature &&
-                                        k.signature === quarantineSignature(t.attempts),
-                                )),
-                    )),
+                    !fullyQuarantined(s.result.tests, ctx.quarantined?.get(s.spec))),
         );
     }
 

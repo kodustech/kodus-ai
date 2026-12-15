@@ -1,3 +1,4 @@
+import type { TestResult } from './types';
 import type { ClassifiedTest } from './classifier';
 import { errorSignature } from './error-signature';
 
@@ -12,6 +13,27 @@ export function quarantineSignature(attempts: readonly unknown[]): string | unde
         signature = next;
     }
     return signature;
+}
+
+/** A failed spec without a failed assertion has no evidence for an exception. */
+export function fullyQuarantined(
+    tests: readonly TestResult[],
+    known: readonly QuarantinedTest[] | undefined,
+): boolean {
+    if (!known?.length) return false;
+    const failed = tests.filter((test) => test.status === 'failed');
+    if (!failed.length) return false;
+    const titles = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const { title } of tests) {
+        if (titles.has(title)) duplicates.add(title);
+        titles.add(title);
+    }
+    const signatures = new Map(known.map((test) => [test.title, test.signature]));
+    return failed.every(({ title, attempts }) => {
+        const signature = signatures.get(title);
+        return !!signature && !duplicates.has(title) && signature === quarantineSignature(attempts);
+    });
 }
 
 export interface QuarantineHealth {
@@ -101,6 +123,10 @@ export function transitionQuarantine(
         return {
             ...reset,
             state: o.state,
+            // A deliberate manual override cancels only the conflicting policy.
+            policy: (o.state === 'active' && current.policy === 'always') ||
+                (o.state === 'quarantined' && current.policy === 'never')
+                ? 'automatic' : current.policy,
             reason: o.reason,
             signature: o.state === 'quarantined' ? (o.signature ?? null) : null,
             flakyObservations: 0,

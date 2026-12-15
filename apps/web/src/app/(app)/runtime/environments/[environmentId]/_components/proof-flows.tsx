@@ -145,7 +145,7 @@ function SpecHistoryPanel({ id, spec }: { id: string; spec: ProofSpec }) {
                 <ul className="divide-card-lv3 divide-y">
                     {events.data?.items.map((e) => (
                         <li
-                            key={e.eventKey}
+                            key={JSON.stringify([e.title, e.eventKey])}
                             className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5">
                             <span className="text-text-tertiary tabular-nums">
                                 {new Date(e.createdAt).toLocaleString()}
@@ -153,6 +153,7 @@ function SpecHistoryPanel({ id, spec }: { id: string; spec: ProofSpec }) {
                             <span className="text-text-primary font-medium">
                                 {e.actor}
                             </span>
+                            {e.title && <span className="break-all">{e.title}</span>}
                             <span className="text-text-secondary">
                                 {e.fromState} → {e.toState}
                             </span>

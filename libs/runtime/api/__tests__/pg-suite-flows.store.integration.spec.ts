@@ -149,9 +149,10 @@ const database = isolatedDatabase(
         expect(
             await reader.events('org', 'env', 'repo', 'checkout', 10, 0),
         ).toMatchObject({
-            total: 1,
+            total: 2,
             items: [
-                { eventKey: 'manual:retry', actor: 'owner', reason: 'flaky' },
+                { eventKey: 'manual:test-one', title: 'coupon', actor: 'owner', reason: 'unstable coupon' },
+                { eventKey: 'manual:retry', title: null, actor: 'owner', reason: 'flaky' },
             ],
         });
         await pool.query(

@@ -28,6 +28,7 @@ it("shows a quarantined test and requests its release", async () => {
                 items: [
                     {
                         eventKey: "manual:1",
+                        title: "Check coupon history",
                         actor: "owner",
                         fromState: "active",
                         toState: "quarantined",
@@ -88,6 +89,7 @@ it("shows a quarantined test and requests its release", async () => {
     ).toBeInTheDocument();
     expect(await screen.findByText("1 tests quarantined")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "History" }));
+    expect(await screen.findByText("Check coupon history")).toBeInTheDocument();
     expect(await screen.findByText("owner")).toBeInTheDocument();
     expect(await screen.findByText(/active → quarantined/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Manage tests" }));

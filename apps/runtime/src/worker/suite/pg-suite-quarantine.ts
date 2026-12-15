@@ -281,13 +281,15 @@ export class PgSuiteQuarantine {
                     next.state,
                     o.kind === 'manual' ? null : o.runId,
                     o.kind === 'manual' ? null : o.sha,
-                    JSON.stringify(o),
+                    JSON.stringify(o.kind === 'manual' && next.policy !== row.policy
+                        ? { ...o, previousPolicy: row.policy, policy: next.policy }
+                        : o),
                 ],
             );
             await db.query(
                 `UPDATE runtime.runtime_suite_test_quarantine SET state=$6,signature=$7,
                 version=$8,reason=$9,green_streak=$10,verification_sha=$11,changed_at=$12,flaky_observations=$13,
-                pending_sha=$14,pending_signature=$15
+                pending_sha=$14,pending_signature=$15,policy=$16
                 WHERE ${specScope} AND title=$5`,
                 [
                     ...args,
@@ -301,6 +303,7 @@ export class PgSuiteQuarantine {
                     next.flakyObservations ?? 0,
                     next.pendingSha ?? null,
                     next.pendingSignature ?? null,
+                    next.policy ?? row.policy,
                 ],
             );
         });

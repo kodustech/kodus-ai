@@ -147,6 +147,24 @@ const database = isolatedDatabase(
         expect((await store.quarantinedTests(req)).get('checkout')).toMatchObject([{ title: 'pay', signature: 'two' }]);
     });
 
+    it('resets conflicting policies on manual overrides and records both policies', async () => {
+        const repo = { ...scope, repositoryId: 'manual-overrides' };
+        const audit = { actor: 'owner', reason: 'override' };
+        await store.setTestPolicy(repo, 'cart', 'pay', '1', { ...audit, policy: 'never', expectedVersion: 0 });
+        await store.toggleTest(repo, 'cart', 'pay', '2', { ...audit, state: 'quarantined', signature: 'known', expectedVersion: 1 });
+        await store.setTestPolicy(repo, 'cart', 'pay', '3', { ...audit, policy: 'always', expectedVersion: 2 });
+        await store.toggleTest(repo, 'cart', 'pay', '4', { ...audit, state: 'active', expectedVersion: 3 });
+        const events = await pool.query(`SELECT evidence FROM runtime.runtime_suite_test_quarantine_events
+            WHERE repository_id=$1 AND event_key LIKE 'manual:%' ORDER BY event_key`, [repo.repositoryId]);
+        expect(events.rows).toMatchObject([
+            { evidence: { previousPolicy: 'never', policy: 'automatic' } },
+            { evidence: { previousPolicy: 'always', policy: 'automatic' } },
+        ]);
+        const saved = await pool.query(`SELECT state,policy,signature FROM runtime.runtime_suite_test_quarantine
+            WHERE repository_id=$1`, [repo.repositoryId]);
+        expect(saved.rows).toEqual([{ state: 'active', policy: 'automatic', signature: null }]);
+    });
+
     it('stores test identity, signature, manual policy and audit within the tenant scope', async () => {
         const s = { ...scope, environmentId: 'test-scope' };
         await store.toggleTest(s, 'checkout.cy.ts', 'coupon', 'one', {

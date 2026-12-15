@@ -44,6 +44,7 @@ export interface ProofSpec extends SpecIdentity {
     flows: Array<Pick<ProofFlow, 'flowId' | 'name'>>;
 }
 export interface SpecEvent {
+    title?: string | null;
     eventKey: string;
     actor: string;
     reason: string | null;
