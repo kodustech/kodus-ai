@@ -162,9 +162,9 @@ const database = isolatedDatabase(
         });
         const reloaded = new PgSuiteFlowsStore(db);
         expect(await reloaded.specs('org', 'env', 10, 0)).toMatchObject({
-            items: [{ state: 'active', tests: [{ title: 'coupon', state: 'active', signature: null, version: 2 }] }],
+            items: [{ repositoryId: 'repo', spec: 'checkout', state: 'active', tests: [{ title: 'coupon', state: 'active', signature: null, version: 2, policy: 'automatic', reason: 'Manual release' }] }],
         });
-        expect(await reloaded.summary('org', 'env')).toMatchObject({ quarantinedCount: 0 });
+        expect(await reloaded.summary('org', 'env')).toEqual({ totalSpecs: 1, quarantinedCount: 0, unmappedCount: 0 });
         await pool.query(
             `INSERT INTO runtime.runtime_suite_runs (suite_run_id,organization_id,environment_id,repository_id,mode,state,main_sha,requested_at) VALUES ('run','org','env','repo','ci','passed','head',now())`,
         );

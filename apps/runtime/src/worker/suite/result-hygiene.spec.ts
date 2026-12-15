@@ -50,6 +50,10 @@ it('does not grant a different test the exception for a matching truncated prefi
     }] }), []).result.tests;
     const known = [{ title, signature: 'known' }];
     expect(fullyQuarantined(clean(title), known)).toBe(true);
+    const prefix = title.slice(1);
+    expect(clean(prefix + '🚲')[0]).toMatchObject({ title: prefix, quarantineIneligible: true });
+    const fitting = title.slice(2) + '🚲';
+    expect(clean(fitting)[0].title).toBe(fitting);
     const other = clean(title + ' another case');
     expect(other[0].title).toBe(title);
     expect(fullyQuarantined(JSON.parse(JSON.stringify(other)), known)).toBe(false);

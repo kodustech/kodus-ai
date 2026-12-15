@@ -180,9 +180,16 @@ const database = isolatedDatabase(
         for (const [i, runId] of ['one', 'one', 'two'].entries()) {
             await store.observeMain(repo, { runId, sha: 'main', observedAt: start + i }, observations);
         }
-        expect((await store.quarantinedTests(repo)).get('cart')).toHaveLength(2);
+        expect((await store.quarantinedTests(repo)).get('cart')).toEqual([
+            { title: 'coupon', signature: 'known', version: 3, reason: 'flaky' },
+            { title: 'pay', signature: 'known', version: 3, reason: 'flaky' },
+        ]);
+        const persisted = await pool.query(`SELECT title,green_streak FROM runtime.runtime_suite_test_quarantine
+            WHERE organization_id=$1 AND environment_id=$2 AND repository_id=$3 AND spec='cart' ORDER BY title`,
+            [repo.organizationId, repo.environmentId, repo.repositoryId]);
+        expect(persisted.rows).toEqual([{ title: 'coupon', green_streak: 0 }, { title: 'pay', green_streak: 2 }]);
         await store.observeMain(repo, { runId: 'three', sha: 'main', observedAt: start + 3 }, observations);
-        expect((await store.quarantinedTests(repo)).get('cart')).toMatchObject([{ title: 'coupon', version: 4 }]);
+        expect((await store.quarantinedTests(repo)).get('cart')).toEqual([{ title: 'coupon', version: 4, reason: 'flaky', signature: 'known' }]);
     });
 
     it('stores test identity, signature, manual policy and audit within the tenant scope', async () => {

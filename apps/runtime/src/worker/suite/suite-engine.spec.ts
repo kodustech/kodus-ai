@@ -854,14 +854,17 @@ it.each([true, false])('applies fail fast to the actual errors in a quarantined 
         },
     });
     const out = await engine.run(request(), w.inputs(paths, {}));
+    const run = await w.runs.get(ORG, out.suiteRunId);
     if (!matching) {
         expect(out.firstPass.some((entry) => entry.status === 'not_run')).toBe(true);
         expect(out.state).toBe('failed');
+        expect(run?.state).toBe('failed');
+        expect(run?.quarantineDecisions?.flatMap((decision) => decision.suppressedTitles)).toEqual([]);
         return;
     }
     expect(out.firstPass.filter((r) => r.status === 'passed')).toHaveLength(8);
     expect(out.state).toBe('passed');
-    const run = await w.runs.get(ORG,'sr-1');
+    expect(run?.state).toBe('passed');
     expect(run?.quarantineDecisions).toHaveLength(4);
     expect(
         run?.quarantineDecisions?.every(
