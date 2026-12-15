@@ -41,7 +41,7 @@ jobs:
         environment: ci
         steps:
             - name: Checkout kodus-ai
-              uses: actions/checkout@v4
+              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
               with:
                   path: kodus-ai
                   # When invoked via workflow_call from selfhosted-build-push
@@ -51,18 +51,18 @@ jobs:
                   ref: ${{ inputs.tag || github.ref }}
 
             - name: Checkout kodus-installer
-              uses: actions/checkout@v4
+              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
               with:
                   repository: kodustech/kodus-installer
                   path: kodus-installer
                   token: ${{ secrets.CROSS_REPO_PAT }}
 
-            - uses: pnpm/action-setup@v4
+            - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
               with:
                   # checkout vive em kodus-ai/ — sem package.json na raiz do
                   # workspace, o action-setup não resolve o packageManager
                   version: 10.34.1
-            - uses: actions/setup-node@v4
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
               with:
                   node-version: 24
                   cache: pnpm

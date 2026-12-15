@@ -36,7 +36,6 @@ on:
 
 permissions:
     pull-requests: read
-    statuses: write
 
 concurrency:
     # A new push to the PR cancels this workflow's run on the older commit. Runs from
@@ -48,6 +47,9 @@ concurrency:
 jobs:
     eligibility:
         runs-on: ubuntu-latest
+        permissions:
+            pull-requests: read
+            statuses: write # gh api POST .../statuses
         steps:
             - name: Decide eligibility from PR title
               env:

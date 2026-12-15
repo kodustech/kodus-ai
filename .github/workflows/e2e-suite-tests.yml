@@ -43,9 +43,9 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 5
         steps:
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-            - uses: actions/setup-node@v4
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
               with:
                   node-version: "24"
                   cache: "npm"
@@ -69,7 +69,7 @@ jobs:
 
             - name: Upload dry-run evidence
               if: always()
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
               with:
                   name: e2e-suite-dry-run-evidence
                   path: tests/e2e/evidence/
@@ -81,10 +81,10 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 3
         steps:
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
             - name: Run actionlint on release workflows
-              uses: raven-actions/actionlint@v2
+              uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2
               with:
                   files: |
                       .github/workflows/selfhosted-build-push.yml

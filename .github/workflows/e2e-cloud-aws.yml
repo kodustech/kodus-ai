@@ -22,8 +22,6 @@ name: "E2E: cloud matrix on a disposable AWS environment"
 
 permissions:
     contents: read
-    packages: write
-    id-token: write # quality signal (report-signal action, WIF)
 
 on:
     workflow_dispatch:
@@ -48,6 +46,9 @@ jobs:
     images:
         name: Cloud-mode images
         if: ${{ inputs.image_tag == '' }}
+        permissions:
+            contents: read
+            packages: write # e2e-test-images pushes to GHCR
         uses: ./.github/workflows/e2e-test-images.yml
         with:
             mode: cloud
@@ -65,12 +66,15 @@ jobs:
             AWS_ACCESS_KEY_ID: ${{ secrets.AWS_E2E_ACCESS_KEY_ID }}
             AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_E2E_SECRET_ACCESS_KEY }}
             AWS_DEFAULT_REGION: us-east-2
+        permissions:
+            contents: read
+            id-token: write # quality signal (report-signal action, WIF)
         steps:
             - name: Checkout monorepo
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
             - name: Setup Node
-              uses: actions/setup-node@v4
+              uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
               with:
                   node-version: "24"
 
@@ -155,7 +159,7 @@ jobs:
 
             - name: Upload evidence
               if: always()
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
               with:
                   name: e2e-cloud-aws
                   path: tests/e2e/evidence/

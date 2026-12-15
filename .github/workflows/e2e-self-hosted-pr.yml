@@ -19,15 +19,13 @@ name: "E2E: self-hosted on demand"
 # changes need no new image, and the build is by far the slowest step.
 
 # A called workflow may only request permissions the CALLER already has, so
-# these are the union of what the chain needs, not what this file uses:
-# e2e-test-images pushes packages, and the matrix's history job appends to the
-# e2e-history branch (contents: write). Granting less fails the whole run at
+# each calling job below grants what its whole chain needs, not what this file
+# uses: e2e-test-images pushes packages, and the matrix's history job appends to
+# the e2e-history branch (contents: write). Granting less fails the whole run at
 # STARTUP — no jobs, no logs, nothing to point at, which is how the first two
 # attempts at this workflow died.
 permissions:
-    contents: write
-    packages: write
-    id-token: write # e2e-self-hosted-matrix reports a quality signal (WIF)
+    contents: read
 
 on:
     pull_request:
@@ -77,7 +75,7 @@ jobs:
             registry: ${{ steps.check.outputs.registry }}
         steps:
             - name: Checkout
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
               with:
                   ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.ref }}
                   fetch-depth: 0
@@ -126,6 +124,9 @@ jobs:
         name: Build images
         needs: decide
         if: needs.decide.outputs.needs_build == 'true'
+        permissions:
+            contents: read
+            packages: write # e2e-test-images pushes to GHCR
         uses: ./.github/workflows/e2e-test-images.yml
         with:
             ref: ${{ needs.decide.outputs.ref }}
@@ -141,6 +142,9 @@ jobs:
         if: >-
             always() && needs.decide.result == 'success' &&
             (needs.images.result == 'success' || needs.images.result == 'skipped')
+        permissions:
+            contents: write # the matrix history job appends to e2e-history
+            id-token: write # e2e-self-hosted-matrix reports a quality signal (WIF)
         uses: ./.github/workflows/e2e-self-hosted-matrix.yml
         with:
             # Empty when no build happened → the matrix resolves the newest

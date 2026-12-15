@@ -27,7 +27,6 @@ name: "Contract tests: external APIs"
 
 permissions:
     contents: read
-    id-token: write # quality signal (report-signal action, WIF)
 
 on:
     schedule:
@@ -83,12 +82,15 @@ jobs:
         # and the e2e matrix reads the `ci` copy. Declare the same environment
         # so this job sees identical values, not a stale repo-level one.
         environment: ci
+        permissions:
+            contents: read
+            id-token: write # quality signal (report-signal action, WIF)
         steps:
             - name: Checkout
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
             - name: Setup Node
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
               with:
                   node-version: "24"
 
@@ -99,7 +101,7 @@ jobs:
               run: npm i -g pnpm@11.9.0
 
             - name: Cache pnpm store
-              uses: actions/cache@v5.0.5
+              uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
               with:
                   path: ~/.local/share/pnpm/store
                   key: ${{ runner.os }}-node22-pnpm-${{ hashFiles('**/pnpm-lock.yaml') }}
@@ -238,12 +240,15 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 15
         environment: ci
+        permissions:
+            contents: read
+            id-token: write # quality signal (report-signal action, WIF)
         steps:
             - name: Checkout
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
             - name: Setup Node
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
               with:
                   node-version: "24"
 
@@ -251,7 +256,7 @@ jobs:
               run: npm i -g pnpm@11.9.0
 
             - name: Cache pnpm store
-              uses: actions/cache@v5.0.5
+              uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
               with:
                   path: ~/.local/share/pnpm/store
                   key: ${{ runner.os }}-node22-pnpm-${{ hashFiles('**/pnpm-lock.yaml') }}

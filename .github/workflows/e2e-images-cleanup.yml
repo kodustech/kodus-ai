@@ -19,7 +19,6 @@ name: "E2E: prune throwaway images"
 
 permissions:
     contents: read
-    packages: write
 
 on:
     schedule:
@@ -42,6 +41,9 @@ jobs:
     prune:
         name: Prune test-* / cloud-* image versions
         runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            packages: write # delete GHCR package versions
         steps:
             - name: Prune
               env:
