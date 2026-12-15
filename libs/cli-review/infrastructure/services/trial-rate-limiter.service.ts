@@ -103,6 +103,7 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
                 allowed,
                 remaining,
                 resetAt,
+                ...(allowed ? {} : { reason: 'quota' as const }),
             };
         } catch (error) {
             this.logger.error({
@@ -179,6 +180,7 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
             allowed,
             remaining,
             resetAt,
+            ...(allowed ? {} : { reason: 'quota' as const }),
         };
     }
 
@@ -224,6 +226,7 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
             allowed: false,
             remaining: 0,
             resetAt: new Date(this.globalWindow.start + this.WINDOW_MS),
+            reason: 'capacity',
         };
     }
 
@@ -267,6 +270,7 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
                     allowed: false,
                     remaining,
                     resetAt: new Date(this.globalWindow.start + this.WINDOW_MS),
+                    reason: 'capacity',
                 };
             }
 
@@ -280,6 +284,7 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
                 allowed,
                 remaining,
                 resetAt,
+                ...(allowed ? {} : { reason: 'quota' as const }),
             };
         } catch (error) {
             this.logger.error({
@@ -294,6 +299,7 @@ export class TrialRateLimiterService implements ITrialRateLimiterService {
                     allowed: false,
                     remaining: this.RATE_LIMIT,
                     resetAt: new Date(this.globalWindow.start + this.WINDOW_MS),
+                    reason: 'capacity',
                 };
             }
             return {

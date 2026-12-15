@@ -6,6 +6,11 @@ export interface RateLimitResult {
     allowed: boolean;
     remaining: number;
     resetAt?: Date;
+    /**
+     * Why a request is not allowed: the caller's own quota, or the ceiling
+     * every anonymous caller shares (capacity), which no quota left fixes.
+     */
+    reason?: 'quota' | 'capacity';
 }
 
 /**

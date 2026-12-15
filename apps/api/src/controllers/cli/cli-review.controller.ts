@@ -881,6 +881,12 @@ export class CliReviewController {
                 linesLimit: { type: 'number' },
                 resetsAt: { type: 'string' },
                 isLimited: { type: 'boolean' },
+                limitReason: {
+                    type: 'string',
+                    enum: ['quota', 'capacity'],
+                    description:
+                        'Set when isLimited: the fingerprint used its reviews (quota), or anonymous reviews are full for everyone (capacity).',
+                },
             },
         },
     })
@@ -908,6 +914,9 @@ export class CliReviewController {
                 status.resetAt?.toISOString() ??
                 new Date(Date.now() + 60 * 60 * 1000).toISOString(),
             isLimited: !status.allowed,
+            ...(status.allowed
+                ? {}
+                : { limitReason: status.reason ?? 'quota' }),
         };
     }
 
@@ -950,6 +959,7 @@ export class CliReviewController {
                     remaining: rateLimitResult.remaining,
                     resetAt: rateLimitResult.resetAt?.toISOString(),
                     limit: 2,
+                    reason: rateLimitResult.reason ?? 'quota',
                 },
                 HttpStatus.TOO_MANY_REQUESTS,
             );
@@ -981,6 +991,13 @@ export class CliReviewController {
                 cliVersion: body.cliVersion,
             },
         });
+
+        // A diff with no file to review ran nothing and cost nothing: its
+        // slot of the shared ceiling goes back, so such requests cannot fill
+        // the ceiling for everyone else.
+        if (result?.filesAnalyzed === 0) {
+            this.trialRateLimiter.releaseGlobalSlot();
+        }
 
         // Add rate limit info to response
         return {

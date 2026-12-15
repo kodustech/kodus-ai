@@ -215,11 +215,26 @@ describe('TrialRateLimiterService', () => {
 
             expect(status.allowed).toBe(false);
             expect(status.remaining).toBe(2);
+            expect(status.reason).toBe('capacity');
             expect(status.resetAt?.toISOString()).toBe(
                 '2026-01-01T01:00:00.000Z',
             );
         } finally {
             jest.useRealTimers();
         }
+    });
+
+    it("tells the ceiling apart from the caller's own quota", async () => {
+        const limiter = new TrialRateLimiterService(memoryCache() as any);
+        await limiter.checkRateLimit('fp');
+        await limiter.checkRateLimit('fp');
+
+        expect((await limiter.checkRateLimit('fp')).reason).toBe('quota');
+        expect((await limiter.getRateLimitStatus('fp')).reason).toBe('quota');
+
+        for (let i = 0; i < limit; i++) {
+            await limiter.checkRateLimit(`fp-${i}`);
+        }
+        expect((await limiter.checkRateLimit('fresh')).reason).toBe('capacity');
     });
 });

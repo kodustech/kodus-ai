@@ -124,6 +124,7 @@ const mockRateLimiter = {
 const mockTrialRateLimiter = {
     checkRateLimit: jest.fn(),
     getRateLimitStatus: jest.fn(),
+    releaseGlobalSlot: jest.fn(),
 };
 const mockExecuteCliReview = {
     execute: jest.fn().mockResolvedValue({ suggestions: [] }),
@@ -1723,6 +1724,84 @@ describe('CliReviewController', () => {
             await expect(
                 controller.getFeaturedReview('does-not-exist'),
             ).rejects.toThrow(NotFoundException);
+        });
+    });
+
+    describe('anonymous reviews — shared ceiling', () => {
+        const trialBody = { fingerprint: 'fp-1', diff: 'not a diff' } as any;
+
+        it('gives the ceiling slot back when the diff had no file to review', async () => {
+            mockTrialRateLimiter.checkRateLimit.mockResolvedValue({
+                allowed: true,
+                remaining: 1,
+            });
+            mockExecuteCliReview.execute.mockResolvedValue({
+                summary: 'No files to analyze',
+                issues: [],
+                filesAnalyzed: 0,
+                duration: 1,
+            });
+
+            await controller.trialReview(trialBody);
+
+            expect(
+                mockTrialRateLimiter.releaseGlobalSlot,
+            ).toHaveBeenCalledTimes(1);
+        });
+
+        it('keeps the slot of a review that ran', async () => {
+            mockTrialRateLimiter.checkRateLimit.mockResolvedValue({
+                allowed: true,
+                remaining: 1,
+            });
+            mockExecuteCliReview.execute.mockResolvedValue({
+                summary: 'No issues found in 2 file(s)',
+                issues: [],
+                filesAnalyzed: 2,
+                duration: 1,
+            });
+
+            await controller.trialReview(trialBody);
+
+            expect(
+                mockTrialRateLimiter.releaseGlobalSlot,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('says the refusal is about capacity, not the caller quota', async () => {
+            mockTrialRateLimiter.checkRateLimit.mockResolvedValue({
+                allowed: false,
+                remaining: 0,
+                reason: 'capacity',
+            });
+
+            const error = await controller
+                .trialReview(trialBody)
+                .catch((e: any) => e);
+
+            expect(error.getStatus()).toBe(429);
+            expect(error.getResponse()).toEqual(
+                expect.objectContaining({ reason: 'capacity' }),
+            );
+            expect(mockExecuteCliReview.execute).not.toHaveBeenCalled();
+        });
+
+        it('reports a fresh fingerprint limited by capacity with no review used', async () => {
+            mockTrialRateLimiter.getRateLimitStatus.mockResolvedValue({
+                allowed: false,
+                remaining: 2,
+                reason: 'capacity',
+            });
+
+            const status = await controller.trialStatus('fp-1');
+
+            expect(status).toEqual(
+                expect.objectContaining({
+                    reviewsUsed: 0,
+                    isLimited: true,
+                    limitReason: 'capacity',
+                }),
+            );
         });
     });
 });
