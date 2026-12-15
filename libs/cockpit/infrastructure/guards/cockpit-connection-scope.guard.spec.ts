@@ -4,6 +4,8 @@ import { Reflector } from '@nestjs/core';
 import {
     CockpitConnectionScopeGuard,
     COCKPIT_ORGANIZATION_WIDE,
+    COCKPIT_ORGANIZATION_WIDE_REQUIRED_CODE,
+    COCKPIT_REPOSITORY_REQUIRED_CODE,
 } from './cockpit-connection-scope.guard';
 
 jest.mock('@libs/core/log/logger', () => ({
@@ -63,9 +65,16 @@ describe('CockpitConnectionScopeGuard', () => {
     });
 
     it('refuses that member the whole organization, or a repository of another connection', async () => {
-        await expect(
-            build(restricted).canActivate(contextFor({})),
-        ).rejects.toThrow(ForbiddenException);
+        const orgReadError = await build(restricted)
+            .canActivate(contextFor({}))
+            .catch((error: unknown) => error);
+        expect(orgReadError).toBeInstanceOf(ForbiddenException);
+        expect((orgReadError as ForbiddenException).getResponse()).toEqual({
+            code: COCKPIT_REPOSITORY_REQUIRED_CODE,
+            message:
+                'Your access covers some of the Git connections of the workspace: choose one of their repositories.',
+        });
+
         await expect(
             build(restricted).canActivate(
                 contextFor({ repository: 'group/other' }),
@@ -74,13 +83,19 @@ describe('CockpitConnectionScopeGuard', () => {
     });
 
     it('refuses that member a read that only exists for the whole organization', async () => {
-        await expect(
-            build(restricted).canActivate(
+        const orgWideError = await build(restricted)
+            .canActivate(
                 contextFor(
                     { repository: 'acme/api' },
                     { [COCKPIT_ORGANIZATION_WIDE]: true },
                 ),
-            ),
-        ).rejects.toThrow(ForbiddenException);
+            )
+            .catch((error: unknown) => error);
+        expect(orgWideError).toBeInstanceOf(ForbiddenException);
+        expect((orgWideError as ForbiddenException).getResponse()).toEqual({
+            code: COCKPIT_ORGANIZATION_WIDE_REQUIRED_CODE,
+            message:
+                'This view covers every Git connection of the workspace, and your access covers only some of them.',
+        });
     });
 });

@@ -8,7 +8,37 @@ export type WeekMarkers = {
     markers: TimelineMarker[];
 };
 
+export type MarkerGroup = {
+    kind: TimelineMarker["kind"];
+    title: string;
+    count: number;
+    /** Earliest ISO timestamp in this group. */
+    firstDate: string;
+    /** Latest ISO timestamp in this group. */
+    lastDate: string;
+    /** Original markers in chronological order. */
+    markers: TimelineMarker[];
+};
+
+export type TooltipMarkerSummary = {
+    totalCount: number;
+    visible: MarkerGroup[];
+    hiddenEvents: number;
+    hiddenGroups: number;
+    /** Inline details only appear on quiet weeks so the hover card stays bounded. */
+    showInlineDetails: boolean;
+};
+
+export type DayMarkerBucket = {
+    /** UTC day as `YYYY-MM-DD`, or `"unknown"` if unparseable. */
+    day: string;
+    totalCount: number;
+    groups: MarkerGroup[];
+};
+
 const DAY_MS = 24 * 60 * 60 * 1000;
+const QUIET_WEEK_MARKER_LIMIT = 3;
+const DEFAULT_TOOLTIP_MAX_GROUPS = 4;
 
 /** Monday (UTC) of the week a date falls in, as `YYYY-MM-DD` — the API's `date_trunc('week')`. */
 export const isoWeekStart = (date: string): string | null => {
@@ -17,6 +47,115 @@ export const isoWeekStart = (date: string): string | null => {
     const day = new Date(time);
     const sinceMonday = (day.getUTCDay() + 6) % 7;
     return new Date(time - sinceMonday * DAY_MS).toISOString().slice(0, 10);
+};
+
+/** UTC calendar day as `YYYY-MM-DD`, or `null` if unparseable. */
+export const isoUtcDay = (date: string): string | null => {
+    const time = Date.parse(date);
+    if (Number.isNaN(time)) return null;
+    return new Date(time).toISOString().slice(0, 10);
+};
+
+/**
+ * Groups repeated markers with the same `(kind, title)` so a burst of identical
+ * events (e.g. dozens of `Kody Rule Created (repo)`) reads as one counted line.
+ *
+ * `method` changes always sort first (chronologically) because they change what
+ * the rate itself measures; `config` groups sort by count descending, then
+ * earliest date, then title.
+ */
+export const groupMarkers = (markers: TimelineMarker[]): MarkerGroup[] => {
+    const byKey = new Map<string, TimelineMarker[]>();
+    for (const marker of markers) {
+        const key = `${marker.kind}\0${marker.title}`;
+        const list = byKey.get(key);
+        if (list) {
+            list.push(marker);
+        } else {
+            byKey.set(key, [marker]);
+        }
+    }
+
+    const groups: MarkerGroup[] = [];
+    for (const list of byKey.values()) {
+        const sorted = [...list].sort((a, b) => a.date.localeCompare(b.date));
+        groups.push({
+            kind: sorted[0].kind,
+            title: sorted[0].title,
+            count: sorted.length,
+            firstDate: sorted[0].date,
+            lastDate: sorted[sorted.length - 1].date,
+            markers: sorted,
+        });
+    }
+
+    return groups.sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === "method" ? -1 : 1;
+        if (a.kind === "config" && a.count !== b.count) {
+            return b.count - a.count;
+        }
+        const byDate = a.firstDate.localeCompare(b.firstDate);
+        if (byDate !== 0) return byDate;
+        return a.title.localeCompare(b.title);
+    });
+};
+
+/**
+ * Produces a compact, viewport-safe summary of a week's markers for the hover
+ * tooltip. Always keeps all `method` changes visible, fills remaining slots
+ * with the highest-volume `config` groups, and rolls the rest into a single
+ * overflow count.
+ */
+export const summarizeWeekForTooltip = (
+    marked: WeekMarkers,
+    maxGroups = DEFAULT_TOOLTIP_MAX_GROUPS,
+): TooltipMarkerSummary => {
+    const groups = groupMarkers(marked.markers);
+    const methodGroups = groups.filter((g) => g.kind === "method");
+    const configGroups = groups.filter((g) => g.kind === "config");
+
+    const configSlots = Math.max(0, maxGroups - methodGroups.length);
+    const visible = [...methodGroups, ...configGroups.slice(0, configSlots)];
+    const hidden = configGroups.slice(configSlots);
+
+    return {
+        totalCount: marked.markers.length,
+        visible,
+        hiddenEvents: hidden.reduce((sum, g) => sum + g.count, 0),
+        hiddenGroups: hidden.length,
+        showInlineDetails: marked.markers.length <= QUIET_WEEK_MARKER_LIMIT,
+    };
+};
+
+/**
+ * Groups markers into UTC day buckets (newest day first) and collapses repeated
+ * `(kind, title)` events within each day — used by the changes side sheet.
+ */
+export const groupMarkersByDay = (
+    markers: TimelineMarker[],
+): DayMarkerBucket[] => {
+    const byDay = new Map<string, TimelineMarker[]>();
+    for (const marker of markers) {
+        const day = isoUtcDay(marker.date) ?? "unknown";
+        const list = byDay.get(day);
+        if (list) {
+            list.push(marker);
+        } else {
+            byDay.set(day, [marker]);
+        }
+    }
+
+    return [...byDay.entries()]
+        .sort(([a], [b]) => {
+            if (a === "unknown") return 1;
+            if (b === "unknown") return -1;
+            return b.localeCompare(a);
+        })
+        .map(([day, list]) => ({
+            day,
+            totalCount: list.length,
+            groups: groupMarkers(list),
+        }));
 };
 
 /**
