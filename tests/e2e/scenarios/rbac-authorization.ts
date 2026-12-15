@@ -2,6 +2,7 @@ import * as fs from "fs";
 import { join } from "path";
 
 import { http } from "../lib/http.js";
+import { stripComments } from "../lib/strip-comments.js";
 import {
     NON_OWNER_ROLES,
     RbacRole,
@@ -101,6 +102,18 @@ function controllerFiles(dir: string): Map<string, string> {
     return out;
 }
 
+/** Guard names passed to `@UseGuards(...)` in a controller's code (not its comments or strings). */
+export function appliedGuards(source: string): Set<string> {
+    const guards = new Set<string>();
+    for (const m of stripComments(source, { blankStrings: true }).matchAll(/@UseGuards\(([^)]*)\)/g)) {
+        for (const name of m[1].split(",")) {
+            const id = name.trim();
+            if (id) guards.add(id);
+        }
+    }
+    return guards;
+}
+
 /** Which Runtime gate (if any) guards each manifest entry's controller. */
 export function runtimeGates(
     manifest: ManifestEntry[],
@@ -113,12 +126,14 @@ export function runtimeGates(
         const file = entry.key.split("#")[0];
         if (!byFile.has(file)) {
             const path = files.get(file);
-            const src = path ? fs.readFileSync(path, "utf8") : "";
+            const guards = path
+                ? appliedGuards(fs.readFileSync(path, "utf8"))
+                : new Set<string>();
             byFile.set(
                 file,
-                /\bRuntimeOncallGuard\b/.test(src)
+                guards.has("RuntimeOncallGuard")
                     ? "oncall"
-                    : /\bRuntimeReleaseGuard\b/.test(src)
+                    : guards.has("RuntimeReleaseGuard")
                       ? "release"
                       : null,
             );
@@ -129,16 +144,31 @@ export function runtimeGates(
     return gates;
 }
 
+/**
+ * Whether the entitlement answer says the Runtime is open to the org. Anything
+ * but a 200 with a boolean `enabled` is unknown, and unknown must not be read
+ * as closed: that would skip the 403 checks on every release-gated route.
+ */
+export function runtimeOpenFrom(status: number, body: unknown): boolean {
+    const b = body as { enabled?: unknown; data?: { enabled?: unknown } } | undefined;
+    const enabled = b?.enabled ?? b?.data?.enabled;
+    if (status !== 200 || typeof enabled !== "boolean") {
+        throw new Error(
+            `GET /runtime/entitlement answered ${status} with enabled=${JSON.stringify(enabled)}; cannot tell whether the Runtime gate is open`,
+        );
+    }
+    return enabled;
+}
+
 async function runtimeOpenToOrg(
     target: TargetContext,
     ownerToken: string,
 ): Promise<boolean> {
-    const res = await http<{ enabled?: boolean }>(
-        `${target.apiBaseUrl}/runtime/entitlement`,
-        { headers: { Authorization: `Bearer ${ownerToken}` }, timeoutMs: 20_000 },
-    );
-    const body = res.body as { enabled?: boolean; data?: { enabled?: boolean } };
-    return res.status === 200 && (body?.enabled ?? body?.data?.enabled) === true;
+    const res = await http(`${target.apiBaseUrl}/runtime/entitlement`, {
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        timeoutMs: 20_000,
+    });
+    return runtimeOpenFrom(res.status, res.body);
 }
 
 // Replace `:param` segments with a throwaway value so the request reaches the
@@ -235,9 +265,20 @@ export const rbacAuthorization: Scenario = {
                     entry.httpMethod === "GET"
                         ? NON_OWNER_ROLES
                         : NON_OWNER_ROLES.filter((r) => entry.expected[r] === "deny");
+                // A 404 counts as the gate only if the route exists: a removed
+                // route answers 404 too. Checked once per route, on first 404.
+                let exists: boolean | undefined;
                 for (const role of roles) {
                     const status = await hit(ctx.target, entry, tokenOf(role));
-                    if (status !== 404 && status !== 403) {
+                    if (status === 404) {
+                        exists ??= await routeExists(ctx.target, entry);
+                        if (!exists) {
+                            failures.push(
+                                `${entry.httpMethod} ${entry.urlPath} is in the manifest but the API has no such route (404 without a token too)`,
+                            );
+                            break;
+                        }
+                    } else if (status !== 403) {
                         failures.push(
                             `${role} got ${status} on ${entry.httpMethod} ${entry.urlPath} behind the closed Runtime ${gate} gate (expected 404 or 403)`,
                         );
