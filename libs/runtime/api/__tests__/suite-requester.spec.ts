@@ -51,7 +51,7 @@ describe('asking for the suite of a pull request (CI mode)', () => {
             { repositoryId: REPO, repositoryName: 'acme/shop', integrationId: 'conn', github: true },
         ] }) };
         const w = world({ mergeCheck: new MergeUnavailableCheck(catalog, checks) });
-        expect(await w.step.requestCi({ environment: env({ suiteCiPolicy: { merge: true } }), prNumber: 42 }))
+        expect(await w.step.requestCi({ environment: env({ suiteCiPolicy: { merge: true } }), prNumber: 42, ...(available ? { expectedHead: HEAD } : {}) }))
             .toEqual({ status: 'skipped', reason: 'merge_unavailable' });
         expect(commands(w.outbox)).toEqual([]);
         expect(w.issued).toEqual([]);

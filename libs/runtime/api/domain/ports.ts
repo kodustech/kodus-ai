@@ -998,13 +998,13 @@ export interface EnvironmentRepositoryStore {
     update(organizationId: string, environmentId: string, repositoryId: string, patch: EnvironmentRepositoryPatch): Promise<EnvironmentRepository | null>;
 }
 
-/** Repositories connected to the org (integration config of its team). */
 export const RUNTIME_MERGE_UNAVAILABLE_CHECK = Symbol.for('RuntimeApi.MergeUnavailableCheck');
 
 export interface RuntimeMergeUnavailableCheck {
     publish(env: ProductEnvironment, headSha: string): Promise<void>;
 }
 
+/** Repositories connected to the org (integration config of its team). */
 export interface RuntimeOrgRepositories {
     list(organizationId: string): Promise<{ teamId: string; repositories: Array<{ repositoryId: string; repositoryName: string; integrationId?: string; github?: boolean }> }>;
 }

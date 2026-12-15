@@ -173,6 +173,19 @@ describe('Lost-webhook reconciler', () => {
         expect(recovery.onPullRequest).not.toHaveBeenCalled();
     });
 
+    it('hands a lost conflict to the suite publisher once and defers pending merges', async () => {
+        const recovery = { exists: jest.fn(), onPullRequest: jest.fn().mockResolvedValue({ status: 'skipped', reason: 'merge_unavailable' }) };
+        const options = { settings: [rules({ mode: 'on_request' })], recovery, suiteMerge: true };
+        const db = await shared();
+        await replica(db, { ...options, head: { mergePending: true } }).reconciler.tick(NOW);
+        expect(recovery.onPullRequest).not.toHaveBeenCalled();
+        const { reconciler } = replica(db, options);
+        await reconciler.tick(NOW);
+        await reconciler.tick(NOW);
+        expect(recovery.onPullRequest).toHaveBeenCalledTimes(1);
+        expect(recovery.onPullRequest.mock.calls[0][2]).toEqual({ environmentId: 'env-1', headSha: SHA });
+    });
+
     it('never recovers a merge suite solely because the base moved', async () => {
         const recovery = { hasCiForHead: jest.fn().mockResolvedValue(true), exists: jest.fn(), onPullRequest: jest.fn() };
         const { reconciler } = replica(await shared(), {

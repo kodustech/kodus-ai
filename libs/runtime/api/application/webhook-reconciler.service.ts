@@ -54,7 +54,6 @@ export type ReconcilerSkip =
     | 'too_recent'
     | 'already_ran'
     | 'already_reconciled'
-    | 'merge_unavailable'
     | 'merge_pending'
     | 'runs_unreadable'
     | 'org_cap'
@@ -529,11 +528,13 @@ export class RuntimeWebhookReconciler {
                     repositoryName: target.repositoryName, prNumber: pr.number,
                 });
                 if (!current || current.headSha !== pr.headSha) return 'runs_unreadable';
-                if (!current.mergeSha) return current.mergePending ? 'merge_pending' : 'merge_unavailable';
+                if (!current.mergeSha && current.mergePending) return 'merge_pending';
+                // A confirmed conflict still needs one check. The recovery claim suppresses repeat publications.
                 pr.mergeSha = current.mergeSha;
                 if (target.suiteByBase) pr.baseSha = current.baseSha;
             }
             if (target.suiteByBase && !pr.baseSha) return 'runs_unreadable';
+            if (target.suiteMerge && !pr.mergeSha) return 'missing_suite';
             const id = suiteCiId({ organizationId: target.organizationId, environmentId }, pr.number, pr.headSha, undefined, target.suiteByBase ? pr.baseSha : undefined, pr.mergeSha);
             return (await this.suites.exists(target.organizationId, id)) ? 'already_ran' : 'missing_suite';
         } catch {

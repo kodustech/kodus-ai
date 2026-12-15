@@ -1,3 +1,4 @@
+import { IndexRuntimeGitSource2026121500000002 } from '@libs/core/infrastructure/database/typeorm/migrations/2026121500000002-IndexRuntimeGitSource';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { RuntimeEnvironmentMembers } from '../application/environment-members.service';
 import { GetRuntimeEnvironmentSuiteUseCase } from '../application/use-cases/suite.use-cases';
@@ -67,6 +68,23 @@ const ORG_B = 'org-b';
         if (admin) {
             await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
             await admin.end();
+        }
+    });
+
+    it('creates and removes the Git source lookup index', async () => {
+        const runner = source.createQueryRunner();
+        const migration = new IndexRuntimeGitSource2026121500000002();
+        await runner.startTransaction();
+        try {
+            await runner.query(`SET LOCAL search_path TO "${schema}"`);
+            const indexes = () => runner.query("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'runtime_git_source_branch_idx'");
+            await migration.up(runner);
+            expect(await indexes()).toEqual([{ indexname: 'runtime_git_source_branch_idx' }]);
+            await migration.down(runner);
+            expect(await indexes()).toEqual([]);
+        } finally {
+            await runner.rollbackTransaction();
+            await runner.release();
         }
     });
 

@@ -145,7 +145,7 @@ export class RuntimeSuiteRequester {
             if (outsideSuitePaths(paths, diff, head.changedFilesCount)) return { status: 'skipped', reason: 'outside_paths' };
         }
         if (policy?.merge && !mergeSha) {
-            if (platform === PlatformType.GITHUB && !input.expectedHead) {
+            if (platform === PlatformType.GITHUB) {
                 await this.mergeCheck?.publish(env, head.headSha);
             }
             return { status: 'skipped', reason: 'merge_unavailable' };

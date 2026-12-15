@@ -18,37 +18,45 @@ export class GitlabController {
         @InjectDataSource() private readonly db: Pick<DataSource, 'query'>,
     ) {}
 
-    private readonly branches = new Map<
-        string,
-        { until: number; names: Set<string> }
-    >();
+    private readonly knownBranches = new Map<string, number>();
+    private activeLookups = 0;
 
-    private async shouldQueue(event: string, payload: any): Promise<boolean> {
-        if (event !== 'Push Hook') return true;
-        const push = gitlabDefaultBranchPushOf(event, payload, true);
-        if (!push) return false;
-        if (push.branch === payload.project.default_branch) return true;
-        const id = String(payload.project.id ?? payload.project_id ?? '');
-        if (!id) return false;
-        // Only a queue filter. The worker still resolves host, connection and membership.
-        const cached = this.branches.get(id);
-        if (cached && cached.until > Date.now())
-            return cached.names.has(push.branch);
-        const rows: { branch: string }[] = await this.db.query(
-            `SELECT DISTINCT submitted_recipe -> 'gitSource' ->> 'branch' AS branch
-               FROM runtime_environments
-              WHERE submitted_recipe -> 'gitSource' ->> 'repositoryId' = $1
-                AND submitted_recipe -> 'gitSource' ->> 'branch' IS NOT NULL`,
-            [id],
-        );
-        const names = new Set(rows.map((row) => row.branch));
-        if (this.branches.size >= 2000) this.branches.clear();
-        this.branches.set(id, { names, until: Date.now() + 15000 });
-        return names.has(push.branch);
+    private async shouldQueue(
+        projectId: string,
+        branch: string,
+    ): Promise<boolean | 'busy'> {
+        // Never retain a miss. A newly selected branch must work immediately.
+        const key = projectId + ':' + branch;
+        if ((this.knownBranches.get(key) ?? 0) > Date.now()) return true;
+        if (this.activeLookups >= 16) return 'busy';
+        this.activeLookups++;
+        try {
+            const rows = await this.db.query(
+                `SELECT 1 FROM runtime_environments
+                 WHERE submitted_recipe -> 'gitSource' ->> 'repositoryId' = $1
+                   AND submitted_recipe -> 'gitSource' ->> 'branch' = $2
+                 LIMIT 1`,
+                [projectId, branch],
+            );
+            if (!rows.length) return false;
+            if (this.knownBranches.size >= 2000) this.knownBranches.clear();
+            this.knownBranches.set(key, Date.now() + 15000);
+            return true;
+        } catch {
+            this.logger.warn({
+                message:
+                    'GitLab branch lookup unavailable, deferring to the worker',
+                context: GitlabController.name,
+                metadata: { projectId },
+            });
+            return true;
+        } finally {
+            this.activeLookups--;
+        }
     }
 
     @Post('/webhook')
-    handleWebhook(@Req() req: Request, @Res() res: Response) {
+    async handleWebhook(@Req() req: Request, @Res() res: Response) {
         const event = req.headers['x-gitlab-event'] as string;
         const payload = req.body as any;
 
@@ -65,36 +73,53 @@ export class GitlabController {
                 .send('Webhook ignored (event not supported)');
         }
 
+        if (event === 'Push Hook') {
+            const id = payload?.project?.id ?? payload?.project_id;
+            const default_branch = payload?.project?.default_branch;
+            const push = gitlabDefaultBranchPushOf(
+                event,
+                {
+                    ref: payload?.ref,
+                    after: payload?.after,
+                    project: { default_branch },
+                },
+                true,
+            );
+            if (
+                !push ||
+                !['number', 'string'].includes(typeof id) ||
+                !/^[1-9][0-9]{0,19}$/.test(String(id))
+            ) {
+                return res
+                    .status(HttpStatus.OK)
+                    .send('Webhook ignored (invalid push)');
+            }
+            if (push.branch !== default_branch) {
+                const allowed = await this.shouldQueue(String(id), push.branch);
+                if (allowed === 'busy')
+                    return res
+                        .status(HttpStatus.SERVICE_UNAVAILABLE)
+                        .send('Retry delivery');
+                if (!allowed)
+                    return res
+                        .status(HttpStatus.OK)
+                        .send('Webhook ignored (untracked branch)');
+            }
+        }
         res.status(HttpStatus.OK).send('Webhook received');
-
         setImmediate(() => {
-            void this.shouldQueue(event, payload)
-                .then(async (allowed) => {
-                    if (!allowed) return;
-                    await this.enqueueWebhookUseCase.execute({
-                        platformType: PlatformType.GITLAB,
-                        event,
-                        payload,
-                    });
-                    this.logger.log({
-                        message: `Webhook enqueued, ${event}`,
-                        context: GitlabController.name,
-                        metadata: {
-                            event,
-                            installationId: payload?.installation?.id,
-                            repository: payload?.repository?.name,
-                        },
-                    });
+            void this.enqueueWebhookUseCase
+                .execute({
+                    platformType: PlatformType.GITLAB,
+                    event,
+                    payload,
                 })
                 .catch((error) => {
                     this.logger.error({
                         message: 'Error enqueuing webhook',
                         context: GitlabController.name,
                         error,
-                        metadata: {
-                            event,
-                            platformType: PlatformType.GITLAB,
-                        },
+                        metadata: { event, platformType: PlatformType.GITLAB },
                     });
                 });
         });
