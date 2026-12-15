@@ -113,6 +113,10 @@ jobs:
                     echo "Missing secret: AWS_ROLE_TO_ASSUME (OIDC is required for PROD)"
                     exit 1
                   fi
+                  if [ "${{ env.RUNTIME_RELEASE_ENABLED }}" = "true" ] && [ -z "${{ secrets.RUNTIME_IMAGE_PUBLISHER_ROLE_ARN }}" ]; then
+                    echo "Missing secret: RUNTIME_IMAGE_PUBLISHER_ROLE_ARN (the Runtime images are pushed with it)"
+                    exit 1
+                  fi
 
             - name: Parse infra repo
               run: |
@@ -150,13 +154,18 @@ jobs:
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
                   aws-region: ${{ secrets.AWS_REGION }}
+                  mask-aws-account-id: true
 
             - name: Login to Amazon ECR
               id: login-ecr
               uses: aws-actions/amazon-ecr-login@v2.1.4
 
+            # Through env, not ${{ }} in run: an expression is expanded into the
+            # step's script, which the log prints before the mask applies.
             - name: Mask ECR registry
-              run: echo "::add-mask::${{ steps.login-ecr.outputs.registry }}"
+              env:
+                  ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+              run: echo "::add-mask::$ECR_REGISTRY"
 
             - name: Set up QEMU
               uses: docker/setup-qemu-action@v4.0.0
@@ -202,6 +211,21 @@ jobs:
                     --push \
                     api webhooks worker
 
+            # The Runtime images go out with their own role (kodus-infra
+            # runtime-control-plane image-publisher.tf): the product role
+            # reaches only the product repositories.
+            - name: Configure AWS Credentials (Runtime images)
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: aws-actions/configure-aws-credentials@v6.1.0
+              with:
+                  role-to-assume: ${{ secrets.RUNTIME_IMAGE_PUBLISHER_ROLE_ARN }}
+                  aws-region: ${{ secrets.AWS_REGION }}
+                  mask-aws-account-id: true
+
+            - name: Login to Amazon ECR (Runtime images)
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: aws-actions/amazon-ecr-login@v2.1.4
+
             - name: Build, tag, and push (runtime-hub/runtime-worker/runtime-fleet)
               id: runtime_build
               if: env.RUNTIME_RELEASE_ENABLED == 'true'
@@ -242,6 +266,55 @@ jobs:
                     echo "${c}_image=$ECR_REGISTRY/$repo@$digest" >> "$GITHUB_OUTPUT"
                   done
 
+            - name: Trivy scan — kodus-runtime-hub
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  image-ref: ${{ steps.runtime_build.outputs.hub_image }}
+                  format: "sarif"
+                  output: "trivy-runtime-hub.sarif"
+                  severity: "CRITICAL,HIGH"
+                  ignore-unfixed: true
+                  limit-severities-for-sarif: true
+                  exit-code: "0"
+
+            - name: Trivy scan — kodus-runtime-worker
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  image-ref: ${{ steps.runtime_build.outputs.worker_image }}
+                  format: "sarif"
+                  output: "trivy-runtime-worker.sarif"
+                  severity: "CRITICAL,HIGH"
+                  ignore-unfixed: true
+                  limit-severities-for-sarif: true
+                  exit-code: "0"
+
+            - name: Trivy scan — kodus-runtime-fleet
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  image-ref: ${{ steps.runtime_build.outputs.fleet_image }}
+                  format: "sarif"
+                  output: "trivy-runtime-fleet.sarif"
+                  severity: "CRITICAL,HIGH"
+                  ignore-unfixed: true
+                  limit-severities-for-sarif: true
+                  exit-code: "0"
+
+            # Back to the product role: the product scans below pull its images.
+            - name: Configure AWS Credentials (product)
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: aws-actions/configure-aws-credentials@v6.1.0
+              with:
+                  role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+                  aws-region: ${{ secrets.AWS_REGION }}
+                  mask-aws-account-id: true
+
+            - name: Login to Amazon ECR (product)
+              if: env.RUNTIME_RELEASE_ENABLED == 'true'
+              uses: aws-actions/amazon-ecr-login@v2.1.4
+
             # ---- CVE scan -----------------------------------------------------
             # See selfhosted-build-push.yml for the rationale behind the
             # Trivy flags. `exit-code: 0` keeps findings advisory — flip
@@ -277,42 +350,6 @@ jobs:
                       }}:${{ env.IMAGE_TAG }}
                   format: "sarif"
                   output: "trivy-worker.sarif"
-                  severity: "CRITICAL,HIGH"
-                  ignore-unfixed: true
-                  limit-severities-for-sarif: true
-                  exit-code: "0"
-
-            - name: Trivy scan — kodus-runtime-hub
-              if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: aquasecurity/trivy-action@v0.36.0
-              with:
-                  image-ref: ${{ steps.runtime_build.outputs.hub_image }}
-                  format: "sarif"
-                  output: "trivy-runtime-hub.sarif"
-                  severity: "CRITICAL,HIGH"
-                  ignore-unfixed: true
-                  limit-severities-for-sarif: true
-                  exit-code: "0"
-
-            - name: Trivy scan — kodus-runtime-worker
-              if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: aquasecurity/trivy-action@v0.36.0
-              with:
-                  image-ref: ${{ steps.runtime_build.outputs.worker_image }}
-                  format: "sarif"
-                  output: "trivy-runtime-worker.sarif"
-                  severity: "CRITICAL,HIGH"
-                  ignore-unfixed: true
-                  limit-severities-for-sarif: true
-                  exit-code: "0"
-
-            - name: Trivy scan — kodus-runtime-fleet
-              if: env.RUNTIME_RELEASE_ENABLED == 'true'
-              uses: aquasecurity/trivy-action@v0.36.0
-              with:
-                  image-ref: ${{ steps.runtime_build.outputs.fleet_image }}
-                  format: "sarif"
-                  output: "trivy-runtime-fleet.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
                   limit-severities-for-sarif: true
