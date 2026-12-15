@@ -1,6 +1,6 @@
 /**
- * Every organizationId a billing request names: the query, the body (JSON or
- * form, which billing's parsers both read) and the portal path
+ * Every organizationId a billing request names: the query, the JSON body
+ * (the proxy forwards no other kind) and the portal path
  * (`/portal/:organizationId/:teamId`). Any of them can name the tenant, so
  * all of them are checked.
  */
@@ -35,8 +35,8 @@ export function claimedOrganizationIds(
             // coerce) can never equal the session's org, so it is refused.
             if (typeof value === "string") ids.push(value);
             else if (value !== undefined && value !== null) ids.push(INVALID);
-        } else {
-            ids.push(...formFieldValues(body));
+        } else if (parsed === undefined) {
+            ids.push(INVALID); // not JSON: never forwarded, never matched
         }
     }
     return ids;
@@ -46,7 +46,7 @@ export function claimedOrganizationIds(
 const INVALID = "\u0000invalid-organizationId";
 
 /**
- * Values of `organizationId` in a query string or a form body, in every
+ * Values of `organizationId` in a query string, in every
  * spelling Express's extended parser folds into that field:
  * `organizationId[]=x`, `organizationId[0]=x`, `organizationId[a][b]=x`.
  */

@@ -19,4 +19,28 @@ describe("claimedOrganizationIds", () => {
         expect(ids[0]).not.toBe("org-b");
         expect(ids[0]).toContain("invalid-organizationId");
     });
+
+    it("never matches a body that is not JSON", () => {
+        const ids = claimedOrganizationIds(
+            "/assign-license",
+            "",
+            "organizationId=org-a&teamId=t",
+        );
+
+        expect(ids).toHaveLength(1);
+        expect(ids[0]).toContain("invalid-organizationId");
+    });
+
+    it("reads the organizationId of a JSON body", () => {
+        expect(
+            claimedOrganizationIds(
+                "/migrate-to-free",
+                "",
+                JSON.stringify({
+                    organizationId: "org-a",
+                    note: "&organizationId=org-b",
+                }),
+            ),
+        ).toEqual(["org-a"]);
+    });
 });

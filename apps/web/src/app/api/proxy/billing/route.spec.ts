@@ -179,20 +179,6 @@ describe("/api/proxy/billing/[...path]", () => {
                 JSON.stringify({ organizationId: OTHER_ORG, teamId: "t" }),
             ],
             [
-                "form body",
-                "POST",
-                ["assign-license"],
-                "",
-                `organizationId=${OTHER_ORG}&teamId=t`,
-            ],
-            [
-                "bracketed form body",
-                "POST",
-                ["assign-license"],
-                "",
-                `organizationId[0]=${OTHER_ORG}&teamId=t`,
-            ],
-            [
                 "JSON body as an array",
                 "POST",
                 ["migrate-to-free"],
@@ -221,6 +207,74 @@ describe("/api/proxy/billing/[...path]", () => {
                 expect(fetchMock).not.toHaveBeenCalled();
             },
         );
+
+        it.each([
+            ["a form body", `organizationId=${OTHER_ORG}&teamId=t`, {}],
+            [
+                "a bracketed form body",
+                `organizationId[0]=${OTHER_ORG}&teamId=t`,
+                {},
+            ],
+            [
+                "UTF-16 JSON",
+                Buffer.from(
+                    JSON.stringify({ organizationId: OTHER_ORG }),
+                    "utf16le",
+                ).toString("utf8"),
+                { "content-type": "application/json; charset=utf-16le" },
+            ],
+            [
+                "UTF-32 JSON",
+                Buffer.from(
+                    [...JSON.stringify({ organizationId: OTHER_ORG })]
+                        .map((c) => c + "\u0000\u0000\u0000")
+                        .join(""),
+                ).toString("utf8"),
+                { "content-type": "application/json; charset=utf-32le" },
+            ],
+        ])(
+            "refuses a body that is not UTF-8 JSON (%s), without calling billing",
+            async (_kind, body, headers) => {
+                const res = await POST(
+                    mockReq("POST", { body, headers }),
+                    ctx(["assign-license"]),
+                );
+                expect(status(res)).toBe(415);
+                expect(fetchMock).not.toHaveBeenCalled();
+            },
+        );
+
+        it("forwards the body as the JSON the guard read, whatever type the browser declared", async () => {
+            const prev = process.env.API_BILLING_WEBHOOK_SECRET;
+            process.env.API_BILLING_WEBHOOK_SECRET = "shared-secret";
+            try {
+                // JSON naming its own org, whose text read as a form would
+                // name another one.
+                const body = JSON.stringify({
+                    organizationId: OWN_ORG,
+                    note: `&organizationId=${OTHER_ORG}&x=`,
+                });
+                await POST(
+                    mockReq("POST", {
+                        body,
+                        headers: {
+                            "content-type":
+                                "application/x-www-form-urlencoded; charset=utf-16",
+                            "content-encoding": "gzip",
+                        },
+                    }),
+                    ctx(["migrate-to-free"]),
+                );
+
+                const [, init] = fetchMock.mock.calls[0];
+                const headers = init.headers as Headers;
+                expect(init.body).toBe(body);
+                expect(headers.get("content-type")).toBe("application/json");
+                expect(headers.get("content-encoding")).toBeNull();
+            } finally {
+                process.env.API_BILLING_WEBHOOK_SECRET = prev;
+            }
+        });
 
         it.each([
             [[`portal%5C${OTHER_ORG}%5Cteam-1`]],

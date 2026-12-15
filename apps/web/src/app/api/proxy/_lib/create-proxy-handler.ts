@@ -75,6 +75,15 @@ export type ProxyHandlerOptions = {
     }) => Promise<NextResponse | Record<string, string>>;
 };
 
+function isJson(text: string): boolean {
+    try {
+        JSON.parse(text);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 /** Most a guarded proxy reads into memory before refusing (413). */
 export const GUARD_BODY_LIMIT_BYTES = 256 * 1024;
 
@@ -375,6 +384,21 @@ async function forward(
             );
         }
         bufferedBody = read;
+        // The guard reads the body as UTF-8 JSON text, and that text is what
+        // is forwarded. The upstream must parse those same characters the
+        // same way, so a body that is not JSON is refused, and the type,
+        // charset and encoding the browser declared are not passed on.
+        headers.delete("content-encoding");
+        headers.delete("content-type");
+        if (bufferedBody.trim()) {
+            if (!isJson(bufferedBody)) {
+                return NextResponse.json(
+                    { error: "Unsupported Media Type" },
+                    { status: 415 },
+                );
+            }
+            headers.set("content-type", "application/json");
+        }
         const verdict = await options.guard({
             req,
             method: req.method,
