@@ -191,6 +191,9 @@ export class RuntimeSetupRequester {
             let configurationSha: string | undefined;
             const source = env.submittedRecipe.gitSource;
             if (source) {
+                if (!this.config.revisionCommands) {
+                    return blocked('recipe_unreadable', 'Git configuration requires an upgraded Runtime worker.', { ...base, ref });
+                }
                 try {
                     if (!this.repositories) throw new RecipeSourceError('Git configuration is unavailable.');
                     const current = await resolveGitSource(env, source, this.repositories);

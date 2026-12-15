@@ -718,6 +718,19 @@ describe("The e2e suite's settings (docs/runtime/e2e-suites.md section 13)", () 
         new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, new RuntimeSuiteSelection(s.outbox as any, clock),
             { list: async () => ({ teamId: TEAM, repositories: [{ repositoryId: REPO, repositoryName: 'acme/shop', github }] }) });
 
+    it('prevents saving merge checkout before the Runtime worker upgrade', async () => {
+        const s = await setup();
+        const { environmentId } = await s.create.execute({ user: owner, repositoryId: REPO });
+        const update = new UpdateEnvironmentSettingsUseCase(
+            s.environments, realAuthorization([REPO]), config({ revisionCommands: false }),
+            new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined,
+            { list: async () => ({ teamId: TEAM, repositories: [{ repositoryId: REPO, repositoryName: 'acme/shop', github: true }] }) },
+        );
+        await expect(update.execute({ user: owner, environmentId, body: { suiteCiPolicy: { merge: true } } }))
+            .rejects.toThrow(/^Merge checkout requires an upgraded Runtime worker\.$/);
+        expect(s.environments.settingsWrites).toEqual([]);
+    });
+
     it('rejects GitHub-only settings on another provider', async () => {
         const s = await setup();
         const { environmentId } = await s.create.execute({ user: owner, repositoryId: REPO });

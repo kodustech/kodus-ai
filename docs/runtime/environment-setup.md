@@ -125,8 +125,10 @@ The setup stores the application commit in `recipe.sha` and the revision supplyi
 `recipe.configurationSha`. The push ledger prefixes configuration-only revisions with `git:` so the
 drain can distinguish them from application commits. Replaying a push already covered by the running
 or active setup does not spend another setup. After switching to Cloud, the drain discards pending
-configuration-only pushes. Deploy the Runtime worker before enabling producers of the new optional
-field because older workers strictly validate setup commands.
+configuration-only pushes. Deploy the product with `API_RUNTIME_REVISION_COMMANDS` unset. Git source saves
+and merge checkout settings are unavailable during this window. Ordinary manual suites keep the legacy payload.
+After every Runtime worker accepts `configurationSha`, `mergeSha` and `manualCi`, enable the flag on the
+API and product workers. Before reverting the Runtime workers, disable the flag and drain the command queue.
 
 **Legacy default branch tracking** (local tests only). An environment manager can send `followDefaultBranch: true`
 in the recipe PUT alongside valid `content` and the managed build files. Enable this only when the people who

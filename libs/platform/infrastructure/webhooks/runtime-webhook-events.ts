@@ -67,7 +67,7 @@ export class RuntimeWebhookEvents {
             /** Provided only where Kody Runtime is on; without it nothing is written. */
             gate?: RuntimePullRequestGate;
             outbox: Pick<IOutboxMessageRepository, 'create'>;
-            context: Pick<WebhookContextService, 'getContext'>;
+            context: Pick<WebhookContextService, 'getContext'> & Partial<Pick<WebhookContextService, 'getRuntimePushContext'>>;
             platform: PlatformType;
         },
     ) {}
@@ -140,7 +140,9 @@ export class RuntimeWebhookEvents {
     async recordDefaultBranchPush(input: RuntimeDefaultBranchPushFacts): Promise<void> {
         if (!this.deps.gate || !input.repository.id || !input.repository.name || !SHA.test(input.headSha)) return;
         try {
-            const context = await this.deps.context.getContext(input.platform, input.repository.id, input.source);
+            const context = this.deps.context.getRuntimePushContext
+                ? await this.deps.context.getRuntimePushContext(input.platform, input.repository.id, input.source)
+                : await this.deps.context.getContext(input.platform, input.repository.id, input.source);
             const { organizationId, teamId } = context?.organizationAndTeamData ?? {};
             if (!organizationId || !teamId) return;
             const ref = { organizationId, repositoryId: input.repository.id };

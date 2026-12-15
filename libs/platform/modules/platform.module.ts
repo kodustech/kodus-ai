@@ -124,6 +124,7 @@ import { SandboxModule } from '@libs/sandbox/modules/sandbox.module';
         },
     ],
     exports: [
+        GithubChecksService,
         HumanReviewReconciliationService,
         PlatformCoreModule,
         GithubModule,

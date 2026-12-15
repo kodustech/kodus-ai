@@ -88,6 +88,7 @@ export async function storeWith(...runs: RuntimeRunProjection[]) {
 }
 
 export const config = (patch: Partial<RuntimeApiConfig> = {}): RuntimeApiConfig => ({
+    revisionCommands: true,
     runTokenSecret: SECRET,
     evidenceSigningSecret: SECRET,
     evidenceBaseUrl: 'https://evidence.runtime.example.test',

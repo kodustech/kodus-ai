@@ -1,3 +1,4 @@
+import { config } from './fixtures';
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
 
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
@@ -159,7 +160,7 @@ describe('environment configuration source', () => {
     const gitSource = { repositoryId: 'infra', path: 'env/shop.yaml', branch: 'stable', buildFiles: ['.kodus/compose.yml'] };
     const input = { user: { uuid: KEY_ID, organization: { uuid: ORG } } as any, environmentId: ENV_ID, gitSource };
     const sha = 'c'.repeat(40);
-    function setup() {
+    function setup(revisionCommands = true) {
         const env = { environmentId: ENV_ID, organizationId: ORG, teamId: TEAM, repositoryId: 'shop', repositoryName: 'acme/shop' };
         const setSubmittedRecipe = jest.fn();
         const request = jest.fn();
@@ -169,7 +170,7 @@ describe('environment configuration source', () => {
             readFileAtCommit: jest.fn(async ({ path }: { path: string }) => path === gitSource.path ? 'version: 1' : 'services: {}'),
         };
         const list = jest.fn().mockResolvedValue({ teamId: TEAM, repositories: [{ integrationId: 'connection', repositoryId: 'infra', repositoryName: 'acme/infra' }] });
-        const useCase = new UpdateEnvironmentRecipeUseCase({ get: async () => env, setSubmittedRecipe } as any, { ensure } as any, { request } as any, undefined, undefined, git as any, { list });
+        const useCase = new UpdateEnvironmentRecipeUseCase({ get: async () => env, setSubmittedRecipe } as any, { ensure } as any, { request } as any, undefined, config({ revisionCommands }), git as any, { list });
         return { useCase, request, ensure, git, setSubmittedRecipe, list };
     }
     it('validates and pins all files before saving, without adding the source to the workspace', async () => {
@@ -191,6 +192,13 @@ describe('environment configuration source', () => {
             files: [{ path: '.kodus/compose.yml', content: 'services: {}' }], keyId: 'user:' + KEY_ID, submittedAt: expect.any(String),
         });
         expect(w.request.mock.calls[0][0].repositoryId).toBe('shop');
+    });
+
+    it('refuses Git saves before writing settings during a worker rollout', async () => {
+        const w = setup(false);
+        await expect(w.useCase.execute(input)).rejects.toThrow(/^Git configuration requires an upgraded Runtime worker\.$/);
+        expect(w.setSubmittedRecipe).not.toHaveBeenCalled();
+        expect(w.request).not.toHaveBeenCalled();
     });
 
     it.each([{ path: '../other.yml' }, { branch: 'refs/pull/4/head' }, { buildFiles: ['../Dockerfile'] }, { repositoryId: 'not-connected' }])('refuses unsafe or disconnected sources before reading Git (%j)', async patch => {

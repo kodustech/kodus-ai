@@ -113,6 +113,8 @@ export interface RuntimeApiConfig {
     machineSize: RuntimeMachineSizePlan;
     /** API_RUNTIME_SUITE_CI: the PR's own events ask for the repository's e2e suite (CI mode, docs/runtime/e2e-suites.md section 11). Off by default. */
     suiteCi?: boolean;
+    /** Enable only after every Runtime worker accepts Git configuration and suite revision fields. */
+    revisionCommands?: boolean;
     /** API_RUNTIME_ASKED_RUNS_PER_PR_DAY: Runs asked by hand on one PR and environment in 24 hours (domain/trigger-rules.ts); unset, the default. */
     askedRunsPerPrDay?: number;
     /** Kodus on-call users: global stop and managed cells (API_RUNTIME_ONCALL_USER_IDS). */
@@ -997,6 +999,12 @@ export interface EnvironmentRepositoryStore {
 }
 
 /** Repositories connected to the org (integration config of its team). */
+export const RUNTIME_MERGE_UNAVAILABLE_CHECK = Symbol.for('RuntimeApi.MergeUnavailableCheck');
+
+export interface RuntimeMergeUnavailableCheck {
+    publish(env: ProductEnvironment, headSha: string): Promise<void>;
+}
+
 export interface RuntimeOrgRepositories {
     list(organizationId: string): Promise<{ teamId: string; repositories: Array<{ repositoryId: string; repositoryName: string; integrationId?: string; github?: boolean }> }>;
 }

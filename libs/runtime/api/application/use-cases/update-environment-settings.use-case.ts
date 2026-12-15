@@ -53,7 +53,7 @@ export class UpdateEnvironmentSettingsUseCase {
         @Inject(AuthorizationService)
         private readonly authorization: RuntimeAuthorization & Partial<Pick<AuthorizationService, 'check'>>,
         @Inject(RUNTIME_API_CONFIG)
-        private readonly config: Pick<RuntimeApiConfig, 'pool' | 'machineSize'>,
+        private readonly config: Pick<RuntimeApiConfig, 'pool' | 'machineSize' | 'revisionCommands'>,
         private readonly pool: RuntimePoolController,
         // Required by Nest; made without it (the older tests), only the environment's own repository is checked.
         @Inject(RuntimeEnvironmentMembers)
@@ -138,6 +138,9 @@ export class UpdateEnvironmentSettingsUseCase {
         // The org's secrets in previews: an owner's call (Manage on RuntimePreview), never a repo admin's (decision 4).
         if ('previewSecrets' in body! && !(await this.authorization.check?.({ user: input.user, action: Action.Manage, resource: ResourceType.RuntimePreview }))) {
             throw new ForbiddenException("Only an owner can let this environment's previews use the organization's secrets.");
+        }
+        if ((body!.suiteCiPolicy as SuiteCiPolicy | null | undefined)?.merge && !this.config.revisionCommands) {
+            throw new BadRequestException('Merge checkout requires an upgraded Runtime worker.');
         }
         const settings: ProductEnvironmentSettings = {
             ...(typeof body!.name === 'string' ? { name: body!.name.trim() } : {}),

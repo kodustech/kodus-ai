@@ -12,6 +12,19 @@ describe('WebhookContextService', () => {
     let teamAutomationServiceMock: any;
     let automationServiceMock: any;
 
+    it('resolves a unique push connection with review disabled without enabling review', async () => {
+        const config = buildConfig('org', 'team');
+        const row = { ...config, integration: { ...config.integration, uuid: 'conn', reviewEnabled: false } };
+        integrationConfigServiceMock.findIntegrationConfigWithTeams.mockResolvedValue([row]);
+        expect(await service.getRuntimePushContext(PlatformType.GITHUB, '7')).toEqual({
+            organizationAndTeamData: { organizationId: 'org', teamId: 'team', integrationId: 'conn' },
+        });
+        expect(automationServiceMock.find).not.toHaveBeenCalled();
+        expect(await service.getContext(PlatformType.GITHUB, '7')).toBeNull();
+        integrationConfigServiceMock.findIntegrationConfigWithTeams.mockResolvedValue([row, row]);
+        expect(await service.getRuntimePushContext(PlatformType.GITHUB, '7')).toBeNull();
+    });
+
     const buildConfig = (
         organizationId: string,
         teamId: string,

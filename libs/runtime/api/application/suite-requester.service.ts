@@ -1,3 +1,4 @@
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { outsideSuitePaths, workflowPaths } from './suite-ci-paths';
 import { servingSetup } from '@libs/runtime/run/environment-setup';
 import { EnvironmentBindingInputs } from './environment-binding-inputs.service';
@@ -12,6 +13,8 @@ import { traceparentFor } from '@libs/runtime/telemetry/runtime-telemetry';
 
 import {
     RUNTIME_API_CONFIG,
+    RUNTIME_MERGE_UNAVAILABLE_CHECK,
+    type RuntimeMergeUnavailableCheck,
     RUNTIME_CLOCK,
     RUNTIME_ENVIRONMENT_SETUP_READER,
     RUNTIME_GIT_PORT,
@@ -34,14 +37,14 @@ import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { suiteOfRecipeAt } from './suite-recipe';
 
 export function suiteCiId(env: Pick<ProductEnvironment, 'organizationId' | 'environmentId'>, prNumber: number, headSha: string, askedBy?: string, baseSha?: string, mergeSha?: string): string {
-    // Preserve existing IDs for manual requests and policies without approval.
-    const suffix = mergeSha && !askedBy ? `:merge:${mergeSha}` : askedBy ? `:asked:${askedBy}` : baseSha ? `:base:${baseSha}` : '';
+    const revision = mergeSha ? `:merge:${mergeSha}` : '';
+    const suffix = askedBy ? `:asked:${askedBy}${revision}` : revision || (baseSha ? `:base:${baseSha}` : '');
     return uuidV5From(sha256(`suite-ci:${env.organizationId}:${env.environmentId}:${prNumber}:${headSha}${suffix}`));
 }
 
 export type SuiteCiOutcome =
     | { status: 'requested'; suiteRunId: string }
-    | { status: 'skipped'; reason: 'outside_paths' | 'merge_pending' | 'merge_unavailable' | 'already_requested' | 'not_released' | 'no_pull_request' | 'head_changed' | 'not_open' | 'draft' | 'fork' | 'no_setup' | 'no_suite' };
+    | { status: 'skipped'; reason: 'outside_paths' | 'worker_upgrade_required' | 'merge_pending' | 'merge_unavailable' | 'already_requested' | 'not_released' | 'no_pull_request' | 'head_changed' | 'not_open' | 'draft' | 'fork' | 'no_setup' | 'no_suite' };
 
 /**
  * CI mode (docs/runtime/e2e-suites.md sections 2.2, 10.3 and 11): a pull request asks for the repository's own e2e suite, with
@@ -69,6 +72,7 @@ export class RuntimeSuiteRequester {
         @Optional() @Inject(RuntimeSuiteInputs) inputs?: RuntimeSuiteInputs,
         @Inject(EnvironmentBindingInputs) private readonly bindings?: EnvironmentBindingInputs,
         @Optional() @Inject(RUNTIME_SUITE_READER) private readonly suites?: Pick<RuntimeSuiteReader, 'exists'>,
+        @Inject(RUNTIME_MERGE_UNAVAILABLE_CHECK) private readonly mergeCheck?: RuntimeMergeUnavailableCheck,
     ) {
         this.inputs = inputs ?? new RuntimeSuiteInputs(git, repoTokens, config, setups);
     }
@@ -84,6 +88,7 @@ export class RuntimeSuiteRequester {
         const readHead = () => this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: input.prNumber });
         let head = await readHead();
         const policy = env.suiteCiPolicy;
+        if (policy?.merge && !this.config.revisionCommands) return { status: 'skipped', reason: 'worker_upgrade_required' };
         // GitHub computes its test merge asynchronously after opening or updating a PR.
         for (const delay of [500, 1500, 3000]) {
             if (!policy?.merge || !head?.mergePending || head.draft || head.fork) break;
@@ -98,12 +103,12 @@ export class RuntimeSuiteRequester {
         if (head.draft) return { status: 'skipped', reason: 'draft' };
         if (head.fork) return { status: 'skipped', reason: 'fork' };
         const mergeSha = policy?.merge ? head.mergeSha : undefined;
-        if (policy?.merge && !mergeSha) return { status: 'skipped', reason: head.mergePending ? 'merge_pending' : 'merge_unavailable' };
+        if (policy?.merge && !mergeSha && head.mergePending) return { status: 'skipped', reason: 'merge_pending' };
         const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, input.askedBy, env.suiteCiEvents?.includes('approved') ? head.baseSha : undefined, mergeSha);
         // Late delivery after webhook recovery: skip expensive Git reads, token issuance and the outbox write.
         // Concurrent events and unavailable reads still use the same DBOS workflow id. The reconciler already
         // checked for an existing run before handing us an expected head.
-        if (this.suites && input.expectedHead === undefined) {
+        if ((!policy?.merge || mergeSha) && this.suites && input.expectedHead === undefined) {
             try {
                 if (await this.suites.exists(env.organizationId, suiteRunId)) return { status: 'skipped', reason: 'already_requested' };
             } catch {
@@ -138,6 +143,12 @@ export class RuntimeSuiteRequester {
                 paths = workflowPaths(content, () => warn('invalid_yaml'));
             }
             if (outsideSuitePaths(paths, diff, head.changedFilesCount)) return { status: 'skipped', reason: 'outside_paths' };
+        }
+        if (policy?.merge && !mergeSha) {
+            if (platform === PlatformType.GITHUB && !input.expectedHead) {
+                await this.mergeCheck?.publish(env, head.headSha);
+            }
+            return { status: 'skipped', reason: 'merge_unavailable' };
         }
         // A diff the product had to cut says nothing of the files it left out: unknown, so the whole suite runs.
         const { changedFiles, removedFiles } = this.inputs.changesOf(diff);
@@ -176,7 +187,7 @@ export class RuntimeSuiteRequester {
                     repositoryId: env.repositoryId,
                     ...(env.repositoryName.includes('/') ? { repositoryFullName: env.repositoryName } : {}),
                     mode: 'ci',
-                    ...(input.askedBy ? { manualCi: true as const } : {}),
+                    ...(input.askedBy && this.config.revisionCommands ? { manualCi: true as const } : {}),
                     ...(setup?.key ? { setupKey: setup.key } : {}),
                     suiteSource: suite.source,
                     prNumber: input.prNumber,

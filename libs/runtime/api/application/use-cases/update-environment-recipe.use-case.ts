@@ -67,7 +67,7 @@ export class UpdateEnvironmentRecipeUseCase {
         private readonly members?: RuntimeEnvironmentMembers,
         @Optional()
         @Inject(RUNTIME_API_CONFIG)
-        private readonly config?: Pick<RuntimeApiConfig, 'machineSize'>,
+        private readonly config?: Pick<RuntimeApiConfig, 'machineSize' | 'revisionCommands'>,
         @Inject(RUNTIME_GIT_PORT) private readonly git?: RuntimeGitPort,
         @Inject(RUNTIME_ORG_REPOSITORIES) private readonly repositories?: RuntimeOrgRepositories,
     ) {}
@@ -80,6 +80,9 @@ export class UpdateEnvironmentRecipeUseCase {
         const ids = await environmentRepositoryIds(this.members, env);
         const tracked = env.submittedRecipe?.gitSource;
         let requested: GitSourceInput | undefined;
+        if (input.gitSource !== undefined && !this.config?.revisionCommands) {
+            throw new BadRequestException('Git configuration requires an upgraded Runtime worker.');
+        }
         if (input.gitSource !== undefined) {
             try {
                 requested = parseGitSource(input.gitSource);

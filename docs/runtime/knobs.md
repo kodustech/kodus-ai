@@ -506,6 +506,7 @@ Read by the product API and worker (`libs/runtime/api`, `libs/runtime-publish`, 
 | `API_RUNTIME_POOL_MAX_SIZE` | `libs/runtime/api/infrastructure/runtime-api.config.ts:89` | API | int >= 0, 4 | ceiling of warm pool machines an admin may ask | no |
 | `API_RUNTIME_POOL_DEFAULT_SIZE` | `libs/runtime/api/infrastructure/runtime-api.config.ts:90` | API | int >= 0, 0 (capped by max) | default warm pool size per environment; 0: off | if warm pools wanted |
 | `API_RUNTIME_MACHINE_SIZE_MAX` | `libs/runtime/api/infrastructure/runtime-api.config.ts:93` | API | small\|medium\|large, large | highest machine-size preset an org may pick | no |
+| `API_RUNTIME_REVISION_COMMANDS` | `libs/runtime/api/infrastructure/runtime-api.config.ts` | API and product worker | true, off | enable Git recipes, merge checkouts and manual CI metadata after all Runtime workers have upgraded | no |
 | `API_RUNTIME_SUITE_CI` | `libs/runtime/api/infrastructure/runtime-api.config.ts:94` | API | true, unset | the PR own events ask for the repository e2e suite (CI mode); per-environment suiteCi overrides it | no |
 | `API_RUNTIME_ONCALL_USER_IDS` | `libs/runtime/api/infrastructure/runtime-api.config.ts:95` | API | csv, empty | Kodus on-call users: may use global stop and managed-cell routes | no |
 | `API_RUNTIME_EGRESS_DENYLIST` | `libs/runtime/api/infrastructure/runtime-api.config.ts:99` | API | csv, empty | extra denylist entries on top of the Kodus default; refused for secret hosts and egress approvals | no |

@@ -54,6 +54,8 @@ export type ReconcilerSkip =
     | 'too_recent'
     | 'already_ran'
     | 'already_reconciled'
+    | 'merge_unavailable'
+    | 'merge_pending'
     | 'runs_unreadable'
     | 'org_cap'
     | 'tick_cap'
@@ -526,7 +528,8 @@ export class RuntimeWebhookReconciler {
                     organizationId: target.organizationId, teamId: target.teamId, repositoryId: target.repositoryId,
                     repositoryName: target.repositoryName, prNumber: pr.number,
                 });
-                if (!current?.mergeSha || current.headSha !== pr.headSha) return 'runs_unreadable';
+                if (!current || current.headSha !== pr.headSha) return 'runs_unreadable';
+                if (!current.mergeSha) return current.mergePending ? 'merge_pending' : 'merge_unavailable';
                 pr.mergeSha = current.mergeSha;
                 if (target.suiteByBase) pr.baseSha = current.baseSha;
             }

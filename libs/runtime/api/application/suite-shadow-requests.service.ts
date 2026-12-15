@@ -69,7 +69,7 @@ export class RuntimeSuiteShadowRequests {
         let skipped = 0;
         let failed = 0;
         for (const p of pending) {
-            if (this.handled.has(p.shadowRunId)) {
+            if ((p.mergeSha && !this.config.revisionCommands) || this.handled.has(p.shadowRunId)) {
                 skipped++;
                 continue;
             }
