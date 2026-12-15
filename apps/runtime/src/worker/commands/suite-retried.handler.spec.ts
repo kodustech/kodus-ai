@@ -45,24 +45,17 @@ const body = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('SuiteRetriedHandler', () => {
-    it('passes the original tested merge SHA to the retry', async () => {
-        const mergeSha = 'c'.repeat(40);
+    it.each([undefined, 'c'.repeat(40)])('retries exactly the failed specs with the original checkout (merge %s)', async (mergeSha) => {
         const w = await world({ mergeSha });
-        await w.handler.handle(body());
-        expect(w.started[0]).toMatchObject({ prSha: B, mergeSha, manualCi: true });
-    });
-
-    it('runs again every spec that did not pass, as a new suite run of the same commits that carries the retry tokens', async () => {
-        const w = await world();
         expect(await w.handler.handle(body())).toBeUndefined();
-        expect(w.started).toEqual([
-            expect.objectContaining({
-                organizationId: 'org-a', environmentId: 'env-shop', repositoryId: 'repo-1', repositoryFullName: 'acme/shop', mode: 'ci', prNumber: 7, prSha: B, mergeBase: A, mainSha: A,
-                specs: ['b.cy.ts', 'c.cy.ts'], key: 'retry-1', repoToken: 'sealed:v1:t0', moreRepoTokens: ['sealed:v1:t1'], requestedAt: '2026-11-23T13:00:00.000Z',
-            }),
-        ]);
-        expect(w.started[0].suiteRunId).toMatch(/^[0-9a-f-]{36}$/);
-        expect(w.started[0].suiteRunId).not.toBe(ORIGINAL);
+        expect(w.started).toEqual([{
+            suiteRunId: 'afd673a2-2b4c-5a38-8081-dc5133c1dddc',
+            organizationId: 'org-a', environmentId: 'env-shop', repositoryId: 'repo-1', repositoryFullName: 'acme/shop',
+            mode: 'ci', manualCi: true, prNumber: 7, prSha: B, mergeBase: A, mainSha: A,
+            ...(mergeSha ? { mergeSha } : {}),
+            specs: ['b.cy.ts', 'c.cy.ts'], key: 'retry-1', repoToken: 'sealed:v1:t0',
+            moreRepoTokens: ['sealed:v1:t1'], requestedAt: '2026-11-23T13:00:00.000Z',
+        }]);
     });
 
     it('keeps the drift the original run was judged with, so the retry is classified the same way', async () => {
