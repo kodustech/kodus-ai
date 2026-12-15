@@ -58,7 +58,10 @@ export class ResetPasswordUseCase implements IUseCase {
         }
         // An invalid or expired link is an error, so the screen does not
         // say the password changed.
-        if (!decode?.email) {
+        // Keyed by the account id too: an email freed by a deleted account
+        // can be signed up again, and the old link must not reach the new
+        // account.
+        if (!decode?.email || !decode?.uuid) {
             throw new BadRequestException('Invalid or expired reset link');
         }
 
@@ -69,7 +72,7 @@ export class ResetPasswordUseCase implements IUseCase {
             );
             const filter = decode.matchedPasswordHash
                 ? { uuid: decode.uuid, password: decode.matchedPasswordHash }
-                : { email: decode.email };
+                : { uuid: decode.uuid, email: decode.email };
             const account = await this.usersService.findOne(filter);
             if (!account) {
                 // Another request used this link first.

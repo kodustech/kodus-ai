@@ -1,3 +1,4 @@
+import { GitConnectionCleanupService } from '@libs/platform/application/services/git-cleanup/git-connection-cleanup.service';
 import { Module, OnModuleInit, forwardRef } from '@nestjs/common';
 import { ModulesContainer, Reflector } from '@nestjs/core';
 import { AuthIntegrationModule } from '@libs/integrations/modules/authIntegration.module';
@@ -23,8 +24,16 @@ import { ICodeManagementService } from '../domain/platformIntegrations/interface
         forwardRef(() => AzureReposModule),
         forwardRef(() => ForgejoModule),
     ],
-    providers: [PlatformIntegrationFactory, CodeManagementService],
-    exports: [PlatformIntegrationFactory, CodeManagementService],
+    providers: [
+        PlatformIntegrationFactory,
+        CodeManagementService,
+        GitConnectionCleanupService,
+    ],
+    exports: [
+        PlatformIntegrationFactory,
+        CodeManagementService,
+        GitConnectionCleanupService,
+    ],
 })
 export class PlatformCoreModule implements OnModuleInit {
     constructor(

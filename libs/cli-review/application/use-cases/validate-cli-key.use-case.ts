@@ -17,7 +17,10 @@ import {
     ITeamService,
     TEAM_SERVICE_TOKEN,
 } from '@libs/organization/domain/team/contracts/team.service.contract';
-import { sessionMatchesUser } from '@libs/identity/domain/auth/session-claims';
+import {
+    AccessTokenClaims,
+    sessionMatchesUser,
+} from '@libs/identity/domain/auth/session-claims';
 import { statusCanUseApp } from '@libs/identity/domain/user/user-status-access';
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
 
@@ -190,7 +193,7 @@ export class ValidateCliKeyUseCase {
 
         // Route 2: JWT Bearer token
         if (bearerToken) {
-            let jwtPayload: any;
+            let jwtPayload: AccessTokenClaims;
             try {
                 jwtPayload = this.jwtService.verify(bearerToken, {
                     secret: this.jwtConfig.secret,
@@ -202,13 +205,16 @@ export class ValidateCliKeyUseCase {
             const user = await this.authService.validateUser({
                 email: jwtPayload.email,
             });
+            // The organization comes from the database, never from the token.
+            const sessionOrganizationId = user?.organization?.uuid;
             if (
                 !sessionMatchesUser(
                     jwtPayload,
                     user,
                     this.jwtConfig.secret,
                 ) ||
-                !statusCanUseApp(user.status)
+                !statusCanUseApp(user.status) ||
+                !sessionOrganizationId
             ) {
                 return buildInvalidPayload(
                     'This account cannot use this session. Sign in to the app to continue.',
@@ -224,7 +230,7 @@ export class ValidateCliKeyUseCase {
             if (
                 !team &&
                 queryTeamId &&
-                queryTeamId !== jwtPayload.organizationId
+                queryTeamId !== sessionOrganizationId
             ) {
                 return buildInvalidPayload(
                     `Team not found for the provided teamId: ${queryTeamId}`,
@@ -233,7 +239,7 @@ export class ValidateCliKeyUseCase {
 
             if (!team) {
                 team = await this.teamService.findFirstCreatedTeam(
-                    jwtPayload.organizationId,
+                    sessionOrganizationId,
                 );
             }
             if (!team) {
@@ -241,7 +247,7 @@ export class ValidateCliKeyUseCase {
                     'No active team found for the authenticated user',
                 );
             }
-            if (team.organization?.uuid !== jwtPayload.organizationId) {
+            if (team.organization?.uuid !== sessionOrganizationId) {
                 return buildInvalidPayload(
                     'Team does not belong to the authenticated organization',
                 );
@@ -257,12 +263,12 @@ export class ValidateCliKeyUseCase {
             return buildPayload({
                 valid: true,
                 teamId: team.uuid,
-                organizationId: jwtPayload.organizationId,
+                organizationId: sessionOrganizationId,
                 teamName: safeTeamName,
                 organizationName: safeOrgName,
                 team: { id: team.uuid, name: safeTeamName },
                 organization: {
-                    id: jwtPayload.organizationId,
+                    id: sessionOrganizationId,
                     name: safeOrgName,
                 },
                 user: { email: jwtPayload.email ?? '', name: '' },

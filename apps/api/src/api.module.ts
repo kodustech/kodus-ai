@@ -1,3 +1,4 @@
+import { OrganizationDeletionGuardModule } from '@libs/core/infrastructure/organization-deletion/organization-deletion-guard.module';
 import { AgentsModule } from '@libs/agents/modules/agents.module';
 import { AIEngineModule } from '@libs/ai-engine/modules/ai-engine.module';
 import { AnalyticsModule } from '@libs/analytics/modules/analytics.module';
@@ -45,6 +46,7 @@ import { OrganizationParametersModule } from '@libs/organization/modules/organiz
 import { ParametersModule } from '@libs/organization/modules/parameters.module';
 import { TeamModule } from '@libs/organization/modules/team.module';
 import { TeamMembersModule } from '@libs/organization/modules/teamMembers.module';
+import { DataDeletionModule } from '@libs/data-deletion/modules/data-deletion.module';
 import { PlatformModule } from '@libs/platform/modules/platform.module';
 import { PlatformDataModule } from '@libs/platformData/platformData.module';
 import { SharedMongoModule } from '@libs/shared/database/shared-mongo.module';
@@ -103,6 +105,7 @@ import { SpendLimitController } from './controllers/spendLimit.controller';
 import { KodusCreditsController } from './controllers/kodusCredits.controller';
 import { BillingEventsController } from './controllers/billingEvents.controller';
 import { UsersController } from './controllers/user.controller';
+import { OrganizationDeletionController } from './controllers/organization-deletion.controller';
 import { CronModule } from './cron/cron.module';
 import { CentralizedConfigModule } from '@libs/centralized-config/modules/centralized-config.module';
 import { LangfuseShutdownProvider } from '@libs/core/log/langfuse-shutdown.provider';
@@ -152,6 +155,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         MetricsModule,
         SharedPostgresModule.forRoot({ poolSize: 25 }),
         SharedMongoModule.forRoot(),
+        OrganizationDeletionGuardModule,
         RabbitMQWrapperModule.register({ enableConsumers: false }),
         AuthModule,
         UserModule,
@@ -162,6 +166,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         OrganizationModule,
         TeamModule,
         TeamMembersModule,
+        DataDeletionModule,
         OrganizationParametersModule,
         ParametersModule,
         WorkflowModule.register({ type: 'api' }),
@@ -234,6 +239,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         IntegrationConfigController,
         PullRequestController,
         UsersController,
+        OrganizationDeletionController,
         CliAuthController,
         CliReviewController,
         CliReviewsController,

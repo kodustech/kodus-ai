@@ -57,7 +57,7 @@ describe('ConfirmEmailUseCase', () => {
             });
 
             expect(usersService.update).toHaveBeenCalledWith(
-                { email: 'dev@acme.dev', status },
+                { uuid: 'u-1', email: 'dev@acme.dev', status },
                 {
                     status: STATUS.ACTIVE,
                     emailVerifiedAt: expect.any(Date),
@@ -134,6 +134,26 @@ describe('ConfirmEmailUseCase', () => {
         await expect(useCase.execute('token', PASSWORD)).rejects.toThrow(
             new BadRequestException('Invalid or expired token'),
         );
+        expect(usersService.update).not.toHaveBeenCalled();
+    });
+
+    // An email freed by a deleted account can be signed up again, so a
+    // token that names no account never confirms one.
+    it('refuses a token without the account id, such as an access token', async () => {
+        const { useCase, authService, usersService } = build({
+            uuid: 'u-1',
+            status: STATUS.PENDING_EMAIL,
+            emailVerifiedAt: null,
+        });
+        authService.verifyEmailToken.mockResolvedValue({
+            sub: 'u-1',
+            email: 'dev@acme.dev',
+        });
+
+        await expect(useCase.execute('token', PASSWORD)).rejects.toThrow(
+            new BadRequestException('Invalid or expired token'),
+        );
+        expect(usersService.findOne).not.toHaveBeenCalled();
         expect(usersService.update).not.toHaveBeenCalled();
     });
 });

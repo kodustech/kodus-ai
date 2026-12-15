@@ -14,6 +14,7 @@ describe('ValidateCliKeyUseCase, dashboard sessions', () => {
             email: 'dev@acme.dev',
             role: 'owner',
             status,
+            organization: { uuid: 'org-1' },
         };
         const team = {
             uuid: 'team-1',
@@ -33,6 +34,7 @@ describe('ValidateCliKeyUseCase, dashboard sessions', () => {
         );
         const token = jwt.sign(
             {
+                sub: user.uuid,
                 email: user.email,
                 role: 'owner',
                 status,

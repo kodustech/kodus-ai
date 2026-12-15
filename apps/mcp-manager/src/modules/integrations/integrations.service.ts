@@ -345,6 +345,14 @@ export class IntegrationsService {
         }
     }
 
+    /** Every integration of the organization, for its deletion. */
+    async deleteAllOfOrganization(organizationId: string): Promise<number> {
+        const result = await this.integrationRepository.delete({
+            organizationId,
+        });
+        return result.affected ?? 0;
+    }
+
     async deleteIntegration(
         organizationId: string,
         integrationId: string,

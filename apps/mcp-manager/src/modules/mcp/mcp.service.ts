@@ -406,6 +406,35 @@ export class McpService {
         return { message: 'Connection deleted successfully' };
     }
 
+    /**
+     * Everything a deleted Kodus organization had here: each connection is
+     * closed with its provider (soft-deleted rows included), then the
+     * connections, OAuth states and integrations are deleted. A provider
+     * that refuses fails the call before anything is deleted locally, so a
+     * retry finds the same connections.
+     */
+    async deleteOrganization(organizationId: string) {
+        const connections = await this.connectionRepository.find({
+            where: { organizationId },
+            withDeleted: true,
+        });
+        for (const connection of connections) {
+            await this.providerFactory
+                .getProvider(connection.provider)
+                .deleteConnection(connection.id);
+        }
+        await this.connectionRepository.delete({ organizationId });
+        const oauthStates =
+            await this.integrationOAuthService.deleteAllOfOrganization(
+                organizationId,
+            );
+        const integrations =
+            await this.integrationsService.deleteAllOfOrganization(
+                organizationId,
+            );
+        return { connections: connections.length, oauthStates, integrations };
+    }
+
     async updateAllowedTools(
         integrationId: string,
         allowedTools: string[],

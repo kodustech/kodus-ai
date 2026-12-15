@@ -20,6 +20,7 @@ import { PullRequestMessagesLogParams } from '../infrastructure/adapters/service
 import { UserInviteLogParams } from '../infrastructure/adapters/services/userInviteLog.handler';
 import {
     UserRoleChangeLogParams,
+    UserDeleteLogParams,
     UserRepoAccessLogParams,
 } from '../infrastructure/adapters/services/userManagementLog.handler';
 import { OrgSettingsLogParams } from '../infrastructure/adapters/services/orgSettingsLog.handler';
@@ -141,6 +142,17 @@ export class AuditLogListener {
             );
         } catch (error) {
             this.logError('user role change', error, params);
+        }
+    }
+
+    @OnEvent(AuditLogEvents.USER_DELETE)
+    async handleUserDelete(params: UserDeleteLogParams) {
+        try {
+            await this.codeReviewSettingsLogService.registerUserDeletionLog(
+                params,
+            );
+        } catch (error) {
+            this.logError('user deletion', error, params);
         }
     }
 

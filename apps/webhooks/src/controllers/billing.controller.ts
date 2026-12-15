@@ -1,7 +1,16 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
 import { createLogger } from '@libs/core/log/logger';
-import { Controller, HttpStatus, Post, Req, Res } from '@nestjs/common';
+import {
+    Controller,
+    HttpStatus,
+    Inject,
+    Optional,
+    Post,
+    Req,
+    Res,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Request, Response } from 'express';
 
@@ -85,6 +94,10 @@ const TOP_UP_URL = 'https://app.kodus.io/byok#kodus';
 export class BillingController {
     private readonly logger = createLogger(BillingController.name);
 
+    @Optional()
+    @Inject(OrganizationDeletionGuard)
+    private readonly deletionGuard?: OrganizationDeletionGuard;
+
     constructor(
         private readonly notificationService: NotificationService,
         private readonly configService: ConfigService,
@@ -106,6 +119,9 @@ export class BillingController {
             return res
                 .status(HttpStatus.BAD_REQUEST)
                 .send('Missing organizationId');
+        }
+        if (await this.dropsDeleted('payment-failed', body.organizationId)) {
+            return res.status(HttpStatus.OK).send('ok');
         }
 
         await this.safeEmit(() =>
@@ -149,6 +165,9 @@ export class BillingController {
                 .status(HttpStatus.BAD_REQUEST)
                 .send('Missing organizationId');
         }
+        if (await this.dropsDeleted('trial-expiring', body.organizationId)) {
+            return res.status(HttpStatus.OK).send('ok');
+        }
 
         await this.safeEmit(() =>
             this.notificationService.emit({
@@ -186,6 +205,9 @@ export class BillingController {
             return res
                 .status(HttpStatus.BAD_REQUEST)
                 .send('Missing organizationId');
+        }
+        if (await this.dropsDeleted('plan-changed', body.organizationId)) {
+            return res.status(HttpStatus.OK).send('ok');
         }
 
         // Acknowledge only: the Kody Rules sync lives in the API's
@@ -239,6 +261,9 @@ export class BillingController {
                 .status(HttpStatus.BAD_REQUEST)
                 .send('Missing organizationId');
         }
+        if (await this.dropsDeleted('credits-purchased', body.organizationId)) {
+            return res.status(HttpStatus.OK).send('ok');
+        }
 
         await this.safeEmit(() =>
             this.notificationService.emit({
@@ -279,6 +304,9 @@ export class BillingController {
             return res
                 .status(HttpStatus.BAD_REQUEST)
                 .send('Missing organizationId');
+        }
+        if (await this.dropsDeleted('credits-low', body.organizationId)) {
+            return res.status(HttpStatus.OK).send('ok');
         }
 
         const balanceUsd = Number(body.balanceUsd ?? 0);
@@ -371,5 +399,23 @@ export class BillingController {
                 context: BillingController.name,
             });
         }
+    }
+
+    /** Callbacks of an organization being deleted are acked and dropped, so
+     *  nothing is written back for it after the purge. */
+    private async dropsDeleted(
+        event: string,
+        organizationId: string,
+    ): Promise<boolean> {
+        if (!(await this.deletionGuard?.isDeleting(organizationId))) {
+            return false;
+        }
+        this.logger.log({
+            message:
+                'Dropped a billing callback of an organization being deleted',
+            context: BillingController.name,
+            metadata: { event, deletedOrganizationId: organizationId },
+        });
+        return true;
     }
 }

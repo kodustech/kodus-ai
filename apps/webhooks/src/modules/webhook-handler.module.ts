@@ -11,6 +11,7 @@ import { SharedObservabilityModule } from '@libs/shared/infrastructure/shared-ob
 import { TelemetryModule } from '@libs/telemetry/modules/telemetry.module';
 import { FeatureGateModule } from '@libs/feature-gate/modules/feature-gate.module';
 import { LangfuseShutdownProvider } from '@libs/core/log/langfuse-shutdown.provider';
+import { OrganizationDeletionGuardModule } from '@libs/core/infrastructure/organization-deletion/organization-deletion-guard.module';
 import { WebhookEnqueueModule } from './webhook-enqueue.module';
 
 import { NotificationModule } from '@libs/notifications/modules/notification.module';
@@ -32,6 +33,7 @@ import { WebhookHealthController } from '../controllers/webhook-health.controlle
         TelemetryModule,
         FeatureGateModule,
         SharedPostgresModule.forRoot({ poolSize: 8 }),
+        OrganizationDeletionGuardModule,
 
         EventEmitterModule.forRoot(),
         RabbitMQWrapperModule.register({ enableConsumers: false }),

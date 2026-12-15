@@ -11,6 +11,7 @@ import { UserStatusLogParams } from '../../infrastructure/adapters/services/user
 import { UserInviteLogParams } from '../../infrastructure/adapters/services/userInviteLog.handler';
 import {
     UserRoleChangeLogParams,
+    UserDeleteLogParams,
     UserRepoAccessLogParams,
 } from '../../infrastructure/adapters/services/userManagementLog.handler';
 import { OrgSettingsLogParams } from '../../infrastructure/adapters/services/orgSettingsLog.handler';
@@ -40,6 +41,7 @@ export interface ICodeReviewSettingsLogService extends ICodeReviewSettingsLogRep
     ): Promise<void>;
     registerUserInviteLog(params: UserInviteLogParams): Promise<void>;
     registerUserRoleChangeLog(params: UserRoleChangeLogParams): Promise<void>;
+    registerUserDeletionLog(params: UserDeleteLogParams): Promise<void>;
     registerUserRepoAccessLog(params: UserRepoAccessLogParams): Promise<void>;
     registerOrgSettingsLog(params: OrgSettingsLogParams): Promise<void>;
     registerCliKeyLog(params: CliKeyLogParams): Promise<void>;

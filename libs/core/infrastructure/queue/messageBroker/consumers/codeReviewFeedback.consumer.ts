@@ -8,7 +8,7 @@ import {
     MessageHandlerErrorBehavior,
 } from '@golevelup/nestjs-rabbitmq';
 import { createLogger } from '@libs/core/log/logger';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ConsumeMessage } from 'amqplib';
 
 import { SaveCodeReviewFeedbackUseCase } from '@libs/code-review/application/use-cases/codeReviewFeedback/save-feedback.use-case';
@@ -17,6 +17,7 @@ import {
     QueueContinuation,
 } from '@libs/core/infrastructure/queue/rabbitmq-error.handler';
 import { ObservabilityService } from '@libs/core/log/observability.service';
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
 
 /**
  * This handler gets its own budget instead of the shared
@@ -35,6 +36,10 @@ const FEEDBACK_HANDLER_TIMEOUT_MS = 5 * 60 * 1000;
 export class CodeReviewFeedbackConsumer {
     private readonly logger = createLogger(CodeReviewFeedbackConsumer.name);
     private readonly handlerTimeoutMs = FEEDBACK_HANDLER_TIMEOUT_MS;
+
+    @Optional()
+    @Inject(OrganizationDeletionGuard)
+    private readonly deletionGuard?: OrganizationDeletionGuard;
     constructor(
         private readonly saveCodeReviewFeedbackUseCase: SaveCodeReviewFeedbackUseCase,
         private readonly observability: ObservabilityService,
@@ -73,6 +78,19 @@ export class CodeReviewFeedbackConsumer {
 
         if (correlationId) {
             this.observability.setContext(correlationId);
+        }
+
+        if (await this.deletionGuard?.isDeleting(payload?.organizationId)) {
+            this.logger.debug({
+                message:
+                    'Dropped a reaction sync of an organization being deleted',
+                context: CodeReviewFeedbackConsumer.name,
+                metadata: {
+                    messageId,
+                    deletedOrganizationId: payload?.organizationId,
+                },
+            });
+            return;
         }
 
         return await this.observability.runInSpan(

@@ -3,10 +3,14 @@ import {
     Controller,
     HttpCode,
     HttpStatus,
+    Inject,
+    Optional,
     Post,
     UseGuards,
 } from '@nestjs/common';
 
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
+import { createLogger } from '@libs/core/log/logger';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import {
     PlanChangedBody,
@@ -45,11 +49,21 @@ export const BILLING_EVENTS_PATH = '/billing/events';
  * Emitted AFTER the use-case: both of them swallow their own failures and only
  * throw when `organizationId` is missing, which is the one case that must not
  * produce an event.
+ *
+ * Callbacks of an organization being deleted are acked and dropped: closing
+ * its billing cancels the subscriptions, and the plan-changed that follows
+ * would otherwise write its Kody Rules and telemetry back after the purge.
  */
 @Public()
 @UseGuards(BillingSignatureGuard)
 @Controller(BILLING_EVENTS_PATH)
 export class BillingEventsController {
+    private readonly logger = createLogger(BillingEventsController.name);
+
+    @Optional()
+    @Inject(OrganizationDeletionGuard)
+    private readonly deletionGuard?: OrganizationDeletionGuard;
+
     constructor(
         private readonly emitBillingNotificationUseCase: EmitBillingNotificationUseCase,
         private readonly syncRulesOnPlanChangeUseCase: SyncRulesOnPlanChangeUseCase,
@@ -58,8 +72,16 @@ export class BillingEventsController {
 
     @Post('/payment-failed')
     @HttpCode(HttpStatus.OK)
-    async paymentFailed(@Body() body: BillingNotificationBody): Promise<string> {
-        await this.emitBillingNotificationUseCase.execute('payment-failed', body);
+    async paymentFailed(
+        @Body() body: BillingNotificationBody,
+    ): Promise<string> {
+        if (await this.dropsDeleted('payment-failed', body.organizationId))
+            return 'ok';
+
+        await this.emitBillingNotificationUseCase.execute(
+            'payment-failed',
+            body,
+        );
 
         void this.telemetry.paymentFailed({
             organizationId: body.organizationId,
@@ -73,8 +95,16 @@ export class BillingEventsController {
 
     @Post('/trial-expiring')
     @HttpCode(HttpStatus.OK)
-    async trialExpiring(@Body() body: BillingNotificationBody): Promise<string> {
-        await this.emitBillingNotificationUseCase.execute('trial-expiring', body);
+    async trialExpiring(
+        @Body() body: BillingNotificationBody,
+    ): Promise<string> {
+        if (await this.dropsDeleted('trial-expiring', body.organizationId))
+            return 'ok';
+
+        await this.emitBillingNotificationUseCase.execute(
+            'trial-expiring',
+            body,
+        );
 
         void this.telemetry.trialExpiring({
             organizationId: body.organizationId,
@@ -88,6 +118,9 @@ export class BillingEventsController {
     @Post('/plan-changed')
     @HttpCode(HttpStatus.OK)
     async planChanged(@Body() body: PlanChangedBody): Promise<string> {
+        if (await this.dropsDeleted('plan-changed', body.organizationId))
+            return 'ok';
+
         await this.syncRulesOnPlanChangeUseCase.execute(body);
 
         // The closing step of the paywall funnel.
@@ -108,6 +141,9 @@ export class BillingEventsController {
     async creditsPurchased(
         @Body() body: BillingNotificationBody,
     ): Promise<string> {
+        if (await this.dropsDeleted('credits-purchased', body.organizationId))
+            return 'ok';
+
         await this.emitBillingNotificationUseCase.execute(
             'credits-purchased',
             body,
@@ -126,6 +162,9 @@ export class BillingEventsController {
     @Post('/credits-low')
     @HttpCode(HttpStatus.OK)
     async creditsLow(@Body() body: BillingNotificationBody): Promise<string> {
+        if (await this.dropsDeleted('credits-low', body.organizationId))
+            return 'ok';
+
         await this.emitBillingNotificationUseCase.execute('credits-low', body);
 
         void this.telemetry.creditsLow({
@@ -137,5 +176,21 @@ export class BillingEventsController {
         });
 
         return 'ok';
+    }
+
+    private async dropsDeleted(
+        event: string,
+        organizationId: string | undefined,
+    ): Promise<boolean> {
+        if (!(await this.deletionGuard?.isDeleting(organizationId))) {
+            return false;
+        }
+        this.logger.log({
+            message:
+                'Dropped a billing callback of an organization being deleted',
+            context: BillingEventsController.name,
+            metadata: { event, deletedOrganizationId: organizationId },
+        });
+        return true;
     }
 }

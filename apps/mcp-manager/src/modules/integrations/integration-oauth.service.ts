@@ -88,6 +88,14 @@ export class IntegrationOAuthService {
         private readonly encryptionUtils: EncryptionUtils,
     ) {}
 
+    /** Every OAuth state of the organization, for its deletion. */
+    async deleteAllOfOrganization(organizationId: string): Promise<number> {
+        const result = await this.integrationOAuthRepository.delete({
+            organizationId,
+        });
+        return result.affected ?? 0;
+    }
+
     private decryptAndParse<T>(
         encrypted: string | null | undefined,
         defaultValue: T,

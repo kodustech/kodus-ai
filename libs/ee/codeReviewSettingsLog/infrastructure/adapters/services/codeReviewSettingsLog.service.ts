@@ -31,6 +31,7 @@ import {
 import {
     UserManagementLogHandler,
     UserRoleChangeLogParams,
+    UserDeleteLogParams,
     UserRepoAccessLogParams,
 } from './userManagementLog.handler';
 import {
@@ -165,6 +166,12 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
         params: UserRoleChangeLogParams,
     ): Promise<void> {
         await this.userManagementLogHandler.logUserRoleChange(params);
+    }
+
+    public async registerUserDeletionLog(
+        params: UserDeleteLogParams,
+    ): Promise<void> {
+        await this.userManagementLogHandler.logUserDeletion(params);
     }
 
     // User Repository Access

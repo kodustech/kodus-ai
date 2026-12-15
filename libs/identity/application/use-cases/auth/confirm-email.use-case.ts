@@ -62,7 +62,10 @@ export class ConfirmEmailUseCase implements IUseCase {
             } catch {
                 throw new BadRequestException('Invalid or expired token');
             }
-            if (!decoded?.email) {
+            // Keyed by the account id too: an email freed by a deleted
+            // account can be signed up again, and the old link must not
+            // reach the new account.
+            if (!decoded?.email || !decoded?.uuid) {
                 throw new BadRequestException('Invalid or expired token');
             }
 
@@ -70,7 +73,7 @@ export class ConfirmEmailUseCase implements IUseCase {
                 email: decoded.email,
             });
 
-            if (!user || (decoded.uuid && decoded.uuid !== user.uuid)) {
+            if (!user || decoded.uuid !== user.uuid) {
                 throw new BadRequestException('Invalid or expired token');
             }
 
@@ -93,7 +96,7 @@ export class ConfirmEmailUseCase implements IUseCase {
             }
 
             const updated = await this.usersService.update(
-                { email: decoded.email, status: user.status },
+                { uuid: user.uuid, email: decoded.email, status: user.status },
                 {
                     status: STATUS.ACTIVE,
                     emailVerifiedAt: new Date(),

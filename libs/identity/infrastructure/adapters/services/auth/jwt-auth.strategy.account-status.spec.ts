@@ -31,6 +31,7 @@ describe('JwtStrategy keeps accounts that are not ACTIVE out of the API', () => 
             authService as any,
         );
         const payload = {
+            sub: user.uuid,
             email: user.email,
             role: user.role,
             status,

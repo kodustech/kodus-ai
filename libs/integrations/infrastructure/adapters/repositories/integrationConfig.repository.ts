@@ -19,6 +19,7 @@ import { createNestedConditions } from '@libs/core/infrastructure/repositories/m
 import {
     IIntegrationConfigRepository,
     OrganizationRepositoryList,
+    ListedRepository,
     RepositoryListing,
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.repository.contracts';
 import { IntegrationConfigEntity } from '@libs/integrations/domain/integrationConfigs/entities/integration-config.entity';
@@ -492,6 +493,44 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
             integrationConfigs,
             IntegrationConfigEntity,
         );
+    }
+
+    /**
+     * Active connections of any organization, other than the excluded one,
+     * whose repository list includes one of the given repository ids on the
+     * platform. Matched in the database; the caller compares servers.
+     */
+    async findActiveListingsOfRepositories(params: {
+        platform: string;
+        repositoryIds: string[];
+        excludeIntegrationId: string;
+    }): Promise<ListedRepository[]> {
+        const { platform, repositoryIds, excludeIntegrationId } = params;
+        if (!repositoryIds?.length) return [];
+        return (await this.integrationConfigRepository.manager.query(
+            `SELECT i."uuid" AS "integrationId",
+                    i."platform"::text AS "platform",
+                    ai."authDetails"->>'host' AS "host",
+                    elem->>'id' AS "repositoryId"
+               FROM "integration_configs" ic
+               JOIN "integrations" i ON i."uuid" = ic."integration_id"
+               LEFT JOIN "auth_integrations" ai ON ai."uuid" = i."auth_integration_id"
+               CROSS JOIN LATERAL jsonb_array_elements(
+                   CASE WHEN jsonb_typeof(ic."configValue") = 'array'
+                        THEN ic."configValue" ELSE '[]'::jsonb END
+               ) AS elem
+              WHERE ic."configKey" = $1
+                AND i."status" = true
+                AND i."platform"::text = $2
+                AND i."uuid" <> $3
+                AND elem->>'id' = ANY($4::text[])`,
+            [
+                IntegrationConfigKey.REPOSITORIES,
+                platform,
+                excludeIntegrationId,
+                repositoryIds.map(String),
+            ],
+        )) as ListedRepository[];
     }
 
     /** Every active Git connection's repository list in the organization, with its server. */

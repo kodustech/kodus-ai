@@ -32,6 +32,9 @@ jest.mock("@services/permissions/hooks", () => ({
     usePermission: () => true,
 }));
 jest.mock("src/core/utils/self-hosted", () => ({ isSelfHosted: false }));
+jest.mock("src/features/data-deletion/delete-workspace-section", () => ({
+    DeleteWorkspaceSection: () => null,
+}));
 
 // Radix's Switch measures itself; jsdom has no ResizeObserver.
 global.ResizeObserver = class {

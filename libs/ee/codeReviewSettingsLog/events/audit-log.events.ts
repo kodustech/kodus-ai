@@ -9,6 +9,7 @@ export const AuditLogEvents = {
     PR_MESSAGES: 'audit.pullRequestMessages',
     USER_INVITE: 'audit.userInvite',
     USER_ROLE_CHANGE: 'audit.userRoleChange',
+    USER_DELETE: 'audit.userDelete',
     USER_REPO_ACCESS: 'audit.userRepoAccess',
     ORG_SETTINGS: 'audit.orgSettings',
     CLI_KEY: 'audit.cliKey',

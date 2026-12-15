@@ -131,3 +131,145 @@ it.each([
         expect(jobs.update).not.toHaveBeenCalled();
     },
 );
+
+describe('JobProcessorRouterService attempts and deletion guard', () => {
+    const unused = {} as never;
+    const build = (opts: {
+        job: Record<string, unknown>;
+        process: jest.Mock;
+        deleting?: boolean;
+    }) => {
+        const jobs = {
+            findOne: jest.fn().mockResolvedValue(opts.job),
+            update: jest.fn().mockResolvedValue({}),
+        };
+        const attempts = {
+            start: jest.fn().mockResolvedValue(undefined),
+            settle: jest.fn().mockResolvedValue(undefined),
+        };
+        const guard = {
+            isDeleting: jest.fn().mockResolvedValue(Boolean(opts.deleting)),
+        };
+        const router = new JobProcessorRouterService(
+            jobs as never,
+            { process: opts.process } as never,
+            unused,
+            unused,
+            unused,
+            unused,
+            unused,
+            unused,
+            attempts as never,
+            guard as never,
+        );
+        return { router, jobs, attempts, guard };
+    };
+
+    it('records an attempt and settles it when the processor finishes', async () => {
+        const { router, attempts } = build({
+            job: {
+                uuid: 'job-1',
+                workflowType: WorkflowType.CODE_REVIEW,
+                organizationId: 'org-1',
+            },
+            process: jest.fn().mockResolvedValue(undefined),
+        });
+
+        await router.process('job-1');
+
+        expect(attempts.start).toHaveBeenCalledWith(
+            expect.objectContaining({
+                jobId: 'job-1',
+                organizationId: 'org-1',
+                workflowType: WorkflowType.CODE_REVIEW,
+                executorId: expect.any(String),
+            }),
+        );
+        const attemptId = attempts.start.mock.calls[0][0].uuid;
+        expect(attempts.settle).toHaveBeenCalledWith(attemptId);
+    });
+
+    it('settles an attempt only when work that ignored the timeout really stops', async () => {
+        jest.useFakeTimers();
+        let finish: () => void = () => undefined;
+        const { router, attempts, jobs } = build({
+            job: {
+                uuid: 'job-2',
+                workflowType: WorkflowType.CODE_REVIEW,
+                organizationId: 'org-1',
+            },
+            // Ignores the abort signal and keeps going past the deadline.
+            process: jest.fn(
+                () => new Promise<void>((resolve) => (finish = resolve)),
+            ),
+        });
+
+        const running = router.process('job-2');
+        running.catch(() => undefined);
+        await jest.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
+        await expect(running).rejects.toThrow(/timeout after/);
+        expect(jobs.update).toHaveBeenCalledWith(
+            'job-2',
+            expect.objectContaining({ status: 'FAILED' }),
+        );
+        expect(attempts.settle).not.toHaveBeenCalled();
+
+        finish();
+        await jest.advanceTimersByTimeAsync(0);
+        expect(attempts.settle).toHaveBeenCalledTimes(1);
+        jest.useRealTimers();
+    });
+
+    it('settles an attempt whose processor fails', async () => {
+        const { router, attempts } = build({
+            job: {
+                uuid: 'job-3',
+                workflowType: WorkflowType.CODE_REVIEW,
+                organizationId: 'org-1',
+            },
+            process: jest.fn().mockRejectedValue(new Error('boom')),
+        });
+
+        await expect(router.process('job-3')).rejects.toThrow('boom');
+        expect(attempts.settle).toHaveBeenCalledTimes(1);
+    });
+
+    it("cancels a deleting organization's job without running it", async () => {
+        const process = jest.fn();
+        const { router, jobs, attempts } = build({
+            job: {
+                uuid: 'job-4',
+                workflowType: WorkflowType.CODE_REVIEW,
+                organizationId: 'org-gone',
+            },
+            process,
+            deleting: true,
+        });
+
+        await router.process('job-4');
+
+        expect(process).not.toHaveBeenCalled();
+        expect(attempts.start).not.toHaveBeenCalled();
+        expect(jobs.update).toHaveBeenCalledWith(
+            'job-4',
+            expect.objectContaining({ status: 'CANCELLED' }),
+        );
+    });
+
+    it('still runs the job when recording the attempt fails', async () => {
+        const process = jest.fn().mockResolvedValue(undefined);
+        const { router, attempts } = build({
+            job: {
+                uuid: 'job-5',
+                workflowType: WorkflowType.CODE_REVIEW,
+                organizationId: 'org-1',
+            },
+            process,
+        });
+        attempts.start.mockRejectedValue(new Error('db down'));
+
+        await router.process('job-5');
+
+        expect(process).toHaveBeenCalled();
+    });
+});

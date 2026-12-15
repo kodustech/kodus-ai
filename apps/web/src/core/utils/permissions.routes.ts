@@ -25,6 +25,8 @@ export const resourceRoutes: Partial<Record<ResourceType, string[]>> = {
         // CLI device-authorize flow: open to every authenticated role, no
         // dedicated backend resource.
         "/cli/*",
+        // The user's own account (delete account): every role.
+        "/account",
     ],
     [ResourceType.Billing]: ["/settings/subscription/*", "/choose-plan"],
     // `/review-suggestions` is the cockpit's suggestions explorer (a drill-down

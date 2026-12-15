@@ -1,6 +1,9 @@
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
-import { sessionMatchesUser } from '@libs/identity/domain/auth/session-claims';
+import {
+    AccessTokenClaims,
+    sessionMatchesUser,
+} from '@libs/identity/domain/auth/session-claims';
 import { statusCanUseApp } from '@libs/identity/domain/user/user-status-access';
 import {
     AUTH_SERVICE_TOKEN,
@@ -593,13 +596,18 @@ export class PullRequestController implements OnApplicationShutdown {
         }
         // Route 2: JWT Bearer token
         else if (bearerToken) {
-            let jwtPayload: any;
+            let jwtPayload: AccessTokenClaims;
             try {
                 jwtPayload = this.jwtService.verify(bearerToken, {
                     secret: this.jwtConfig.secret,
                 });
             } catch {
                 throw new UnauthorizedException('Invalid or expired JWT token');
+            }
+
+            // Only an access token names an organization.
+            if (!jwtPayload.organizationId) {
+                throw new UnauthorizedException('Invalid JWT payload');
             }
 
             const user = await this.authService.validateUser({
@@ -615,7 +623,8 @@ export class PullRequestController implements OnApplicationShutdown {
                 );
             }
 
-            organizationId = jwtPayload.organizationId;
+            // The organization comes from the database, never from the token.
+            organizationId = user.organization?.uuid;
             if (!organizationId) {
                 throw new UnauthorizedException('Invalid JWT payload');
             }

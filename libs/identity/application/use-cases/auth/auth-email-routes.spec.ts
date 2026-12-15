@@ -193,7 +193,10 @@ describe('confirm-email never revives a switched-off account', () => {
         const authService = {
             verifyEmailToken:
                 verify ??
-                jest.fn().mockResolvedValue({ email: 'member@acme.example' }),
+                jest.fn().mockResolvedValue({
+                    uuid: 'u-1',
+                    email: 'member@acme.example',
+                }),
             hashPassword: jest.fn().mockResolvedValue('new-hash'),
             revokeSessions: jest.fn().mockResolvedValue(undefined),
         };
@@ -227,7 +230,7 @@ describe('confirm-email never revives a switched-off account', () => {
             const { useCase, usersService } = makeSut(user(status));
             await useCase.execute('token', 'Chosen!Pass1');
             expect(usersService.update).toHaveBeenCalledWith(
-                { email: 'member@acme.example', status },
+                { uuid: 'u-1', email: 'member@acme.example', status },
                 {
                     status: STATUS.ACTIVE,
                     emailVerifiedAt: expect.any(Date),
@@ -423,13 +426,20 @@ describe('reset-password reports an invalid link as an error', () => {
 
     it('changes the password for a valid link', async () => {
         const { useCase, usersService } = makeSut(
-            jest.fn().mockResolvedValue({ email: 'member@acme.example' }),
+            jest.fn().mockResolvedValue({
+                uuid: 'user-1',
+                email: 'member@acme.example',
+            }),
         );
         await expect(useCase.execute('valid', 'NewPass#123')).resolves.toEqual({
             message: 'Password reset done',
         });
         expect(usersService.update).toHaveBeenCalledWith(
-            { email: 'member@acme.example', status: STATUS.ACTIVE },
+            {
+                uuid: 'user-1',
+                email: 'member@acme.example',
+                status: STATUS.ACTIVE,
+            },
             { password: 'hash', emailVerifiedAt: expect.any(Date) },
         );
     });

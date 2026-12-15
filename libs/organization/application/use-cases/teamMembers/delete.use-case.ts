@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 
-import { DeleteUserUseCase } from '@libs/identity/application/use-cases/user/delete.use-case';
+import { EraseUserUseCase } from '@libs/data-deletion/application/use-cases/erase-user.use-case';
 
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { TEAM_MEMBERS_SERVICE_TOKEN } from '@libs/organization/domain/teamMembers/contracts/teamMembers.service.contracts';
@@ -35,7 +35,7 @@ export class DeleteTeamMembersUseCase implements IUseCase {
         @Inject(TEAM_MEMBERS_SERVICE_TOKEN)
         private readonly teamMembersService: TeamMemberService,
 
-        private readonly deleteUserUseCase: DeleteUserUseCase,
+        private readonly eraseUserUseCase: EraseUserUseCase,
         private readonly notificationService: NotificationService,
         @Inject(REQUEST)
         private readonly request: UserRequest,
@@ -86,15 +86,27 @@ export class DeleteTeamMembersUseCase implements IUseCase {
             true,
         );
 
-        await this.teamMembersService.deleteMembers(teamMembers);
+        const erasesUser = countTeamMembers <= 1 || removeAll;
+
+        // Erasing the user removes their memberships in the same guarded
+        // transaction, so a refused erasure (the only active owner) leaves
+        // everything as it was and notifies no one.
+        if (erasesUser) {
+            await this.eraseUserUseCase.execute({
+                userId: memberToRemove.user.uuid,
+                organizationId:
+                    memberToRemove.organization?.uuid ?? organizationId,
+                reason: 'member_removal',
+            });
+        } else {
+            await this.teamMembersService.deleteMembers(teamMembers);
+        }
 
         // Notify the removed user (email) + remaining owners (in-app).
         // Best-effort: never fail the deletion over a notification.
         await this.notifyMemberRemoved(memberToRemove);
 
-        if (countTeamMembers <= 1 || removeAll) {
-            await this.deleteUserUseCase.execute(memberToRemove.user.uuid);
-        } else {
+        if (!erasesUser) {
             // If the user of the removed member is in more than one team, we return the other teams that he belongs to
             if (teamMembersRelated?.length > 0) {
                 const teams = teamMembersRelated

@@ -1,3 +1,4 @@
+import { OrganizationDeletionGuardModule } from '@libs/core/infrastructure/organization-deletion/organization-deletion-guard.module';
 import { HumanReviewLabelCron } from './cron/human-review-label.cron';
 import { DynamicModule, Module, Provider } from '@nestjs/common';
 import { EventEmitterModule } from '@nestjs/event-emitter';
@@ -54,6 +55,8 @@ import { BusinessLogicRecheckCron } from './cron/business-logic-recheck.cron';
 import { OrgReportCron } from './cron/org-report.cron';
 import { RepoReportCron } from './cron/repo-report.cron';
 import { RefreshCodeAreaRiskMapCron } from './cron/refresh-code-area-risk-map.cron';
+import { OrganizationDeletionCron } from './cron/organization-deletion.cron';
+import { DataDeletionRunnerModule } from '@libs/data-deletion/modules/data-deletion-runner.module';
 import { resolveWorkerRole, type WorkerRole } from './worker-role';
 import { WorkerDrainService } from './worker-drain.service';
 import { WorkerHealthGuardService } from './worker-health-guard.service';
@@ -86,6 +89,7 @@ export class WorkerModule {
             // Both roles read Mongo: code-review writes PR state; analytics
             // reads `pullRequests` for ingestion.
             SharedMongoModule.forRoot(),
+            OrganizationDeletionGuardModule,
         ];
 
         // The modules the job pipeline needs, for either consuming role.
@@ -138,6 +142,7 @@ export class WorkerModule {
                     WorkflowModule.register({ type: 'worker' }),
                     ...jobImports,
                     SelfHostedBeaconModule,
+                    DataDeletionRunnerModule,
                     // Kody Runtime, only where it is on (API_RUNTIME_ENABLED): publishes
                     // the Runtime's comment and check with the product's Git
                     // credentials (ADR-052), turns pull request events into Runs
@@ -174,6 +179,7 @@ export class WorkerModule {
                     HumanReviewLabelCron,
                     RefreshCodeAreaRiskMapCron,
                     BusinessLogicRecheckCron,
+                    OrganizationDeletionCron,
                     LangfuseShutdownProvider,
                 ] satisfies Provider[],
             };

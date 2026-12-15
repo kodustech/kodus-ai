@@ -9,8 +9,14 @@ import {
 describe('sessionMatchesUser', () => {
     const secret = 'session-secret';
     const now = 1_800_000_000;
-    const user = { role: 'owner', status: STATUS.ACTIVE, password: 'hash-1' };
+    const user = {
+        uuid: 'user-1',
+        role: 'owner',
+        status: STATUS.ACTIVE,
+        password: 'hash-1',
+    };
     const payload = {
+        sub: 'user-1',
         role: 'owner',
         status: STATUS.ACTIVE,
         pwd: passwordStamp(secret, 'hash-1'),
@@ -74,5 +80,15 @@ describe('sessionMatchesUser', () => {
 
     it('refuses when there is no account', () => {
         expect(matches(payload, undefined)).toBe(false);
+    });
+
+    it('refuses the session of another account with the same email (deleted, then signed up again)', () => {
+        expect(matches(payload, { ...user, uuid: 'user-2' })).toBe(false);
+    });
+
+    it('refuses a token without a subject', () => {
+        const { sub: _sub, ...withoutSubject } = payload;
+
+        expect(matches(withoutSubject, user)).toBe(false);
     });
 });

@@ -23,7 +23,20 @@ export type OrganizationRepositoryList = {
     repositories: unknown;
 };
 
+/** One repository of an active connection's list, with the connection's server. */
+export type ListedRepository = {
+    integrationId: string;
+    platform: string;
+    host?: string | null;
+    repositoryId: string;
+};
+
 export interface IIntegrationConfigRepository {
+    findActiveListingsOfRepositories(params: {
+        platform: string;
+        repositoryIds: string[];
+        excludeIntegrationId: string;
+    }): Promise<ListedRepository[]>;
     findRepositoryListsOfOrganization(
         organizationId: string,
     ): Promise<OrganizationRepositoryList[]>;
