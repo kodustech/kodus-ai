@@ -24,11 +24,12 @@ export class GitlabController {
     private async shouldQueue(
         projectId: string,
         branch: string,
-    ): Promise<boolean | 'busy'> {
+    ): Promise<boolean> {
         // Never retain a miss. A newly selected branch must work immediately.
         const key = projectId + ':' + branch;
         if ((this.knownBranches.get(key) ?? 0) > Date.now()) return true;
-        if (this.activeLookups >= 16) return 'busy';
+        // Limit database lookups only. The worker rechecks branch membership.
+        if (this.activeLookups >= 16) return true;
         this.activeLookups++;
         try {
             const rows = await this.db.query(
@@ -96,10 +97,6 @@ export class GitlabController {
             }
             if (push.branch !== default_branch) {
                 const allowed = await this.shouldQueue(String(id), push.branch);
-                if (allowed === 'busy')
-                    return res
-                        .status(HttpStatus.SERVICE_UNAVAILABLE)
-                        .send('Retry delivery');
                 if (!allowed)
                     return res
                         .status(HttpStatus.OK)

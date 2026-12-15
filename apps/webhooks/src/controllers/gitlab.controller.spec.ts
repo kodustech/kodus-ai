@@ -44,13 +44,13 @@ it('queues GitLab default and configured pushes only, without caching misses or 
     ]);
 });
 
-it('returns a retryable response before acknowledging excess concurrent lookups', async () => {
+it('queues excess pushes for the worker while limiting concurrent branch lookups', async () => {
     let finish!: (rows: unknown[]) => void;
     const pending = new Promise<unknown[]>((resolve) => {
         finish = resolve;
     });
     const query = jest.fn().mockReturnValue(pending);
-    const execute = jest.fn();
+    const execute = jest.fn().mockResolvedValue(undefined);
     const controller = new GitlabController({ execute } as any, { query });
     const send = async (id: number) => {
         const res = { status: jest.fn().mockReturnThis(), send: jest.fn() };
@@ -68,10 +68,22 @@ it('returns a retryable response before acknowledging excess concurrent lookups'
         return res.status.mock.calls[0][0];
     };
     const requests = Array.from({ length: 16 }, (_, i) => send(i + 1));
-    expect(await send(17)).toBe(503);
+    expect(await send(17)).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(execute).toHaveBeenCalledWith({
+        platformType: 'GITLAB',
+        event: 'Push Hook',
+        payload: {
+            project: { id: 17, default_branch: 'main' },
+            ref: 'refs/heads/other',
+            after: 'b'.repeat(40),
+        },
+    });
     expect(query).toHaveBeenCalledTimes(16);
     finish([]);
     expect(await Promise.all(requests)).toEqual(Array(16).fill(200));
     expect(await send(18)).toBe(200);
-    expect(execute).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledTimes(17);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(execute).toHaveBeenCalledTimes(1);
 });

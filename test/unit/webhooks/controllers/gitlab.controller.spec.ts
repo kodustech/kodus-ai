@@ -14,7 +14,9 @@ describe('GitlabController', () => {
             execute: jest.fn().mockResolvedValue(undefined),
         } as any;
 
-        controller = new GitlabController(enqueueWebhookUseCase);
+        controller = new GitlabController(enqueueWebhookUseCase, {
+            query: jest.fn(),
+        });
 
         mockResponse = {
             status: jest.fn().mockReturnThis(),
@@ -53,9 +55,15 @@ describe('GitlabController', () => {
         });
 
         it('should enqueue "Push Hook" event (a default-branch push sets a Runtime environment up again)', async () => {
+            const payload = {
+                object_kind: 'push',
+                project: { id: 7, default_branch: 'main' },
+                ref: 'refs/heads/main',
+                after: 'a'.repeat(40),
+            };
             mockRequest = {
                 headers: { 'x-gitlab-event': 'Push Hook' },
-                body: { object_kind: 'push', ref: 'refs/heads/main' },
+                body: payload,
             };
 
             controller.handleWebhook(
@@ -70,7 +78,7 @@ describe('GitlabController', () => {
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'GITLAB',
                 event: 'Push Hook',
-                payload: { object_kind: 'push', ref: 'refs/heads/main' },
+                payload,
             });
         });
 
