@@ -1967,7 +1967,9 @@ export class SuiteEngine {
         const shards = [...ctx.shards.values()];
         if (!shards.some((s) => [...s.done.values()].some((r) => r.status === 'failed'))) return;
         const complete = this.firstPassOf(ctx).filter((s) => s.result);
-        const green = new Set(complete.filter((s) => s.status === 'passed').map((s) => s.spec));
+        // A running batch can already have reported green specs. Only retry reds from settled batches.
+        const green = new Set(ctx.finished.filter((s) => !s.failed).map((s) => s.spec));
+        for (const s of ctx.finished) if (s.failed) green.delete(s.spec);
         const total = ctx.inputs.specs.length;
         if (total - green.size > Math.min(RERUN_BUDGET, total * MASS_FAILURE_RATIO)) return;
         const { plan } = this.retryPlan(complete, ctx.baselineLookup?.baseline);
