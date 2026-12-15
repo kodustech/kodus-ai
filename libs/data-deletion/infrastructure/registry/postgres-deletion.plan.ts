@@ -5,6 +5,13 @@
  * the organization id. `postgres-deletion.plan.integration.spec.ts` fails
  * when a table is neither covered here nor declared global.
  */
+import { RUNTIME_LLM_BUDGET_TABLE } from '@libs/runtime/api/infrastructure/typeorm-llm-budget.store';
+import { RUNTIME_PRODUCT_ORGANIZATION_TABLES } from '@libs/runtime/api/infrastructure/typeorm-runtime-organization-purge.store';
+import {
+    RUNTIME_SECRET_AUDIT_TABLE,
+    RUNTIME_SECRETS_TABLE,
+} from '@libs/runtime/api/infrastructure/typeorm-runtime-secrets.store';
+
 export const POSTGRES_BATCH = 5_000;
 
 export interface PostgresDeletionStatement {
@@ -118,6 +125,33 @@ export const POSTGRES_DELETION_AFTER_USERS: ReadonlyArray<PostgresDeletionStatem
         },
     ];
 
+/**
+ * The Kody Runtime's product tables. The runtime step deletes them
+ * (PurgeRuntimeOrganizationUseCase) before this plan runs: the purge reads
+ * the organization's secret ids from them to delete the secrets from
+ * OpenBao. An environment's children cascade from it. `where` counts what
+ * is left; the per-PR and per-day LLM counters carry the organization id in
+ * their key.
+ */
+export const POSTGRES_RUNTIME_TABLES: ReadonlyArray<{
+    table: string;
+    where: string;
+}> = [
+    ...[
+        ...RUNTIME_PRODUCT_ORGANIZATION_TABLES,
+        RUNTIME_SECRETS_TABLE,
+        RUNTIME_SECRET_AUDIT_TABLE,
+        'runtime_environment_variables',
+        'runtime_environment_auth_accounts',
+        'runtime_environment_configuration_revisions',
+        'runtime_environment_configuration_audit',
+    ].map((table) => ({ table, where: 'organization_id = $1' })),
+    {
+        table: RUNTIME_LLM_BUDGET_TABLE,
+        where: `starts_with(key, 'pr/' || $1 || '/') OR starts_with(key, 'org-day/' || $1 || '/')`,
+    },
+];
+
 /** Tables that hold no organization data, or that the deletion keeps. */
 export const POSTGRES_GLOBAL_TABLES: ReadonlyArray<string> = [
     'migrations',
@@ -135,6 +169,11 @@ export const POSTGRES_GLOBAL_TABLES: ReadonlyArray<string> = [
     'ast_edges',
     // Cascade from their job.
     'kodus_workflow.workflow_job_attempts',
+    // Kody Runtime receipts keyed by a hash that names no organization,
+    // swept when they expire (30 days at most; RETENTION_DISCLOSURE).
+    'runtime_model_turn_receipts',
+    'runtime_recipe_author_receipts',
+    'runtime_setup_call_counts',
 ];
 
 /** The user-owned tables `eraseUserRows` deletes. */

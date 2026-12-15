@@ -39,7 +39,11 @@ const schemaCollections = (): Array<{
         .flatMap((dir) => walk(path.join(ROOT, dir)))
         .flatMap((file) => {
             const source = fs.readFileSync(file, 'utf8');
-            if (!source.includes('@Schema(')) return [];
+            if (
+                !source.includes('@Schema(') &&
+                !/new (mongoose\.)?Schema\b/.test(source)
+            )
+                return [];
             return [...source.matchAll(/collection:\s*['"]([^'"]+)['"]/g)].map(
                 ([, collection]) => ({
                     collection,

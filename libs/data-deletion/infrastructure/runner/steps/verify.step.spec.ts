@@ -14,6 +14,7 @@ function make(opts: {
     mongoLeft?: Record<string, number>;
     pgLeft?: Record<string, number>;
     warehouseLeft?: Record<string, number>;
+    runtimeLeft?: Record<string, number>;
     now: Date;
 }) {
     const mongo = {
@@ -35,15 +36,20 @@ function make(opts: {
         run: jest.fn().mockResolvedValue({ status: 'done' }),
         countRemaining: jest.fn(async () => opts.warehouseLeft ?? {}),
     };
+    const runtimeStep = {
+        run: jest.fn().mockResolvedValue({ status: 'done' }),
+        countRemaining: jest.fn(async () => opts.runtimeLeft ?? {}),
+    };
     const step = new VerifyStep(
         mongo as any,
         dataSource as any,
         mongoStep as any,
         postgresStep as any,
         warehouseStep as any,
+        runtimeStep as any,
         () => opts.now,
     );
-    return { step, mongoStep, postgresStep, warehouseStep };
+    return { step, mongoStep, postgresStep, warehouseStep, runtimeStep };
 }
 
 const ctx = () =>
@@ -128,5 +134,37 @@ describe('VerifyStep', () => {
         expect(warehouseStep.countRemaining).toHaveBeenCalledWith('org-1');
         expect(warehouseStep.run).toHaveBeenCalled();
         expect(mongoStep.run).toHaveBeenCalled();
+    });
+
+    it('counts the Kody Runtime tables too, and runs the Runtime purge again when rows came back', async () => {
+        const { step, runtimeStep, postgresStep } = make({
+            now: new Date(purgedAt.getTime() + VERIFY_AFTER_MS),
+            runtimeLeft: { runtime_pr_comments: 1 },
+        });
+
+        await expect(step.run(ctx())).resolves.toMatchObject({
+            status: 'wait',
+            reason: expect.stringContaining('runtime.runtime_pr_comments'),
+        });
+        expect(runtimeStep.countRemaining).toHaveBeenCalledWith('org-1');
+        expect(runtimeStep.run).toHaveBeenCalled();
+        // Before the Postgres plan, as in the first pass.
+        expect(runtimeStep.run.mock.invocationCallOrder[0]).toBeLessThan(
+            postgresStep.run.mock.invocationCallOrder[0],
+        );
+    });
+
+    // The Runtime purge logs, and a log line can be filed under the
+    // organization: run on every leak, it would leave one behind each time.
+    it('runs the Runtime purge again only when a Runtime table leaked', async () => {
+        const { step, runtimeStep, mongoStep } = make({
+            now: new Date(purgedAt.getTime() + VERIFY_AFTER_MS),
+            mongoLeft: { observability_logs_ts: 1 },
+        });
+
+        await step.run(ctx());
+
+        expect(mongoStep.run).toHaveBeenCalled();
+        expect(runtimeStep.run).not.toHaveBeenCalled();
     });
 });

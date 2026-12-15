@@ -10,6 +10,7 @@ export const RETENTION_DISCLOSURE: ReadonlyArray<{
     { what: 'Database backups', window: 'up to 30 days' },
     { what: 'Operational logs', window: '30 days' },
     { what: 'Database audit logs', window: '365 days' },
+    { what: 'Kody Runtime model-call receipts', window: 'up to 30 days' },
     {
         what: 'Invoices and payment records held by our payment processor',
         window: 'as long as tax law requires',

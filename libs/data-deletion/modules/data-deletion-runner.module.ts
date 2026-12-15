@@ -6,6 +6,8 @@ import { analyticsPostgresConfigLoader } from '@libs/core/infrastructure/config/
 import { EmailModule } from '@libs/common/email/email.module';
 import { McpCoreModule } from '@libs/mcp-server/mcp-core.module';
 import { PlatformCoreModule } from '@libs/platform/modules/platform-core.module';
+import { RuntimeApiModule } from '@libs/runtime/api/runtime-api.module';
+import { isKodyRuntimeEnabled } from '@libs/runtime-publish/runtime-feature';
 import { EXECUTOR_LIVENESS_TOKEN } from '@libs/data-deletion/domain/contracts/executor-liveness.contract';
 import { ResendSentEmails } from '@libs/data-deletion/infrastructure/external/resend-sent-emails';
 import { DELETION_STEPS_TOKEN } from '@libs/data-deletion/infrastructure/runner/deletion-step';
@@ -23,6 +25,7 @@ import { McpStep } from '@libs/data-deletion/infrastructure/runner/steps/mcp.ste
 import { MongoStep } from '@libs/data-deletion/infrastructure/runner/steps/mongo.step';
 import { NotifyStep } from '@libs/data-deletion/infrastructure/runner/steps/notify.step';
 import { PostgresStep } from '@libs/data-deletion/infrastructure/runner/steps/postgres.step';
+import { RuntimeStep } from '@libs/data-deletion/infrastructure/runner/steps/runtime.step';
 import { VerifyStep } from '@libs/data-deletion/infrastructure/runner/steps/verify.step';
 import { WarehouseStep } from '@libs/data-deletion/infrastructure/runner/steps/warehouse.step';
 import {
@@ -38,6 +41,7 @@ const STEPS = [
     DrainStep,
     GitStep,
     McpStep,
+    RuntimeStep,
     ExternalStep,
     MongoStep,
     PostgresStep,
@@ -49,8 +53,9 @@ const STEPS = [
 
 /**
  * The organization deletion runner (worker). Steps run in this order: the
- * billing freeze and close, the drain, provider cleanup, mcp-manager,
- * external processors (while users still exist), Mongo, Postgres, the
+ * billing freeze and close, the drain, provider cleanup, mcp-manager, the
+ * Kody Runtime (before Postgres drops its secret ids), external processors
+ * (while users still exist), Mongo, Postgres, the
  * analytics warehouse, the delayed verify, the completion email, and billing's purge after Stripe's
  * retry window.
  */
@@ -61,6 +66,8 @@ const STEPS = [
         McpCoreModule,
         EmailModule,
         ConfigModule.forFeature(analyticsPostgresConfigLoader),
+        // The Runtime's purge, where the Runtime is on (as in the worker module).
+        ...(isKodyRuntimeEnabled(process.env) ? [RuntimeApiModule] : []),
     ],
     providers: [
         ...STEPS,

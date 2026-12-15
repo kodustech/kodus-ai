@@ -16,6 +16,7 @@ import {
     POSTGRES_DELETION_AFTER_USERS,
     POSTGRES_DELETION_BEFORE_USERS,
     POSTGRES_GLOBAL_TABLES,
+    POSTGRES_RUNTIME_TABLES,
     POSTGRES_USER_TABLES,
 } from '@libs/data-deletion/infrastructure/registry/postgres-deletion.plan';
 
@@ -249,6 +250,7 @@ const fixtures = new OrgFixtures(dataSource);
                 ...POSTGRES_DELETION_AFTER_USERS.map((s) => s.table),
                 ...POSTGRES_GLOBAL_TABLES,
                 ...POSTGRES_USER_TABLES,
+                ...POSTGRES_RUNTIME_TABLES.map((t) => t.table),
             ]);
 
             expect(

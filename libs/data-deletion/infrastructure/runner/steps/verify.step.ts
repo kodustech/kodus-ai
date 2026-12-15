@@ -20,6 +20,7 @@ import {
 } from '../deletion-step';
 import { MongoStep } from './mongo.step';
 import { PostgresStep } from './postgres.step';
+import { RuntimeStep } from './runtime.step';
 import { WarehouseStep } from './warehouse.step';
 
 /** Longer than the longest job timeout (1 h 45 min) plus the longest retry wait (1 h). */
@@ -45,6 +46,7 @@ export class VerifyStep implements DeletionStep {
         private readonly mongoStep: MongoStep,
         private readonly postgresStep: PostgresStep,
         private readonly warehouseStep: WarehouseStep,
+        private readonly runtimeStep: RuntimeStep,
         @Optional()
         @Inject(DELETION_CLOCK)
         now?: DeletionClock,
@@ -81,6 +83,11 @@ export class VerifyStep implements DeletionStep {
             },
         });
         await this.mongoStep.run({ ...context, state: undefined });
+        // Only for a Runtime leak: the purge logs, and its line could be
+        // filed under the organization again.
+        if (Object.keys(leaks).some((key) => key.startsWith('runtime.'))) {
+            await this.runtimeStep.run({ ...context, state: undefined });
+        }
         await this.postgresStep.run({ ...context, state: undefined });
         await this.warehouseStep.run({ ...context, state: undefined });
         return {
@@ -120,6 +127,10 @@ export class VerifyStep implements DeletionStep {
             await this.warehouseStep.countRemaining(organizationId);
         for (const [table, n] of Object.entries(warehouse)) {
             leaks[`warehouse.${table}`] = n;
+        }
+        const runtime = await this.runtimeStep.countRemaining(organizationId);
+        for (const [table, n] of Object.entries(runtime)) {
+            leaks[`runtime.${table}`] = n;
         }
         return leaks;
     }

@@ -8,9 +8,8 @@ import { RuntimeSecretVaultUnavailableError } from '../domain/secrets';
 import { OrganizationDeletedPurgeListener } from '../infrastructure/organization-deleted-purge.listener';
 import { FakeOutbox, NOW } from './fixtures';
 
-jest.mock('@libs/core/log/logger', () => ({
-    createLogger: () => ({ log: jest.fn(), error: jest.fn(), warn: jest.fn(), debug: jest.fn(), info: jest.fn() }),
-}));
+const mockLogger = { log: jest.fn(), error: jest.fn(), warn: jest.fn(), debug: jest.fn(), info: jest.fn() };
+jest.mock('@libs/core/log/logger', () => ({ createLogger: () => mockLogger }));
 const mockRuntimeEnabled = jest.fn(() => true);
 jest.mock('@libs/runtime-publish/runtime-feature', () => ({ kodyRuntimeEnabledInThisProcess: () => mockRuntimeEnabled() }));
 
@@ -53,6 +52,19 @@ function setup(over: { secretIds?: string[]; vaultFails?: string[]; storeFails?:
 }
 
 describe('PurgeRuntimeOrganizationUseCase', () => {
+    it('names a deleted org as deletedOrganizationId in its log, so the line is not filed under the org it just purged', async () => {
+        const { useCase } = setup();
+        mockLogger.log.mockClear();
+        await useCase.execute({ organizationId: ORG, reason: 'organization_deleted' });
+        const [entry] = mockLogger.log.mock.calls.at(-1);
+        expect(entry.metadata).toMatchObject({ deletedOrganizationId: ORG });
+        expect(entry.metadata).not.toHaveProperty('organizationId');
+
+        mockLogger.log.mockClear();
+        await useCase.execute({ organizationId: ORG, reason: 'owner_requested', requestedBy: { userId: 'user-owner' } });
+        expect(mockLogger.log.mock.calls.at(-1)[0].metadata).toMatchObject({ organizationId: ORG });
+    });
+
     it("destroys every environment credential of the org, and answers 503 when the store would not, after the rest", async () => {
         const ok = setup();
         await ok.useCase.execute({ organizationId: ORG, reason: 'organization_deleted' });

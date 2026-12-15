@@ -44,11 +44,15 @@ export const MONGO_DELETION_REGISTRY: ReadonlyArray<MongoDeletionTarget> = [
     },
 ];
 
-/** Collections with no organization data. */
+/** Collections with no organization data, or only for minutes. */
 export const MONGO_GLOBAL_COLLECTIONS: ReadonlyArray<string> = [
     'documentationSearchCache',
     'featured_public_reviews',
     'observability_metrics',
+    // The deployment's sandbox slots, and the reviews waiting for one: a
+    // ticket names its PR and is swept 10 minutes after its last heartbeat.
+    'sandbox_capacity',
+    'sandbox_capacity_tickets',
 ];
 
 /** Keyed by user id, not organization: deleted by the organization's users. */

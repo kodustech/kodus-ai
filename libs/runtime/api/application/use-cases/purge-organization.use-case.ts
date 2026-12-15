@@ -91,7 +91,8 @@ export class PurgeRuntimeOrganizationUseCase {
         this.logger.log({
             message: 'Runtime organization purge requested',
             context: PurgeRuntimeOrganizationUseCase.name,
-            metadata: { organizationId, reason: input.reason, secretsDeleted: secretIds.length - stuck.length, secretsStuck: stuck.length, environmentCredentialsDeleted: environmentCredentials, environmentCredentialsStuck: environmentsStuck, productRows: rows },
+            // A deleted org is named apart: a line tagged with its organizationId is filed under it, after its purge.
+            metadata: { ...(input.reason === 'organization_deleted' ? { deletedOrganizationId: organizationId } : { organizationId }), reason: input.reason, secretsDeleted: secretIds.length - stuck.length, secretsStuck: stuck.length, environmentCredentialsDeleted: environmentCredentials, environmentCredentialsStuck: environmentsStuck, productRows: rows },
         });
         if (stuck.length || environmentsStuck) {
             throw new ServiceUnavailableException(
