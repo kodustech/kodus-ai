@@ -126,7 +126,10 @@ export function classifyLLMError(
     // than any status or wording match below.
     const attached = getClassification(err);
     if (attached) return attached;
-    if (err instanceof KodusRouteUnavailable) {
+    if (
+        err instanceof KodusRouteUnavailable ||
+        (err instanceof Error && err.name === 'KodusRouteUnavailable')
+    ) {
         return {
             provider: 'kodus',
             category: LlmErrorCategory.GATEWAY_UNAVAILABLE,

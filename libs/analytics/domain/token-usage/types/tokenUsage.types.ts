@@ -33,6 +33,12 @@ export interface TierUsage {
 export interface BaseUsageContract {
     /** Actual serving quotes for gateway calls, including fallback. */
     kodusCost?: CostBreakdown;
+    kodusRates?: Array<{
+        inputPerMillion: number;
+        outputPerMillion: number;
+        cacheReadPerMillion?: number;
+        cacheWritePerMillion?: number;
+    }>;
     kodusCacheSavings?: number;
     catalogCacheSavings?: number;
     model: string;
@@ -150,8 +156,7 @@ export interface UsageByTaskModelSpanContract {
     lastAt: string;
 }
 
-export interface DailyUsageByDeveloperResultContract
-    extends UsageByDeveloperResultContract {
+export interface DailyUsageByDeveloperResultContract extends UsageByDeveloperResultContract {
     date: string; // YYYY-MM-DD
 }
 

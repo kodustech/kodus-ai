@@ -184,6 +184,19 @@ describe('agent loop step retries', () => {
         expect(retriesWereExhausted(error)).toBe(true);
     });
 
+    it('preserves a gateway refusal after waiting out a 429', async () => {
+        const refusal = Object.assign(new Error('route down'), {
+            name: 'KodusRouteUnavailable',
+        });
+        const m = model([
+            () => apiError(429, 'Too many requests'),
+            () => refusal,
+        ]);
+        const { error } = await settle(() => run(m.handle));
+        expect(error).toBe(refusal);
+        expect(m.at).toEqual([0, 2000]);
+    });
+
     it('keeps the 2 s backoff for a 429 that names no window', async () => {
         const plain = () => apiError(429, 'Too many requests');
         const m = model([plain, plain]);

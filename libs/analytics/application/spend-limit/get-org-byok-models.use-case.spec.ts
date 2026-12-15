@@ -31,6 +31,26 @@ describe('GetOrgByokModelsUseCase', () => {
         );
     });
 
+    it('keeps customer pricing independent of a matching gateway model', async () => {
+        const id = 'fireworks/accounts/fireworks/models/glm-5p3-flash';
+        const config = v2([id]);
+        config.credentials[0].provider = 'kodus';
+        orgParams.findByKey.mockResolvedValue({ configValue: config });
+        expect(await useCase.pricingScope(ORG)).toMatchObject({
+            editable: [],
+            kodus: [
+                {
+                    model: id,
+                    priced: true,
+                    rates: { input: { default: 0.15 / 1e6 } },
+                },
+            ],
+        });
+        config.credentials.push({ id: 'own', provider: 'openai' });
+        config.models.push({ id: 'own-model', credentialId: 'own', model: id });
+        expect((await useCase.pricingScope(ORG)).editable).toEqual([id]);
+    });
+
     it('collects every configured v2 model plus per-repo/directory overrides, deduped', async () => {
         orgParams.findByKey.mockResolvedValue({
             configValue: v2(['gpt-main', 'claude-fallback']),

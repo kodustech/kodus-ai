@@ -199,6 +199,8 @@ async function stepRetries<T>(
                 throw attempts > 1 ? exhausted(err) : err;
             }
             const { category } = classifyLLMError(err, provider);
+            // Preserve the final slot decision even after a rate-limit wait.
+            if (category === LlmErrorCategory.GATEWAY_UNAVAILABLE) throw err;
             if (isTerminalCategory(category) || !sdkWouldRetry(err)) {
                 if (attempts === 1) throw err;
                 throw new RetryError({

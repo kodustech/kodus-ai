@@ -1,3 +1,5 @@
+import { isByokConfig } from '@libs/llm/byok-config';
+import { kodusModelPricing } from '@libs/llm/providers/kodus/catalog';
 import { Inject, Injectable } from '@nestjs/common';
 
 import { OrganizationParametersKey } from '@libs/core/domain/enums';
@@ -36,6 +38,10 @@ export class GetOrgByokModelsUseCase {
     async execute(
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<string[]> {
+        return (await this.pricingScope(organizationAndTeamData)).models;
+    }
+
+    async pricingScope(organizationAndTeamData: OrganizationAndTeamData) {
         const byokConfig = await this.organizationParametersService
             .findByKey(
                 OrganizationParametersKey.BYOK_CONFIG,
@@ -52,9 +58,49 @@ export class GetOrgByokModelsUseCase {
             .then((p) => p?.configValue ?? null)
             .catch(() => null);
 
-        return collectByokModels(
+        const gateway = new Set<string>();
+        const customer = new Set<string>();
+        if (isByokConfig(byokConfig)) {
+            const keys = new Set(
+                (byokConfig.credentials ?? [])
+                    .filter((c) => c.provider === 'kodus')
+                    .map((c) => c.id),
+            );
+            for (const slot of byokConfig.models ?? []) {
+                const id = slot.model?.trim();
+                if (!id) continue;
+                (keys.has(slot.credentialId) ? gateway : customer).add(id);
+            }
+        }
+        const models = collectByokModels(
             byokConfig,
             extractByokModelsFromConfig(codeReviewConfig),
         );
+        // Only a Kodus credential makes a price read-only. A matching name on
+        // a customer key must keep its own editable price.
+        const kodus = [...gateway].map((model) => {
+            const price = kodusModelPricing(model);
+            const input = price?.inputPerMillion ?? 0;
+            return {
+                model,
+                priced: !!price,
+                source: price ? ('catalog' as const) : ('none' as const),
+                kodus: true,
+                rates: {
+                    input: { default: input / 1e6 },
+                    output: { default: (price?.outputPerMillion ?? 0) / 1e6 },
+                    cacheRead: {
+                        default: (price?.cacheReadPerMillion ?? input) / 1e6,
+                    },
+                    cacheWrite: {
+                        default: (price?.cacheWritePerMillion ?? input) / 1e6,
+                    },
+                },
+            };
+        });
+        const editable = models.filter(
+            (id) => !gateway.has(id) || customer.has(id),
+        );
+        return { models, editable, kodus };
     }
 }

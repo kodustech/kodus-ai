@@ -182,6 +182,11 @@ let available = false;
                 cacheWrite: 0,
                 total: 1.25,
             };
+            for (const row of [daily[0], overview.byModel[0]]) {
+                expect(
+                    row.kodusRates?.map((rate) => rate.inputPerMillion).sort(),
+                ).toEqual([0.25, 0.5]);
+            }
             expect(daily.map((r) => r.kodusCost)).toEqual([cost]);
             expect(overview.byModel.map((r) => r.kodusCost)).toEqual([cost]);
         });

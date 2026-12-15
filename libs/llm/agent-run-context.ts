@@ -33,7 +33,10 @@ export function createAgentRunContext(params: {
     const timeout = setTimeout(
         () =>
             controller.abort(
-                new DOMException('Model deadline exceeded', 'TimeoutError'),
+                new DOMException(
+                    'The operation was aborted due to timeout',
+                    'TimeoutError',
+                ),
             ),
         params.timeoutMs ?? AGENT_TIMEOUT_MS,
     );

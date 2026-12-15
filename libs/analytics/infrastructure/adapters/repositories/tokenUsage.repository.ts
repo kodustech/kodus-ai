@@ -250,7 +250,12 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 const modelThresholds = thresholds.get(row.model);
                 const base: BaseUsageContract = {
                     model: row.model,
-                    ...(cost && { kodusCost: cost, kodusCacheSavings }),
+                    ...(cost &&
+                        row.quote && {
+                            kodusCost: cost,
+                            kodusCacheSavings,
+                            kodusRates: [row.quote],
+                        }),
                     input: row.input,
                     output: row.output,
                     total: row.total,
@@ -270,6 +275,22 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 grouped.set(key, finalize(base, row));
             } else {
                 if (cost && existing.kodusCost) {
+                    const quote = row.quote;
+                    if (
+                        quote &&
+                        !existing.kodusRates?.some(
+                            (rate) =>
+                                rate.inputPerMillion ===
+                                    quote.inputPerMillion &&
+                                rate.outputPerMillion ===
+                                    quote.outputPerMillion &&
+                                rate.cacheReadPerMillion ===
+                                    quote.cacheReadPerMillion &&
+                                rate.cacheWritePerMillion ===
+                                    quote.cacheWritePerMillion,
+                        )
+                    )
+                        existing.kodusRates?.push(quote);
                     existing.kodusCacheSavings =
                         (existing.kodusCacheSavings ?? 0) + kodusCacheSavings;
                     for (const component of Object.keys(
@@ -360,7 +381,12 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                         priced: { $gt: ['$attributes.kodusAmountUsd', -1] },
                         excessCache: {
                             $gt: [
-                                { $add: ['$attributes.tu.cacheRead', '$attributes.tu.cacheWrite'] },
+                                {
+                                    $add: [
+                                        '$attributes.tu.cacheRead',
+                                        '$attributes.tu.cacheWrite',
+                                    ],
+                                },
                                 '$attributes.tu.input',
                             ],
                         },

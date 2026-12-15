@@ -13,6 +13,7 @@ export interface ModelTokenRates {
 }
 
 export interface ResolvedModelPricing {
+    kodus?: boolean;
     model: string;
     source: PricingSource;
     priced: boolean;
