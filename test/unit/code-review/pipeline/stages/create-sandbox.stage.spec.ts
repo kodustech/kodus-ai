@@ -95,6 +95,7 @@ describe('CreateSandboxStage', () => {
             acquire: jest.fn().mockResolvedValue(makeMockAcquireResult()),
             release: jest.fn().mockResolvedValue(undefined),
             invalidate: jest.fn().mockResolvedValue(undefined),
+            retireSingleUseCheckout: jest.fn().mockResolvedValue(undefined),
         };
 
         mockCodeManagementService = {

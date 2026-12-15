@@ -93,6 +93,15 @@ export class AuthRepository implements IAuthRepository {
         return undefined;
     }
 
+    async revokeAllForUser(userId: string): Promise<void> {
+        if (!userId) return;
+
+        await this.authRepository.update(
+            { user: { uuid: userId }, used: false },
+            { used: true },
+        );
+    }
+
     async deactivateRefreshToken(auth: Partial<IAuth>): Promise<void> {
         if (!auth?.uuid) return undefined;
 

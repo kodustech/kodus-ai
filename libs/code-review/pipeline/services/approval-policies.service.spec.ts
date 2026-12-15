@@ -1,3 +1,5 @@
+import { prRiskDescriptionKey } from '@libs/code-review/domain/risk/risk-configuration';
+import { NO_RATIONALE_FROM_MODEL } from '@libs/code-review/domain/approval/assess-policy-eligibility';
 import {
     ApprovalPoliciesService,
     type ApprovalPoliciesRequest,
@@ -87,7 +89,11 @@ it('uses the complete PR diff and persists explicit eligibility on the reviewed 
         reviewedBaseSha: 'base',
     });
     expect(Object.values(result.eligibility)).toEqual([
-        { status: 'eligible', key: expect.any(String) },
+        {
+            status: 'eligible',
+            key: expect.any(String),
+            rationale: NO_RATIONALE_FROM_MODEL,
+        },
     ]);
     expect(code.getFilesByPullRequestId).toHaveBeenCalledWith(
         expect.objectContaining({ headSha: 'head', prNumber: 4 }),
@@ -277,6 +283,73 @@ it('still holds on unavailable risk when the PR has not changed', async () => {
     expect(LLM.run).not.toHaveBeenCalled();
 });
 
+it('lists every policy as not evaluated when risk holds before any is judged', async () => {
+    const input = request({
+        risk: { status: 'unavailable', reason: 'Model failed.' },
+    });
+    input.config.riskAssessmentActive = true;
+    input.config.approvalPolicies = [
+        policy,
+        { ...policy, id: 'off', name: 'Off policy', enabled: false },
+    ] as any;
+    const { decision } = await service().evaluate(input);
+    expect(decision.policies).toEqual([
+        {
+            policyId: policy.id,
+            policyName: policy.name,
+            status: 'not-evaluated',
+            reason: 'unjudged',
+        },
+        {
+            policyId: 'off',
+            policyName: 'Off policy',
+            status: 'disabled',
+            reason: 'disabled',
+        },
+    ]);
+    expect(LLM.run).not.toHaveBeenCalled();
+});
+
+it('lists the policies as not checked when the review was not clean', async () => {
+    const { decision } = await service().evaluate(
+        request({ reviewClean: false }),
+    );
+    expect(decision).toMatchObject({
+        kind: 'hold',
+        reason: 'The review is not clean or did not complete.',
+        policies: [
+            {
+                policyId: policy.id,
+                status: 'not-evaluated',
+                reason: 'unjudged',
+            },
+        ],
+    });
+    expect(LLM.run).not.toHaveBeenCalled();
+});
+
+it('keeps the judged policies beside the hold when the PR changes at the end', async () => {
+    code.getPullRequest
+        .mockResolvedValueOnce(live)
+        .mockResolvedValue({ ...live, base: { sha: 'new-base' } });
+    const { decision } = await service().evaluate(request());
+    expect(decision.kind).toBe('hold');
+    expect(decision.policies?.[0]).toMatchObject({
+        policyId: policy.id,
+        status: 'matched',
+    });
+});
+
+it('does not say the PR changed when the final read returns nothing', async () => {
+    code.getPullRequest.mockResolvedValueOnce(live).mockResolvedValue(null);
+    const { decision } = await service().evaluate(request());
+    expect(decision).toMatchObject({
+        kind: 'hold',
+        reason: 'Kody could not read the current PR from the Git provider.',
+        policies: [{ policyId: policy.id, status: 'matched' }],
+    });
+});
+
 it('prevents approval when the head or base changes while eligibility runs', async () => {
     code.getPullRequest
         .mockResolvedValueOnce(live)
@@ -442,3 +515,35 @@ it('decides on fixed conditions alone: no risk veto, no instruction call, no fin
         'out-of-scope',
     );
 });
+
+it.each(['current', 'stale head', 'stale base', 'stale description'])(
+    'marks only verified risk for human approval (%s)',
+    async (scenario) => {
+        const input = request({
+            risk: {
+                status: 'assessed',
+                riskIdentified: true,
+                reason: 'risk',
+                snapshot: {
+                    organizationId: 'org',
+                    repositoryId: 'repo',
+                    prNumber: 4,
+                    assessmentKey: 'assessment',
+                    headSha: scenario === 'stale head' ? 'older' : 'head',
+                    baseSha: scenario === 'stale base' ? 'older' : 'base',
+                    descriptionKey:
+                        scenario === 'stale description'
+                            ? 'older'
+                            : prRiskDescriptionKey(live),
+                },
+            },
+        });
+        input.config.riskAssessmentActive = true;
+        const { decision } = await service().evaluate(input);
+        expect(decision.kind).toBe('hold');
+        expect(decision.requiresHumanApproval === true).toBe(
+            scenario === 'current',
+        );
+        expect(LLM.run).not.toHaveBeenCalled();
+    },
+);

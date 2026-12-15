@@ -1,0 +1,30 @@
+import { diagnoseRun, type RunDiagnosis } from '@libs/runtime/run/run-diagnosis';
+import type { RunState } from '@libs/runtime/run/run-state';
+import type { RuntimeRunProjection } from '@libs/runtime/run/run-projection';
+
+/**
+ * The diagnosis of the Run being published, from its projection (libs/runtime/run/run-diagnosis.ts owns the words).
+ * `at` is when the report is built: the end of the proof phase. Nothing here measures anything new.
+ */
+export function diagnosisOf(current: RuntimeRunProjection | null | undefined, state: RunState, verdictState: string | undefined, requestedAt: string, at: string, bootMs: number | undefined): RunDiagnosis {
+    const boot = bootMs ?? current?.bootMs;
+    return diagnoseRun({
+        state,
+        ...(verdictState ? { verdictState } : {}),
+        requestedAt,
+        endedAt: at,
+        ...(current?.bootingAt ? { bootingAt: current.bootingAt } : {}),
+        ...(current?.capacityWaitMs !== undefined ? { capacityWaitMs: current.capacityWaitMs } : {}),
+        ...(boot !== undefined ? { bootMs: boot } : {}),
+        ...(current?.phaseMs ? { phaseMs: current.phaseMs } : {}),
+        ...(current?.bootTiming ? { bootTiming: current.bootTiming } : {}),
+        ...(current?.buildCache ? { buildCache: current.buildCache } : {}),
+        ...(current?.coldBuild ? { coldBuild: current.coldBuild } : {}),
+        ...(current?.uncovered ? { uncovered: current.uncovered } : {}),
+        ...(current?.bootFailure ? { bootFailure: current.bootFailure } : {}),
+        ...(current?.timeoutCause ? { timeoutCause: current.timeoutCause } : {}),
+        ...(current?.errorCause ? { errorCause: current.errorCause } : {}),
+        ...(current?.budgetCause ? { budgetCause: current.budgetCause } : {}),
+        ...(current?.providerQuota ? { providerQuota: current.providerQuota } : {}),
+    });
+}

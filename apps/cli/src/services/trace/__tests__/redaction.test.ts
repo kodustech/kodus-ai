@@ -25,6 +25,14 @@ const SECRETS = {
         '11ABCDEFG0abcdefghijklMNOPQRSTUVWXYZ012345',
     ),
     githubToken: join('gh', 'p_', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'),
+    // GitHub App installation token in the stateless format: ghs_ + a JWT.
+    githubStatelessToken: join(
+        'gh',
+        's_',
+        'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9',
+        '.eyJpc3MiOiIxMjM0NSIsImV4cCI6MTc2NTMxMjAwMH0',
+        '.aB-c_dEfGhIjKlMnOpQrStUvWxYz0123456789',
+    ),
     aws: join('AKIA', 'IOSFODNN7EXAMPLE'),
     slack: join('xox', 'b-', '123456789012-', 'ABCDEFGHIJKLMNOP'),
     google: join('AIza', 'SyD-0123456789abcdefghijklmnopqrstuv'),
@@ -45,6 +53,19 @@ describe('redact', () => {
             expect(redacted).toContain(REDACTION_PLACEHOLDER);
         });
     }
+
+    // The old pattern stopped at the first dot of a stateless installation
+    // token, so the token as a whole was gone but its payload and signature
+    // stayed in the trace.
+    it('removes every part of a stateless GitHub installation token', () => {
+        const [, payload, signature] = SECRETS.githubStatelessToken.split('.');
+        const redacted = redact(
+            `clone failed with ${SECRETS.githubStatelessToken}.`,
+        );
+        expect(redacted).not.toContain(payload);
+        expect(redacted).not.toContain(signature);
+        expect(redacted).toBe(`clone failed with ${REDACTION_PLACEHOLDER}.`);
+    });
 
     it('removes a PEM private key block', () => {
         const input = [

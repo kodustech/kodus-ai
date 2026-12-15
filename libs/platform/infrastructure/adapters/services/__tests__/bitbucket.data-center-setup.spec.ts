@@ -13,6 +13,8 @@ import { BitbucketService } from '../bitbucket.service';
 import { BitbucketCloudService } from '../bitbucket/bitbucket-cloud.service';
 import { BitbucketDataCenterService } from '../bitbucket/bitbucket-data-center.service';
 
+import { writtenError } from './written-log';
+
 const ORG = { organizationId: 'org-1', teamId: 't1' };
 const HOST = 'https://bitbucket.example.test';
 
@@ -426,7 +428,7 @@ describe('BitbucketDataCenterService.createAuthIntegration', () => {
         expect(svc.addAccessToken).not.toHaveBeenCalled();
     });
 
-    it('logs only the tenant and status when a provider request fails', async () => {
+    it('logs the tenant, the status and the host error, never the token or the response body', async () => {
         const svc = dataCenter();
         const error = Object.assign(new AxiosError('Request failed'), {
             config: { headers: { Authorization: 'Bearer test-secret' } },
@@ -447,14 +449,20 @@ describe('BitbucketDataCenterService.createAuthIntegration', () => {
         ).rejects.toBeInstanceOf(BadRequestException);
         expect(svc.logger.error).not.toHaveBeenCalled();
         expect(svc.logger.warn.mock.calls).toHaveLength(1);
-        const logged = JSON.stringify(svc.logger.warn.mock.calls);
-        expect(logged).not.toContain('test-secret');
-        expect(logged).not.toContain('private upstream response');
-        expect(svc.logger.warn.mock.calls[0][0].metadata).toEqual({
+        const { error: logged, metadata } = svc.logger.warn.mock.calls[0][0];
+        expect(logged).toBe(error);
+        expect(metadata).toEqual({
             organizationAndTeamData: ORG,
             host: HOST,
+            hostStatus: 401,
             reason: expect.stringContaining('(401)'),
         });
+        expect(JSON.stringify(metadata)).not.toContain('test-secret');
+        // What the logger writes for that error keeps the status only.
+        const line = writtenError(logged);
+        expect(JSON.parse(line).err.response).toEqual({ status: 401 });
+        expect(line).not.toContain('test-secret');
+        expect(line).not.toContain('private upstream response');
     });
 
     it('probes the repository list the setup reads next, not the project list', async () => {

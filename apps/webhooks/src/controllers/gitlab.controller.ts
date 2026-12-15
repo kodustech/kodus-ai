@@ -20,7 +20,8 @@ export class GitlabController {
         const payload = req.body as any;
 
         // Filter unsupported events before enqueueing
-        const supportedEvents = ['Merge Request Hook', 'Note Hook'];
+        // Push Hook: a default-branch push sets a Kody Runtime environment up again (the handler drops the rest).
+        const supportedEvents = ['Merge Request Hook', 'Note Hook', 'Push Hook'];
         if (!supportedEvents.includes(event)) {
             return res
                 .status(HttpStatus.OK)

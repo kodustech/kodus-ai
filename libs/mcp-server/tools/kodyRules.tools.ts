@@ -36,61 +36,41 @@ import {
 } from '../types/mcp-tool.interface';
 import { wrapToolHandler } from '../utils/mcp-protocol.utils';
 
+/**
+ * The fields an MCP-created rule sets, every one of them explicitly. Picked
+ * rather than omitted: the stored rule keeps growing fields the compiler and
+ * sync derive (detector, summary, atoms...), which a caller never sets.
+ */
 type KodyRuleInput = Required<
-    Omit<
+    Pick<
         IKodyRule,
-        | 'uuid'
-        | 'createdAt'
-        | 'updatedAt'
-        | 'label'
-        | 'extendedContext'
-        | 'reason'
-        | 'severity'
-        | 'centralizedConfig'
-        | 'sourcePath'
-        | 'sourceAnchor'
-        | 'contextReferenceId'
-        | 'externalReferences'
-        | 'syncErrors'
-        | 'referenceProcessingStatus'
-        | 'lastReferenceProcessedAt'
-        | 'ruleHash'
-        | 'requestType'
-        | 'targetRuleUuid'
-        | 'resolvedAt'
-        | 'resolvedBy'
-        // MCP-created rules never come from the IDE-sync flow, so
-        // the `@kody-sync` pin doesn't apply.
-        | 'pinnedSync'
+        | 'title'
+        | 'type'
+        | 'rule'
+        | 'scope'
+        | 'examples'
+        | 'origin'
+        | 'status'
+        | 'repositoryId'
+        | 'path'
+        | 'directoryId'
+        | 'inheritance'
     >
 > & {
     severity: KodyRuleSeverity;
 };
 
 type KodyRuleMemoryInput = Required<
-    Omit<
+    Pick<
         IKodyRuleMemory,
-        | 'uuid'
-        | 'createdAt'
-        | 'updatedAt'
-        | 'label'
-        | 'extendedContext'
-        | 'reason'
-        | 'severity'
-        | 'centralizedConfig'
-        | 'sourcePath'
-        | 'sourceAnchor'
-        | 'contextReferenceId'
-        | 'externalReferences'
-        | 'syncErrors'
-        | 'referenceProcessingStatus'
-        | 'lastReferenceProcessedAt'
-        | 'ruleHash'
-        | 'requestType'
-        | 'targetRuleUuid'
-        | 'resolvedAt'
-        | 'resolvedBy'
-        | 'pinnedSync'
+        | 'title'
+        | 'type'
+        | 'rule'
+        | 'origin'
+        | 'status'
+        | 'repositoryId'
+        | 'directoryId'
+        | 'path'
     >
 >;
 

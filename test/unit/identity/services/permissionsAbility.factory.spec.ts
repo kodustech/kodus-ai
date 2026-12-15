@@ -224,7 +224,9 @@ const abilityChecks = [
 describe('PermissionsAbilityFactory', () => {
     beforeEach(() => {
         jest.clearAllMocks();
-        permissionsServiceMock.findOne.mockResolvedValue({
+        jest.mocked(permissionsServiceMock.findOne).mockResolvedValue({
+            uuid: 'permissions-1',
+            user: {},
             permissions: {
                 assignedRepositoryIds: [ASSIGNED_REPO_ID],
             },

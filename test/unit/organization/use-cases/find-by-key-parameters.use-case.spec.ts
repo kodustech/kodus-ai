@@ -132,8 +132,8 @@ describe('FindByKeyParametersUseCase', () => {
             );
 
             expect(result.configKey).toBe(ParametersKey.CODE_REVIEW_CONFIG);
-            expect(result.configValue.enabled).toBe(true);
-            expect(result.configValue.maxSuggestions).toBe(10);
+            expect(result.configValue).toHaveProperty('enabled', true);
+            expect(result.configValue).toHaveProperty('maxSuggestions', 10);
         });
 
         it('should return null when parameter not found', async () => {
@@ -170,7 +170,10 @@ describe('FindByKeyParametersUseCase', () => {
                 MOCK_ORG_AND_TEAM_DATA,
             );
 
-            expect(result.configValue.showToggleCodeReviewVersion).toBe(true);
+            expect(result.configValue).toHaveProperty(
+                'showToggleCodeReviewVersion',
+                true,
+            );
         });
 
         it('should add showToggleCodeReviewVersion=false for users on Sept 11, 2025', async () => {
@@ -187,7 +190,10 @@ describe('FindByKeyParametersUseCase', () => {
                 MOCK_ORG_AND_TEAM_DATA,
             );
 
-            expect(result.configValue.showToggleCodeReviewVersion).toBe(false);
+            expect(result.configValue).toHaveProperty(
+                'showToggleCodeReviewVersion',
+                false,
+            );
         });
 
         it('should add showToggleCodeReviewVersion=false for users after Sept 11, 2025', async () => {
@@ -204,7 +210,10 @@ describe('FindByKeyParametersUseCase', () => {
                 MOCK_ORG_AND_TEAM_DATA,
             );
 
-            expect(result.configValue.showToggleCodeReviewVersion).toBe(false);
+            expect(result.configValue).toHaveProperty(
+                'showToggleCodeReviewVersion',
+                false,
+            );
         });
 
         it('should preserve existing configValue fields when adding showToggleCodeReviewVersion', async () => {
@@ -468,8 +477,8 @@ describe('FindByKeyParametersUseCase - Cache Optimization Contract', () => {
             );
 
             // Different orgs should get different results
-            expect(result1.configValue.language).toBe('en');
-            expect(result2.configValue.language).toBe('pt');
+            expect(result1.configValue).toHaveProperty('language', 'en');
+            expect(result2.configValue).toHaveProperty('language', 'pt');
         });
 
         it('should differentiate by parametersKey', async () => {

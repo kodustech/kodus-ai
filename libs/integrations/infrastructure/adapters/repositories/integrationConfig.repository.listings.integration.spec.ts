@@ -65,7 +65,7 @@ import { IntegrationConfigRepository } from './integrationConfig.repository';
         const find = (
             integrationIds: string[],
             hint: { id?: string | number; name?: string; fullName?: string },
-            teamId = team,
+            teamId: string = team,
         ) =>
             repository.findRepositoryListings({
                 teamId,

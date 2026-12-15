@@ -20,6 +20,7 @@ import {
 import {
     evaluateApprovalPolicies,
     approvalPoliciesFromConfig,
+    policyResultsNotEvaluated,
     type PolicyEligibility,
 } from '@libs/code-review/domain/approval/approval-policies';
 import {
@@ -34,6 +35,7 @@ import {
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
 import {
     riskApprovalVeto,
+    riskSnapshotMismatch,
     type RiskAssessmentResult,
 } from '@libs/code-review/domain/risk/risk-assessment';
 import type { NormalizedModel } from '@libs/llm/byok-config';
@@ -102,10 +104,29 @@ export class ApprovalPoliciesService {
                 },
                 eligibility,
             };
+        // A hold before any policy was judged still lists them, as not checked.
+        // Plain hold when the policy config itself cannot be read.
+        const holdUnjudged = (reason: string) => {
+            const held = hold(reason);
+            try {
+                return {
+                    ...held,
+                    decision: {
+                        ...held.decision,
+                        policies: policyResultsNotEvaluated(
+                            approvalPoliciesFromConfig(input.config),
+                            'unjudged',
+                        ),
+                    },
+                };
+            } catch {
+                return held;
+            }
+        };
         if (input.config.reviewSettingsError)
             return hold(REVIEW_SETTINGS_HOLD_REASON);
         if (!input.reviewClean)
-            return hold('The review is not clean or did not complete.');
+            return holdUnjudged('The review is not clean or did not complete.');
         if (
             !headSha ||
             !baseSha ||
@@ -160,7 +181,7 @@ export class ApprovalPoliciesService {
                 headSha,
                 baseSha,
             });
-            if (snapshotHold) return hold(snapshotHold);
+            if (snapshotHold) return holdUnjudged(snapshotHold);
             const riskEnabled =
                 !input.fixedConditionsOnly &&
                 input.config.riskAssessmentActive === true;
@@ -169,7 +190,28 @@ export class ApprovalPoliciesService {
                 baseSha,
                 description: live,
             });
-            if (currentRiskVeto) return hold(currentRiskVeto);
+            if (currentRiskVeto) {
+                const held = holdUnjudged(currentRiskVeto);
+                if (
+                    input.risk?.status === 'assessed' &&
+                    input.risk.riskIdentified &&
+                    !riskSnapshotMismatch(input.risk, {
+                        headSha,
+                        baseSha,
+                        description: live,
+                    })
+                ) {
+                    return {
+                        ...held,
+                        decision: {
+                            ...held.decision,
+                            requiresHumanApproval: true,
+                            reviewedMetadataKey: approvalPrMetadataKey(live),
+                        },
+                    };
+                }
+                return held;
+            }
             const needsFiles =
                 policies.some(
                     (policy) =>
@@ -196,7 +238,9 @@ export class ApprovalPoliciesService {
                 needsFiles &&
                 !hasCompletePrFileList(files, live.changedFilesCount)
             )
-                return hold('The complete PR file list could not be verified.');
+                return holdUnjudged(
+                    'The complete PR file list could not be verified.',
+                );
             let modelLoaded = false;
             let modelSlot: NormalizedModel | undefined;
             let modelAvailable = true;
@@ -291,15 +335,29 @@ export class ApprovalPoliciesService {
                     ...request,
                     includeLabels: true,
                 });
+                // A read that returned nothing is unknown, not "the PR changed".
+                const unreadable = !current?.head?.sha || !current?.base?.sha;
                 if (
-                    current?.head?.sha !== headSha ||
-                    current?.base?.sha !== baseSha ||
+                    unreadable ||
+                    current.head.sha !== headSha ||
+                    current.base.sha !== baseSha ||
                     approvalPrMetadataKey(current) !==
                         approvalPrMetadataKey(live)
-                )
-                    return hold(
-                        'The PR changed while approval conditions were evaluated.',
+                ) {
+                    // Policies were judged: keep their results beside the hold.
+                    const held = hold(
+                        unreadable
+                            ? 'Kody could not read the current PR from the Git provider.'
+                            : 'The PR changed while approval conditions were evaluated.',
                     );
+                    return {
+                        ...held,
+                        decision: {
+                            ...held.decision,
+                            policies: decision.policies,
+                        },
+                    };
+                }
             }
             return {
                 decision: {
@@ -357,7 +415,7 @@ export class ApprovalPoliciesService {
                             : undefined,
                 },
             });
-            return hold('Approval conditions could not be verified.');
+            return holdUnjudged('Approval conditions could not be verified.');
         }
     }
 }

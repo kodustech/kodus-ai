@@ -48,7 +48,10 @@ export class TeamMemberDatabaseRepository implements ITeamMemberRepository {
                         : undefined,
                     team: filter.team ? { uuid: filter.team.uuid } : undefined,
                 },
-                relations: ['team', 'user'],
+                relations: {
+                    team: true,
+                    user: true,
+                },
             };
 
             if (organization?.uuid) {
@@ -104,7 +107,10 @@ export class TeamMemberDatabaseRepository implements ITeamMemberRepository {
         try {
             const data = await this.teamMembersRepository.find({
                 where: { uuid: In(ids) },
-                relations: ['user', 'team'],
+                relations: {
+                    user: true,
+                    team: true,
+                },
             });
 
             return mapSimpleModelsToEntities(data, TeamMemberEntity);
@@ -125,7 +131,9 @@ export class TeamMemberDatabaseRepository implements ITeamMemberRepository {
         try {
             const data = await this.teamMembersRepository.find({
                 where: { user: { uuid: userId }, status: teamMemberStatus },
-                relations: ['team'],
+                relations: {
+                    team: true,
+                },
             });
 
             return mapSimpleModelsToEntities(data, TeamMemberEntity);
@@ -158,7 +166,10 @@ export class TeamMemberDatabaseRepository implements ITeamMemberRepository {
 
             const data = await this.teamMembersRepository.find({
                 where: whereCondition,
-                relations: ['user', 'team'],
+                relations: {
+                    user: true,
+                    team: true,
+                },
             });
 
             return mapSimpleModelsToEntities(data, TeamMemberEntity);
@@ -216,7 +227,10 @@ export class TeamMemberDatabaseRepository implements ITeamMemberRepository {
                     },
                     team: { uuid: organizationAndTeamData.teamId },
                 },
-                relations: ['user', 'team'],
+                relations: {
+                    user: true,
+                    team: true,
+                },
             });
 
             return mapSimpleModelsToEntities(data, TeamMemberEntity);
@@ -245,7 +259,9 @@ export class TeamMemberDatabaseRepository implements ITeamMemberRepository {
                         ? { status: teamMembersStatus }
                         : {}),
                 },
-                relations: ['user'],
+                relations: {
+                    user: true,
+                },
             });
 
             return mapSimpleModelsToEntities(data, TeamMemberEntity);

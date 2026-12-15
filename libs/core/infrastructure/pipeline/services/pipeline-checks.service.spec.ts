@@ -235,6 +235,28 @@ describe('PipelineChecksService', () => {
         });
     });
 
+    it('publishes the human approval reason as the completed check summary', async () => {
+        mockObserverContext.checkRunId = 'handoff-check';
+        await service.finalizeCheck(
+            mockObserverContext,
+            mockContext,
+            CheckConclusion.SUCCESS,
+            '_humanApprovalRequired',
+            'Automatic approval is disabled.',
+        );
+        expect(checksAdapter.updateCheckRun).toHaveBeenCalledWith({
+            checkRunId: 'handoff-check',
+            organizationAndTeamData: mockContext.organizationAndTeamData,
+            repository: { owner: 'owner', name: 'repo' },
+            status: CheckStatus.COMPLETED,
+            conclusion: CheckConclusion.SUCCESS,
+            output: {
+                title: 'Kody review passed · Human approval required',
+                summary: 'Automatic approval is disabled.',
+            },
+        });
+    });
+
     describe('updateCheck', () => {
         beforeEach(() => {
             mockObserverContext.checkRunId = '123';

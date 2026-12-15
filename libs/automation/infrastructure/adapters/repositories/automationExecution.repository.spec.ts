@@ -104,12 +104,34 @@ describe('AutomationExecutionRepository.find', () => {
         expect(typeormRepository.find).toHaveBeenCalledWith(
             expect.objectContaining({
                 where: filter,
-                relations: expect.arrayContaining([
-                    'teamAutomation',
-                    'codeReviewExecutions',
-                ]),
+                relations: {
+                    teamAutomation: true,
+                    codeReviewExecutions: true,
+                },
             }),
         );
+    });
+
+    it('joins the team and its organization only when the filter reaches them', async () => {
+        const { repository, typeormRepository } = makeRepository();
+
+        await repository.find({
+            teamAutomation: { team: { uuid: 'team-1' } },
+        } as any);
+        await repository.find({
+            teamAutomation: {
+                team: { organization: { uuid: 'org-1' } },
+            },
+        } as any);
+
+        expect(typeormRepository.find.mock.calls[0][0].relations).toEqual({
+            teamAutomation: { team: true },
+            codeReviewExecutions: true,
+        });
+        expect(typeormRepository.find.mock.calls[1][0].relations).toEqual({
+            teamAutomation: { team: { organization: true } },
+            codeReviewExecutions: true,
+        });
     });
 });
 

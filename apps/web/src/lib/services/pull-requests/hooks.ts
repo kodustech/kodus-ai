@@ -22,6 +22,7 @@ import {
 import type {
     AwaitingPullRequestsResponse,
     PullRequestAuthorsResponse,
+    PullRequestDecisionResponse,
     PullRequestExecution,
     PullRequestExecutionsPayload,
     PullRequestExecutionsResponse,
@@ -73,6 +74,9 @@ export const useInfinitePullRequestExecutions = (
         // default: counting walks every matching execution, so only a view
         // that is about to show the number should pay for it.
         withTotal?: boolean;
+        // False: ask nothing yet (a caller whose filters are not known yet
+        // would otherwise scan the whole org once with no filter).
+        enabled?: boolean;
     },
 ) => {
     const pageSize = options?.pageSize ?? filters?.limit ?? DEFAULT_PAGE_SIZE;
@@ -184,6 +188,7 @@ export const useInfinitePullRequestExecutions = (
         // view, which loads one.
         refetchInterval: poll ? 30_000 : false,
         refetchOnWindowFocus: poll ? "always" : false,
+        enabled: options?.enabled ?? true,
     });
 
     const items = useMemo(() => {
@@ -401,6 +406,38 @@ export const usePullRequestFiles = (
         staleTime: 5 * 60 * 1000,
     });
 };
+
+/** The approval decision, policy results and risk of the PR's latest run. */
+export const usePullRequestDecision = (
+    repositoryId: string | undefined,
+    prNumber: number | undefined,
+    teamId: string | undefined,
+    repositoryName?: string,
+) =>
+    useQuery({
+        queryKey: [
+            "pull-request-decision",
+            repositoryId,
+            prNumber,
+            teamId,
+            repositoryName,
+        ],
+        queryFn: () =>
+            axiosAuthorized.fetcher<PullRequestDecisionResponse>(
+                PULL_REQUEST_API.GET_DECISION({
+                    repositoryId: repositoryId!,
+                    prNumber: prNumber!,
+                    teamId: teamId!,
+                    repositoryName,
+                }),
+            ),
+        // A review that finishes while the page is open changes the decision;
+        // poll while the tab is visible (react-query pauses it in background).
+        enabled: !!repositoryId && !!prNumber && !!teamId,
+        retry: 1,
+        staleTime: 15 * 1000,
+        refetchInterval: 30 * 1000,
+    });
 
 export const usePullRequestExecutionSSE = (enabled = true) => {
     const queryClient = useQueryClient();

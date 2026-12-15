@@ -97,7 +97,6 @@ describe('FindCodeReviewSettingsLogsUseCase', () => {
         const filters: CodeReviewSettingsLogFiltersDto = {
             page: 1,
             limit: 10,
-            organizationId: 'org-123',
         };
 
         const mockLogs = [mockLogEntity, mockLogEntity];
@@ -117,7 +116,6 @@ describe('FindCodeReviewSettingsLogsUseCase', () => {
 
     it('should apply filters correctly', async () => {
         const filters: CodeReviewSettingsLogFiltersDto = {
-            organizationId: 'org-123',
             teamId: 'team-123',
             action: ActionType.CREATE,
             configLevel: ConfigLevel.MAIN,

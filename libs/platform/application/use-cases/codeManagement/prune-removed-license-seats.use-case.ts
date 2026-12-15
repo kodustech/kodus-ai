@@ -16,6 +16,7 @@ import { OrganizationParametersKey } from '@libs/core/domain/enums';
 import { OrganizationMemberListService } from '@libs/platform/application/services/organization-member-list.service';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { ConnectionBillingService } from '@libs/platform/application/services/billing/connection-billing.service';
+import { GitConnectionPlanReservation } from '@libs/organization/domain/parameters/types/configValue.type';
 
 export type PruneRemovedLicenseSeatsResult = {
     status: 'ok' | 'members_unavailable';
@@ -71,15 +72,32 @@ export class PruneRemovedLicenseSeatsUseCase {
         const connections = organizationAndTeamData.integrationId
             ? []
             : await this.connectionBilling.workspaceConnections(workspace);
+        // A reserved plan's seats are the workspace pool, which no live
+        // connection's members can show stale.
+        let reservation: GitConnectionPlanReservation | null = null;
+        if (!organizationAndTeamData.integrationId) {
+            try {
+                reservation =
+                    await this.connectionBilling.planReservation(workspace);
+            } catch (error) {
+                this.logger.error({
+                    message:
+                        'Skipping license seat prune: the reserved workspace plan could not be read',
+                    context: PruneRemovedLicenseSeatsUseCase.name,
+                    error,
+                    metadata: { ...organizationAndTeamData },
+                });
+                return {
+                    status: 'members_unavailable',
+                    candidates: [],
+                    revoked: [],
+                    failed: [],
+                };
+            }
+        }
 
-        if (connections.length <= 1) {
-            const {
-                memberIds: _memberIds,
-                protectedIds: _protectedIds,
-                sharedIds: _sharedIds,
-                ...result
-            } = await this.pruneSeatPool(params);
-            return result;
+        if (connections.length <= 1 && !reservation) {
+            return this.pruneSinglePool(params);
         }
 
         // Billing keeps the workspace seats on one connection and, until it
@@ -101,12 +119,27 @@ export class PruneRemovedLicenseSeatsUseCase {
                 failed: [],
             };
         }
+        const planReserved = handover.status === 'reserved';
+        if (!planReserved && connections.length <= 1) {
+            return this.pruneSinglePool(params);
+        }
+        if (planReserved) {
+            this.logger.log({
+                message:
+                    'License seat prune leaves the workspace pool: its plan is reserved for the next Git connection',
+                context: PruneRemovedLicenseSeatsUseCase.name,
+                metadata: {
+                    ...organizationAndTeamData,
+                    expiresAt: handover.expiresAt,
+                },
+            });
+        }
         // Shared seats sit on the workspace's own pool: the primary's, or
         // the oldest connection's where nothing is bound (self-hosted).
         const primaryConnectionId =
             handover.status === 'bound'
                 ? handover.primaryConnectionId
-                : connections[0].uuid;
+                : connections[0]?.uuid;
 
         const merged: PruneRemovedLicenseSeatsResult = {
             status: 'ok',
@@ -130,7 +163,7 @@ export class PruneRemovedLicenseSeatsUseCase {
             merged.failed.push(...result.failed);
         }
 
-        if (merged.status === 'ok') {
+        if (merged.status === 'ok' && !planReserved && primaryConnectionId) {
             const shared = await this.pruneSharedSeats(
                 params,
                 primaryConnectionId,
@@ -141,6 +174,18 @@ export class PruneRemovedLicenseSeatsUseCase {
             merged.failed.push(...shared.failed);
         }
         return merged;
+    }
+
+    private async pruneSinglePool(
+        params: PruneRemovedLicenseSeatsParams,
+    ): Promise<PruneRemovedLicenseSeatsResult> {
+        const {
+            memberIds: _memberIds,
+            protectedIds: _protectedIds,
+            sharedIds: _sharedIds,
+            ...result
+        } = await this.pruneSeatPool(params);
+        return result;
     }
 
     /**

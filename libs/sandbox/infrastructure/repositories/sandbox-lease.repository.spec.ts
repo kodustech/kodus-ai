@@ -299,7 +299,7 @@ describe('SandboxLeaseRepository.decrementLease', () => {
         ]);
         expect(findOneAndUpdate.mock.calls[0].slice(1)).toEqual([
             { $inc: { leaseCount: -1 } },
-            { new: true },
+            { returnDocument: 'after' },
         ]);
     });
 });

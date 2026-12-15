@@ -14,8 +14,9 @@ const organizationAndTeamData = { organizationId: 'org-1', teamId: 'team-1' };
 const repository = { id: 'repo-1', name: 'hive-inventory' };
 
 function service(fileContent: string) {
+    const warn = jest.fn();
     const svc = Object.create(CodeBaseConfigService.prototype) as any;
-    svc.logger = { warn: jest.fn() };
+    svc.logger = { warn };
     // `conversation` has to be a known key. Otherwise the unknown-key strip
     // removes it before the boolean check, and this test would pass on the
     // pre-fix loader.
@@ -29,7 +30,7 @@ function service(fileContent: string) {
             data: { content: fileContent },
         })),
     };
-    return svc as CodeBaseConfigService & { logger: { warn: jest.Mock } };
+    return { svc: svc as CodeBaseConfigService, warn };
 }
 
 function expectedWarn(valueType: string) {
@@ -46,14 +47,14 @@ function expectedWarn(valueType: string) {
 }
 
 const load = (fileContent: string, onRejectedImplicitReplies?: () => void) => {
-    const svc = service(fileContent);
+    const { svc, warn } = service(fileContent);
     const file = svc.getKodusConfigFile({
         organizationAndTeamData,
         repository,
         defaultBranch: 'main',
         onRejectedImplicitReplies,
     });
-    return { svc, file };
+    return { warn, file };
 };
 
 describe('kodus-config.yml conversation.implicitReplies', () => {
@@ -72,7 +73,7 @@ describe('kodus-config.yml conversation.implicitReplies', () => {
         'drops %s and keeps the rest of the file',
         async (_label, yaml, valueType) => {
             const onRejectedImplicitReplies = jest.fn();
-            const { svc, file } = load(
+            const { warn, file } = load(
                 `automatedReviewActive: false\n${yaml}`,
                 onRejectedImplicitReplies,
             );
@@ -82,24 +83,22 @@ describe('kodus-config.yml conversation.implicitReplies', () => {
                 conversation: {},
             });
             expect(onRejectedImplicitReplies).toHaveBeenCalledTimes(1);
-            expect(svc.logger.warn).toHaveBeenCalledTimes(1);
-            expect(svc.logger.warn).toHaveBeenCalledWith(
-                expectedWarn(valueType),
-            );
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn).toHaveBeenCalledWith(expectedWarn(valueType));
         },
     );
 
     it('drops a conversation block that is not an object', async () => {
         const onRejectedImplicitReplies = jest.fn();
-        const { svc, file } = load(
+        const { warn, file } = load(
             'conversation: "false"\n',
             onRejectedImplicitReplies,
         );
 
         await expect(file).resolves.toEqual({});
         expect(onRejectedImplicitReplies).toHaveBeenCalledTimes(1);
-        expect(svc.logger.warn).toHaveBeenCalledTimes(1);
-        expect(svc.logger.warn).toHaveBeenCalledWith(expectedWarn('string'));
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(expectedWarn('string'));
     });
 
     it.each([
@@ -109,7 +108,7 @@ describe('kodus-config.yml conversation.implicitReplies', () => {
             'implicitReplies:\n    token: kodus-canary-secret-SHOULD-NOT-LOG',
         ],
     ])('logs the %s type and not the value', async (valueType, field) => {
-        const { svc, file } = load(
+        const { warn, file } = load(
             `conversation:\n  ${field}\nautomatedReviewActive: false\n`,
         );
 
@@ -117,11 +116,11 @@ describe('kodus-config.yml conversation.implicitReplies', () => {
             automatedReviewActive: false,
             conversation: {},
         });
-        expect(JSON.stringify(svc.logger.warn.mock.calls)).not.toContain(
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(
             'kodus-canary-secret-SHOULD-NOT-LOG',
         );
-        expect(svc.logger.warn).toHaveBeenCalledTimes(1);
-        expect(svc.logger.warn).toHaveBeenCalledWith(expectedWarn(valueType));
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(expectedWarn(valueType));
     });
 
     it.each([
@@ -129,7 +128,7 @@ describe('kodus-config.yml conversation.implicitReplies', () => {
         ['true', true],
     ])('keeps a boolean %s', async (literal, expected) => {
         const onRejectedImplicitReplies = jest.fn();
-        const { svc, file } = load(
+        const { warn, file } = load(
             `conversation:\n  implicitReplies: ${literal}\n`,
             onRejectedImplicitReplies,
         );
@@ -138,6 +137,6 @@ describe('kodus-config.yml conversation.implicitReplies', () => {
             conversation: { implicitReplies: expected },
         });
         expect(onRejectedImplicitReplies).not.toHaveBeenCalled();
-        expect(svc.logger.warn).not.toHaveBeenCalled();
+        expect(warn).not.toHaveBeenCalled();
     });
 });

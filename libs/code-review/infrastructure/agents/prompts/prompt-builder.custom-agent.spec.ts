@@ -195,6 +195,33 @@ describe('custom agent — no sandbox', () => {
     });
 });
 
+describe('custom agent — specs (#2921)', () => {
+    const specAgent = customAgent(
+        'Spec conformance',
+        'Check the change against the spec this PR implements.',
+        {
+            conventionSpecs: ['openspec/changes/**'],
+            conventionSpecFiles: [
+                'openspec/changes/add-refunds/specs/refunds/spec.md',
+            ],
+        },
+    );
+
+    it('tells an agent with a sandbox to open its spec with readFile', () => {
+        expect(buildSystemPrompt(input(), specAgent)).toContain('<TeamSpecs>');
+    });
+
+    it('leaves its specs out without a sandbox, which has no readFile to open one', () => {
+        const system = buildSystemPrompt(
+            input({ remoteCommands: undefined }),
+            specAgent,
+        );
+        expect(system).toContain('<CodeReviewAgent mode="self-contained">');
+        expect(system).not.toContain('<TeamSpecs>');
+        expect(system).not.toContain('openspec/changes');
+    });
+});
+
 describe('custom agent — conflicting sources', () => {
     const CONFLICT = 'When two sources give conflicting rules for this code';
 

@@ -108,7 +108,10 @@ export class PermissionsAbilityFactory {
                 },
             };
 
-            can(action, subject, finalConditions);
+            // CASL types the conditions of a string subject against no model
+            // (`MongoQuery<never>`), so a field operator like `$in` does not
+            // type-check; at check time they match the resource's own fields.
+            can(action, subject, finalConditions as Parameters<typeof can>[2]);
         };
 
         // Roles and their grants are defined declaratively in ROLE_POLICIES

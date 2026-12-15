@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, PipelineStage } from 'mongoose';
+import { Model, PipelineStage, QueryFilter } from 'mongoose';
 
 import {
     mapSimpleModelsToEntities,
@@ -125,7 +125,11 @@ export class KodyRulesRepository implements IKodyRulesRepository {
     async findOne(
         filter?: Partial<IKodyRules>,
     ): Promise<KodyRulesEntity | null> {
-        const doc = await this.kodyRulesModel.findOne(filter).exec();
+        // The domain filter names the stored fields; mongoose 9 types filters
+        // by the model, whose embedded rules are complete documents.
+        const doc = await this.kodyRulesModel
+            .findOne(filter as QueryFilter<KodyRulesModel>)
+            .exec();
         return doc ? mapSimpleModelToEntity(doc, KodyRulesEntity) : null;
     }
 
@@ -461,7 +465,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
             .findOneAndUpdate(
                 { _id: uuid },
                 { $set: updateData },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
         return updated
@@ -477,7 +481,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
             .findOneAndUpdate(
                 { _id: uuid },
                 { $push: { rules: newRule } },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
 
@@ -520,7 +524,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
             .findOneAndUpdate(
                 { '_id': uuid, 'rules.uuid': { $eq: ruleId } },
                 { $set: setFields },
-                { new: true, projection },
+                { returnDocument: 'after', projection },
             )
             .lean()
             .exec();
@@ -566,7 +570,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
                   .findOneAndUpdate(
                       filter,
                       { $set: setFields },
-                      { new: true, projection },
+                      { returnDocument: 'after', projection },
                   )
                   .lean()
                   .exec();
@@ -688,7 +692,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
                     },
                 },
                 {
-                    new: true,
+                    returnDocument: 'after',
                     arrayFilters: [
                         {
                             'elem.repositoryId': repositoryId,

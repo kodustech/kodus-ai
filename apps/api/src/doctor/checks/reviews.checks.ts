@@ -283,6 +283,11 @@ export const SKIP_REASONS: Array<{ prefix: string } & SkipReason> = [
         kind: 'settings',
         label: 'rebase without changes',
     },
+    {
+        prefix: 'Rebase Only Removed Changes',
+        kind: 'settings',
+        label: 'rebase only removed changes',
+    },
     { prefix: 'PR is Closed', kind: 'settings', label: 'closed' },
     { prefix: 'PR is Locked', kind: 'settings', label: 'locked' },
     {
@@ -388,8 +393,8 @@ export const SKIP_REASONS: Array<{ prefix: string } & SkipReason> = [
     {
         prefix: 'Custom agents are in beta',
         kind: 'command',
-        label: 'custom agents need BETA_FEATURES=true',
-        fix: 'Set BETA_FEATURES=true on api and worker and restart them.',
+        label: 'custom agents need BETA_FEATURES=true or ALPHA_FEATURES=true',
+        fix: 'Set BETA_FEATURES=true (or ALPHA_FEATURES=true) on api and worker and restart them.',
     },
     {
         prefix: "Custom agents are not on this organization's plan",

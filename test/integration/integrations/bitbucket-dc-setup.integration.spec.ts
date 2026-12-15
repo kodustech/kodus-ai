@@ -2,7 +2,8 @@ import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import axios from 'axios';
-import { DataSource, QueryFailedError } from 'typeorm';
+import { QueryFailedError } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { decrypt, encrypt } from '@libs/common/utils/crypto';
 import { IntegrationConfigKey } from '@libs/core/domain/enums';
@@ -31,7 +32,7 @@ describePostgres('Bitbucket Data Center setup on Postgres', () => {
     const otherTeamId = randomUUID();
     const tenant = { organizationId, teamId };
     const applicationName = `dc-setup-${teamId}`;
-    const db = new DataSource({
+    const db = new KodusDataSource({
         type: 'postgres',
         applicationName,
         host: process.env.TEST_PG_HOST ?? 'localhost',

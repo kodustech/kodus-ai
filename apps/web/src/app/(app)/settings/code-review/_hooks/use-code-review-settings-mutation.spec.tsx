@@ -117,6 +117,16 @@ describe("useCodeReviewSettingsMutation — stale custom agents", () => {
         createOrUpdateCodeReviewParameter.mockResolvedValue(true);
         const initial = {
             ...loaded,
+            humanReviewLabelEnabled: {
+                value: true,
+                level: "repository",
+                overriddenValue: false,
+            },
+            humanReviewLabelName: {
+                value: "local",
+                level: "repository",
+                overriddenValue: "global-ready",
+            },
             riskAssessmentActive: {
                 value: true,
                 level: "repository",
@@ -137,6 +147,11 @@ describe("useCodeReviewSettingsMutation — stale custom agents", () => {
         await act(async () => {
             await result.current.saveSettings({
                 ...initial,
+                humanReviewLabelEnabled: { value: false, level: "global" },
+                humanReviewLabelName: {
+                    value: "global-ready",
+                    level: "global",
+                },
                 riskAssessmentActive: { value: false, level: "global" },
                 riskCriteria: { value: [], level: "global" },
                 approvalPolicies: { value: [], level: "global" },
@@ -147,6 +162,8 @@ describe("useCodeReviewSettingsMutation — stale custom agents", () => {
                 "riskAssessmentActive",
                 "riskCriteria",
                 "approvalPolicies",
+                "humanReviewLabelEnabled",
+                "humanReviewLabelName",
             ],
         });
     });

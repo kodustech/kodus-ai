@@ -46,8 +46,9 @@ class CopyDictionariesPlugin {
 // Webpack only emits .js for TS sources, so without this plugin every
 // non-TS asset (SKILL.md, references/, etc.) is missing in the runtime
 // image and the loader fails with `could not resolve file 'SKILL.md'`.
-// `nest-cli.json -> assets` is ignored when `builder: webpack`, which is
-// why the dictionaries (above) and now skills both go through afterEmit.
+// The `assets` in nest-cli.json never copied these (their paths resolve
+// under each app's sourceRoot), which is why the dictionaries (above) and
+// skills both go through afterEmit.
 class CopySkillsPlugin {
     apply(compiler) {
         compiler.hooks.afterEmit.tap('CopySkillsPlugin', () => {
@@ -86,7 +87,13 @@ module.exports = function (options, webpack) {
           ? 'hidden-source-map'
           : 'source-map';
 
-    const plugins = [...options.plugins];
+    // The Nest CLI adds fork-ts-checker when no CLI plugin is registered: a
+    // full type-check of the monorepo in a child process on every (re)build,
+    // which the dev containers' memory limit kills. Types are checked by
+    // `pnpm typecheck` (TypeScript 7), not by the build.
+    const plugins = options.plugins.filter(
+        (plugin) => plugin.constructor.name !== 'ForkTsCheckerWebpackPlugin',
+    );
     plugins.push(new CopyDictionariesPlugin());
     plugins.push(new CopySkillsPlugin());
 

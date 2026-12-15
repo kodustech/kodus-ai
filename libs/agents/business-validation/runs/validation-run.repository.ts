@@ -10,8 +10,12 @@ import {
     type RunComment,
     type RunReference,
     type RunTask,
+    type RunNotJudged,
+    type RunThinTask,
+    type RunTimeout,
 } from './validation-run.model';
 import type { PullRequestRuns } from './pull-request-view';
+import { standingRank } from './run-classification';
 import { MONGO_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
 
 export interface ValidationRunRecord {
@@ -28,6 +32,9 @@ export interface ValidationRunRecord {
     headSha?: string;
     outcome: string;
     skipReason?: string;
+    timeout?: RunTimeout;
+    notJudged?: RunNotJudged[];
+    thinTasks?: RunThinTask[];
     passed?: boolean;
     references: RunReference[];
     attempts: Array<{
@@ -93,8 +100,39 @@ const TRACKING_FIELDS_LEFT_OUT = {
     unseenFiles: 0,
     comment: 0,
     checkRunId: 0,
-    previewId: 0,
+    // previewId stays: a posted preview is a verdict on the PR (standingRank).
 } as const;
+
+/** Runs that wrote to the PR: any door but the CLI, or a posted preview. */
+const ON_THE_PR = {
+    $or: [
+        { door: { $ne: 'cli' } },
+        { previewId: { $exists: true, $nin: [null, ''] } },
+    ],
+};
+
+/** How far before a range the standing grouping looks for a PR's verdict. */
+const STANDING_LOOKBACK_MS = 90 * 24 * 60 * 60 * 1000;
+
+/** `standingRank` in Mongo: a verdict on the PR 2, a CLI verdict 1, a skip 0. */
+const STANDING_RANK = {
+    $cond: [
+        { $eq: ['$outcome', 'skipped'] },
+        0,
+        {
+            $cond: [
+                {
+                    $and: [
+                        { $eq: ['$door', 'cli'] },
+                        { $not: [{ $ifNull: ['$previewId', false] }] },
+                    ],
+                },
+                1,
+                2,
+            ],
+        },
+    ],
+};
 
 /** Reads and writes business-logic validation runs. Writes never fail a review. */
 @Injectable()
@@ -193,8 +231,10 @@ export class ValidationRunRepository {
     }
 
     /**
-     * What the PR page reads (#2763): the newest run, how many there were,
-     * and the last validated one before it, each on `idx_pull_request`.
+     * What the PR page reads (#2763): the run that stands for the PR's result
+     * (`standingRank`), a newer skipped re-check if there is one, how many
+     * runs there were, and the last validated one before the standing run,
+     * each on `idx_pull_request`.
      */
     async forPullRequestView(params: {
         organizationId: string;
@@ -204,19 +244,51 @@ export class ValidationRunRepository {
         const verdict = {
             createdAt: 1,
             headSha: 1,
+            door: 1,
+            previewId: 1,
             outcome: 1,
             skipReason: 1,
+            timeout: 1,
+            notJudged: 1,
+            thinTasks: 1,
             passed: 1,
             tasks: 1,
         };
-        const latest = await this.model
-            .findOne(params, verdict)
-            .sort({ createdAt: -1 })
-            .lean()
-            .exec();
-        if (!latest) {
+        const newestWhere = (extra: Record<string, unknown> = {}) =>
+            this.model
+                .findOne({ ...params, ...extra }, verdict)
+                .sort({ createdAt: -1 })
+                .lean()
+                .exec();
+        const newest = await newestWhere();
+        if (!newest) {
             return { checks: 0 };
         }
+        const newestRun = toRecord(newest);
+        const rank = standingRank(newestRun);
+        const onPr =
+            rank === 2
+                ? newest
+                : await newestWhere({
+                      outcome: { $ne: 'skipped' },
+                      ...ON_THE_PR,
+                  });
+        const fromCli =
+            onPr || rank === 1
+                ? undefined
+                : await newestWhere({ outcome: { $ne: 'skipped' } });
+        const standing = onPr ?? (rank === 1 ? newest : fromCli) ?? newest;
+        // A re-check skipped since the standing run, even when a CLI run
+        // came after it: the card says the result above still stands.
+        const skippedSince =
+            standing === newest
+                ? undefined
+                : rank === 0
+                  ? newest
+                  : await newestWhere({
+                        outcome: 'skipped',
+                        createdAt: { $gt: standing.createdAt },
+                    });
         const [checks, previousValidated] = await Promise.all([
             this.model.countDocuments(params).exec(),
             this.model
@@ -224,8 +296,11 @@ export class ValidationRunRepository {
                     {
                         ...params,
                         outcome: 'validated',
-                        createdAt: { $lt: latest.createdAt },
-                    },
+                        // Progress against the PR's own history: a CLI run
+                        // never wrote there.
+                        ...(onPr ? ON_THE_PR : {}),
+                        createdAt: { $lt: standing.createdAt },
+                    } as Record<string, unknown>,
                     { createdAt: 1, tasks: 1 },
                 )
                 .sort({ createdAt: -1 })
@@ -233,7 +308,8 @@ export class ValidationRunRepository {
                 .exec(),
         ]);
         return {
-            latest: toRecord(latest),
+            latest: toRecord(standing),
+            ...(skippedSince ? { skippedSince: toRecord(skippedSince) } : {}),
             ...(previousValidated
                 ? { previousValidated: toRecord(previousValidated) }
                 : {}),
@@ -242,15 +318,20 @@ export class ValidationRunRepository {
     }
 
     /**
-     * The newest run of each pull request in a range, grouped in Mongo: what
-     * the card and the Cockpit count, one document per PR however many runs
-     * it had. Each carries `firstAuthor`, the author its earliest run named.
+     * One run of each pull request in a range, grouped in Mongo: what the
+     * card and the Cockpit count, one document per PR however many runs it
+     * had. The newest, or with `standing` the run that stands for the PR's
+     * result (`standingRank`: a skipped re-check doesn't replace a verdict).
+     * Each carries `firstAuthor`, the author its earliest run named.
      */
     async latestPerPullRequest(
         organizationId: string,
         range: { from: Date; to?: Date },
         filter: RunFilter = {},
-        { verdictsOnly = false }: { verdictsOnly?: boolean } = {},
+        {
+            verdictsOnly = false,
+            standing = false,
+        }: { verdictsOnly?: boolean; standing?: boolean } = {},
     ): Promise<ValidationRunRecord[]> {
         const docs = await this.model
             .aggregate([
@@ -259,7 +340,15 @@ export class ValidationRunRepository {
                         repositoryId: { $exists: true, $ne: null },
                         ...scope(organizationId, filter),
                         createdAt: {
-                            $gte: range.from,
+                            // Standing: earlier runs too, so a PR whose
+                            // verdict came before the range isn't read off a
+                            // skip inside it.
+                            $gte: standing
+                                ? new Date(
+                                      range.from.getTime() -
+                                          STANDING_LOOKBACK_MS,
+                                  )
+                                : range.from,
                             ...(range.to ? { $lte: range.to } : {}),
                         },
                         pullRequestNumber: { $exists: true, $ne: null },
@@ -277,17 +366,32 @@ export class ValidationRunRepository {
                             repositoryId: '$repositoryId',
                             pullRequestNumber: '$pullRequestNumber',
                         },
-                        latest: { $first: '$$ROOT' },
+                        // Standing: the highest rank, newest within it. An
+                        // object's $max compares its fields in order.
+                        latest: standing
+                            ? {
+                                  $max: {
+                                      rank: STANDING_RANK,
+                                      createdAt: '$createdAt',
+                                      run: '$$ROOT',
+                                  },
+                              }
+                            : { $first: '$$ROOT' },
                         authors: {
                             $push: { $ifNull: ['$author', '$$REMOVE'] },
                         },
                     },
                 },
+                // A PR counts in the range when the run it stands on is in
+                // it: a skip after an earlier verdict changed nothing.
+                ...(standing
+                    ? [{ $match: { 'latest.createdAt': { $gte: range.from } } }]
+                    : []),
                 {
                     $replaceRoot: {
                         newRoot: {
                             $mergeObjects: [
-                                '$latest',
+                                standing ? '$latest.run' : '$latest',
                                 {
                                     firstAuthor: {
                                         $arrayElemAt: ['$authors', -1],
@@ -399,7 +503,7 @@ export class ValidationRunRepository {
                     ],
                 },
                 { $set: { pendingRecheck: false } },
-                { sort: { createdAt: 1 }, new: true },
+                { sort: { createdAt: 1 }, returnDocument: 'after' },
             )
             .lean()
             .exec();

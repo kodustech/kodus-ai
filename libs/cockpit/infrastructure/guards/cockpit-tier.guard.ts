@@ -84,7 +84,7 @@ export class CockpitTierGuard implements CanActivate {
                 'cockpit: organizationId must be a single string',
             );
         }
-        const orgFromQuery = rawOrg;
+        const orgFromQuery = typeof rawOrg === 'string' ? rawOrg : undefined;
 
         // IDOR protection: the downstream controllers read
         // `organizationId` from the query string, so if we allowed a

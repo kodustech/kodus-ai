@@ -1039,7 +1039,7 @@ describe('single issue status transition', () => {
         });
         expect(Number.isFinite(Date.parse(update.$set.resolvedAt))).toBe(true);
         expect(update.$unset).toBeUndefined();
-        expect(options).toEqual({ new: true });
+        expect(options).toEqual({ returnDocument: 'after' });
     });
 
     it.each([IssueStatus.OPEN, IssueStatus.DISMISSED])(
@@ -1056,7 +1056,7 @@ describe('single issue status transition', () => {
                     $set: expect.objectContaining({ status }),
                     $unset: { resolvedAt: '' },
                 }),
-                { new: true },
+                { returnDocument: 'after' },
             );
         },
     );

@@ -16,7 +16,8 @@ require('dotenv').config();
 
 import { randomUUID } from 'node:crypto';
 
-import { DataSource, QueryRunner } from 'typeorm';
+import { QueryRunner } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { ENTITIES } from '@libs/core/infrastructure/database/typeorm/entities';
@@ -26,7 +27,7 @@ import { OrganizationModel } from '@libs/organization/infrastructure/adapters/re
 import { UserModel } from './schemas/user.model';
 import { UserDatabaseRepository } from './user.repository';
 
-const dataSource = new DataSource({
+const dataSource = new KodusDataSource({
     type: 'postgres',
     // Default to localhost (the mapped port): API_PG_DB_HOST from .env is the
     // in-docker service name and does not resolve from a host/CI runner — using

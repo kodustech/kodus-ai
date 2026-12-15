@@ -93,6 +93,53 @@ let available = false;
             }
         });
 
+        it('reads a delivered agent summary once for reactions only, even without inline findings', async () => {
+            const { insertedId } = await model.collection.insertOne({
+                ...pr('summary', 99, []),
+                files: [],
+                prLevelSuggestions: [
+                    suggestion('summary-id', {
+                        customAgent: { id: 'agent' },
+                        comment: { id: 123 },
+                    }),
+                    suggestion('ordinary', { comment: { id: 456 } }),
+                    suggestion('failed', {
+                        customAgent: { id: 'agent' },
+                        deliveryStatus: 'not_sent',
+                    }),
+                ],
+            } as any);
+            const read = (include: boolean) =>
+                repository.findPullRequestsWithDeliveredSuggestions(
+                    ORG,
+                    [99],
+                    'open',
+                    [{ repositoryId: 'summary', number: 99 }],
+                    include,
+                );
+            expect(await read(false)).toEqual([]);
+            expect(await read(true)).toStrictEqual([
+                {
+                    _id: insertedId,
+                    url: null,
+                    number: 99,
+                    organizationId: ORG,
+                    status: 'open',
+                    provider: 'github',
+                    repository: { id: 'summary', name: 'repo-summary' },
+                    approvalReasonDeliveryFailure: null,
+                    suggestions: [
+                        {
+                            id: 'summary-id',
+                            deliveryStatus: 'sent',
+                            prLevel: true,
+                            comment: { id: 123 },
+                        },
+                    ],
+                },
+            ]);
+        });
+
         it('counts suggestions for the pairs asked, not for a same-numbered PR elsewhere', async () => {
             const counts =
                 await repository.findSuggestionCountsByNumbersAndRepositoryIds(

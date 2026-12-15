@@ -561,7 +561,7 @@ describe('LazyLinkedRepoAccess.ensureCloned', () => {
         });
         const result = await access.ensureCloned('org/unknown');
         expect(result.ok).toBe(false);
-        if (!result.ok) {
+        if (result.ok === false) {
             expect(result.error).toContain('Unknown linked repository');
         }
     });

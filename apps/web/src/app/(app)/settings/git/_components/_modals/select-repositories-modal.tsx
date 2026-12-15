@@ -87,7 +87,9 @@ export const SelectRepositoriesModal = (props: {
             toast({
                 variant: "warning",
                 title: `${result.success} repositories saved, ${result.failed} failed`,
-                description: "Some repositories could not be saved. Try again.",
+                description: result.refusals.length
+                    ? result.refusals.join(" ")
+                    : "Some repositories could not be saved. Try again.",
             });
         } else {
             toast({

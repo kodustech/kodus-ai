@@ -1,7 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
-import { environment } from '@libs/ee/configs/environment/environment';
 import { FEATURE_KEYS, FeatureGateService } from '@libs/feature-gate';
 import { isOnAlphaAllowList } from '@libs/feature-gate/domain/alpha-allow-list';
 import {
@@ -13,15 +12,17 @@ import {
 export const DEEP_SCAN_ALPHA_ORGS_ENV = 'API_DEEP_SCAN_ALPHA_ORGS';
 
 export const DEEP_SCAN_NOT_ENABLED_MESSAGE =
-    'Deep scan is in private alpha and is not enabled for this organization.';
+    'Deep scan is in alpha and is not enabled for this organization. A self-hosted install turns it on with ALPHA_FEATURES=true.';
 
 /**
- * Release gate for the deep scan (private alpha, cloud only).
+ * Release gate for the deep scan (alpha).
  *
- * The `deep-scan` catalog entry is at stage `alpha`: an organization needs
- * the alpha release track AND the PostHog flag's release conditions, where
- * the alpha list lives. The env allow-list opens it on dev VMs and e2e
- * (`*`), and is unset in production. Fails closed.
+ * The `deep-scan` catalog entry is at stage `alpha`. In cloud an
+ * organization needs the alpha release track AND the PostHog flag's release
+ * conditions, where the alpha list lives; a self-hosted install needs
+ * `ALPHA_FEATURES=true` and a worker with `WORKER_ROLE=security-scan`, which
+ * runs the scans. The env allow-list opens it on dev VMs and e2e (`*`), and
+ * is unset in production. Fails closed.
  */
 @Injectable()
 export class DeepScanGate {
@@ -35,11 +36,6 @@ export class DeepScanGate {
 
     async isEnabledFor(organizationId: string | undefined): Promise<boolean> {
         if (!organizationId) {
-            return false;
-        }
-        // Cloud only, before the allow-list: a self-hosted install ships no
-        // security-scan worker, so a scan it started would never run.
-        if (!environment.API_CLOUD_MODE) {
             return false;
         }
         if (

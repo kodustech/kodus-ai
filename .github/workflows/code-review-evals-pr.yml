@@ -166,6 +166,9 @@ jobs:
               if: steps.approval-evidence.outputs.needed == 'true'
               env:
                   API_NODE_ENV: test
+                  # Nest 12 is ESM-only: jest loads it through require(esm),
+                  # which needs Node 24.9+ and the VM modules API.
+                  NODE_OPTIONS: --experimental-vm-modules
               run: |
                   mkdir -p eval-results
                   pnpm exec jest --runInBand --json --outputFile=eval-results/approval-risk-regressions.json --runTestsByPath \

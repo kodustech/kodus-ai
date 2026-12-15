@@ -24,7 +24,7 @@ describe('AuthIntegrationRepository.find', () => {
         } as any);
 
         const options = find.mock.calls[0][0];
-        expect(options.relations).toEqual(['organization', 'team']);
+        expect(options.relations).toEqual({ organization: true, team: true });
         expect(options.where.status).toBe(true);
         const condition = options.where.authDetails as FindOperator<unknown>;
         expect(condition).toBeInstanceOf(FindOperator);

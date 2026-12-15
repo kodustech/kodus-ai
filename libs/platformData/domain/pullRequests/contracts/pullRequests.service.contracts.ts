@@ -13,6 +13,15 @@ import {
     ISuggestionByPR,
 } from '../interfaces/pullRequests.interface';
 
+export type SaveDataStructureOptions = {
+    /** The review's save: keep the stored status, merged and closedAt. */
+    keepStoredState?: boolean;
+    filesUnchanged?: boolean;
+    /** Told how many file writes the bulk write rejected; the save still
+     *  returns the PR. */
+    onWriteErrors?: (count: number) => void;
+};
+
 export const PULL_REQUESTS_SERVICE_TOKEN = Symbol.for('PullRequestsService');
 
 export interface IPullRequestsService extends IPullRequestsRepository {
@@ -44,8 +53,7 @@ export interface IPullRequestsService extends IPullRequestsRepository {
         organizationAndTeamData: OrganizationAndTeamData,
         commits: ICommit[],
         prLevelSuggestions?: ISuggestionByPR[],
-        /** The review's save: keep the stored status, merged and closedAt. */
-        options?: { keepStoredState?: boolean; filesUnchanged?: boolean },
+        options?: SaveDataStructureOptions,
     ): Promise<IPullRequests | null>;
 
     extractUser(

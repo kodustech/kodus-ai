@@ -1,0 +1,520 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "fingerprint": "apps/runtime/src/edge/edge-app.ts | startPreviewEdge>close | R2 | pool?.end() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/edge/preview-edge.ts | PreviewEdge.startHeartbeat | R2 | this.deps.store.holdTunnel(cellId, this.deps.replicaId, at, this.deps.internalUrl) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/edge/preview-edge.ts | PreviewEdge.attachTunnel | R2 | this.deps.store.holdTunnel(cellId, this.deps.replicaId, this.now().toISOString(), this.deps.internalUrl) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/edge/preview-edge.ts | PreviewEdge.attachTunnel>gone | R2 | this.deps.store.releaseTunnel(cellId, this.deps.replicaId) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/edge/preview-edge.ts | PreviewEdge.noteActivity | R2 | this.deps.store.recordActivity(previewId, new Date(at).toISOString()) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/fake-cell/fake-cell.ts | FakeCell.upload | R2 | fetch(`${origin}${grant.pathname}${grant.search}`, { redirect: 'error' }) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/fleet/per-run-host.ts | crashLoopOf | R1 | const j = JSON.parse(line.slice(at)) as { msg?: unknown; err?: unknown }; | #0",
+      "status": "justified",
+      "reason": "JSON.parse of one line of the cell unit's journal; creation site: repairHost, from the stdout of CRASH_READ_COMMAND it just ran on the host. Most lines are systemd's own text, not the cell's JSON: a line that does not parse is not a cell.failed line, which is exactly what the loop counts, so nothing is lost."
+    },
+    {
+      "fingerprint": "apps/runtime/src/fleet/per-run-host.ts | teardown | R2 | d.step('host.teardown_failed', () => d.store.moveHost(hostId, 'failed', 'failed', { lastError: 'teardown_failed' }), FLE | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/fleet/pool-apply.ts | PgPoolSpecWriter.apply | R2 | c.query('ROLLBACK') | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/fleet/reconcile.ts | statusOf | R2 | provider.images.get(base) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/fleet/reconcile.ts | statusOf | R2 | provider.quotas(p.pool.hostClass) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/fleet/runtime-fleet.module.ts | FleetRunner.onApplicationShutdown | R2 | this.pool.end() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/hub/cell-hub.ts | CellHub.onHello | R2 | previous | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/hub/claims/claim-preview.service.ts | ClaimPreviewService.unroute | R2 | this.connections.request(claim.cellId, 'preview.unroute', { previewId }, claim.claimId) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/hub/enrollment/fleet-enrollment.ts | FleetEnrollment.seal | R2 | this.connections.request(cell.cellId, 'cell.seal', {}) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/hub/gateway/cell-connections.ts | CellConnectionRegistry.drop | R1 | conn.socket.close(1012, reason); | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/hub/runtime-hub.module.ts | RuntimeHubModule.onApplicationShutdown | R2 | this.pool.end() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/hub/runtime-hub.module.ts | RuntimeHubModule.onApplicationShutdown | R2 | this.secretsPool?.end() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/shared/config.ts | evidenceUploadUrl | R1 | const address = new URL(baseUrl); | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/shared/evidence/file-evidence-store.ts | FileEvidenceStore.sweep>walk | R2 | fs.rmdir(dir) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/shared/evidence/s3-object-client.ts | S3ObjectClient.discard | R2 | res.body?.cancel() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/shared/observability/logger.ts | RuntimeLogger.write | R1 | const canonical = { at: new Date().toISOString(), level, service: this.service.slice(0, 512), ...(context ? { context: c | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/shared/observability/otel.ts | setupRuntimeOtel | R2 | tracer.shutdown() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/shared/observability/otel.ts | setupRuntimeOtel | R2 | meter?.shutdown() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/shared/persistence/runtime-schema.ts | ensureDatabase | R2 | own.end() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/agent/http-model-turn.ts | readRuntimeRpc | R2 | reader.cancel() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/env-session/env-session.service.ts | EnvSessionService.track | R2 | p.finally(() => this.inFlight.delete(p)) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/env/capacity-wait.ts | acquireWaitingForRoom | R1 | if (lostUntil === undefined) await opts.onWait?.({ blocked: claim, waitedMs: opts.now().getTime() - start, round }); | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/env/hub-environment-runtime.ts | HubClient.post | R1 | body = JSON.parse(res.text); | #0",
+      "status": "justified",
+      "reason": "JSON.parse of the hub's response body; creation site: this function, from res.text of the call it just made. An unparsable body is an unknown response: the next line treats it as such (503 stays CellUnavailableError, 409 becomes HubRefused with the raw text), so no information is lost."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/env/hub-environment-runtime.ts | HubClient.post | R1 | body = JSON.parse(res.text); | #1",
+      "status": "justified",
+      "reason": "JSON.parse of the hub's response body; creation site: this function, from res.text of the call it just made. An unparsable body is an unknown response: the next line treats it as such (503 stays CellUnavailableError, 409 becomes HubRefused with the raw text), so no information is lost."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/env/physical-admission-client.ts | HubPhysicalAdmissionClient.reserveSides | R2 | this.cancel(r.ticket) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/preview/preview.service.ts | PreviewService.track | R2 | p.finally(() => this.inFlight.delete(p)) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/run/early-plan.ts | planWhileThePrBoots | R2 | args.whileThePrBoots(plan, base.ready, () => pr !== undefined, args.signal) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/run/lease-keeper.ts | ClaimLeaseKeeper.keep>emit | R1 | this.opts.onEvent?.(e); | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/runtime-worker.module.ts | RuntimeWorkerModule.onApplicationShutdown | R2 | this.pool.end() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/runtime-worker.module.ts | RuntimeWorkerModule.onApplicationShutdown | R2 | this.lockPool.end() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/sandbox/pr-sessions.ts | PullRequestSessions.forgetOn | R2 | this.hub.replicaForCell(cellId) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/sandbox/sandbox.service.ts | SandboxService.cellOfSnapshot | R2 | this.deps.placements.cellOf(req.organizationId, ref) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/setup/boot-once.ts | acquireBoot | R2 | env.progress?.({ organizationId: cmd.organizationId, idempotencyKey: bootKey }) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/setup/boot-once.ts | watchBoot>tick | R2 | env.progress!({ organizationId, idempotencyKey }) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/spec-lister.ts | TemplateSpecLister.list | R2 | this.d.env.release(claim.claimId) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-artifacts.ts | SuiteArtifactKeeper.keep | R2 | this.d.source.list(i.claimId, { ...where, dirs: i.dirs }) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-artifacts.ts | SuiteArtifactKeeper.keep | R2 | this.d.source.read(i.claimId, f.path, { ...where, bytes: f.bytes }) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.run | R2 | publisher.finished(cmd, out, suite) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.run | R2 | publisher.cancelled(cmd) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.run | R2 | publisher.finished(cmd, { status: 'ran', suiteRunId: cmd.suiteRunId, state: 'errored', replayed: false }, suite) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.start | R2 | this.d.shadows?.markStarted(cmd.organizationId, cmd.suiteRunId) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.runEngine | R2 | demand.end() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.runEngine | R2 | demand.end() | #1",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.runEngine | R2 | this.d.baselineRequests?.markLazy?.(cmd.organizationId, cmd.environmentId, cmd.mainSha) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.runEngine | R2 | demand.end() | #2",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.runEngine | R2 | demand.end() | #3",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.diffFromMap | R2 | this.d.diffSince({ organizationId: cmd.organizationId, environmentId: cmd.environmentId, repositoryId: cmd.repositoryId, | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/default-branch-push-setup.service.ts | RuntimeDefaultBranchPushSetup.settle | R2 | this.ledger.restorePending(key, claim.sha, at) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/env-tools.service.ts | RuntimeEnvToolsService.repositoryProblems | R2 | this.git.getDefaultBranchHead({ ...orgTeam, repositoryId: where.repositoryId, repositoryName: where.repositoryName }) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/llm-run-budget.ts | withReservation | R2 | usage .settle(reservation.reservationId, { inputTokens: reservation.tokens, outputTokens: 0, failedAttempt: true, ...(op | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/authored-files-policy.ts | nodeBuildFacts>text | R2 | read(at(f)) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/authored-files-policy.ts | copySources | R1 | const v = JSON.parse(trimmed) as unknown; | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/authored-recipe-policy.ts | checkAuthoredRecipe | R1 | unknownKeys(errors, '', yaml.load(text, { ...UNTRUSTED_YAML, schema: yaml.CORE_SCHEMA }), ALLOWED.top); | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/ci-evidence.ts | ciEvidence | R2 | reader.read(`${WORKFLOW_DIR}/${f}`, WORKFLOW_BYTES) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/ci-evidence.ts | ciEvidence | R2 | suiteCandidateOf(f, id, job, doc, reader) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/recipe-author-context.ts | safeRead | R2 | reader.read(path, maxBytes) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/recipe-author-context.ts | listOr | R2 | reader.list(dir) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/recipe-author.agent.ts | submissionKey>flat | R1 | const doc = yaml.load(lines, UNTRUSTED_YAML); | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/recipe-author.agent.ts | recipeAuthorTools>dirExists | R2 | directoryExistsCheck(reader) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/repository-facts.ts | readJson | R2 | reader.read(path, MANIFEST_BYTES) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/repository-facts.ts | readText | R2 | reader.read(path, MANIFEST_BYTES) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/repository-facts.ts | repositoryFacts | R2 | reader.paths() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/repository-facts.ts | repositoryFacts | R1 | const doc = yaml.load((await readText(reader, 'pnpm-workspace.yaml')) ?? '', UNTRUSTED_YAML) as { packages?: unknown }; | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-author/suite-candidate.ts | specsFromConfig | R2 | reader.read(cwd ? `${cwd}/${name}` : name, 32 * 1024) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/recipe-inference.reader.ts | readInferenceFiles | R2 | read(INFERENCE_PACKAGE_JSON) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/use-cases/environment-view.ts | EnvironmentViewBuilder.templateOf | R2 | this.templates.readyFor(env.organizationId, env.environmentId) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/use-cases/model-turn-gateway.use-case.ts | RuntimeModelTurnGatewayUseCase.runTurn | R2 | this.usage .cancel(reservation.reservationId) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/use-cases/previews.use-cases.ts | RuntimePreviewsService.runOffer | R2 | this.targets.get(run.runId, { organizationId: run.organizationId }) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/use-cases/previews.use-cases.ts | RuntimePreviewsService.forRun | R2 | this.previews.previewStatus({ organizationId: run.organizationId, previewId: previewIdFor(run.organizationId, run.runId, | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/use-cases/previews.use-cases.ts | RuntimePreviewsService.forEnvironment | R2 | this.previews.previewStatus({ organizationId: env.organizationId, previewId: environmentPreviewIdFor(env.organizationId, | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/application/use-cases/usage-report.use-case.ts | GetRuntimeUsageReportUseCase.execute | R2 | this.previewAudit?.sessionsOfMonth(organizationId, month) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/code-management-git.adapter.ts | CodeManagementRuntimeGitAdapter.fillContents | R2 | this.readFileAtCommit({ ...input, path: f.path, sha: input.headSha, maxBytes: MAX_CONTENT_BYTES }) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/code-management-git.adapter.ts | CodeManagementRuntimeGitAdapter.isOrganizationMember | R2 | this.codeManagement .getListMembers({ organizationAndTeamData: { organizationId: input.organizationId, teamId: input.tea | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/code-management-git.adapter.ts | CodeManagementRuntimeGitAdapter.getDefaultBranchHead | R2 | this.codeManagement.getTypeIntegration(organizationAndTeamData) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/code-management-git.adapter.ts | CodeManagementRuntimeGitAdapter.repositoryReadAccess | R2 | this.codeManagement .diagnoseRepositoryAccess({ organizationAndTeamData: { organizationId: input.organizationId, teamId: | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/http-evidence-object.reader.ts | HttpEvidenceObjectReader.read | R2 | res.body?.cancel() | #0",
+      "status": "justified",
+      "reason": "Cancel of a response body the reader is discarding; creation site: this function, from the fetch it just made. The read already answered (null for a missing, refused or too large object, or ServiceUnavailableException when the store failed); a failed cancel only means the stream had ended, so nothing is lost."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/http-evidence-object.reader.ts | HttpEvidenceObjectReader.read | R2 | res.body?.cancel() | #1",
+      "status": "justified",
+      "reason": "Cancel of a response body the reader is discarding; creation site: this function, from the fetch it just made. The read already answered (null for a missing, refused or too large object, or ServiceUnavailableException when the store failed); a failed cancel only means the stream had ended, so nothing is lost."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/http-evidence-object.reader.ts | HttpEvidenceObjectReader.read | R2 | res.body?.cancel() | #2",
+      "status": "justified",
+      "reason": "Cancel of a response body the reader is discarding; creation site: this function, from the fetch it just made. The read already answered (null for a missing, refused or too large object, or ServiceUnavailableException when the store failed); a failed cancel only means the stream had ended, so nothing is lost."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/http-evidence-object.reader.ts | HttpEvidenceObjectReader.read | R2 | reader.cancel() | #0",
+      "status": "justified",
+      "reason": "Cancel of a response body the reader is discarding; creation site: this function, from the fetch it just made. The read already answered (null for a missing, refused or too large object, or ServiceUnavailableException when the store failed); a failed cancel only means the stream had ended, so nothing is lost."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts | readCredential | R1 | const st = statSync(path); | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/runtime-pool-scheduler.cron.ts | RuntimePoolSchedulerCron.handleCron | R2 | lock.release() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/runtime-pr-session-sweep.cron.ts | RuntimePullRequestSessionSweepCron.handleCron | R2 | lock.release() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/runtime-product-retention.cron.ts | RuntimeProductRetentionCron.handleCron | R2 | lock.release() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/runtime-push-setup.cron.ts | RuntimePushSetupCron.handleCron | R2 | lock.release() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/api/infrastructure/runtime-webhook-reconciler.cron.ts | RuntimeWebhookReconcilerCron.handleCron | R2 | lock.release() | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/planner/import-graph/reach.ts | readAll | R2 | reader.read(p, max) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/planner/import-graph/reach.ts | treeOf | R1 | spend.calls++; | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/planner/import-graph/reach.ts | contextOf>readFirst | R2 | reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/planner/import-graph/reach.ts | contextOf>read | R2 | reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/planner/import-graph/reach.ts | reachGraph | R2 | pending | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/planner/import-graph/reach.ts | entriesReaching | R2 | source.base.read('.firebaserc', IMPORT_GRAPH_LIMITS.fileBytes) | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/planner/import-graph/reach.ts | entriesReaching | R1 | const { nodes, view, changedTexts, spend } = reached; | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/planner/intent-author.ts | requestValues | R1 | body = JSON.parse(body); | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/run/adapters/file-run-stream.store.ts | FileRunStreamStore.append | R2 | next | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/run/build-inputs.ts | buildInputContentDigest | R1 | const { version: _version, ...rest } = JSON.parse(text) as Record<string, unknown>; | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/telemetry/failure.ts | safeFailure | R1 | if (error && typeof error === 'object') { const code = Object.getOwnPropertyDescriptor(error, 'code')?.value; if (typeof | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    },
+    {
+      "fingerprint": "libs/runtime/telemetry/instruments.ts | CatalogMeter.gauge | R1 | for (const p of read()) if (Number.isFinite(p.value)) result.observe(p.value, metricAttributes(name, p.labels)); | #0",
+      "status": "baseline",
+      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+    }
+  ]
+}

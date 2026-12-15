@@ -506,6 +506,7 @@ try {
     ).toContainText('Balanced');
     await expect(summary).not.toContainText('Not configured');
     pass('General shows the effective routing');
+    await openMenu('Approval');
     const approval = page.getByRole('switch', {
         name: 'Automatic PR approval',
         exact: true,
@@ -565,7 +566,7 @@ try {
     );
     pass('Routing fits mobile width');
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await openMenu('General', 'General settings');
+    await openMenu('Approval');
     await toggle(approval, true);
     const deletePolicy = page.getByRole('button', {
         name: `Delete ${policyName}`,
@@ -579,7 +580,7 @@ try {
     await toggle(approval, false);
     await save();
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.getByRole('heading', {name: 'General settings', exact: true}).waitFor();
+    await page.getByRole('heading', {name: 'Approval', exact: true}).waitFor();
     await hydrated(page.getByRole('button', { name: 'Add policy', exact: true }));
     const storedParameter = await context.request.get(`${WEB}/api/proxy/api/parameters/find-by-key?key=code_review_config&teamId=${encodeURIComponent(settingsRequest.teamId)}`);
     assert.ok(storedParameter.ok(), 'Read the saved policy configuration after deletion.');

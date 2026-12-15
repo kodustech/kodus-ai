@@ -1,5 +1,11 @@
 import { createLogger } from '@libs/core/log/logger';
-import { Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ForbiddenException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
+import { isDisposableEmail } from 'disposable-email-domains-js';
 
 import { environment } from '@libs/ee/configs/environment';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
@@ -14,6 +20,10 @@ import {
     IUsersService,
 } from '@libs/identity/domain/user/contracts/user.service.contract';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
+import {
+    ACCOUNT_ADMISSION_ERROR,
+    isInviteOnlyInstance,
+} from '@libs/identity/domain/user/account-admission';
 import {
     ORGANIZATION_SERVICE_TOKEN,
     IOrganizationService,
@@ -34,8 +44,21 @@ import { CreateProfileUseCase } from '../profile/create.use-case';
 import { CreateTeamUseCase } from '@libs/organization/application/use-cases/team/create.use-case';
 import { SignUpDTO } from '@libs/identity/dtos/create-user-organization.dto';
 
+/** Read by the web signup form to put the message on the email field. */
+export const DISPOSABLE_EMAIL_ERROR_KEY = 'DISPOSABLE_EMAIL';
+
+export const DISPOSABLE_EMAIL_MESSAGE =
+    'Disposable email addresses cannot be used to sign up. Use your work or personal email.';
+
 export interface SignUpOptions {
+    /** SSO: the company IdP attests the person and the address. */
     preVerified?: boolean;
+    /**
+     * The caller proved the person owns `email` (an OAuth provider that
+     * verified it). Records the proof; unlike `preVerified`, it exempts the
+     * address from no sign-up rule.
+     */
+    emailProven?: boolean;
     /**
      * Existing organization the account joins. Only for callers that already
      * proved membership (SSO); the public signup body cannot carry it.
@@ -68,14 +91,59 @@ export class SignUpUseCase implements IUseCase {
         const { email, password, name, firstTouch } = payload;
         const organizationId = options?.organizationId;
 
+        // Cloud only: a self-hosted admin creates whatever accounts they want.
+        // SSO (preVerified) is exempt — its email comes from the company IdP.
+        // Checked before the duplicate lookup so the answer says nothing about
+        // whether the address already has an account.
+        if (
+            environment.API_CLOUD_MODE &&
+            !options?.preVerified &&
+            isDisposableEmail(
+                String(email ?? '')
+                    .trim()
+                    .toLowerCase(),
+            )
+        ) {
+            this.logger.warn({
+                message: 'Refused sign up with a disposable email domain',
+                context: SignUpUseCase.name,
+                metadata: { domain: String(email).split('@').pop() },
+            });
+            throw new BadRequestException({
+                message: DISPOSABLE_EMAIL_MESSAGE,
+                error_key: DISPOSABLE_EMAIL_ERROR_KEY,
+            });
+        }
+
         try {
             const userExists = await this.checkIfUserAlreadyExists(email);
             if (userExists) {
-                throw new DuplicateRecordException('User already exists');
+                throw new DuplicateRecordException(
+                    'User already exists',
+                    'DUPLICATE_USER_EMAIL',
+                );
             }
 
+            // An invite-only instance creates accounts only through an
+            // invitation or the organization's SSO (which passes the
+            // organization). Its first account is the exception: someone has
+            // to create the organization the others are invited into.
+            if (
+                !organizationId &&
+                isInviteOnlyInstance() &&
+                (await this.usersService.count({})) > 0
+            ) {
+                throw new ForbiddenException({
+                    message:
+                        'Sign-up on this instance is by invitation only. Ask an admin of your organization for an invite.',
+                    error_key: ACCOUNT_ADMISSION_ERROR.INVITE_ONLY,
+                });
+            }
+
+            const emailProven =
+                !!options?.preVerified || !!options?.emailProven;
             const status =
-                options?.preVerified || !environment.API_CLOUD_MODE
+                emailProven || !environment.API_CLOUD_MODE
                     ? STATUS.ACTIVE
                     : STATUS.PENDING;
             const user: Omit<IUser, 'uuid'> = {
@@ -83,6 +151,7 @@ export class SignUpUseCase implements IUseCase {
                 password,
                 role: Role.CONTRIBUTOR,
                 status,
+                emailVerifiedAt: emailProven ? new Date() : null,
                 organization: {
                     name: generateRandomOrgName(name),
                 },
@@ -201,12 +270,10 @@ export class SignUpUseCase implements IUseCase {
         }
     }
 
-    private async checkIfUserAlreadyExists(email: string): Promise<boolean> {
-        const previousUser = await this.usersService.count({
-            email: email,
-        });
-
-        return !!previousUser;
+    private checkIfUserAlreadyExists(email: string): Promise<boolean> {
+        // An address that differs only in letter case is the account it
+        // already has. A failed lookup rejects and stops the sign-up.
+        return this.usersService.existsByEmailIgnoringCase(email);
     }
 
     private async checkIfOrganizationAlreadyExists(

@@ -1,3 +1,4 @@
+import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
 import { prRiskDescriptionKey } from '@libs/code-review/domain/risk/risk-configuration';
 import { LLM } from '@libs/llm/llm';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
@@ -129,6 +130,42 @@ it.each([
         expect(areaMaps.read).not.toHaveBeenCalled();
     },
 );
+
+it('uses the same label-inclusive metadata on Forgejo risk decisions and finish checks', async () => {
+    const snapshot = {
+        head: { sha: 'head-1' },
+        base: { sha: 'base' },
+        labels: ['maintenance'],
+        user: { login: 'alice' },
+    };
+    codeManagement.getPullRequest.mockImplementationOnce(async (input) => ({
+        ...snapshot,
+        labels: input.includeLabels ? snapshot.labels : undefined,
+    }));
+    const result = await stage.execute({
+        ...context({ riskAssessmentActive: true }, PlatformType.FORGEJO),
+        pullRequest: { ...context().pullRequest, base: { sha: 'base' } as any },
+        riskAssessment: {
+            status: 'assessed',
+            riskIdentified: true,
+            reason: 'Shared risk',
+            snapshot: {
+                organizationId: 'org-1',
+                repositoryId: 'repo-1',
+                prNumber: 42,
+                baseSha: 'base',
+                headSha: 'head-1',
+                assessmentKey: 'key',
+                descriptionKey: prRiskDescriptionKey({}),
+            },
+        },
+    });
+    expect(result.approvalDecision).toMatchObject({
+        kind: 'hold',
+        requiresHumanApproval: true,
+        reviewedMetadataKey: approvalPrMetadataKey(snapshot),
+    });
+});
 
 it('uses fixed approval conditions without legacy risk when the independent toggle is off', async () => {
     const result = await stage.execute(

@@ -1,5 +1,8 @@
-import { createCache } from 'cache-manager';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import { Test } from '@nestjs/testing';
+import { createCache, type Cache } from 'cache-manager';
 
+import { GlobalCacheModule } from './cache.module';
 import { cacheFootprint } from './cache.service';
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -35,6 +38,22 @@ describe('cacheFootprint', () => {
             expired: 0,
             valueMb: 0,
         });
+    });
+
+    // The app's cache is a Keyv 6 instance over a BoundedMemoryStore, which
+    // Keyv 6 wraps in a KeyvMemoryAdapter: the gauge must reach the Map.
+    it('reads the store GlobalCacheModule really builds', async () => {
+        const moduleRef = await Test.createTestingModule({
+            imports: [GlobalCacheModule],
+        }).compile();
+        const cache = moduleRef.get<Cache>(CACHE_MANAGER);
+        await cache.set('a', 'x'.repeat(1024 * 1024), 60_000);
+
+        const footprint = cacheFootprint(cache);
+        expect(footprint.entries).toBe(1);
+        expect(footprint.expired).toBe(0);
+        expect(footprint.valueMb).toBeGreaterThanOrEqual(1);
+        await moduleRef.close();
     });
 
     it('reports an unknown store instead of guessing', () => {

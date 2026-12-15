@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DataSource, EntitySchema } from 'typeorm';
+import { EntitySchema } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { EnqueueAstGraphUpdateOnMergedUseCase } from '@libs/code-review/application/use-cases/enqueue-ast-graph-update-on-merged.use-case';
 import { AstGraphBuildJobProcessor } from '@libs/code-review/workflow/ast-graph-build-job.processor';
@@ -21,7 +22,7 @@ import { AstNodeModel } from './schemas/astNode.model';
 import { AstGraphStatus, RepositoryModel } from './schemas/repository.model';
 
 const schema = `it_ast_state_${randomUUID().replace(/-/g, '')}`;
-const db = new DataSource({
+const db = new KodusDataSource({
     type: 'postgres',
     host: process.env.TEST_PG_HOST ?? 'localhost',
     port: Number(

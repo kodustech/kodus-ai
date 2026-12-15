@@ -10,6 +10,8 @@ reviewCadence:
     timeWindow: 15 # minutes
     pushesToTrigger: 3
 pullRequestApprovalActive: false
+humanReviewLabelEnabled: false
+humanReviewLabelName: kody-ready-for-human-review
 approvalPolicies: []
 riskAssessmentActive: false
 riskCriteria: []

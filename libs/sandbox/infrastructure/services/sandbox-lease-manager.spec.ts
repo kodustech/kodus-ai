@@ -273,6 +273,7 @@ describe('SandboxLeaseManager', () => {
         // (creator path — without cloneParams — uses null sandbox for initial CREATING→READY)
         expect(Sandbox.connect).toHaveBeenCalledWith('e2b-poll-sandbox', {
             apiKey: 'test-e2b-key',
+            timeoutMs: 300_000,
         });
 
         // Key invariant: createSandboxWithRepo NOT called without cloneParams
@@ -332,7 +333,8 @@ describe('SandboxLeaseManager', () => {
             apiKey: 'test-e2b-key',
         });
         expect(warn).toHaveBeenCalledTimes(1);
-        expect(warn.mock.calls[0][0].message).toBe(
+        expect(warn.mock.calls[0][0]).toHaveProperty(
+            'message',
             'SandboxLeaseManager: retired lease record of a killed sandbox was not deleted, idle-kill cron removes it sandboxId="stale" prKey="org:repo:graph:job-1"',
         );
     });
@@ -1503,6 +1505,7 @@ describe('SandboxLeaseManager', () => {
         // Joiner connects to the still-running sandbox
         expect(Sandbox.connect).toHaveBeenCalledWith('warm-sandbox', {
             apiKey: 'test-e2b-key',
+            timeoutMs: 300_000,
         });
     });
 
@@ -1825,6 +1828,7 @@ describe('SandboxLeaseManager', () => {
             const { sandbox } = await manager.acquire(prKey, 'conversation');
             expect(Sandbox.connect).toHaveBeenCalledWith('e2b-reused', {
                 apiKey: 'test-e2b-key',
+                timeoutMs: 300_000,
             });
             expect(sandbox.privilegesDropped).toBe(expected);
         },
@@ -2030,8 +2034,8 @@ describe('SandboxLeaseManager', () => {
             const { sandbox, leaseId } = await acquireCreated();
             const provided = await (sandboxProvider.createSandboxWithRepo.mock
                 .results[0].value as Promise<SandboxInstance>);
-            let first!: () => void;
-            let second!: () => void;
+            let first!: (value?: unknown) => void;
+            let second!: (value?: unknown) => void;
             (provided.run as jest.Mock)
                 .mockReturnValueOnce(new Promise<any>((r) => (first = r)))
                 .mockReturnValueOnce(new Promise<any>((r) => (second = r)));
@@ -2056,7 +2060,7 @@ describe('SandboxLeaseManager', () => {
             const { sandbox, leaseId } = await acquireCreated();
             const provided = await (sandboxProvider.createSandboxWithRepo.mock
                 .results[0].value as Promise<SandboxInstance>);
-            let finish!: () => void;
+            let finish!: (value?: unknown) => void;
             (provided.run as jest.Mock).mockReturnValueOnce(
                 new Promise<any>((r) => (finish = r)),
             );

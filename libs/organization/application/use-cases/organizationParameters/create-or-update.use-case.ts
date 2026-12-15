@@ -45,6 +45,7 @@ import { UltraReviewGate } from '@libs/ee/ultra-review/ultra-review-gate';
 import { ULTRA_MODELS_NOT_ENABLED_MESSAGE } from '@libs/ee/ultra-review/ultra-review-messages';
 import {
     BadRequestException,
+    ForbiddenException,
     HttpException,
     Inject,
     Injectable,
@@ -99,7 +100,7 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<OrganizationParametersEntity | boolean> {
         try {
-            const processedConfigValue = configValue;
+            let processedConfigValue = configValue;
             if (
                 organizationParametersKey ===
                 OrganizationParametersKey.BYOK_CONFIG
@@ -119,6 +120,18 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
                         organizationAndTeamData,
                     );
                 previousValue = existing?.configValue ?? null;
+            }
+
+            if (
+                organizationParametersKey ===
+                OrganizationParametersKey.AUTO_JOIN_CONFIG
+            ) {
+                this.assertAutoJoinDomainsAreTheRequesters(
+                    processedConfigValue,
+                    previousValue,
+                );
+                processedConfigValue =
+                    normalizeAutoJoinDomains(processedConfigValue);
             }
 
             const result =
@@ -167,6 +180,37 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
             throw new Error(
                 'Error creating or updating organization parameters',
                 { cause: error },
+            );
+        }
+    }
+
+    /**
+     * Auto-join offers this organization to everyone who signs up with one of
+     * its domains. Same rule as the web: a domain added now must be the
+     * requester's own email domain. Domains already saved stay (another admin
+     * may have added theirs).
+     */
+    private assertAutoJoinDomainsAreTheRequesters(
+        configValue: any,
+        previousValue: any,
+    ): void {
+        // System callers (no HTTP user) are trusted.
+        if (!this.request?.user) {
+            return;
+        }
+        const requesterDomain = String(this.request.user.email ?? '')
+            .split('@')[1]
+            ?.trim()
+            .toLowerCase();
+
+        const saved = new Set(normalizeDomains(previousValue?.domains));
+        const added = normalizeDomains(configValue?.domains).filter(
+            (d) => !saved.has(d),
+        );
+
+        if (added.some((d) => !requesterDomain || d !== requesterDomain)) {
+            throw new ForbiddenException(
+                'Auto-join can only be opened to your own email domain',
             );
         }
     }
@@ -862,3 +906,23 @@ const stripTrailingSlashes = (value: string): string => {
 
 const hostOf = (value?: string): string | undefined =>
     value && URL.canParse(value) ? new URL(value).host : undefined;
+
+function normalizeDomains(domains: unknown): string[] {
+    return Array.isArray(domains)
+        ? domains.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
+        : [];
+}
+
+/**
+ * Auto-join domains are stored the way they are matched: trimmed, lower
+ * case, without blanks or repeats.
+ */
+function normalizeAutoJoinDomains(configValue: any): any {
+    if (!Array.isArray(configValue?.domains)) {
+        return configValue;
+    }
+    return {
+        ...configValue,
+        domains: [...new Set(normalizeDomains(configValue.domains))],
+    };
+}

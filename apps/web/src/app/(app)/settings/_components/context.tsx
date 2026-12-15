@@ -7,7 +7,7 @@ import type {
 } from "@services/organizationParameters/fetch";
 import { PlatformConfigValue } from "@services/parameters/types";
 import { CustomMessageConfig } from "@services/pull-request-messages/types";
-import { FEATURE_FLAGS } from "src/core/config/feature-flags";
+import type { LayoutFeatureFlags } from "src/core/config/feature-flags";
 import { hasRoutingProvider } from "src/features/ee/byok/_components/routing/routing-state";
 
 import { useCodeReviewRouteParams } from "../_hooks";
@@ -119,14 +119,8 @@ export const DefaultCodeReviewConfigProvider = (
     </DefaultCodeReviewConfigContext.Provider>
 );
 
-const FeatureFlagsContext = createContext<
-    Partial<{
-        [K in keyof typeof FEATURE_FLAGS]: boolean | undefined;
-    }>
->(
-    {} as Partial<{
-        [K in keyof typeof FEATURE_FLAGS]: boolean | undefined;
-    }>,
+const FeatureFlagsContext = createContext<LayoutFeatureFlags>(
+    {} as LayoutFeatureFlags,
 );
 
 export const useFeatureFlags = () => {
@@ -135,9 +129,7 @@ export const useFeatureFlags = () => {
 
 export const FeatureFlagsProvider = (
     props: React.PropsWithChildren & {
-        featureFlags: Partial<{
-            [K in keyof typeof FEATURE_FLAGS]: boolean | undefined;
-        }>;
+        featureFlags: LayoutFeatureFlags;
     },
 ) => (
     <FeatureFlagsContext.Provider value={props.featureFlags}>

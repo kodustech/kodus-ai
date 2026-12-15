@@ -19,6 +19,7 @@ import { X } from "lucide-react";
 
 import type { RiskRuleRow } from "../_utils/risk-rules";
 import { FilePatternsField } from "../../general/_components/file-patterns-field";
+import { randomId } from "src/core/utils/random-id";
 
 export function CriterionDialog({
     criterion,
@@ -32,7 +33,7 @@ export function CriterionDialog({
     const [draft, setDraft] = useState<DefaultRiskCriterion>(
         () =>
             criterion ?? {
-                id: crypto.randomUUID(),
+                id: randomId(),
                 name: "",
                 enabled: true,
                 instructions: "",

@@ -84,6 +84,26 @@ describe('GithubService.getPullRequestFilesAtCommit', () => {
         ]);
     });
 
+    // #2872: a stacked PR whose lower branch was rewritten keeps the base it
+    // was reviewed against; the branch tip no longer leads to that diff.
+    it('compares from the base the review saw when it is given', async () => {
+        const compare = jest.fn().mockResolvedValue({ data: { files: [] } });
+        const { service } = makeService(compare);
+
+        await service.getPullRequestFilesAtCommit({
+            organizationAndTeamData: { organizationId: 'org-1', teamId: 't' },
+            repository: { id: '1', name: 'repo' },
+            prNumber: 7,
+            baseBranch: 'lower',
+            baseSha: 'reviewed-base',
+            headSha: 'old-head',
+        });
+
+        expect(compare).toHaveBeenCalledWith(
+            expect.objectContaining({ basehead: 'reviewed-base...old-head' }),
+        );
+    });
+
     // #2671 QA round 3: a mode-only change comes as `modified` with no patch
     // and no changed line; a diff withheld for size still counts its lines.
     it('sends an empty patch only for a file with no changed line', async () => {

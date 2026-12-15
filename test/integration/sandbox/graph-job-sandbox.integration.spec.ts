@@ -124,6 +124,8 @@ const repositoryId = randomUUID();
             indexer as never,
             repo as never,
             acquisitions,
+            // A build that saw no merge meanwhile queues nothing.
+            { enqueue: jest.fn() } as never,
         );
         return {
             prKey: `${organizationId}:${repositoryId}:graph:${jobId}`,

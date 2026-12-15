@@ -553,6 +553,81 @@ describe('McpTaskTracker.relate: what a found task links to', () => {
         expect(task.description).toContain('Export downloads a CSV');
     });
 
+    it('names the documents it did not read, whatever the tracker (#2724)', async () => {
+        const s = session({
+            call: (name, args) => {
+                if (name === 'get_issue') {
+                    return {
+                        id: 'KOD-23',
+                        title: 'Ticket import',
+                        description: 'Spec in the attached documents.',
+                        documents: [
+                            { id: 'doc-ok', title: 'Import spec' },
+                            { id: 'doc-down', title: 'Edge cases' },
+                            { id: 'doc-long', title: 'Field map' },
+                            { id: 'doc-4', title: 'QA notes' },
+                        ],
+                    };
+                }
+                if (name === 'get_document') {
+                    if (args.id === 'doc-down') {
+                        throw new Error('503');
+                    }
+                    return {
+                        id: args.id,
+                        content:
+                            args.id === 'doc-long'
+                                ? 'x'.repeat(6_001)
+                                : '- Import reads a CSV',
+                    };
+                }
+            },
+        });
+
+        const task = await found(s, 'KOD-23');
+
+        expect(task.description).toBe(
+            [
+                'Spec in the attached documents.',
+                '## Document: Import spec\n\n- Import reads a CSV',
+                `## Document: Field map\n\n${'x'.repeat(6_000)}… (cut)`,
+            ].join('\n\n'),
+        );
+        expect(task.unreadDocuments).toEqual([
+            'Edge cases (could not be read)',
+            'Field map (only read in part, cut at the size limit)',
+            'QA notes (over the 3-document limit)',
+        ]);
+    });
+
+    it('counts an empty document as read, not as one it could not read', async () => {
+        const s = session({
+            call: (name) => {
+                if (name === 'get_issue') {
+                    return {
+                        id: 'KOD-24',
+                        title: 'Ticket tags',
+                        description: 'Spec below.',
+                        documents: [{ id: 'doc-empty', title: 'Draft' }],
+                    };
+                }
+                if (name === 'get_document') {
+                    return { id: 'doc-empty', content: '   ' };
+                }
+            },
+        });
+
+        const task = await found(s, 'KOD-24');
+
+        expect(task.description).toBe('Spec below.');
+        expect(task.unreadDocuments).toBeUndefined();
+    });
+
+    it('names nothing when every document was read', async () => {
+        const task = await found(linear(), 'KOD-22');
+        expect(task.unreadDocuments).toBeUndefined();
+    });
+
     it('keeps the task as found when the parent cannot be read', async () => {
         const s = session({
             call: (name, args) =>

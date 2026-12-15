@@ -1,5 +1,6 @@
 import { KodusConfigFile } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
+import { TreeItem } from '@libs/core/infrastructure/config/types/general/tree.type';
 import {
     IKodyRule,
     KodyRulesType,
@@ -25,6 +26,12 @@ export interface IKodyRuleFileMeta {
     ruleType: KodyRulesType; // MEMORY or STANDARD based on subdirectory
     ruleFilePath: string; // Full path in centralized repo, e.g., "org-a/.kody-rules/memories/logging.yml"
     path: string; // Canonical centralized source path for DB tracking, e.g., "org-a/.kody-rules/memories/logging.yml"
+}
+
+/** One read of the config repository: its files, and the folder names that resolve to repositories. */
+export interface ICentralizedRepositoryTree {
+    files: TreeItem[];
+    resolvedRepoIds: Map<string, string>;
 }
 
 export interface ICentralizedConfigService {
@@ -57,7 +64,15 @@ export interface ICentralizedConfigService {
     discoverConfigFiles(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
+        /** A read already made; the repository is read when absent. */
+        tree?: ICentralizedRepositoryTree;
     }): Promise<IConfigFileMeta[]>;
+
+    /** Reads the config repository's tree once, for every discovery of a sync. */
+    readRepositoryTree(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+    ): Promise<ICentralizedRepositoryTree>;
 
     /**
      * Fetches a specific config file from the repository
@@ -108,6 +123,8 @@ export interface ICentralizedConfigService {
     discoverKodyRulesFiles(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
+        /** A read already made; the repository is read when absent. */
+        tree?: ICentralizedRepositoryTree;
     }): Promise<IKodyRuleFileMeta[]>;
 
     /**
@@ -152,6 +169,12 @@ export interface ICentralizedConfigService {
          * than an unreadable repository.
          */
         configFiles?: IConfigFileMeta[];
+        /**
+         * Files the read that found `ruleFiles` returned. Any file proves the
+         * read worked, also in a connection's own config, which holds no root
+         * `kodus-config.yml`.
+         */
+        repositoryFileCount?: number;
         actor: {
             organizationId: string;
             source: string;

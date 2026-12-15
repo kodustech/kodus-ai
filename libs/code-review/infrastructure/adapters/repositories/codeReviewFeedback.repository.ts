@@ -160,6 +160,18 @@ export class CodeReviewFeedbackRepository implements ICodeReviewFeedbackReposito
         }
     }
 
+    async findReactionCounts(organizationId: string, suggestionIds: string[]) {
+        if (!suggestionIds.length) return [];
+        return this.codeReviewFeedbackModel
+            .find(
+                { organizationId, suggestionId: { $in: suggestionIds } },
+                { _id: 0, suggestionId: 1, reactions: 1 },
+            )
+            .maxTimeMS(15000)
+            .lean<Pick<ICollectedReaction, 'suggestionId' | 'reactions'>[]>()
+            .exec();
+    }
+
     async find(
         filter?: Partial<ICodeReviewFeedback>,
     ): Promise<CodeReviewFeedbackEntity[]> {

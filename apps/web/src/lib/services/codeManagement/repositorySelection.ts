@@ -38,10 +38,16 @@ export type RepositorySelectionPreview = {
 /** Server components: reads through the authorized server-side path. */
 export const getRepositorySelection = async (
     teamId: string,
+    connectionId?: string,
 ): Promise<RepositorySelection> => {
     const response = await authorizedFetch<RepositorySelection>(
         CODE_MANAGEMENT_API_PATHS.REPOSITORY_SELECTION,
-        { params: { teamId } },
+        {
+            params: {
+                teamId,
+                ...(connectionId ? { connectionId } : {}),
+            },
+        },
     );
 
     return (
@@ -57,27 +63,39 @@ export const getRepositorySelection = async (
 // wraps as `{ data, statusCode, type }`; callers want `data`.
 export const fetchRepositorySelection = async (
     teamId: string,
+    connectionId?: string,
 ): Promise<RepositorySelection> => {
     const { data } = await axiosAuthorized.fetcher<{
         data: RepositorySelection;
-    }>(CODE_MANAGEMENT_API_PATHS.REPOSITORY_SELECTION, { params: { teamId } });
+    }>(CODE_MANAGEMENT_API_PATHS.REPOSITORY_SELECTION, {
+        params: {
+            teamId,
+            ...(connectionId ? { connectionId } : {}),
+        },
+    });
     return data;
 };
 
 export const previewRepositorySelection = async (
     teamId: string,
     includeForksAndMirrors: boolean,
+    connectionId?: string,
 ): Promise<RepositorySelectionPreview> => {
     const { data } = await axiosAuthorized.fetcher<{
         data: RepositorySelectionPreview;
     }>(CODE_MANAGEMENT_API_PATHS.REPOSITORY_SELECTION_PREVIEW, {
-        params: { teamId, includeForksAndMirrors },
+        params: {
+            teamId,
+            includeForksAndMirrors,
+            ...(connectionId ? { connectionId } : {}),
+        },
     });
     return data;
 };
 
 export const setRepositorySelection = (params: {
     teamId: string;
+    connectionId?: string;
     mode: RepositorySelectionMode;
     includeForksAndMirrors?: boolean;
 }) =>

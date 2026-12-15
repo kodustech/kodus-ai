@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { Card } from "@components/ui/card";
 
+import type { ExplorerCustomAgentOption } from "../../_services/analytics/review/explorer-fetch";
 import type { ExplorerSearchParams } from "../page";
 
 // Keep in sync with LabelType in
@@ -27,6 +28,7 @@ const CATEGORIES = [
     "business_logic",
     "deterministic",
     "repo_instruction",
+    "custom_agent",
 ];
 
 const SEVERITIES = ["critical", "high", "medium", "low"];
@@ -43,8 +45,10 @@ const selectClassName =
 
 export const ExplorerFilters = ({
     params,
+    customAgents = [],
 }: {
     params: ExplorerSearchParams;
+    customAgents?: ExplorerCustomAgentOption[];
 }) => {
     const router = useRouter();
 
@@ -91,6 +95,38 @@ export const ExplorerFilters = ({
                     </option>
                 ))}
             </select>
+
+            {/* Shown when the window has custom-agent suggestions, or an
+                agent arrived via the URL (a drill from the Cockpit). */}
+            {(customAgents.length > 0 || params.customAgentId) && (
+                <select
+                    className={selectClassName}
+                    value={params.customAgentId ?? ""}
+                    onChange={(e) => {
+                        const agentId = e.target.value || undefined;
+                        apply({
+                            customAgentId: agentId,
+                            customAgentName: customAgents.find(
+                                (a) => a.agentId === agentId,
+                            )?.agentName,
+                        });
+                    }}>
+                    <option value="">Agent: all</option>
+                    {params.customAgentId &&
+                        !customAgents.some(
+                            (a) => a.agentId === params.customAgentId,
+                        ) && (
+                            <option value={params.customAgentId}>
+                                {params.customAgentName ?? params.customAgentId}
+                            </option>
+                        )}
+                    {customAgents.map((a) => (
+                        <option key={a.agentId} value={a.agentId}>
+                            {a.agentName}
+                        </option>
+                    ))}
+                </select>
+            )}
 
             <select
                 className={selectClassName}
@@ -141,7 +177,8 @@ export const ExplorerFilters = ({
                 params.implementationStatus ||
                 params.repository ||
                 params.search ||
-                params.ruleId) && (
+                params.ruleId ||
+                params.customAgentId) && (
                 <button
                     type="button"
                     onClick={() => router.push("/review-suggestions")}

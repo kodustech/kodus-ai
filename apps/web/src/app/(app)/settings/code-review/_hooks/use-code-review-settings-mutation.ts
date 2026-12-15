@@ -40,6 +40,7 @@ type SavePreparationResult = {
 };
 
 type SaveOptions = {
+    canApplySavedValues?: () => boolean;
     prepare?: (
         formData: CodeReviewFormType,
     ) => Promise<SavePreparationResult> | SavePreparationResult;
@@ -174,7 +175,8 @@ export const useCodeReviewSettingsMutation = (params: {
             Object.keys(changedConfig).length === 0 &&
             inheritFields.length === 0
         ) {
-            form.reset(savedFormData);
+            if (options?.canApplySavedValues?.() !== false)
+                form.reset(savedFormData);
             invalidateRelatedQueries();
             return {};
         }
@@ -236,12 +238,14 @@ export const useCodeReviewSettingsMutation = (params: {
         const awaitConfigRefetch = expectedRevisions !== undefined;
 
         if (isCentralizedPrResponse(result)) {
-            form.reset(savedFormData);
+            if (options?.canApplySavedValues?.() !== false)
+                form.reset(savedFormData);
             await invalidateRelatedQueries(awaitConfigRefetch);
             return { centralizedPr: result };
         }
 
-        form.reset(savedFormData);
+        if (options?.canApplySavedValues?.() !== false)
+            form.reset(savedFormData);
         await invalidateRelatedQueries(awaitConfigRefetch);
 
         return {};

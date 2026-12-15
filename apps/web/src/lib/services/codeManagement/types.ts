@@ -78,6 +78,8 @@ export type RepositoryUploadResult = {
     success: number;
     failed: number;
     errors: string[];
+    /** The API's reasons for refusing a chunk; retrying cannot change them. */
+    refusals: string[];
 };
 
 export const AZURE_REPOS_API_PATHS = {} as const;

@@ -63,13 +63,14 @@ export class UserDatabaseRepository implements IUserRepository {
 
         const findOptions: FindManyOptions<UserModel> = {
             where: whereCondition,
-            relations: [
-                'organization',
-                'teamMember',
-                'teamMember.organization',
-                'teamMember.team',
-                'permissions',
-            ],
+            relations: {
+                organization: true,
+                teamMember: {
+                    organization: true,
+                    team: true,
+                },
+                permissions: true,
+            },
         };
 
         const userModel = await this.userRepository.find(findOptions);
@@ -114,13 +115,14 @@ export class UserDatabaseRepository implements IUserRepository {
 
         const findOneOptions: FindOneOptions<UserModel> = {
             where: whereCondition,
-            relations: [
-                'organization',
-                'teamMember',
-                'teamMember.organization',
-                'teamMember.team',
-                'permissions',
-            ],
+            relations: {
+                organization: true,
+                teamMember: {
+                    organization: true,
+                    team: true,
+                },
+                permissions: true,
+            },
         };
 
         const userSelected = await this.userRepository.findOne(findOneOptions);
@@ -136,9 +138,13 @@ export class UserDatabaseRepository implements IUserRepository {
         emails: string[],
         organizationId: string,
     ): Promise<UserEntity[]> {
+        // Letter case does not make another address: "Bob@x" is the
+        // account "bob@x" already has.
         const queryBuilder = this.userRepository.createQueryBuilder('user');
         queryBuilder
-            .where('user.email IN (:...emails)', { emails })
+            .where('LOWER(user.email) IN (:...emails)', {
+                emails: emails.map((email) => email.toLowerCase()),
+            })
             .andWhere('user.organization.uuid != :organizationId', {
                 organizationId,
             });
@@ -160,7 +166,11 @@ export class UserDatabaseRepository implements IUserRepository {
                         ? (filter.teamMember as any)
                         : undefined,
                 },
-                relations: ['organization', 'profile', 'permissions'],
+                relations: {
+                    organization: true,
+                    profile: true,
+                    permissions: true,
+                },
             };
 
             if (organization) {
@@ -205,12 +215,12 @@ export class UserDatabaseRepository implements IUserRepository {
                 .getOne();
 
             // Only when the exact lookup misses, fall back to a case-insensitive
-            // match: historical rows were stored with mixed case and there is no
-            // case-folding index, so a user typing a different case (or an OAuth
-            // provider returning one) would otherwise miss their account — and
-            // OAuth would then sign them up a second, empty one. This scans, but
-            // runs only on a genuine case drift, never on the hot path. Oldest
-            // row wins so the result is deterministic if variants coexist.
+            // match: historical rows were stored with mixed case, so a user
+            // typing a different case (or an OAuth provider returning one)
+            // would otherwise miss their account — and OAuth would then sign
+            // them up a second, empty one. Sign-up runs this for every new
+            // address; IDX_users_email_lower serves it. Oldest row wins so the
+            // result is deterministic if variants coexist.
             if (!userSelected) {
                 userSelected = await this.userRepository
                     .createQueryBuilder('users')
@@ -233,6 +243,35 @@ export class UserDatabaseRepository implements IUserRepository {
         } catch (error) {
             console.log(error);
         }
+    }
+
+    async existsByEmailIgnoringCase(email: string): Promise<boolean> {
+        // No try/catch: a failed lookup must stop sign-up, not let it create
+        // a second account. The exact match uses IDX_users_email, the
+        // case-folded one IDX_users_email_lower.
+        return this.userRepository
+            .createQueryBuilder('users')
+            .where('users.email = :email', { email })
+            .orWhere('LOWER(users.email) = LOWER(:email)', { email })
+            .getExists();
+    }
+
+    async findInOrganizationByEmailsIgnoringCase(
+        emails: string[],
+        organizationId: string,
+    ): Promise<UserEntity[]> {
+        if (emails.length === 0) return [];
+        const users = await this.userRepository
+            .createQueryBuilder('users')
+            .where('users.organization_id = :organizationId', {
+                organizationId,
+            })
+            .andWhere('LOWER(users.email) IN (:...emails)', {
+                emails: emails.map((email) => email.toLowerCase()),
+            })
+            .orderBy('users.createdAt', 'ASC')
+            .getMany();
+        return users.map((user) => mapSimpleModelToEntity(user, UserEntity));
     }
 
     async getCryptedPassword(email: string): Promise<string | undefined> {
@@ -270,7 +309,9 @@ export class UserDatabaseRepository implements IUserRepository {
                 where: {
                     uuid: user.identifiers[0].uuid,
                 },
-                relations: ['organization'],
+                relations: {
+                    organization: true,
+                },
             };
 
             const insertedUser =
@@ -326,25 +367,19 @@ export class UserDatabaseRepository implements IUserRepository {
                 `DELETE FROM profile_configs WHERE profile_id IN (SELECT uuid FROM profiles WHERE user_id = $1)`,
                 [uuid],
             );
-            await manager.query(
-                `DELETE FROM permissions WHERE user_id = $1`,
-                [uuid],
-            );
-            await manager.query(
-                `DELETE FROM profiles WHERE user_id = $1`,
-                [uuid],
-            );
-            await manager.query(
-                `DELETE FROM auth WHERE "userUuid" = $1`,
-                [uuid],
-            );
-            await manager.query(
-                `DELETE FROM team_member WHERE user_id = $1`,
-                [uuid],
-            );
-            await manager.query(`DELETE FROM users WHERE uuid = $1`, [
+            await manager.query(`DELETE FROM permissions WHERE user_id = $1`, [
                 uuid,
             ]);
+            await manager.query(`DELETE FROM profiles WHERE user_id = $1`, [
+                uuid,
+            ]);
+            await manager.query(`DELETE FROM auth WHERE "userUuid" = $1`, [
+                uuid,
+            ]);
+            await manager.query(`DELETE FROM team_member WHERE user_id = $1`, [
+                uuid,
+            ]);
+            await manager.query(`DELETE FROM users WHERE uuid = $1`, [uuid]);
         });
     }
 

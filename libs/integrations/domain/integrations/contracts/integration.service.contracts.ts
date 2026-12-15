@@ -8,6 +8,12 @@ export type ConnectionRepositoryHint = {
     id?: string | number;
     name?: string;
     fullName?: string;
+    /**
+     * The full name was built from the caller's `owner` and `name`, not
+     * sent by the caller: a listing that does not carry it may still be the
+     * repository under a renamed owner, so its name alone is tried.
+     */
+    fullNameFromOwner?: boolean;
 };
 
 export type ResolvedConnection = {

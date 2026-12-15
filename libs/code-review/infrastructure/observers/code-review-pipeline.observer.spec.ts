@@ -770,6 +770,35 @@ describe('CodeReviewPipelineObserver', () => {
         );
     });
 
+    // A Kody Rules retry reuses only an execution whose comment stages
+    // stored their findings (#2412).
+    it.each([
+        ['CreatePrLevelCommentsStage', 'prLevelSuggestionsSaved', true, true],
+        ['CreateFileCommentsStage', 'fileSuggestionsSaved', false, false],
+        ['CreateFileCommentsStage', 'fileSuggestionsSaved', undefined, false],
+    ])(
+        'records on the %s log whether it stored the findings (%s: %s)',
+        async (stageName, field, value, expected) => {
+            const ctx = {
+                ...context,
+                [field]: value,
+            } as CodeReviewPipelineContext;
+            await observer.onStageStart(stageName, ctx, observersContext);
+            await observer.onStageFinish(stageName, ctx, observersContext);
+
+            expect(
+                mockAutomationExecutionService.updateStageLog,
+            ).toHaveBeenCalledWith(
+                'stage-log-uuid',
+                expect.objectContaining({
+                    metadata: expect.objectContaining({
+                        suggestionsSaved: expected,
+                    }),
+                }),
+            );
+        },
+    );
+
     // With the pipeline end, it measures how long the checkout stays held
     // after its last read (#2628).
     it("records the sandbox's use on the AgentReviewStage log", async () => {

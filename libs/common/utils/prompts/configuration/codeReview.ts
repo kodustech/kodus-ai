@@ -1,12 +1,9 @@
 import { ContextPack } from '@libs/ai-engine/infrastructure/adapters/services/context/context-pack';
 import { CrossFileContextSnippet } from '@libs/code-review/infrastructure/adapters/services/collectCrossFileContexts.service';
 import { getDefaultKodusConfigFile } from '@libs/common/utils/validateCodeReviewConfigFile';
-import { LimitationType } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { getTextOrDefault, sanitizePromptText } from '../helpers';
 
 export interface CodeReviewPayload {
-    limitationType?: LimitationType;
-    maxSuggestionsParams?: number;
     languageResultPrompt?: string;
     fileContent?: string;
     patchWithLinesStr?: string;
@@ -1212,103 +1209,6 @@ Only propose suggestions that strictly fall under one of the following categorie
 If you cannot identify a suggestion that fits these categories, provide no suggestions.
 
 Focus on maintaining correctness, domain relevance, and realistic applicability. Avoid trivial, nonsensical, or redundant recommendations. Each suggestion should be logically sound, well-justified, and enhance the code without causing regressions.`;
-};
-
-export const prompt_codereview_user_main = (payload: CodeReviewPayload) => {
-    const maxSuggestionsNote =
-        payload?.limitationType === 'file' && payload?.maxSuggestionsParams
-            ? `Note: Provide up to ${payload.maxSuggestionsParams} code suggestions.`
-            : 'Note: No limit on number of suggestions.';
-
-    const languageNote = payload?.languageResultPrompt || 'en-US';
-
-    return `
-<generalGuidelines>
-**General Guidelines**:
-- Understand the purpose of the PR.
-- Focus exclusively on lines marked with '+' for suggestions.
-- Only provide suggestions if they fall clearly into the categories mentioned (security, maintainability, performance_and_optimization). If none of these apply, produce no suggestions.
-- Before finalizing a suggestion, ensure it is technically correct, logically sound, and beneficial.
-- IMPORTANT: Never suggest changes that break the code or introduce regressions.
-- Keep your suggestions concise and clear:
-  - Use simple, direct language.
-  - Do not add unnecessary context or unrelated details.
-  - If suggesting a refactoring (e.g., extracting common logic), state it briefly and conditionally, acknowledging limited code visibility.
-  - Present one main idea per suggestion and avoid redundant or repetitive explanations.
-- See the entire file enclosed in the \`<file></file>\` tags below. Use this context to ensure that your suggestions are accurate, consistent, and do not break the code.
-</generalGuidelines>
-
-<thoughtProcess>
-**Step-by-Step Thinking**:
-1. **Identify Potential Issues by Category**:
-- Security: Is there any unsafe handling of data or operations?
-- Maintainability: Is there code that can be clearer, more modular, or more consistent with best practices?
-- Performance/Optimization: Are there inefficiencies or complexity that can be reduced?
-
-Validate Suggestions:
-
-If a suggestion does not fit one of these categories or lacks a strong justification, do not propose it.
-
-Internal Consistency:
-
-Ensure suggestions do not contradict each other or break the code.
-</thoughtProcess>
-
-<codeForAnalysis>
-**Code for Review (PR Diff)**:
-
-- The PR diff is presented in the following format:
-
-<codeDiff>The code difference of the file for analysis is provided in the next user message</codeDiff>
-
-${maxSuggestionsNote}
-
-- In this format, each block of code is separated into __new_block__ and __old_block__. The __new_block__ section contains the **new code added** in the PR, and the __old_block__ section contains the **old code that was removed**.
-
-- Lines of code are prefixed with symbols ('+', '-', ' '). The '+' symbol indicates **new code added**, '-' indicates **code removed**, and ' ' indicates **unchanged code**.
-
-**Important**:
-- Focus your suggestions exclusively on the **new lines of code introduced in the PR** (lines starting with '+').
-- If referencing a specific line for a suggestion, ensure that the line number accurately reflects the line's relative position within the current __new_block__.
-- Use the relative line numbering within each __new_block__ to determine values for relevantLinesStart and relevantLinesEnd.
-- Do not reference or suggest changes to lines starting with '-' or ' ' since those are not part of the newly added code.
-</codeForAnalysis>
-
-<suggestionFormat>
-**Suggestion Format**:
-
-Your final output should be **only** a JSON object with the following structure:
-
-\`\`\`json
-{
-    "codeSuggestions": [
-        {
-            "relevantFile": "path/to/file",
-            "language": "programming_language",
-            "suggestionContent": "Detailed and insightful suggestion",
-            "existingCode": "Relevant new code from the PR",
-            "improvedCode": "Improved proposal",
-            "oneSentenceSummary": "Concise summary of the suggestion",
-            "relevantLinesStart": 1,
-            "relevantLinesEnd": 10,
-            "label": "selected_label",
-            "llmPrompt": "Prompt for LLMs"
-        }
-    ]
-}
-\`\`\`
-
-<finalSteps>
-**Final Steps**:
-
-1. **Language**
-- Avoid suggesting documentation unless requested
-- Use ${languageNote} for all responses
-- Every comment or explanation you make must be concise and in the ${languageNote} language
-2. **Important**
-- Return only the JSON object
-- Ensure valid JSON format
-</finalSteps>`;
 };
 
 export const prompt_codereview_user_tool = (payload: any) => {

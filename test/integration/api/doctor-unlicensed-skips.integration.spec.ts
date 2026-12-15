@@ -12,6 +12,7 @@
 require('dotenv').config();
 
 import { DataSource, QueryRunner } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import {
     UNLICENSED_SKIPS_SQL,
@@ -39,7 +40,7 @@ const OTHER_TEAM = 'another-team';
 const NOT_LICENSED = 'User Not Licensed — Assign seat to user';
 
 function makeDataSource(): DataSource {
-    return new DataSource({
+    return new KodusDataSource({
         type: 'postgres',
         host: PG_HOST,
         port: PG_PORT,

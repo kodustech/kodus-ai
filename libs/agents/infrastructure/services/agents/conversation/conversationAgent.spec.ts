@@ -24,11 +24,14 @@ jest.mock('@libs/llm/model-invocation', () => ({
 // `propagateAttributes` only sets OTel context, so there is nothing to assert
 // on without intercepting it here.
 const propagated: { params: any[] } = { params: [] };
+const rootUpdates: { name: string; arg: any }[] = [];
 jest.mock('@langfuse/tracing', () => ({
     propagateAttributes: (params: any, fn: () => unknown) => {
         propagated.params.push(params);
         return fn();
     },
+    startActiveObservation: (name: string, cb: (o: any) => unknown) =>
+        cb({ update: (arg: any) => rootUpdates.push({ name, arg }) }),
 }));
 
 import { setLlmObservability } from '@libs/llm/llm-observability';
@@ -257,11 +260,22 @@ describe('ConversationAgentProvider (harness wiring)', () => {
         process.env.LANGFUSE_PUBLIC_KEY = 'pk-test';
         process.env.LANGFUSE_SECRET_KEY = 'sk-test';
         propagated.params = [];
+        rootUpdates.length = 0;
         modelRef.model = makeModel('answer');
         const { provider } = build();
 
         await provider.execute('hi', ctx);
 
+        // Langfuse v4 reads the trace input from the root observation: the
+        // developer's raw message, not the assembled context block.
+        expect(rootUpdates[0]).toEqual({
+            name: 'conversationAgent',
+            arg: { input: 'hi' },
+        });
+        expect(rootUpdates[1]).toEqual({
+            name: 'conversationAgent',
+            arg: { output: 'answer' },
+        });
         expect(propagated.params).toHaveLength(1);
         expect(propagated.params[0]).toMatchObject({
             traceName: 'conversationAgent',

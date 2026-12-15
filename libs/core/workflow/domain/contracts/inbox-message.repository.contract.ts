@@ -82,6 +82,12 @@ export interface IInboxMessageRepository {
      */
     releaseAllByInstance(lockedBy: string): Promise<number>;
     deleteProcessedOlderThan(date: Date): Promise<number>;
+    /**
+     * Deletes messages that never reached PROCESSED, last touched and last
+     * due before `date`. Nothing claims them again by then, and while they
+     * stay the job they point to can never be deleted.
+     */
+    deleteUnprocessedOlderThan(date: Date): Promise<number>;
     getHealthStats(): Promise<InboxHealthStats>;
 }
 

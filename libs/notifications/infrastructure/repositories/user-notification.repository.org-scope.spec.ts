@@ -42,7 +42,7 @@ describe('UserNotificationRepository.findByUser — one tenant at a time', () =>
             delivery: { organization: { uuid: 'org-a' } },
         });
         // The relation has to be joined for the nested filter to apply.
-        expect(args.relations).toContain('delivery.organization');
+        expect(args.relations).toEqual({ delivery: { organization: true } });
     });
 
     it('returns nothing when no organization is given, rather than everything', async () => {

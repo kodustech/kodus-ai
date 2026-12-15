@@ -14,11 +14,11 @@ import {
     SheetHeader,
     SheetTitle,
 } from "@components/ui/sheet";
-import { ExternalLink } from "lucide-react";
 // Shared with the PR-list count link — one deep-link contract, not two.
 // Imported from the module, not the barrel: the barrel also drags the
 // PR-list fetch/hooks layer into this cockpit chunk for one pure function.
 import { buildReviewDeepLinkUrl } from "@services/pull-requests/utils";
+import { ExternalLink } from "lucide-react";
 
 import type { SuggestionsExplorerItem } from "../../_services/analytics/review/explorer-fetch";
 import { columns } from "./columns";
@@ -71,6 +71,11 @@ export const SuggestionsTable = ({
                                     {selected.category && (
                                         <span className="bg-card-lv3 text-text-secondary rounded-full px-2.5 py-0.5 text-[11px] font-semibold">
                                             {selected.category}
+                                        </span>
+                                    )}
+                                    {selected.customAgentName && (
+                                        <span className="bg-card-lv3 text-text-secondary rounded-full px-2.5 py-0.5 text-[11px] font-semibold">
+                                            agent: {selected.customAgentName}
                                         </span>
                                     )}
                                     <span className="text-text-tertiary text-[11px] font-semibold">
@@ -132,10 +137,17 @@ export const SuggestionsTable = ({
                                             href={buildReviewDeepLinkUrl(
                                                 selected.repositoryId,
                                                 selected.prNumber,
-                                                {
-                                                    id: selected.suggestionId,
-                                                    filePath: selected.filePath,
-                                                },
+                                                // A single-comment finding has no card of
+                                                // its own: open the comment that carries it.
+                                                selected.singleCommentId
+                                                    ? {
+                                                          id: selected.singleCommentId,
+                                                      }
+                                                    : {
+                                                          id: selected.suggestionId,
+                                                          filePath:
+                                                              selected.filePath,
+                                                      },
                                             )}>
                                             Open in PR review
                                         </Link>

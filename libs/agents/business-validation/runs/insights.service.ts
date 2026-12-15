@@ -73,7 +73,7 @@ export class BusinessLogicInsightsService {
                 organizationId,
                 { from: range.startDate, to: range.endDate },
                 scope,
-                { verdictsOnly: true },
+                { verdictsOnly: true, standing: true },
             ),
             this.runs.latestPerPullRequest(
                 organizationId,
@@ -82,7 +82,7 @@ export class BusinessLogicInsightsService {
                     to: new Date(range.startDate.getTime() - 1),
                 },
                 scope,
-                { verdictsOnly: true },
+                { verdictsOnly: true, standing: true },
             ),
         ]);
         const summary = summarizeIntent(current);
@@ -115,7 +115,7 @@ export class BusinessLogicInsightsService {
                 repositoryIds: range.repositoryIds,
                 repositoryName: range.repositoryName,
             },
-            { verdictsOnly: true },
+            { verdictsOnly: true, standing: true },
         );
         return pullRequestsIn(runs, bucket);
     }

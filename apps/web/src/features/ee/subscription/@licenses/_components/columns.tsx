@@ -24,6 +24,8 @@ export type LicenseTableRow = {
     id: string | number;
     name: string;
     licenseStatus: "active" | "inactive";
+    /** A seat holder the git member list does not include. */
+    notInMemberList?: boolean;
     removedFromGit?: boolean;
     isBot?: boolean;
 };

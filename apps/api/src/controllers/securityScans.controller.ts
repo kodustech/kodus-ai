@@ -103,6 +103,14 @@ export class StartSecurityScanDto {
     @IsOptional()
     @IsString()
     modelId?: string;
+
+    @ApiPropertyOptional({
+        description:
+            'Review NestJS RabbitMQ contracts in configured linked repositories.',
+    })
+    @IsOptional()
+    @IsBoolean()
+    includeLinkedRepositories?: boolean;
 }
 
 export class SaveSecurityScanScheduleDto {
@@ -147,6 +155,14 @@ export class SaveSecurityScanScheduleDto {
     @IsOptional()
     @IsString()
     modelId?: string;
+
+    @ApiPropertyOptional({
+        description:
+            'Review NestJS RabbitMQ contracts in configured linked repositories.',
+    })
+    @IsOptional()
+    @IsBoolean()
+    includeLinkedRepositories?: boolean;
 
     @ApiPropertyOptional({
         description:
@@ -234,6 +250,14 @@ export class SecurityScansController {
         });
     }
 
+    private issueRepositories() {
+        return this.authorizationService.getRepositoryScope({
+            user: this.request.user,
+            action: Action.Read,
+            resource: ResourceType.Issues,
+        });
+    }
+
     @Post()
     @ApiOperation({
         summary: 'Start a security scan',
@@ -268,6 +292,7 @@ export class SecurityScansController {
             },
             mode: body.mode,
             modelId: body.modelId,
+            includeLinkedRepositories: body.includeLinkedRepositories,
         });
     }
 
@@ -287,6 +312,7 @@ export class SecurityScansController {
             await this.organizationId(),
             (await this.visibleRepositories()) ?? undefined,
             Number.isInteger(asked) && asked > 0 ? asked : undefined,
+            await this.issueRepositories(),
         );
     }
 
@@ -336,6 +362,7 @@ export class SecurityScansController {
             },
             mode: body.mode,
             modelId: body.modelId,
+            includeLinkedRepositories: body.includeLinkedRepositories,
             enabled: body.enabled,
             requestedBy: {
                 userId: this.request.user?.uuid,
@@ -421,10 +448,13 @@ export class SecurityScansController {
             id,
             writeRepos ?? undefined,
         );
-        return this.cancelSecurityScan.execute({
+        const cancelled = await this.cancelSecurityScan.execute({
             organizationId,
             scanId: id,
         });
+        // A mutation response must not reveal joint evidence under a write grant.
+        const { contractReport: _contractReport, ...record } = cancelled;
+        return record;
     }
 
     @Get(':id')
@@ -440,6 +470,7 @@ export class SecurityScansController {
             await this.organizationId(),
             id,
             (await this.visibleRepositories()) ?? undefined,
+            await this.issueRepositories(),
         );
     }
 }

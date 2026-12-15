@@ -1,0 +1,141 @@
+import { XMLParser } from 'fast-xml-parser';
+
+import { errorSignature } from './error-signature';
+import { type SpecResult, specResultOf, type TestAttempt, type TestResult } from './types';
+
+// JUnit XML as Cypress (mocha-junit-reporter) and Playwright write it. The
+// engine parses it on the host and stores JSON, never the XML (section 7).
+
+const ARRAYS = new Set(['testsuite', 'testcase', 'failure', 'error', 'skipped', 'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError']);
+const MAX_ERROR_CHARS = 4000;
+
+const parser = new XMLParser({
+    ignoreAttributes: false,
+    attributeNamePrefix: '@_',
+    textNodeName: '#text',
+    parseAttributeValue: false,
+    parseTagValue: false,
+    processEntities: true,
+    isArray: (name) => ARRAYS.has(name),
+});
+
+type Node = Record<string, unknown>;
+const asNodes = (v: unknown): Node[] => (Array.isArray(v) ? v.filter((x): x is Node => !!x && typeof x === 'object') : []);
+const attr = (n: Node, name: string): string | undefined => (typeof n[`@_${name}`] === 'string' ? (n[`@_${name}`] as string) : undefined);
+const ms = (n: Node): number => {
+    const t = Number(attr(n, 'time'));
+    return Number.isFinite(t) && t > 0 ? Math.round(t * 1000) : 0;
+};
+
+/** The failure element's error: its message, else its text. Elements may be strings, empty or nodes. */
+function errorOf(el: unknown): string {
+    if (typeof el === 'string') return el.slice(0, MAX_ERROR_CHARS);
+    if (!el || typeof el !== 'object') return '';
+    const n = el as Node;
+    const message = attr(n, 'message');
+    const text = typeof n['#text'] === 'string' ? (n['#text'] as string).trim() : '';
+    return (message || text).slice(0, MAX_ERROR_CHARS);
+}
+
+function attemptsOf(c: Node): { attempts: TestAttempt[]; status: TestResult['status'] } {
+    const failed = (key: string) => (Array.isArray(c[key]) ? (c[key] as unknown[]) : []);
+    const time = ms(c);
+    const failures = [...failed('failure'), ...failed('error')];
+    const reruns = [...failed('rerunFailure'), ...failed('rerunError')];
+    const flaky = [...failed('flakyFailure'), ...failed('flakyError')];
+    if (failures.length > 0) {
+        const attempts: TestAttempt[] = [...failures, ...reruns].map((e) => ({ status: 'failed', ms: time, error: errorOf(e) }));
+        return { attempts, status: 'failed' };
+    }
+    if (Array.isArray(c.skipped)) return { attempts: [{ status: 'skipped', ms: time }], status: 'skipped' };
+    const attempts: TestAttempt[] = [...flaky.map((e): TestAttempt => ({ status: 'failed', ms: 0, error: errorOf(e) })), { status: 'passed', ms: time }];
+    return { attempts, status: 'passed' };
+}
+
+/**
+ * The spec file a test belongs to: its own `file`, else the nearest suite's, else the one file the document's top
+ * suites name (Cypress 13 puts it only on the empty Root Suite, beside the suite that holds the tests), else the
+ * nearest suite name that looks like a file.
+ */
+function specOf(c: Node, chain: Node[], documentFile?: string): string | undefined {
+    const own = attr(c, 'file');
+    if (own) return own;
+    for (let i = chain.length - 1; i >= 0; i--) {
+        const f = attr(chain[i], 'file');
+        if (f) return f;
+    }
+    if (documentFile) return documentFile;
+    for (let i = chain.length - 1; i >= 0; i--) {
+        const name = attr(chain[i], 'name');
+        if (name && /\.[A-Za-z0-9]+$/.test(name)) return name;
+    }
+    return undefined;
+}
+
+// A poll can catch a file while the reporter is still writing. Never latch a passing prefix.
+// Nested suites can report local or aggregate counts. Only a deficit proves rows are missing.
+function checkCounts(node: Node, tests: number, failed: number): number | undefined {
+    const count = (key: string) => {
+        const raw = attr(node, key);
+        if (raw === undefined) return undefined;
+        if (!/^\d+$/.test(raw)) throw new Error('invalid JUnit count');
+        return Number(raw);
+    };
+    const declared = count('tests');
+    if ((declared !== undefined && declared > tests) || (count('failures') ?? 0) + (count('errors') ?? 0) > failed) throw new Error('incomplete JUnit report');
+    return declared;
+}
+
+export function parseJUnit(xml: string, options: { strict?: boolean } = {}): SpecResult[] {
+    let doc: Node;
+    try {
+        doc = parser.parse(xml, true) as Node;
+    } catch {
+        throw new Error('not a JUnit report: the text is not XML');
+    }
+    const root = doc?.testsuites ?? doc?.testsuite;
+    if (!root || typeof root !== 'object') throw new Error('not a JUnit report: no testsuites or testsuite element');
+    const roots: Node[] = doc.testsuites ? asNodes([doc.testsuites]).flatMap((t) => asNodes(t.testsuite)) : asNodes(doc.testsuite);
+
+    // One file named by the top suites is the document's spec (Cypress writes one JUnit file per spec); more than one names none.
+    const topFiles = new Set(roots.map((r) => attr(r, 'file')).filter((f): f is string => !!f));
+    const documentFile = topFiles.size === 1 ? [...topFiles][0] : undefined;
+
+    const bySpec = new Map<string, TestResult[]>();
+    let total = 0;
+    let failed = 0;
+    const visit = (suite: Node, chain: Node[]): boolean => {
+        const before = total;
+        const failedBefore = failed;
+        const here = [...chain, suite];
+        for (const c of asNodes(suite.testcase)) {
+            const spec = specOf(c, here, documentFile) ?? '(unknown spec)';
+            const { attempts, status } = attemptsOf(c);
+            total++;
+            // Some reporters include a recovered attempt in the header. Each case can explain at most
+            // one failure there, even if it retried several times. Its final status still drives the verdict.
+            if (attempts.some(attempt => attempt.status === 'failed')) failed++;
+            const tests = bySpec.get(spec) ?? [];
+            tests.push({ title: attr(c, 'name') ?? '', status, attempts });
+            bySpec.set(spec, tests);
+        }
+        // Either an aggregate count covers this subtree, or every suite accounts for its own cases.
+        const local = total - before;
+        let childrenCounted = true;
+        for (const child of asNodes(suite.testsuite)) {
+            if (!visit(child, here)) childrenCounted = false;
+        }
+        if (!options.strict) return true;
+        const declared = checkCounts(suite, total - before, failed - failedBefore);
+        return declared === total - before || (childrenCounted && (declared === local || (declared === undefined && local === 0)));
+    };
+    let counted = true;
+    for (const s of roots) {
+        if (!visit(s, [])) counted = false;
+    }
+    if (options.strict) {
+        const declared = doc.testsuites ? checkCounts(doc.testsuites as Node, total, failed) : undefined;
+        if (!total || (declared !== undefined ? declared !== total : !counted)) throw new Error('missing or inconsistent JUnit test count');
+    }
+    return [...bySpec].map(([spec, tests]) => specResultOf(spec, tests, errorSignature));
+}

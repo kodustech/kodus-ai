@@ -195,4 +195,51 @@ describe('DeleteIntegrationAndRepositoriesUseCase — one connection of several'
         ).rejects.toThrow(BadRequestException);
         expect(deleteIntegrationUseCase.execute).not.toHaveBeenCalled();
     });
+
+    it('passes on where the workspace plan goes', async () => {
+        const { useCase, deleteIntegrationUseCase } = build([
+            { uuid: 'gh-a', repos: ['1'] },
+            { uuid: 'gl-b', repos: ['2'] },
+        ]);
+
+        await useCase.execute({
+            organizationId: ORG,
+            teamId: TEAM,
+            connectionId: 'gh-a',
+            workspacePlanTo: 'gl-b',
+        });
+
+        expect(deleteIntegrationUseCase.execute).toHaveBeenCalledWith({
+            organizationId: ORG,
+            teamId: TEAM,
+            connectionId: 'gh-a',
+            workspacePlanTo: 'gl-b',
+        });
+    });
+
+    it.each([
+        ['the connection being reset', 'gh-a'],
+        ['a connection outside the workspace', 'elsewhere'],
+    ])(
+        'refuses %s as the plan destination, before cleaning anything',
+        async (_case, workspacePlanTo) => {
+            const { useCase, deleteIntegrationUseCase, deletedRepoIds } = build(
+                [
+                    { uuid: 'gh-a', repos: ['1'] },
+                    { uuid: 'gl-b', repos: ['2'] },
+                ],
+            );
+
+            await expect(
+                useCase.execute({
+                    organizationId: ORG,
+                    teamId: TEAM,
+                    connectionId: 'gh-a',
+                    workspacePlanTo,
+                }),
+            ).rejects.toThrow(BadRequestException);
+            expect(deleteIntegrationUseCase.execute).not.toHaveBeenCalled();
+            expect(deletedRepoIds()).toEqual([]);
+        },
+    );
 });

@@ -10,6 +10,7 @@ import {
 } from '@libs/code-review/domain/custom-agents/cli-secrets';
 
 import { createLogger } from '@libs/core/log/logger';
+import { withoutRetiredSuggestionControl } from '@libs/common/utils/codeReview/retired-suggestion-control';
 import {
     CODE_BASE_CONFIG_SERVICE_TOKEN,
     ICodeBaseConfigService,
@@ -110,7 +111,9 @@ export class GenerateKodusConfigFileUseCase {
                 config = repo?.configs as KodusConfigFile | undefined;
             }
 
-            return this.getKodyConfigFile(config);
+            return this.getKodyConfigFile(
+                withoutRetiredSuggestionControl(config),
+            );
         } catch (error) {
             this.logger.error({
                 message: 'Failed to generate Kodus config file!',

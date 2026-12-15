@@ -1,4 +1,7 @@
-import { KodyRuleCentralizedStatus } from '../interfaces/kodyRules.interface';
+import {
+    IKodyRule,
+    KodyRuleCentralizedStatus,
+} from '../interfaces/kodyRules.interface';
 import {
     centralizedRuleOwner,
     centralizedSourceStamp,
@@ -240,7 +243,10 @@ describe('centralized rule source', () => {
                 connectionScoped: true,
             },
         };
-        const workspaceWide = {
+        const workspaceWide: Pick<
+            IKodyRule,
+            'repositoryId' | 'centralizedConfig'
+        > = {
             repositoryId: 'global',
             centralizedConfig: { path: 'rules/b.yml', status: synced },
         };

@@ -7,6 +7,7 @@
 require('dotenv').config();
 
 import { DataSource, DataSourceOptions } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 const UNREACHABLE = new Set([
     'ECONNREFUSED',
@@ -43,7 +44,7 @@ export async function connectTestPostgres(options?: {
     /** Models a spec reads through TypeORM repositories. */
     entities?: DataSourceOptions['entities'];
 }): Promise<DataSource | undefined> {
-    const candidate = new DataSource({
+    const candidate = new KodusDataSource({
         type: 'postgres',
         host: process.env.TEST_PG_HOST ?? 'localhost',
         port: parseInt(

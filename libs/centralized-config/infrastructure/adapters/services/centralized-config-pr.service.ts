@@ -49,6 +49,19 @@ export interface CentralizedPrMetadata {
     message?: string;
 }
 
+/** A mutation that opened (or reused) a centralized config PR instead of
+ *  writing directly. */
+export function isCentralizedPrMetadata(
+    value: unknown,
+): value is CentralizedPrMetadata {
+    return (
+        typeof value === 'object' &&
+        value !== null &&
+        'mode' in value &&
+        value.mode === 'centralized-pr'
+    );
+}
+
 type Resolvable<T> = T | ((context: { repositoryFolder: string }) => T);
 
 export interface CentralizedMutationPullRequestRequest {
@@ -520,8 +533,7 @@ export class CentralizedConfigPrService {
             organizationAndTeamData,
         );
         const configValue = parameter?.configValue as
-            | CodeReviewParameter
-            | undefined;
+            CodeReviewParameter | undefined;
         const repository = (configValue?.repositories ?? []).find(
             (repo: RepositoryCodeReviewConfig) =>
                 String(repo.id) === String(repositoryId),

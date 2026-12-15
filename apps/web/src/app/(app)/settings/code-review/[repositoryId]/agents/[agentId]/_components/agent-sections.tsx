@@ -1,7 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { Button } from "@components/ui/button";
 import { Input } from "@components/ui/input";
+import { Label } from "@components/ui/label";
+import { RadioGroup } from "@components/ui/radio-group";
 import {
     Select,
     SelectContent,
@@ -13,13 +16,24 @@ import TagInput from "@components/ui/tag-input";
 import { Textarea } from "@components/ui/textarea";
 import { TruncateStart } from "@components/ui/truncate-start";
 import {
+    agentRunMode,
     CUSTOM_AGENT_LIMITS,
     nameCollisionHint,
+    newPrCondition,
+    PR_CONDITION_FIELDS,
+    prConditionOperators,
+    prConditionsError,
     setAgentKnowledge,
     TAG_COLORS,
+    withPrConditionField,
+    withRunMode,
+    type CustomAgentRunMode,
 } from "@services/custom-agents/drafts";
 import type {
     CustomAgent,
+    CustomAgentPrCondition,
+    CustomAgentPrConditionField,
+    CustomAgentPrConditionOperator,
     CustomAgentPresentation,
     CustomAgentResolveReport,
     CustomAgentSeverity,
@@ -28,6 +42,7 @@ import type {
 } from "@services/custom-agents/types";
 import { getBYOK } from "@services/organizationParameters/fetch";
 import { useQuery } from "@tanstack/react-query";
+import { PlusIcon, Trash2Icon } from "lucide-react";
 import { cn } from "src/core/utils/components";
 import {
     routingModelLabels,
@@ -115,28 +130,290 @@ export const InstructionsCard = ({
                 }
             />
         </Field>
-        <Field
-            label="Run automatically"
-            hint={
-                agent.runWhen === "risk-found"
-                    ? "Requires confirmed PR risk. Manual commands still run."
-                    : undefined
-            }>
-            <Choice
-                label="Automatic execution"
-                value={agent.runWhen ?? "always"}
-                disabled={!canEdit}
-                options={[
-                    { value: "always", label: "Every matching PR" },
-                    { value: "risk-found", label: "When risk is found" },
-                ]}
-                onChange={(runWhen) =>
-                    onChange((current) => ({ ...current, runWhen }))
-                }
-            />
-        </Field>
+        <RunModeField agent={agent} canEdit={canEdit} onChange={onChange} />
     </Section>
 );
+
+const RUN_MODES: Array<{
+    value: CustomAgentRunMode;
+    label: string;
+    description: string;
+}> = [
+    {
+        value: "every",
+        label: "Every pull request",
+        description: "Runs whenever a pull request changes its files.",
+    },
+    {
+        value: "conditions",
+        label: "Pull requests that meet conditions",
+        description:
+            "Runs only when the title, description, branch or labels match.",
+    },
+    {
+        value: "risk",
+        label: "When risk is found",
+        description:
+            "Runs only after Risk assessment confirms a risk on the pull request.",
+    },
+];
+
+/**
+ * When the agent runs on its own (#2974): every pull request, the ones that
+ * meet its conditions, or the ones with confirmed risk. `@kody -v` ignores
+ * the choice.
+ */
+const RunModeField = ({
+    agent,
+    canEdit,
+    onChange,
+}: {
+    agent: CustomAgent;
+    canEdit: boolean;
+    onChange: Patch;
+}) => {
+    const mode = agentRunMode(agent);
+    return (
+        <div className="flex flex-col gap-1.5">
+            <span
+                id="agent-run-mode-label"
+                className="text-text-primary text-xs font-medium">
+                Run automatically
+            </span>
+            <RadioGroup.Root
+                aria-labelledby="agent-run-mode-label"
+                value={mode}
+                disabled={!canEdit}
+                onValueChange={(value) =>
+                    onChange((current) =>
+                        withRunMode(current, value as CustomAgentRunMode),
+                    )
+                }
+                className="gap-2">
+                {RUN_MODES.map((option) => (
+                    <div
+                        key={option.value}
+                        className={cn(
+                            "bg-card-lv2 flex min-w-0 flex-col rounded-xl border border-transparent",
+                            mode === option.value && "border-card-lv3",
+                        )}>
+                        <Label className="flex cursor-pointer items-start gap-3 px-4 py-3">
+                            <RadioGroup.Item
+                                value={option.value}
+                                className="mt-0.5"
+                            />
+                            <span className="flex flex-col">
+                                <span className="text-text-primary text-sm font-medium">
+                                    {option.label}
+                                </span>
+                                <span className="text-text-secondary text-xs">
+                                    {option.description}
+                                </span>
+                            </span>
+                        </Label>
+                        {option.value === "conditions" &&
+                            mode === "conditions" && (
+                                <PrConditionsBuilder
+                                    agent={agent}
+                                    canEdit={canEdit}
+                                    onChange={onChange}
+                                />
+                            )}
+                    </div>
+                ))}
+            </RadioGroup.Root>
+            <span className="text-text-tertiary text-xs">
+                <span className="font-mono">@kody -v</span> runs the agent on
+                demand, whatever is chosen here.
+            </span>
+        </div>
+    );
+};
+
+const VALUE_PLACEHOLDER: Record<CustomAgentPrConditionField, string> = {
+    "title-or-description": "PROJ-, then Enter",
+    "title": "PROJ-, then Enter",
+    "description": "PROJ-, then Enter",
+    "branch": "fix/, then Enter",
+    "label": "bug, then Enter",
+};
+
+/**
+ * The conditions, one per row, read as a sentence: field, operator, values.
+ * Every row must match; a row matches when any of its values does.
+ */
+const PrConditionsBuilder = ({
+    agent,
+    canEdit,
+    onChange,
+}: {
+    agent: CustomAgent;
+    canEdit: boolean;
+    onChange: Patch;
+}) => {
+    const conditions = agent.prConditions ?? [];
+    const error = prConditionsError(agent);
+    const setConditions = (
+        next: (current: CustomAgentPrCondition[]) => CustomAgentPrCondition[],
+    ) =>
+        onChange((current) => ({
+            ...current,
+            prConditions: next(current.prConditions ?? []),
+        }));
+    const setAt = (
+        index: number,
+        patch: (condition: CustomAgentPrCondition) => CustomAgentPrCondition,
+    ) =>
+        setConditions((current) =>
+            current.map((condition, position) =>
+                position === index ? patch(condition) : condition,
+            ),
+        );
+    const atLimit = conditions.length >= CUSTOM_AGENT_LIMITS.maxPrConditions;
+
+    return (
+        <div className="border-card-lv3 mx-4 mb-4 flex min-w-0 flex-col gap-2 border-t pt-3">
+            {conditions.map((condition, index) => (
+                <div key={index} className="flex flex-col gap-2">
+                    {index > 0 && (
+                        <span className="text-text-tertiary text-[11px] font-semibold tracking-wide uppercase">
+                            and
+                        </span>
+                    )}
+                    <div
+                        className="bg-card-lv1 flex min-w-0 flex-col gap-2 rounded-lg p-3"
+                        data-testid="agent-pr-condition">
+                        <div className="flex min-w-0 items-center gap-2">
+                            <Select
+                                value={condition.field}
+                                disabled={!canEdit}
+                                onValueChange={(field) =>
+                                    setAt(index, (current) =>
+                                        withPrConditionField(
+                                            current,
+                                            field as CustomAgentPrConditionField,
+                                        ),
+                                    )
+                                }>
+                                <SelectTrigger
+                                    size="md"
+                                    className="min-w-0 flex-1"
+                                    aria-label={`Condition ${index + 1} field`}>
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {PR_CONDITION_FIELDS.map((field) => (
+                                        <SelectItem
+                                            key={field.value}
+                                            value={field.value}>
+                                            {field.label}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                            <Select
+                                value={condition.operator}
+                                disabled={
+                                    !canEdit || condition.field === "label"
+                                }
+                                onValueChange={(operator) =>
+                                    setAt(index, (current) => ({
+                                        ...current,
+                                        operator:
+                                            operator as CustomAgentPrConditionOperator,
+                                    }))
+                                }>
+                                <SelectTrigger
+                                    size="md"
+                                    className="w-36 shrink-0"
+                                    aria-label={`Condition ${index + 1} operator`}>
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {prConditionOperators(condition.field).map(
+                                        (operator) => (
+                                            <SelectItem
+                                                key={operator.value}
+                                                value={operator.value}>
+                                                {operator.label}
+                                            </SelectItem>
+                                        ),
+                                    )}
+                                </SelectContent>
+                            </Select>
+                            {conditions.length > 1 && (
+                                <Button
+                                    size="icon-md"
+                                    variant="cancel"
+                                    aria-label={`Remove condition ${index + 1}`}
+                                    disabled={!canEdit}
+                                    onClick={() =>
+                                        setConditions((current) =>
+                                            current.filter(
+                                                (_, position) =>
+                                                    position !== index,
+                                            ),
+                                        )
+                                    }>
+                                    <Trash2Icon />
+                                </Button>
+                            )}
+                        </div>
+                        <div className="min-w-0">
+                            <TagInput
+                                id={`agent-pr-condition-${index}`}
+                                tags={condition.values}
+                                disabled={!canEdit}
+                                caseInsensitive
+                                commitOnBlur
+                                maxTags={
+                                    CUSTOM_AGENT_LIMITS.maxPrConditionValues
+                                }
+                                maxLength={
+                                    CUSTOM_AGENT_LIMITS.maxPrConditionValueLength
+                                }
+                                placeholder={VALUE_PLACEHOLDER[condition.field]}
+                                onTagsChange={(values) =>
+                                    setAt(index, (current) => ({
+                                        ...current,
+                                        values,
+                                    }))
+                                }
+                            />
+                        </div>
+                    </div>
+                </div>
+            ))}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button
+                    size="xs"
+                    variant="helper"
+                    leftIcon={<PlusIcon />}
+                    disabled={!canEdit || atLimit}
+                    onClick={() =>
+                        setConditions((current) => [
+                            ...current,
+                            newPrCondition(),
+                        ])
+                    }>
+                    Add condition
+                </Button>
+            </div>
+            {error ? (
+                <span role="alert" className="text-danger text-xs">
+                    {error}
+                </span>
+            ) : (
+                <span className="text-text-tertiary text-xs">
+                    All conditions must match; a value matches where a word
+                    starts, ignoring case. Description reads what the author
+                    wrote; once the PR summary replaces it, only ticket lines
+                    are left. Bitbucket has no labels.
+                </span>
+            )}
+        </div>
+    );
+};
 
 /** Globs holding `(` or `[`, which are glob syntax as well as path text. */
 const globsWithBrackets = (agent: CustomAgent) =>

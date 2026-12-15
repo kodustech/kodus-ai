@@ -115,7 +115,13 @@ describe('PostTracePrCommentUseCase', () => {
             },
         );
         codeManagement.updateIssueComment.mockImplementation(
-            async ({ commentId, body }: { commentId: number; body: string }) => {
+            async ({
+                commentId,
+                body,
+            }: {
+                commentId: number;
+                body: string;
+            }) => {
                 const target = posted.find((entry) => entry.id === commentId)!;
                 target.body = body;
                 return target;
@@ -142,15 +148,6 @@ describe('PostTracePrCommentUseCase', () => {
         expect(outcome).toEqual({ action: 'updated', commentId: 5 });
     });
 
-    it('does not post during a dry run', async () => {
-        const outcome = await useCase.execute(
-            input([decision()], { dryRun: { enabled: true } }),
-        );
-
-        expect(outcome).toEqual({ action: 'skipped', reason: 'dry-run' });
-        expect(codeManagement.createIssueComment).not.toHaveBeenCalled();
-    });
-
     it('never lets a transport failure escape', async () => {
         codeManagement.getAllCommentsInPullRequest.mockRejectedValue(
             new Error('403 from the provider'),
@@ -164,9 +161,9 @@ describe('PostTracePrCommentUseCase', () => {
 
 describe('renderTraceComment', () => {
     it('starts with the marker so re-runs can find it', () => {
-        expect(renderTraceComment([decision()]).startsWith(
-            TRACE_COMMENT_MARKER,
-        )).toBe(true);
+        expect(
+            renderTraceComment([decision()]).startsWith(TRACE_COMMENT_MARKER),
+        ).toBe(true);
     });
 
     it('groups decisions by type and renders rationale and scope', () => {
