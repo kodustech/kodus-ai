@@ -37,7 +37,7 @@ docker compose up -d --no-deps --pull always --force-recreate kodus-mcp-manager
 docker compose --profile analytics up -d --no-deps --pull always --force-recreate worker-analytics
 ```
 
-`--no-deps` prevents Compose from starting bundled PostgreSQL, MongoDB or RabbitMQ when your installation uses external services. The scan worker has `mem_limit: 4g`; ensure the host has enough memory for it **and** the review worker. In Coolify, use `coolify/docker-compose.yml`, set `COMPOSE_PROFILES=security-scan`, and redeploy the API, web, review worker, webhooks and any already enabled optional services after changing the variables. Confirm `worker-security-scan` appears in the deployed services. [Coolify setup](https://github.com/kodustech/kodus-installer/blob/main/coolify/README.md) covers its Compose resource.
+`--no-deps` prevents Compose from starting bundled PostgreSQL, MongoDB or RabbitMQ when your installation uses external services. The scan worker has `mem_limit: 4g`; ensure the host has enough memory for it **and** the review worker. In Coolify, use `coolify/docker-compose.yml` and **add** `security-scan` to the existing comma-separated `COMPOSE_PROFILES` value. For example, keep `analytics,pgbouncer` as `analytics,pgbouncer,security-scan`; set `COMPOSE_PROFILES=security-scan` only when it was empty. Redeploy the API, web, review worker, webhooks and any already enabled optional services after changing the variables. Confirm `worker-security-scan` appears in the deployed services. [Coolify setup](https://github.com/kodustech/kodus-installer/blob/main/coolify/README.md) covers its Compose resource.
 
 ## Helm
 
