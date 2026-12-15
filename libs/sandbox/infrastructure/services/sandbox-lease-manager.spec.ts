@@ -2544,6 +2544,117 @@ describe('SandboxLeaseManager', () => {
 
     // ─── Local sandbox cleanup tests ─────────────────────────────────────
 
+    describe('local sandbox joiner', () => {
+        it('shares an existing local checkout with a joiner when E2B is not configured (#2418)', async () => {
+            const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:2418';
+            const os = require('os');
+            const path = require('path');
+            const localSandboxId = path.join(
+                os.tmpdir(),
+                'kodus-sandbox-shared2418',
+            );
+            const providerCleanup = jest.fn();
+            const localInstance = {
+                type: 'local',
+                sandboxId: localSandboxId,
+                repoDir: localSandboxId,
+                cleanup: providerCleanup,
+                remoteCommands: {} as any,
+                run: jest.fn(),
+                readFile: jest.fn(),
+                writeFile: jest.fn(),
+            } as any;
+            configService.get.mockReturnValue(undefined);
+            (sandboxProvider as any).reconnectSandbox = jest
+                .fn()
+                .mockResolvedValue(localInstance);
+
+            leaseRepo.upsertAcquire.mockResolvedValue({
+                _id: prKey,
+                leaseCount: 2,
+                state: 'READY',
+                sandboxId: localSandboxId,
+                baseBranch: 'main',
+                createdAt: new Date(),
+                expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+            } as any);
+            leaseRepo.findByPrKey.mockResolvedValue({
+                _id: prKey,
+                leaseCount: 2,
+                state: 'READY',
+                sandboxId: localSandboxId,
+                baseBranch: 'main',
+                createdAt: new Date(),
+                expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+            } as any);
+            leaseRepo.decrementLease.mockResolvedValue({
+                _id: prKey,
+                leaseCount: 1,
+                state: 'READY',
+                sandboxId: localSandboxId,
+                createdAt: new Date(),
+                expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+            } as any);
+
+            const result = await manager.acquire(prKey, 'conversation');
+
+            expect(
+                (sandboxProvider as any).reconnectSandbox,
+            ).toHaveBeenCalledWith(localSandboxId);
+            expect(
+                sandboxProvider.createSandboxWithRepo,
+            ).not.toHaveBeenCalled();
+            expect(Sandbox.connect).not.toHaveBeenCalled();
+            expect(result.sandbox.type).toBe('local');
+            expect(result.sandbox.sandboxId).toBe(localSandboxId);
+            expect(result.sandbox.repoDir).toBe(localSandboxId);
+            expect(result.sandbox.baseBranch).toBe('main');
+            expect(result.sandbox.cleanup).not.toBe(providerCleanup);
+            expect(result.wasCreated).toBe(false);
+
+            await result.sandbox.cleanup();
+            expect(leaseRepo.decrementLease).toHaveBeenCalledWith(
+                prKey,
+                localSandboxId,
+            );
+        });
+
+        it('warns when an existing local checkout cannot be reconnected', async () => {
+            const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:2419';
+            const os = require('os');
+            const path = require('path');
+            const missingSandboxId = path.join(
+                os.tmpdir(),
+                'kodus-sandbox-missing2419',
+            );
+            const warn = jest.spyOn((manager as any).logger, 'warn');
+            configService.get.mockReturnValue(undefined);
+            (sandboxProvider as any).reconnectSandbox = jest
+                .fn()
+                .mockResolvedValue(null);
+
+            leaseRepo.upsertAcquire.mockResolvedValue({
+                _id: prKey,
+                leaseCount: 2,
+                state: 'READY',
+                sandboxId: missingSandboxId,
+                createdAt: new Date(),
+                expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+            } as any);
+
+            const result = await manager.acquire(prKey, 'conversation');
+
+            expect(result.sandbox.type).toBe('null');
+            expect(warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: expect.stringContaining(
+                        'could not be reconnected',
+                    ),
+                }),
+            );
+        });
+    });
+
     describe('local sandbox cleanup', () => {
         it('cleans local dir immediately when leaseCount reaches zero on release', async () => {
             const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:42';

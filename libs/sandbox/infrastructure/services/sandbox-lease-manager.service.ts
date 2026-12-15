@@ -1824,6 +1824,46 @@ export class SandboxLeaseManager
         sandboxId: string,
         cloneParams?: CreateSandboxParams,
     ): Promise<AcquireResult> {
+        // A local checkout stays on this worker's disk for the whole lease;
+        // a joiner reattaches to the same directory instead of getting the
+        // null sandbox of the old "no E2B key" fallback (chat during a
+        // review, overlapping reviews, #2418).
+        if (isLocalSandboxPath(sandboxId)) {
+            const localSandbox =
+                await this.sandboxProvider.reconnectSandbox?.(sandboxId);
+            if (localSandbox) {
+                const leaseDoc = await this.leaseRepo
+                    .findByPrKey(prKey)
+                    .catch(() => null);
+                const baseBranch =
+                    cloneParams?.baseBranch ?? leaseDoc?.baseBranch;
+                const sandbox: SandboxInstance = {
+                    ...localSandbox,
+                    baseBranch: toBranchName(baseBranch),
+                    // Only what creation recorded counts: dropping now would
+                    // not undo what earlier rounds could do while the user
+                    // still had sudo.
+                    privilegesDropped: leaseDoc?.privilegesDropped === true,
+                    cleanup: async () => {
+                        await this.release(leaseId);
+                    },
+                };
+                this.leaseIdToPrKey.set(leaseId, prKey);
+                this.leaseIdToSandboxId.set(leaseId, sandboxId);
+                this.logger.log({
+                    message: `SandboxLeaseManager: connected to existing local sandbox prKey="${prKey}" consumer="${consumer}" leaseId="${leaseId}"`,
+                    context: SandboxLeaseManager.name,
+                    metadata: { prKey, consumer, leaseId, sandboxId },
+                });
+                return { sandbox, leaseId, sandboxId, wasCreated: false };
+            }
+            this.logger.warn({
+                message: `SandboxLeaseManager: existing local sandbox sandboxId="${sandboxId}" could not be reconnected prKey="${prKey}" consumer="${consumer}"`,
+                context: SandboxLeaseManager.name,
+                metadata: { prKey, consumer, sandboxId },
+            });
+        }
+
         const apiKey = this.configService.get<string>('API_E2B_KEY');
 
         if (!apiKey) {
