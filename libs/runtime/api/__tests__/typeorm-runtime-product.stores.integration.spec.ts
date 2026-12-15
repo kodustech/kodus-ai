@@ -1,4 +1,7 @@
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
+import { RuntimeEnvironmentMembers } from '../application/environment-members.service';
+import { GetRuntimeEnvironmentSuiteUseCase } from '../application/use-cases/suite.use-cases';
+import type { RuntimeSuiteReader } from '../domain/suite';
 import { RuntimePoolController } from '../application/pool-controller.service';
 import { UpdateEnvironmentSettingsUseCase } from '../application/use-cases/update-environment-settings.use-case';
 import { clock, config, FakeOutbox, realAuthorization, user } from './fixtures';
@@ -227,6 +230,17 @@ const ORG_B = 'org-b';
             const saved = await reader.get(org, e.environmentId);
             expect(saved?.suiteCiPolicy).toEqual(suiteCiPolicy);
             expect(saved?.suiteCiEvents).toEqual(['synchronize', 'approved']);
+            const suite = new GetRuntimeEnvironmentSuiteUseCase(
+                reader, realAuthorization([e.repositoryId]), RuntimeEnvironmentMembers.primaryOnly(reader),
+                {
+                    selectionState: async () => ({ off: false, fullPrsLeft: 0 }),
+                    lastBaseline: async () => null,
+                    lastBaselineRequest: async () => null,
+                } as RuntimeSuiteReader,
+                { readFileAtCommit: async () => null }, { get: async () => null }, config(),
+            );
+            const reloaded = await suite.execute({ user: user(Role.OWNER, { org }), environmentId: e.environmentId });
+            expect(reloaded.ci.events).toEqual(['synchronize', 'approved']);
             await environments.updateSettings(org, e.environmentId, { suiteCiEvents: null });
             expect((await environments.get(org, e.environmentId))?.suiteCiEvents).toBeNull();
             await environments.updateSettings(org, e.environmentId, { suiteCi: false });
