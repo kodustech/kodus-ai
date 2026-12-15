@@ -194,8 +194,8 @@ export class RuntimeSetupRequester {
                 try {
                     if (!this.repositories) throw new RecipeSourceError('Git configuration is unavailable.');
                     const current = await resolveGitSource(env, source, this.repositories);
-                    if (current.integrationId !== source.integrationId || current.repositoryName !== source.repositoryName) throw new RecipeSourceError('The configuration repository changed. Select it again.');
-                    const snapshot = await readGitRecipe(this.git, env, source, ref);
+                    if ((source.integrationId !== undefined && current.integrationId !== source.integrationId) || current.repositoryName !== source.repositoryName) throw new RecipeSourceError('The configuration repository changed. Select it again.');
+                    const snapshot = await readGitRecipe(this.git, env, current, ref);
                     configurationSha = snapshot.sha;
                     content = snapshot.content;
                     files = snapshot.files ?? files;

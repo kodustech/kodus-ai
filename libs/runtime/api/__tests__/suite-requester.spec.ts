@@ -1,7 +1,7 @@
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { InMemoryRunTargetStore } from '@libs/runtime-publish/testing';
 
-import { RuntimeSuiteRequester } from '../application/suite-requester.service';
+import { RuntimeSuiteRequester, suiteCiId } from '../application/suite-requester.service';
 import type { ProductEnvironment, RuntimeGitPort } from '../domain/ports';
 import { FakeOutbox, NOW, ORG, REPO, SHA, TEAM, clock, config, openSealed, runtimeReleaseGate } from './fixtures';
 
@@ -61,7 +61,7 @@ describe('asking for the suite of a pull request (CI mode)', () => {
             return recipe;
         });
         const w = world({ git: { readFileAtCommit } });
-        expect(await w.step.requestCi({ environment: { ...env(), suiteCiPolicy: { workflow } }, prNumber: 42 })).toMatchObject({ status: 'requested' });
+        expect(await w.step.requestCi({ environment: { ...env(), suiteCiPolicy: { workflow } }, prNumber: 42 })).toEqual({ status: 'requested', suiteRunId: suiteCiId(env(), 42, HEAD) });
         expect(readFileAtCommit).toHaveBeenCalledWith(expect.objectContaining({ path: workflow, sha: BASE }));
     });
 

@@ -3,7 +3,7 @@ import { runtimePushOutboxMessage, type RuntimeDefaultBranchPushObserved } from 
 
 import { RuntimeSetupRequester } from '../application/runtime-setup-requester.service';
 import { RuntimeDefaultBranchPushSetup } from '../application/default-branch-push-setup.service';
-import { RuntimeEnvironmentMembers } from '../application/environment-members.service';
+import { RuntimeEnvironmentMembers, primaryOf } from '../application/environment-members.service';
 import { DEFAULT_PUSH_SETUP_DAILY_LIMIT, PUSH_SETUP_STALE_MS } from '../domain/push-setup';
 import type { DefaultBranchHead, ProductEnvironment, RuntimeGitPort } from '../domain/ports';
 import { InMemoryPushSetupLedger } from '../testing';
@@ -25,6 +25,10 @@ const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({
     updatedAt: iso(NOW.getTime() - 86_400_000),
     ...patch,
 });
+
+const catalog = { list: async () => ({ teamId: TEAM, repositories: [
+    { repositoryId: REPO, repositoryName: 'acme/shop', integrationId: 'connection' },
+] }) };
 
 const push = (patch: Partial<RuntimeDefaultBranchPushObserved> = {}): RuntimeDefaultBranchPushObserved => ({
     organizationId: ORG,
@@ -71,7 +75,7 @@ function setup(opts: { env?: ProductEnvironment | null; head?: DefaultBranchHead
         requester,
         runtimeReleaseGate(opts.enabled ?? true),
         { dailyLimit: opts.dailyLimit ?? DEFAULT_PUSH_SETUP_DAILY_LIMIT },
-        opts.now ?? (() => NOW),
+        opts.now ?? (() => NOW), catalog,
     );
     return { svc, ledger, requested, setHead: (sha: string) => (headSha = sha), setRecord: (r: Record | null) => (setupRecord = r), finishSetup: () => (current = current && { ...current, state: 'active' }) };
 }
@@ -92,7 +96,7 @@ describe('a push to an environment default branch sets it up again', () => {
         const requester = new RuntimeSetupRequester(store as any, git as unknown as RuntimeGitPort, { issue: async () => 'fixture' }, outbox as any, clock, config());
         const service = new RuntimeDefaultBranchPushSetup(
             new InMemoryPushSetupLedger(), store, RuntimeEnvironmentMembers.primaryOnly(store), git,
-            { get: async () => record() }, requester, runtimeReleaseGate(true), { dailyLimit: 2 }, clock,
+            { get: async () => record() }, requester, runtimeReleaseGate(true), { dailyLimit: 2 }, clock, catalog,
         );
         expect(await outcomes(service, push({ branch: 'feature' }))).toEqual(['not_default_branch']);
         expect(git.readFileAtCommit).not.toHaveBeenCalled();
@@ -265,6 +269,31 @@ it('drains a shared branch when only the recipe revision is stale', async () => 
     expect(await outcomes(t.svc)).toEqual(['already_at_sha']);
 });
 
+it('compares a pending shared secondary tip with its workspace revision even when the primary differs', async () => {
+    const gitSource = { integrationId: 'connection', repositoryId: REPO, repositoryName: 'acme/shop', path: 'ci.yaml' };
+    const tracked = env({ repositoryId: 'primary', repositoryName: 'acme/main',
+        submittedRecipe: { content: 'version: 1', keyId: 'user', submittedAt: NOW.toISOString(), gitSource } });
+    const member = { ...primaryOf(env()), role: 'member' as const };
+    const rows = { get: async () => tracked, listByRecipeRepository: async () => [tracked] };
+    const members = RuntimeEnvironmentMembers.primaryOnly({ findByRepository: async () => tracked });
+    jest.spyOn(members, 'list').mockResolvedValue([primaryOf(tracked), member]);
+    jest.spyOn(members, 'environmentsOf').mockResolvedValue([{ env: tracked, member }]);
+    const ledger = new InMemoryPushSetupLedger();
+    const latest = record({ state: 'setting_up', sha: NEW_SHA, updatedAt: NOW.toISOString() });
+    const request = jest.fn();
+    const service = new RuntimeDefaultBranchPushSetup(
+        ledger, rows, members, { getDefaultBranchHead: async () => ({ status: 'ok', branch: 'main', sha: SHA }) },
+        { get: async () => latest }, { request }, runtimeReleaseGate(true), { dailyLimit: 2 }, clock, catalog,
+    );
+    expect(await outcomes(service)).toEqual(['coalesced']);
+    expect((await ledger.listPending(1))[0].sha).toMatch(/^s:[a-f0-9]{20}:[a-f0-9]{40}$/);
+    latest.state = 'active';
+    latest.workspace = [{ repositoryId: REPO, alias: member.alias, role: 'member', sha: SHA, branch: 'main' }];
+    latest.recipe = { state: 'found', path: gitSource.path, sha: NEW_SHA, configurationSha: SHA };
+    expect(await service.drain(1)).toEqual({ pending: 1, requested: 0, skipped: 1 });
+    expect(request).not.toHaveBeenCalled();
+});
+
 it('rebuilds from the linked configuration repository at its trusted SHA without checking it out', async () => {
     const source = { integrationId: 'connection', repositoryId: 'infra', repositoryName: 'acme/infra', path: 'configs/shop.yaml', branch: 'stable', buildFiles: ['.kodus/Dockerfile'] };
     const tracked = env({ submittedRecipe: { content: 'version: 1\n# old', keyId: 'user', submittedAt: NOW.toISOString(), gitSource: source } });
@@ -282,7 +311,7 @@ it('rebuilds from the linked configuration repository at its trusted SHA without
     const requester = new RuntimeSetupRequester(store as any, git as unknown as RuntimeGitPort, { issue }, outbox as any, clock, config(), undefined, undefined, undefined, repositories);
     let latest = record();
     const ledger = new InMemoryPushSetupLedger();
-    const service = new RuntimeDefaultBranchPushSetup(ledger, store, RuntimeEnvironmentMembers.primaryOnly(store), git, { get: async () => latest }, requester, runtimeReleaseGate(true), { dailyLimit: 2 }, clock);
+    const service = new RuntimeDefaultBranchPushSetup(ledger, store, RuntimeEnvironmentMembers.primaryOnly(store), git, { get: async () => latest }, requester, runtimeReleaseGate(true), { dailyLimit: 2 }, clock, repositories);
     const repository = { id: 'infra', name: 'infra', fullName: 'acme/infra' };
     expect(await outcomes(service, push({ repository, branch: 'other' }))).toEqual([]);
     expect(await outcomes(service, push({ repository, branch: 'stable', integrationId: 'another' }))).toEqual([]);
@@ -317,6 +346,10 @@ it('rebuilds from the linked configuration repository at its trusted SHA without
     await ledger.clearPending(key, THIRD_SHA);
     latest.recipe = undefined;
     expect(await repeat()).toEqual(['coalesced']);
+    const legacy = JSON.parse(JSON.stringify(tracked));
+    delete legacy.submittedRecipe.gitSource.integrationId;
+    const resolved = await requester.resolve(legacy, 'legacy');
+    expect(resolved.recipe?.configurationSha).toBe(NEW_SHA);
     connected[0] = { ...source, integrationId: 'another' };
     git.readFileAtCommit.mockClear();
     issue.mockClear();

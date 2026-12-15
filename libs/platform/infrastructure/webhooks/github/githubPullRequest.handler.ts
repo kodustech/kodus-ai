@@ -184,6 +184,14 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                     reviewNodeId,
                     headSha: payload.pull_request.head.sha,
                 }, PlatformType.GITHUB);
+                if (approved == null) {
+                    this.logger.warn({
+                        message: 'GitHub approval verification unavailable',
+                        context: GitHubPullRequestHandler.name,
+                        metadata: { repositoryId: repository.id, prNumber: payload.pull_request.number },
+                    });
+                    return;
+                }
                 if (!approved) return;
                 await this.recordPullRequestEventForRuntime({
                     organizationAndTeamData: context.organizationAndTeamData,

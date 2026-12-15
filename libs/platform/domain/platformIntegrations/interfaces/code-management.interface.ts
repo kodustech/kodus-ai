@@ -405,7 +405,7 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         prNumber: number;
         reviewNodeId: string;
         headSha: string;
-    }): Promise<boolean>;
+    }): Promise<boolean | null>;
 
     getListOfValidReviews(params: {
         organizationAndTeamData: OrganizationAndTeamData;

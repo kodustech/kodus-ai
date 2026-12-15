@@ -128,7 +128,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
 
     private cacheKey(input: OrgTeam & { integrationId?: string; repositoryId: string; sha: string }, path: string): string | undefined {
         // Only a full SHA names an immutable tree (a branch or tag name moves).
-        return FULL_SHA.test(input.sha) ? `${input.organizationId}\0${input.integrationId ?? ''}\0${input.repositoryId}\0${input.sha.toLowerCase()}\0${path}` : undefined;
+        return FULL_SHA.test(input.sha) ? `${input.organizationId}\0${input.teamId}\0${input.integrationId ?? ''}\0${input.repositoryId}\0${input.sha.toLowerCase()}\0${path}` : undefined;
     }
 
     async openPullRequestWithFiles(

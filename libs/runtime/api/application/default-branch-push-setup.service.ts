@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 
+import { sha256Hex } from '@libs/runtime/contracts/derive-id';
 import { createLogger } from '@libs/core/log/logger';
 import { RuntimeDefaultBranchPushObservedSchema } from '@libs/runtime/run';
 
@@ -7,6 +8,8 @@ import {
     RUNTIME_CLOCK,
     RUNTIME_ENVIRONMENT_SETUP_READER,
     RUNTIME_GIT_PORT,
+    RUNTIME_ORG_REPOSITORIES,
+    type RuntimeOrgRepositories,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
     RUNTIME_RELEASE_GATE,
     type Clock,
@@ -29,8 +32,14 @@ const CONFIG_PREFIX = 'git:';
 // Both roles follow the same branch tip, so one SHA covers both revisions.
 const SHARED_PREFIX = 'both:';
 
+// pending_sha holds 64 characters. A tagged secondary tip uses 63 and is
+// resolved only against the members of this environment, never the primary.
+function memberTip(repositoryId: string, shared: boolean, sha: string): string {
+    return (shared ? 's:' : 'm:') + sha256Hex(repositoryId, 20) + ':' + sha;
+}
+
 function revisionOf(pending: string): string {
-    return pending.replace(/^(?:git|both):/, '');
+    return pending.slice(pending.lastIndexOf(':') + 1);
 }
 
 export type PushSetupSkip =
@@ -84,6 +93,7 @@ export class RuntimeDefaultBranchPushSetup {
         private readonly config: PushSetupConfig,
         @Inject(RUNTIME_CLOCK)
         private readonly now: Clock,
+        @Inject(RUNTIME_ORG_REPOSITORIES) private readonly repositories: RuntimeOrgRepositories,
     ) {}
 
     /** One push event (the outbox envelope or its payload). A failed setup request throws, so the consumer retries it. */
@@ -103,21 +113,28 @@ export class RuntimeDefaultBranchPushSetup {
         const ev = parsed.data;
         if (!(await this.release?.isEnabledFor(ev.organizationId))) return [{ action: 'skipped', reason: 'not_enabled' }];
 
-        const memberships = (await this.members.environmentsOf(ev.organizationId, ev.repository.id)).filter(({ env }) => {
+        // The connection identifies both the provider and its server. A legacy
+        // recipe can use it only when this team's catalog is unambiguous.
+        const catalog = await this.repositories.list(ev.organizationId);
+        const connected = catalog.repositories.filter(r => r.repositoryId === ev.repository.id);
+        const name = ev.repository.fullName ?? ev.repository.name;
+        if (catalog.teamId !== ev.teamId || !ev.integrationId || connected.length !== 1 ||
+            connected[0].integrationId !== ev.integrationId || connected[0].repositoryName !== name) return [];
+        const memberships = (await this.members.environmentsOf(ev.organizationId, ev.repository.id)).filter(({ env, member }) => {
             const source = env.submittedRecipe?.gitSource;
-            return env.teamId === ev.teamId && (source?.repositoryId !== ev.repository.id ||
-                (!!ev.integrationId && source.integrationId === ev.integrationId));
+            return env.teamId === ev.teamId && (member.fullName ?? member.repositoryName) === name &&
+                (source?.repositoryId !== ev.repository.id || source.integrationId === undefined || source.integrationId === ev.integrationId);
         });
         const sources = (await this.environments.listByRecipeRepository?.(ev.organizationId, ev.repository.id) ?? []).filter(env => {
             const source = env.submittedRecipe?.gitSource;
             return source && env.organizationId === ev.organizationId && env.teamId === ev.teamId &&
-                !!ev.integrationId && source.integrationId === ev.integrationId &&
+                (source.integrationId === undefined || source.integrationId === ev.integrationId) &&
                 source.repositoryId === ev.repository.id && source.repositoryName === (ev.repository.fullName ?? ev.repository.name) &&
                 (!source.branch || source.branch === ev.branch);
         });
         if (!memberships.length && !sources.length) return [];
 
-        const repo = { ...(ev.integrationId ? { integrationId: ev.integrationId } : {}), organizationId: ev.organizationId, teamId: ev.teamId, repositoryId: ev.repository.id, repositoryName: ev.repository.fullName ?? ev.repository.name };
+        const repo = { integrationId: ev.integrationId, organizationId: ev.organizationId, teamId: ev.teamId, repositoryId: ev.repository.id, repositoryName: ev.repository.fullName ?? ev.repository.name };
         const targets = new Map<string, { env: ProductEnvironment; isPrimary: boolean; sha: string; configuration?: 'shared' | 'only' }>();
         const out: PushSetupOutcome[] = [];
         const defaultHead = memberships.length || sources.some(env => !env.submittedRecipe?.gitSource?.branch)
@@ -142,7 +159,9 @@ export class RuntimeDefaultBranchPushSetup {
         }
         if (!targets.size) return [{ action: 'skipped', reason: defaultHead?.status === 'ok' ? 'not_default_branch' : 'unreadable_head' }];
         for (const { env, sha, isPrimary, configuration } of targets.values()) {
-            const pending = configuration === 'shared' ? SHARED_PREFIX + sha : configuration === 'only' ? CONFIG_PREFIX + sha : sha;
+            const pending = configuration === 'only' ? CONFIG_PREFIX + sha
+                : !isPrimary ? memberTip(ev.repository.id, configuration === 'shared', sha)
+                : configuration === 'shared' ? SHARED_PREFIX + sha : sha;
             out.push(await this.settle(env, pending, { repositoryId: ev.repository.id, isPrimary }, 'push'));
         }
         return out;
@@ -164,7 +183,18 @@ export class RuntimeDefaultBranchPushSetup {
                     skipped++;
                     continue;
                 }
-                const outcome = await this.settle(env, p.sha, { repositoryId: env.repositoryId, isPrimary: true }, 'drain');
+                let repositoryId = env.repositoryId;
+                if (/^[sm]:/.test(p.sha)) {
+                    const candidates = (await this.members.list(env)).filter(member =>
+                        member.role === 'member' && memberTip(member.repositoryId, p.sha.startsWith('s:'), revisionOf(p.sha)) === p.sha);
+                    if (candidates.length !== 1) {
+                        await this.ledger.clearPending(p, p.sha);
+                        skipped++;
+                        continue;
+                    }
+                    repositoryId = candidates[0].repositoryId;
+                }
+                const outcome = await this.settle(env, p.sha, { repositoryId, isPrimary: repositoryId === env.repositoryId }, 'drain');
                 if (outcome.action === 'requested') requested++;
                 else if (outcome.reason !== 'coalesced') skipped++;
             } catch (error) {
@@ -185,7 +215,7 @@ export class RuntimeDefaultBranchPushSetup {
         const record = await this.setups.get(env.organizationId, env.environmentId);
         const inFlight = isSetupInFlight({ productState: env.state, setupRequestedAt: env.setupRequestedAt, record }, at);
         const configurationOnly = pending.startsWith(CONFIG_PREFIX);
-        const shared = pending.startsWith(SHARED_PREFIX);
+        const shared = pending.startsWith(SHARED_PREFIX) || pending.startsWith('s:');
         const sha = revisionOf(pending);
         const bootedAt = configurationOnly ? record?.recipe?.configurationSha : setupShaOf(record, repo.repositoryId, repo.isPrimary);
         const skip = (reason: PushSetupSkip): PushSetupOutcome => ({ action: 'skipped', reason, environmentId: env.environmentId });
@@ -196,7 +226,7 @@ export class RuntimeDefaultBranchPushSetup {
             return skip('not_enabled');
         }
         // The running setup is enough when it already is at the commit; so is a finished one.
-        const configurationMatches = !shared || !env.submittedRecipe?.gitSource || record?.recipe?.configurationSha === sha;
+        const configurationMatches = !shared || env.submittedRecipe?.gitSource?.repositoryId !== repo.repositoryId || record?.recipe?.configurationSha === sha;
         if (configurationMatches && bootedAt === sha && (inFlight ? record?.state === 'setting_up' : record?.state === 'active')) {
             await this.ledger.clearPending(key, pending);
             return skip('already_at_sha');
