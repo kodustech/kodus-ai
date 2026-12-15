@@ -244,6 +244,25 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         expect(screen.queryByText("service-1")).not.toBeInTheDocument();
     });
 
+    it("can clear a search after deleting the fifth repository", () => {
+        const repos = Array.from({ length: 5 }, (_, i) => makeRepo(i + 1));
+        const view = render(
+            <GitRepositoriesTable platformName="GITHUB" repositories={repos} />,
+        );
+        const search = () => screen.getByPlaceholderText("Find repository");
+        fireEvent.change(search(), { target: { value: "service-5" } });
+        view.rerender(
+            <GitRepositoriesTable
+                platformName="GITHUB"
+                repositories={repos.slice(0, 4)}
+            />,
+        );
+        expect(search()).toHaveValue("service-5");
+        fireEvent.change(search(), { target: { value: "" } });
+        for (const repo of repos.slice(0, 4))
+            expect(screen.getByText(repo.name)).toBeVisible();
+        expect(screen.queryByPlaceholderText("Find repository")).toBeNull();
+    });
     it("goes back from the displayed page after removing the last row", () => {
         const repos = Array.from({ length: 51 }, (_, i) => makeRepo(i + 1));
         const view = render(

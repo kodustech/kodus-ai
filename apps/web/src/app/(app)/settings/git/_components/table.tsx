@@ -51,7 +51,8 @@ export const GitRepositoriesTable = ({
         };
     }, [repositories, webhookFailures]);
 
-    const showSearch = repositories.length >= SEARCH_THRESHOLD;
+    const showSearch =
+        repositories.length >= SEARCH_THRESHOLD || query.length > 0;
     const trimmedQuery = query.trim().toLowerCase();
     // The server-rendered input can receive keystrokes before hydration.
     const captureInitialQuery = useCallback(
