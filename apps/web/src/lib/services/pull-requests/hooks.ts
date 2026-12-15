@@ -453,6 +453,49 @@ export const usePullRequestDecision = (
         refetchInterval: 30 * 1000,
     });
 
+/**
+ * The approval decision, policy results and risk one past run stored, for the
+ * PR page's Runs tab. A finished run's stored decision only changes when the
+ * approval check re-decides on it, so it is read when the run is opened and
+ * not polled.
+ */
+export const usePullRequestRunDecision = (
+    params: {
+        repositoryId: string | undefined;
+        prNumber: number | undefined;
+        teamId: string | undefined;
+        executionId: string | undefined;
+    },
+    enabled = true,
+) =>
+    useQuery({
+        queryKey: [
+            "pull-request-decision",
+            params.repositoryId,
+            params.prNumber,
+            params.teamId,
+            "run",
+            params.executionId,
+        ],
+        queryFn: () =>
+            axiosAuthorized.fetcher<PullRequestDecisionResponse>(
+                PULL_REQUEST_API.GET_DECISION({
+                    repositoryId: params.repositoryId!,
+                    prNumber: params.prNumber!,
+                    teamId: params.teamId!,
+                    executionId: params.executionId!,
+                }),
+            ),
+        enabled:
+            enabled &&
+            !!params.repositoryId &&
+            !!params.prNumber &&
+            !!params.teamId &&
+            !!params.executionId,
+        retry: 1,
+        staleTime: 60 * 1000,
+    });
+
 export const usePullRequestExecutionSSE = (enabled = true) => {
     const queryClient = useQueryClient();
     const controllerRef = useRef<AbortController | null>(null);
