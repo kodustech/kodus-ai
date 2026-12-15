@@ -8,6 +8,7 @@ import {
     MaxLength,
 } from 'class-validator';
 import { IsAccountPassword } from './account-password';
+import { IsSimpleEmailFormat } from './simple-email-format';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class SignUpDTO {
@@ -26,6 +27,7 @@ export class SignUpDTO {
     @ApiProperty({ format: 'email', example: 'jane.doe@example.com' })
     @IsString()
     @IsEmail()
+    @IsSimpleEmailFormat()
     @MaxLength(320)
     public email: string;
 

@@ -1,6 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { Button } from "@components/ui/button";
 import { FormControl } from "@components/ui/form-control";
 import { Input } from "@components/ui/input";
 import { Page } from "@components/ui/page";
@@ -25,8 +27,10 @@ import {
 } from "@services/parameters/types";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
+import { apiErrorMessage } from "src/core/utils/api-error";
 import { publicDomainsSet } from "src/core/utils/email";
 import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side";
+import { resendConfirmEmail } from "src/lib/auth/fetchers";
 import { z } from "zod";
 
 import { FixedEgressIpCard } from "./_components/fixed-egress-ip-card";
@@ -93,6 +97,8 @@ type SettingsFormData = z.infer<ReturnType<typeof createSettingsSchema>>;
 
 export const GeneralOrganizationSettingsPage = (props: {
     email: string;
+    emailVerified?: boolean;
+    emailVerificationRequired?: boolean;
     timezone: Timezone;
     autoJoinConfig: OrganizationParametersAutoJoinConfig;
     /** Undefined when they could not be read: shown unknown, never saved. */
@@ -103,7 +109,47 @@ export const GeneralOrganizationSettingsPage = (props: {
 }) => {
     const router = useRouter();
     const ultraEnabled = useFeatureFlags().ultraReview === true;
-    const userDomain = props.email.split("@")[1];
+    const emailParts = props.email.trim().split("@");
+    const userDomain = emailParts.length === 2 ? emailParts[1] : "";
+    const needsEmailVerification =
+        props.emailVerified === false &&
+        props.emailVerificationRequired !== false;
+    const [isSendingVerification, setIsSendingVerification] = useState(false);
+
+    const handleSendVerificationEmail = async () => {
+        if (!props.email) return;
+        setIsSendingVerification(true);
+        try {
+            const { emailDeliveryConfigured } = await resendConfirmEmail(
+                props.email,
+            );
+            if (!emailDeliveryConfigured) {
+                toast({
+                    title: "Email not configured",
+                    description:
+                        "Email is not set up on this instance, so no verification link was sent.",
+                    variant: "info",
+                });
+                return;
+            }
+            toast({
+                title: "Verification email sent",
+                description:
+                    "Check your inbox and open the link to verify your email address.",
+                variant: "success",
+            });
+        } catch (error: unknown) {
+            toast({
+                title: "Error",
+                description:
+                    apiErrorMessage(error) ??
+                    "Could not send verification email. Please try again.",
+                variant: "danger",
+            });
+        } finally {
+            setIsSendingVerification(false);
+        }
+    };
 
     const form = useForm<SettingsFormData>({
         mode: "onChange",
@@ -180,7 +226,10 @@ export const GeneralOrganizationSettingsPage = (props: {
             } catch (error: any) {
                 toast({
                     title: "Error",
-                    description: error.message,
+                    description:
+                        apiErrorMessage(error) ??
+                        error?.message ??
+                        "Could not save settings.",
                     variant: "danger",
                 });
                 console.error(error);
@@ -258,7 +307,17 @@ export const GeneralOrganizationSettingsPage = (props: {
                                         <Switch
                                             id={field.name}
                                             checked={field.value}
+                                            disabled={
+                                                needsEmailVerification &&
+                                                !field.value
+                                            }
                                             onCheckedChange={(v) => {
+                                                if (
+                                                    needsEmailVerification &&
+                                                    v
+                                                ) {
+                                                    return;
+                                                }
                                                 field.onChange(v);
                                                 form.trigger(
                                                     "autoJoinConfig.domains",
@@ -268,6 +327,22 @@ export const GeneralOrganizationSettingsPage = (props: {
                                     )}
                                 />
                             }>
+                            {needsEmailVerification && (
+                                <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">
+                                    <span className="text-text-secondary">
+                                        Verify your email address to enable or
+                                        add auto-join domains.
+                                    </span>
+                                    <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        loading={isSendingVerification}
+                                        onClick={handleSendVerificationEmail}>
+                                        Send verification email
+                                    </Button>
+                                </div>
+                            )}
                             {autoJoinEnabled && (
                                 <Controller
                                     name="autoJoinConfig.domains"
@@ -282,6 +357,9 @@ export const GeneralOrganizationSettingsPage = (props: {
                                                     id="autoJoinConfig.domains"
                                                     placeholder="e.g., yourcompany.com"
                                                     error={fieldState.error}
+                                                    disabled={
+                                                        needsEmailVerification
+                                                    }
                                                     value={
                                                         field.value?.join(
                                                             ",",

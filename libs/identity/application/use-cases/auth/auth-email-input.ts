@@ -1,16 +1,16 @@
 import { BadRequestException } from '@nestjs/common';
 
-const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+import { isSimpleEmailFormat } from '@libs/identity/domain/email-address';
 
 /**
  * Shape checks for the email routes' input: a missing or non-string value is
  * a 400 before anything else runs.
  */
 export function requireEmailInput(value: unknown): string {
-    if (typeof value !== 'string' || !EMAIL_SHAPE.test(value.trim())) {
+    if (!isSimpleEmailFormat(value)) {
         throw new BadRequestException('A valid email is required');
     }
-    return value.trim();
+    return (value as string).trim();
 }
 
 export function requireTokenInput(value: unknown): string {

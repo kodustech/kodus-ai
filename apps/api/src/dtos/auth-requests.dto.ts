@@ -1,5 +1,6 @@
 import { IsEmail, IsNotEmpty, IsString, MaxLength } from 'class-validator';
 import { IsAccountPassword } from '@libs/identity/dtos/account-password';
+import { IsSimpleEmailFormat } from '@libs/identity/dtos/simple-email-format';
 import { ApiProperty } from '@nestjs/swagger';
 
 // Upper bounds for the auth request fields, well above anything a real
@@ -44,6 +45,7 @@ export class ForgotPasswordRequestDto {
     @ApiProperty({ format: 'email', example: 'user@example.com' })
     @IsString()
     @IsEmail()
+    @IsSimpleEmailFormat()
     @MaxLength(AUTH_EMAIL_MAX_LENGTH)
     email: string;
 }
@@ -84,6 +86,7 @@ export class ResendEmailRequestDto {
     @ApiProperty({ format: 'email', example: 'user@example.com' })
     @IsString()
     @IsEmail()
+    @IsSimpleEmailFormat()
     @MaxLength(AUTH_EMAIL_MAX_LENGTH)
     email: string;
 }
