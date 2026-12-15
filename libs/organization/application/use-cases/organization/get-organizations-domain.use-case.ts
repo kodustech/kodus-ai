@@ -90,7 +90,7 @@ export class GetOrganizationsByDomainUseCase implements IUseCase {
                 const config =
                     org.configValue as OrganizationParametersAutoJoinConfig;
                 return config?.domains?.some(
-                    (d) => d.toLowerCase() === lowercaseDomain,
+                    (d) => String(d).trim().toLowerCase() === lowercaseDomain,
                 );
             });
 

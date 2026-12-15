@@ -16,6 +16,9 @@ describe('mapSSOError', () => {
             SSOLoginRejection.ACCOUNT_OTHER_ORGANIZATION,
             'sso-account-other-organization',
         ],
+        // The sign-in page's own wording for these, not the SSO-setup one.
+        [SSOLoginRejection.ACCOUNT_INACTIVE, 'inactive'],
+        [SSOLoginRejection.ACCOUNT_REMOVED, 'removed'],
     ])('maps the %s rejection by its code', (rejection, reasonCode) => {
         expect(
             mapSSOError(new SSOLoginRejectedError(rejection, 'any text')),

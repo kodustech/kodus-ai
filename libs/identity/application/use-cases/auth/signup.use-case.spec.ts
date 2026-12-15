@@ -26,6 +26,7 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
             },
             usersService: {
                 count: jest.fn().mockResolvedValue(0),
+                existsByEmailIgnoringCase: jest.fn().mockResolvedValue(false),
                 register: jest.fn().mockImplementation(async (u) => ({
                     ...u,
                     uuid: 'user-1',
@@ -340,7 +341,9 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
                 message: DISPOSABLE_EMAIL_MESSAGE,
                 error_key: DISPOSABLE_EMAIL_ERROR_KEY,
             });
-            expect(deps.usersService.count).not.toHaveBeenCalled();
+            expect(
+                deps.usersService.existsByEmailIgnoringCase,
+            ).not.toHaveBeenCalled();
             expect(deps.usersService.register).not.toHaveBeenCalled();
         });
 
@@ -393,7 +396,7 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
 
     it('answers a taken email with a 409 the sign-up form recognises', async () => {
         const deps = buildDeps();
-        deps.usersService.count.mockResolvedValue(1);
+        deps.usersService.existsByEmailIgnoringCase.mockResolvedValue(true);
 
         await expect(
             buildUseCase(deps).execute({
@@ -407,6 +410,45 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
                 error_key: 'DUPLICATE_USER_EMAIL',
             }),
         });
+        expect(deps.usersService.register).not.toHaveBeenCalled();
+    });
+
+    it('asks for the account in any letter case, with the address as typed', async () => {
+        const deps = buildDeps();
+        // The stored dev@acme.com matches this input; the repository's
+        // integration spec covers the match itself against Postgres.
+        deps.usersService.existsByEmailIgnoringCase.mockImplementation(
+            async (email) => email.toLowerCase() === 'dev@acme.com',
+        );
+
+        await expect(
+            buildUseCase(deps).execute({
+                email: 'DEV@Acme.com',
+                name: 'Dev',
+                password: 'x',
+            } as any),
+        ).rejects.toMatchObject({ status: 409 });
+        expect(
+            deps.usersService.existsByEmailIgnoringCase,
+        ).toHaveBeenCalledWith('DEV@Acme.com');
+        expect(deps.usersService.register).not.toHaveBeenCalled();
+    });
+
+    it('stops when the account lookup fails, creating nothing', async () => {
+        const deps = buildDeps();
+        const outage = new Error('statement timeout');
+        deps.usersService.existsByEmailIgnoringCase.mockRejectedValue(outage);
+
+        await expect(
+            buildUseCase(deps).execute({
+                email: 'dev@acme.com',
+                name: 'Dev',
+                password: 'x',
+            } as any),
+        ).rejects.toBe(outage);
+        expect(
+            deps.organizationService.createOrganizationWithTenant,
+        ).not.toHaveBeenCalled();
         expect(deps.usersService.register).not.toHaveBeenCalled();
     });
 

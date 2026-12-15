@@ -214,6 +214,110 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
             expect(row.organization_id).toBe(organizationId);
         });
 
+        // SignUpUseCase and the invitation path: letter case does not make a
+        // second address.
+        describe('case-insensitive email lookups', () => {
+            const insertOrganization = async () => {
+                const organizationId = randomUUID();
+                await dataSource.query(
+                    'INSERT INTO organizations (uuid, name) VALUES ($1, $2)',
+                    [organizationId, `user-repo-it-${organizationId}`],
+                );
+                createdOrganizations.push(organizationId);
+                return organizationId;
+            };
+
+            const insertMixedCaseUser = async (
+                email = `Mixed.Case-${randomUUID()}@Example.com`,
+                organizationId?: string,
+                status = STATUS.ACTIVE,
+            ) => {
+                const uuid = randomUUID();
+                organizationId ??= await insertOrganization();
+                await dataSource.getRepository(UserModel).insert({
+                    uuid,
+                    email,
+                    password: 'not-a-real-hash',
+                    status,
+                    organization: { uuid: organizationId },
+                });
+                created.push(uuid);
+                return { uuid, email, organizationId };
+            };
+
+            it('finds the stored account when the address is typed in another case', async () => {
+                if (!canRun) return;
+                const { uuid, email, organizationId } =
+                    await insertMixedCaseUser();
+
+                const found = await repository.getLoginData(
+                    email.toLowerCase(),
+                );
+
+                expect(found?.uuid).toBe(uuid);
+                expect(found?.organization?.uuid).toBe(organizationId);
+            });
+
+            it('tells sign-up an address exists whatever its letter case', async () => {
+                if (!canRun) return;
+                const { email } = await insertMixedCaseUser();
+
+                await expect(
+                    repository.existsByEmailIgnoringCase(email.toUpperCase()),
+                ).resolves.toBe(true);
+                await expect(
+                    repository.existsByEmailIgnoringCase(
+                        `nobody-${randomUUID()}@example.com`,
+                    ),
+                ).resolves.toBe(false);
+            });
+
+            it('reports a member of another organization whatever the case of the invited address', async () => {
+                if (!canRun) return;
+                const { uuid, email } = await insertMixedCaseUser();
+
+                const found =
+                    await repository.findUsersWithEmailsInDifferentOrganizations(
+                        [email.toUpperCase()],
+                        randomUUID(),
+                    );
+
+                expect(found.map((user) => user.uuid)).toEqual([uuid]);
+            });
+
+            it("lists the organization's users with these addresses in any case and any status, and only them", async () => {
+                if (!canRun) return;
+                const local = `bob-${randomUUID()}@acme.dev`;
+                const { organizationId, uuid: upper } =
+                    await insertMixedCaseUser(local.toUpperCase());
+                const { uuid: removed } = await insertMixedCaseUser(
+                    local,
+                    organizationId,
+                    STATUS.REMOVED,
+                );
+                await insertMixedCaseUser(
+                    local.replace(/^bob/, 'Bob'),
+                    await insertOrganization(),
+                );
+
+                const found =
+                    await repository.findInOrganizationByEmailsIgnoringCase(
+                        [local.replace(/^bob/, 'BoB')],
+                        organizationId,
+                    );
+
+                // Oldest first; the other organization's variant is not here.
+                expect(found.map((user) => user.uuid)).toEqual([
+                    upper,
+                    removed,
+                ]);
+                expect(found.map((user) => user.status)).toEqual([
+                    STATUS.ACTIVE,
+                    STATUS.REMOVED,
+                ]);
+            });
+        });
+
         it('returns undefined and changes nothing when the filter matches no row', async () => {
             if (!canRun) return;
             const uuid = await insertUser(STATUS.ACTIVE);
