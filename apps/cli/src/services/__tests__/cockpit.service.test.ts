@@ -464,8 +464,7 @@ describe('cockpitService.getSuggestions', () => {
 
         await expect(cockpitService.getSuggestions({})).rejects.toMatchObject({
             code: 'API_REQUEST_FAILED',
-            message:
-                'Cockpit is not available for this user or plan: cockpit: organization is not on a supported tier',
+            message: 'Cockpit is not available for this user or plan.',
         });
     });
 });

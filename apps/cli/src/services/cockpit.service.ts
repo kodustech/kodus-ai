@@ -522,7 +522,7 @@ class CockpitService {
             if (isForbidden(error)) {
                 throw new CommandError(
                     'API_REQUEST_FAILED',
-                    `Cockpit is not available for this user or plan: ${error.message}`,
+                    'Cockpit is not available for this user or plan.',
                     1,
                     { statusCode: 403 },
                 );
@@ -586,7 +586,7 @@ class CockpitService {
             if (isForbidden(error)) {
                 throw new CommandError(
                     'API_REQUEST_FAILED',
-                    `Cockpit is not available for this user or plan: ${error.message}`,
+                    'Cockpit is not available for this user or plan.',
                     1,
                     { statusCode: 403 },
                 );
