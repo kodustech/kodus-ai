@@ -591,9 +591,6 @@ const QuarantineBanner = ({
                     {executed} quarantined specs executed · {suppressed}{" "}
                     failures suppressed
                 </span>
-                <span className="text-text-tertiary">
-                    Did not block this PR
-                </span>
             </div>
             {withNew.map((decision) => (
                 <p

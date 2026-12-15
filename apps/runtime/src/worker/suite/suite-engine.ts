@@ -1,3 +1,4 @@
+import { quarantineSignature } from '@libs/runtime/suite/quarantine';
 import { createHash } from 'crypto';
 import type { PgSuiteQuarantine } from './pg-suite-quarantine';
 import { SUITE_ARTIFACT_BUDGET_BYTES } from '@libs/runtime/contracts/evidence';
@@ -120,6 +121,7 @@ export interface SuiteConfig {
 }
 
 export interface SuiteInputs {
+    quarantineSnapshot?: Map<string, import('@libs/runtime/suite').QuarantinedTest[]>;
     onTestsFailed?: (
         planned: readonly string[],
         quarantined: ReadonlyMap<
@@ -589,6 +591,23 @@ const signatureOf = (t: TestResult) => errorSignature([...t.attempts].reverse().
 /** A Mocha hook's report title (`… "before each" hook for "…"`, `"after all" hook: name for "…"`): the runner names a hook only when it fails. */
 const HOOK_TITLE = /"(?:before|after) (?:each|all)" hook/;
 
+export function testRerun(title: string, tests: readonly TestResult[]): Rerun {
+    const matches = tests.filter((t) => t.title === title);
+    if (!matches.length) {
+        // A failing hook explains the missing test but cannot inherit its exception.
+        const fallback = missingTestRerun(title, tests);
+        return fallback.result === 'failed' ? { ...fallback, quarantineMismatch: true } : fallback;
+    }
+    const test = matches[0];
+    if (matches.length !== 1 || (test.status !== 'passed' && test.status !== 'failed'))
+        return { result: 'not_run', missingTitle: true };
+    if (test.status === 'passed') return { result: 'passed' };
+    return {
+        result: 'failed', errorSignature: signatureOf(test), timedOut: false,
+        ...(!quarantineSignature(test.attempts) ? { quarantineMismatch: true } : {}),
+    };
+}
+
 /**
  * What a re-run says of a failed test its spec reported without it. The runner names a hook only when it fails, and a failed hook
  * replaces the tests it stops: a failed hook in the re-run is the test failing there (the spec is red before reaching it, dev
@@ -668,7 +687,7 @@ export class SuiteEngine {
                     ? req.mainSha
                     : (req.mergeSha ?? (req.prSha as string)),
             ...(this.d.quarantine
-                ? { quarantined: await this.d.quarantine.quarantinedTests(req) }
+                ? { quarantined: inputs.quarantineSnapshot ?? await this.d.quarantine.quarantinedTests(req) }
                 : {}),
             stats: await this.d.stats.read(
                 {
@@ -1801,11 +1820,11 @@ export class SuiteEngine {
                         result.tests
                             .filter((t) => t.status === 'failed')
                             .every((t) =>
-                                known.some(
+                                result.tests.filter((x) => x.title === t.title).length === 1 && known.some(
                                     (k) =>
                                         k.title === t.title &&
                                         !!k.signature &&
-                                        k.signature === signatureOf(t),
+                                        k.signature === quarantineSignature(t.attempts),
                                 ),
                             ) &&
                         !ctx.specTimedOut.has(spec);
@@ -2097,9 +2116,12 @@ export class SuiteEngine {
             const known = ctx.knownOnMain?.get(entry.spec);
             if (!known || entry.status !== 'failed' || !entry.result || ctx.specTimedOut.has(entry.spec)) continue;
             const failed = singleFailure(entry.result.tests);
-            if (failed?.title === known.title && signatureOf(failed) === known.signature) confirmedOnMain.add(entry.spec);
+            if (failed?.title === known.title && quarantineSignature(failed.attempts) === known.signature) confirmedOnMain.add(entry.spec);
         }
-        const plan = planReruns({ specsRun: ran, failures, confirmedOnMain, ...(failingOnMain ? { failingOnMain } : {}), ...(mainSignatures ? { mainSignatures } : {}) });
+        const quarantined = new Set(firstPass.filter((entry) =>
+            entry.status === 'failed' && !this.hasActiveFailure(ctx, [entry]),
+        ).map((entry) => entry.spec));
+        const plan = planReruns({ specsRun: ran, failures, confirmedOnMain, quarantined, ...(failingOnMain ? { failingOnMain } : {}), ...(mainSignatures ? { mainSignatures } : {}) });
         return { failures, plan, usableBaseline };
     }
 
@@ -2400,12 +2422,13 @@ export class SuiteEngine {
                     const cleanFullSpec =
                         !retried.has(spec) &&
                         !!result &&
-                        result.status === 'passed' &&
+                        (result.status === 'passed' || result.status === 'failed') &&
+                        result.tests.filter((t) => t.title === test.title).length === 1 &&
                         result.tests.some(
                             (t) =>
                                 t.title === test.title &&
                                 t.status === 'passed' &&
-                                t.attempts.every((a) => a.status === 'passed'),
+                                t.attempts.length > 0 && t.attempts.every((a) => a.status === 'passed'),
                         );
                     await this.d.quarantine.observeTest(
                         ctx.req,
@@ -2450,10 +2473,7 @@ export class SuiteEngine {
                 out[testKey(f.spec, f.title)] = hostLost || why === 'infra' ? { result: 'infra' } : { result: 'not_run' };
                 continue;
             }
-            const t = spec.tests.find((x) => x.title === f.title);
-            if (!t) out[testKey(f.spec, f.title)] = missingTestRerun(f.title, spec.tests);
-            else if (t.status === 'failed') out[testKey(f.spec, f.title)] = { result: 'failed', errorSignature: signatureOf(t), timedOut: false };
-            else out[testKey(f.spec, f.title)] = { result: 'passed' };
+            out[testKey(f.spec, f.title)] = testRerun(f.title, spec.tests);
         }
         return out;
     }
@@ -2462,31 +2482,23 @@ export class SuiteEngine {
 
     private async conclude(ctx: RunCtx, firstPass: FirstPassSpec[], classification: Classification | undefined): Promise<SuiteOutcome> {
         if (classification) {
-            const observed = new Map(
-                firstPass.flatMap((s) =>
-                    (s.result?.tests ?? [])
-                        .filter((t) => t.status === 'failed')
-                        .map(
-                            (t) =>
-                                [
-                                    testKey(s.spec, t.title),
-                                    signatureOf(t),
-                                ] as const,
-                        ),
-                ),
-            );
+            // Keep the classifier's retry evidence, but only exempt an unambiguous first-pass failure.
+            const observed = new Map<string, string | undefined>();
+            for (const entry of firstPass) {
+                for (const test of entry.result?.tests ?? []) {
+                    const key = testKey(entry.spec, test.title);
+                    observed.set(key, observed.has(key) || test.status !== 'failed' ? undefined : quarantineSignature(test.attempts));
+                }
+            }
             classification = {
                 ...classification,
-                tests: classification.tests.map((t) =>
-                    t.prSignature || !observed.get(testKey(t.spec, t.title))
-                        ? t
-                        : {
-                              ...t,
-                              prSignature: observed.get(
-                                  testKey(t.spec, t.title),
-                              ),
-                          },
-                ),
+                tests: classification.tests.map((test) => {
+                    const signature = observed.get(testKey(test.spec, test.title));
+                    if (!test.title || !observed.has(testKey(test.spec, test.title))) return test;
+                    if (!signature || (test.prSignature !== undefined && test.prSignature !== signature))
+                        return { ...test, quarantineMismatch: true };
+                    return { ...test, prSignature: signature };
+                }),
             };
         }
         await this.d.stats.record(
@@ -2504,11 +2516,9 @@ export class SuiteEngine {
             for (const result of firstPass) {
                 const triggers = classified
                     .get(result.spec)
-                    ?.filter((test) => test.class === 'flaky');
+                    ?.filter((test) => test.class === 'flaky' && !test.quarantineMismatch && !!test.prSignature);
                 if (!triggers?.length) continue;
-                const tests = result.result?.tests ?? [];
                 for (const test of triggers) {
-                    const raw = tests.find((t) => t.title === test.title);
                     await this.d.quarantine.observeTest(
                         ctx.req,
                         result.spec,
@@ -2516,12 +2526,7 @@ export class SuiteEngine {
                         `classification:${ctx.req.suiteRunId}`,
                         {
                             kind: 'classification',
-                            test: {
-                                ...test,
-                                prSignature:
-                                    test.prSignature ??
-                                    (raw ? signatureOf(raw) : undefined),
-                            },
+                            test,
                             // The journal checks the PR head even when the cell tested a merge.
                             sha: ctx.req.prSha ?? ctx.sha,
                             currentSha: null,
@@ -2557,7 +2562,7 @@ export class SuiteEngine {
                         ),
                         suppressedTitles,
                         newTitles: (classified.get(result.spec) ?? [])
-                            .filter((t) => !suppressedTitles.includes(t.title))
+                            .filter((t) => t.title && t.class !== 'infra' && !suppressedTitles.includes(t.title))
                             .map((t) => t.title),
                         suppressed: (classified.get(result.spec) ?? [])
                             .filter((t) => suppressedTitles.includes(t.title))
@@ -2703,14 +2708,14 @@ export class SuiteEngine {
                     s.result.tests.some(
                         (t) =>
                             t.status === 'failed' &&
-                            !ctx.quarantined
+                            (s.result!.tests.filter((x) => x.title === t.title).length !== 1 || !ctx.quarantined
                                 ?.get(s.spec)
                                 ?.some(
                                     (k) =>
                                         k.title === t.title &&
                                         !!k.signature &&
-                                        k.signature === signatureOf(t),
-                                ),
+                                        k.signature === quarantineSignature(t.attempts),
+                                )),
                     )),
         );
     }

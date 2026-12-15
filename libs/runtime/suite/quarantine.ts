@@ -1,4 +1,18 @@
 import type { ClassifiedTest } from './classifier';
+import { errorSignature } from './error-signature';
+
+/** Native runner retries belong to the same result. Every failed attempt must match. */
+export function quarantineSignature(attempts: readonly unknown[]): string | undefined {
+    let signature: string | undefined;
+    for (const attempt of attempts) {
+        if (!attempt || typeof attempt !== 'object' || !('status' in attempt)) return;
+        if (attempt.status !== 'failed') continue;
+        const next = errorSignature('error' in attempt && typeof attempt.error === 'string' ? attempt.error : undefined);
+        if (!next || (signature && signature !== next)) return;
+        signature = next;
+    }
+    return signature;
+}
 
 export interface QuarantineHealth {
     state: 'active' | 'quarantined';
@@ -11,6 +25,8 @@ export interface QuarantineHealth {
     signature?: string | null;
     policy?: 'automatic' | 'always' | 'never';
     flakyObservations?: number;
+    pendingSha?: string | null;
+    pendingSignature?: string | null;
 }
 
 export interface QuarantinePolicy {
@@ -76,6 +92,8 @@ export function transitionQuarantine(
         greenStreak: 0,
         verificationSha: null,
         changedAt: o.observedAt,
+        pendingSha: null,
+        pendingSignature: null,
     };
     if (o.kind === 'manual') {
         if (current.version !== o.expectedVersion)
@@ -99,14 +117,20 @@ export function transitionQuarantine(
             policy.autoEntry &&
             current.policy !== 'never' &&
             o.test.class === 'flaky' &&
+            !o.test.quarantineMismatch &&
+            !o.test.timedOut &&
             !!o.test.title &&
             !!o.test.prSignature
         ) {
-            const flakyObservations = (current.flakyObservations ?? 0) + 1;
+            const sameFailure = current.pendingSha === o.sha &&
+                current.pendingSignature === o.test.prSignature;
+            const flakyObservations = sameFailure ? (current.flakyObservations ?? 0) + 1 : 1;
             if (flakyObservations < policy.entryFlakyCount)
                 return {
                     ...current,
                     flakyObservations,
+                    pendingSha: o.sha,
+                    pendingSignature: o.test.prSignature,
                     version: current.version + 1,
                     changedAt: o.observedAt,
                 };
@@ -142,6 +166,7 @@ export function suppressibleAssertion(
     return (
         status === 'failed' &&
         !!test.title &&
+        !test.quarantineMismatch &&
         !!known &&
         test.title === known.title &&
         !!known.signature &&

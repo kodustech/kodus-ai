@@ -82,6 +82,19 @@ const database = isolatedDatabase(
                 state: 'quarantined',
             });
         await Promise.all([toggle(), toggle()]);
+        // The old spec exception remains auditable, but grants no test exemption.
+        expect(await reader.summary('org', 'env')).toMatchObject({ quarantinedCount: 0 });
+        await writer.setPolicy(scope, 'recovery', {
+            expectedVersion: 0, autoEntry: true, entryFlakyCount: 2, recoveryTarget: 5,
+            actor: 'owner', reason: 'verify recovery',
+        });
+        await writer.toggleTest(scope, 'checkout', 'coupon', 'test-one', {
+            expectedVersion: 0,
+            state: 'quarantined',
+            signature: 'known coupon',
+            actor: 'owner',
+            reason: 'unstable coupon',
+        });
         expect(await reader.flows('org', 'env', 10, 0)).toMatchObject({
             total: 3,
             items: [
@@ -102,18 +115,11 @@ const database = isolatedDatabase(
             total: 1,
             items: [
                 {
-                    state: 'quarantined',
+                    state: 'quarantined', recoveryTarget: 5,
                     version: 1,
                     flows: [{ name: 'A' }, { name: 'B' }],
                 },
             ],
-        });
-        await writer.toggleTest(scope, 'checkout', 'coupon', 'test-one', {
-            expectedVersion: 0,
-            state: 'quarantined',
-            signature: 'known coupon',
-            actor: 'owner',
-            reason: 'unstable coupon',
         });
         expect(await reader.specs('org', 'env', 10, 0)).toMatchObject({
             items: [

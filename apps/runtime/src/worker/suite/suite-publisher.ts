@@ -1,7 +1,7 @@
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 import { type RuntimeSuitePublishRequested, suitePublishKey } from '@libs/runtime/run';
 import { buildSuiteReport, type SuiteReport, suiteConclusionOf } from '@libs/runtime/suite';
-import { errorSignature } from '@libs/runtime/suite/error-signature';
+import { quarantineSignature } from '@libs/runtime/suite/quarantine';
 
 import type { PgSuiteRuns } from './pg-suite-runs';
 import type { SuiteServiceResult } from './suite-service';
@@ -87,14 +87,10 @@ export class SuitePublisher {
                         'attempts' in t && Array.isArray(t.attempts)
                             ? t.attempts
                             : [];
-                    const error = [...attempts]
-                        .reverse()
-                        .find((a) => a?.status === 'failed')?.error;
-                    const signature = errorSignature(
-                        typeof error === 'string' ? error : undefined,
-                    );
+                    const signature = quarantineSignature(attempts);
                     return (
                         !signature ||
+                        r.tests.filter((x) => typeof x === 'object' && x !== null && 'title' in x && x.title === t.title).length !== 1 ||
                         !quarantined
                             .get(r.spec)
                             ?.some(

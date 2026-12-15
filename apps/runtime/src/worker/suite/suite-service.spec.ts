@@ -358,6 +358,30 @@ describe('running a suite as a workflow', () => {
         expect(w.cell.starts.length).toBeGreaterThan(1);
     });
 
+    it('replays tests mode with the quarantine snapshot journaled before diagnosis', async () => {
+        const main = Array.from({ length: 6 }, (_, i) => `cypress/e2e/test-${i}.cy.ts`);
+        const specs = Object.fromEntries(main.map((path, i) => [path, i === 0 ? { pr: [{ fail: 'new' }, 'pass' as const] } : {}]));
+        const w = world({ recipe: `${RECIPE}  ci_result: tests\n`, main, specs });
+        const read = jest.fn().mockResolvedValueOnce(new Map()).mockResolvedValue(new Map([[main[0], [
+            { title: main[0] + ' works', signature: 'new', version: 1, reason: 'flaky' },
+        ]]]));
+        const service = new SuiteService({ ...w.deps, quarantine: {
+            registerSpecs: async () => {}, observeTest: async () => {}, quarantinedTests: read,
+        } });
+        let saved: string | undefined;
+        const journal = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
+            if (name === 'suite:start') saved ??= JSON.stringify(await fn());
+            if (name === 'suite:start') return JSON.parse(saved!);
+            if (name === 'suite:run' && read.mock.calls.length === 1 && !replaying) throw new Error('restart');
+            return fn();
+        };
+        let replaying = false;
+        await expect(service.run(request(), journal)).rejects.toThrow('restart');
+        replaying = true;
+        expect(await service.run(request(), journal)).toMatchObject({ state: 'failed' });
+        expect(read).toHaveBeenCalledTimes(1);
+    });
+
     it.each([false, true])('keeps quarantined failures out of the tests-mode check (also has active failure: %s)', async (activeFailure) => {
         const main = Array.from({ length: 12 }, (_, i) => `cypress/e2e/test-${i}.cy.ts`);
         const failure = { fail: 'already broken' as const };

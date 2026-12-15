@@ -1626,6 +1626,8 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
                 CHECK (policy IN ('automatic','always','never')),
             reason text, version bigint NOT NULL DEFAULT 0, green_streak integer NOT NULL DEFAULT 0,
             flaky_observations integer NOT NULL DEFAULT 0,
+            pending_sha text,
+            pending_signature text,
             verification_sha text, changed_at timestamptz NOT NULL DEFAULT now(),
             PRIMARY KEY (organization_id,environment_id,repository_id,spec,title),
             FOREIGN KEY (organization_id,environment_id,repository_id,spec)

@@ -21,7 +21,7 @@ export interface SuiteFailure {
 /** What a re-run of one test said. */
 export type Rerun =
     | { result: 'passed' }
-    | { result: 'failed'; errorSignature: string; timedOut: boolean }
+    | { result: 'failed'; errorSignature: string; timedOut: boolean; quarantineMismatch?: boolean }
     | { result: 'infra' }
     /** A finished report without this title is distinct from a re-run that never completed. */
     | { result: 'not_run'; missingTitle?: true };
@@ -101,8 +101,8 @@ export interface RerunPlan {
  * `failingOnMain`: the specs a usable baseline records as failed on main. They are main's failures, not this PR's, so
  * they do not count toward a mass failure (they are still re-run and classified, pre_existing by the baseline).
  */
-export function planReruns(i: { specsRun: number; failures: readonly SuiteFailure[]; budget?: number; confirmedOnMain?: ReadonlySet<string>; failingOnMain?: ReadonlySet<string>; mainSignatures?: Readonly<Record<string, string>> }): RerunPlan {
-    const failedSpecs = new Set(i.failures.map((f) => f.spec).filter((s) => !i.failingOnMain?.has(s)));
+export function planReruns(i: { specsRun: number; failures: readonly SuiteFailure[]; budget?: number; quarantined?: ReadonlySet<string>; confirmedOnMain?: ReadonlySet<string>; failingOnMain?: ReadonlySet<string>; mainSignatures?: Readonly<Record<string, string>> }): RerunPlan {
+    const failedSpecs = new Set(i.failures.map((f) => f.spec).filter((s) => !i.failingOnMain?.has(s) && !i.quarantined?.has(s)));
     if (i.specsRun > 0 && failedSpecs.size / i.specsRun > MASS_FAILURE_RATIO) {
         return { massFailure: true, rerunSpecs: [], overBudgetSpecs: [], infraRetrySpecs: [] };
     }
@@ -117,6 +117,8 @@ export function planReruns(i: { specsRun: number; failures: readonly SuiteFailur
     const failed = [...bySpec.keys()];
     const red = new Set(failed.filter((spec) => i.confirmedOnMain?.has(spec) || redOnMain(spec, bySpec.get(spec)!, i.failingOnMain, i.mainSignatures)));
     const wanted = failed.filter((spec) => !red.has(spec));
+    // Reserve retry capacity for active failures before diagnosing known ones.
+    if (i.quarantined?.size) wanted.sort((a, b) => Number(i.quarantined!.has(a)) - Number(i.quarantined!.has(b)));
     const budget = i.budget ?? RERUN_BUDGET;
     return { massFailure: false, rerunSpecs: wanted.slice(0, budget), overBudgetSpecs: wanted.slice(budget), infraRetrySpecs: [...infra], ...(red.size > 0 ? { redOnMainSpecs: [...red] } : {}) };
 }
@@ -169,6 +171,8 @@ export interface ClassifiedTest {
     /** Only a `regression` becomes a Kody finding. */
     finding: boolean;
     prSignature?: string;
+    /** Missing, ambiguous or conflicting first-pass and retry evidence. */
+    quarantineMismatch?: boolean;
     timedOut?: boolean;
     mainSignature?: string;
     baseDrift: number;
@@ -212,6 +216,10 @@ export function classifyFailures(i: ClassifyInput): Classification {
     const over = new Set(i.plan.overBudgetSpecs);
     const reached = new Set(i.diffReachedSpecs);
 
+    const ambiguousRetry = (spec: string, title: string) => {
+        const retry = i.prRerun[testKey(spec, title)];
+        return retry?.result === 'failed' && retry.quarantineMismatch;
+    };
     const make = (
         f: { spec: string; title: string; timedOut?: boolean },
         cls: FailureClass,
@@ -224,6 +232,7 @@ export function classifyFailures(i: ClassifyInput): Classification {
         finding: cls === 'regression',
         baseDrift: i.baseDrift,
         ...(f.timedOut ? { timedOut: true } : {}),
+        ...(ambiguousRetry(f.spec, f.title) ? { quarantineMismatch: true } : {}),
         ...extra,
     });
     const unclassified = (f: { spec: string; title: string }, reason: UnclassifiedReason): ClassifiedTest => make(f, 'unclassified', { reason });

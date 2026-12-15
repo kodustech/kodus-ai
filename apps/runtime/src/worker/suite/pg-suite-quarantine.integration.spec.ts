@@ -120,6 +120,33 @@ const database = isolatedDatabase(
         expect((await store.quarantined(req)).has('payment')).toBe(false);
         expect(await store.listSpecEvents(req, 'payment')).toHaveLength(4);
     });
+    it('counts only distinct runs with the same head and signature toward entry', async () => {
+        const req = { ...scope, environmentId: 'threshold', prNumber: 9 };
+        await store.setPolicy(req, 'threshold', {
+            expectedVersion: 0, autoEntry: true, entryFlakyCount: 2,
+            recoveryTarget: 3, actor: 'owner', reason: 'threshold',
+        });
+        const observe = async (n: number, sha: string, signature: string) => {
+            const runId = 'threshold-' + n;
+            await pool.query(`INSERT INTO runtime.runtime_suite_runs
+                (suite_run_id,organization_id,environment_id,repository_id,mode,state,main_sha,pr_number,pr_sha,requested_at)
+                VALUES ($1,'org','threshold','repo','ci','passed','main',9,$2,$3) ON CONFLICT DO NOTHING`,
+                [runId, sha, new Date(n)]);
+            await store.observeTest(req, 'checkout', 'pay', runId, {
+                kind: 'classification', sha, currentSha: null, runId, observedAt: n,
+                test: { spec: 'checkout', title: 'pay', class: 'flaky', prSignature: signature,
+                    blocks: false, finding: false, baseDrift: 0 },
+            });
+        };
+        await observe(1, 'a', 'one');
+        await observe(2, 'b', 'one');
+        await observe(3, 'b', 'two');
+        await observe(3, 'b', 'two');
+        expect((await store.quarantinedTests(req)).size).toBe(0);
+        await observe(4, 'b', 'two');
+        expect((await store.quarantinedTests(req)).get('checkout')).toMatchObject([{ title: 'pay', signature: 'two' }]);
+    });
+
     it('stores test identity, signature, manual policy and audit within the tenant scope', async () => {
         const s = { ...scope, environmentId: 'test-scope' };
         await store.toggleTest(s, 'checkout.cy.ts', 'coupon', 'one', {

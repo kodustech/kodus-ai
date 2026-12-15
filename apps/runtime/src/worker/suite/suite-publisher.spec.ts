@@ -70,6 +70,10 @@ describe('publishing the suite check', () => {
             ['a.cy.ts', [{ title: 'works', signature: 'boom' }]],
         ]);
         for (const changed of [
+            { ...failing, tests: [...failing.tests, ...failing.tests] },
+            { ...failing, tests: [{ ...failing.tests[0], attempts: [
+                { status: 'failed', ms: 5, error: 'different assertion' }, ...failing.tests[0].attempts,
+            ] }] },
             { ...failing, tests: [{ ...failing.tests[0], title: 'payment' }] },
             {
                 ...failing,

@@ -36,7 +36,7 @@ export interface ProofSpec extends SpecIdentity {
     reason: string | null;
     version: number;
     greenStreak: number;
-    recoveryTarget: 3;
+    recoveryTarget: number;
     verificationSha: string | null;
     changedAt: string | null;
     lastObservedAt: string | null;

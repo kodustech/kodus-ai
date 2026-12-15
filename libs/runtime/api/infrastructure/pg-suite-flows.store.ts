@@ -14,10 +14,18 @@ const catalog = `WITH observations AS (
  UNION ALL SELECT repository_id,o.spec,o.status,o.observed_at FROM runtime.runtime_suite_main_observations o
  JOIN runtime.runtime_suite_runs u USING (organization_id,suite_run_id) WHERE o.organization_id=$1 AND o.environment_id=$2 AND u.environment_id=$2
 ), latest AS (SELECT DISTINCT ON(repository_id,spec) * FROM observations ORDER BY repository_id,spec,at DESC,status),
-health AS (SELECT repository_id,spec,coalesce(s.state,'active') AS state,s.reason,coalesce(s.version,0)::int AS version,
- coalesce(s.green_streak,0) AS "greenStreak",3 AS "recoveryTarget",s.verification_sha AS "verificationSha",s.changed_at AS "changedAt",
+quarantines AS (
+ SELECT DISTINCT ON(repository_id,spec) repository_id,spec,state,reason,green_streak,verification_sha,changed_at
+ FROM runtime.runtime_suite_test_quarantine
+ WHERE organization_id=$1 AND environment_id=$2 AND state='quarantined' AND signature IS NOT NULL
+ ORDER BY repository_id,spec,green_streak,title
+),
+health AS (SELECT repository_id,spec,coalesce(q.state,'active') AS state,q.reason,coalesce(s.version,0)::int AS version,
+ coalesce(q.green_streak,0) AS "greenStreak",
+ coalesce((SELECT recovery_target FROM runtime.runtime_suite_quarantine_policy WHERE organization_id=$1 AND environment_id=$2),3) AS "recoveryTarget",
+ q.verification_sha AS "verificationSha",q.changed_at AS "changedAt",
  l.at AS "lastObservedAt",l.status AS "lastStatus" FROM
- (SELECT * FROM runtime.runtime_suite_specs WHERE organization_id=$1 AND environment_id=$2) s FULL JOIN latest l USING(repository_id,spec)),
+ (SELECT * FROM runtime.runtime_suite_specs WHERE organization_id=$1 AND environment_id=$2) s FULL JOIN latest l USING(repository_id,spec) LEFT JOIN quarantines q USING(repository_id,spec)),
 members AS (SELECT m.*,f.name FROM runtime.runtime_suite_flow_specs m JOIN runtime.runtime_suite_flows f USING(organization_id,environment_id,flow_id)
  WHERE m.organization_id=$1 AND m.environment_id=$2)`;
 

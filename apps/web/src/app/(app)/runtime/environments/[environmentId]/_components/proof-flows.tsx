@@ -271,7 +271,7 @@ function SpecRow({
                         </StatusChip>
                         {isQuarantined && (
                             <span className="text-text-secondary text-xs tabular-nums">
-                                {spec.greenStreak} / 3 on main
+                                {spec.greenStreak} / {spec.recoveryTarget} on main
                             </span>
                         )}
                         {(spec.reason || spec.lastStatus) && (

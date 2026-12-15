@@ -133,6 +133,7 @@ export type SuiteServiceResult =
     | { status: 'unavailable'; suiteRunId: string; state: 'neutral'; reason: 'template_missing' | 'no_host' | 'list_failed' | 'no_repository' | 'no_specs'; blocker?: string };
 
 interface Started {
+    quarantineSnapshot?: Array<[string, import('@libs/runtime/suite').QuarantinedTest[]]>;
     suite: ResolvedSuite;
     imageId: string;
     expose: Claim['manifest']['expose'];
@@ -214,7 +215,11 @@ export class SuiteService {
         if (cmd.mode === 'ci' && suite.config.ciTests) suite.config.gate = 'strict';
         if (cmd.mode === 'baseline' && !suite.baseline) return { status: 'off', reason: 'baseline_disabled' };
         const recipe = recipeForClaimOf(setup.recipe);
-        return { suite, imageId: setup.imageId ?? 'latest', expose: setup.expose ?? [], ...(recipe ? { recipe } : {}), ...(setup.machineSize ? { size: setup.machineSize } : {}) };
+        // DBOS journals this serializable snapshot before suite:run can record new flakes.
+        const quarantineSnapshot = this.d.quarantine && cmd.mode === 'ci' && suite.config.ciTests
+            ? [...await this.d.quarantine.quarantinedTests(cmd)]
+            : undefined;
+        return { suite, quarantineSnapshot, imageId: setup.imageId ?? 'latest', expose: setup.expose ?? [], ...(recipe ? { recipe } : {}), ...(setup.machineSize ? { size: setup.machineSize } : {}) };
     }
 
     private async runEngine(cmd: RuntimeSuiteRequested, s: Started, deadlineAt?: number, signal?: AbortSignal, canaries?: readonly Canary[], onTestsFailed?: SuiteInputs['onTestsFailed']): Promise<SuiteServiceResult> {
@@ -304,6 +309,7 @@ export class SuiteService {
             ...(this.d.shortCypressBatches ? { shortCypressBatches: true } : {}),
         });
         const out = await engine.run(cmd, {
+            ...(s.quarantineSnapshot ? { quarantineSnapshot: new Map(s.quarantineSnapshot) } : {}),
             ...(onTestsFailed ? { onTestsFailed } : {}),
             config: { ...s.suite.config, env: { ...s.suite.config.env, ...cmd.bindings?.plain }, ...((Object.keys(cmd.bindings?.credentials ?? {}).length || Object.keys(cmd.bindings?.app ?? {}).length) ? { artifacts: [] } : {}), maxShards: shardsTokensAllow(cmd.mode, tokens.length, s.suite.config.maxShards) },
             specs,

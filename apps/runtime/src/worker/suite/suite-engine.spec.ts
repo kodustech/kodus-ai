@@ -2,7 +2,7 @@ import { cleanMainExecution } from './pg-suite-main-results';
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeSuiteWorld } from './testing';
-import { acquireSuiteClaim, missingTestRerun, type SuiteConfig, SuiteEngine } from './suite-engine';
+import { acquireSuiteClaim, missingTestRerun, testRerun, type SuiteConfig, SuiteEngine } from './suite-engine';
 import { SHARD_CLAIM_KEY, SHARD_START_KEY } from '@libs/runtime/suite';
 import { CellUnavailableError } from '../../shared/errors';
 
@@ -660,6 +660,24 @@ describe('a result file larger than an exec returns', () => {
 
 describe('a failed test its re-run reports without it', () => {
     const t = (title: string, status: 'passed' | 'failed', error?: string) => ({ title, status, attempts: [{ status, ms: 1, ...(error ? { error } : {}) }] });
+    it('does not treat skipped, pending or ambiguous retries as clean passes', () => {
+        const pass = t('cart', 'passed');
+        for (const status of ['skipped', 'pending'] as const)
+            expect(testRerun('cart', [{ ...pass, status }])).toMatchObject({ result: 'not_run' });
+        expect(testRerun('cart', [pass, pass])).toMatchObject({ result: 'not_run' });
+    });
+    it('keeps conflicting native retry evidence out of quarantine', () => {
+        const last = t('cart', 'failed', 'known');
+        expect(testRerun('cart', [{ ...last, attempts: [
+            ...t('cart', 'failed', 'new').attempts, ...last.attempts,
+        ] }])).toMatchObject({ result: 'failed', quarantineMismatch: true });
+    });
+    it('does not transfer a missing test exception to a hook with the same error', () => {
+        const hook = t('suite "before each" hook for "cart"', 'failed', 'unhandled promise rejection');
+        expect(testRerun('suite cart', [hook])).toMatchObject({
+            result: 'failed', errorSignature: 'unhandled promise rejection', quarantineMismatch: true,
+        });
+    });
     it('fails with a hook that failed in the re-run (the hook stopped the test before it ran)', () => {
         const r = missingTestRerun('suite draws the map', [t('suite "before each" hook: stub for "draws the map"', 'failed', 'unhandled promise rejection')]);
         expect(r).toMatchObject({ result: 'failed', timedOut: false });
@@ -894,4 +912,44 @@ describe('reading the same report again while the runner is active', () => {
         expect(reads).toBeGreaterThanOrEqual(first === 'complete' ? 1 : 2);
         expect(statusOf(result)['a.cy.ts']).toBe('failed');
     });
+});
+
+it.each([
+    ['new error', 'known error', 'failed'],
+    ['known error', 'new error', 'failed'],
+    ['known error', 'known error', 'passed'],
+])('judges both first-pass %s and retry %s against the known error', async (first, retry, state) => {
+    const paths = ['cart', 'pay', 'menu', 'orders', 'home'];
+    const w = world({ specs: {
+        cart: { pr: [{ fail: first }, { fail: retry }] },
+        pay: {}, menu: {}, orders: {}, home: {},
+    } }, { maxShards: 1, gate: 'strict', ciTests: false });
+    const known = new Map([['cart', [{
+        title: 'cart works', signature: 'known error', version: 1, reason: 'manual',
+    }]]]);
+    const engine = new SuiteEngine({
+        env: w.cell, runs: w.runs, stats: w.stats, demand: w.demand, clock: w.clock, baselines: w.baselines,
+        quarantine: { registerSpecs: async () => {}, observeTest: async () => {}, quarantinedTests: async () => known },
+    });
+    const out = await engine.run(request(), w.inputs(paths, {}));
+    expect(out.state).toBe(state);
+});
+
+it('diagnoses an active regression when known failures would otherwise trigger mass failure', async () => {
+    const paths = ['cart', 'pay', 'menu', 'orders', 'home'];
+    const w = world({ specs: {
+        cart: { pr: [{ fail: 'known' }] }, pay: { pr: [{ fail: 'new' }] },
+        menu: {}, orders: {}, home: {},
+    } }, { maxShards: 1, ciTests: false });
+    const known = new Map([['cart', [{
+        title: 'cart works', signature: 'known', version: 1, reason: 'manual',
+    }]]]);
+    const engine = new SuiteEngine({
+        env: w.cell, runs: w.runs, stats: w.stats, demand: w.demand, clock: w.clock, baselines: w.baselines,
+        quarantine: { registerSpecs: async () => {}, observeTest: async () => {}, quarantinedTests: async () => known },
+    });
+    const out = await engine.run(request(), w.inputs(paths, {}));
+    expect(out.classification?.massFailure).toBe(false);
+    expect(out.classification?.tests).toContainEqual(expect.objectContaining({ spec: 'pay', class: 'regression' }));
+    expect(out.state).toBe('failed');
 });
