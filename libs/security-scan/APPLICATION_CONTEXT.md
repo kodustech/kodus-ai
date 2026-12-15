@@ -15,11 +15,17 @@ Starts and schedule saves accept a nonempty, unique `analyses` array drawn from 
 
 In **Settings → Plugins → Cloud providers**, choose the repository, add an environment and finish setup before testing the connection. Managing connections requires plugin management and repository scan creation access. Select up to three connections per manual or scheduled scan, each with up to 20 named resources. The API resolves the current repository identity and the worker checks the binding again before collecting evidence. Disconnecting prevents future lookups. Update schedules that referenced the old connection.
 
-- **AWS** — supply the role ARN, region and S3 bucket names. Use **Setup** to retrieve the generated external ID. Require it in the role trust policy, with the API and worker identities authorized to assume that role. Grant only versioning reads for those buckets.
-- **Google Cloud** — supply the numeric storage project number, the full workload identity provider audience starting with `//iam.googleapis.com/projects/`, and bucket names. The [federated identity](https://cloud.google.com/iam/docs/reference/sts/rest/v1/TopLevel/token) needs [bucket metadata access](https://cloud.google.com/storage/docs/json_api/v1/buckets/get). A mismatched project number yields unknown.
-- **Microsoft Azure** — supply tenant, application client and subscription IDs, resource group and storage account names. Configure [workload identity federation](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow) and allow the application to read [Blob service properties](https://learn.microsoft.com/en-us/rest/api/storagerp/blob-services/get-service-properties?view=rest-storagerp-2024-01-01) for these accounts.
+Choose **Connect** and enter the environment name and exact storage names. Download the generated template and review it in the provider console. An administrator with deployment and IAM permissions must approve the resources.
 
-For Google Cloud and Azure, an operator must project a dedicated rotating OIDC assertion at `/var/run/kodus/cloud/<connection-id>.jwt` on both API and worker. **Setup** shows the exact path. Configure a distinct trusted subject for each binding. The API tests access, while the worker reads the file afresh for every run. The dashboard accepts no keys or tokens. Remove the identity binding and mount when disconnecting. A missing assertion, failed exchange or unsuccessful read leaves the relevant state unknown.
+- **AWS** — enter account ID and region. [Upload the template to CloudFormation](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stack.html), name the stack and acknowledge IAM creation. The role grants only `s3:GetBucketVersioning` for the selected buckets.
+- **Google Cloud** — enter project ID and number. Upload the ZIP to a private Cloud Storage location accessible to your deployment service account. Use that source in [Infrastructure Manager](https://docs.cloud.google.com/infrastructure-manager/docs/deploy-resources). The deployment grants `storage.buckets.get` on selected buckets. A project number mismatch leaves access unverified.
+- **Microsoft Azure** — enter tenant ID, subscription ID and resource group. [Deploy the custom template](https://learn.microsoft.com/en-us/azure/azure-resource-manager/templates/deploy-portal) in that resource group. Copy the managed identity’s `clientId` from Outputs into Kodus. Its role allows Blob service metadata reads on selected storage accounts.
+
+Return to Kodus to verify access. If deployment or IAM propagation is still in progress, retry the test once ready. New connections remain pending until all selected resources respond. Disconnecting removes the local identity. Also remove the resources and permissions created in the provider. Deleting Azure deployment history alone leaves the resources in place.
+
+The API needs a stable public HTTPS `API_FRONTEND_URL` with anonymous access to discovery and public keys under `/api/proxy/api/cloud-identity/<connection-id>/`. The API and worker must share the same 32-byte hexadecimal `API_CRYPTO_KEY` to decrypt each connection’s signing key. Each exchange uses a five-minute OIDC assertion bound to that connection and provider. Changing the public URL or losing the key requires reconnecting.
+
+Existing AWS role connections keep using their external IDs. Existing Google Cloud and Azure connections still require a rotating assertion at `/var/run/kodus/cloud/<connection-id>.jwt` on both API and worker until replaced.
 
 For Terraform comparisons, use explicit literal names and versioning settings on `google_storage_bucket` or `azurerm_storage_account`. The report matches declarations by resource kind and name. Expressions, missing settings and conflicting states cannot establish a match. Each environment contributes to the bounded sample in turn.
 
@@ -28,18 +34,20 @@ For Terraform comparisons, use explicit literal names and versioning settings on
 Configure the same JSON array in `DEEP_SCAN_AWS_PROFILES` on the API and worker. Replace every example value. Use a distinct external ID per organization. Keep the configuration out of repositories and frontend bundles.
 
 ```json
-[{
-  "name": "staging",
-  "organizationId": "organization-uuid",
-  "teamId": "team-uuid",
-  "platform": "GITHUB",
-  "host": "github.com",
-  "repositoryId": "123",
-  "region": "us-east-1",
-  "roleArn": "arn:aws:iam::123456789012:role/DeepScanRead",
-  "externalId": "replace-with-unique-tenant-id",
-  "buckets": ["example-staging"]
-}]
+[
+    {
+        "name": "staging",
+        "organizationId": "organization-uuid",
+        "teamId": "team-uuid",
+        "platform": "GITHUB",
+        "host": "github.com",
+        "repositoryId": "123",
+        "region": "us-east-1",
+        "roleArn": "arn:aws:iam::123456789012:role/DeepScanRead",
+        "externalId": "replace-with-unique-tenant-id",
+        "buckets": ["example-staging"]
+    }
+]
 ```
 
 Use the exact platform, host and ID recorded on the scan. The worker identity needs permission to assume the configured role. Restrict the target role to that identity and external ID, with only `s3:GetBucketVersioning` for the listed buckets. Sessions last 15 minutes. The worker checks the expected owner against the role account. No bucket discovery, object reads or writes are needed.

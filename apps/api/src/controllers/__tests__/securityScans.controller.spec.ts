@@ -212,7 +212,7 @@ describe('SecurityScansController — reads by a member granted some Git connect
     });
 });
 
-it.each(['test', 'disconnect', 'connect', 'setup'] as const)(
+it.each(['test', 'disconnect', 'prepare', 'setup'] as const)(
     'requires plugin management before %s',
     async (operation) => {
         const repositoryKeyOf = jest.fn();

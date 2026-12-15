@@ -1,0 +1,219 @@
+import { googleStorageTemplate, googleZip } from './google-storage-template';
+import { z } from 'zod';
+import { cloudConfig, type CloudConfig } from '../domain/cloud-connection';
+import { audience } from './cloud-identity';
+
+export function guidedConfig(input: unknown, id: string) {
+    const { provider, ...values } = z
+        .object({ provider: z.enum(['aws', 'azure', 'gcp']) })
+        .passthrough()
+        .parse(input);
+    const name = 'kodus-' + id.slice(2, 22);
+    if (provider === 'aws') {
+        const { accountId, ...rest } = values;
+        const account = z
+            .string()
+            .regex(/^\d{12}$/)
+            .parse(accountId);
+        return cloudConfig.parse({
+            ...rest,
+            provider,
+            roleArn: 'arn:aws:iam::' + account + ':role/' + name,
+        });
+    }
+    if (provider === 'gcp') {
+        z.string()
+            .regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/)
+            .parse(values.projectId);
+        const project = z
+            .string()
+            .regex(/^\d{1,20}$/)
+            .parse(values.projectNumber);
+        return cloudConfig.parse({
+            ...values,
+            provider,
+            audience:
+                '//iam.googleapis.com/projects/' +
+                project +
+                '/locations/global/workloadIdentityPools/' +
+                name +
+                '/providers/kodus',
+        });
+    }
+    // The portal returns a managed identity client ID only after deployment.
+    return cloudConfig.parse({
+        ...values,
+        provider,
+        clientId: '00000000-0000-0000-0000-000000000000',
+    });
+}
+
+export async function onboarding(id: string, issuer: string, p: CloudConfig) {
+    const aud = audience(p);
+    const name = 'kodus-' + id.slice(2, 22);
+    if (p.provider === 'aws') {
+        const prefix = issuer.slice('https://'.length);
+        return {
+            id,
+            provider: p.provider,
+            consoleUrl:
+                'https://' +
+                p.region +
+                '.console.aws.amazon.com/cloudformation/home?region=' +
+                p.region +
+                '#/stacks/create/template',
+            template: {
+                AWSTemplateFormatVersion: '2010-09-09',
+                Description: 'Kodus Deep Scan storage versioning',
+                Resources: {
+                    Provider: {
+                        Type: 'AWS::IAM::OIDCProvider',
+                        Properties: { Url: issuer, ClientIdList: [aud] },
+                    },
+                    Role: {
+                        Type: 'AWS::IAM::Role',
+                        Properties: {
+                            RoleName: name,
+                            AssumeRolePolicyDocument: {
+                                Version: '2012-10-17',
+                                Statement: [
+                                    {
+                                        Effect: 'Allow',
+                                        Principal: {
+                                            Federated: { Ref: 'Provider' },
+                                        },
+                                        Action: 'sts:AssumeRoleWithWebIdentity',
+                                        Condition: {
+                                            StringEquals: {
+                                                [prefix + ':aud']: aud,
+                                                [prefix + ':sub']: id,
+                                            },
+                                        },
+                                    },
+                                ],
+                            },
+                            Policies: [
+                                {
+                                    PolicyName: 'Versioning',
+                                    PolicyDocument: {
+                                        Version: '2012-10-17',
+                                        Statement: [
+                                            {
+                                                Effect: 'Allow',
+                                                Action: 's3:GetBucketVersioning',
+                                                Resource: p.buckets.map(
+                                                    (b) => 'arn:aws:s3:::' + b,
+                                                ),
+                                            },
+                                        ],
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                },
+            },
+        };
+    }
+    if (p.provider === 'gcp') {
+        const principal =
+            'principal://iam.googleapis.com/' +
+            p.audience
+                .slice('//iam.googleapis.com/'.length)
+                .split('/providers/')[0] +
+            '/subject/' +
+            id;
+        const template = googleStorageTemplate(
+            p.projectId,
+            name,
+            issuer,
+            id,
+            principal,
+            p.buckets,
+        );
+        return {
+            id,
+            provider: p.provider,
+            issuer,
+            pool: name,
+            project: p.projectId,
+            principal,
+            zip: await googleZip(template),
+            consoleUrl:
+                'https://console.cloud.google.com/infra-manager/deployments?project=' +
+                p.projectId,
+        };
+    }
+    const identityType = 'Microsoft.ManagedIdentity/userAssignedIdentities';
+    const identity = "resourceId('" + identityType + "', '" + name + "')";
+    const principal = 'reference(' + identity + ", '2023-01-31').principalId";
+    const roleName = "[guid(resourceGroup().id,'" + name + "')]";
+    const roleId =
+        "[resourceId('Microsoft.Authorization/roleDefinitions', " +
+        roleName.slice(1, -1) +
+        ')]';
+    return {
+        id,
+        provider: p.provider,
+        consoleUrl: 'https://portal.azure.com/#create/Microsoft.Template',
+        resourceGroup: p.resourceGroup,
+        subscription: p.subscriptionId,
+        template: {
+            $schema:
+                'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#',
+            contentVersion: '1.0.0.0',
+            resources: [
+                {
+                    type: identityType,
+                    apiVersion: '2023-01-31',
+                    name,
+                    location: '[resourceGroup().location]',
+                },
+                {
+                    type: identityType + '/federatedIdentityCredentials',
+                    apiVersion: '2023-01-31',
+                    name: name + '/kodus',
+                    dependsOn: ['[' + identity + ']'],
+                    properties: { issuer, subject: id, audiences: [aud] },
+                },
+                {
+                    type: 'Microsoft.Authorization/roleDefinitions',
+                    apiVersion: '2022-04-01',
+                    name: roleName,
+                    properties: {
+                        roleName: name,
+                        type: 'CustomRole',
+                        permissions: [
+                            {
+                                actions: [
+                                    'Microsoft.Storage/storageAccounts/blobServices/read',
+                                ],
+                            },
+                        ],
+                        assignableScopes: ['[resourceGroup().id]'],
+                    },
+                },
+                ...p.buckets.map((b) => ({
+                    type: 'Microsoft.Authorization/roleAssignments',
+                    apiVersion: '2022-04-01',
+                    name:
+                        "[guid(resourceGroup().id,'" + name + "','" + b + "')]",
+                    scope: 'Microsoft.Storage/storageAccounts/' + b,
+                    dependsOn: ['[' + identity + ']', roleId],
+                    properties: {
+                        principalType: 'ServicePrincipal',
+                        principalId: '[' + principal + ']',
+                        roleDefinitionId: roleId,
+                    },
+                })),
+            ],
+            outputs: {
+                clientId: {
+                    type: 'string',
+                    value:
+                        '[reference(' + identity + ", '2023-01-31').clientId]",
+                },
+            },
+        },
+    };
+}

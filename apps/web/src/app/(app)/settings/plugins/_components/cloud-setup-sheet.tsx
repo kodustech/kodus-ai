@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "@components/ui/button";
 import { Input } from "@components/ui/input";
 import {
@@ -29,18 +29,18 @@ import {
     RepositoryCombobox,
     type RepositoryOption as Repo,
 } from "../../../deep-scan/_components/repository-combobox";
+import { CloudAuthorization, type Setup } from "./cloud-authorization";
 import { CloudMark } from "./cloud-mark";
 
-type Setup = { id: string; externalId?: string };
 const fields = {
-    aws: { region: "Region", roleArn: "IAM role ARN" },
+    aws: { region: "Region", accountId: "AWS account ID" },
     gcp: {
         projectNumber: "Storage project number",
-        audience: "Workload identity audience",
+        projectId: "Project ID",
     },
     azure: {
         tenantId: "Tenant ID",
-        clientId: "Application client ID",
+
         subscriptionId: "Subscription ID",
         resourceGroup: "Resource group",
     },
@@ -52,7 +52,7 @@ const storage = {
 };
 export type Panel = {
     provider: Provider;
-    connection?: { id: string; name: string };
+    connection?: { id: string; name: string; verified?: boolean };
 };
 export function SetupSheet({
     provider,
@@ -77,8 +77,21 @@ export function SetupSheet({
     const [copied, setCopied] = useState(false);
     const [test, setTest] = useState<{ observed: number; total: number }>();
     const id = setup?.id ?? connection?.id;
+    const [clientId, setClientId] = useState("");
+    const [activated, setActivated] = useState(connection?.verified === true);
+    const [launch, setLaunch] = useState(false);
+    const pending = useRef(false);
+    const isClientId = (clientId: string) =>
+        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(clientId);
+    const validClient = isClientId(clientId);
+    const needsId =
+        provider === "azure" &&
+        !activated &&
+        (!!setup?.provider || connection?.verified === false);
     const value = setup?.externalId ?? "/var/run/kodus/cloud/" + id + ".jwt";
     async function perform(fn: () => Promise<void>) {
+        if (pending.current) return;
+        pending.current = true;
         setBusy(true);
         setError("");
         try {
@@ -88,6 +101,7 @@ export function SetupSheet({
                 "Request failed. Check the provider settings and your repository permissions.",
             );
         } finally {
+            pending.current = false;
             setBusy(false);
         }
     }
@@ -95,17 +109,35 @@ export function SetupSheet({
         if (id && !repo) refresh(repositoryId);
         close();
     };
-    const verify = () =>
+    const verify = (candidate = clientId) =>
         perform(async () => {
+            if (!id) return;
             setTest(undefined);
-            setTest(
-                await cloudRequest<{ observed: number; total: number }>(
-                    teamId,
-                    repositoryId,
-                    { operation: "test", id },
-                ),
-            );
+            const result = await cloudRequest<{
+                observed: number;
+                total: number;
+            }>(teamId, repositoryId, {
+                operation: "test",
+                id,
+                ...(needsId ? { clientId: candidate } : {}),
+            });
+            setTest(result);
+            if (result.total > 0 && result.observed === result.total) {
+                setActivated(true);
+                if (repo) await refresh(repositoryId);
+            }
         });
+    const verifyOnReturn = useEffectEvent(() => verify());
+    useEffect(() => {
+        if (!launch || needsId || activated) return;
+        function returned() {
+            setLaunch(false);
+            verifyOnReturn();
+        }
+        window.addEventListener("focus", returned, { once: true });
+        return () => window.removeEventListener("focus", returned);
+    }, [launch, needsId, activated]);
+
     return (
         <Sheet
             open
@@ -183,7 +215,7 @@ export function SetupSheet({
                                     const result = await cloudRequest<Setup>(
                                         teamId,
                                         repositoryId,
-                                        { operation: "connect", config },
+                                        { operation: "prepare", config },
                                     );
                                     setSetup(result);
                                     if (repo) await refresh(repositoryId);
@@ -218,14 +250,14 @@ export function SetupSheet({
                                                 key === "name" ? 48 : 1500
                                             }
                                             placeholder={
-                                                key === "audience"
-                                                    ? "//iam.googleapis.com/projects/…"
+                                                key === "projectId"
+                                                    ? "my-project"
                                                     : key === "name"
                                                       ? "Production"
                                                       : key === "region"
                                                         ? "us-east-1"
-                                                        : key === "roleArn"
-                                                          ? "arn:aws:iam::123456789012:role/DeepScanRead"
+                                                        : key === "accountId"
+                                                          ? "123456789012"
                                                           : key === "buckets"
                                                             ? provider ===
                                                               "azure"
@@ -244,16 +276,29 @@ export function SetupSheet({
                                 ))}
                             </fieldset>
                             <p className="text-text-secondary mt-5 text-xs leading-5">
-                                {provider === "aws"
-                                    ? "After saving, add the external ID to your IAM trust policy."
-                                    : "An administrator must mount a rotating OIDC token after you save."}{" "}
-                                Your AI model receives sample resource names and
-                                versioning states.
+                                Next, authorize access in the provider console.
+                                No access keys are required. Your AI model
+                                receives sample resource names and versioning
+                                states.
                             </p>
                         </form>
                     ) : (
                         <>
-                            {setup ? (
+                            {setup?.consoleUrl ? (
+                                <CloudAuthorization
+                                    setup={setup}
+                                    verified={activated}
+                                    clientId={clientId}
+                                    onClientId={(value) => {
+                                        if (busy) return;
+                                        setClientId(value);
+                                        setTest(undefined);
+                                        if (needsId && isClientId(value))
+                                            verify(value);
+                                    }}
+                                    onOpen={() => setLaunch(true)}
+                                />
+                            ) : setup ? (
                                 <section className="space-y-3">
                                     <h3 className="font-medium">
                                         {setup.externalId
@@ -335,8 +380,10 @@ export function SetupSheet({
                                         <>
                                             <p>
                                                 Disconnect {connection.name}?
-                                                Schedules using it will need a
-                                                new connection.
+                                                Remove its permissions in the
+                                                cloud console too. Schedules
+                                                using it will need a new
+                                                connection.
                                             </p>
                                             <div className="flex gap-4">
                                                 <button
@@ -393,14 +440,15 @@ export function SetupSheet({
                         size="md"
                         disabled={busy}
                         onClick={dismiss}>
-                        {id ? "Done" : "Cancel"}
+                        {id ? (activated ? "Done" : "Close") : "Cancel"}
                     </Button>
                     {id ? (
                         <Button
                             variant="primary"
                             size="md"
                             loading={busy}
-                            onClick={verify}>
+                            disabled={(needsId && !validClient) || busy}
+                            onClick={() => verify()}>
                             {test ? "Test again" : "Test connection"}
                         </Button>
                     ) : (
@@ -411,7 +459,7 @@ export function SetupSheet({
                             size="md"
                             disabled={!repositoryId || busy}
                             rightIcon={<ArrowRight />}>
-                            Save environment
+                            Continue
                         </Button>
                     )}
                 </footer>

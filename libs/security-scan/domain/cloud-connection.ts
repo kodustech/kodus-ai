@@ -31,6 +31,10 @@ export const cloudConfig = z.discriminatedUnion('provider', [
         .object({
             ...common,
             provider: z.literal('gcp'),
+            projectId: z
+                .string()
+                .regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/)
+                .optional(),
             buckets,
             projectNumber: z.string().regex(/^\d{1,20}$/),
             audience: z
@@ -59,7 +63,11 @@ export const cloudConfig = z.discriminatedUnion('provider', [
         .strict(),
 ]);
 export type CloudConfig = z.infer<typeof cloudConfig>;
-export type CloudConnection = CloudConfig & { id: string; externalId: string };
+export type CloudConnection = CloudConfig & {
+    id: string;
+    externalId: string;
+    issueAssertion?: () => string;
+};
 export const storageKinds = {
     aws: 'aws_s3_bucket_versioning',
     gcp: 'google_storage_bucket',

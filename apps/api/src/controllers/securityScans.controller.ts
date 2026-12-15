@@ -204,9 +204,10 @@ export class SaveSecurityScanScheduleDto {
 export class CloudPluginDto {
     @IsString() teamId: string;
     @IsString() repositoryId: string;
-    @IsIn(['list', 'connect', 'test', 'disconnect', 'setup']) operation:
-        'list' | 'connect' | 'test' | 'disconnect' | 'setup';
+    @IsIn(['list', 'test', 'disconnect', 'setup', 'prepare'])
+    operation: 'list' | 'test' | 'disconnect' | 'setup' | 'prepare';
     @IsOptional() @Matches(/^c_[a-f0-9]{32}$/) id?: string;
+    @IsOptional() @IsString() clientId?: string;
     @IsOptional() @IsObject() config?: Record<string, unknown>;
 }
 export class SetScheduleEnabledDto {
@@ -321,14 +322,19 @@ export class SecurityScansController {
         );
         if (body.operation === 'list')
             return this.cloudConnections.list(scope, repo);
-        if (body.operation === 'connect')
-            return this.cloudConnections.connect(scope, repo, body.config);
+        if (body.operation === 'prepare')
+            return this.cloudConnections.prepare(scope, repo, body.config);
         if (!body.id)
             throw new BadRequestException('Choose a cloud connection.');
         if (body.operation === 'setup')
             return this.cloudConnections.setup(scope, repo, body.id);
         if (body.operation === 'test')
-            return this.cloudConnections.test(scope, repo, body.id);
+            return this.cloudConnections.test(
+                scope,
+                repo,
+                body.id,
+                body.clientId,
+            );
         if (body.operation === 'disconnect')
             return this.cloudConnections.disconnect(scope, repo, body.id);
         throw new BadRequestException();

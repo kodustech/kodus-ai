@@ -69,6 +69,7 @@ services:
 
     kodus-api:
         environment:
+            - API_FRONTEND_URL=${RUNO_PUBLIC_URL}
             - API_MCP_SERVER_ENABLED=true
             # .env ships these pointing at localhost:3001, which the API then
             # hands to the git provider when a repository is registered.

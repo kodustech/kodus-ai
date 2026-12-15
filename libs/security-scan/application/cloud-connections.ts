@@ -1,3 +1,7 @@
+import { NotFoundException } from '@nestjs/common';
+import { z } from 'zod';
+import { newIdentity, assertion, type Identity } from './cloud-identity';
+import { guidedConfig, onboarding } from './cloud-onboarding';
 import { randomUUID } from 'node:crypto';
 import {
     BadRequestException,
@@ -23,7 +27,13 @@ type Binding = {
     platform: string;
     host: string;
 };
-type Entry = Binding & { id: string; externalId: string; config: CloudConfig };
+type Entry = Binding & {
+    id: string;
+    externalId: string;
+    config: CloudConfig;
+    identity?: Identity;
+    verified?: boolean;
+};
 function bind(org: Scope, repo: ScanRepositoryKey): Binding {
     if (
         !org.organizationId ||
@@ -51,12 +61,48 @@ export class CloudConnections {
     }
     async list(org: Scope, repo: ScanRepositoryKey) {
         const entries = await this.entries.find(bind(org, repo)).toArray();
-        return entries.map(({ id, config }) => ({
+        return entries.map(({ id, config, identity, verified }) => ({
+            ...(identity ? { verified: !!verified } : {}),
             id,
             name: config.name,
             provider: config.provider,
             count: config.buckets.length,
         }));
+    }
+    async prepare(org: Scope, repo: ScanRepositoryKey, input: unknown) {
+        const binding = bind(org, repo);
+        const id = 'c_' + randomUUID().replaceAll('-', '');
+        let config: CloudConfig;
+        try {
+            config = guidedConfig(input, id);
+            if (new Set(config.buckets).size !== config.buckets.length)
+                throw Error();
+        } catch {
+            throw new BadRequestException(
+                'Check the account details and enter distinct storage names.',
+            );
+        }
+        const identity = await newIdentity(id);
+        const setup = await onboarding(id, identity.issuer, config);
+        await this.entries.insertOne({
+            ...binding,
+            id,
+            config,
+            identity,
+            externalId: randomUUID(),
+            verified: false,
+        });
+        return setup;
+    }
+    async publicIdentity(id: string) {
+        if (!/^c_[a-f0-9]{32}$/.test(id)) throw new NotFoundException();
+        const entry = await this.entries.findOne(
+            { id },
+            { projection: { 'identity.issuer': 1, 'identity.jwk': 1 } },
+        );
+        if (!entry?.identity) throw new NotFoundException();
+        const { issuer, jwk } = entry.identity;
+        return { issuer, jwk };
     }
     async connect(org: Scope, repo: ScanRepositoryKey, config: unknown) {
         const parsed = cloudConfig.safeParse(config);
@@ -85,30 +131,69 @@ export class CloudConnections {
         if (!result.deletedCount) throw unavailable();
         return { removed: true };
     }
-    async resolve(
+    private async lookup(org: Scope, repo: ScanRepositoryKey, id: string) {
+        const entry = await this.entries.findOne({ ...bind(org, repo), id });
+        if (!entry) throw unavailable();
+        return entry;
+    }
+    private profile(entry: Entry): CloudConnection {
+        const { identity, id, config, externalId } = entry;
+        return {
+            ...config,
+            id,
+            externalId,
+            ...(identity && {
+                issueAssertion: () => assertion(id, identity, config),
+            }),
+        };
+    }
+    async resolve(org: Scope, repo: ScanRepositoryKey, id: string) {
+        const entry = await this.lookup(org, repo, id);
+        if (entry.identity && !entry.verified)
+            throw new ForbiddenException(
+                'Verify the cloud connection in Plugins first.',
+            );
+        return this.profile(entry);
+    }
+    async setup(org: Scope, repo: ScanRepositoryKey, id: string) {
+        const { identity, config, externalId } = await this.lookup(
+            org,
+            repo,
+            id,
+        );
+        if (identity) return onboarding(id, identity.issuer, config);
+        return {
+            id,
+            externalId: config.provider === 'aws' ? externalId : undefined,
+        };
+    }
+    async test(
         org: Scope,
         repo: ScanRepositoryKey,
         id: string,
-    ): Promise<CloudConnection> {
-        const entry = await this.entries.findOne({ ...bind(org, repo), id });
-        if (!entry) throw unavailable();
-        return { ...entry.config, id: entry.id, externalId: entry.externalId };
-    }
-    async setup(org: Scope, repo: ScanRepositoryKey, id: string) {
-        const p = await this.resolve(org, repo, id);
-        return {
-            id: p.id,
-            externalId: p.provider === 'aws' ? p.externalId : undefined,
-        };
-    }
-    async test(org: Scope, repo: ScanRepositoryKey, id: string) {
-        const p = await this.resolve(org, repo, id);
-        const values = await readStorage(p);
-        return {
-            observed: [...values.values()].filter((v) => v !== 'unknown')
-                .length,
-            total: values.size,
-        };
+        clientId?: string,
+    ) {
+        const entry = await this.lookup(org, repo, id);
+        const { config, identity } = entry;
+        if (identity && config.provider === 'azure' && !entry.verified) {
+            if (!z.string().uuid().safeParse(clientId).success)
+                throw new BadRequestException(
+                    'Enter the client ID from the Azure deployment outputs.',
+                );
+            config.clientId = clientId;
+        }
+        const values = await readStorage(this.profile(entry));
+        const observed = [...values.values()].filter(
+            (v) => v !== 'unknown',
+        ).length;
+        if (identity && !entry.verified && observed === config.buckets.length) {
+            const result = await this.entries.updateOne(
+                { ...bind(org, repo), id, verified: false },
+                { $set: { verified: true, config } },
+            );
+            if (!result.matchedCount) throw unavailable();
+        }
+        return { observed, total: config.buckets.length };
     }
 }
 

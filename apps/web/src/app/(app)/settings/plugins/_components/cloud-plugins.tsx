@@ -19,14 +19,14 @@ import { CloudMark } from "./cloud-mark";
 import { SetupSheet, type Panel } from "./cloud-setup-sheet";
 
 const hints = {
-    aws: "S3 buckets · IAM role",
-    gcp: "Cloud Storage · Workload Identity",
-    azure: "Blob Storage · Microsoft Entra ID",
+    aws: "S3 buckets · CloudFormation",
+    gcp: "Cloud Storage · Infrastructure Manager",
+    azure: "Blob Storage · Azure Resource Manager",
 };
 const requirements: Record<Provider, string> = {
-    aws: "Have the AWS region, IAM role ARN and S3 bucket names ready. After saving, add the generated external ID to the role’s trust policy.",
-    gcp: "Have the project number, workload identity audience and bucket names ready. An administrator must mount a rotating OIDC token on the API and worker.",
-    azure: "Have the tenant, client and subscription IDs, resource group and storage account names ready. An administrator must mount a rotating OIDC token on the API and worker.",
+    aws: "Enter your AWS account ID, region and bucket names. Deploy the generated role through CloudFormation.",
+    gcp: "Enter your Google Cloud project ID, project number and bucket names. Deploy the generated Terraform ZIP with Infrastructure Manager.",
+    azure: "Enter your tenant, subscription, resource group and storage accounts. Deploy the generated template in Azure and paste the client ID from Outputs.",
 };
 export function CloudPlugins() {
     const { teamId } = useSelectedTeamId();
@@ -228,6 +228,13 @@ function Connections({
                                                 {c.name}
                                             </span>
                                             <span className="text-text-secondary ml-auto shrink-0 text-xs">
+                                                {c.verified === false
+                                                    ? "Pending"
+                                                    : c.verified
+                                                      ? "Verified"
+                                                      : null}
+                                                {c.verified !== undefined &&
+                                                    " · "}
                                                 {c.count}{" "}
                                                 {c.count === 1
                                                     ? "resource"

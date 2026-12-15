@@ -15,6 +15,7 @@ export type Connection = {
     name: string;
     provider: Provider;
     count: number;
+    verified?: boolean;
 };
 export async function cloudRequest<T>(
     teamId: string,

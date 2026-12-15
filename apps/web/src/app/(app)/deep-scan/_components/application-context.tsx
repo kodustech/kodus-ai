@@ -168,10 +168,11 @@ function EnvironmentPicker({
     change: (value: string) => void;
 }) {
     const {
-        data = [],
+        data: connections = [],
         isLoading,
         isError,
     } = useCloudConnections(teamId, repositoryId);
+    const data = connections.filter((c) => c.verified !== false);
     const selected = value.startsWith("c_") ? value.split(",") : [];
     return (
         <div className="bg-card-lv2 space-y-2 rounded-lg p-3">
@@ -190,7 +191,11 @@ function EnvironmentPicker({
             ) : isError ? (
                 <p role="alert">Could not load connections.</p>
             ) : !data.length ? (
-                <p>No cloud plugins connected.</p>
+                <p>
+                    {connections.length
+                        ? "Verify access in Plugins to enable these environments."
+                        : "No cloud plugins connected."}
+                </p>
             ) : null}
             {data.map((c) => (
                 <label className="flex items-center gap-2" key={c.id}>

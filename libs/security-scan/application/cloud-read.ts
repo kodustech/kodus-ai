@@ -1,4 +1,8 @@
-import { STSClient, AssumeRoleCommand } from '@aws-sdk/client-sts';
+import {
+    STSClient,
+    AssumeRoleCommand,
+    AssumeRoleWithWebIdentityCommand,
+} from '@aws-sdk/client-sts';
 import { S3Client, GetBucketVersioningCommand } from '@aws-sdk/client-s3';
 import { readFile } from 'node:fs/promises';
 import type { CloudConnection } from '../domain/cloud-connection';
@@ -18,15 +22,26 @@ export async function readStorage(
         const sts = new STSClient({ region, maxAttempts: 2 });
         let s3: S3Client | undefined;
         try {
-            const { Credentials: c } = await sts.send(
-                new AssumeRoleCommand({
-                    RoleArn: roleArn,
-                    ExternalId: externalId,
-                    RoleSessionName: 'deep-scan',
-                    DurationSeconds: 900,
-                }),
-                { abortSignal },
-            );
+            const params = {
+                RoleArn: roleArn,
+                RoleSessionName: 'deep-scan',
+                DurationSeconds: 900,
+            };
+            const { Credentials: c } = profile.issueAssertion
+                ? await sts.send(
+                      new AssumeRoleWithWebIdentityCommand({
+                          ...params,
+                          WebIdentityToken: profile.issueAssertion(),
+                      }),
+                      { abortSignal },
+                  )
+                : await sts.send(
+                      new AssumeRoleCommand({
+                          ...params,
+                          ExternalId: externalId,
+                      }),
+                      { abortSignal },
+                  );
             if (!c?.AccessKeyId || !c.SecretAccessKey || !c.SessionToken)
                 throw Error();
             s3 = new S3Client({
@@ -84,12 +99,14 @@ type Federated = Exclude<CloudConnection, { provider: 'aws' }>;
 async function federate(p: Federated, signal: AbortSignal) {
     // Each connection has a dedicated rotating assertion. Never accept paths or tokens from clients.
     if (!/^c_[0-9a-f]{32}$/.test(p.id)) throw Error();
-    const assertion = (
-        await readFile('/var/run/kodus/cloud/' + p.id + '.jwt', {
-            encoding: 'utf8',
-            signal,
-        })
-    ).trim();
+    const assertion =
+        p.issueAssertion?.() ??
+        (
+            await readFile('/var/run/kodus/cloud/' + p.id + '.jwt', {
+                encoding: 'utf8',
+                signal,
+            })
+        ).trim();
     if (!assertion) throw Error();
     const google = p.provider === 'gcp';
     const response = await fetch(
