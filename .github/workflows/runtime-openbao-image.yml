@@ -106,7 +106,7 @@ jobs:
                   ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
               run: |
                   set -euo pipefail
-                  existing=$(./scripts/gitops/ecr-digest.sh "$ECR_REPOSITORY" "$IMAGE_TAG")
+                  existing=$(./scripts/gitops/ecr-digest.sh "$ECR_REGISTRY/$ECR_REPOSITORY" "$IMAGE_TAG")
                   if [ -z "$existing" ]; then
                     docker buildx build --platform linux/arm64 \
                       -f docker/openbao/Dockerfile \
@@ -115,7 +115,7 @@ jobs:
                   else
                     echo "$ECR_REPOSITORY:$IMAGE_TAG already pushed, not rebuilt"
                   fi
-                  d=$(./scripts/gitops/ecr-digest.sh "$ECR_REPOSITORY" "$IMAGE_TAG")
+                  d=$(./scripts/gitops/ecr-digest.sh "$ECR_REGISTRY/$ECR_REPOSITORY" "$IMAGE_TAG")
                   if [ -z "$d" ]; then echo "Could not resolve the digest of $ECR_REPOSITORY:$IMAGE_TAG"; exit 1; fi
                   echo "image=$ECR_REGISTRY/$ECR_REPOSITORY@$d" >> "$GITHUB_OUTPUT"
 

@@ -8,7 +8,7 @@
 #
 # The ECR repositories have immutable tags: a component whose <tag> is already
 # there (a rerun of the same commit) is not rebuilt, its pushed digest is used.
-# Build logs go to stderr. Needs docker buildx and aws (ecr:DescribeImages); bake reads
+# Build logs go to stderr. Needs docker buildx (logged in to the registry) and jq; bake reads
 # CACHE_TYPE/CACHE_REF/GITHUB_TOKEN from the environment.
 set -euo pipefail
 
@@ -21,7 +21,7 @@ REGISTRY="$1" TAG="$2" PLATFORMS="$3"
 declare -A REPO=([hub]="$4" [worker]="$5" [fleet]="$6")
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-pushed_digest() { "$HERE/ecr-digest.sh" "$1" "$TAG"; } # empty: the tag is not there; any other error fails
+pushed_digest() { "$HERE/ecr-digest.sh" "$REGISTRY/$1" "$TAG"; } # empty: the tag is not there; any other error fails
 
 targets=()
 for c in hub worker fleet; do
