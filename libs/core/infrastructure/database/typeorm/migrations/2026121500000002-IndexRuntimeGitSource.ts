@@ -22,6 +22,10 @@ export class IndexRuntimeGitSource2026121500000002 implements MigrationInterface
     }
 
     async down(queryRunner: QueryRunner): Promise<void> {
-        await queryRunner.query('DROP INDEX CONCURRENTLY IF EXISTS runtime_git_source_branch_idx');
+        // TypeORM honors transaction=false on up, but undoLastMigration starts
+        // a transaction in "each" mode. PostgreSQL forbids CONCURRENTLY there.
+        await queryRunner.query(queryRunner.isTransactionActive
+            ? 'DROP INDEX IF EXISTS runtime_git_source_branch_idx'
+            : 'DROP INDEX CONCURRENTLY IF EXISTS runtime_git_source_branch_idx');
     }
 }

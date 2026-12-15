@@ -71,22 +71,26 @@ const ORG_B = 'org-b';
         }
     });
 
-    it('creates and removes the Git source lookup index', async () => {
-        const runner = source.createQueryRunner();
-        const migration = new IndexRuntimeGitSource2026121500000002();
-        await runner.connect();
+    it('applies and reverts the Git source index through the production transaction mode', async () => {
+        const migrations = new DataSource({
+            type: 'postgres', url, schema, migrationsTransactionMode: 'each',
+            migrations: [IndexRuntimeGitSource2026121500000002],
+            extra: { options: `-c search_path=${schema}`, max: 2 },
+        });
+        await migrations.initialize();
         try {
-            await runner.query(`SET search_path TO "${schema}"`);
-            const indexes = () => runner.query("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'runtime_git_source_branch_idx'");
-            expect(migration.transaction).toBe(false);
-            await migration.up(runner);
-            await migration.up(runner);
-            expect(await indexes()).toEqual([{ indexname: 'runtime_git_source_branch_idx' }]);
-            await migration.down(runner);
+            const indexes = () => migrations.query("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'runtime_git_source_branch_idx'");
+            const expected = [{ indexname: 'runtime_git_source_branch_idx' }];
+            await migrations.runMigrations();
+            expect(await indexes()).toEqual(expected);
+            await migrations.undoLastMigration();
+            expect(await indexes()).toEqual([]);
+            await migrations.runMigrations();
+            expect(await indexes()).toEqual(expected);
+            await migrations.undoLastMigration({ transaction: 'none' });
             expect(await indexes()).toEqual([]);
         } finally {
-            await runner.query('RESET search_path');
-            await runner.release();
+            await migrations.destroy();
         }
     });
 
