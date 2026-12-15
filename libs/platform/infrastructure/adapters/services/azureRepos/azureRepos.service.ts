@@ -3785,6 +3785,7 @@ export class AzureReposService implements Omit<
         repository: {
             id: string;
             name: string;
+            project?: { id?: string; name?: string };
         };
         filters?: {
             startDate: string;
@@ -3808,10 +3809,28 @@ export class AzureReposService implements Omit<
                 }created_on <= "${filters.endDate}"`;
             }
 
-            const projectId = await this.getProjectIdFromRepository(
-                organizationAndTeamData,
-                repository.id,
-            );
+            // The repository may come from the host listing rather than the
+            // saved selection (the past-reviewers list reads every repository),
+            // so the project it was listed under is used before the config read.
+            const projectId =
+                repository.project?.id ??
+                (await this.getProjectIdFromRepository(
+                    organizationAndTeamData,
+                    repository.id,
+                ));
+
+            if (!projectId) {
+                this.logger.error({
+                    message: 'No project to read pull requests from',
+                    context: this.getPullRequestsByRepository.name,
+                    metadata: {
+                        organizationId: organizationAndTeamData?.organizationId,
+                        repositoryId: repository?.id,
+                        reason: 'missing_project',
+                    },
+                });
+                return null;
+            }
 
             const pullRequests =
                 await this.azureReposRequestHelper.getPullRequestsByRepo({
@@ -5019,7 +5038,7 @@ export class AzureReposService implements Omit<
 
         const repo = repositories.find((repo) => repo.id === repositoryId);
 
-        return repo.project.id || null;
+        return repo?.project?.id || null;
     }
 
     private async getRepoById(
