@@ -31,6 +31,7 @@ import { PublicPrReviewUseCase } from '@libs/cli-review/application/use-cases/pu
 import { ListFeaturedPublicReviewsUseCase } from '@libs/cli-review/application/use-cases/list-featured-public-reviews.use-case';
 import { GetFeaturedPublicReviewUseCase } from '@libs/cli-review/application/use-cases/get-featured-public-review.use-case';
 import { ValidateCliKeyUseCase } from '@libs/cli-review/application/use-cases/validate-cli-key.use-case';
+import { ExceptionsFilter } from '@libs/core/infrastructure/filters/exceptions.filter';
 
 // Only a DI token here (the suite provides a mock via useValue); the real
 // module drags in the whole review pipeline and cost ~2s of import per run.
@@ -90,6 +91,23 @@ function makeTeamEntity(overrides: { uuid?: string; orgUuid?: string } = {}) {
 const MINIMAL_BODY: CliReviewRequestDto = {
     diff: 'diff --git a/x b/x\n+const x = 1;',
 };
+
+/** The body the API sends for an error, as the global ExceptionsFilter writes it. */
+function sentBody(error: unknown): Record<string, unknown> {
+    const json = jest.fn();
+    const res = { status: jest.fn().mockReturnThis(), json };
+    const host = {
+        switchToHttp: () => ({
+            getResponse: () => res,
+            getRequest: () => ({ url: '/cli', method: 'POST' }),
+        }),
+    };
+    new ExceptionsFilter({
+        get: jest.fn().mockReturnValue('api'),
+    } as unknown as ConfigService).catch(error, host as any);
+    const { timestamp: _timestamp, ...body } = json.mock.calls[0][0];
+    return body;
+}
 
 function makeRes() {
     const res: any = {
@@ -574,20 +592,23 @@ describe('CliReviewController', () => {
                 resetAt: new Date('2026-01-01T00:00:00Z'),
             });
 
-            await expect(
-                controller.review(MINIMAL_BODY, undefined, BEARER_JWT, TEAM_ID),
-            ).rejects.toThrow(HttpException);
+            const error = await controller
+                .review(MINIMAL_BODY, undefined, BEARER_JWT, TEAM_ID)
+                .catch((e: unknown) => e);
 
-            try {
-                await controller.review(
-                    MINIMAL_BODY,
-                    undefined,
-                    BEARER_JWT,
-                    TEAM_ID,
-                );
-            } catch (error) {
-                expect(error.getStatus()).toBe(429);
-            }
+            expect(error).toBeInstanceOf(HttpException);
+            expect(sentBody(error)).toEqual({
+                statusCode: 429,
+                path: '/cli',
+                error: 'Too Many Requests',
+                message:
+                    'Rate limit exceeded for this team. Please try again later.',
+                details: {
+                    remaining: 0,
+                    resetAt: '2026-01-01T00:00:00.000Z',
+                    limit: 1000,
+                },
+            });
         });
     });
 
@@ -1437,18 +1458,22 @@ describe('CliReviewController', () => {
                 resetAt: new Date('2026-01-01T00:00:00Z'),
             });
 
-            await expect(controller.trialReview(TRIAL_BODY)).rejects.toThrow(
-                HttpException,
-            );
+            const error = await controller
+                .trialReview(TRIAL_BODY)
+                .catch((e: unknown) => e);
 
-            try {
-                await controller.trialReview(TRIAL_BODY);
-            } catch (error) {
-                expect(error.getStatus()).toBe(429);
-                const response = error.getResponse();
-                expect(response.remaining).toBe(0);
-                expect(response.limit).toBe(2);
-            }
+            expect(error).toBeInstanceOf(HttpException);
+            expect(sentBody(error)).toEqual({
+                statusCode: 429,
+                path: '/cli',
+                error: 'Too Many Requests',
+                message: 'Rate limit exceeded. Please try again later.',
+                details: {
+                    remaining: 0,
+                    resetAt: '2026-01-01T00:00:00.000Z',
+                    limit: 2,
+                },
+            });
         });
 
         it('passes diff and config to execute use case', async () => {
@@ -1626,19 +1651,22 @@ describe('CliReviewController', () => {
                 },
             });
 
-            try {
-                await controller.publicPrReview(PUBLIC_BODY, {
-                    status: jest.fn(),
-                });
-                throw new Error('expected publicPrReview to throw');
-            } catch (error) {
-                expect(error).toBeInstanceOf(HttpException);
-                expect(error.getStatus()).toBe(429);
-                const response = error.getResponse();
-                expect(response.remaining).toBe(0);
-                expect(response.resetAt).toBe('2026-01-01T00:00:00.000Z');
-                expect(response.limit).toBe(2);
-            }
+            const error = await controller
+                .publicPrReview(PUBLIC_BODY, { status: jest.fn() })
+                .catch((e: unknown) => e);
+
+            expect(error).toBeInstanceOf(HttpException);
+            expect(sentBody(error)).toEqual({
+                statusCode: 429,
+                path: '/cli',
+                error: 'Too Many Requests',
+                message: "You've used your free reviews",
+                details: {
+                    remaining: 0,
+                    resetAt: '2026-01-01T00:00:00.000Z',
+                    limit: 2,
+                },
+            });
         });
     });
 
@@ -1782,13 +1810,17 @@ describe('CliReviewController', () => {
                 .trialReview(trialBody)
                 .catch((e: any) => e);
 
-            expect(error.getStatus()).toBe(429);
-            expect(error.getResponse()).toEqual({
+            expect(sentBody(error)).toEqual({
+                statusCode: 429,
+                path: '/cli',
+                error: 'Too Many Requests',
                 message: 'Rate limit exceeded. Please try again later.',
-                remaining: 0,
-                resetAt: undefined,
-                limit: 2,
-                reason: 'capacity',
+                details: {
+                    remaining: 0,
+                    resetAt: undefined,
+                    limit: 2,
+                    reason: 'capacity',
+                },
             });
             expect(mockExecuteCliReview.execute.mock.calls).toEqual([]);
         });

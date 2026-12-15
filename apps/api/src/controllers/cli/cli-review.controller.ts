@@ -91,6 +91,20 @@ import {
 } from '../../dtos/cli-review.response.dto';
 
 /**
+ * A 429 whose numbers reach the client: the global ExceptionsFilter keeps
+ * only `message`, `error_key`, `code` and `details` from an error body.
+ */
+function rateLimited(
+    message: string,
+    details: Record<string, unknown>,
+): HttpException {
+    return new HttpException(
+        { message, details },
+        HttpStatus.TOO_MANY_REQUESTS,
+    );
+}
+
+/**
  * Controller for CLI code review endpoints
  * Provides both authenticated and trial review capabilities
  */
@@ -283,15 +297,13 @@ export class CliReviewController {
             await this.authenticatedRateLimiter.checkRateLimit(auth.teamId);
 
         if (!rateLimitResult.allowed) {
-            throw new HttpException(
+            throw rateLimited(
+                'Rate limit exceeded for this team. Please try again later.',
                 {
-                    message:
-                        'Rate limit exceeded for this team. Please try again later.',
                     remaining: rateLimitResult.remaining,
                     resetAt: rateLimitResult.resetAt?.toISOString(),
                     limit: 1000,
                 },
-                HttpStatus.TOO_MANY_REQUESTS,
             );
         }
 
@@ -649,15 +661,13 @@ export class CliReviewController {
             );
 
         if (!rateLimitResult.allowed) {
-            throw new HttpException(
+            throw rateLimited(
+                'Rate limit exceeded for this team. Please try again later.',
                 {
-                    message:
-                        'Rate limit exceeded for this team. Please try again later.',
                     remaining: rateLimitResult.remaining,
                     resetAt: rateLimitResult.resetAt?.toISOString(),
                     limit: 1000,
                 },
-                HttpStatus.TOO_MANY_REQUESTS,
             );
         }
 
@@ -821,14 +831,12 @@ export class CliReviewController {
             await this.authenticatedRateLimiter.checkRateLimit(auth.teamId);
 
         if (!rateLimitResult.allowed) {
-            throw new HttpException(
+            throw rateLimited(
+                'Rate limit exceeded for this team. Please try again later.',
                 {
-                    message:
-                        'Rate limit exceeded for this team. Please try again later.',
                     remaining: rateLimitResult.remaining,
                     resetAt: rateLimitResult.resetAt?.toISOString(),
                 },
-                HttpStatus.TOO_MANY_REQUESTS,
             );
         }
 
@@ -954,18 +962,14 @@ export class CliReviewController {
         );
 
         if (!rateLimitResult.allowed) {
-            throw new HttpException(
-                {
-                    message: 'Rate limit exceeded. Please try again later.',
-                    remaining: rateLimitResult.remaining,
-                    resetAt: rateLimitResult.resetAt?.toISOString(),
-                    limit: 2,
-                    ...(rateLimitResult.reason
-                        ? { reason: rateLimitResult.reason }
-                        : {}),
-                },
-                HttpStatus.TOO_MANY_REQUESTS,
-            );
+            throw rateLimited('Rate limit exceeded. Please try again later.', {
+                remaining: rateLimitResult.remaining,
+                resetAt: rateLimitResult.resetAt?.toISOString(),
+                limit: 2,
+                ...(rateLimitResult.reason
+                    ? { reason: rateLimitResult.reason }
+                    : {}),
+            });
         }
 
         // Execute review with trial defaults (no auth required).
@@ -1087,15 +1091,11 @@ export class CliReviewController {
 
         if (result.ok === false) {
             if (result.code === 'rate_limited') {
-                throw new HttpException(
-                    {
-                        message: result.message,
-                        remaining: result.rateLimit?.remaining,
-                        resetAt: result.rateLimit?.resetAt,
-                        limit: result.rateLimit?.limit,
-                    },
-                    result.statusCode,
-                );
+                throw rateLimited(result.message, {
+                    remaining: result.rateLimit?.remaining,
+                    resetAt: result.rateLimit?.resetAt,
+                    limit: result.rateLimit?.limit,
+                });
             }
             throw new HttpException(
                 { code: result.code, message: result.message },
