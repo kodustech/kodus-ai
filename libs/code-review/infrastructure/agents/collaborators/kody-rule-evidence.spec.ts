@@ -554,3 +554,189 @@ describe('Kody Rule evidence deadline', () => {
         },
     );
 });
+
+describe('Kody Rule evidence recovery retry', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    const fileShard = {
+        filename: 'src/Component.vue',
+        system: '',
+        user: '',
+        ruleUuids: ['rule'],
+        ruleUnits: [{ uuid: 'rule' }],
+        verifyRepositoryFacts: true,
+    };
+    const candidate = {
+        ruleId: 1,
+        suggestionContent: 'The template block comes before the script.',
+        relevantLinesStart: 1,
+    };
+    const violated = {
+        ...violation,
+        path: 'src/Component.vue',
+        line: 1,
+    };
+    const source = (...lines: string[]) => `${lines.join('\n')}\n`;
+    const completed = { status: 'completed', steps: [], artifacts: [] };
+    let calls = 0;
+    // The first run only greps; the second (the retry) runs `retry`.
+    const collector = (
+        retry: (ctx: any) => Promise<unknown> | unknown = () => undefined,
+    ) =>
+        jest
+            .spyOn(AiSdkAgentRunner.prototype, 'run')
+            .mockImplementation(
+                async (_spec: any, _input: any, ctx: any) => {
+                    if (calls++ > 0) await retry(ctx);
+                    return completed as never;
+                },
+            );
+    const readsOnRetry = (path: string, content: string) => (ctx: any) =>
+        ctx.services.readEvidence.push({ path, content });
+    const verify = (
+        extra: Partial<ReviewAgentInput> = {},
+        repoAvailable = true,
+    ) =>
+        kodyRuleEvidenceVerifier(
+            {
+                changedFiles: [],
+                prTitle: 'Add vue component',
+                remoteCommands: { read: jest.fn() },
+                ...extra,
+            } as unknown as ReviewAgentInput,
+            undefined,
+            repoAvailable,
+        )(candidate, fileShard, Date.now() + 60_000);
+    beforeEach(() => {
+        calls = 0;
+    });
+
+    it('retries once with a read-only collector when nothing was read, then judges the excerpt', async () => {
+        const run = collector(
+            readsOnRetry(
+                'src/Component.vue',
+                source('1: <template>', '2: </template>', '3: <script setup>'),
+            ),
+        );
+        const judge = jest
+            .spyOn(LLM, 'run')
+            .mockResolvedValue(violated as never);
+
+        await expect(verify()).resolves.toBe('verified');
+
+        expect(run).toHaveBeenCalledTimes(2);
+        const sent = JSON.parse(
+            (judge.mock.calls[0][0] as { user: string }).user,
+        );
+        expect(sent.excerpts[0].path).toBe('src/Component.vue');
+        expect(sent.excerpts[0].content).toContain('1: <template>');
+    });
+
+    it('does not approve a compliant file: the judge still decides', async () => {
+        collector(
+            readsOnRetry(
+                'src/Component.vue',
+                source('1: <script setup>', '2: </script>', '3: <template>'),
+            ),
+        );
+        jest.spyOn(LLM, 'run').mockResolvedValue({
+            ...violated,
+            verdict: 'satisfied',
+        } as never);
+
+        await expect(verify()).resolves.toBe('satisfied');
+    });
+
+    it('withholds the candidate when the retry reads nothing, without retrying again', async () => {
+        const run = collector();
+        const judge = jest.spyOn(LLM, 'run');
+
+        await expect(verify()).resolves.toBe('no_excerpts');
+
+        expect(run).toHaveBeenCalledTimes(2);
+        expect(judge).not.toHaveBeenCalled();
+    });
+
+    it('withholds the candidate when the retry fails', async () => {
+        const run = collector(() => {
+            throw new Error('sandbox gone');
+        });
+        const judge = jest.spyOn(LLM, 'run');
+
+        await expect(verify()).resolves.toBe('no_excerpts');
+
+        expect(run).toHaveBeenCalledTimes(2);
+        expect(judge).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['repository evidence required', true, 'sandbox_unavailable'],
+        ['metadata allowed', false, 'no_excerpts'],
+    ])(
+        'does not read or judge without a sandbox (%s)',
+        async (_name, needsRepositoryEvidence, expected) => {
+            const run = jest.spyOn(AiSdkAgentRunner.prototype, 'run');
+            const read = jest.fn();
+            const judge = jest.spyOn(LLM, 'run');
+
+            await expect(
+                kodyRuleEvidenceVerifier(
+                    {
+                        changedFiles: [],
+                        prTitle: 'Add vue component',
+                        remoteCommands: { read },
+                    } as unknown as ReviewAgentInput,
+                    undefined,
+                    false,
+                )(
+                    { ...candidate, needsRepositoryEvidence } as never,
+                    fileShard,
+                    Date.now() + 60_000,
+                ),
+            ).resolves.toBe(expected);
+            expect(run).not.toHaveBeenCalled();
+            expect(read).not.toHaveBeenCalled();
+            expect(judge).not.toHaveBeenCalled();
+        },
+    );
+
+    it('does not retry when the collector already read source', async () => {
+        const run = jest
+            .spyOn(AiSdkAgentRunner.prototype, 'run')
+            .mockImplementation(async (_spec: any, _input: any, ctx: any) => {
+                ctx.services.readEvidence.push({
+                    path: 'src/Component.vue',
+                    content: '1: <script setup lang="ts">',
+                });
+                return completed as never;
+            });
+        jest.spyOn(LLM, 'run').mockResolvedValue(violated as never);
+
+        await expect(verify()).resolves.toBe('verified');
+        expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries without search tools', async () => {
+        const run = collector();
+        jest.spyOn(LLM, 'run');
+
+        await verify();
+
+        const names = (run.mock.calls[1][0] as any).tools
+            .list()
+            .map(({ name }: { name: string }) => name);
+        expect(names).not.toContain('grep');
+        expect(names).not.toContain('listDir');
+    });
+
+    it('does not retry when the review is already cancelled', async () => {
+        const run = collector();
+        const review = new AbortController();
+        review.abort();
+
+        await expect(verify({ parentSignal: review.signal })).resolves.toBe(
+            'no_excerpts',
+        );
+        expect(run).toHaveBeenCalledTimes(1);
+    });
+});
