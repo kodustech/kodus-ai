@@ -1,3 +1,4 @@
+import { sha256Hex } from '@libs/runtime/contracts/derive-id';
 import { RUNTIME_RECIPE_MAX_BYTES } from '@libs/runtime/contracts/runtime-commands';
 import { runtimePushOutboxMessage, type RuntimeDefaultBranchPushObserved } from '@libs/runtime/run';
 
@@ -286,7 +287,7 @@ it('compares a pending shared secondary tip with its workspace revision even whe
         { get: async () => latest }, { request }, runtimeReleaseGate(true), { dailyLimit: 2 }, clock, catalog,
     );
     expect(await outcomes(service)).toEqual(['coalesced']);
-    expect((await ledger.listPending(1))[0].sha).toMatch(/^s:[a-f0-9]{20}:[a-f0-9]{40}$/);
+    expect(await ledger.listPending(1)).toEqual([{ ...KEY, sha: 's:' + sha256Hex(REPO, 20) + ':' + SHA }]);
     latest.state = 'active';
     latest.workspace = [{ repositoryId: REPO, alias: member.alias, role: 'member', sha: SHA, branch: 'main' }];
     latest.recipe = { state: 'found', path: gitSource.path, sha: NEW_SHA, configurationSha: SHA };
