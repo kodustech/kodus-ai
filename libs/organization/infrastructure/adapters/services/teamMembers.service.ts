@@ -350,6 +350,7 @@ export class TeamMemberService implements ITeamMemberService {
      *
      * Only step 3 looks outside the organization, and only for addresses
      * steps 1 and 2 left open, so no address is both reused and refused.
+     * An address sent more than once (in any case) is decided once.
      *
      * `uuid` (team member) and `userId` arriving in the request body are
      * dropped: a client value would otherwise attach another organization's
@@ -396,11 +397,34 @@ export class TeamMemberService implements ITeamMemberService {
             addCandidate(row.user as IUser);
         }
 
+        // The same address twice in one batch, in any case, is one entry:
+        // spelled as a user here already spells it, else as first sent.
+        // Every decision below is taken before anything is written, so two
+        // copies would otherwise both be registered.
+        const spelledAsKnown = (member: IMembers) =>
+            [
+                ...(candidatesByEmail
+                    .get(member.email.toLowerCase())
+                    ?.values() ?? []),
+            ].some((user) => user.email === member.email);
+        const entryByAddress = new Map<string, IMembers>();
+        for (const member of members) {
+            const address = member.email.toLowerCase();
+            const kept = entryByAddress.get(address);
+            if (!kept || (!spelledAsKnown(kept) && spelledAsKnown(member))) {
+                entryByAddress.set(address, member);
+            }
+        }
+        const unique = members.filter(
+            (member) =>
+                entryByAddress.get(member.email.toLowerCase()) === member,
+        );
+
         const resolved: IMembers[] = [];
         const refused: IInviteResult[] = [];
         const open: IMembers[] = [];
 
-        for (const member of members) {
+        for (const member of unique) {
             const sameAddress = [
                 ...(candidatesByEmail
                     .get(member.email.toLowerCase())
@@ -462,7 +486,7 @@ export class TeamMemberService implements ITeamMemberService {
         // Keep the order the caller sent.
         const resolvedSet = new Set(resolved);
         return {
-            resolved: members.filter((member) => resolvedSet.has(member)),
+            resolved: unique.filter((member) => resolvedSet.has(member)),
             refused,
         };
     }

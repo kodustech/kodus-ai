@@ -1233,6 +1233,87 @@ describe('TeamMemberService — deterministic logic', () => {
                 );
             });
 
+            it.each([
+                [['bob@acme.dev', 'Bob@acme.dev']],
+                [['bob@acme.dev', 'bob@acme.dev']],
+            ])(
+                'registers a new address sent twice in one batch only once (%j)',
+                async (emails) => {
+                    const { service, repo, usersService, sendInvitations } =
+                        setup();
+
+                    const response = await service.updateOrCreateMembers(
+                        emails.map((email) => member(email)) as any,
+                        orgTeam,
+                    );
+
+                    expect(usersService.register).toHaveBeenCalledTimes(1);
+                    expect(usersService.register).toHaveBeenCalledWith(
+                        expect.objectContaining({ email: 'bob@acme.dev' }),
+                    );
+                    expect(repo.create).toHaveBeenCalledTimes(1);
+                    expect(sendInvitations).toHaveBeenCalledWith(
+                        [expect.objectContaining({ uuid: 'new-user' })],
+                        orgTeam,
+                        undefined,
+                    );
+                    expect(response.results).toEqual([
+                        expect.objectContaining({
+                            email: 'bob@acme.dev',
+                            status: 'invite_sent',
+                        }),
+                    ]);
+                },
+            );
+
+            it("keeps the existing user's spelling when an address comes twice", async () => {
+                const upper = {
+                    uuid: 'u-A',
+                    email: 'Bob@acme.dev',
+                    status: STATUS.PENDING,
+                };
+                const lower = {
+                    uuid: 'u-B',
+                    email: 'bob@acme.dev',
+                    status: STATUS.PENDING,
+                };
+                const { service, repo, usersService } = setup({
+                    orgUsers: [upper, lower],
+                    users: { 'u-A': upper, 'u-B': lower },
+                });
+
+                await service.updateOrCreateMembers(
+                    [member('BOB@ACME.DEV'), member('Bob@acme.dev')] as any,
+                    orgTeam,
+                );
+
+                expect(usersService.register).not.toHaveBeenCalled();
+                expect(repo.create).toHaveBeenCalledTimes(1);
+                expect(repo.create).toHaveBeenCalledWith(
+                    expect.objectContaining({ user: { uuid: 'u-A' } }),
+                    { alsoWithin: expect.any(Function) },
+                );
+            });
+
+            it('refuses a repeated address once when this organization cannot reuse it', async () => {
+                const { service, usersService } = setup({
+                    orgUsers: [bob(STATUS.INACTIVE)],
+                });
+
+                const response = await service.updateOrCreateMembers(
+                    [member('bob@acme.dev'), member('BOB@acme.dev')] as any,
+                    orgTeam,
+                );
+
+                expect(response.results).toEqual([
+                    expect.objectContaining({
+                        email: 'bob@acme.dev',
+                        status: 'user_not_invitable_in_organization',
+                    }),
+                ]);
+                expect(usersService.register).not.toHaveBeenCalled();
+            });
+
             it('handles a mixed batch address by address', async () => {
                 const reusable = bob(STATUS.ACTIVE);
                 const switchedOff = {
