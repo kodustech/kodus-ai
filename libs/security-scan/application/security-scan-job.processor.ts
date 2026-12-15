@@ -1,3 +1,4 @@
+import { CloudConnections } from './cloud-connections';
 import { reviewInventory } from './inventory-review';
 import { selected, selection } from '../domain/scan-analyses';
 import { buildReport, readContext } from './application-context';
@@ -144,6 +145,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         @Inject(KODY_ISSUES_MANAGEMENT_SERVICE_TOKEN)
         private readonly kodyIssuesManagement: IKodyIssuesManagementService,
         private readonly linkedContracts?: LinkedRabbitContracts,
+        private readonly cloudConnections?: CloudConnections,
     ) {}
 
     async process(jobId: string, signal?: AbortSignal): Promise<void> {
@@ -452,7 +454,13 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         if (!code && !inventory)
             return finishInventory(
                 scan.applicationReport ??
-                    (await buildReport(scan, [], false, signal)),
+                    (await buildReport(
+                        scan,
+                        [],
+                        false,
+                        signal,
+                        this.cloudConnections,
+                    )),
             );
         const cloneParams = await this.codeManagementService.getCloneParams(
             {
@@ -561,6 +569,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                       ],
                       linked?.partial ?? false,
                       signal,
+                      this.cloudConnections,
                   )
                 : undefined;
         if (!code)

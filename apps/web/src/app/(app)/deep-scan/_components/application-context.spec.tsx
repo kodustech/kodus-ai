@@ -11,6 +11,46 @@ import {
     useAnalysisSelection,
 } from "./application-context";
 
+jest.mock("@services/security-scans/cloud", () => ({
+    providers: { aws: "AWS", azure: "Microsoft Azure", gcp: "Google Cloud" },
+    useCloudConnections: () => ({
+        data: ["aws", "azure", "gcp"].map((provider, i) => ({
+            id: "c_" + String(i).repeat(32),
+            name: "QA",
+            provider,
+        })),
+    }),
+}));
+it("selects and removes connected environments in a single scan", () => {
+    function Form() {
+        const choice = useAnalysisSelection({ analyses: ["cloud"] });
+        return (
+            <>
+                <ContextOptions
+                    choice={choice}
+                    teamId="t"
+                    repositoryId="r"
+                    disabled={false}
+                />
+                <output>
+                    {choice.valid ? choice.contextProfile : "invalid"}
+                </output>
+            </>
+        );
+    }
+    render(<Form />);
+    const aws = screen.getByLabelText("AWS · QA");
+    fireEvent.click(aws);
+    fireEvent.click(screen.getByLabelText("Microsoft Azure · QA"));
+    fireEvent.click(screen.getByLabelText("Google Cloud · QA"));
+    expect(screen.getByRole("status").textContent).toBe(
+        [0, 1, 2].map((i) => "c_" + String(i).repeat(32)).join(","),
+    );
+    fireEvent.click(aws);
+    expect(screen.getByRole("status").textContent).toBe(
+        [1, 2].map((i) => "c_" + String(i).repeat(32)).join(","),
+    );
+});
 jest.mock("@services/security-scans/fetch", () => ({
     getSecurityScan: jest.fn(),
 }));

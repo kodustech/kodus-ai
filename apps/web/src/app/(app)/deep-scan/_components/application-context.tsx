@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { providers, useCloudConnections } from "@services/security-scans/cloud";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import {
     analysisLabel,
@@ -35,7 +36,7 @@ const descriptions: Record<Analysis, string> = {
     code: "Source code and security findings",
     supply: "Dependencies, advisories and SBOM",
     infrastructure: "Terraform, Docker, K8s and Helm",
-    cloud: "AWS S3 bucket versioning",
+    cloud: "Storage versioning across connected clouds",
 };
 export function useAnalysisSelection(initial?: {
     analyses?: Analysis[];
@@ -65,7 +66,10 @@ export function useAnalysisSelection(initial?: {
         valid:
             analyses.length > 0 &&
             (!cloud ||
-                (/^[a-zA-Z0-9_-]{1,48}$/.test(environment) &&
+                ((/^[a-zA-Z0-9_-]{1,48}$/.test(environment) ||
+                    /^c_[a-f0-9]{32}(,c_[a-f0-9]{32}){1,2}$/.test(
+                        environment,
+                    )) &&
                     environment !== "repository")),
         contextProfile: cloud
             ? environment
@@ -77,8 +81,12 @@ export function useAnalysisSelection(initial?: {
 }
 export function ContextOptions({
     choice,
+    teamId,
+    repositoryId,
     disabled,
 }: {
+    teamId?: string;
+    repositoryId?: string;
     choice: ReturnType<typeof useAnalysisSelection>;
     disabled: boolean;
 }) {
@@ -137,29 +145,96 @@ export function ContextOptions({
                 <p role="alert">Select at least one analysis.</p>
             )}
             {cloud && (
-                <label className="block">
-                    AWS environment
-                    <input
-                        required
-                        className="bg-card-lv2 mt-1 w-full rounded-lg border px-3 py-2"
-                        placeholder="Environment name from your administrator"
-                        value={environment}
-                        maxLength={48}
-                        onChange={(e) => setEnvironment(e.target.value.trim())}
-                    />
-                    {environment && !choice.valid && (
-                        <span role="alert">
-                            Use a configured name with letters, numbers,
-                            underscores or hyphens. The name repository is
-                            reserved.
-                        </span>
-                    )}
-                </label>
+                <EnvironmentPicker
+                    teamId={teamId}
+                    repositoryId={repositoryId}
+                    value={environment}
+                    change={setEnvironment}
+                />
             )}
         </fieldset>
     );
 }
 
+function EnvironmentPicker({
+    teamId,
+    repositoryId,
+    value,
+    change,
+}: {
+    teamId?: string;
+    repositoryId?: string;
+    value: string;
+    change: (value: string) => void;
+}) {
+    const {
+        data = [],
+        isLoading,
+        isError,
+    } = useCloudConnections(teamId, repositoryId);
+    const selected = value.startsWith("c_") ? value.split(",") : [];
+    return (
+        <div className="bg-card-lv2 space-y-2 rounded-lg p-3">
+            <div className="flex justify-between gap-2">
+                <span>Cloud environments · up to 3</span>
+                <a
+                    className="text-primary-light"
+                    href="/settings/plugins#cloud">
+                    Manage plugins
+                </a>
+            </div>
+            {!repositoryId ? (
+                <p>Choose a repository first.</p>
+            ) : isLoading ? (
+                <p>Loading environments…</p>
+            ) : isError ? (
+                <p role="alert">Could not load connections.</p>
+            ) : !data.length ? (
+                <p>No cloud plugins connected.</p>
+            ) : null}
+            {data.map((c) => (
+                <label className="flex items-center gap-2" key={c.id}>
+                    <input
+                        type="checkbox"
+                        checked={selected.includes(c.id)}
+                        disabled={
+                            selected.length >= 3 && !selected.includes(c.id)
+                        }
+                        onChange={(e) =>
+                            change(
+                                (e.target.checked
+                                    ? [...selected, c.id]
+                                    : selected.filter((id) => id !== c.id)
+                                ).join(","),
+                            )
+                        }
+                    />
+                    {providers[c.provider]} · {c.name}
+                </label>
+            ))}
+            {!isLoading &&
+                selected.some((id) => !data.some((c) => c.id === id)) && (
+                    <button
+                        type="button"
+                        className="text-warning"
+                        onClick={() => change("")}>
+                        Unavailable selection · Clear
+                    </button>
+                )}
+            <details open={!!value && !selected.length}>
+                <summary>Legacy AWS environment</summary>
+                <input
+                    className="bg-card-lv3 mt-1 w-full rounded-lg border p-2"
+                    aria-label="AWS environment"
+                    placeholder="Environment name from your administrator"
+                    value={selected.length ? "" : value}
+                    maxLength={48}
+                    onChange={(e) => change(e.target.value.trim())}
+                />
+            </details>
+        </div>
+    );
+}
 export function cyclone(source: Report["sources"][number]) {
     const components = new Map<
         string,
@@ -279,7 +354,7 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
         <details
             className="group/report"
             onToggle={(e) => {
-                if (e.currentTarget.open && !report) void load();
+                if (e.currentTarget.open && !report) load();
             }}>
             <summary className="hover:bg-card-lv2/60 flex cursor-pointer list-none flex-wrap items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
                 {scan.status === "completed" ? (
@@ -297,6 +372,7 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                     <div className="text-text-secondary mt-0.5 flex flex-wrap items-center gap-1 text-xs">
                         {analysisLabel(scan) || "Application context"}{" "}
                         {scan.contextProfile !== "repository" &&
+                            !scan.contextProfile?.startsWith("c_") &&
                             scan.contextProfile}
                         {scan.status === "failed" && (
                             <span className="text-danger">
@@ -382,15 +458,19 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                     )}
                     {view !== "supply" && report.buckets.length > 0 && (
                         <EvidenceTable
-                            title={report.buckets.length + " S3 buckets"}
+                            title={report.buckets.length + " storage resources"}
                             headers={[
-                                "Bucket",
+                                "Environment / resource",
                                 "Versioning",
                                 "Result",
                                 "Declarations",
                             ]}
                             rows={report.buckets.map((b) => [
-                                b.name,
+                                b.provider
+                                    ? [b.provider, b.environment, b.name].join(
+                                          " · ",
+                                      )
+                                    : b.name,
                                 b.observed,
                                 b.status,
                                 report.sources
@@ -399,6 +479,8 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                                             .filter(
                                                 (r) =>
                                                     r.name === b.name &&
+                                                    (!b.kind ||
+                                                        b.kind === r.kind) &&
                                                     r.versioning,
                                             )
                                             .map(

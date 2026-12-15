@@ -71,10 +71,19 @@ export function inventoryEvidence(
         }),
         ...(analyses.includes('cloud') && {
             cloud: {
-                s3Versioning: [...statuses],
+                ...(report.buckets.some((b) => b.provider)
+                    ? { storageVersioning: [...statuses] }
+                    : { s3Versioning: [...statuses] }),
                 sample: report.buckets
                     .slice(0, sampleLimit)
-                    .map((b) => [label(b.name), b.observed, b.status]),
+                    .map((b) => [
+                        ...(b.provider
+                            ? [b.provider, label(b.environment ?? '')]
+                            : []),
+                        label(b.name),
+                        b.observed,
+                        b.status,
+                    ]),
             },
         }),
     };

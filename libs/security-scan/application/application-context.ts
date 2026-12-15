@@ -1,5 +1,3 @@
-import { STSClient, AssumeRoleCommand } from '@aws-sdk/client-sts';
-import { S3Client, GetBucketVersioningCommand } from '@aws-sdk/client-s3';
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import {
@@ -10,7 +8,9 @@ import {
     type Source,
 } from '../domain/application-report';
 import type { ContractRepository } from '../domain/rabbit-contract';
-import { checkProfile } from '../domain/cloud-profile';
+import { resolveCloud, type CloudConnections } from './cloud-connections';
+import { readStorage } from './cloud-read';
+import { storageKinds } from '../domain/cloud-connection';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 
 // Local exact-version index. No network calls for advisory lookup.
@@ -262,71 +262,39 @@ export async function buildReport(
     sources: Source[],
     partial: boolean,
     signal?: AbortSignal,
+    store?: CloudConnections,
 ): Promise<ApplicationReport> {
-    const profile = checkProfile(
+    const profiles = await resolveCloud(
         scan.contextProfile,
         scan,
         scan.repository,
         scan.requestedBy?.userId,
+        store,
     );
-    const observations = new Map<string, string>();
-    if (profile) {
-        const { region, roleArn, externalId, buckets } = profile;
-        for (const name of buckets) observations.set(name, 'unknown');
-        const timeout = AbortSignal.timeout(20000);
-        const abortSignal = signal
-            ? AbortSignal.any([timeout, signal])
-            : timeout;
-        const sts = new STSClient({ region, maxAttempts: 2 });
-        let s3: S3Client | undefined;
-        try {
-            const { Credentials: c } = await sts.send(
-                new AssumeRoleCommand({
-                    RoleArn: roleArn,
-                    ExternalId: externalId,
-                    RoleSessionName: 'deep-scan',
-                    DurationSeconds: 900,
-                }),
-                { abortSignal },
-            );
-            if (!c?.AccessKeyId || !c.SecretAccessKey || !c.SessionToken)
-                throw Error();
-            s3 = new S3Client({
-                region,
-                maxAttempts: 2,
-                credentials: {
-                    accessKeyId: c.AccessKeyId,
-                    secretAccessKey: c.SecretAccessKey,
-                    sessionToken: c.SessionToken,
-                },
-            });
-            for (const Bucket of buckets) {
-                if (abortSignal.aborted) break;
-                const result = await s3
-                    .send(
-                        new GetBucketVersioningCommand({
-                            Bucket,
-                            ExpectedBucketOwner: roleArn.split(':')[4],
-                        }),
-                        { abortSignal },
-                    )
-                    .catch(() => undefined);
-                if (result)
-                    observations.set(Bucket, result.Status ?? 'Disabled');
-            }
-        } catch {
-            partial = true;
-        } finally {
-            sts.destroy();
-            s3?.destroy();
-        }
-    }
-    signal?.throwIfAborted();
     const compare = !scan.analyses || scan.analyses.includes('infrastructure');
-    const buckets = compareBuckets(sources, observations);
-    if (!compare)
-        for (const bucket of buckets)
-            if (bucket.observed !== 'unknown') bucket.status = 'observed';
+    const groups = await Promise.all(
+        profiles.map(async (profile) => {
+            const observations = await readStorage(profile, signal);
+            const kind = storageKinds[profile.provider];
+            const items = compareBuckets(sources, observations, kind);
+            for (const item of items) {
+                if (!compare && item.observed !== 'unknown')
+                    item.status = 'observed';
+                if (profile.id !== 'legacy')
+                    Object.assign(item, {
+                        provider: profile.provider,
+                        environment: profile.name,
+                        kind,
+                    });
+            }
+            return items;
+        }),
+    );
+    signal?.throwIfAborted();
+    // Interleave connections so a large environment cannot crowd others out of the AI sample.
+    const buckets: ApplicationReport['buckets'] = [];
+    for (let i = 0; groups.some((g) => i < g.length); i++)
+        for (const g of groups) if (g[i]) buckets.push(g[i]);
     if (partial) for (const b of buckets) b.status = 'unknown';
     return {
         sources,

@@ -1,5 +1,6 @@
+import { CloudConnections, resolveCloud } from './cloud-connections';
 import { selection } from '../domain/scan-analyses';
-import { checkProfile } from '../domain/cloud-profile';
+
 import {
     BadRequestException,
     ConflictException,
@@ -127,6 +128,7 @@ export class StartSecurityScanUseCase {
         private readonly spendLimitConfig: SpendLimitConfigService,
         @Inject(SECURITY_SCAN_QUEUE_PROBE_TOKEN)
         private readonly queueProbe: ISecurityScanQueueProbe,
+        private readonly cloudConnections?: CloudConnections,
     ) {}
 
     /**
@@ -254,11 +256,12 @@ export class StartSecurityScanUseCase {
             throw new ServiceUnavailableException(NO_DEFAULT_BRANCH_MESSAGE);
         }
 
-        checkProfile(
+        await resolveCloud(
             contextProfile,
             orgTeam,
             repositoryKey,
             input.requestedBy?.userId,
+            this.cloudConnections,
         );
         const scan = await this.scans
             .create({

@@ -1,5 +1,6 @@
+import { CloudConnections, resolveCloud } from './cloud-connections';
 import { selection } from '../domain/scan-analyses';
-import { checkProfile } from '../domain/cloud-profile';
+
 /**
  * A repository's deep scan on a clock: daily or weekly, within a spend limit,
  * incremental by default, so each run pays only for what changed since the
@@ -100,6 +101,7 @@ export class SecurityScanSchedulesUseCase {
         private readonly startSecurityScan: StartSecurityScanUseCase,
         private readonly deepScanGate: DeepScanGate,
         private readonly scans: GetSecurityScansUseCase,
+        private readonly cloudConnections?: CloudConnections,
     ) {}
 
     /**
@@ -171,11 +173,12 @@ export class SecurityScanSchedulesUseCase {
             throw new ForbiddenException(
                 'Only the schedule owner can enable application context.',
             );
-        checkProfile(
+        await resolveCloud(
             contextProfile,
             input.organizationAndTeamData,
             repositoryKey,
             input.requestedBy?.userId,
+            this.cloudConnections,
         );
         const next =
             existing && existing.cadence === input.cadence

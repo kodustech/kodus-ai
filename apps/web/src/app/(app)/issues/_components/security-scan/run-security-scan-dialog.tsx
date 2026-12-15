@@ -233,6 +233,7 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                                 className="w-full"
                                 onChange={(v) => {
                                     setRepositoryId(v);
+                                    choice.setEnvironment("");
                                     setApiError(undefined);
                                 }}
                             />
@@ -245,7 +246,12 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                             )}
                     </FormControl.Root>
 
-                    <ContextOptions choice={choice} disabled={submitting} />
+                    <ContextOptions
+                        teamId={teamId}
+                        repositoryId={repositoryId}
+                        choice={choice}
+                        disabled={submitting}
+                    />
                     {choice.linked && (
                         <IncludeLinkedRepositories
                             code={choice.code}

@@ -483,7 +483,8 @@ const Composer = ({
         limitBy === "tokens"
             ? `${limit?.toLocaleString()} tokens`
             : `$${limit}`;
-    const firstRun = nextRunAt(cadence, new Date());
+    const [openedAt] = useState(() => new Date());
+    const firstRun = nextRunAt(cadence, openedAt);
     const owner = schedule?.teamId ?? teamId;
     const ready =
         !!owner &&
@@ -548,7 +549,10 @@ const Composer = ({
                     value={repositoryId}
                     disabled={saving || !!schedule}
                     placeholder="a repository"
-                    onChange={setRepositoryId}>
+                    onChange={(v) => {
+                        choice.setEnvironment("");
+                        setRepositoryId(v);
+                    }}>
                     {repositories.map((repo) => (
                         <SelectItem key={repo.id} value={String(repo.id)}>
                             {repo.name}
@@ -583,7 +587,12 @@ const Composer = ({
                 )}
             </div>
 
-            <ContextOptions choice={choice} disabled={saving} />
+            <ContextOptions
+                teamId={owner}
+                repositoryId={repositoryId}
+                choice={choice}
+                disabled={saving}
+            />
             {choice.linked && (
                 <IncludeLinkedRepositories
                     code={choice.code}

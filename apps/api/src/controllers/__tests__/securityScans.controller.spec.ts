@@ -211,3 +211,37 @@ describe('SecurityScansController — reads by a member granted some Git connect
         await expect(controller.listSchedules()).resolves.toEqual([stored[0]]);
     });
 });
+
+it.each(['test', 'disconnect', 'connect', 'setup'] as const)(
+    'requires plugin management before %s',
+    async (operation) => {
+        const repositoryKeyOf = jest.fn();
+        const ensure = jest
+            .fn()
+            .mockResolvedValueOnce(undefined)
+            .mockRejectedValueOnce(new ForbiddenException());
+        const controller = new SecurityScansController(
+            { user: { organization: { uuid: 'org' } } } as never,
+            { repositoryKeyOf } as never,
+            {} as never,
+            {} as never,
+            { ensure } as never,
+            { isEnabledFor: async () => true } as never,
+            {} as never,
+        );
+        await expect(
+            controller.cloudPlugins({
+                operation,
+                teamId: 'team',
+                repositoryId: 'repo',
+            }),
+        ).rejects.toThrow(ForbiddenException);
+        expect(ensure).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                action: Action.Manage,
+                resource: ResourceType.PluginSettings,
+            }),
+        );
+        expect(repositoryKeyOf).not.toHaveBeenCalled();
+    },
+);

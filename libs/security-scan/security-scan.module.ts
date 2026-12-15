@@ -1,3 +1,4 @@
+import { CloudConnections } from './application/cloud-connections';
 import { forwardRef, Module } from '@nestjs/common';
 import { CodebaseModule } from '@libs/code-review/modules/codebase.module';
 import { LinkedRabbitContracts } from './application/linked-rabbit-contracts';
@@ -77,6 +78,7 @@ import {
         forwardRef(() => OrganizationModule),
     ],
     providers: [
+        CloudConnections,
         {
             provide: SECURITY_SCAN_REPOSITORY_TOKEN,
             useClass: SecurityScanRepository,
@@ -106,6 +108,7 @@ import {
         SecurityScanSchedulesUseCase,
     ],
     exports: [
+        CloudConnections,
         SECURITY_SCAN_REPOSITORY_TOKEN,
         SecurityScanJobProcessor,
         StartSecurityScanUseCase,

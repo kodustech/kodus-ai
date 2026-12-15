@@ -12,13 +12,13 @@ import { getMCPConnections, getMCPPlugins } from "@services/mcp-manager/fetch";
 import { MCP_CONNECTION_STATUS } from "@services/mcp-manager/types";
 import type { AwaitedReturnType } from "src/core/types";
 
+import { CloudPlugins } from "./_components/cloud-plugins";
 import { PluginsGrid } from "./_components/plugins-grid";
 
 export default async function PluginsPage() {
     let plugins: AwaitedReturnType<typeof getMCPPlugins> = [];
     let orderedActiveIntegrationIds: string[] = [];
     let hasMCPError = false;
-    let mcpErrorMessage = "";
 
     try {
         const [pluginsResult, connectionsResult] = await Promise.all([
@@ -32,12 +32,8 @@ export default async function PluginsPage() {
         orderedActiveIntegrationIds = (connectionsResult?.items ?? [])
             .filter((c) => c.status === MCP_CONNECTION_STATUS.ACTIVE)
             .map((c) => c.integrationId);
-    } catch (error) {
+    } catch {
         hasMCPError = true;
-        mcpErrorMessage =
-            error instanceof Error
-                ? error.message
-                : "MCP Manager service is not available";
     }
 
     const sortedPlugins = plugins.sort((a, b) => {
@@ -68,6 +64,7 @@ export default async function PluginsPage() {
             </Page.Header>
 
             <Page.Content>
+                <CloudPlugins />
                 {hasMCPError ? (
                     <div className="flex flex-col items-center justify-center py-12">
                         <p className="text-center text-gray-600">

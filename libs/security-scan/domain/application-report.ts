@@ -29,6 +29,9 @@ export type ApplicationReport = {
     catalog: boolean;
     buckets: {
         name: string;
+        provider?: string;
+        environment?: string;
+        kind?: string;
         observed: string;
         status: 'unknown' | 'match' | 'drift' | 'observed';
     }[];
@@ -168,7 +171,26 @@ export function inventory(
                     for (const [label, values] of Object.entries<any>(blocks)) {
                         for (const value of values) {
                             const name = value.bucket;
-                            if (kind === 'aws_s3_bucket_versioning') {
+                            if (
+                                kind === 'google_storage_bucket' ||
+                                kind === 'azurerm_storage_account'
+                            ) {
+                                const enabled =
+                                    kind === 'google_storage_bucket'
+                                        ? value.versioning?.[0]?.enabled
+                                        : value.blob_properties?.[0]
+                                              ?.versioning_enabled;
+                                declare(
+                                    path,
+                                    kind,
+                                    value.name,
+                                    typeof enabled === 'boolean'
+                                        ? enabled
+                                            ? 'Enabled'
+                                            : 'Disabled'
+                                        : undefined,
+                                );
+                            } else if (kind === 'aws_s3_bucket_versioning') {
                                 const ref =
                                     /^\$\{aws_s3_bucket\.([\w-]+)\.(?:id|bucket)\}$/.exec(
                                         name,
@@ -222,12 +244,14 @@ export function inventory(
 export function compareBuckets(
     sources: Source[],
     observations: Map<string, string>,
+    kind?: string,
 ): ApplicationReport['buckets'] {
     const declarations = new Map<string, Set<string>>();
     const incomplete = sources.some((s) => s.terraformIncomplete);
     for (const source of sources)
         for (const resource of source.resources) {
-            if (!resource.versioning) continue;
+            if (!resource.versioning || (kind && resource.kind !== kind))
+                continue;
             const values = declarations.get(resource.name) ?? new Set<string>();
             values.add(resource.versioning);
             declarations.set(resource.name, values);

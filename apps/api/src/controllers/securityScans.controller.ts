@@ -1,3 +1,4 @@
+import { CloudConnections } from '@libs/security-scan/application/cloud-connections';
 import {
     ANALYSES,
     type Analysis,
@@ -27,6 +28,7 @@ import {
 } from '@nestjs/swagger';
 import {
     IsBoolean,
+    IsObject,
     IsIn,
     IsNumber,
     IsOptional,
@@ -120,7 +122,7 @@ export class StartSecurityScanDto {
     @IsBoolean()
     includeLinkedRepositories?: boolean;
     @IsOptional()
-    @Matches(/^[a-zA-Z0-9_-]{0,48}$/)
+    @Matches(/^(?:[a-zA-Z0-9_-]{0,48}|c_[a-f0-9]{32}(?:,c_[a-f0-9]{32}){1,2})$/)
     contextProfile?: string;
     @IsOptional()
     @IsArray()
@@ -181,7 +183,7 @@ export class SaveSecurityScanScheduleDto {
     @IsBoolean()
     includeLinkedRepositories?: boolean;
     @IsOptional()
-    @Matches(/^[a-zA-Z0-9_-]{0,48}$/)
+    @Matches(/^(?:[a-zA-Z0-9_-]{0,48}|c_[a-f0-9]{32}(?:,c_[a-f0-9]{32}){1,2})$/)
     contextProfile?: string;
     @IsOptional()
     @IsArray()
@@ -199,6 +201,14 @@ export class SaveSecurityScanScheduleDto {
     enabled?: boolean;
 }
 
+export class CloudPluginDto {
+    @IsString() teamId: string;
+    @IsString() repositoryId: string;
+    @IsIn(['list', 'connect', 'test', 'disconnect', 'setup']) operation:
+        'list' | 'connect' | 'test' | 'disconnect' | 'setup';
+    @IsOptional() @Matches(/^c_[a-f0-9]{32}$/) id?: string;
+    @IsOptional() @IsObject() config?: Record<string, unknown>;
+}
 export class SetScheduleEnabledDto {
     @ApiProperty()
     @IsString()
@@ -254,6 +264,7 @@ export class SecurityScansController {
         private readonly authorizationService: AuthorizationService,
         private readonly deepScanGate: DeepScanGate,
         private readonly schedules: SecurityScanSchedulesUseCase,
+        private readonly cloudConnections?: CloudConnections,
     ) {}
 
     /** The caller's organization, once the deep scan is enabled for it. */
@@ -282,6 +293,45 @@ export class SecurityScansController {
             action: Action.Read,
             resource: ResourceType.Issues,
         });
+    }
+
+    @Post('cloud-connections')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(canStartScan)
+    async cloudPlugins(@Body() body: CloudPluginDto) {
+        const scope = {
+            organizationId: await this.organizationId(),
+            teamId: body.teamId,
+        };
+        await this.authorizationService.ensure({
+            user: this.request.user,
+            action: Action.Create,
+            resource: ResourceType.SecurityScan,
+            repoIds: [body.repositoryId],
+        });
+        if (body.operation !== 'list')
+            await this.authorizationService.ensure({
+                user: this.request.user,
+                action: Action.Manage,
+                resource: ResourceType.PluginSettings,
+            });
+        const repo = await this.startSecurityScan.repositoryKeyOf(
+            scope,
+            body.repositoryId,
+        );
+        if (body.operation === 'list')
+            return this.cloudConnections.list(scope, repo);
+        if (body.operation === 'connect')
+            return this.cloudConnections.connect(scope, repo, body.config);
+        if (!body.id)
+            throw new BadRequestException('Choose a cloud connection.');
+        if (body.operation === 'setup')
+            return this.cloudConnections.setup(scope, repo, body.id);
+        if (body.operation === 'test')
+            return this.cloudConnections.test(scope, repo, body.id);
+        if (body.operation === 'disconnect')
+            return this.cloudConnections.disconnect(scope, repo, body.id);
+        throw new BadRequestException();
     }
 
     @Post()

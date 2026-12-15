@@ -42,9 +42,11 @@ export function selection(input: Options) {
     const cloud = analyses.includes('cloud');
     const environment = input.contextProfile;
     if (cloud && (!environment || environment === 'repository'))
-        throw new BadRequestException('Choose a configured AWS environment.');
+        throw new BadRequestException('Choose a configured cloud environment.');
     if (!cloud && environment && environment !== 'repository')
-        throw new BadRequestException('Select Cloud Environment to use AWS.');
+        throw new BadRequestException(
+            'Select Cloud Environment to use a provider.',
+        );
     if (!code && !inventory && input.includeLinkedRepositories)
         throw new BadRequestException(
             'Cloud-only scans do not read linked repositories.',

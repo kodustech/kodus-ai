@@ -96,7 +96,14 @@ export type SecurityScan = {
         review?: Partial<Record<Exclude<Analysis, "code">, string>>;
         partial: boolean;
         catalog: boolean;
-        buckets: { name: string; observed: string; status: string }[];
+        buckets: {
+            provider?: string;
+            environment?: string;
+            kind?: string;
+            name: string;
+            observed: string;
+            status: string;
+        }[];
         sources: {
             repository: {
                 fullName: string;
