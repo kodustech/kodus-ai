@@ -110,6 +110,13 @@ export interface StoredSuiteResult extends SuiteResultRow {
     artifactsDropped?: SuiteArtifactsDropped;
 }
 
+// The stored checkout revision belongs to the run, never to the strict selection report.
+function reportOf(selection?: SuiteSelectionReport & { mergeSha?: string }) {
+    if (!selection?.mode) return {};
+    const { mergeSha: _checkout, ...report } = selection;
+    return { selection: report };
+}
+
 const runOf = (x: Record<string, any>): StoredSuiteRun => ({
     suiteRunId: x.suite_run_id,
     organizationId: x.organization_id,
@@ -127,7 +134,7 @@ const runOf = (x: Record<string, any>): StoredSuiteRun => ({
     ...(x.finished_at ? { finishedAt: x.finished_at } : {}),
     ...(x.quarantine_decisions ? { quarantineDecisions: x.quarantine_decisions } : {}),
     ...(x.classification ? { classification: x.classification } : {}),
-    ...(x.selection && Object.keys(x.selection).length ? { selection: x.selection } : {}),
+    ...reportOf(x.selection),
     ...(x.baseline_sha ? { baselineSha: x.baseline_sha } : {}),
     ...(x.base_drift !== null && x.base_drift !== undefined ? { baseDrift: x.base_drift } : {}),
     ...(x.first_pass_ms !== null && x.first_pass_ms !== undefined ? { firstPassMs: Number(x.first_pass_ms) } : {}),

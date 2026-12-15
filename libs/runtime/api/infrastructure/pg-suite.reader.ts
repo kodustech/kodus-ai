@@ -46,7 +46,7 @@ export class PgSuiteReader implements RuntimeSuiteReader {
 
     async get(organizationId: string, suiteRunId: string): Promise<StoredSuiteRun | null> {
         const runs = await this.db.query(
-            `SELECT suite_run_id, organization_id, environment_id, repository_id, mode, state, pr_number, pr_sha, merge_base, main_sha, selection,
+            `SELECT suite_run_id, organization_id, environment_id, repository_id, mode, state, pr_number, pr_sha, merge_base, main_sha, selection - 'mergeSha' AS selection,
                     quarantine_decisions, classification, baseline_sha, base_drift, first_pass_ms, rerun_ms, requested_at, finished_at
                FROM runtime.runtime_suite_runs WHERE organization_id = $1 AND suite_run_id = $2`,
             [organizationId, suiteRunId],

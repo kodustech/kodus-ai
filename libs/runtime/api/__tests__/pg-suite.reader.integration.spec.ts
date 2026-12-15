@@ -58,7 +58,7 @@ const at = (day: number, hour = 10) => new Date(Date.UTC(2026, 10, day, hour));
 
     describe('one suite run', () => {
         it('reads the run with its plan and its results, and nothing of another organization\'s run', async () => {
-            await run('sr-1', { selection: { mode: 'selected', selected: 1, total: 3, reachedBy: { 'src/x.ts': ['a.cy.ts'] } }, first: 660_000, rerun: 180_000 });
+            await run('sr-1', { selection: { mergeSha: 'c'.repeat(40), mode: 'selected', selected: 1, total: 3, reachedBy: { 'src/x.ts': ['a.cy.ts'] } }, first: 660_000, rerun: 180_000 });
             await owner.query(`INSERT INTO runtime.runtime_suite_shards (suite_run_id, shard, organization_id, specs) VALUES ('sr-1', 0, 'org-a', '["a.cy.ts"]'), ('sr-1', 1, 'org-a', '["b.cy.ts"]')`);
             await owner.query(
                 `INSERT INTO runtime.runtime_suite_results (suite_run_id, phase, spec, organization_id, shard, status, duration_ms, error_signature, tests, artifacts)
