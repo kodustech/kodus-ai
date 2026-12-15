@@ -135,11 +135,15 @@ if [[ ! "${HTTP_CODE}" =~ ^2 ]]; then
 fi
 echo "    HTTP ${HTTP_CODE}"
 
-# 5. Switch the config on, as a passed connection test would. The dev stack's
-#    postgres container (db_postgres) carries its own credentials in its env.
+# 5. Switch the config on, as a passed connection test would, and mark the
+#    admin's email verified: the first SSO login of an unverified account
+#    replaces its password, and a re-run signs in with it again. The dev
+#    stack's postgres container (db_postgres) carries its own credentials.
 echo "==> activating SSO config"
 docker exec -i db_postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -q' <<SQL
 UPDATE sso_config SET active = true WHERE organization_id = '${ORG_ID}';
+UPDATE users SET email_verified_at = COALESCE(email_verified_at, now())
+WHERE email = '${ADMIN_EMAIL}' AND organization_id = '${ORG_ID}';
 SQL
 ACTIVE=$(docker exec db_postgres sh -c "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -At -c \"SELECT active FROM sso_config WHERE organization_id = '${ORG_ID}'\"")
 if [ "${ACTIVE}" != "t" ]; then

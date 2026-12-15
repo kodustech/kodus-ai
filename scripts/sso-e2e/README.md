@@ -150,7 +150,9 @@ Follow the steps printed by `run.sh`:
    by the script). This is a direct call to the API. The bootstrap
    stores the SSO config switched off (the API only accepts
    `active: true` after a connection test) and then switches the row
-   on, because a switched-off config does not start a SAML login.
+   on, because a switched-off config does not start a SAML login. It
+   also marks the admin's email verified, so its first SSO login does
+   not replace the password a re-run signs in with.
 2. Sign in on Keycloak: `sso-user@kodus-test.com` / `TestSso!2026`.
 3. Land on `https://app.kodus.lvh.me/sso-callback` and then the app.
 4. Open Chrome DevTools → Application → Cookies →

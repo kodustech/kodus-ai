@@ -363,7 +363,9 @@ ORG_ID=$(API_BASE_URL="${API_BASE_URL}" \
     bash "${SCRIPT_DIR}/bootstrap-kodus-sso.sh")
 
 # The config is stored switched off, and a switched-off config does not start
-# a SAML login; switch it on the way a passed connection test would.
+# a SAML login; switch it on the way a passed connection test would. The admin's
+# email is marked verified too, so its first SSO login keeps the password the
+# next --reuse signs in with.
 log "Activating the SSO config of org ${ORG_ID}"
 ssh_vm "ORG_ID='${ORG_ID}' bash /opt/sso-e2e/activate-sso-config.sh"
 
