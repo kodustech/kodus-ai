@@ -24,15 +24,12 @@ it("scopes an AWS connection to the chosen team and repository and returns setup
         externalId: "generated-external-id",
     });
     render(<CloudPlugins />);
-    fireEvent.change(screen.getByLabelText("Cloud repository"), {
-        target: { value: "repo" },
-    });
-    fireEvent.click(screen.getAllByText("Add environment")[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Connect AWS" }));
     for (const [label, value] of [
         [/Environment name/, "QA"],
         [/IAM role ARN/, "arn:aws:iam::123456789012:role/demo"],
         [/Region/, "us-east-1"],
-        [/S3 buckets \(/, "demo-a, demo-b"],
+        [/S3 buckets/, "demo-a, demo-b"],
     ] as const)
         fireEvent.change(screen.getByLabelText(label), { target: { value } });
     fireEvent.click(screen.getByText("Save environment"));
@@ -46,5 +43,34 @@ it("scopes an AWS connection to the chosen team and repository and returns setup
             region: "us-east-1",
             buckets: ["demo-a", "demo-b"],
         },
+    });
+});
+
+it("distinguishes saving from testing and shows partial reads", async () => {
+    mockSave
+        .mockResolvedValueOnce({ id: "gcp-id" })
+        .mockResolvedValueOnce({ observed: 1, total: 2 });
+    render(<CloudPlugins />);
+    fireEvent.click(
+        screen.getByRole("button", { name: "Connect Google Cloud" }),
+    );
+    for (const [label, value] of [
+        [/Environment name/, "Stage"],
+        [/Storage project number/, "12345"],
+        [
+            /Workload identity audience/,
+            "//iam.googleapis.com/projects/12345/locations/global/workloadIdentityPools/pool/providers/test",
+        ],
+        [/Cloud Storage buckets/, "data-one,data-two"],
+    ] as const)
+        fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByText("Save environment"));
+    await screen.findByText("/var/run/kodus/cloud/gcp-id.jwt");
+    expect(screen.queryByText(/Access verified/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await screen.findByText(/Partial access/);
+    expect(mockSave).toHaveBeenLastCalledWith("team", "repo", {
+        operation: "test",
+        id: "gcp-id",
     });
 });
