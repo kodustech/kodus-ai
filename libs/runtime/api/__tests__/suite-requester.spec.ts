@@ -84,6 +84,7 @@ describe('asking for the suite of a pull request (CI mode)', () => {
         expect(await w.step.requestCi(request)).toMatchObject({ reason: 'outside_paths' });
         expect(w.issued).toHaveLength(0);
         expect(await w.step.requestCi({ ...request, askedBy: '22' })).toMatchObject({ status: 'requested' });
+        expect(commands(w.outbox)[0].manualCi).toBe(true);
         for (const fixture of [{}, { truncated: true }, { diff: [] }, { head: { changedFilesCount: 99 } }, { diff: [{ path: 'docs/file', previousPath: 'dashboard/page' }] }, { removed: ['dashboard/page'] }]) {
             expect(await world(fixture).step.requestCi(request)).toMatchObject({ status: 'requested' });
         }

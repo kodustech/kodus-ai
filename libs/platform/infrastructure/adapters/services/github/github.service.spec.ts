@@ -30,6 +30,9 @@ describe('GithubService', () => {
         }
         graphql.mockRejectedValueOnce(new Error('unavailable'));
         expect(await service.hasCurrentApproval(input)).toBeNull();
+        const throttled = Object.assign(new Error('rate limited'), { status: 429 });
+        graphql.mockRejectedValueOnce(throttled);
+        await expect(service.hasCurrentApproval(input)).rejects.toBe(throttled);
     });
 
     const previousRepositories = [

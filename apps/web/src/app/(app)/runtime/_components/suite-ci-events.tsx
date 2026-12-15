@@ -57,7 +57,8 @@ export function SuiteCiEvents({
 
     function toggle(event: SuiteCiEvent) {
         const next = SUITE_CI_EVENTS.filter((item) =>
-            item === event ? !selected.includes(item) : selected.includes(item),
+            (github !== false || item !== "approved") &&
+            (item === event ? !selected.includes(item) : selected.includes(item)),
         );
         if (disabled || !next.length) return;
         setSelected(next);

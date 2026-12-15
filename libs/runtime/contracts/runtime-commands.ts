@@ -502,6 +502,8 @@ export const RuntimeSuiteRequestedSchema = z
         prSha: sha.optional(),
         /** GitHub test merge to check out. prSha still identifies the PR for status and cancellation. */
         mergeSha: sha.optional(),
+        /** A manual CI request or retry must not satisfy automatic webhook recovery. */
+        manualCi: z.literal(true).optional(),
         /** The PR's author is a bot account: its PR-side shards get no org secret and no approved egress host, as a fork's (RuntimeRunRequested.pullRequest.authorIsBot). */
         prAuthorIsBot: z.boolean().optional(),
         mergeBase: sha.optional(),
@@ -553,6 +555,7 @@ export const RuntimeSuiteRequestedSchema = z
     })
     .superRefine((m, ctx) => {
         if (m.fullBaseline && (m.mode !== 'baseline' || m.specs !== undefined)) ctx.addIssue({ code: 'custom', message: 'a full baseline runs every spec on main', path: ['fullBaseline'] });
+        if (m.manualCi && m.mode !== 'ci') ctx.addIssue({ code: 'custom', message: 'only CI suites can be manual CI', path: ['manualCi'] });
         const pr = [m.prNumber, m.prSha, m.mergeBase, m.mergeSha];
         if (m.mode === 'baseline') {
             if (pr.some((v) => v !== undefined)) ctx.addIssue({ code: 'custom', message: 'a baseline names the main commit alone', path: ['mode'] });

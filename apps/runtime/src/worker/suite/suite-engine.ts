@@ -592,6 +592,7 @@ export class SuiteEngine {
             ...(req.prNumber !== undefined ? { prNumber: req.prNumber } : {}),
             ...(req.prSha ? { prSha: req.prSha } : {}),
             ...(req.mergeSha ? { mergeSha: req.mergeSha } : {}),
+            ...(req.manualCi ? { manualCi: true } : {}),
             ...(req.mergeBase ? { mergeBase: req.mergeBase } : {}),
             mainSha: req.mainSha,
             requestedAt: new Date(req.requestedAt),

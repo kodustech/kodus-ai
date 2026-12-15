@@ -176,6 +176,7 @@ export class RuntimeSuiteRequester {
                     repositoryId: env.repositoryId,
                     ...(env.repositoryName.includes('/') ? { repositoryFullName: env.repositoryName } : {}),
                     mode: 'ci',
+                    ...(input.askedBy ? { manualCi: true as const } : {}),
                     ...(setup?.key ? { setupKey: setup.key } : {}),
                     suiteSource: suite.source,
                     prNumber: input.prNumber,

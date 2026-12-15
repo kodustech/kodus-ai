@@ -723,7 +723,9 @@ describe("The e2e suite's settings (docs/runtime/e2e-suites.md section 13)", () 
         const { environmentId } = await s.create.execute({ user: owner, repositoryId: REPO });
         const update = updateOf(s, false);
         for (const body of [{ suiteCiEvents: ['approved'] }, { suiteCiPolicy: { merge: true } }]) {
-            await expect(update.execute({ user: owner, environmentId, body })).rejects.toThrow('require a GitHub repository');
+            const rejected = update.execute({ user: owner, environmentId, body });
+            await expect(rejected).rejects.toBeInstanceOf(BadRequestException);
+            await expect(rejected).rejects.toThrow(/^Approval events and merge commits require a GitHub repository\.$/);
         }
     });
 

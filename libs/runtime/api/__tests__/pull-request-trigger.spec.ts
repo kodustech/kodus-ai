@@ -179,7 +179,7 @@ describe('the suite CI trigger on a PR event', () => {
             .mockResolvedValueOnce({ status: 'skipped', reason: 'merge_unavailable' }) };
         const s = await setup({ suiteCi });
         const approval = event({ event: 'approved' });
-        await expect(s.useCase.execute(approval)).rejects.toThrow('preparing the approved merge');
+        await expect(s.useCase.execute(approval)).rejects.toThrow(new Error('GitHub is still preparing the approved merge commit'));
         expect(await s.useCase.execute(approval)).toEqual({ action: 'skipped', reason: 'suite_only' });
     });
 

@@ -41,9 +41,9 @@ const run: SuiteRunRecord = {
 
     it('keeps the tested merge and original PR head distinct across persistence', async () => {
         const mergeSha = 'c'.repeat(40);
-        await store.create({ ...run, mergeSha, selection: { mode: 'full', reason: 'shadow', total: 4 } });
+        await store.create({ ...run, mergeSha, manualCi: true, selection: { mode: 'full', reason: 'shadow', total: 4 } });
         expect((await store.get('org-a', run.suiteRunId))?.selection).toEqual({ mode: 'full', reason: 'shadow', total: 4 });
-        expect(await store.get('org-a', run.suiteRunId)).toMatchObject({ mergeSha, prSha: run.prSha, selection: { mode: 'full', total: 4 } });
+        expect(await store.get('org-a', run.suiteRunId)).toMatchObject({ mergeSha, manualCi: true, prSha: run.prSha, selection: { mode: 'full', total: 4 } });
     });
 
     it('a request delivered twice creates one run: the second finds it', async () => {

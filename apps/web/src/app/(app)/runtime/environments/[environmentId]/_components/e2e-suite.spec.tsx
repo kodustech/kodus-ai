@@ -216,6 +216,13 @@ describe("Settings, e2e suite", () => {
         expect(screen.getByLabelText("New commits pushed")).toBeEnabled();
     });
 
+    it("replaces a legacy approval-only selection on another provider", () => {
+        show(suite({ ci: { enabled: true, source: "environment", github: false, events: ["approved"] } }));
+        fireEvent.click(screen.getByLabelText("New commits pushed"));
+        expect(update.mock.calls[0][0]).toEqual({ environmentId: "env-1", suiteCiEvents: ["synchronize"] });
+        expect(screen.getByLabelText("Current commit approved on GitHub")).not.toBeChecked();
+    });
+
     it("saves selected events, protects the last choice and restores a failed edit", () => {
         show(
             suite({

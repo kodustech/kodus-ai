@@ -9552,6 +9552,8 @@ This is an experimental feature that generates committable changes. Review the d
                 pr.headRefOid === params.headSha &&
                 String(pr.repository.databaseId) === params.repository.id;
         } catch (error) {
+            const classified = classifyGitHubError(error);
+            if (isRateLimitError(classified) || this.isRateLimitError(error)) throw classified;
             this.logger.warn({
                 message: 'Could not verify the GitHub review',
                 context: GithubService.name,

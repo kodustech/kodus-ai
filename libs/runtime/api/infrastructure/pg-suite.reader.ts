@@ -43,6 +43,7 @@ export class PgSuiteReader implements RuntimeSuiteReader {
         const result = await this.db.query(
             `SELECT 1 FROM runtime.runtime_suite_runs
               WHERE organization_id = $1 AND environment_id = $2 AND pr_number = $3 AND pr_sha = $4 AND mode = 'ci'
+                AND selection->>'manualCi' IS DISTINCT FROM 'true'
               LIMIT 1`,
             [organizationId, environmentId, prNumber, headSha],
         );
@@ -56,7 +57,7 @@ export class PgSuiteReader implements RuntimeSuiteReader {
 
     async get(organizationId: string, suiteRunId: string): Promise<StoredSuiteRun | null> {
         const runs = await this.db.query(
-            `SELECT suite_run_id, organization_id, environment_id, repository_id, mode, state, pr_number, pr_sha, merge_base, main_sha, selection - 'mergeSha' AS selection,
+            `SELECT suite_run_id, organization_id, environment_id, repository_id, mode, state, pr_number, pr_sha, merge_base, main_sha, selection - 'mergeSha' - 'manualCi' AS selection,
                     quarantine_decisions, classification, baseline_sha, base_drift, first_pass_ms, rerun_ms, requested_at, finished_at
                FROM runtime.runtime_suite_runs WHERE organization_id = $1 AND suite_run_id = $2`,
             [organizationId, suiteRunId],

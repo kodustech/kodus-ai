@@ -49,7 +49,7 @@ describe('SuiteRetriedHandler', () => {
         const mergeSha = 'c'.repeat(40);
         const w = await world({ mergeSha });
         await w.handler.handle(body());
-        expect(w.started[0]).toMatchObject({ prSha: B, mergeSha });
+        expect(w.started[0]).toMatchObject({ prSha: B, mergeSha, manualCi: true });
     });
 
     it('runs again every spec that did not pass, as a new suite run of the same commits that carries the retry tokens', async () => {
