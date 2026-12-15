@@ -44,12 +44,18 @@ it('queues GitLab default and configured pushes only, without caching misses or 
     ]);
 });
 
-it('queues excess pushes for the worker while limiting concurrent branch lookups', async () => {
+it('accepts a burst and queues only configured pushes with at most 16 lookups in flight', async () => {
     let finish!: (rows: unknown[]) => void;
     const pending = new Promise<unknown[]>((resolve) => {
         finish = resolve;
     });
-    const query = jest.fn().mockReturnValue(pending);
+    const query = jest
+        .fn()
+        .mockImplementation((_sql: string, [id]: string[]) =>
+            Number(id) <= 16
+                ? pending
+                : Promise.resolve(id === '17' ? [{ found: 1 }] : []),
+        );
     const execute = jest.fn().mockResolvedValue(undefined);
     const controller = new GitlabController({ execute } as any, { query });
     const send = async (id: number) => {
@@ -67,8 +73,13 @@ it('queues excess pushes for the worker while limiting concurrent branch lookups
         );
         return res.status.mock.calls[0][0];
     };
-    const requests = Array.from({ length: 16 }, (_, i) => send(i + 1));
-    expect(await send(17)).toBe(200);
+    const requests = Array.from({ length: 18 }, (_, i) => send(i + 1));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(query).toHaveBeenCalledTimes(16);
+    expect(execute).not.toHaveBeenCalled();
+    finish([]);
+    expect(await Promise.all(requests)).toEqual(Array(18).fill(200));
+    expect(query).toHaveBeenCalledTimes(18);
     await new Promise((resolve) => setImmediate(resolve));
     expect(execute).toHaveBeenCalledWith({
         platformType: 'GITLAB',
@@ -79,11 +90,5 @@ it('queues excess pushes for the worker while limiting concurrent branch lookups
             after: 'b'.repeat(40),
         },
     });
-    expect(query).toHaveBeenCalledTimes(16);
-    finish([]);
-    expect(await Promise.all(requests)).toEqual(Array(16).fill(200));
-    expect(await send(18)).toBe(200);
-    expect(query).toHaveBeenCalledTimes(17);
-    await new Promise((resolve) => setImmediate(resolve));
     expect(execute).toHaveBeenCalledTimes(1);
 });

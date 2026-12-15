@@ -4,6 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 import { gitlabDefaultBranchPushOf } from '@libs/platform/infrastructure/webhooks/gitlab/default-branch-push';
 import { Request, Response } from 'express';
+import pLimit from 'p-limit';
 
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
@@ -19,7 +20,7 @@ export class GitlabController {
     ) {}
 
     private readonly knownBranches = new Map<string, number>();
-    private activeLookups = 0;
+    private readonly limitLookup = pLimit(16);
 
     private async shouldQueue(
         projectId: string,
@@ -28,32 +29,31 @@ export class GitlabController {
         // Never retain a miss. A newly selected branch must work immediately.
         const key = projectId + ':' + branch;
         if ((this.knownBranches.get(key) ?? 0) > Date.now()) return true;
-        // Limit database lookups only. The worker rechecks branch membership.
-        if (this.activeLookups >= 16) return true;
-        this.activeLookups++;
-        try {
-            const rows = await this.db.query(
-                `SELECT 1 FROM runtime_environments
+        // A burst must neither reject GitLab deliveries nor bypass branch filtering.
+        return this.limitLookup(async () => {
+            if ((this.knownBranches.get(key) ?? 0) > Date.now()) return true;
+            try {
+                const rows = await this.db.query(
+                    `SELECT 1 FROM runtime_environments
                  WHERE submitted_recipe -> 'gitSource' ->> 'repositoryId' = $1
                    AND submitted_recipe -> 'gitSource' ->> 'branch' = $2
                  LIMIT 1`,
-                [projectId, branch],
-            );
-            if (!rows.length) return false;
-            if (this.knownBranches.size >= 2000) this.knownBranches.clear();
-            this.knownBranches.set(key, Date.now() + 15000);
-            return true;
-        } catch {
-            this.logger.warn({
-                message:
-                    'GitLab branch lookup unavailable, deferring to the worker',
-                context: GitlabController.name,
-                metadata: { projectId },
-            });
-            return true;
-        } finally {
-            this.activeLookups--;
-        }
+                    [projectId, branch],
+                );
+                if (!rows.length) return false;
+                if (this.knownBranches.size >= 2000) this.knownBranches.clear();
+                this.knownBranches.set(key, Date.now() + 15000);
+                return true;
+            } catch {
+                this.logger.warn({
+                    message:
+                        'GitLab branch lookup unavailable, deferring to the worker',
+                    context: GitlabController.name,
+                    metadata: { projectId },
+                });
+                return true;
+            }
+        });
     }
 
     @Post('/webhook')
