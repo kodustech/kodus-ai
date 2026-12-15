@@ -1405,7 +1405,7 @@ export class SuggestionService implements ISuggestionService {
                 return;
             }
 
-            let reviewComments = [];
+            let reviewComments: PullRequestReviewComment[] = [];
 
             /**
              * Marking comments as resolved in github needs to be done using another API.
@@ -1416,6 +1416,30 @@ export class SuggestionService implements ISuggestionService {
                     await this.codeManagementService.getPullRequestReviewThreads(
                         codeManagementRequestData,
                     );
+            } else if (platformType === PlatformType.GITLAB) {
+                // GitLab's review-comments read drops Kody's own discussions
+                // (hasKodyMarker), so an implemented Kody suggestion was
+                // never found and its discussion stayed open (#2443). All
+                // notes carry the root note id and discussion id this needs.
+                const notes =
+                    await this.codeManagementService.getAllCommentsInPullRequest(
+                        codeManagementRequestData,
+                    );
+                reviewComments = (notes ?? []).map((note: any) => ({
+                    id: note.id,
+                    threadId: note.threadId,
+                    isResolved: note.resolved === true,
+                    body: note.body ?? '',
+                    author: note.author
+                        ? {
+                              id: note.author.id,
+                              name: note.author.name,
+                              username: note.author.username,
+                          }
+                        : undefined,
+                    createdAt: note.created_at,
+                    updatedAt: note.updated_at,
+                }));
             } else {
                 reviewComments =
                     await this.codeManagementService.getPullRequestReviewComments(
@@ -1449,7 +1473,9 @@ export class SuggestionService implements ISuggestionService {
                         ),
                     )
                   : reviewComments.filter((comment) =>
-                        implementedSuggestionsCommentIds.includes(comment.id),
+                        implementedSuggestionsCommentIds.includes(
+                            Number(comment.id),
+                        ),
                     );
 
             const unresolvedComments = foundComments?.filter(
