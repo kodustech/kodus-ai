@@ -196,6 +196,27 @@ describe('GetPrDecisionUseCase', () => {
                 ],
             }),
         });
+        /** Shaped like the repository's `find`: the rows with the asked id. */
+        const buildById = (
+            rows: ReturnType<typeof run>[],
+            getPullRequest: jest.Mock = jest.fn().mockResolvedValue(null),
+        ) => {
+            const find = jest.fn(async (filter: { uuid?: string }) =>
+                rows.filter((row) => row.uuid === filter.uuid),
+            );
+            const page = jest.fn();
+            return {
+                find,
+                page,
+                useCase: new GetPrDecisionUseCase(
+                    {
+                        find,
+                        findPullRequestExecutionsByOrganizationAndTeam: page,
+                    } as any,
+                    { getPullRequest } as any,
+                ),
+            };
+        };
 
         it("returns that run's decision, policies and risk, not the newest one", async () => {
             const past = withPolicy('past', 'p-past');
@@ -204,7 +225,7 @@ describe('GetPrDecisionUseCase', () => {
                 riskIdentified: true,
                 reason: 'Touches billing.',
             };
-            const { useCase } = build([
+            const { useCase } = buildById([
                 run('newest', { kind: 'approve', reason: 'Approved.' }),
                 past,
             ]);
@@ -221,8 +242,8 @@ describe('GetPrDecisionUseCase', () => {
             expect(view?.reviewedHeadSha).toBe('sha-past');
         });
 
-        it("looks only among this PR's runs, so another PR's run id finds nothing", async () => {
-            const { useCase, find } = build([
+        it("reads the run in one query scoped to this PR, so another PR's run id finds nothing", async () => {
+            const { useCase, find, page } = buildById([
                 run('mine', hold),
                 run('also-mine', hold),
             ]);
@@ -233,20 +254,20 @@ describe('GetPrDecisionUseCase', () => {
             });
 
             expect(view).toBeNull();
-            expect(find).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    organizationAndTeamData: {
-                        organizationId: 'org',
-                        teamId: 'team',
-                    },
-                    repositoryIds: ['repo'],
-                    pullRequestNumber: 7,
-                }),
-            );
+            expect(find).toHaveBeenCalledTimes(1);
+            expect(find).toHaveBeenCalledWith({
+                uuid: 'other-pr-run',
+                repositoryId: 'repo',
+                pullRequestNumber: 7,
+                teamAutomation: {
+                    team: { uuid: 'team', organization: { uuid: 'org' } },
+                },
+            });
+            expect(page).not.toHaveBeenCalled();
         });
 
         it('returns null for a run still in progress, which has not decided', async () => {
-            const { useCase } = build([
+            const { useCase } = buildById([
                 run('running', hold, AutomationStatus.IN_PROGRESS),
             ]);
 
@@ -256,7 +277,7 @@ describe('GetPrDecisionUseCase', () => {
         });
 
         it('returns null for a finished run that stored no decision', async () => {
-            const { useCase } = build([run('plain'), run('held', hold)]);
+            const { useCase } = buildById([run('plain'), run('held', hold)]);
 
             expect(
                 await useCase.execute({ ...params, executionId: 'plain' }),
@@ -273,7 +294,7 @@ describe('GetPrDecisionUseCase', () => {
                     },
                 },
             };
-            const { useCase } = build([
+            const { useCase } = buildById([
                 skipped,
                 withPolicy('review', 'p-review'),
             ]);
@@ -294,7 +315,7 @@ describe('GetPrDecisionUseCase', () => {
             const getPullRequest = jest
                 .fn()
                 .mockResolvedValue({ head: { sha: 'new2' } });
-            const { useCase } = build(
+            const { useCase } = buildById(
                 [
                     run('running', undefined, AutomationStatus.IN_PROGRESS),
                     withPolicy('past', 'p1'),
@@ -314,12 +335,11 @@ describe('GetPrDecisionUseCase', () => {
             expect(view).not.toHaveProperty('reviewInProgress');
         });
 
-        it('finds a run 60 back, as far as the Runs tab can page', async () => {
-            const rows = [
-                ...Array.from({ length: 60 }, (_, i) => run(`n${i}`, hold)),
+        it('finds a run however many runs came after it', async () => {
+            const { useCase, find } = buildById([
+                ...Array.from({ length: 150 }, (_, i) => run(`n${i}`, hold)),
                 withPolicy('old', 'p-old'),
-            ];
-            const { useCase, find } = build(rows);
+            ]);
 
             const view = await useCase.execute({
                 ...params,
@@ -327,18 +347,17 @@ describe('GetPrDecisionUseCase', () => {
             });
 
             expect(view?.executionId).toBe('old');
-            expect(find.mock.calls[0][0]).toMatchObject({ skip: 0, take: 20 });
+            expect(view?.policies.map((p) => p.id)).toEqual(['p-old']);
+            expect(find).toHaveBeenCalledTimes(1);
         });
 
-        it('stops after a hundred runs', async () => {
-            const { useCase, find } = build(
-                Array.from({ length: 150 }, (_, i) => run(`n${i}`, hold)),
-            );
+        it('returns null when the lookup fails', async () => {
+            const { useCase, find } = buildById([]);
+            find.mockResolvedValueOnce(undefined as any);
 
             expect(
-                await useCase.execute({ ...params, executionId: 'missing' }),
+                await useCase.execute({ ...params, executionId: 'any' }),
             ).toBeNull();
-            expect(find).toHaveBeenCalledTimes(5);
         });
     });
 
