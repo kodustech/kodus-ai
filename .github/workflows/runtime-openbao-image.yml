@@ -12,7 +12,7 @@ on:
         branches: [ main ]
         paths:
             - "docker/openbao/**"
-            - "scripts/gitops/update-openbao-tfvars-deploy.sh"
+            - "scripts/gitops/update-image-tfvars-deploy.sh"
             - ".github/workflows/runtime-openbao-image.yml"
     workflow_dispatch:
         inputs:
@@ -150,7 +150,7 @@ jobs:
             - name: Update tfvars
               run: |
                   set -euo pipefail
-                  ./scripts/gitops/update-openbao-tfvars-deploy.sh "infra/$TFVARS_PATH" "${{ steps.image.outputs.image }}"
+                  ./scripts/gitops/update-image-tfvars-deploy.sh "infra/$TFVARS_PATH" openbao_image "${{ steps.image.outputs.image }}"
                   cd infra
                   changed="$(git diff --name-only)"
                   if [ -z "$changed" ]; then echo "openbao_image is already this image; nothing to deploy."; exit 0; fi

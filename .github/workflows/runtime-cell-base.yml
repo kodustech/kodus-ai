@@ -1,36 +1,31 @@
-name: "Runtime: cell base (agent37 template)"
+name: "Runtime: cell base build"
 
-# Builds a Kody Runtime cell base on agent37 from this ref with
-# scripts/runtime/dev-agent37/build-cell-base.sh (cell binaries built here,
-# the cell installed by kodus-installer's scripts/runtime/cell-host.sh) and
-# saves it as an agent37 template. A pool uses it once its
-# hostClass.agent37.base names the template and `runtime-fleet apply` ran
-# (kodus-infra stacks/aws/runtime-control-plane README, step 8;
-# docs/runtime/pilot-runbook.md section 10).
-#
-# Environment runtime-agent37 (GitHub settings, not this file): required
-# reviewers and the secret AGENT37_API_KEY (the agent37 account the fleet's
-# pools use). The key goes to a 0600 file the script reads through a file
-# descriptor; it is never on a command line or printed.
-# Never runs on pull requests: it creates a billed VM.
+# Saves the cell base image the stack pins (runtime-cell-base-image.yml, then
+# its kodus-infra PR applied) as a new agent37 template kodus-cell-<release>.
+# The build runs in AWS, as the stack's one-off task <stack>-cell-base
+# (kodus-infra stacks/aws/runtime-control-plane/cell-base.tf), with the
+# fleet's agent37 key, which never reaches this runner. This job only starts
+# the task through a role that can do nothing else, and waits for it.
+# The repository's logs are public: the run shows the outcome only; the build
+# log stays in CloudWatch (the fleet's log group, streams cell-base/...).
+# Cancelling the run does not stop the task (its build VM deletes itself
+# after an hour asleep if the task dies).
 
 on:
     workflow_dispatch:
         inputs:
+            environment:
+                description: "Stack to build the template for"
+                type: choice
+                options: [ qa, prod ]
+                default: qa
             name:
-                description: "Template name, kodus-cell-<release>-<backend> (e.g. kodus-cell-pilot-2-2-22-gvisor)"
+                description: "New template name: kodus-cell-<release> (a name agent37 already holds is refused)"
+                type: string
                 required: true
-            installer_ref:
-                description: "kodus-installer ref with scripts/runtime/cell-host.sh"
-                required: true
-                default: kody-runtime/self-hosted
-            dev:
-                description: "Dev base (-dev cell): never for production pools"
-                type: boolean
-                default: false
 
 concurrency:
-    group: runtime-cell-base-${{ inputs.name }}
+    group: runtime-cell-base-${{ inputs.environment }}
     cancel-in-progress: false
 
 permissions:
@@ -38,52 +33,89 @@ permissions:
 
 jobs:
     build:
-        name: Build and save the template
+        name: Build the cell base in AWS
         runs-on: ubuntu-latest
-        environment: runtime-agent37
-        timeout-minutes: 120
+        timeout-minutes: 150
+        environment: ${{ inputs.environment == 'prod' && 'production' || 'qa' }}
+        permissions:
+            contents: read
+            id-token: write
+        env:
+            STACK_ENV: ${{ inputs.environment }}
+            NAME: ${{ inputs.name }}
         steps:
-            - name: Inputs
-              env:
-                  NAME: ${{ inputs.name }}
+            - name: Check the inputs
               run: |
                   set -euo pipefail
-                  [[ $NAME =~ ^[a-z][a-z0-9-]{1,62}$ ]] || { echo "::error::name: 2 to 63 lowercase letters, digits and hyphens, starting with a letter"; exit 1; }
+                  [[ $STACK_ENV =~ ^(qa|prod)$ ]] || { echo "::error::environment: qa or prod"; exit 1; }
+                  # The task's entrypoint checks the same (docker/runtime-cell-base/entrypoint.sh).
+                  [[ $NAME =~ ^kodus-cell-[a-z0-9][a-z0-9-]{0,51}$ ]] ||
+                    { echo "::error::name: kodus-cell- and 1 to 52 lowercase letters, digits and hyphens"; exit 1; }
 
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - name: Configure AWS Credentials (OIDC)
+              uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
               with:
-                  persist-credentials: false
+                  role-to-assume: ${{ secrets.RUNTIME_CELL_BASE_ROLE_ARN }}
+                  aws-region: ${{ secrets.AWS_REGION }}
+                  # The build takes up to two hours (the role allows three).
+                  role-duration-seconds: 9000
+                  mask-aws-account-id: true
 
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  repository: ${{ github.repository_owner }}/kodus-installer
-                  ref: ${{ inputs.installer_ref }}
-                  path: .installer
-                  persist-credentials: false
-
-            - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-              with:
-                  go-version-file: apps/runtime-cell/go.mod
-                  cache: false
-
-            - name: Build the base
-              env:
-                  AGENT37_API_KEY: ${{ secrets.AGENT37_API_KEY }}
-                  NAME: ${{ inputs.name }}
-                  DEV: ${{ inputs.dev }}
+            - name: Start the task
+              id: task
               run: |
                   set -euo pipefail
-                  [ -n "$AGENT37_API_KEY" ] || { echo "::error::Set the secret AGENT37_API_KEY in the environment runtime-agent37"; exit 1; }
-                  umask 077
-                  key="$RUNNER_TEMP/agent37-key"
-                  printf '%s' "$AGENT37_API_KEY" > "$key"
-                  unset AGENT37_API_KEY
-                  trap 'rm -f "$key"' EXIT
-                  args=(--name "$NAME" --installer "$GITHUB_WORKSPACE/.installer" --installer-ref HEAD)
-                  [ "$DEV" = true ] && args+=(--dev)
-                  AGENT37_KEY_FILE="$key" ./scripts/runtime/dev-agent37/build-cell-base.sh "${args[@]}"
+                  cfg=$(aws ssm get-parameter --name "/kodus-$STACK_ENV-runtime/cell-base/run" --query Parameter.Value --output text)
+                  net=$(jq -c '{awsvpcConfiguration: {subnets: .subnets, securityGroups: .securityGroups, assignPublicIp: "DISABLED"}}' <<<"$cfg")
+                  overrides=$(jq -nc --arg c "$(jq -r .container <<<"$cfg")" --arg n "$NAME" '{containerOverrides: [{name: $c, command: [$n]}]}')
+                  out=$(aws ecs run-task \
+                    --cluster "$(jq -r .cluster <<<"$cfg")" \
+                    --task-definition "$(jq -r .taskDefinition <<<"$cfg")" \
+                    --capacity-provider-strategy "capacityProvider=$(jq -r .capacityProvider <<<"$cfg"),weight=1" \
+                    --network-configuration "$net" \
+                    --overrides "$overrides" \
+                    --started-by "gha-${GITHUB_RUN_ID}" \
+                    --output json)
+                  if [ "$(jq '.failures | length' <<<"$out")" != 0 ]; then
+                    echo "::error::ECS did not start the task: $(jq -c '[.failures[] | {reason, detail}]' <<<"$out")"
+                    exit 1
+                  fi
+                  arn=$(jq -r '.tasks[0].taskArn' <<<"$out")
                   {
-                    echo "### Cell base \`$NAME\` is ready"
-                    echo "kodus-ai \`${GITHUB_SHA::9}\`, installer \`$(git -C .installer rev-parse --short=9 HEAD)\`$([ "$DEV" = true ] && echo ', **-dev**')."
-                    echo "Next: set \`hostClass.agent37.base: $NAME\` in the pool documents (\`fleet/pools\` secret) and run the fleet apply task."
+                    echo "arn=$arn"
+                    echo "cluster=$(jq -r .cluster <<<"$cfg")"
+                    echo "stream=$(jq -r .logStreamPrefix <<<"$cfg")/${arn##*/}"
+                    echo "log_group=$(jq -r .logGroup <<<"$cfg")"
+                  } >> "$GITHUB_OUTPUT"
+                  echo "Started task ${arn##*/}"
+
+            - name: Wait for the build
+              env:
+                  TASK_ARN: ${{ steps.task.outputs.arn }}
+                  CLUSTER: ${{ steps.task.outputs.cluster }}
+                  LOG_GROUP: ${{ steps.task.outputs.log_group }}
+                  LOG_STREAM: ${{ steps.task.outputs.stream }}
+              run: |
+                  set -euo pipefail
+                  deadline=$(( $(date +%s) + 140 * 60 ))
+                  while :; do
+                    t=$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$TASK_ARN" --output json)
+                    status=$(jq -r '.tasks[0].lastStatus // "MISSING"' <<<"$t")
+                    [ "$status" = STOPPED ] || [ "$status" = MISSING ] && break
+                    [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::the task is still $status after 140 minutes (it keeps running)"; exit 1; }
+                    sleep 30
+                  done
+                  code=$(jq -r '.tasks[0].containers[0].exitCode // "none"' <<<"$t")
+                  reason=$(jq -r '.tasks[0].stoppedReason // .failures[0].reason // ""' <<<"$t")
+                  {
+                    echo "### Cell base build ($STACK_ENV): \`$NAME\`"
+                    echo
+                    echo "Exit code: \`$code\`"
+                    echo
+                    echo "Build log: CloudWatch \`$LOG_GROUP\`, stream \`$LOG_STREAM\`."
                   } >> "$GITHUB_STEP_SUMMARY"
+                  if [ "$code" != 0 ]; then
+                    echo "::error::the build failed (exit code $code${reason:+, $reason}); its log is in $LOG_GROUP, stream $LOG_STREAM"
+                    exit 1
+                  fi
+                  echo "Template $NAME saved. Next: the pool's agent37.base (kodus-infra runtime-control-plane README, step 9)."
