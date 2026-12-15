@@ -304,7 +304,7 @@ describe('cockpit terminal output', () => {
         expect(JSON.parse(output(log))).toEqual(payload);
     });
 
-    it('displays unknown when implementationStatus is absent', async () => {
+    it('displays unverified when implementationStatus is absent', async () => {
         const log = vi.spyOn(console, 'log').mockImplementation(() => {});
         vi.mocked(cockpitService.getSuggestions).mockResolvedValue({
             team: { id: 'team-1', name: 'Core' },
@@ -344,7 +344,7 @@ describe('cockpit terminal output', () => {
         expect(outputLines(log)).toEqual([
             'Cockpit · suggestions · Core · all repositories · 2026-10-01 → 2026-10-31',
             'Showing 1-1 of 1 suggestions (page 1/1):',
-            '  [medium] unknown · acme/api#12 · src/index.ts (bug)',
+            '  [medium] unverified · acme/api#12 · src/index.ts (bug)',
             'Use --json for full code diffs, IDs and metadata.',
         ]);
     });

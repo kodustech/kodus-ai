@@ -326,8 +326,8 @@ describe('cockpitService.getSuggestions', () => {
             '/review-analytics/suggestions',
             {
                 organizationId: 'org-1',
-                startDate: '2026-10-01T00:00:00.000Z',
-                endDate: '2026-10-15T23:59:59.999Z',
+                startDate: new Date('2026-10-01T00:00:00').toISOString(),
+                endDate: new Date('2026-10-15T23:59:59.999').toISOString(),
                 repository: 'acme/web',
                 category: 'security',
                 severity: 'critical',
@@ -381,8 +381,8 @@ describe('cockpitService.getSuggestions', () => {
             '/review-analytics/suggestions',
             {
                 organizationId: 'org-1',
-                startDate: '2026-10-01T00:00:00.000Z',
-                endDate: '2026-10-15T23:59:59.999Z',
+                startDate: new Date('2026-10-01T00:00:00').toISOString(),
+                endDate: new Date('2026-10-15T23:59:59.999').toISOString(),
                 repository: undefined,
                 category: undefined,
                 severity: undefined,
@@ -451,6 +451,21 @@ describe('cockpitService.getSuggestions', () => {
         await expect(cockpitService.getSuggestions({})).rejects.toMatchObject({
             code: 'API_REQUEST_FAILED',
             message: 'Unexpected response from /review-analytics/suggestions.',
+        });
+    });
+
+    it('tells connection-scoped members to pass --repo on a scope 403', async () => {
+        mockApi.get.mockRejectedValue(
+            new ApiError(
+                403,
+                'Your access covers some of the Git connections of the workspace: choose one of their repositories.',
+            ),
+        );
+
+        await expect(cockpitService.getSuggestions({})).rejects.toMatchObject({
+            code: 'API_REQUEST_FAILED',
+            message:
+                'Your access covers only some Git connections: pass --repo <owner/name>.',
         });
     });
 

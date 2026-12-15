@@ -520,12 +520,7 @@ class CockpitService {
             );
         } catch (error) {
             if (isForbidden(error)) {
-                throw new CommandError(
-                    'API_REQUEST_FAILED',
-                    'Cockpit is not available for this user or plan.',
-                    1,
-                    { statusCode: 403 },
-                );
+                throw cockpitForbiddenError(error);
             }
             if (error instanceof ApiError && error.statusCode === 404) {
                 visibility = null;
@@ -556,9 +551,9 @@ class CockpitService {
         const params: QueryParams = {
             organizationId: context.organizationId,
             // `/review-analytics/suggestions` filters with `BETWEEN $2::timestamptz AND $3::timestamptz`;
-            // explicit UTC day bounds keep the entire final day (including today) inclusive.
-            startDate: `${range.startDate}T00:00:00.000Z`,
-            endDate: `${range.endDate}T23:59:59.999Z`,
+            // convert local calendar day bounds to UTC ISO so evening suggestions west of UTC are included.
+            startDate: localDayStartIso(range.startDate),
+            endDate: localDayEndIso(range.endDate),
             repository: fullName,
             category,
             severity,
@@ -584,12 +579,7 @@ class CockpitService {
             );
         } catch (error) {
             if (isForbidden(error)) {
-                throw new CommandError(
-                    'API_REQUEST_FAILED',
-                    'Cockpit is not available for this user or plan.',
-                    1,
-                    { statusCode: 403 },
-                );
+                throw cockpitForbiddenError(error);
             }
             throw error;
         }
@@ -648,6 +638,31 @@ class CockpitService {
             items: payload.items as CockpitSuggestionItem[],
         };
     }
+}
+
+function localDayStartIso(ymd: string): string {
+    return new Date(`${ymd}T00:00:00`).toISOString();
+}
+
+function localDayEndIso(ymd: string): string {
+    return new Date(`${ymd}T23:59:59.999`).toISOString();
+}
+
+function cockpitForbiddenError(error: ApiError): CommandError {
+    if (/choose one of their repositories/i.test(error.message)) {
+        return new CommandError(
+            'API_REQUEST_FAILED',
+            'Your access covers only some Git connections: pass --repo <owner/name>.',
+            1,
+            { statusCode: 403 },
+        );
+    }
+    return new CommandError(
+        'API_REQUEST_FAILED',
+        'Cockpit is not available for this user or plan.',
+        1,
+        { statusCode: 403 },
+    );
 }
 
 function parseSuggestionStatus(

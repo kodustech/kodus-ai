@@ -488,7 +488,7 @@ function printSuggestions(result: CockpitSuggestionsResult): void {
         const severity = item.severity ?? 'unknown';
         const status = item.notMeasured
             ? 'not_measured'
-            : (item.implementationStatus ?? 'unknown');
+            : (item.implementationStatus ?? 'unverified');
         const repoPr = item.repository
             ? item.prNumber !== null
                 ? `${item.repository}#${item.prNumber}`
