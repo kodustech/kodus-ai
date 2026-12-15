@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../services/cockpit.service.js', async (importOriginal) => ({
@@ -19,6 +20,12 @@ const base = {
 
 function output(spy: ReturnType<typeof vi.spyOn>): string {
     return spy.mock.calls.map((call) => call.join(' ')).join('\n');
+}
+
+function outputLines(spy: ReturnType<typeof vi.spyOn>): string[] {
+    return spy.mock.calls.map((call) =>
+        stripVTControlCharacters(call.join(' ')),
+    );
 }
 
 function suggestionsLine(spy: ReturnType<typeof vi.spyOn>): string | undefined {
@@ -176,12 +183,13 @@ describe('cockpit terminal output', () => {
 
         await cockpitTabAction('kodus-review', {});
 
-        const text = output(log);
-        expect(text).toContain(
-            '2026-10-08 [config] Kody Rule Created (kodus-ai) (×5)',
-        );
-        expect(text).not.toContain('Created "Rule 0"');
-        expect(text).toContain('2026-10-15 [method] Implementation check v2');
+        const lines = outputLines(log);
+        const start = lines.indexOf('Changes in this period:');
+        expect(lines.slice(start, start + 3)).toEqual([
+            'Changes in this period:',
+            '  2026-10-08 [config] Kody Rule Created (kodus-ai) (×5)',
+            '  2026-10-15 [method] Implementation check v2',
+        ]);
     });
 
     it('says when no custom agent sent a suggestion, or when the read failed', async () => {
@@ -280,13 +288,13 @@ describe('cockpit terminal output', () => {
 
         await cockpitSuggestionsAction({ status: 'not_implemented' });
 
-        const text = output(log);
-        expect(text).toContain('Showing 1-1 of 25 suggestions (page 1/2):');
-        expect(text).toContain(
-            '[critical] not_implemented · acme/api#412 · src/billing.ts (security) · agent: Security reviewer',
-        );
-        expect(text).toContain('Check idempotency key before charging');
-        expect(text).toContain('Next page: --page 2.');
+        expect(outputLines(log)).toEqual([
+            'Cockpit · suggestions · Core · all repositories · 2026-10-01 → 2026-10-31',
+            'Showing 1-1 of 25 suggestions (page 1/2):',
+            '  [critical] not_implemented · acme/api#412 · src/billing.ts (security) · agent: Security reviewer',
+            '      Check idempotency key before charging',
+            'Next page: --page 2. Use --json for full code diffs, IDs and metadata.',
+        ]);
 
         log.mockClear();
         await cockpitSuggestionsAction({
@@ -294,6 +302,72 @@ describe('cockpit terminal output', () => {
             json: true,
         });
         expect(JSON.parse(output(log))).toEqual(payload);
+    });
+
+    it('displays unknown when implementationStatus is absent', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.mocked(cockpitService.getSuggestions).mockResolvedValue({
+            team: { id: 'team-1', name: 'Core' },
+            range: { startDate: '2026-10-01', endDate: '2026-10-31' },
+            repository: null,
+            filters: {},
+            total: 1,
+            page: 1,
+            pageSize: 20,
+            items: [
+                {
+                    suggestionId: 's-2',
+                    repository: 'acme/api',
+                    repositoryId: 'repo-1',
+                    filePath: 'src/index.ts',
+                    category: 'bug',
+                    severity: 'medium',
+                    implementationStatus: null,
+                    notMeasured: false,
+                    summary: null,
+                    existingCode: null,
+                    improvedCode: null,
+                    language: 'ts',
+                    pullRequestId: 'pr-2',
+                    prNumber: 12,
+                    commentId: null,
+                    createdAt: '2026-10-12T10:00:00Z',
+                    customAgentId: null,
+                    customAgentName: null,
+                    singleCommentId: null,
+                },
+            ],
+        });
+
+        await cockpitSuggestionsAction({});
+
+        expect(outputLines(log)).toEqual([
+            'Cockpit · suggestions · Core · all repositories · 2026-10-01 → 2026-10-31',
+            'Showing 1-1 of 1 suggestions (page 1/1):',
+            '  [medium] unknown · acme/api#12 · src/index.ts (bug)',
+            'Use --json for full code diffs, IDs and metadata.',
+        ]);
+    });
+
+    it('reports out-of-range pages separately from zero matching suggestions', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.mocked(cockpitService.getSuggestions).mockResolvedValue({
+            team: { id: 'team-1', name: 'Core' },
+            range: { startDate: '2026-10-01', endDate: '2026-10-31' },
+            repository: null,
+            filters: {},
+            total: 25,
+            page: 9,
+            pageSize: 20,
+            items: [],
+        });
+
+        await cockpitSuggestionsAction({ page: '9' });
+
+        expect(outputLines(log)).toEqual([
+            'Cockpit · suggestions · Core · all repositories · 2026-10-01 → 2026-10-31',
+            'Page 9 is out of range (25 matching suggestions across 2 pages).',
+        ]);
     });
 
     it('prints an empty-state message when no suggestions match', async () => {
@@ -311,6 +385,9 @@ describe('cockpit terminal output', () => {
 
         await cockpitSuggestionsAction({});
 
-        expect(output(log)).toContain('No suggestions match these filters.');
+        expect(outputLines(log)).toEqual([
+            'Cockpit · suggestions · Core · all repositories · 2026-10-01 → 2026-10-31',
+            'No suggestions match these filters.',
+        ]);
     });
 });

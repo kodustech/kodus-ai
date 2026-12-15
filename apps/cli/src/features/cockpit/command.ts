@@ -463,12 +463,21 @@ function printSuggestions(result: CockpitSuggestionsResult): void {
         ),
     );
 
-    if (result.items.length === 0) {
+    if (result.total === 0) {
         cliInfo(chalk.yellow('No suggestions match these filters.'));
         return;
     }
 
     const totalPages = Math.max(1, Math.ceil(result.total / result.pageSize));
+    if (result.items.length === 0) {
+        cliInfo(
+            chalk.yellow(
+                `Page ${result.page} is out of range (${result.total} matching ${result.total === 1 ? 'suggestion' : 'suggestions'} across ${totalPages} ${totalPages === 1 ? 'page' : 'pages'}).`,
+            ),
+        );
+        return;
+    }
+
     const start = (result.page - 1) * result.pageSize + 1;
     const end = start + result.items.length - 1;
     cliInfo(
@@ -479,7 +488,7 @@ function printSuggestions(result: CockpitSuggestionsResult): void {
         const severity = item.severity ?? 'unknown';
         const status = item.notMeasured
             ? 'not_measured'
-            : (item.implementationStatus ?? 'not_implemented');
+            : (item.implementationStatus ?? 'unknown');
         const repoPr = item.repository
             ? item.prNumber !== null
                 ? `${item.repository}#${item.prNumber}`

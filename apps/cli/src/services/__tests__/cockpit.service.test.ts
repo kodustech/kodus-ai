@@ -277,34 +277,33 @@ describe('cockpitService.getSuggestions', () => {
         mockApi.getMetricsVisibility.mockResolvedValue(null);
     });
 
-    it('calls /review-analytics/suggestions with all filters and pagination', async () => {
+    it('calls /review-analytics/suggestions with all filters, inclusive UTC bounds, and pagination', async () => {
+        const expectedItem = {
+            suggestionId: 's-1',
+            repository: 'acme/web',
+            repositoryId: 'repo-2',
+            filePath: 'src/auth.ts',
+            category: 'security',
+            severity: 'critical',
+            implementationStatus: 'not_implemented',
+            notMeasured: false,
+            summary: 'Verify webhook signature',
+            existingCode: null,
+            improvedCode: null,
+            language: 'ts',
+            pullRequestId: 'pr-1',
+            prNumber: 99,
+            commentId: 123,
+            createdAt: '2026-10-10T10:00:00Z',
+            customAgentId: 'agent-1',
+            customAgentName: 'Security reviewer',
+            singleCommentId: null,
+        };
         mockApi.get.mockResolvedValue({
             total: 42,
             page: 2,
             pageSize: 10,
-            items: [
-                {
-                    suggestionId: 's-1',
-                    repository: 'acme/web',
-                    repositoryId: 'repo-2',
-                    filePath: 'src/auth.ts',
-                    category: 'security',
-                    severity: 'critical',
-                    implementationStatus: 'not_implemented',
-                    notMeasured: false,
-                    summary: 'Verify webhook signature',
-                    existingCode: null,
-                    improvedCode: null,
-                    language: 'ts',
-                    pullRequestId: 'pr-1',
-                    prNumber: 99,
-                    commentId: 123,
-                    createdAt: '2026-10-10T10:00:00Z',
-                    customAgentId: 'agent-1',
-                    customAgentName: 'Security reviewer',
-                    singleCommentId: null,
-                },
-            ],
+            items: [expectedItem],
         });
 
         const result = await cockpitService.getSuggestions({
@@ -327,8 +326,8 @@ describe('cockpitService.getSuggestions', () => {
             '/review-analytics/suggestions',
             {
                 organizationId: 'org-1',
-                startDate: '2026-10-01',
-                endDate: '2026-10-15',
+                startDate: '2026-10-01T00:00:00.000Z',
+                endDate: '2026-10-15T23:59:59.999Z',
                 repository: 'acme/web',
                 category: 'security',
                 severity: 'critical',
@@ -340,22 +339,63 @@ describe('cockpitService.getSuggestions', () => {
                 pageSize: 10,
             },
         );
-        expect(result.total).toBe(42);
-        expect(result.page).toBe(2);
-        expect(result.pageSize).toBe(10);
-        expect(result.repository).toEqual({
-            id: 'repo-2',
-            fullName: 'acme/web',
+        expect(result).toEqual({
+            team: { id: 'team-1', name: 'Platform' },
+            range: { startDate: '2026-10-01', endDate: '2026-10-15' },
+            repository: {
+                id: 'repo-2',
+                fullName: 'acme/web',
+            },
+            filters: {
+                category: 'security',
+                severity: 'critical',
+                status: 'not_implemented',
+                ruleId: 'rule-uuid-1',
+                customAgentId: 'agent-1',
+                search: 'webhook',
+            },
+            total: 42,
+            page: 2,
+            pageSize: 10,
+            items: [expectedItem],
         });
-        expect(result.filters).toEqual({
-            category: 'security',
-            severity: 'critical',
-            status: 'not_implemented',
-            ruleId: 'rule-uuid-1',
-            customAgentId: 'agent-1',
-            search: 'webhook',
+    });
+
+    it('uses defaults when optional numeric inputs are blank or whitespace-only', async () => {
+        mockApi.get.mockResolvedValue({
+            total: 0,
+            page: 1,
+            pageSize: 20,
+            items: [],
         });
-        expect(result.items).toHaveLength(1);
+
+        const result = await cockpitService.getSuggestions({
+            from: '2026-10-01',
+            to: '2026-10-15',
+            page: '   ',
+            pageSize: '\t ',
+        });
+
+        expect(mockApi.get).toHaveBeenCalledWith(
+            'eyJ.user.token',
+            '/review-analytics/suggestions',
+            {
+                organizationId: 'org-1',
+                startDate: '2026-10-01T00:00:00.000Z',
+                endDate: '2026-10-15T23:59:59.999Z',
+                repository: undefined,
+                category: undefined,
+                severity: undefined,
+                ruleId: undefined,
+                customAgentId: undefined,
+                implementationStatus: undefined,
+                search: undefined,
+                page: 1,
+                pageSize: 20,
+            },
+        );
+        expect(result.page).toBe(1);
+        expect(result.pageSize).toBe(20);
     });
 
     it('rejects invalid status, page, and page-size before any API call', async () => {
@@ -375,6 +415,45 @@ describe('cockpitService.getSuggestions', () => {
         expect(mockApi.get).not.toHaveBeenCalled();
     });
 
+    it('propagates visibility lookup failures instead of assuming the tab is enabled', async () => {
+        mockApi.getMetricsVisibility.mockRejectedValue(
+            new ApiError(500, 'visibility service down'),
+        );
+
+        await expect(cockpitService.getSuggestions({})).rejects.toMatchObject({
+            statusCode: 500,
+            message: 'visibility service down',
+        });
+        expect(mockApi.get).not.toHaveBeenCalled();
+    });
+
+    it('treats a 404 visibility response as unset settings', async () => {
+        mockApi.getMetricsVisibility.mockRejectedValue(
+            new ApiError(404, 'not found'),
+        );
+        mockApi.get.mockResolvedValue({
+            total: 0,
+            page: 1,
+            pageSize: 20,
+            items: [],
+        });
+
+        const result = await cockpitService.getSuggestions({
+            from: '2026-10-01',
+            to: '2026-10-15',
+        });
+        expect(result.total).toBe(0);
+    });
+
+    it('rejects malformed suggestion payloads instead of reporting zero results', async () => {
+        mockApi.get.mockResolvedValue({ unexpected: true });
+
+        await expect(cockpitService.getSuggestions({})).rejects.toMatchObject({
+            code: 'API_REQUEST_FAILED',
+            message: 'Unexpected response from /review-analytics/suggestions.',
+        });
+    });
+
     it('surfaces 403 as a clear Cockpit access error', async () => {
         mockApi.get.mockRejectedValue(
             new ApiError(
@@ -385,7 +464,8 @@ describe('cockpitService.getSuggestions', () => {
 
         await expect(cockpitService.getSuggestions({})).rejects.toMatchObject({
             code: 'API_REQUEST_FAILED',
-            message: expect.stringContaining('not on a supported tier'),
+            message:
+                'Cockpit is not available for this user or plan: cockpit: organization is not on a supported tier',
         });
     });
 });

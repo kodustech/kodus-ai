@@ -513,9 +513,26 @@ class CockpitService {
             team: options.team,
         });
 
-        const visibility = await cockpitApi
-            .getMetricsVisibility(context.accessToken)
-            .catch(() => null);
+        let visibility: CockpitMetricsVisibility | null;
+        try {
+            visibility = await cockpitApi.getMetricsVisibility(
+                context.accessToken,
+            );
+        } catch (error) {
+            if (isForbidden(error)) {
+                throw new CommandError(
+                    'API_REQUEST_FAILED',
+                    `Cockpit is not available for this user or plan: ${error.message}`,
+                    1,
+                    { statusCode: 403 },
+                );
+            }
+            if (error instanceof ApiError && error.statusCode === 404) {
+                visibility = null;
+            } else {
+                throw error;
+            }
+        }
         if (!isTabVisible('kodus-review', visibility)) {
             throw new CommandError(
                 'INVALID_INPUT',
@@ -538,8 +555,10 @@ class CockpitService {
 
         const params: QueryParams = {
             organizationId: context.organizationId,
-            startDate: range.startDate,
-            endDate: range.endDate,
+            // `/review-analytics/suggestions` filters with `BETWEEN $2::timestamptz AND $3::timestamptz`;
+            // explicit UTC day bounds keep the entire final day (including today) inclusive.
+            startDate: `${range.startDate}T00:00:00.000Z`,
+            endDate: `${range.endDate}T23:59:59.999Z`,
             repository: fullName,
             category,
             severity,
@@ -552,10 +571,10 @@ class CockpitService {
         };
 
         let payload: {
-            total?: number;
-            page?: number;
-            pageSize?: number;
-            items?: CockpitSuggestionItem[];
+            total?: unknown;
+            page?: unknown;
+            pageSize?: unknown;
+            items?: unknown;
         };
         try {
             payload = await cockpitApi.get(
@@ -574,6 +593,28 @@ class CockpitService {
             }
             throw error;
         }
+
+        if (
+            !payload ||
+            typeof payload.total !== 'number' ||
+            !Number.isFinite(payload.total) ||
+            !Array.isArray(payload.items)
+        ) {
+            throw new CommandError(
+                'API_REQUEST_FAILED',
+                'Unexpected response from /review-analytics/suggestions.',
+            );
+        }
+
+        const resolvedPage =
+            typeof payload.page === 'number' && Number.isFinite(payload.page)
+                ? payload.page
+                : page;
+        const resolvedPageSize =
+            typeof payload.pageSize === 'number' &&
+            Number.isFinite(payload.pageSize)
+                ? payload.pageSize
+                : pageSize;
 
         const filters: CockpitSuggestionsResult['filters'] = {};
         if (category) {
@@ -601,10 +642,10 @@ class CockpitService {
             repository:
                 repository && fullName ? { id: repository.id, fullName } : null,
             filters,
-            total: Number(payload?.total ?? 0),
-            page: Number(payload?.page ?? page),
-            pageSize: Number(payload?.pageSize ?? pageSize),
-            items: Array.isArray(payload?.items) ? payload.items : [],
+            total: payload.total,
+            page: resolvedPage,
+            pageSize: resolvedPageSize,
+            items: payload.items as CockpitSuggestionItem[],
         };
     }
 }
@@ -638,11 +679,14 @@ function parsePositiveInt(
     fallback: number,
     max?: number,
 ): number {
-    if (value === undefined || value === '') {
+    if (value === undefined) {
         return fallback;
     }
-    const parsed =
-        typeof value === 'number' ? value : Number(String(value).trim());
+    const trimmed = typeof value === 'string' ? value.trim() : value;
+    if (trimmed === '') {
+        return fallback;
+    }
+    const parsed = typeof trimmed === 'number' ? trimmed : Number(trimmed);
     if (!Number.isInteger(parsed) || parsed < 1) {
         throw new CommandError(
             'INVALID_INPUT',
