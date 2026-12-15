@@ -313,6 +313,7 @@
 | `WEB_HOSTNAME_BILLING` | – | string | ☁️ Cloud |  |
 | `WEB_PORT_BILLING` | – | port | ☁️ Cloud |  |
 | `API_BILLING_WEBHOOK_SECRET` | – | secret | ☁️ Cloud | Shared secret used to verify HMAC-SHA256 signatures on inbound notification webhooks from the billing service (e.g. payment-failed, trial-expiring). |
+| `API_GITHUB_MARKETPLACE_WEBHOOK_SECRET` | – | secret | ☁️ Cloud | Secret of the webhook on the kody-ai GitHub Marketplace listing (set on the listing page, not in the GitHub App). Verifies X-Hub-Signature-256 on POST /github/marketplace/webhook; unset refuses every delivery. |
 
 ## Optional advanced config — documented in docs, not in default template
 
