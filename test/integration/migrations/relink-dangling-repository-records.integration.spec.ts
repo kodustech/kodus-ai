@@ -1,5 +1,5 @@
 /**
- * INTEGRATION TEST — RelinkDanglingRepositoryRecords2026120800000000 against
+ * INTEGRATION TEST — RelinkDanglingRepositoryRecords2026121500000000 against
  * real Postgres.
  *
  * Runs in a throwaway schema holding copies of `repositories`,
@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
-import { RelinkDanglingRepositoryRecords2026120800000000 } from '@libs/core/infrastructure/database/typeorm/migrations/2026120800000000-RelinkDanglingRepositoryRecords';
+import { RelinkDanglingRepositoryRecords2026121500000000 } from '@libs/core/infrastructure/database/typeorm/migrations/2026121500000000-RelinkDanglingRepositoryRecords';
 
 const PG = {
     host: process.env.TEST_PG_HOST ?? 'localhost',
@@ -46,7 +46,7 @@ const dataSource = (searchPath?: string) =>
         ...PG,
         logging: false,
         synchronize: false,
-        migrations: [RelinkDanglingRepositoryRecords2026120800000000],
+        migrations: [RelinkDanglingRepositoryRecords2026121500000000],
         migrationsTransactionMode: 'each',
         extra: {
             max: 2,
@@ -143,7 +143,7 @@ describePg('RelinkDanglingRepositoryRecords migration (real Postgres)', () => {
     const up = async () => {
         const runner = ds.createQueryRunner();
         try {
-            await new RelinkDanglingRepositoryRecords2026120800000000().up(
+            await new RelinkDanglingRepositoryRecords2026121500000000().up(
                 runner,
             );
         } finally {

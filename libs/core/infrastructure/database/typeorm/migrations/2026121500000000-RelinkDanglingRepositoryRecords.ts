@@ -29,16 +29,17 @@ const DANGLING = `
 
 /**
  * Points each repository record whose config row is gone at the REPOSITORIES
- * config of the active connection that lists it. Older versions stored the team id there, and deleting
- * or resetting a Git connection removes its config rows but not the records.
+ * config of the active connection that lists it. Older versions stored the
+ * team id there, and deleting or resetting a Git connection removes its config
+ * rows but not the records.
  *
  * A record holding a team id goes to that team's config. Otherwise it is
  * relinked only when exactly one config in the instance lists it; a record
- * listed by several, or by none, is left for the next save of its repository.
- * A record whose link changed while the migration ran keeps the new link.
+ * listed by several, or by none, is left as it is. A record whose link changed
+ * while the migration ran keeps the new link.
  */
-export class RelinkDanglingRepositoryRecords2026120800000000 implements MigrationInterface {
-    name = 'RelinkDanglingRepositoryRecords2026120800000000';
+export class RelinkDanglingRepositoryRecords2026121500000000 implements MigrationInterface {
+    name = 'RelinkDanglingRepositoryRecords2026121500000000';
 
     public async up(queryRunner: QueryRunner): Promise<void> {
         const byTeam: Array<{
