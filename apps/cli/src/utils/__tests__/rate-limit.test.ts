@@ -1,3 +1,4 @@
+import chalk from 'chalk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const printed: string[] = [];
@@ -30,10 +31,14 @@ describe('showTrialLimitPrompt', () => {
             limitReason: 'capacity',
         });
 
-        const output = printed.join('\n');
-        expect(output).toContain('at capacity');
-        expect(output).not.toContain('0/2');
-        expect(output).not.toContain('limit reached');
+        const time = new Date(status.resetsAt).toLocaleTimeString();
+        expect(printed).toEqual([
+            `
+${chalk.bold.yellow('⚡ Trial reviews are at capacity right now')}
+   Try again after ${time}, or sign up for free to review without this limit:
+   ${chalk.dim('→')} ${chalk.cyan('kodus auth login')}
+`,
+        ]);
     });
 
     it('shows the count when this device used its reviews', () => {
@@ -43,13 +48,23 @@ describe('showTrialLimitPrompt', () => {
             limitReason: 'quota',
         });
 
-        expect(printed.join('\n')).toContain('Trial limit reached');
-        expect(printed.join('\n')).toContain('2/2 reviews');
+        expect(printed).toHaveLength(1);
+        expect(printed[0].split('\n')[2]).toBe(
+            `${chalk.yellow('│')}  ${chalk.bold.yellow('⚡ Trial limit reached')} (2/2 reviews)${' '.repeat(16)}${chalk.yellow('│')}`,
+        );
     });
 
-    it('treats an API that does not send the reason as the quota', () => {
+    it('shows the same count when the API does not send a reason', () => {
         showTrialLimitPrompt({ ...status, reviewsUsed: 2 });
+        const withoutReason = [...printed];
+        printed.length = 0;
 
-        expect(printed.join('\n')).toContain('Trial limit reached');
+        showTrialLimitPrompt({
+            ...status,
+            reviewsUsed: 2,
+            limitReason: 'quota',
+        });
+
+        expect(withoutReason).toEqual(printed);
     });
 });

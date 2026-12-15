@@ -361,10 +361,16 @@ export class AuthService implements IAuthService {
                 expiresIn: this.jwtConfig.expiresIn,
             });
 
-            const refresh_token = await this.jwtService.signAsync(payload, {
-                secret: this.jwtConfig.refreshSecret,
-                expiresIn: this.jwtConfig.refreshExpiresIn,
-            });
+            // A random jti makes every refresh token unique: the same claims
+            // signed twice in one second would otherwise give the same JWT,
+            // and a rotation would store the token it just marked as used.
+            const refresh_token = await this.jwtService.signAsync(
+                { ...payload, jti: uuidv4() },
+                {
+                    secret: this.jwtConfig.refreshSecret,
+                    expiresIn: this.jwtConfig.refreshExpiresIn,
+                },
+            );
 
             return {
                 accessToken: access_token,
@@ -429,9 +435,9 @@ export class AuthService implements IAuthService {
                 ...tokenEntity,
             });
         } catch (error) {
-            // Two refreshes of the same token within one second sign the same
-            // JWT (no jti, iat in seconds), so the twin request already stored
-            // this exact token. Nothing is lost. The error is not logged: its
+            // The exact token is already stored (refresh tokens issued before
+            // they carried a jti could repeat within one second). Nothing is
+            // lost. The error is not logged: its
             // bind parameters and detail carry the token itself.
             if (isRefreshTokenAlreadyStored(error)) {
                 this.logger.warn({

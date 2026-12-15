@@ -914,9 +914,10 @@ export class CliReviewController {
                 status.resetAt?.toISOString() ??
                 new Date(Date.now() + 60 * 60 * 1000).toISOString(),
             isLimited: !status.allowed,
-            ...(status.allowed
+            // Left out when the limiter did not say why: never guessed.
+            ...(status.allowed || !status.reason
                 ? {}
-                : { limitReason: status.reason ?? 'quota' }),
+                : { limitReason: status.reason }),
         };
     }
 
@@ -959,7 +960,9 @@ export class CliReviewController {
                     remaining: rateLimitResult.remaining,
                     resetAt: rateLimitResult.resetAt?.toISOString(),
                     limit: 2,
-                    reason: rateLimitResult.reason ?? 'quota',
+                    ...(rateLimitResult.reason
+                        ? { reason: rateLimitResult.reason }
+                        : {}),
                 },
                 HttpStatus.TOO_MANY_REQUESTS,
             );
@@ -996,7 +999,9 @@ export class CliReviewController {
         // slot of the shared ceiling goes back, so such requests cannot fill
         // the ceiling for everyone else.
         if (result?.filesAnalyzed === 0) {
-            this.trialRateLimiter.releaseGlobalSlot();
+            this.trialRateLimiter.releaseGlobalSlot(
+                rateLimitResult.ceilingWindow,
+            );
         }
 
         // Add rate limit info to response

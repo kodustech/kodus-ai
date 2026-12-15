@@ -16,7 +16,7 @@ export function claimedOrganizationIds(
     // The path is read the way billing will: decoded, with "\\" as "/".
     const path = decodedPath(upstreamPath);
     if (path === null) {
-        ids.push(INVALID); // malformed or never settles: refuse, do not throw
+        ids.push(INVALID_ORGANIZATION_ID); // malformed or never settles: refuse, do not throw
     } else {
         const portal = path.match(/^\/+portal\/+([^/]+)/i);
         if (portal) ids.push(portal[1]);
@@ -34,16 +34,17 @@ export function claimedOrganizationIds(
             // Anything but a string (an array, an object billing might
             // coerce) can never equal the session's org, so it is refused.
             if (typeof value === "string") ids.push(value);
-            else if (value !== undefined && value !== null) ids.push(INVALID);
+            else if (value !== undefined && value !== null)
+                ids.push(INVALID_ORGANIZATION_ID);
         } else if (parsed === undefined) {
-            ids.push(INVALID); // not JSON: never forwarded, never matched
+            ids.push(INVALID_ORGANIZATION_ID); // not JSON: never forwarded, never matched
         }
     }
     return ids;
 }
 
 /** Never equal to a real organization id: makes the guard refuse. */
-const INVALID = "\u0000invalid-organizationId";
+export const INVALID_ORGANIZATION_ID = "\u0000invalid-organizationId";
 
 /**
  * Values of `organizationId` in a query string, in every

@@ -1729,11 +1729,13 @@ describe('CliReviewController', () => {
 
     describe('anonymous reviews — shared ceiling', () => {
         const trialBody = { fingerprint: 'fp-1', diff: 'not a diff' } as any;
+        const WINDOW = 1_700_000_000_000;
 
-        it('gives the ceiling slot back when the diff had no file to review', async () => {
+        it('gives the ceiling slot back to its window when the diff had no file to review', async () => {
             mockTrialRateLimiter.checkRateLimit.mockResolvedValue({
                 allowed: true,
                 remaining: 1,
+                ceilingWindow: WINDOW,
             });
             mockExecuteCliReview.execute.mockResolvedValue({
                 summary: 'No files to analyze',
@@ -1744,15 +1746,16 @@ describe('CliReviewController', () => {
 
             await controller.trialReview(trialBody);
 
-            expect(
-                mockTrialRateLimiter.releaseGlobalSlot,
-            ).toHaveBeenCalledTimes(1);
+            expect(mockTrialRateLimiter.releaseGlobalSlot.mock.calls).toEqual([
+                [WINDOW],
+            ]);
         });
 
         it('keeps the slot of a review that ran', async () => {
             mockTrialRateLimiter.checkRateLimit.mockResolvedValue({
                 allowed: true,
                 remaining: 1,
+                ceilingWindow: WINDOW,
             });
             mockExecuteCliReview.execute.mockResolvedValue({
                 summary: 'No issues found in 2 file(s)',
@@ -1763,9 +1766,9 @@ describe('CliReviewController', () => {
 
             await controller.trialReview(trialBody);
 
-            expect(
-                mockTrialRateLimiter.releaseGlobalSlot,
-            ).not.toHaveBeenCalled();
+            expect(mockTrialRateLimiter.releaseGlobalSlot.mock.calls).toEqual(
+                [],
+            );
         });
 
         it('says the refusal is about capacity, not the caller quota', async () => {
@@ -1780,28 +1783,58 @@ describe('CliReviewController', () => {
                 .catch((e: any) => e);
 
             expect(error.getStatus()).toBe(429);
-            expect(error.getResponse()).toEqual(
-                expect.objectContaining({ reason: 'capacity' }),
-            );
-            expect(mockExecuteCliReview.execute).not.toHaveBeenCalled();
+            expect(error.getResponse()).toEqual({
+                message: 'Rate limit exceeded. Please try again later.',
+                remaining: 0,
+                resetAt: undefined,
+                limit: 2,
+                reason: 'capacity',
+            });
+            expect(mockExecuteCliReview.execute.mock.calls).toEqual([]);
         });
 
         it('reports a fresh fingerprint limited by capacity with no review used', async () => {
+            const resetAt = new Date('2026-12-15T01:00:00.000Z');
             mockTrialRateLimiter.getRateLimitStatus.mockResolvedValue({
                 allowed: false,
                 remaining: 2,
+                resetAt,
                 reason: 'capacity',
             });
 
             const status = await controller.trialStatus('fp-1');
 
-            expect(status).toEqual(
-                expect.objectContaining({
-                    reviewsUsed: 0,
-                    isLimited: true,
-                    limitReason: 'capacity',
-                }),
-            );
+            expect(status).toEqual({
+                fingerprint: 'fp-1',
+                reviewsUsed: 0,
+                reviewsLimit: 2,
+                filesLimit: 10,
+                linesLimit: 500,
+                resetsAt: '2026-12-15T01:00:00.000Z',
+                isLimited: true,
+                limitReason: 'capacity',
+            });
+        });
+
+        it('does not name a reason the limiter did not give', async () => {
+            const resetAt = new Date('2026-12-15T01:00:00.000Z');
+            mockTrialRateLimiter.getRateLimitStatus.mockResolvedValue({
+                allowed: false,
+                remaining: 0,
+                resetAt,
+            });
+
+            const status = await controller.trialStatus('fp-1');
+
+            expect(status).toEqual({
+                fingerprint: 'fp-1',
+                reviewsUsed: 2,
+                reviewsLimit: 2,
+                filesLimit: 10,
+                linesLimit: 500,
+                resetsAt: '2026-12-15T01:00:00.000Z',
+                isLimited: true,
+            });
         });
     });
 });
