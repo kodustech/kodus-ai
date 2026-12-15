@@ -1638,6 +1638,33 @@ describe('CliReviewController', () => {
             }
         });
 
+        it('names shared capacity on the public 429 when the limiter does', async () => {
+            mockPublicPrReview.execute.mockResolvedValue({
+                ok: false,
+                code: 'rate_limited',
+                message: 'Rate limit exceeded. Please try again later.',
+                statusCode: 429,
+                rateLimit: { remaining: 2, limit: 2, reason: 'capacity' },
+            });
+
+            const error = await controller
+                .publicPrReview(PUBLIC_BODY, { status: jest.fn() })
+                .catch((e: unknown) => e);
+
+            expect(sentBody(error)).toEqual({
+                statusCode: 429,
+                path: '/cli',
+                error: 'Too Many Requests',
+                message: 'Rate limit exceeded. Please try again later.',
+                details: {
+                    remaining: 2,
+                    resetAt: undefined,
+                    limit: 2,
+                    reason: 'capacity',
+                },
+            });
+        });
+
         it('throws 429 with remaining/resetAt/limit when rate-limited', async () => {
             mockPublicPrReview.execute.mockResolvedValue({
                 ok: false,

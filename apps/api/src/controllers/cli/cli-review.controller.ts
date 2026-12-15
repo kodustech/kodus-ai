@@ -1095,6 +1095,9 @@ export class CliReviewController {
                     remaining: result.rateLimit?.remaining,
                     resetAt: result.rateLimit?.resetAt,
                     limit: result.rateLimit?.limit,
+                    ...(result.rateLimit?.reason
+                        ? { reason: result.rateLimit.reason }
+                        : {}),
                 });
             }
             throw new HttpException(

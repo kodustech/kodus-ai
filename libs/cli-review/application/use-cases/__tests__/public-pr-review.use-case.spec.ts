@@ -57,4 +57,44 @@ describe('PublicPrReviewUseCase and the anonymous review ceiling', () => {
 
         expect((await limiter.checkRateLimit('real-user')).allowed).toBe(true);
     });
+
+    it('says a refusal is shared capacity when the ceiling is full', async () => {
+        const { limiter, useCase } = build(jest.fn());
+
+        for (let i = 0; i < TrialRateLimiterService.GLOBAL_LIMIT; i++) {
+            expect((await limiter.checkRateLimit(`fp-${i}`)).allowed).toBe(
+                true,
+            );
+        }
+
+        const result = await useCase.execute({
+            prUrl: 'x',
+            fingerprint: 'fresh',
+        });
+
+        expect(result).toMatchObject({
+            ok: false,
+            code: 'rate_limited',
+            statusCode: 429,
+            rateLimit: { remaining: 0, limit: 2, reason: 'capacity' },
+        });
+    });
+
+    it("says a refusal is the device's quota once it used its reviews", async () => {
+        const { limiter, useCase } = build(jest.fn());
+
+        await limiter.checkRateLimit('same');
+        await limiter.checkRateLimit('same');
+
+        const result = await useCase.execute({
+            prUrl: 'x',
+            fingerprint: 'same',
+        });
+
+        expect(result).toMatchObject({
+            ok: false,
+            code: 'rate_limited',
+            rateLimit: { remaining: 0, limit: 2, reason: 'quota' },
+        });
+    });
 });

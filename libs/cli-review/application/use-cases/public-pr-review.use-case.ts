@@ -49,6 +49,8 @@ export type PublicPrReviewResult =
               remaining: number;
               limit: number;
               resetAt?: string;
+              /** Set when the limiter named it: the device's quota or shared capacity. */
+              reason?: 'quota' | 'capacity';
           };
       };
 
@@ -90,6 +92,9 @@ export class PublicPrReviewUseCase {
                     remaining: rateLimitResult.remaining,
                     limit: 2,
                     resetAt: rateLimitResult.resetAt?.toISOString(),
+                    ...(rateLimitResult.reason
+                        ? { reason: rateLimitResult.reason }
+                        : {}),
                 },
             };
         }
