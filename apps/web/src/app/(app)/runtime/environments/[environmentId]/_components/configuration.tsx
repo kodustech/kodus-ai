@@ -1307,6 +1307,7 @@ function BulkEnvDialog({
         if (!canSubmit) return;
         const total = parsed.entries.length;
         const failed: string[] = [];
+        let blocked = false;
         setSaving({ done: 0, total });
         for (let i = 0; i < total; i++) {
             const entry = parsed.entries[i];
@@ -1318,8 +1319,9 @@ function BulkEnvDialog({
                     scope,
                     existingRow: byName.get(entry.name),
                 });
-            } catch {
+            } catch (error) {
                 failed.push(entry.name);
+                blocked ||= isBlockedBeforeApi(error);
             }
             setSaving({ done: i + 1, total });
         }
@@ -1335,7 +1337,7 @@ function BulkEnvDialog({
         toast({
             variant: "danger",
             title: `Saved ${total - failed.length} of ${total} variables`,
-            description: `Failed: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? "…" : ""}`,
+            description: `Failed: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? "…" : ""}${blocked ? `. ${BLOCKED_BEFORE_API_MESSAGE}` : ""}`,
         });
     };
 
@@ -1502,13 +1504,15 @@ function BulkAccountsDialog({
         if (!canSubmit) return;
         const total = parsed.entries.length;
         const failed: string[] = [];
+        let blocked = false;
         setSaving({ done: 0, total });
         for (let i = 0; i < total; i++) {
             const entry = parsed.entries[i];
             try {
                 await saveEntry(entry, byRole.get(entry.role));
-            } catch {
+            } catch (error) {
                 failed.push(entry.role);
+                blocked ||= isBlockedBeforeApi(error);
             }
             setSaving({ done: i + 1, total });
         }
@@ -1524,7 +1528,7 @@ function BulkAccountsDialog({
         toast({
             variant: "danger",
             title: `Saved ${total - failed.length} of ${total} accounts`,
-            description: `Failed: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? "…" : ""}`,
+            description: `Failed: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? "…" : ""}${blocked ? `. ${BLOCKED_BEFORE_API_MESSAGE}` : ""}`,
         });
     };
 
