@@ -98,16 +98,27 @@ const ssoProvider = CredentialsProvider({
         accessToken: { label: "AccessToken", type: "password" },
         refreshToken: { label: "RefreshToken", type: "password" },
     },
+    // The handoff tokens come from the browser, so they are never taken as
+    // they are: the refresh token is exchanged with the API, which checks
+    // it, and the session holds only the tokens the API answers with, as
+    // every other provider does.
     async authorize(credentials) {
-        if (credentials.accessToken && credentials.refreshToken) {
-            return {
-                accessToken: credentials.accessToken as string,
-                refreshToken: credentials.refreshToken as string,
-            };
+        const refreshToken = credentials?.refreshToken;
+        if (typeof refreshToken !== "string" || !refreshToken) {
+            console.error("SSO credentials not found");
+            return null;
         }
-
-        console.error("SSO credentials not found");
-        return null;
+        try {
+            const tokens = await refreshAccessToken({ refreshToken });
+            if (!tokens?.accessToken || !tokens?.refreshToken) return null;
+            return {
+                accessToken: tokens.accessToken,
+                refreshToken: tokens.refreshToken,
+            };
+        } catch {
+            console.error("SSO handoff refused by the API");
+            return null;
+        }
     },
 });
 

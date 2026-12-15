@@ -193,12 +193,13 @@ describe('TrialRateLimiterService', () => {
 
     it('gives a released slot back to the next caller', async () => {
         const limiter = new TrialRateLimiterService(memoryCache() as any);
+        let last: Awaited<ReturnType<typeof limiter.checkRateLimit>>;
         for (let i = 0; i < limit; i++) {
-            await limiter.checkRateLimit(`fp-${i}`);
+            last = await limiter.checkRateLimit(`fp-${i}`);
         }
         expect((await limiter.checkRateLimit('blocked')).allowed).toBe(false);
 
-        limiter.releaseGlobalSlot();
+        limiter.releaseGlobalSlot(last!.ceilingWindow);
 
         expect((await limiter.checkRateLimit('next')).allowed).toBe(true);
     });
@@ -215,11 +216,63 @@ describe('TrialRateLimiterService', () => {
 
             expect(status.allowed).toBe(false);
             expect(status.remaining).toBe(2);
+            expect(status.reason).toBe('capacity');
             expect(status.resetAt?.toISOString()).toBe(
                 '2026-01-01T01:00:00.000Z',
             );
         } finally {
             jest.useRealTimers();
         }
+    });
+
+    it("tells the ceiling apart from the caller's own quota", async () => {
+        const limiter = new TrialRateLimiterService(memoryCache() as any);
+        await limiter.checkRateLimit('fp');
+        await limiter.checkRateLimit('fp');
+
+        expect((await limiter.checkRateLimit('fp')).reason).toBe('quota');
+        expect((await limiter.getRateLimitStatus('fp')).reason).toBe('quota');
+
+        for (let i = 0; i < limit; i++) {
+            await limiter.checkRateLimit(`fp-${i}`);
+        }
+        expect((await limiter.checkRateLimit('fresh')).reason).toBe('capacity');
+    });
+
+    it('does not give a slot back to a window that did not take it', async () => {
+        jest.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z') });
+        try {
+            const limiter = new TrialRateLimiterService(memoryCache() as any);
+            const early = await limiter.checkRateLimit('early');
+
+            // The next window opens and fills up.
+            jest.setSystemTime(new Date('2026-01-01T01:00:01Z'));
+            for (let i = 0; i < limit; i++) {
+                await limiter.checkRateLimit(`fp-${i}`);
+            }
+
+            // The early request ends now, with nothing reviewed.
+            limiter.releaseGlobalSlot(early.ceilingWindow);
+
+            expect(await limiter.checkRateLimit('late')).toEqual({
+                allowed: false,
+                remaining: 0,
+                resetAt: new Date('2026-01-01T02:00:01Z'),
+                reason: 'capacity',
+            });
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it('ignores a release that names no window', async () => {
+        const limiter = new TrialRateLimiterService(memoryCache() as any);
+        for (let i = 0; i < limit; i++) {
+            await limiter.checkRateLimit(`fp-${i}`);
+        }
+
+        limiter.releaseGlobalSlot(undefined);
+
+        expect((await limiter.checkRateLimit('next')).allowed).toBe(false);
     });
 });
