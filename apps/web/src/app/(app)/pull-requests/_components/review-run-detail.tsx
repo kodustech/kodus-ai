@@ -404,10 +404,6 @@ const StageStatusIcon = ({ status }: { status: string }) => {
 };
 
 /**
- * One review's detail, opened from its commit in the timeline: how it ran,
- * the commit it read, what it ran with less of, and its stages in order.
- */
-/**
  * Why a run failed, was skipped or finished with errors: the run's own
  * message (written for a failed or skipped run), else the message of the
  * stage that failed. Null for a run that went through, or whose cause was not
@@ -435,6 +431,10 @@ export const runFailureCause = (
     return failedStage?.message.trim() ?? null;
 };
 
+/**
+ * One review's detail, opened from its commit in the timeline: how it ran,
+ * the commit it read, what it ran with less of, and its stages in order.
+ */
 export const ReviewExecutionDetail = ({
     execution,
     number,

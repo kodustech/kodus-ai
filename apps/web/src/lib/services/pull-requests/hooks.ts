@@ -188,7 +188,7 @@ export const useInfinitePullRequestExecutions = (
         // of a hidden tab (a hidden tab used to poll all day) and, with
         // "always", refreshes as soon as the tab is looked at again. It
         // refreshes every loaded page; the only poller left is the PR detail
-        // view, which loads one.
+        // view, which loads at most five (MAX_RUN_PAGES).
         refetchInterval: poll ? 30_000 : false,
         refetchOnWindowFocus: poll ? "always" : false,
         enabled: options?.enabled ?? true,

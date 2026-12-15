@@ -89,6 +89,35 @@ function RunDecision({
     );
 }
 
+/** A line that says what could not be loaded, with the button to load it. */
+function LoadRow({
+    message,
+    label,
+    busy,
+    onClick,
+    className,
+}: {
+    message?: string;
+    label: string;
+    busy: boolean;
+    onClick: () => void;
+    className?: string;
+}) {
+    return (
+        <div
+            className={`flex items-center justify-center gap-3 text-xs ${className ?? ""}`}>
+            {message && <span className="text-text-tertiary">{message}</span>}
+            <Button
+                size="xs"
+                variant="helper"
+                disabled={busy}
+                onClick={onClick}>
+                {busy ? "Loading…" : label}
+            </Button>
+        </div>
+    );
+}
+
 /**
  * Every review run of the PR, newest first: how it went, why it failed or was
  * skipped, what it ran with less of, its stages, and the approval decision it
@@ -98,7 +127,9 @@ export function PrRunsTab({
     runs,
     repositoryId,
     prNumber,
+    loading,
     hasMore,
+    canLoadMore,
     loadingMore,
     loadFailed,
     onLoadMore,
@@ -107,17 +138,41 @@ export function PrRunsTab({
     runs: PullRequestExecution[];
     repositoryId: string;
     prNumber: number;
+    /** The first page has not answered yet. */
+    loading: boolean;
+    /** Older runs exist that are not loaded. */
     hasMore: boolean;
+    /** Whether the tab may load them, or has reached its cap. */
+    canLoadMore: boolean;
     loadingMore: boolean;
+    /** The first page, or the last older page asked for, failed. */
     loadFailed: boolean;
+    /** Loads older runs, or the first page again after it failed. */
     onLoadMore: () => void;
 }) {
-    if (!runs.length)
+    if (!runs.length) {
+        if (loading)
+            return (
+                <p className="text-text-tertiary py-6 text-center text-sm">
+                    Loading review runs…
+                </p>
+            );
+        if (loadFailed)
+            return (
+                <LoadRow
+                    className="py-6"
+                    message="Review runs could not be loaded."
+                    label="Try again"
+                    busy={loadingMore}
+                    onClick={onLoadMore}
+                />
+            );
         return (
             <p className="text-text-tertiary py-6 text-center text-sm">
                 No review runs recorded for this PR.
             </p>
         );
+    }
     return (
         <div className="space-y-3">
             {runs.map((run, index) => (
@@ -135,26 +190,24 @@ export function PrRunsTab({
                     />
                 </ReviewExecutionDetail>
             ))}
-            {(hasMore || loadFailed) && (
-                <div className="flex items-center justify-center gap-3 pt-1 text-xs">
-                    {loadFailed && (
-                        <span className="text-text-tertiary">
-                            Older runs could not be loaded.
-                        </span>
-                    )}
-                    <Button
-                        size="xs"
-                        variant="helper"
-                        disabled={loadingMore}
-                        onClick={onLoadMore}>
-                        {loadingMore
-                            ? "Loading…"
-                            : loadFailed
-                              ? "Try again"
-                              : "Load older runs"}
-                    </Button>
-                </div>
-            )}
+            {hasMore &&
+                (canLoadMore ? (
+                    <LoadRow
+                        className="pt-1"
+                        message={
+                            loadFailed
+                                ? "Older runs could not be loaded."
+                                : undefined
+                        }
+                        label={loadFailed ? "Try again" : "Load older runs"}
+                        busy={loadingMore}
+                        onClick={onLoadMore}
+                    />
+                ) : (
+                    <p className="text-text-tertiary pt-1 text-center text-xs">
+                        Showing the latest {runs.length} review runs.
+                    </p>
+                ))}
         </div>
     );
 }

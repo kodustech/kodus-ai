@@ -208,8 +208,9 @@ export function DecisionCard({
 }
 
 /**
- * The result of each policy and the risk assessment one run stored: the
- * card's details, and a past run's in the Runs tab.
+ * The decision's full reason, the result of each policy and the risk
+ * assessment one run stored: the card's details, and a past run's in the Runs
+ * tab.
  */
 export function DecisionDetails({
     view,
@@ -225,9 +226,21 @@ export function DecisionDetails({
             Number(a.reason === "author-mismatch") -
             Number(b.reason === "author-mismatch"),
     );
-    if (!policies.length && !view.risk) return null;
+    // The one-line summary leaves out the rest of a longer reason, and an
+    // approval's reason behind the policy name.
+    const reason = view.decision?.reason.trim();
+    const fullReason =
+        view.decision && reason && reason !== decisionSummary(view.decision)
+            ? reason
+            : undefined;
+    if (!fullReason && !policies.length && !view.risk) return null;
     return (
         <div className={`space-y-3 ${className ?? ""}`}>
+            {fullReason && (
+                <p className="text-text-secondary break-words whitespace-pre-line">
+                    {fullReason}
+                </p>
+            )}
             {policies.length > 0 && (
                 <ul className="space-y-2" aria-label="Policy results">
                     {policies.map((policy) => {

@@ -33,6 +33,7 @@ import { DiffViewer } from "./diff-viewer";
 import {
     effectiveReviewStatus,
     emptyFindingsLabel,
+    MAX_RUN_PAGES,
     shouldLoadMoreRuns,
     type ReviewRunStatus,
 } from "./review-run-status";
@@ -187,8 +188,10 @@ export function ReviewPageClient({
         data: runPages,
         hasNextPage,
         fetchNextPage,
+        refetch: refetchRuns,
         isFetching,
         isFetchingNextPage,
+        isFetchNextPageError,
         isError: lastFetchFailed,
     } = useInfinitePullRequestExecutions(
         {
@@ -327,10 +330,22 @@ export function ReviewPageClient({
             <ReviewLayout
                 execution={prExecution}
                 runs={prRuns}
+                runsLoading={!runPages && !lastFetchFailed}
                 runsHasMore={hasNextPage}
-                runsLoadingMore={isFetchingNextPage}
-                runsLoadFailed={lastFetchFailed}
-                onLoadMoreRuns={() => fetchNextPage()}
+                // Every loaded page is polled, so the tab loads no more pages
+                // than the page does on its own (see shouldLoadMoreRuns).
+                runsCanLoadMore={pagesLoaded < MAX_RUN_PAGES}
+                runsLoadingMore={
+                    isFetchingNextPage || (!runPages && isFetching)
+                }
+                // A failed poll keeps the runs on screen; only a failed first
+                // load or older page is the tab's to report.
+                runsLoadFailed={
+                    runPages ? isFetchNextPageError : lastFetchFailed
+                }
+                onLoadMoreRuns={() =>
+                    runPages ? fetchNextPage() : refetchRuns()
+                }
                 reviewStatus={reviewStatus}
                 fileSuggestions={fileSuggestions}
                 prLevelSuggestions={prLevelSuggestions}
@@ -386,7 +401,9 @@ export function ReviewPageSkeleton() {
 function ReviewLayout({
     execution,
     runs,
+    runsLoading,
     runsHasMore,
+    runsCanLoadMore,
     runsLoadingMore,
     runsLoadFailed,
     onLoadMoreRuns,
@@ -406,7 +423,9 @@ function ReviewLayout({
     execution?: PullRequestExecution;
     /** The PR's review runs loaded so far, newest first. */
     runs: PullRequestExecution[];
+    runsLoading: boolean;
     runsHasMore: boolean;
+    runsCanLoadMore: boolean;
     runsLoadingMore: boolean;
     runsLoadFailed: boolean;
     onLoadMoreRuns: () => void;
@@ -813,7 +832,9 @@ function ReviewLayout({
                                         runs={runs}
                                         repositoryId={repositoryId}
                                         prNumber={prNumber}
+                                        loading={runsLoading}
                                         hasMore={runsHasMore}
+                                        canLoadMore={runsCanLoadMore}
                                         loadingMore={runsLoadingMore}
                                         loadFailed={runsLoadFailed}
                                         onLoadMore={onLoadMoreRuns}
