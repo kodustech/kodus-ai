@@ -7,10 +7,11 @@ jest.mock("src/core/providers/selected-team-context", () => ({
     useSelectedTeamId: () => ({ teamId: "team" }),
 }));
 jest.mock("@services/permissions/hooks", () => ({ usePermission: () => true }));
+const mockRepos = jest.fn(() => ({
+    data: [{ id: "repo", organizationName: "example", name: "app" }],
+}));
 jest.mock("@services/codeManagement/hooks", () => ({
-    useGetSelectedRepositories: () => ({
-        data: [{ id: "repo", organizationName: "example", name: "app" }],
-    }),
+    useGetSelectedRepositories: () => mockRepos(),
 }));
 const mockSave = jest.fn();
 jest.mock("@services/security-scans/cloud", () => ({
@@ -73,4 +74,23 @@ it("distinguishes saving from testing and shows partial reads", async () => {
         operation: "test",
         id: "gcp-id",
     });
+});
+
+it("shows all providers and points to Git settings without an empty repository picker", () => {
+    mockRepos.mockReturnValueOnce({ data: [] });
+    render(<CloudPlugins />);
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(
+        screen
+            .getByRole("link", { name: "Open Git settings" })
+            .getAttribute("href"),
+    ).toBe("/settings/git");
+    for (const name of ["AWS", "Google Cloud", "Microsoft Azure"]) {
+        const button = screen.getByRole("button", {
+            name: name + " setup requirements",
+        });
+        fireEvent.click(button);
+        expect(button.getAttribute("aria-expanded")).toBe("true");
+    }
+    expect(screen.queryByRole("button", { name: "Connect AWS" })).toBeNull();
 });

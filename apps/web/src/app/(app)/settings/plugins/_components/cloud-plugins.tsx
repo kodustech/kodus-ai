@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Button } from "@components/ui/button";
+import { Button, buttonVariants } from "@components/ui/button";
+import { Link } from "@components/ui/link";
 import { useGetSelectedRepositories } from "@services/codeManagement/hooks";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
@@ -10,7 +11,7 @@ import {
     useCloudConnections,
     type Provider,
 } from "@services/security-scans/cloud";
-import { ChevronRight, FolderGit2, Plus } from "lucide-react";
+import { ArrowRight, ChevronRight, FolderGit2, Plus } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
 import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
@@ -22,13 +23,19 @@ const hints = {
     gcp: "Cloud Storage · Workload Identity",
     azure: "Blob Storage · Microsoft Entra ID",
 };
+const requirements: Record<Provider, string> = {
+    aws: "Have the AWS region, IAM role ARN and S3 bucket names ready. After saving, add the generated external ID to the role’s trust policy.",
+    gcp: "Have the project number, workload identity audience and bucket names ready. An administrator must mount a rotating OIDC token on the API and worker.",
+    azure: "Have the tenant, client and subscription IDs, resource group and storage account names ready. An administrator must mount a rotating OIDC token on the API and worker.",
+};
 export function CloudPlugins() {
     const { teamId } = useSelectedTeamId();
     const {
         data: repos,
         isLoading,
         isError,
-    } = useGetSelectedRepositories(teamId);
+        refetch,
+    } = useGetSelectedRepositories(teamId, !!teamId);
     const [picked, setPicked] = useState("");
     const manage = usePermission(Action.Update, ResourceType.PluginSettings);
     const options = (repos ?? []).map((r) => ({
@@ -43,41 +50,69 @@ export function CloudPlugins() {
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <h2 className="text-base font-semibold">
-                        Storage environments
+                        Cloud connections
                     </h2>
                     <p className="text-text-secondary mt-1 text-sm">
-                        Deep Scan checks versioning on the resources you select.
+                        Check storage versioning across your cloud environments
+                        with Deep Scan.
                     </p>
                 </div>
-                <RepositoryCombobox
-                    icon={<FolderGit2 />}
-                    options={options}
-                    value={repo?.id ?? ""}
-                    onChange={setPicked}
-                    placeholder="Choose repository"
-                    loading={isLoading}
-                    className="w-full sm:w-60"
-                />
+                {options.length > 0 && (
+                    <RepositoryCombobox
+                        icon={<FolderGit2 />}
+                        options={options}
+                        value={repo?.id ?? ""}
+                        onChange={setPicked}
+                        placeholder="Choose repository"
+                        loading={isLoading}
+                        className="w-full sm:w-60"
+                    />
+                )}
             </div>
             {isError ? (
-                <p role="alert">Could not load your repositories.</p>
-            ) : isLoading ? (
+                <div
+                    role="alert"
+                    className="flex items-center justify-between gap-3 text-sm">
+                    Could not load repositories.
+                    <Button
+                        variant="helper"
+                        size="sm"
+                        onClick={() => refetch()}>
+                        Retry
+                    </Button>
+                </div>
+            ) : isLoading || !teamId ? (
                 <p role="status">Loading repositories…</p>
             ) : !options.length ? (
-                <p className="text-text-secondary rounded-xl border p-5 text-sm">
-                    Select a repository in your Git integration to connect a
-                    cloud provider.
-                </p>
-            ) : (
-                <Connections
-                    key={teamId + repo?.id}
-                    teamId={teamId}
-                    repo={repo}
-                    manage={manage}
-                    options={options}
-                    onPick={setPicked}
-                />
-            )}
+                <div className="bg-card-lv1 flex flex-wrap items-center gap-4 rounded-xl border p-4 sm:p-5">
+                    <div className="min-w-0 flex-1 basis-60">
+                        <h3 className="text-sm font-medium">
+                            Add a repository to get started
+                        </h3>
+                        <p className="text-text-secondary mt-1 text-sm">
+                            Choose a repository in Git settings, then return
+                            here to connect its cloud environments.
+                        </p>
+                    </div>
+                    <Link
+                        href="/settings/git"
+                        noHoverUnderline
+                        className={buttonVariants({
+                            variant: "primary",
+                            size: "md",
+                        })}>
+                        Open Git settings <ArrowRight aria-hidden />
+                    </Link>
+                </div>
+            ) : null}
+            <Connections
+                key={teamId + repo?.id}
+                teamId={teamId}
+                repo={repo}
+                manage={manage && !isError && !!teamId}
+                options={options}
+                onPick={setPicked}
+            />
         </section>
     );
 }
@@ -101,6 +136,7 @@ function Connections({
         isLoading,
         refetch,
     } = useCloudConnections(teamId, repo?.id);
+    const [expanded, setExpanded] = useState<Provider>();
     const [panel, setPanel] = useState<Panel>();
     return (
         <>
@@ -119,25 +155,69 @@ function Connections({
                                         {hints[provider]}
                                     </p>
                                 </div>
-                                {manage && (
-                                    <Button
-                                        size="sm"
-                                        variant="helper"
-                                        disabled={isLoading || isError}
-                                        onClick={() => setPanel({ provider })}
+                                {!options.length ? (
+                                    <button
+                                        type="button"
+                                        className="text-text-secondary hover:text-text-primary flex shrink-0 items-center gap-1 py-2 text-xs font-medium sm:text-sm"
+                                        aria-expanded={expanded === provider}
+                                        aria-controls={"setup-" + provider}
                                         aria-label={
-                                            (items.length
-                                                ? "Add environment to "
-                                                : "Connect ") +
-                                            providers[provider]
+                                            providers[provider] +
+                                            " setup requirements"
                                         }
-                                        leftIcon={
-                                            items.length ? <Plus /> : undefined
+                                        onClick={() =>
+                                            setExpanded(
+                                                expanded === provider
+                                                    ? undefined
+                                                    : provider,
+                                            )
                                         }>
-                                        {items.length ? "Add" : "Connect"}
-                                    </Button>
+                                        Setup
+                                        <span className="hidden sm:inline">
+                                            requirements
+                                        </span>
+                                        <ChevronRight
+                                            aria-hidden
+                                            className={
+                                                expanded === provider
+                                                    ? "size-4 rotate-90"
+                                                    : "size-4"
+                                            }
+                                        />
+                                    </button>
+                                ) : (
+                                    manage && (
+                                        <Button
+                                            size="sm"
+                                            variant="helper"
+                                            disabled={isLoading || isError}
+                                            onClick={() =>
+                                                setPanel({ provider })
+                                            }
+                                            aria-label={
+                                                (items.length
+                                                    ? "Add environment to "
+                                                    : "Connect ") +
+                                                providers[provider]
+                                            }
+                                            leftIcon={
+                                                items.length ? (
+                                                    <Plus />
+                                                ) : undefined
+                                            }>
+                                            {items.length ? "Add" : "Connect"}
+                                        </Button>
+                                    )
                                 )}
                             </div>
+                            {!options.length && (
+                                <p
+                                    id={"setup-" + provider}
+                                    hidden={expanded !== provider}
+                                    className="text-text-secondary mt-3 max-w-2xl text-sm leading-6 sm:ml-14">
+                                    {requirements[provider]}
+                                </p>
+                            )}
                             {items.length > 0 && (
                                 <div className="bg-background/50 mt-3 divide-y rounded-lg px-3 sm:ml-14">
                                     {items.map((c) => (
