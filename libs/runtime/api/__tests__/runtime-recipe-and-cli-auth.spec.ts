@@ -168,7 +168,7 @@ describe('environment configuration source', () => {
             getDefaultBranchHead: jest.fn().mockResolvedValue({ status: 'ok', sha, branch: 'stable' }),
             readFileAtCommit: jest.fn(async ({ path }: { path: string }) => path === gitSource.path ? 'version: 1' : 'services: {}'),
         };
-        const list = jest.fn().mockResolvedValue({ teamId: TEAM, repositories: [{ repositoryId: 'infra', repositoryName: 'acme/infra' }] });
+        const list = jest.fn().mockResolvedValue({ teamId: TEAM, repositories: [{ integrationId: 'connection', repositoryId: 'infra', repositoryName: 'acme/infra' }] });
         const useCase = new UpdateEnvironmentRecipeUseCase({ get: async () => env, setSubmittedRecipe } as any, { ensure } as any, { request } as any, undefined, undefined, git as any, { list });
         return { useCase, request, ensure, git, setSubmittedRecipe, list };
     }
@@ -179,7 +179,7 @@ describe('environment configuration source', () => {
         expect(w.setSubmittedRecipe).not.toHaveBeenCalled();
         expect(w.request).not.toHaveBeenCalled();
         expect(w.ensure.mock.calls[0][0].repoIds).toEqual(['shop', 'infra']);
-        const repo = { organizationId: ORG, teamId: TEAM, repositoryId: 'infra', repositoryName: 'acme/infra' };
+        const repo = { organizationId: ORG, teamId: TEAM, integrationId: 'connection', repositoryId: 'infra', repositoryName: 'acme/infra' };
         expect(w.git.getDefaultBranchHead.mock.calls).toEqual([[{ ...repo, branch: 'stable' }]]);
         expect(w.git.readFileAtCommit.mock.calls).toEqual([
             [{ ...repo, path: gitSource.path, sha, maxBytes: RUNTIME_RECIPE_MAX_BYTES }],
@@ -187,7 +187,7 @@ describe('environment configuration source', () => {
         ]);
         await w.useCase.execute(input);
         expect(w.setSubmittedRecipe.mock.calls[0][2]).toEqual({
-            content: 'version: 1', gitSource: { ...gitSource, repositoryName: 'acme/infra' },
+            content: 'version: 1', gitSource: { ...gitSource, integrationId: 'connection', repositoryName: 'acme/infra' },
             files: [{ path: '.kodus/compose.yml', content: 'services: {}' }], keyId: 'user:' + KEY_ID, submittedAt: expect.any(String),
         });
         expect(w.request.mock.calls[0][0].repositoryId).toBe('shop');

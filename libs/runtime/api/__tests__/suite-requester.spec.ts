@@ -54,13 +54,24 @@ describe('asking for the suite of a pull request (CI mode)', () => {
         expect(await world().step.requestCi(request)).toMatchObject({ reason: 'merge_unavailable' });
     });
 
+    it('runs when the base workflow cannot be read', async () => {
+        const workflow = '.github/workflows/e2e.yml';
+        const readFileAtCommit = jest.fn(async ({ path }: { path: string }) => {
+            if (path === workflow) throw new Error('Git unavailable');
+            return recipe;
+        });
+        const w = world({ git: { readFileAtCommit } });
+        expect(await w.step.requestCi({ environment: { ...env(), suiteCiPolicy: { workflow } }, prNumber: 42 })).toMatchObject({ status: 'requested' });
+        expect(readFileAtCommit).toHaveBeenCalledWith(expect.objectContaining({ path: workflow, sha: BASE }));
+    });
+
     it('filters before issuing tokens but never skips uncertain diffs, renames, removals or manual requests', async () => {
         const request = { environment: { ...env(), suiteCiPolicy: { paths: ['dashboard/**'] } }, prNumber: 42 };
-        const w = world();
+        const w = world({ head: { changedFilesCount: 2 } });
         expect(await w.step.requestCi(request)).toMatchObject({ reason: 'outside_paths' });
         expect(w.issued).toHaveLength(0);
         expect(await w.step.requestCi({ ...request, askedBy: '22' })).toMatchObject({ status: 'requested' });
-        for (const fixture of [{ truncated: true }, { diff: [] }, { head: { changedFilesCount: 99 } }, { diff: [{ path: 'docs/file', previousPath: 'dashboard/page' }] }, { removed: ['dashboard/page'] }]) {
+        for (const fixture of [{}, { truncated: true }, { diff: [] }, { head: { changedFilesCount: 99 } }, { diff: [{ path: 'docs/file', previousPath: 'dashboard/page' }] }, { removed: ['dashboard/page'] }]) {
             expect(await world(fixture).step.requestCi(request)).toMatchObject({ status: 'requested' });
         }
     });

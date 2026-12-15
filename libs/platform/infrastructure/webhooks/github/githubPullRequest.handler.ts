@@ -173,7 +173,18 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                     repository.id,
                     githubWebhookSource(payload),
                 );
-                if (!context?.organizationAndTeamData) return;
+                if (!context?.organizationAndTeamData || !this.runtimeGate) return;
+                // An unsigned delivery is a hint. Only GitHub can attest to the review and revision.
+                const reviewNodeId = payload.review.node_id;
+                if (typeof reviewNodeId !== 'string' || !reviewNodeId || reviewNodeId.length > 256) return;
+                const approved = await this.codeManagement.hasCurrentApproval({
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    repository,
+                    prNumber: payload.pull_request.number,
+                    reviewNodeId,
+                    headSha: payload.pull_request.head.sha,
+                }, PlatformType.GITHUB);
+                if (!approved) return;
                 await this.recordPullRequestEventForRuntime({
                     organizationAndTeamData: context.organizationAndTeamData,
                     repository,

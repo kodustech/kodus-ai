@@ -29,6 +29,7 @@ const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({
 const push = (patch: Partial<RuntimeDefaultBranchPushObserved> = {}): RuntimeDefaultBranchPushObserved => ({
     organizationId: ORG,
     teamId: TEAM,
+    integrationId: 'connection',
     repository: { id: REPO, name: 'acme/shop' },
     branch: 'main',
     headSha: SHA,
@@ -46,6 +47,7 @@ function setup(opts: { env?: ProductEnvironment | null; head?: DefaultBranchHead
     const requested: Array<{ environmentId: string; user: unknown }> = [];
     let current = environment;
     const environments = {
+        listByRecipeRepository: async () => current?.submittedRecipe?.gitSource ? [current] : [],
         get: async (org: string, id: string) => (current && current.organizationId === org && current.environmentId === id ? current : null),
         findByRepository: async (org: string, repositoryId: string) => (current && current.organizationId === org && current.repositoryId === repositoryId ? current : null),
     };
@@ -249,8 +251,22 @@ describe('a push to an environment default branch sets it up again', () => {
     });
 });
 
+it('drains a shared branch when only the recipe revision is stale', async () => {
+    const gitSource = { integrationId: 'connection', repositoryId: REPO, repositoryName: 'acme/shop', path: 'ci.yaml' };
+    const tracked = env({ submittedRecipe: { content: 'version: 1', keyId: 'user', submittedAt: NOW.toISOString(), gitSource } });
+    const recipe = { state: 'found' as const, path: gitSource.path, sha: SHA, configurationSha: NEW_SHA };
+    const t = setup({ env: tracked, record: record({ state: 'setting_up', sha: SHA, recipe, updatedAt: NOW.toISOString() }) });
+    expect(await outcomes(t.svc, push({ integrationId: 'other' }))).toEqual([]);
+    expect(await outcomes(t.svc)).toEqual(['coalesced']);
+    t.setRecord(record({ state: 'active', sha: SHA, recipe }));
+    expect(await t.svc.drain(1)).toEqual({ pending: 1, requested: 1, skipped: 0 });
+    t.finishSetup();
+    t.setRecord(record({ state: 'active', sha: SHA, recipe: { ...recipe, configurationSha: SHA } }));
+    expect(await outcomes(t.svc)).toEqual(['already_at_sha']);
+});
+
 it('rebuilds from the linked configuration repository at its trusted SHA without checking it out', async () => {
-    const source = { repositoryId: 'infra', repositoryName: 'acme/infra', path: 'configs/shop.yaml', branch: 'stable', buildFiles: ['.kodus/Dockerfile'] };
+    const source = { integrationId: 'connection', repositoryId: 'infra', repositoryName: 'acme/infra', path: 'configs/shop.yaml', branch: 'stable', buildFiles: ['.kodus/Dockerfile'] };
     const tracked = env({ submittedRecipe: { content: 'version: 1\n# old', keyId: 'user', submittedAt: NOW.toISOString(), gitSource: source } });
     const store = { get: async () => tracked, listByRecipeRepository: async () => [tracked], findByRepository: async () => null, markSetupRequested: jest.fn() };
     const git = {
@@ -269,6 +285,7 @@ it('rebuilds from the linked configuration repository at its trusted SHA without
     const service = new RuntimeDefaultBranchPushSetup(ledger, store, RuntimeEnvironmentMembers.primaryOnly(store), git, { get: async () => latest }, requester, runtimeReleaseGate(true), { dailyLimit: 2 }, clock);
     const repository = { id: 'infra', name: 'infra', fullName: 'acme/infra' };
     expect(await outcomes(service, push({ repository, branch: 'other' }))).toEqual([]);
+    expect(await outcomes(service, push({ repository, branch: 'stable', integrationId: 'another' }))).toEqual([]);
     expect(git.getDefaultBranchHead).not.toHaveBeenCalled();
     expect(await outcomes(service, push({ repository, branch: 'stable', headSha: THIRD_SHA }))).toEqual(['requested']);
     expect(outbox.rows[0].payload.payload.recipe).toEqual({
@@ -276,8 +293,8 @@ it('rebuilds from the linked configuration repository at its trusted SHA without
         files: [{ path: '.kodus/Dockerfile', content: 'FROM node:24' }],
     });
     expect(git.readFileAtCommit.mock.calls.map(([file]) => file)).toEqual([
-        { organizationId: ORG, teamId: TEAM, repositoryId: 'infra', repositoryName: 'acme/infra', sha: NEW_SHA, path: source.path, maxBytes: RUNTIME_RECIPE_MAX_BYTES },
-        { organizationId: ORG, teamId: TEAM, repositoryId: 'infra', repositoryName: 'acme/infra', sha: NEW_SHA, path: '.kodus/Dockerfile', maxBytes: 16384 },
+        { organizationId: ORG, teamId: TEAM, integrationId: 'connection', repositoryId: 'infra', repositoryName: 'acme/infra', sha: NEW_SHA, path: source.path, maxBytes: RUNTIME_RECIPE_MAX_BYTES },
+        { organizationId: ORG, teamId: TEAM, integrationId: 'connection', repositoryId: 'infra', repositoryName: 'acme/infra', sha: NEW_SHA, path: '.kodus/Dockerfile', maxBytes: 16384 },
     ]);
     expect(issue.mock.calls).toEqual([[{ organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop' }]]);
     expect(outbox.rows[0].payload.payload.workspace).toBeUndefined();
@@ -300,7 +317,7 @@ it('rebuilds from the linked configuration repository at its trusted SHA without
     await ledger.clearPending(key, THIRD_SHA);
     latest.recipe = undefined;
     expect(await repeat()).toEqual(['coalesced']);
-    connected.pop();
+    connected[0] = { ...source, integrationId: 'another' };
     git.readFileAtCommit.mockClear();
     issue.mockClear();
     const refused = await requester.resolve(tracked, 'disconnected');

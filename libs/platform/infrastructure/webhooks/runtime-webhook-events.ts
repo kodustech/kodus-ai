@@ -149,6 +149,7 @@ export class RuntimeWebhookEvents {
                 : input.defaultBranch !== false && await this.deps.gate.shouldRecord(ref);
             if (!allowed) return;
             const payload: RuntimeDefaultBranchPushObserved = {
+                integrationId: context.organizationAndTeamData.integrationId,
                 organizationId,
                 teamId,
                 repository: {

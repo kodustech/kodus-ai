@@ -444,6 +444,7 @@ export type RuntimePullRequestObserved = z.infer<typeof RuntimePullRequestObserv
  * Git API before anything is decided (ADR-057), so `headSha` and `branch` here are logs and a first filter, never facts.
  */
 export const RuntimeDefaultBranchPushObservedSchema = z.strictObject({
+    integrationId: id.optional(),
     organizationId: id,
     teamId: id,
     repository: z.strictObject({ id, name: z.string().min(1).max(256), fullName: z.string().max(512).optional() }),

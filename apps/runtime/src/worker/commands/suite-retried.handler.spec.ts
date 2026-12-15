@@ -45,7 +45,7 @@ const body = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('SuiteRetriedHandler', () => {
-    it('retries the exact tested merge after the branch moves', async () => {
+    it('passes the original tested merge SHA to the retry', async () => {
         const mergeSha = 'c'.repeat(40);
         const w = await world({ mergeSha });
         await w.handler.handle(body());

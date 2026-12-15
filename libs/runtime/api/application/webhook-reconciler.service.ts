@@ -335,7 +335,7 @@ export class RuntimeWebhookReconciler {
                     const key: ReconciledHeadKey = { organizationId, repositoryId: target.repositoryId, prNumber: pr.number, headSha: pr.headSha };
                     // The Proof may already have a settled claim. Namespace the independent suite claim by its deterministic ID.
                     if (reason === 'missing_suite' && target.suiteEnvironmentId) {
-                        key.headSha = 'suite:' + suiteCiId({ organizationId, environmentId: target.suiteEnvironmentId }, pr.number, pr.headSha, undefined, target.suiteByBase ? pr.baseSha : undefined, candidate.mergeSha);
+                        key.headSha = 'suite:' + suiteCiId({ organizationId, environmentId: target.suiteEnvironmentId }, pr.number, pr.headSha, undefined, target.suiteByBase ? candidate.baseSha : undefined, candidate.mergeSha);
                     }
                     const attempt = await this.ledger.claim(key);
                     if (attempt === null) {
@@ -344,7 +344,7 @@ export class RuntimeWebhookReconciler {
                     }
                     handedInOrg++;
                     summary.handed++;
-                    summary.started += await this.hand(target, pr, key, attempt, now, reason === 'missing_suite' ? target.suiteEnvironmentId : undefined);
+                    summary.started += await this.hand(target, candidate, key, attempt, now, reason === 'missing_suite' ? target.suiteEnvironmentId : undefined);
                 }
             }
             // A break at a cap or deadline leaves this target (possibly part way through its PRs) and the rest unread.
@@ -525,7 +525,9 @@ export class RuntimeWebhookReconciler {
                 });
                 if (!current?.mergeSha || current.headSha !== pr.headSha) return 'runs_unreadable';
                 pr.mergeSha = current.mergeSha;
-            } else if (target.suiteByBase && !pr.baseSha) return 'runs_unreadable';
+                if (target.suiteByBase) pr.baseSha = current.baseSha;
+            }
+            if (target.suiteByBase && !pr.baseSha) return 'runs_unreadable';
             const id = suiteCiId({ organizationId: target.organizationId, environmentId }, pr.number, pr.headSha, undefined, target.suiteByBase ? pr.baseSha : undefined, pr.mergeSha);
             return (await this.suites.exists(target.organizationId, id)) ? 'already_ran' : 'missing_suite';
         } catch {

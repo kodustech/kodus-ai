@@ -1632,6 +1632,18 @@ export class CodeManagementService implements ICodeManagementService {
         );
     }
 
+    async hasCurrentApproval(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; fullName?: string };
+        prNumber: number;
+        reviewNodeId: string;
+        headSha: string;
+    }, type?: PlatformType): Promise<boolean> {
+        const routed = await this.route(params, type);
+        const provider = this.platformIntegrationFactory.getCodeManagementService(routed.type);
+        return (await provider.hasCurrentApproval?.(routed.params)) === true;
+    }
+
     async getListOfValidReviews(
         params: {
             organizationAndTeamData: OrganizationAndTeamData;

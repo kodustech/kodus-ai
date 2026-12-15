@@ -32,10 +32,10 @@ export function parseGitSource(input: unknown): GitSourceInput {
 export async function resolveGitSource(env: ProductEnvironment, input: GitSourceInput, repositories: RuntimeOrgRepositories): Promise<GitRecipeSource> {
     const { repositories: connected, teamId } = await repositories.list(env.organizationId);
     const matches = connected.filter(r => r.repositoryId === input.repositoryId);
-    if (teamId !== env.teamId || matches.length !== 1 || !RepositoryFullNameSchema.safeParse(matches[0].repositoryName).success) {
+    if (teamId !== env.teamId || matches.length !== 1 || !matches[0].integrationId || !RepositoryFullNameSchema.safeParse(matches[0].repositoryName).success) {
         throw new RecipeSourceError('Select a connected repository with a unique owner and name in this team.');
     }
-    return { ...input, repositoryName: matches[0].repositoryName };
+    return { ...input, integrationId: matches[0].integrationId, repositoryName: matches[0].repositoryName };
 }
 
 /** The recipe and every explicitly tracked build file are one snapshot, even if the branch moves mid-read. */
@@ -46,7 +46,7 @@ export async function readGitRecipe(
     primary?: { sha: string; branch: string },
 ) {
     const { repositoryId, repositoryName, branch, path, buildFiles } = source;
-    const repo = { organizationId: env.organizationId, teamId: env.teamId, repositoryId, repositoryName };
+    const repo = { organizationId: env.organizationId, teamId: env.teamId, integrationId: source.integrationId, repositoryId, repositoryName };
     const samePrimary = primary && repositoryId === env.repositoryId && (!branch || branch === primary.branch);
     const head = samePrimary ? { ...primary, status: 'ok' as const } : await git.getDefaultBranchHead({ ...repo, ...(branch ? { branch } : {}) });
     if (head.status !== 'ok' || (branch && head.branch !== branch)) {

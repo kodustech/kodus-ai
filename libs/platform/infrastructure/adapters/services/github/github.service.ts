@@ -9514,6 +9514,38 @@ This is an experimental feature that generates committable changes. Review the d
         }
     }
 
+    async hasCurrentApproval(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; fullName?: string };
+        prNumber: number;
+        reviewNodeId: string;
+        headSha: string;
+    }): Promise<boolean> {
+        const graphql = await this.instanceGraphQL(params.organizationAndTeamData);
+        const result = await graphql<{
+            node?: {
+                state?: string;
+                commit?: { oid: string };
+                pullRequest?: { number: number; headRefOid: string; repository: { databaseId: number } };
+            };
+        }>(`query RuntimeApproval($id: ID!) {
+            node(id: $id) {
+                ... on PullRequestReview {
+                    state
+                    commit { oid }
+                    pullRequest { number headRefOid repository { databaseId } }
+                }
+            }
+        }`, { id: params.reviewNodeId });
+        const review = result.node;
+        const pr = review?.pullRequest;
+        return review?.state === 'APPROVED' &&
+            review.commit?.oid === params.headSha &&
+            pr?.number === params.prNumber &&
+            pr.headRefOid === params.headSha &&
+            String(pr.repository.databaseId) === params.repository.id;
+    }
+
     async getListOfValidReviews(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;

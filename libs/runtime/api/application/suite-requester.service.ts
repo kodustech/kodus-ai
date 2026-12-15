@@ -122,9 +122,21 @@ export class RuntimeSuiteRequester {
 
         const diff = await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber: input.prNumber, headSha: head.headSha, baseSha: head.baseSha });
         if (!input.askedBy && policy) {
-            const paths = policy.workflow
-                ? workflowPaths(await this.git.readFileAtCommit({ ...orgTeam, ...repo, sha: head.baseSha, path: policy.workflow, maxBytes: 256 * 1024 }).catch(() => null))
-                : policy.paths;
+            let paths = policy.paths;
+            if (policy.workflow) {
+                const warn = (reason: string) => this.logger.warn({
+                    message: 'Runtime suite workflow unavailable, running without path filtering',
+                    context: RuntimeSuiteRequester.name,
+                    metadata: { suiteRunId, repositoryId: env.repositoryId, prNumber: input.prNumber, reason },
+                });
+                const content = await this.git.readFileAtCommit({
+                    ...orgTeam, ...repo, sha: head.baseSha, path: policy.workflow, maxBytes: 256 * 1024,
+                }).catch(() => {
+                    warn('read_failed');
+                    return null;
+                });
+                paths = workflowPaths(content, () => warn('invalid_yaml'));
+            }
             if (outsideSuitePaths(paths, diff, head.changedFilesCount)) return { status: 'skipped', reason: 'outside_paths' };
         }
         // A diff the product had to cut says nothing of the files it left out: unknown, so the whole suite runs.

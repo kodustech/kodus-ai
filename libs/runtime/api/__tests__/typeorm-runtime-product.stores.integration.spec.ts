@@ -1,3 +1,7 @@
+import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
+import { RuntimePoolController } from '../application/pool-controller.service';
+import { UpdateEnvironmentSettingsUseCase } from '../application/use-cases/update-environment-settings.use-case';
+import { clock, config, FakeOutbox, realAuthorization, user } from './fixtures';
 import { MembershipPullRequestGate } from '../infrastructure/membership-pull-request.gate';
 import { randomUUID } from 'crypto';
 
@@ -211,9 +215,18 @@ const ORG_B = 'org-b';
             await environments.updateSettings(org, e.environmentId, { suiteCi: true });
             expect(await rows()).toEqual([expect.objectContaining({ suiteOnlyEnvironmentId: e.environmentId, repositoryId: 'on_request' })]);
             const suiteCiPolicy = { merge: true, paths: ['src/**'] };
-            await environments.updateSettings(org, e.environmentId, { suiteCiPolicy, suiteCiEvents: ['approved', 'reopened'] });
-            expect((await environments.get(org, e.environmentId))?.suiteCiPolicy).toEqual(suiteCiPolicy);
-            expect((await environments.get(org, e.environmentId))?.suiteCiEvents).toEqual(['approved', 'reopened']);
+            const update = new UpdateEnvironmentSettingsUseCase(
+                environments, realAuthorization([e.repositoryId]), config(),
+                new RuntimePoolController(environments, config(), new FakeOutbox(), clock),
+            );
+            await update.execute({
+                user: user(Role.OWNER, { org }), environmentId: e.environmentId,
+                body: { suiteCiPolicy, suiteCiEvents: ['synchronize', 'approved'] },
+            });
+            const reader = new TypeOrmProductEnvironmentStore(source.getRepository(RuntimeEnvironmentModel));
+            const saved = await reader.get(org, e.environmentId);
+            expect(saved?.suiteCiPolicy).toEqual(suiteCiPolicy);
+            expect(saved?.suiteCiEvents).toEqual(['synchronize', 'approved']);
             await environments.updateSettings(org, e.environmentId, { suiteCiEvents: null });
             expect((await environments.get(org, e.environmentId))?.suiteCiEvents).toBeNull();
             await environments.updateSettings(org, e.environmentId, { suiteCi: false });

@@ -11,6 +11,24 @@ describe('GithubService', () => {
         teamId: 'team-1',
     };
 
+    it('verifies the approval, repository, PR and current head with GitHub', async () => {
+        const headSha = 'a'.repeat(40);
+        const input = { organizationAndTeamData, repository: { id: '1', name: 'repo' }, prNumber: 7, reviewNodeId: 'id', headSha };
+        const pr = { number: 7, headRefOid: headSha, repository: { databaseId: 1 } };
+        const node = { state: 'APPROVED', commit: { oid: headSha }, pullRequest: pr };
+        const graphql = jest.fn().mockResolvedValue({ node });
+        jest.spyOn(service as any, 'instanceGraphQL').mockResolvedValue(graphql);
+        expect(await service.hasCurrentApproval(input)).toBe(true);
+        for (const patch of [
+            { state: 'DISMISSED' }, { commit: { oid: 'old' } },
+            { pullRequest: { ...pr, number: 8 } }, { pullRequest: { ...pr, headRefOid: 'new' } },
+            { pullRequest: { ...pr, repository: { databaseId: 2 } } },
+        ]) {
+            graphql.mockResolvedValueOnce({ node: { ...node, ...patch } });
+            expect(await service.hasCurrentApproval(input)).toBe(false);
+        }
+    });
+
     const previousRepositories = [
         { id: '1', name: 'repo-one' },
         { id: '2', name: 'repo-two' },

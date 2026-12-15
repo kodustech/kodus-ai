@@ -64,6 +64,7 @@ function replica(
         twoConnections?: boolean;
         stopped?: boolean | Error;
         suiteCiEvents?: string[];
+        suiteMerge?: boolean;
         suiteUpdatedAt?: string;
         recovery?: { exists: jest.Mock; onPullRequest: jest.Mock };
         triggerThrows?: number;
@@ -79,7 +80,7 @@ function replica(
         isOrganizationMember: async () => true,
         listOpenPullRequests: jest.fn(async () => prs),
     } as unknown as RuntimeGitPort & { listOpenPullRequests: jest.Mock; getPullRequestHead: jest.Mock };
-    const env = { suiteCiEvents: opts.suiteCiEvents, suiteCi: !!opts.recovery, environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: '', updatedAt: opts.suiteUpdatedAt ?? '', ...(opts.forkPolicy ? { forkPullRequests: opts.forkPolicy } : {}) };
+    const env = { suiteCiPolicy: { merge: opts.suiteMerge }, suiteCiEvents: opts.suiteCiEvents, suiteCi: !!opts.recovery, environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: '', updatedAt: opts.suiteUpdatedAt ?? '', ...(opts.forkPolicy ? { forkPullRequests: opts.forkPolicy } : {}) };
     const settings = opts.settings ?? [rules()];
     // Each repository with a settings row is the primary of its own environment; REPO's is env-1.
     const environments = {
@@ -169,6 +170,34 @@ describe('Lost-webhook reconciler', () => {
         });
         await reconciler.tick(NOW);
         expect(recovery.exists).toHaveBeenCalledWith(ORG, suiteCiId({ organizationId: ORG, environmentId: 'env-1' }, 7, SHA, undefined, baseSha));
+        expect(recovery.onPullRequest).not.toHaveBeenCalled();
+    });
+
+    it('claims the same verified merge and base it looked up even with a stale listing', async () => {
+        const db = await shared();
+        const claim = jest.spyOn(db.ledger, 'claim');
+        const recovery = { exists: jest.fn().mockResolvedValue(false), onPullRequest: jest.fn().mockResolvedValue({ status: 'requested' }) };
+        const mergeSha = 'c'.repeat(40);
+        const baseSha = 'd'.repeat(40);
+        const { reconciler } = replica(db, {
+            settings: [rules({ mode: 'on_request' })], recovery, suiteMerge: true,
+            suiteCiEvents: ['approved', 'synchronize'], head: { mergeSha, baseSha },
+            prs: [openPr({ baseSha: 'e'.repeat(40) })],
+        });
+        await reconciler.tick(NOW);
+        const id = suiteCiId({ organizationId: ORG, environmentId: 'env-1' }, 7, SHA, undefined, baseSha, mergeSha);
+        expect(recovery.exists).toHaveBeenCalledWith(ORG, id);
+        expect(claim).toHaveBeenCalledWith(expect.objectContaining({ headSha: 'suite:' + id }));
+    });
+
+    it('does not claim a merge without a verified base for approval-aware suites', async () => {
+        const recovery = { exists: jest.fn(), onPullRequest: jest.fn() };
+        const { reconciler } = replica(await shared(), {
+            settings: [rules({ mode: 'on_request' })], recovery, suiteMerge: true,
+            suiteCiEvents: ['approved', 'synchronize'], head: { mergeSha: 'c'.repeat(40), baseSha: undefined },
+        });
+        await reconciler.tick(NOW);
+        expect(recovery.exists).not.toHaveBeenCalled();
         expect(recovery.onPullRequest).not.toHaveBeenCalled();
     });
 

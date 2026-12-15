@@ -356,14 +356,14 @@ export interface RuntimeGitPort {
      */
     acknowledgeComment?(input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; commentId: string }): Promise<void>;
     /** Resolve the default branch for setup, or an explicit configuration branch, to its current SHA. */
-    getDefaultBranchHead(input: OrgTeam & { repositoryId: string; repositoryName: string; branch?: string }): Promise<DefaultBranchHead>;
+    getDefaultBranchHead(input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string; branch?: string }): Promise<DefaultBranchHead>;
     /**
      * One file at an exact commit: its text, null when it is not there, or
      * `unsupported_platform` when this platform cannot read it here. Throws on
      * a Git API failure or a file larger than maxBytes.
      */
     readFileAtCommit(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string; maxBytes: number },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string; path: string; sha: string; maxBytes: number },
     ): Promise<string | null | 'unsupported_platform'>;
     /**
      * Several files at one commit, each answered as readFileAtCommit would
@@ -864,6 +864,8 @@ export interface ProductEnvironment {
 }
 
 export interface GitRecipeSource {
+    /** The team connection binds the provider and server, even for identical repository IDs. */
+    integrationId: string;
     repositoryId: string;
     repositoryName: string;
     /** Omit to follow the repository's current default branch. */
@@ -996,7 +998,7 @@ export interface EnvironmentRepositoryStore {
 
 /** Repositories connected to the org (integration config of its team). */
 export interface RuntimeOrgRepositories {
-    list(organizationId: string): Promise<{ teamId: string; repositories: Array<{ repositoryId: string; repositoryName: string }> }>;
+    list(organizationId: string): Promise<{ teamId: string; repositories: Array<{ repositoryId: string; repositoryName: string; integrationId?: string }> }>;
 }
 
 export interface EgressBlockedRow {

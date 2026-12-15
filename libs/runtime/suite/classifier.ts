@@ -107,8 +107,15 @@ export function planReruns(i: { specsRun: number; failures: readonly SuiteFailur
         return { massFailure: true, rerunSpecs: [], overBudgetSpecs: [], infraRetrySpecs: [] };
     }
     const infra = new Set(i.failures.filter((f) => f.kind === 'infra').map((f) => f.spec));
-    const failed = [...new Set(i.failures.filter((f) => f.kind === 'test' && !infra.has(f.spec)).map((f) => f.spec))];
-    const red = new Set(failed.filter((spec) => i.confirmedOnMain?.has(spec) || redOnMain(spec, i.failures, i.failingOnMain, i.mainSignatures)));
+    const bySpec = new Map<string, SuiteFailure[]>();
+    for (const failure of i.failures) {
+        if (failure.kind !== 'test' || infra.has(failure.spec)) continue;
+        const group = bySpec.get(failure.spec);
+        if (group) group.push(failure);
+        else bySpec.set(failure.spec, [failure]);
+    }
+    const failed = [...bySpec.keys()];
+    const red = new Set(failed.filter((spec) => i.confirmedOnMain?.has(spec) || redOnMain(spec, bySpec.get(spec)!, i.failingOnMain, i.mainSignatures)));
     const wanted = failed.filter((spec) => !red.has(spec));
     const budget = i.budget ?? RERUN_BUDGET;
     return { massFailure: false, rerunSpecs: wanted.slice(0, budget), overBudgetSpecs: wanted.slice(budget), infraRetrySpecs: [...infra], ...(red.size > 0 ? { redOnMainSpecs: [...red] } : {}) };
@@ -122,8 +129,7 @@ export function planReruns(i: { specsRun: number; failures: readonly SuiteFailur
 function redOnMain(spec: string, failures: readonly SuiteFailure[], failingOnMain: ReadonlySet<string> | undefined, mainSignatures: Readonly<Record<string, string>> | undefined): boolean {
     const main = mainSignatures?.[spec];
     if (!main || !failingOnMain?.has(spec)) return false;
-    const tests = failures.filter((f) => f.spec === spec);
-    return tests.length > 0 && tests.every((f) => f.kind === 'test' && !f.timedOut && f.errorSignature === main);
+    return failures.length > 0 && failures.every((f) => f.kind === 'test' && !f.timedOut && f.errorSignature === main);
 }
 
 /**
