@@ -1,6 +1,5 @@
 "use client";
 
-import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { Button } from "@components/ui/button";
 import { Heading } from "@components/ui/heading";
@@ -325,49 +324,6 @@ export function SetupConnectingGitToolPage(props: {
                         Kody complies with LGPD, GDPR, and CCPA to ensure your
                         privacy and security.
                     </p>
-                </div>
-
-                <div className="flex w-full flex-col gap-6">
-                    <Separator />
-
-                    <p className="text-text-secondary text-center text-xs">
-                        Already trusted by top engineering teams to ship better
-                        code faster.
-                    </p>
-
-                    <div className="flex flex-row flex-wrap items-center justify-center gap-x-8 gap-y-5 opacity-75">
-                        <Image
-                            width={126}
-                            height={19}
-                            alt="Scorpion logo"
-                            className="h-[19px] w-auto object-contain"
-                            src="/assets/images/trusted-by/scorpion.svg"
-                        />
-
-                        <Image
-                            width={138}
-                            height={25}
-                            alt="Cover Genius logo"
-                            className="h-[25px] w-auto object-contain"
-                            src="/assets/images/trusted-by/cover-genius.svg"
-                        />
-
-                        <Image
-                            width={64}
-                            height={23}
-                            alt="Capim logo"
-                            className="h-[23px] w-auto object-contain"
-                            src="/assets/images/trusted-by/capim.svg"
-                        />
-
-                        <Image
-                            width={129}
-                            height={22}
-                            alt="Rocket.Chat logo"
-                            className="h-[22px] w-auto object-contain"
-                            src="/assets/images/trusted-by/rocket-chat.webp"
-                        />
-                    </div>
                 </div>
             </div>
         </Page.Root>
