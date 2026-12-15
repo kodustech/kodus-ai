@@ -43,8 +43,16 @@ const outcome = (item: KodyRuleAutoPauseHistoryItem): string => {
         return `Resumed${date ? ` on ${date}` : ""}${item.resumedBy ? ` by ${item.resumedBy}` : ""}`;
     }
     if (!item.ruleExists) return "Rule deleted";
-    if (item.currentStatus === KodyRulesStatus.PAUSED) return "Still paused";
-    return "Resumed";
+    switch (item.currentStatus) {
+        case KodyRulesStatus.ACTIVE:
+            return "Resumed";
+        case KodyRulesStatus.PAUSED:
+            return "Still paused";
+        case KodyRulesStatus.REJECTED:
+            return "Rejected";
+        default:
+            return "Not active";
+    }
 };
 
 const HistoryRow = ({

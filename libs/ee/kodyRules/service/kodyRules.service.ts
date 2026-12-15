@@ -534,7 +534,8 @@ export class KodyRulesService implements IKodyRulesService {
         }> = [];
 
         if (!isLimited) {
-            // Paid plan: unpause any rule that was auto-locked by a plan limit
+            // Paid plan: unpause any rule that was auto-locked by a plan
+            // limit. A locked rule is never judged, so the unlock is a resume.
             for (const r of existingRules) {
                 if (
                     r.uuid &&
@@ -546,6 +547,7 @@ export class KodyRulesService implements IKodyRulesService {
                         patch: {
                             status: KodyRulesStatus.ACTIVE,
                             lockedByPlan: false,
+                            ...this.resumeFields(r),
                             updatedAt: new Date(),
                         },
                     });
@@ -598,6 +600,24 @@ export class KodyRulesService implements IKodyRulesService {
                 metadata: { organizationId, ruleIds: failedRuleIds },
             });
         }
+
+        // A resume the plan refused kept its auto-pause; the unlock ends it.
+        const failed = new Set(failedRuleIds);
+        const resumed = changedRules.flatMap(({ ruleId, patch }) =>
+            patch.resumedAt && !failed.has(ruleId)
+                ? [{ ruleId, resumedAt: patch.resumedAt }]
+                : [],
+        );
+        await Promise.allSettled(
+            resumed.map(({ ruleId, resumedAt }) =>
+                this.closeAutoPauseRecord(
+                    organizationId,
+                    existingRules.find((r) => r.uuid === ruleId) ?? {},
+                    resumedAt,
+                    undefined,
+                ),
+            ),
+        );
 
         this.logger.log({
             message:
