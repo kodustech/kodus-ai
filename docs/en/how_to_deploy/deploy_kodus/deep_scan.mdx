@@ -11,7 +11,7 @@ icon: "shield"
 
 Deep Scan reads a connected repository's default branch and puts findings in Kody Issues. It is available on every plan during the alpha; no Enterprise license is required. You need a connected Git repository and an **AI providers** model using your own API key (BYOK). Route **Deep scan** to that model, or let it use your organization's default BYOK model. The Kodus provider cannot run scans.
 
-Use Kodus **2.2.15 or later** for the API, web and worker images. The installer must include [kodus-installer#100](https://github.com/kodustech/kodus-installer/pull/100). The `security-scan` worker is a separate process using the regular `kodus-ai-worker` image with `WORKER_ROLE=security-scan`; keep the existing `worker` running for code reviews. Allow 4 GB of memory for the scan worker. With Helm, its writable `/tmp` defaults to 10 GiB for repository clones.
+Use Kodus **2.2.15 or later** for all application images. The installer must include [kodus-installer#100](https://github.com/kodustech/kodus-installer/pull/100). The `security-scan` worker is a separate process using the regular `kodus-ai-worker` image with `WORKER_ROLE=security-scan`; keep the existing `worker` running for code reviews. Allow 4 GB of memory for the scan worker. With Helm, its writable `/tmp` defaults to 10 GiB for repository clones.
 
 ## Docker Compose and Coolify
 
@@ -21,16 +21,23 @@ From an updated `kodus-installer` checkout, add this to `.env` (or Coolify's env
 ALPHA_FEATURES=true
 ```
 
-Check `IMAGE_TAG` before continuing. Keep your current tag if it is **2.2.15 or later**; if it is older, set `IMAGE_TAG` to the compatible release you intend to upgrade to. Pin the same tag for all Kodus services, including the new worker. Apply the flag and image to the API and web, then start the optional worker. From the installer root:
+Check `IMAGE_TAG` before continuing. Keep your current tag if it is **2.2.15 or later**; if it is older, set `IMAGE_TAG` to the compatible release you intend to upgrade to. Pin the same tag for all Kodus application services. Recreate the four core services to apply the flag and any new image, then start the scan worker. From the installer root:
 
 ```bash
-docker compose up -d --no-deps --pull always --force-recreate api kodus-web worker
-docker compose --profile security-scan up -d --no-deps --pull always worker-security-scan
+docker compose up -d --no-deps --pull always --force-recreate api kodus-web worker webhooks
+docker compose --profile security-scan up -d --no-deps --pull always --force-recreate worker-security-scan
 docker compose --profile security-scan ps worker-security-scan
 docker compose --profile security-scan logs --tail=100 worker-security-scan
 ```
 
-`--no-deps` prevents Compose from starting bundled PostgreSQL, MongoDB or RabbitMQ when your installation uses external services. The scan worker has `mem_limit: 4g`; ensure the host has enough memory for it **and** the review worker. In Coolify, use `coolify/docker-compose.yml`, set `COMPOSE_PROFILES=security-scan`, and redeploy the API, web and worker services after changing the variables. Confirm `worker-security-scan` appears in the deployed services. [Coolify setup](https://github.com/kodustech/kodus-installer/blob/main/coolify/README.md) covers its Compose resource.
+If `kodus-mcp-manager` or `worker-analytics` is **already enabled**, recreate each one you run with its new image too:
+
+```bash
+docker compose up -d --no-deps --pull always --force-recreate kodus-mcp-manager
+docker compose --profile analytics up -d --no-deps --pull always --force-recreate worker-analytics
+```
+
+`--no-deps` prevents Compose from starting bundled PostgreSQL, MongoDB or RabbitMQ when your installation uses external services. The scan worker has `mem_limit: 4g`; ensure the host has enough memory for it **and** the review worker. In Coolify, use `coolify/docker-compose.yml`, set `COMPOSE_PROFILES=security-scan`, and redeploy the API, web, review worker, webhooks and any already enabled optional services after changing the variables. Confirm `worker-security-scan` appears in the deployed services. [Coolify setup](https://github.com/kodustech/kodus-installer/blob/main/coolify/README.md) covers its Compose resource.
 
 ## Helm
 
