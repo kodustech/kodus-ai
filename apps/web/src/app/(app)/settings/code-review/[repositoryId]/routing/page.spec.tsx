@@ -147,7 +147,6 @@ jest.mock("src/app/(app)/settings/_components/context", () => ({
         hasConnectedProvider: mockStatus.byok.configured,
         providerStatusError: mockProviderError,
         isCheckingProvider: mockProviderChecking,
-        byokModels: [],
     }),
 }));
 jest.mock("@components/runtime/repository-runtime-settings", () => ({

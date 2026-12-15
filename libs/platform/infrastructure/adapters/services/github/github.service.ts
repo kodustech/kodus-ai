@@ -17,6 +17,7 @@ import type {
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/approvalTeamMembership.type';
 import {
     BadRequestException,
+    ConflictException,
     Inject,
     Injectable,
     InternalServerErrorException,
@@ -602,6 +603,11 @@ export class GithubService
                 platform: PlatformType.GITHUB,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
+            }
             if (!integration) {
                 return;
             }
@@ -638,6 +644,9 @@ export class GithubService
                     integration?.uuid,
                     params.organizationAndTeamData,
                     params.type,
+                    ...(params.expectedRepositories
+                        ? [params.expectedRepositories]
+                        : []),
                 );
 
             if (params.configKey === IntegrationConfigKey.REPOSITORIES) {
@@ -680,6 +689,7 @@ export class GithubService
                 });
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException(err);
         }
     }
