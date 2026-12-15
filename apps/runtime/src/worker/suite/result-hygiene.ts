@@ -29,11 +29,16 @@ export function cleanSpecResult(r: SpecResult, canaries: readonly Canary[]): Cle
         return redactCanaries(redactPatterns(text).text, list);
     };
     const kept = keptTests(r.tests);
-    const tests: TestResult[] = kept.map((t) => ({
-        title: clean(t.title).slice(0, MAX_TITLE_CHARS),
-        status: t.status,
-        attempts: t.attempts.slice(-MAX_ATTEMPTS_PER_TEST).map((a) => ({ status: a.status, ms: a.ms, ...(a.error !== undefined ? { error: clean(a.error) } : {}) })),
-    }));
+    const tests: TestResult[] = kept.map((t) => {
+        const title = clean(t.title).slice(0, MAX_TITLE_CHARS);
+        const lostEvidence = t.quarantineIneligible || title !== t.title || t.attempts.length > MAX_ATTEMPTS_PER_TEST;
+        return {
+            title,
+            ...(lostEvidence ? { quarantineIneligible: true as const } : {}),
+            status: t.status,
+            attempts: t.attempts.slice(-MAX_ATTEMPTS_PER_TEST).map((a) => ({ status: a.status, ms: a.ms, ...(a.error !== undefined ? { error: clean(a.error) } : {}) })),
+        };
+    });
     const result: SpecResult = {
         spec: r.spec,
         status: r.status,

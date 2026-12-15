@@ -1,4 +1,4 @@
-import { fullyQuarantined, quarantineSignature } from '@libs/runtime/suite/quarantine';
+import { byTestTitle, eligibleTitle, fullyQuarantined, MOCHA_HOOK_TITLE as HOOK_TITLE, quarantineSignature } from '@libs/runtime/suite/quarantine';
 import { createHash } from 'crypto';
 import type { PgSuiteQuarantine } from './pg-suite-quarantine';
 import { SUITE_ARTIFACT_BUDGET_BYTES } from '@libs/runtime/contracts/evidence';
@@ -255,7 +255,7 @@ export interface SuiteEngineDeps {
      */
     quarantine?: Pick<
         PgSuiteQuarantine,
-        'observeTest' | 'quarantinedTests' | 'registerSpecs'
+        'observeTest' | 'observeMain' | 'quarantinedTests' | 'registerSpecs'
     >;
     mainResults?: Pick<PgSuiteMainResults, 'record' | 'at' | 'history'>;
     /** Where a baseline's coverage map is kept; absent: none is kept. */
@@ -588,9 +588,6 @@ interface RunCtx {
 /** The test's last failed attempt as a signature: what makes two failures "the same". */
 const signatureOf = (t: TestResult) => errorSignature([...t.attempts].reverse().find((a) => a.status === 'failed')?.error);
 
-/** A Mocha hook's report title (`… "before each" hook for "…"`, `"after all" hook: name for "…"`): the runner names a hook only when it fails. */
-const HOOK_TITLE = /"(?:before|after) (?:each|all)" hook/;
-
 export function testRerun(title: string, tests: readonly TestResult[]): Rerun {
     const matches = tests.filter((t) => t.title === title);
     if (!matches.length) {
@@ -604,7 +601,7 @@ export function testRerun(title: string, tests: readonly TestResult[]): Rerun {
     if (test.status === 'passed') return { result: 'passed' };
     return {
         result: 'failed', errorSignature: signatureOf(test), timedOut: false,
-        ...(!quarantineSignature(test.attempts) ? { quarantineMismatch: true } : {}),
+        ...(test.quarantineIneligible || !quarantineSignature(test.attempts) ? { quarantineMismatch: true } : {}),
     };
 }
 
@@ -2010,7 +2007,7 @@ export class SuiteEngine {
         if (!this.failsFast(ctx, col) || ctx.stop.signal.aborted) return;
         // The ratio stop counts only evidence against the PR: it needs a main baseline, and a spec red on main is not the PR's.
         const found = ctx.baselineLookup?.baseline;
-        const ratio = ctx.inputs.config.failFast !== false && found ? { failingOnMain: new Set([...Object.entries(found.specs).filter(([, r]) => r.status === 'failed').map(([spec]) => spec), ...(ctx.quarantined?.keys() ?? [])]) } : undefined;
+        const ratio = ctx.inputs.config.failFast !== false && found ? { failingOnMain: new Set(Object.entries(found.specs).filter(([, r]) => r.status === 'failed').map(([spec]) => spec)) } : undefined;
         const decision = failFast({ allSpecs: ctx.inputs.specs.map((s) => s.path), finished: ctx.finished, ...(ratio ? { ratio } : {}) });
         if (!decision.stop) return;
         if (decision.cause === 'environment_down') {
@@ -2107,10 +2104,11 @@ export class SuiteEngine {
             const failed = singleFailure(entry.result.tests);
             if (failed?.title === known.title && quarantineSignature(failed.attempts) === known.signature) confirmedOnMain.add(entry.spec);
         }
-        const quarantined = new Set(firstPass.filter((entry) =>
+        // A spec counts toward mass failure unless every failed assertion matches.
+        const fullyQuarantinedSpecs = new Set(firstPass.filter((entry) =>
             entry.status === 'failed' && !this.hasActiveFailure(ctx, [entry]),
         ).map((entry) => entry.spec));
-        const plan = planReruns({ specsRun: ran, failures, confirmedOnMain, quarantined, ...(failingOnMain ? { failingOnMain } : {}), ...(mainSignatures ? { mainSignatures } : {}) });
+        const plan = planReruns({ specsRun: ran, failures, confirmedOnMain, fullyQuarantinedSpecs, ...(failingOnMain ? { failingOnMain } : {}), ...(mainSignatures ? { mainSignatures } : {}) });
         return { failures, plan, usableBaseline };
     }
 
@@ -2403,38 +2401,26 @@ export class SuiteEngine {
     private async recordMain(ctx: RunCtx, source: 'baseline' | 'rerun', mainSha: string, results: readonly SpecResult[], planned: readonly string[], retried: ReadonlySet<string> = new Set()): Promise<void> {
         const store = this.d.mainResults;
         if (this.d.quarantine) {
-            const bySpec = new Map(results.map(r => [r.spec,r]));
-            for (const spec of planned) {
-                const known = ctx.quarantined?.get(spec) ?? [];
-                for (const test of known) {
-                    const result = bySpec.get(spec);
-                    const cleanFullSpec =
-                        !retried.has(spec) &&
-                        !!result &&
+            const bySpec = new Map(results.map((result) => [result.spec, result]));
+            const observations = [];
+            for (const spec of new Set(planned)) {
+                const known = ctx.quarantined?.get(spec);
+                if (!known?.length) continue;
+                const result = bySpec.get(spec);
+                const tests = Map.groupBy(result?.tests ?? [], (test) => test.title);
+                for (const { title } of known) {
+                    const matches = tests.get(title);
+                    const clean = !retried.has(spec) && !!result &&
                         (result.status === 'passed' || result.status === 'failed') &&
-                        result.tests.filter((t) => t.title === test.title).length === 1 &&
-                        result.tests.some(
-                            (t) =>
-                                t.title === test.title &&
-                                t.status === 'passed' &&
-                                t.attempts.length > 0 && t.attempts.every((a) => a.status === 'passed'),
-                        );
-                    await this.d.quarantine.observeTest(
-                        ctx.req,
-                        spec,
-                        test.title,
-                        `main:${ctx.req.suiteRunId}`,
-                        {
-                            kind: 'main',
-                            sha: mainSha,
-                            currentSha: null,
-                            runId: ctx.req.suiteRunId,
-                            observedAt: Date.parse(ctx.req.requestedAt),
-                            cleanFullSpec,
-                        },
-                    );
+                        matches?.length === 1 && !matches[0].quarantineIneligible &&
+                        matches[0].status === 'passed' && matches[0].attempts.length > 0 &&
+                        matches[0].attempts.every((a) => a.status === 'passed');
+                    observations.push({ spec, title, clean });
                 }
             }
+            await this.d.quarantine.observeMain(ctx.req, {
+                runId: ctx.req.suiteRunId, sha: mainSha, observedAt: Date.parse(ctx.req.requestedAt),
+            }, observations);
         }
         const rows = results.filter((r) => r.status === 'passed' || r.status === 'failed').map((r) => ({ spec: r.spec, status: r.status as 'passed' | 'failed', ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests.map((t) => ({ title: t.title, status: t.status, ...(t.status === 'failed' ? { errorSignature: signatureOf(t) } : {}) })) }));
         if (!store || rows.length === 0) return;
@@ -2476,7 +2462,7 @@ export class SuiteEngine {
             for (const entry of firstPass) {
                 for (const test of entry.result?.tests ?? []) {
                     const key = testKey(entry.spec, test.title);
-                    observed.set(key, observed.has(key) || test.status !== 'failed' ? undefined : quarantineSignature(test.attempts));
+                    observed.set(key, observed.has(key) || test.quarantineIneligible || !eligibleTitle(test.title) || test.status !== 'failed' ? undefined : quarantineSignature(test.attempts));
                 }
             }
             classification = {
@@ -2534,13 +2520,15 @@ export class SuiteEngine {
             quarantineDecisions = firstPass.flatMap((result) => {
                 const known = ctx.quarantined?.get(result.spec);
                 if (!known?.length) return [];
-                const suppressedTitles = (classified.get(result.spec) ?? [])
-                    .filter((test) =>
-                        known.some((k) =>
-                            suppressibleAssertion(test, result.status, k),
-                        ),
-                    )
-                    .map((test) => test.title);
+                const indexed = byTestTitle(known);
+                const suppressed: Array<{ title: string; signature: string }> = [];
+                const newTitles: string[] = [];
+                for (const test of classified.get(result.spec) ?? []) {
+                    const match = indexed.get(test.title);
+                    if (match && suppressibleAssertion(test, result.status, match))
+                        suppressed.push({ title: test.title, signature: match.signature });
+                    else if (test.title && test.class !== 'infra') newTitles.push(test.title);
+                }
                 return [
                     {
                         spec: result.spec,
@@ -2549,16 +2537,9 @@ export class SuiteEngine {
                         executed: ['passed', 'failed', 'skipped'].includes(
                             result.status,
                         ),
-                        suppressedTitles,
-                        newTitles: (classified.get(result.spec) ?? [])
-                            .filter((t) => t.title && t.class !== 'infra' && !suppressedTitles.includes(t.title))
-                            .map((t) => t.title),
-                        suppressed: (classified.get(result.spec) ?? [])
-                            .filter((t) => suppressedTitles.includes(t.title))
-                            .map((t) => ({
-                                title: t.title,
-                                signature: t.prSignature!,
-                            })),
+                        suppressedTitles: suppressed.map((test) => test.title),
+                        newTitles,
+                        suppressed,
                     },
                 ];
             });

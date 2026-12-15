@@ -1,3 +1,4 @@
+import { eligibleTitle } from '@libs/runtime/suite/quarantine';
 import type { Pool, PoolClient } from 'pg';
 import {
     transitionQuarantine,
@@ -170,14 +171,78 @@ export class PgSuiteQuarantine {
         return result;
     }
 
+    /** One transaction per main run, with the same row locks and event keys as manual changes. */
+    async observeMain(
+        s: Repository,
+        run: { runId: string; sha: string; observedAt: number },
+        observations: { spec: string; title: string; clean: boolean }[],
+    ) {
+        if (!observations.length) return;
+        await this.transaction(async (db) => {
+            const scope = [...env(s), s.repositoryId];
+            const current = await db.query(
+                `SELECT CASE WHEN repository_id=$3 THEN record->>'sha'
+                 ELSE (SELECT r->>'sha' FROM jsonb_array_elements(record->'workspace') r
+                       WHERE r->>'repositoryId'=$3 LIMIT 1) END AS sha
+                 FROM runtime.runtime_environment_setups WHERE ${scoped} FOR SHARE`,
+                scope,
+            );
+            if (current.rows[0]?.sha !== run.sha) return;
+            const key = 'main:' + run.runId;
+            const { rows } = await db.query(
+                `SELECT q.*, o.clean, coalesce(p.recovery_target, 3) AS target
+                 FROM runtime.runtime_suite_test_quarantine q
+                 JOIN jsonb_to_recordset($4::jsonb) AS o(spec text,title text,clean boolean) USING (spec,title)
+                 LEFT JOIN runtime.runtime_suite_quarantine_policy p USING (organization_id,environment_id)
+                 WHERE q.organization_id=$1 AND q.environment_id=$2 AND q.repository_id=$3
+                   AND q.state='quarantined'
+                 ORDER BY q.spec,q.title FOR UPDATE OF q`,
+                [...scope, JSON.stringify(observations)],
+            );
+            const changes = rows.flatMap((row) => {
+                const evidence = { ...run, kind: 'main' as const, currentSha: run.sha, cleanFullSpec: row.clean };
+                const next = transitionQuarantine({
+                    state: row.state, policy: row.policy, signature: row.signature,
+                    version: Number(row.version), reason: row.reason, greenStreak: row.green_streak,
+                    verificationSha: row.verification_sha, changedAt: row.changed_at.getTime(),
+                }, evidence, { ...DEFAULT_QUARANTINE_POLICY, recoveryTarget: row.target });
+                return next ? [{ spec: row.spec, title: row.title, state: next.state, reason: next.reason,
+                    signature: next.signature, streak: next.greenStreak, verification: next.verificationSha, evidence }] : [];
+            });
+            if (!changes.length) return;
+            await db.query(
+                `WITH changes AS (
+                    SELECT * FROM jsonb_to_recordset($4::jsonb) AS c(spec text,title text,state text,
+                        reason text,signature text,streak int,verification text,evidence jsonb)
+                 ), recorded AS (
+                    INSERT INTO runtime.runtime_suite_test_quarantine_events
+                        (organization_id,environment_id,repository_id,spec,title,event_key,actor,reason,
+                         from_state,to_state,suite_run_id,sha,evidence)
+                    SELECT $1,$2,$3,spec,title,$5,'runtime',reason,'quarantined',state,$6,$7,evidence FROM changes
+                    ON CONFLICT DO NOTHING RETURNING spec,title
+                 )
+                 UPDATE runtime.runtime_suite_test_quarantine q
+                 SET state=c.state,signature=c.signature,reason=c.reason,version=q.version+1,
+                     green_streak=c.streak,verification_sha=c.verification,changed_at=$8
+                 FROM changes c JOIN recorded USING (spec,title)
+                 WHERE q.organization_id=$1 AND q.environment_id=$2 AND q.repository_id=$3
+                   AND q.spec=c.spec AND q.title=c.title`,
+                [...scope, JSON.stringify(changes), key, run.runId, run.sha, new Date(run.observedAt)],
+            );
+        });
+    }
+
     async observeTest(
         s: Repository & { prNumber?: number },
         spec: string,
         title: string,
         key: string,
-        observation: QuarantineObservation,
+        observation: Exclude<QuarantineObservation, { kind: 'main' }>,
     ) {
-        if (!title || title !== title.trim() || title.length > 500 || title.includes('\0')) return;
+        if (!eligibleTitle(title) && !(observation.kind === 'manual' && observation.state === 'active')) {
+            if (observation.kind === 'manual') throw new Error('Known failure signature required');
+            return;
+        }
         if (
             observation.kind === 'manual' &&
             observation.state === 'quarantined' &&
@@ -232,15 +297,6 @@ export class PgSuiteQuarantine {
                 if (latest.rows.length && latest.rows[0].pr_sha !== o.sha)
                     return;
                 o = { ...o, currentSha: latest.rows[0]?.pr_sha ?? null };
-            } else if (o.kind === 'main') {
-                const current = await db.query(
-                    `SELECT CASE WHEN repository_id=$3 THEN record->>'sha'
-                    ELSE (SELECT r->>'sha' FROM jsonb_array_elements(record->'workspace') r
-                    WHERE r->>'repositoryId'=$3 LIMIT 1) END AS sha
-                    FROM runtime.runtime_environment_setups WHERE ${scoped} FOR SHARE`,
-                    [...env(s), s.repositoryId],
-                );
-                o = { ...o, currentSha: current.rows[0]?.sha ?? null };
             }
             const p =
                 (

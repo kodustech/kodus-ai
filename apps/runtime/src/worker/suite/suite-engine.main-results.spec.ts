@@ -174,7 +174,7 @@ describe('diagnosing a quarantined failure from exact main evidence', () => {
             quarantine: {
                 registerSpecs: async () => {},
                 observeTest: async () => {},
-                quarantinedTests: async () =>
+                observeMain: async () => {}, quarantinedTests: async () =>
                     new Map([
                         [
                             spec,

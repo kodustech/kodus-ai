@@ -1,7 +1,7 @@
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 import { type RuntimeSuitePublishRequested, suitePublishKey } from '@libs/runtime/run';
 import { buildSuiteReport, type SuiteReport, suiteConclusionOf } from '@libs/runtime/suite';
-import { quarantineSignature } from '@libs/runtime/suite/quarantine';
+import { fullyQuarantined } from '@libs/runtime/suite/quarantine';
 
 import type { PgSuiteRuns } from './pg-suite-runs';
 import type { SuiteServiceResult } from './suite-service';
@@ -72,34 +72,7 @@ export class SuitePublisher {
             if (!pending.delete(r.spec) || !['passed', 'failed', 'skipped'].includes(r.status) || !r.tests.length) return false;
             const hasFailure = r.tests.some(t => typeof t === 'object' && t !== null && 'status' in t && t.status === 'failed');
             if (hasFailure !== (r.status === 'failed')) return false;
-            failed ||=
-                hasFailure &&
-                r.tests.some((t) => {
-                    if (
-                        typeof t !== 'object' ||
-                        t === null ||
-                        !('status' in t) ||
-                        t.status !== 'failed' ||
-                        !('title' in t)
-                    )
-                        return false;
-                    const attempts =
-                        'attempts' in t && Array.isArray(t.attempts)
-                            ? t.attempts
-                            : [];
-                    const signature = quarantineSignature(attempts);
-                    return (
-                        !signature ||
-                        r.tests.filter((x) => typeof x === 'object' && x !== null && 'title' in x && x.title === t.title).length !== 1 ||
-                        !quarantined
-                            .get(r.spec)
-                            ?.some(
-                                (k) =>
-                                    k.title === t.title &&
-                                    k.signature === signature,
-                            )
-                    );
-                });
+            failed ||= hasFailure && !fullyQuarantined(r.tests, quarantined.get(r.spec));
         }
         if (!failed) return false;
         const report = buildSuiteReport({

@@ -208,13 +208,10 @@ describe('test and signature scoped quarantine', () => {
             ).toBe('failed');
     });
     it('does not interpret a legacy spec quarantine as a test exception', () => {
-        expect(
-            suiteVerdictOf(
-                input([red('coupon', 'AssertionError: coupon expired')], {
-                    firstPass,
-                    gate: 'strict',
-                }),
-            ).state,
-        ).toBe('failed');
+        const legacy = {
+            ...input([red('coupon', 'AssertionError: coupon expired')], { firstPass, gate: 'strict' }),
+            quarantinedSpecs: new Set(['checkout.cy.ts']),
+        };
+        expect(suiteVerdictOf(legacy).state).toBe('failed');
     });
 });

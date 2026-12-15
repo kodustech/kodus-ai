@@ -13,8 +13,12 @@ jest.mock("@services/runtime/api", () => ({
 
 it("shows a quarantined test and requests its release", async () => {
     const request = suiteCatalogRequest as jest.Mock;
+    let released = false;
     request.mockImplementation(async (_id, path, method) => {
-        if (method === "POST") return { state: "requested" };
+        if (method === "POST" && path === "tests/quarantine") {
+            released = true;
+            return { state: "requested" };
+        }
         if (path === "quarantine-policy")
             return {
                 autoEntry: true,
@@ -44,7 +48,7 @@ it("shows a quarantined test and requests its release", async () => {
                     {
                         repositoryId: "repo",
                         spec: "checkout.spec.ts",
-                        state: "quarantined",
+                        state: released ? "active" : "quarantined",
                         version: 4,
                         reason: "unstable",
                         greenStreak: 2,
@@ -53,8 +57,8 @@ it("shows a quarantined test and requests its release", async () => {
                         tests: [
                             {
                                 title: "coupon",
-                                state: "quarantined",
-                                signature: "known",
+                                state: released ? "active" : "quarantined",
+                                signature: released ? null : "known",
                                 policy: "automatic",
                                 reason: "unstable",
                                 version: 4,
@@ -78,7 +82,7 @@ it("shows a quarantined test and requests its release", async () => {
         };
     });
 
-    render(
+    const view = render(
         <QueryClientProvider client={new QueryClient()}>
             <ProofFlows id="env-1" manage />
         </QueryClientProvider>,
@@ -110,6 +114,15 @@ it("shows a quarantined test and requests its release", async () => {
             }),
         ),
     );
+    view.unmount();
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <ProofFlows id="env-1" manage />
+        </QueryClientProvider>,
+    );
+    expect(await screen.findByText("0 tests quarantined")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Manage tests" }));
+    expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
 });
 
 it("requests repository discovery for the selected environment", async () => {
@@ -200,6 +213,7 @@ it("filters specs when clicking a flow pill", async () => {
     );
 
     expect(await screen.findByText("cart.spec.ts")).toBeInTheDocument();
+    expect(screen.getAllByText("Quarantine data unavailable")).toHaveLength(2);
     expect(screen.getByText("auth.spec.ts")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Cart/ }));

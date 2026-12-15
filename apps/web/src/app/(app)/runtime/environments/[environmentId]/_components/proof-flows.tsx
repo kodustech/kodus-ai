@@ -256,20 +256,14 @@ function SpecRow({
                 </TableCell>
                 <TableCell className="py-2.5">
                     <div className="flex flex-wrap items-center gap-2">
-                        <StatusChip
-                            tone={
-                                isQuarantined ||
-                                spec.tests?.some(
-                                    (t) => t.state === "quarantined",
-                                )
-                                    ? "warning"
-                                    : "success"
-                            }>
-                            {spec.tests?.filter(
-                                (t) => t.state === "quarantined",
-                            ).length ?? 0}{" "}
-                            tests quarantined
-                        </StatusChip>
+                        {spec.tests ? (
+                            <StatusChip tone={isQuarantined ? "warning" : "success"}>
+                                {spec.tests.filter((test) => test.state === "quarantined").length}{" "}
+                                tests quarantined
+                            </StatusChip>
+                        ) : (
+                            <span>Quarantine data unavailable</span>
+                        )}
                         {isQuarantined && (
                             <span className="text-text-secondary text-xs tabular-nums">
                                 {spec.greenStreak} / {spec.recoveryTarget} on main

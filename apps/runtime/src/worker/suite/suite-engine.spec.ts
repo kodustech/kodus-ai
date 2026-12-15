@@ -791,7 +791,7 @@ it('records flaky observations against the PR head when testing the merge', asyn
         quarantine: {
             registerSpecs: async () => {},
             observeTest,
-            quarantinedTests: async () => new Map(),
+            observeMain: async () => {}, quarantinedTests: async () => new Map(),
         },
     });
     const cmd = request({ mergeSha: 'c'.repeat(40) });
@@ -805,7 +805,7 @@ it('records flaky observations against the PR head when testing the merge', asyn
     );
 });
 
-it('runs the active specs after quarantined reds and persists the effective verdict', async () => {
+it.each([true, false])('applies fail fast to the actual errors in a quarantined spec (matching: %s)', async (matching) => {
     const paths = Array.from(
         { length: 12 },
         (_, i) => String(i).padStart(2, '0') + '.cy.ts',
@@ -833,7 +833,7 @@ it('runs the active specs after quarantined reds and persists the effective verd
             [
                 {
                     title: spec + ' works',
-                    signature: 'AssertionError: cart empty',
+                    signature: matching ? 'AssertionError: cart empty' : 'different failure',
                     version: 1,
                     reason: 'manual',
                 },
@@ -850,10 +850,15 @@ it('runs the active specs after quarantined reds and persists the effective verd
         quarantine: {
             registerSpecs: async () => {},
             observeTest: async () => {},
-            quarantinedTests: async () => quarantined,
+            observeMain: async () => {}, quarantinedTests: async () => quarantined,
         },
     });
     const out = await engine.run(request(), w.inputs(paths, {}));
+    if (!matching) {
+        expect(out.firstPass.some((entry) => entry.status === 'not_run')).toBe(true);
+        expect(out.state).toBe('failed');
+        return;
+    }
     expect(out.firstPass.filter((r) => r.status === 'passed')).toHaveLength(8);
     expect(out.state).toBe('passed');
     const run = await w.runs.get(ORG,'sr-1');
@@ -929,7 +934,7 @@ it.each([
     }]]]);
     const engine = new SuiteEngine({
         env: w.cell, runs: w.runs, stats: w.stats, demand: w.demand, clock: w.clock, baselines: w.baselines,
-        quarantine: { registerSpecs: async () => {}, observeTest: async () => {}, quarantinedTests: async () => known },
+        quarantine: { registerSpecs: async () => {}, observeTest: async () => {}, observeMain: async () => {}, quarantinedTests: async () => known },
     });
     const out = await engine.run(request(), w.inputs(paths, {}));
     expect(out.state).toBe(state);
@@ -946,7 +951,7 @@ it('diagnoses an active regression when known failures would otherwise trigger m
     }]]]);
     const engine = new SuiteEngine({
         env: w.cell, runs: w.runs, stats: w.stats, demand: w.demand, clock: w.clock, baselines: w.baselines,
-        quarantine: { registerSpecs: async () => {}, observeTest: async () => {}, quarantinedTests: async () => known },
+        quarantine: { registerSpecs: async () => {}, observeTest: async () => {}, observeMain: async () => {}, quarantinedTests: async () => known },
     });
     const out = await engine.run(request(), w.inputs(paths, {}));
     expect(out.classification?.massFailure).toBe(false);

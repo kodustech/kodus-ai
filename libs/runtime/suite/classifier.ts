@@ -101,8 +101,8 @@ export interface RerunPlan {
  * `failingOnMain`: the specs a usable baseline records as failed on main. They are main's failures, not this PR's, so
  * they do not count toward a mass failure (they are still re-run and classified, pre_existing by the baseline).
  */
-export function planReruns(i: { specsRun: number; failures: readonly SuiteFailure[]; budget?: number; quarantined?: ReadonlySet<string>; confirmedOnMain?: ReadonlySet<string>; failingOnMain?: ReadonlySet<string>; mainSignatures?: Readonly<Record<string, string>> }): RerunPlan {
-    const failedSpecs = new Set(i.failures.map((f) => f.spec).filter((s) => !i.failingOnMain?.has(s) && !i.quarantined?.has(s)));
+export function planReruns(i: { specsRun: number; failures: readonly SuiteFailure[]; budget?: number; fullyQuarantinedSpecs?: ReadonlySet<string>; confirmedOnMain?: ReadonlySet<string>; failingOnMain?: ReadonlySet<string>; mainSignatures?: Readonly<Record<string, string>> }): RerunPlan {
+    const failedSpecs = new Set(i.failures.map((f) => f.spec).filter((s) => !i.failingOnMain?.has(s) && !i.fullyQuarantinedSpecs?.has(s)));
     if (i.specsRun > 0 && failedSpecs.size / i.specsRun > MASS_FAILURE_RATIO) {
         return { massFailure: true, rerunSpecs: [], overBudgetSpecs: [], infraRetrySpecs: [] };
     }
@@ -118,7 +118,7 @@ export function planReruns(i: { specsRun: number; failures: readonly SuiteFailur
     const red = new Set(failed.filter((spec) => i.confirmedOnMain?.has(spec) || redOnMain(spec, bySpec.get(spec)!, i.failingOnMain, i.mainSignatures)));
     const wanted = failed.filter((spec) => !red.has(spec));
     // Reserve retry capacity for active failures before diagnosing known ones.
-    if (i.quarantined?.size) wanted.sort((a, b) => Number(i.quarantined!.has(a)) - Number(i.quarantined!.has(b)));
+    if (i.fullyQuarantinedSpecs?.size) wanted.sort((a, b) => Number(i.fullyQuarantinedSpecs!.has(a)) - Number(i.fullyQuarantinedSpecs!.has(b)));
     const budget = i.budget ?? RERUN_BUDGET;
     return { massFailure: false, rerunSpecs: wanted.slice(0, budget), overBudgetSpecs: wanted.slice(budget), infraRetrySpecs: [...infra], ...(red.size > 0 ? { redOnMainSpecs: [...red] } : {}) };
 }

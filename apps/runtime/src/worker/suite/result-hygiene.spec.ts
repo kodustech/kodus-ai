@@ -1,3 +1,4 @@
+import { fullyQuarantined } from '@libs/runtime/suite/quarantine';
 import type { SpecResult } from '@libs/runtime/suite';
 
 import type { Canary } from '../canary/canary';
@@ -40,4 +41,16 @@ describe('a spec result from the runner, before anything stores it', () => {
         expect(long.tests[0].title).toHaveLength(MAX_TITLE_CHARS);
         expect(long.tests[0].attempts).toHaveLength(MAX_ATTEMPTS_PER_TEST);
     });
+});
+
+it('does not grant a different test the exception for a matching truncated prefix', () => {
+    const title = 'a'.repeat(MAX_TITLE_CHARS);
+    const clean = (name: string) => cleanSpecResult(result({ tests: [{
+        title: name, status: 'failed', attempts: [{ status: 'failed', ms: 1, error: 'known' }],
+    }] }), []).result.tests;
+    const known = [{ title, signature: 'known' }];
+    expect(fullyQuarantined(clean(title), known)).toBe(true);
+    const other = clean(title + ' another case');
+    expect(other[0].title).toBe(title);
+    expect(fullyQuarantined(JSON.parse(JSON.stringify(other)), known)).toBe(false);
 });

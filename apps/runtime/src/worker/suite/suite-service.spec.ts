@@ -366,7 +366,7 @@ describe('running a suite as a workflow', () => {
             { title: main[0] + ' works', signature: 'new', version: 1, reason: 'flaky' },
         ]]]));
         const service = new SuiteService({ ...w.deps, quarantine: {
-            registerSpecs: async () => {}, observeTest: async () => {}, quarantinedTests: read,
+            registerSpecs: async () => {}, observeTest: async () => {}, observeMain: async () => {}, quarantinedTests: read,
         } });
         let saved: string | undefined;
         const journal = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
@@ -402,7 +402,7 @@ describe('running a suite as a workflow', () => {
         const held = new Map([[main[0], health(main[0])]]);
         const quarantine = {
             registerSpecs: async () => {},
-            quarantinedTests: async () => new Map(held),
+            observeMain: async () => {}, quarantinedTests: async () => new Map(held),
             // Diagnosis can quarantine another spec for future runs. It cannot change this check retroactively.
             observeTest: async () => {
                 if (activeFailure) held.set(main[1], health(main[1]));

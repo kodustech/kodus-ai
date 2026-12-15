@@ -182,3 +182,12 @@ it('requires a failed assertion to exempt a failed spec', () => {
     expect(fullyQuarantined([{ title: 'pay', status: 'passed', attempts: [] }], known)).toBe(false);
     expect(fullyQuarantined([{ title: 'pay', status: 'skipped', attempts: [] }], undefined)).toBe(false);
 });
+
+it('never enrolls or exempts a failed Mocha hook even when it passes on retry', () => {
+    const title = 'checkout "before each" hook for "pay"';
+    const test = { spec: 'checkout', title, class: 'flaky' as const,
+        prSignature: 'known', blocks: false, finding: false, baseDrift: 0 };
+    expect(transitionQuarantine(active, { ...run, kind: 'classification', test })).toBeUndefined();
+    expect(fullyQuarantined([{ title, status: 'failed', attempts: [{ status: 'failed', error: 'known' }] }],
+        [{ title, signature: 'known' }])).toBe(false);
+});

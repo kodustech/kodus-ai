@@ -5,6 +5,7 @@ import {
     Inject,
     Injectable,
 } from '@nestjs/common';
+import { eligibleTitle } from '@libs/runtime/suite/quarantine';
 import { discoverFlowsFromTree } from '@libs/runtime/suite/flow-discovery';
 import { suiteOfRecipeAt } from '../suite-recipe';
 import { randomUUID } from 'node:crypto';
@@ -177,6 +178,8 @@ export class SuiteCatalogUseCases {
         )
             throw new BadRequestException('Invalid catalog change');
         const m = parsed.data;
+        if (m.kind === 'toggleTest' && m.state === 'quarantined' && !eligibleTitle(m.title))
+            throw new BadRequestException('Quarantine requires a test title, not a hook');
         const repositories =
             m.kind === 'members'
                 ? m.specs.map((s) => s.repositoryId)

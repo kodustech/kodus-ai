@@ -155,6 +155,16 @@ const database = isolatedDatabase(
                 { eventKey: 'manual:retry', title: null, actor: 'owner', reason: 'flaky' },
             ],
         });
+        await handler.handle({
+            ...command, requestId: randomUUID(),
+            mutation: { kind: 'toggleTest', title: 'coupon', state: 'active',
+                repositoryId: 'repo', spec: 'checkout', expectedVersion: 1, reason: 'Manual release' },
+        });
+        const reloaded = new PgSuiteFlowsStore(db);
+        expect(await reloaded.specs('org', 'env', 10, 0)).toMatchObject({
+            items: [{ state: 'active', tests: [{ title: 'coupon', state: 'active', signature: null, version: 2 }] }],
+        });
+        expect(await reloaded.summary('org', 'env')).toMatchObject({ quarantinedCount: 0 });
         await pool.query(
             `INSERT INTO runtime.runtime_suite_runs (suite_run_id,organization_id,environment_id,repository_id,mode,state,main_sha,requested_at) VALUES ('run','org','env','repo','ci','passed','head',now())`,
         );

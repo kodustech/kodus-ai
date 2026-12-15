@@ -1,4 +1,3 @@
-import type { TestResult } from './types';
 import type { ClassifiedTest } from './classifier';
 import { errorSignature } from './error-signature';
 
@@ -15,25 +14,38 @@ export function quarantineSignature(attempts: readonly unknown[]): string | unde
     return signature;
 }
 
-/** A failed spec without a failed assertion has no evidence for an exception. */
-export function fullyQuarantined(
-    tests: readonly TestResult[],
-    known: readonly QuarantinedTest[] | undefined,
-): boolean {
+export const MOCHA_HOOK_TITLE = /"(?:before|after) (?:each|all)" hook/;
+
+export function eligibleTitle(title: string): boolean {
+    return !!title && title === title.trim() && title.length <= 500 &&
+        !title.includes('\0') && !MOCHA_HOOK_TITLE.test(title);
+}
+
+type KnownFailure = Pick<QuarantinedTest, 'title' | 'signature'>;
+
+export function byTestTitle<T extends KnownFailure>(tests: readonly T[]): Map<string, T> {
+    return new Map(tests.map((test) => [test.title, test]));
+}
+
+/** Accept stored JSON as well as live results. A failed spec needs at least one matching failure. */
+export function fullyQuarantined(tests: readonly unknown[], known: readonly KnownFailure[] | undefined): boolean {
     if (!known?.length) return false;
-    const failed = tests.filter((test) => test.status === 'failed');
-    if (!failed.length) return false;
-    const titles = new Set<string>();
-    const duplicates = new Set<string>();
-    for (const { title } of tests) {
-        if (titles.has(title)) duplicates.add(title);
-        titles.add(title);
+    const indexed = byTestTitle(known);
+    const seen = new Set<string>();
+    let failed = false;
+    for (const test of tests) {
+        if (!test || typeof test !== 'object' || !('status' in test) ||
+            !('title' in test) || typeof test.title !== 'string') return false;
+        if (seen.has(test.title) && indexed.has(test.title)) return false;
+        seen.add(test.title);
+        if (test.status !== 'failed') continue;
+        failed = true;
+        const signature = indexed.get(test.title)?.signature;
+        if (!eligibleTitle(test.title) || !signature || ('quarantineIneligible' in test && test.quarantineIneligible) ||
+            !('attempts' in test) || !Array.isArray(test.attempts) ||
+            signature !== quarantineSignature(test.attempts)) return false;
     }
-    const signatures = new Map(known.map((test) => [test.title, test.signature]));
-    return failed.every(({ title, attempts }) => {
-        const signature = signatures.get(title);
-        return !!signature && !duplicates.has(title) && signature === quarantineSignature(attempts);
-    });
+    return failed;
 }
 
 export interface QuarantineHealth {
@@ -145,7 +157,7 @@ export function transitionQuarantine(
             o.test.class === 'flaky' &&
             !o.test.quarantineMismatch &&
             !o.test.timedOut &&
-            !!o.test.title &&
+            eligibleTitle(o.test.title) &&
             !!o.test.prSignature
         ) {
             const sameFailure = current.pendingSha === o.sha &&
@@ -191,7 +203,7 @@ export function suppressibleAssertion(
 ): boolean {
     return (
         status === 'failed' &&
-        !!test.title &&
+        eligibleTitle(test.title) &&
         !test.quarantineMismatch &&
         !!known &&
         test.title === known.title &&

@@ -165,6 +165,26 @@ const database = isolatedDatabase(
         expect(saved.rows).toEqual([{ state: 'active', policy: 'automatic', signature: null }]);
     });
 
+    it('batches main observations and counts a replay only once per test', async () => {
+        const repo = { ...scope, environmentId: 'batch' };
+        await pool.query(`INSERT INTO runtime.runtime_environment_setups
+            (organization_id,environment_id,repository_id,setup_key,state,requested_at,updated_at,record)
+            VALUES ('org','batch','repo','batch','ready',now(),now(),'{"sha":"main"}')`);
+        const observations = ['pay','coupon'].map((title) => ({ spec: 'cart', title, clean: title === 'pay' }));
+        for (const { spec, title } of observations) {
+            await store.toggleTest(repo, spec, title, 'manual', {
+                state: 'quarantined', signature: 'known', expectedVersion: 0, actor: 'owner', reason: 'flaky',
+            });
+        }
+        const start = Date.now() + 1000;
+        for (const [i, runId] of ['one', 'one', 'two'].entries()) {
+            await store.observeMain(repo, { runId, sha: 'main', observedAt: start + i }, observations);
+        }
+        expect((await store.quarantinedTests(repo)).get('cart')).toHaveLength(2);
+        await store.observeMain(repo, { runId: 'three', sha: 'main', observedAt: start + 3 }, observations);
+        expect((await store.quarantinedTests(repo)).get('cart')).toMatchObject([{ title: 'coupon', version: 4 }]);
+    });
+
     it('stores test identity, signature, manual policy and audit within the tenant scope', async () => {
         const s = { ...scope, environmentId: 'test-scope' };
         await store.toggleTest(s, 'checkout.cy.ts', 'coupon', 'one', {

@@ -84,6 +84,11 @@ it('queues test-scoped and environment policy updates with the authenticated act
         recoveryTarget: 4,
     });
 });
+it('rejects attempts to quarantine a Mocha hook before enqueueing', async () => {
+    await expect(catalog.change(user, 'env', 'toggleTest', {
+        ...input, title: 'cart "before each" hook for "coupon"', signature: 'known',
+    })).rejects.toMatchObject({ status: 400 });
+});
 it('requires a known signature for a manual test quarantine', async () => {
     await expect(
         catalog.change(user, 'env', 'toggleTest', {
