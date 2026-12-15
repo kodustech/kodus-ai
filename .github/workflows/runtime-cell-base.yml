@@ -65,7 +65,7 @@ jobs:
               id: task
               run: |
                   set -euo pipefail
-                  cfg=$(aws ssm get-parameter --name "/kodus-$STACK_ENV-runtime/cell-base/run" --query Parameter.Value --output text)
+                  cfg=$(aws ssm get-parameter --name "/$STACK_ENV/kodus-$STACK_ENV-runtime/cell-base/run" --query Parameter.Value --output text)
                   net=$(jq -c '{awsvpcConfiguration: {subnets: .subnets, securityGroups: .securityGroups, assignPublicIp: "DISABLED"}}' <<<"$cfg")
                   overrides=$(jq -nc --arg c "$(jq -r .container <<<"$cfg")" --arg n "$NAME" '{containerOverrides: [{name: $c, command: [$n]}]}')
                   out=$(aws ecs run-task \
