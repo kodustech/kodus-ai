@@ -4,11 +4,11 @@ vi.mock('../../../services/cockpit.service.js', async (importOriginal) => ({
     ...(await importOriginal<
         typeof import('../../../services/cockpit.service.js')
     >()),
-    cockpitService: { getTab: vi.fn() },
+    cockpitService: { getTab: vi.fn(), getSuggestions: vi.fn() },
 }));
 
 import { cockpitService } from '../../../services/cockpit.service.js';
-import { cockpitTabAction } from '../command.js';
+import { cockpitSuggestionsAction, cockpitTabAction } from '../command.js';
 
 const base = {
     team: { id: 'team-1', name: 'Core' },
@@ -240,5 +240,77 @@ describe('cockpit terminal output', () => {
         expect(output(log)).not.toContain('No pull requests were checked');
         // A non-array payload does not crash or print character by character.
         expect(output(log)).toContain('No code areas mapped');
+    });
+
+    it('prints paginated suggestions in terminal and raw JSON with --json', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const payload = {
+            team: { id: 'team-1', name: 'Core' },
+            range: { startDate: '2026-10-01', endDate: '2026-10-31' },
+            repository: null,
+            filters: { status: 'not_implemented' as const },
+            total: 25,
+            page: 1,
+            pageSize: 20,
+            items: [
+                {
+                    suggestionId: 's-1',
+                    repository: 'acme/api',
+                    repositoryId: 'repo-1',
+                    filePath: 'src/billing.ts',
+                    category: 'security',
+                    severity: 'critical',
+                    implementationStatus: 'not_implemented',
+                    notMeasured: false,
+                    summary: 'Check idempotency key before charging',
+                    existingCode: null,
+                    improvedCode: null,
+                    language: 'ts',
+                    pullRequestId: 'pr-1',
+                    prNumber: 412,
+                    commentId: 88,
+                    createdAt: '2026-10-12T10:00:00Z',
+                    customAgentId: 'a-1',
+                    customAgentName: 'Security reviewer',
+                    singleCommentId: null,
+                },
+            ],
+        };
+        vi.mocked(cockpitService.getSuggestions).mockResolvedValue(payload);
+
+        await cockpitSuggestionsAction({ status: 'not_implemented' });
+
+        const text = output(log);
+        expect(text).toContain('Showing 1-1 of 25 suggestions (page 1/2):');
+        expect(text).toContain(
+            '[critical] not_implemented · acme/api#412 · src/billing.ts (security) · agent: Security reviewer',
+        );
+        expect(text).toContain('Check idempotency key before charging');
+        expect(text).toContain('Next page: --page 2.');
+
+        log.mockClear();
+        await cockpitSuggestionsAction({
+            status: 'not_implemented',
+            json: true,
+        });
+        expect(JSON.parse(output(log))).toEqual(payload);
+    });
+
+    it('prints an empty-state message when no suggestions match', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.mocked(cockpitService.getSuggestions).mockResolvedValue({
+            team: { id: 'team-1', name: 'Core' },
+            range: { startDate: '2026-10-01', endDate: '2026-10-31' },
+            repository: null,
+            filters: {},
+            total: 0,
+            page: 1,
+            pageSize: 20,
+            items: [],
+        });
+
+        await cockpitSuggestionsAction({});
+
+        expect(output(log)).toContain('No suggestions match these filters.');
     });
 });
