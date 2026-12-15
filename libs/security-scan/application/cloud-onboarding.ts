@@ -172,7 +172,7 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
                 {
                     type: identityType + '/federatedIdentityCredentials',
                     apiVersion: '2023-01-31',
-                    name: name + '/kodus',
+                    name: `[concat('${name}', '/kodus')]`,
                     dependsOn: ['[' + identity + ']'],
                     properties: { issuer, subject: id, audiences: [aud] },
                 },
