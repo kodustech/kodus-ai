@@ -31,7 +31,12 @@ import {
     RepositoryTreeSchema,
 } from '@gitbeaker/rest';
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
 import {
@@ -1352,7 +1357,9 @@ export class GitlabService implements Omit<
             });
 
             if (!integration && params.expectedRepositories) {
-                throw new BadRequestException('Git connection no longer available.');
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
             }
             if (!integration) {
                 return;
@@ -1387,6 +1394,7 @@ export class GitlabService implements Omit<
                 }).catch(() => undefined);
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException(err);
         }
     }

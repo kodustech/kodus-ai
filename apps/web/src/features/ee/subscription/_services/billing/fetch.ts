@@ -342,7 +342,6 @@ const readOrganizationLicense = async (params: {
     const organizationId = await getOrganizationId();
     return billingFetch<OrganizationLicense>(`validate-org-license`, {
         method: "GET",
-        ...(params.signal ? { signal: params.signal } : {}),
         params: {
             organizationId,
             teamId: params.teamId,

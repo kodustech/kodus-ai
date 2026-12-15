@@ -15,7 +15,12 @@ import type {
     RepositoryArchiveRequest,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
 import { forgejoConfigsForWebhook } from '@libs/common/utils/webhooks/webhook-source-host';
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { v4 as uuidv4 } from 'uuid';
 import { isAxiosError } from 'axios';
@@ -1385,7 +1390,9 @@ export class ForgejoService implements Omit<
             });
 
             if (!integration && params.expectedRepositories) {
-                throw new BadRequestException('Git connection no longer available.');
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
             }
             if (!integration) {
                 return;
@@ -1414,6 +1421,7 @@ export class ForgejoService implements Omit<
                 });
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException(err);
         }
     }

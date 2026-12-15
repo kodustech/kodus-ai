@@ -311,7 +311,9 @@ export default async function GitSettings() {
                                           ),
                                           platformName: connection.platformName,
                                       }))
-                                    : [{}]
+                                    : gitConnection
+                                      ? [{}]
+                                      : []
                             }
                         />
                     </TabsContent>

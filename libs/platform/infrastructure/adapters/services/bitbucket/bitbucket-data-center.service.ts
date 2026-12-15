@@ -20,7 +20,12 @@ import {
 } from '@libs/common/utils/glob-utils';
 import { createLogger } from '@libs/core/log/logger';
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosInstance } from 'axios';
 import pLimit from 'p-limit';
@@ -3581,7 +3586,9 @@ export class BitbucketDataCenterService implements Omit<
             });
 
             if (!integration && params.expectedRepositories) {
-                throw new BadRequestException('Git connection no longer available.');
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
             }
             if (!integration) return;
 
@@ -3617,6 +3624,7 @@ export class BitbucketDataCenterService implements Omit<
                 });
             }
         } catch (error) {
+            if (error instanceof ConflictException) throw error;
             this.logger.error({
                 message: 'Error creating/updating DC integration config',
                 context: BitbucketDataCenterService.name,

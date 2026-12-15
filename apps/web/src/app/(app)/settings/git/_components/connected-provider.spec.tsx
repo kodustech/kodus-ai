@@ -244,6 +244,25 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         expect(screen.queryByText("service-1")).not.toBeInTheDocument();
     });
 
+    it("goes back from the displayed page after removing the last row", () => {
+        const repos = Array.from({ length: 51 }, (_, i) => makeRepo(i + 1));
+        const view = render(
+            <GitRepositoriesTable platformName="GITHUB" repositories={repos} />,
+        );
+        fireEvent.click(screen.getByText("Next"));
+        fireEvent.click(screen.getByText("Next"));
+        expect(screen.getByText("Page 3 of 3 · 51 rows")).toBeInTheDocument();
+        view.rerender(
+            <GitRepositoriesTable
+                platformName="GITHUB"
+                repositories={repos.slice(0, 50)}
+            />,
+        );
+        expect(screen.getByText("Page 2 of 2 · 50 rows")).toBeInTheDocument();
+        fireEvent.click(screen.getByText("Prev"));
+        expect(screen.getByText("Page 1 of 2 · 50 rows")).toBeInTheDocument();
+    });
+
     it("sorts and searches the entire selection from a later page", () => {
         const repos = Array.from({ length: 5000 }, (_, i) => makeRepo(i + 1));
         render(

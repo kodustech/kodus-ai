@@ -76,3 +76,15 @@ it("loads only the opened tab, at most three connections at once, and reuses the
     expect(fetchMembers).toHaveBeenCalledTimes(4);
     client.clear();
 });
+
+it("keeps filters available without requesting authors when Git is disconnected", () => {
+    jest.mocked(getOrganizationMembers).mockClear();
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <AuthorFilters teamId="t" connections={[]} config={undefined} />
+        </QueryClientProvider>,
+    );
+    expect(screen.getByText("/").textContent).toBe("/");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(getOrganizationMembers).not.toHaveBeenCalled();
+});

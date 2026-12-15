@@ -17,6 +17,7 @@ import type {
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/approvalTeamMembership.type';
 import {
     BadRequestException,
+    ConflictException,
     Inject,
     Injectable,
     InternalServerErrorException,
@@ -603,7 +604,9 @@ export class GithubService
             });
 
             if (!integration && params.expectedRepositories) {
-                throw new BadRequestException('Git connection no longer available.');
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
             }
             if (!integration) {
                 return;
@@ -686,6 +689,7 @@ export class GithubService
                 });
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException(err);
         }
     }

@@ -108,6 +108,18 @@ describe('PR diff deadline', () => {
         expect(result.files.map((file) => file.filename)).toEqual(['live']);
         expect(result.commitsUnavailable).toBe(true);
     });
+    it('marks history unavailable even for an empty live diff', async () => {
+        const { provider, stored, useCase } = setup();
+        provider.getFilesByPullRequestId.mockResolvedValue([]);
+        stored.findByNumberAndRepositoryId.mockRejectedValue(
+            new Error('offline'),
+        );
+        await expect(useCase.execute(params)).resolves.toEqual({
+            files: [],
+            commits: [],
+            commitsUnavailable: true,
+        });
+    });
     it('distinguishes an unavailable diff from a confirmed empty one', async () => {
         const { provider, stored, useCase } = setup();
         stored.findByNumberAndRepositoryId.mockResolvedValue({

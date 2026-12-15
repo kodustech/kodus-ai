@@ -1,4 +1,9 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { isString } from 'class-validator';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -214,7 +219,7 @@ export class IntegrationConfigService implements IIntegrationConfigService {
                         payload,
                     ))
                 ) {
-                    throw new BadRequestException(
+                    throw new ConflictException(
                         'Repository selection changed. Reload and try again.',
                     );
                 }
@@ -279,6 +284,7 @@ export class IntegrationConfigService implements IIntegrationConfigService {
                 );
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException(err);
         }
     }

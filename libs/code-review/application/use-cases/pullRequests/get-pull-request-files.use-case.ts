@@ -164,6 +164,7 @@ export class GetPullRequestFilesUseCase {
                     previous_filename: f.previousName ?? f.previous_filename,
                 })),
             commits,
+            ...(commitsUnavailable && { commitsUnavailable: true }),
         };
     }
 

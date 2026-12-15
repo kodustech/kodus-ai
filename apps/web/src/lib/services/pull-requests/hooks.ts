@@ -491,7 +491,6 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
 
             let failures = 0;
             let retryAfter = 0;
-            class AccessDenied extends Error {}
             await fetchEventSource(PULL_REQUEST_SSE.EXECUTION_EVENTS, {
                 // The /api/proxy route injects the Bearer from the httpOnly
                 // session cookie server-side (and ignores any client-sent
@@ -501,8 +500,6 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
                 openWhenHidden: false,
 
                 async onopen(response) {
-                    if ([401, 403].includes(response.status))
-                        throw new AccessDenied();
                     if (
                         !response.ok ||
                         !response.headers
@@ -517,6 +514,10 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
                             if (Number.isFinite(delay))
                                 retryAfter = Math.max(0, delay);
                         }
+                        // The proxy can race a token refresh. Keep the stream alive
+                        // without repeatedly hitting a denied endpoint.
+                        if ([401, 403].includes(response.status))
+                            retryAfter = Math.max(retryAfter, 60_000);
                         throw new Error("Execution stream unavailable");
                     }
                     failures = 0;
@@ -534,8 +535,7 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
                     }
                 },
 
-                onerror(error) {
-                    if (error instanceof AccessDenied) throw error;
+                onerror() {
                     const backoff = Math.min(
                         60_000,
                         1000 * 2 ** Math.min(failures++, 6),
@@ -548,7 +548,7 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
         };
 
         connect().catch(() => {
-            // Silently handle fatal SSE connection errors (e.g., 401, 500)
+            // Silently handle unexpected fatal SSE errors
         });
 
         return () => {

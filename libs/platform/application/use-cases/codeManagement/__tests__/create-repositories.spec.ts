@@ -250,14 +250,22 @@ describe('CreateRepositoriesUseCase', () => {
             persistedRepoIds[4999],
         ]);
     });
+    it('explains why the only remaining repository cannot be removed', async () => {
+        const { useCase } = build({ persistedRepoIds: [{ id: 'a' }] });
+        await expect(
+            useCase.execute({ organizationId: 'org-1', teamId: 'team-1' }, 'a'),
+        ).rejects.toMatchObject({
+            constructor: ConflictException,
+            message: 'Cannot remove the last repository.',
+        });
+    });
     it.each(
         [
-            [{ id: 'a' }],
             [{ id: 'a' }, { id: 'a' }],
             [{ id: 'b' }, { id: 'c' }],
         ].map((persistedRepoIds) => ({ persistedRepoIds })),
     )(
-        'rejects missing, ambiguous or last repositories: %j',
+        'rejects missing or ambiguous repositories: %j',
         async ({ persistedRepoIds }) => {
             const { useCase, codeManagementService } = build({
                 persistedRepoIds,

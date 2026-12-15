@@ -199,7 +199,13 @@ export const GitRepositoriesTable = ({
                         pagination: { ...pagination, pageIndex },
                         sorting,
                     }}
-                    onPaginationChange={setPagination}
+                    onPaginationChange={(update) =>
+                        setPagination(
+                            typeof update === "function"
+                                ? update({ ...pagination, pageIndex })
+                                : update,
+                        )
+                    }
                     onSortingChange={(next) => {
                         setSorting(next);
                         setPagination(firstPage);

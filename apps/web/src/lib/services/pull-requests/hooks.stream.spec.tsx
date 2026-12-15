@@ -22,7 +22,7 @@ jest.mock("./fetch", () => ({
     PULL_REQUEST_SSE: { EXECUTION_EVENTS: "/stream" },
 }));
 
-it("backs off the Reviews stream, respects rate limits and stops on auth failures", async () => {
+it("backs off the Reviews stream, respects rate limits and retries auth failures slowly", async () => {
     const client = new QueryClient();
     renderHook(() => usePullRequestExecutionSSE(), {
         wrapper: ({ children }: { children: ReactNode }) => (
@@ -50,9 +50,18 @@ it("backs off the Reviews stream, respects rate limits and stops on auth failure
     ).resolves.toBe(12500);
     await onopen!(reply(200, { "content-type": "text/event-stream" }));
     expect(onerror!(new Error())).toBe(1000);
+    for (const status of [401, 403]) {
+        await expect(
+            onopen!(reply(status)).catch((error) => onerror!(error)),
+        ).resolves.toBe(60_000);
+    }
     await expect(
-        onopen!(reply(401)).catch((error) => onerror!(error)),
-    ).rejects.toThrow();
+        onopen!(reply(403, { "retry-after": "120" })).catch((error) =>
+            onerror!(error),
+        ),
+    ).resolves.toBe(120_000);
+    await onopen!(reply(200, { "content-type": "text/event-stream" }));
+    expect(onerror!(new Error())).toBe(1000);
 });
 
 it("isolates a late repository name from the failed fallback lookup", async () => {

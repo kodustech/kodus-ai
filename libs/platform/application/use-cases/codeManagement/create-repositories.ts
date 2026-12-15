@@ -106,10 +106,12 @@ export class CreateRepositoriesUseCase implements IUseCase {
                 const repositories = persisted.filter(
                     (repo) => String(repo.id) !== removeRepositoryId,
                 );
-                if (
-                    !repositories.length ||
-                    repositories.length !== persisted.length - 1
-                ) {
+                if (persisted.length === 1 && !repositories.length) {
+                    throw new ConflictException(
+                        'Cannot remove the last repository.',
+                    );
+                }
+                if (repositories.length !== persisted.length - 1) {
                     throw new ConflictException(
                         'Repository selection changed. Reload and try again.',
                     );

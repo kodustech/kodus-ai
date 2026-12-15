@@ -53,10 +53,18 @@ export function AuthorFilters({
                 }).catch(() => MEMBERS_UNAVAILABLE);
                 return toMemberOptions(result);
             }),
+        enabled: connections.length > 0,
         retry: false,
         staleTime: 60_000,
         refetchOnWindowFocus: false,
     });
+    if (!connections.length)
+        return (
+            <IgnoredUsersCard
+                organizationMembers={[]}
+                autoLicenseAssignmentConfig={config}
+            />
+        );
     if (isPending) return <p role="status">Loading PR authors…</p>;
     return connections.map((connection, index) => (
         <div key={connection.connectionId ?? "default"}>

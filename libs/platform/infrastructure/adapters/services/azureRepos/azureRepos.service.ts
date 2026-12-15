@@ -11,7 +11,12 @@ import {
     is429Error,
     isTransientFetchError,
 } from '@libs/core/infrastructure/http/rate-limit-retry';
-import { BadRequestException, Inject, NotFoundException } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import pLimit from 'p-limit';
 import { v4 } from 'uuid';
@@ -3740,7 +3745,9 @@ export class AzureReposService implements Omit<
             });
 
             if (!integration && params.expectedRepositories) {
-                throw new BadRequestException('Git connection no longer available.');
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
             }
             if (!integration) {
                 return;
@@ -3776,6 +3783,7 @@ export class AzureReposService implements Omit<
                 );
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             this.logger.error({
                 message: 'Error to create or update integration config',
                 context: this.createOrUpdateIntegrationConfig.name,
