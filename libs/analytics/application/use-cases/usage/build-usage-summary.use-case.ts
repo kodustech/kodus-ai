@@ -120,7 +120,7 @@ export class BuildUsageSummaryUseCase {
             // Stable key — payload-shape changes are handled by the shape guard
             // in executeOverview (a cached entry missing the current facet is
             // recomputed), so this no longer needs a hand-bumped version.
-            'usage:overview:serving-rates',
+            'usage:overview:split-rates',
             query.organizationId,
             query.byok ? 'byok' : 'sys',
             query.start.getTime(),
@@ -253,6 +253,9 @@ function mergePricedRows(rows: EnrichedModelUsage[]): EnrichedModelUsage[] {
             cacheRead: (previous.cacheRead ?? 0) + (row.cacheRead ?? 0),
             cacheWrite: (previous.cacheWrite ?? 0) + (row.cacheWrite ?? 0),
             cost: addCost(previous.cost, row.cost),
+            ownKeyCostUsd: previous.kodusCost
+                ? row.cost.total
+                : previous.cost.total,
             kodusRates: previous.kodusRates ?? row.kodusRates,
             kodusCacheSavings:
                 (previous.kodusCacheSavings ??

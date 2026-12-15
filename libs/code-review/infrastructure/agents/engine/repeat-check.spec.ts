@@ -1736,6 +1736,32 @@ describe('checkRepeats', () => {
         expect(result.repeats).toEqual([]);
     });
 
+    it('rechecks a gateway outage before posting a duplicate', async () => {
+        const finding = { label: 'bug', relevantFile: 'src/retry.ts' };
+        runSpy
+            .mockRejectedValueOnce(
+                Object.assign(new Error('503'), {
+                    name: 'KodusRouteUnavailable',
+                }),
+            )
+            .mockResolvedValueOnce({
+                verdicts: [
+                    {
+                        finding: 0,
+                        verdict: 'same_occurrence',
+                        earlierId: 'bug-old',
+                    },
+                ],
+            });
+        const result = await checkRepeats([finding], [bugComment], {
+            organizationId: 'org-1',
+            byokConfig: slot,
+        });
+        expect(runSpy).toHaveBeenCalledTimes(2);
+        expect(result.kept).toEqual([]);
+        expect(result.repeats.map((r) => r.finding)).toEqual([finding]);
+    });
+
     it('does not retry an invalid API key', async () => {
         runSpy.mockRejectedValue(
             Object.assign(new Error('invalid API key'), { status: 401 }),

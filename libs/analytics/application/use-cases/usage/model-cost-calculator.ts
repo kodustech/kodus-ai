@@ -69,6 +69,7 @@ export class ModelCostCalculator {
             totals.set(key, (totals.get(key) ?? 0) + row.kodusCost.total);
         }
 
+        const gateway = new Map(totals);
         for (const [model, agg] of perModel) {
             totals.set(
                 model,
@@ -76,7 +77,11 @@ export class ModelCostCalculator {
                     (await this.costForModel(model, agg, overrides)),
             );
         }
-        return Array.from(totals, ([model, spentUsd]) => ({ model, spentUsd }));
+        return Array.from(totals, ([model, spentUsd]) => ({
+            model,
+            spentUsd,
+            ...(gateway.has(model) && { kodusSpentUsd: gateway.get(model) }),
+        }));
     }
 
     /** Total billed cost across every model in the given usage rows. */

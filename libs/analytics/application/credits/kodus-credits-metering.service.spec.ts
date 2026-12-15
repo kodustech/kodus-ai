@@ -18,6 +18,7 @@ jest.mock('@libs/core/log/logger', () => ({
     }),
 }));
 
+import { kodusModelPricing } from '@libs/llm/providers/kodus/catalog';
 import { KodusCreditsLedgerRepository } from '@libs/analytics/infrastructure/adapters/repositories/kodus-credits-ledger.repository';
 import {
     DEBIT_BATCH_SIZE,
@@ -399,6 +400,7 @@ it('bills the serving quote once from its immutable receipt and never guesses a 
     const previous=process.env.API_KODUS_PROVIDER_MODELS;
     process.env.API_KODUS_PROVIDER_MODELS=model;
     try{
+    expect(kodusModelPricing(model)?.inputPerMillion).toBeGreaterThan(0);
     const usage=span('served',{model,cacheRead:500000});
     const kodusReceipt={selection:model,upstream:'refuseless',model:'deepseek-v4.1-flash-fast',fallback:true,verifiedAt:minutesAgo(11).toISOString(),
         pricing:{inputPerMillion:0.01,cacheReadPerMillion:0.002,outputPerMillion:0.08}};

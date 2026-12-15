@@ -94,9 +94,11 @@ function PriceCell({ tokens, cost }: PriceCellInput) {
 
 function PricingTooltip({
     info,
+    ownKeyCostUsd,
     recorded,
     threshold,
 }: {
+    ownKeyCostUsd?: number;
     recorded: EnrichedModelUsage["kodusRates"];
     info: ModelPricingInfo | undefined;
     threshold: number | undefined;
@@ -114,6 +116,9 @@ function PricingTooltip({
                     </span>
                 </TooltipTrigger>
                 <TooltipContent side="right" className="max-w-sm p-3 text-xs">
+                    {ownKeyCostUsd !== undefined && (
+                        <p>Total includes {formatUsd(ownKeyCostUsd)} on your own key. The rates below apply only to Kodus calls.</p>
+                    )}
                     <p>Kodus rates charged per 1M tokens (USD)</p>
                     {recorded.map((rate) => (
                         <p
@@ -277,6 +282,7 @@ function ModelBlock({
                                 {displayModelName(row.model)}
                             </h3>
                             <PricingTooltip
+                                ownKeyCostUsd={row.ownKeyCostUsd}
                                 recorded={row.kodusRates}
                                 info={pricingInfo}
                                 threshold={inputThreshold}

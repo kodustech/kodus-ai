@@ -94,8 +94,18 @@ describe('ModelCostCalculator', () => {
                 { ...row, kodusCost: cost },
                 { ...row, kodusCost: { ...cost, input: 0.25, total: 0.25 } },
             ]),
-        ).toEqual([{ model: row.model, spentUsd: 0.75 }]);
+        ).toEqual([{ model: row.model, spentUsd: 0.75, kodusSpentUsd: 0.75 }]);
         expect(tokenPricingUseCase.execute).not.toHaveBeenCalled();
+        expect(
+            await calculator.spendByModel([row, { ...row, kodusCost: cost }], {
+                [row.model]: {
+                    input: 1e-5,
+                    output: 0,
+                    cacheRead: 0,
+                    cacheWrite: 0,
+                },
+            }),
+        ).toEqual([{ model: row.model, spentUsd: 10.5, kodusSpentUsd: 0.5 }]);
     });
 
     it('returns zero and never consults pricing for an empty row set', async () => {

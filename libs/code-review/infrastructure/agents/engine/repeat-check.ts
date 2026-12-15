@@ -987,6 +987,7 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
                     const { category } = classifyLLMError(error);
                     if (
                         !isAbortOrHardTimeout(error) &&
+                        category !== LlmErrorCategory.GATEWAY_UNAVAILABLE &&
                         category !== LlmErrorCategory.TRANSIENT &&
                         category !== LlmErrorCategory.RATE_LIMIT
                     ) {

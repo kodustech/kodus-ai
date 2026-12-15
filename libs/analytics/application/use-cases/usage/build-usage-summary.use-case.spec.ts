@@ -88,6 +88,7 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
         expect(report.byModel.map((r) => [r.input, r.cost.total])).toEqual([
             [2000000, 1],
         ]);
+        expect(report.byModel[0].ownKeyCostUsd).toBe(0.75);
         expect(report.totalCost.total).toBe(1);
         expect(report.byModel[0].kodusCacheSavings).toBeCloseTo(0.3, 10);
     });

@@ -119,15 +119,10 @@ export class SpendLimitController {
                 enabled: dto.enabled,
                 monthlyLimitUsd: dto.monthlyLimitUsd,
                 scope: dto.scope,
-                modelPricing:
-                    dto.modelPricing &&
-                    Object.fromEntries(
-                        Object.entries(dto.modelPricing).filter(
-                            ([id]) =>
-                                models.includes(id) ||
-                                !kodus.some((m) => m.model === id),
-                        ),
-                    ),
+                modelPricing: dto.modelPricing,
+                gatewayOnly: kodus
+                    .map((m) => m.model)
+                    .filter((id) => !models.includes(id)),
                 models,
             });
         } catch (error) {

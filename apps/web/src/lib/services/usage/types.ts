@@ -118,6 +118,7 @@ export type PricingSource = "manual" | "catalog" | "missing";
 
 /** Per-model row enriched server-side with cost + pricing source. */
 export interface EnrichedModelUsage extends BaseUsageContract {
+    ownKeyCostUsd?: number;
     cost: CostBreakdown;
     /** Cost per bracket, aligned index-for-index with `byTier`. */
     costByTier?: CostBreakdown[];

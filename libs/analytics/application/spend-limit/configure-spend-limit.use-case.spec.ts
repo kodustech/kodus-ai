@@ -26,6 +26,24 @@ describe('ConfigureSpendLimitUseCase', () => {
         useCase = new ConfigureSpendLimitUseCase(configService as any);
     });
 
+    it.each([{}, { glm: { input: 42 } }])(
+        'preserves the old customer price when glm is gateway-only (%j)',
+        async (modelPricing) => {
+            const glm = { input: 1e-7, output: 0, cacheRead: 0, cacheWrite: 0 };
+            configService.getConfig.mockResolvedValue({
+                modelPricing: { glm, editable: glm },
+            });
+            const config = await useCase.execute({
+                organizationAndTeamData: ORG,
+                enabled: true,
+                monthlyLimitUsd: 50,
+                gatewayOnly: ['glm'],
+                modelPricing: modelPricing as any,
+            });
+            expect(config.modelPricing).toEqual({ glm });
+        },
+    );
+
     it('rejects enabling without a positive monthly limit', async () => {
         await expect(
             useCase.execute({
@@ -88,7 +106,9 @@ describe('ConfigureSpendLimitUseCase', () => {
         configService.getConfig.mockResolvedValue({
             enabled: true,
             monthlyLimitUsd: 500,
-            modelPricing: { old: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } },
+            modelPricing: {
+                old: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+            },
             thresholdsSent: { '2026-06': [50, 75] },
             finalNoticeSent: { '2026-06': true },
         });

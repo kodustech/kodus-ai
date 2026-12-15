@@ -187,6 +187,7 @@ export type ApiPricingSource = 'manual' | 'catalog' | 'missing';
  * consumes for each model row.
  */
 export interface EnrichedModelUsage extends BaseUsageContract {
+    ownKeyCostUsd?: number;
     cost: CostBreakdown;
     /** Cost per bracket, aligned index-for-index with `byTier`. */
     costByTier?: CostBreakdown[];

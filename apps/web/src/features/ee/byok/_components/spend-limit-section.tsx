@@ -180,9 +180,16 @@ export const SpendLimitSection = ({
     // Month-to-date spend keyed by model — annotates the per-model breakdown.
     const spendByModel = useMemo(
         () =>
-            new Map((status?.byModel ?? []).map((s) => [s.model, s.spentUsd])),
+            new Map((status?.byModel ?? []).map((s) => [s.model, s])),
         [status],
     );
+
+    const monthlyCost = (model: ResolvedModelPricing) => {
+        const spend = spendByModel.get(model.model);
+        if (!spend || scope !== "per-model") return undefined;
+        const gateway = spend.kodusSpentUsd ?? 0;
+        return model.kodus ? gateway : spend.spentUsd - gateway;
+    };
 
     // A model is unpriceable only when its current values aren't a valid price
     // AND the catalog can't price it either (so it can't fall back).
@@ -526,11 +533,7 @@ export const SpendLimitSection = ({
                                     prices={
                                         prices[model.model] ?? seedPrices(model)
                                     }
-                                    monthlySpend={
-                                        scope === "per-model"
-                                            ? spendByModel.get(model.model)
-                                            : undefined
-                                    }
+                                    monthlySpend={monthlyCost(model)}
                                     onChange={(field, value) =>
                                         updatePrice(model.model, field, value)
                                     }

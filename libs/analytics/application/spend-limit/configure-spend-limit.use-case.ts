@@ -28,6 +28,7 @@ export interface ConfigureSpendLimitInput {
      * when disabling.
      */
     models?: string[];
+    gatewayOnly?: string[];
 }
 
 /**
@@ -64,13 +65,27 @@ export class ConfigureSpendLimitUseCase {
             input.organizationAndTeamData,
         );
 
+        // Historical customer-key usage still needs its manual price after a
+        // switch to Kodus. A budget edit cannot overwrite that hidden price.
+        const locked = new Set(input.gatewayOnly);
+        const modelPricing =
+            input.modelPricing && locked.size
+                ? Object.fromEntries([
+                      ...Object.entries(input.modelPricing).filter(
+                          ([id]) => !locked.has(id),
+                      ),
+                      ...Object.entries(existing?.modelPricing ?? {}).filter(
+                          ([id]) => locked.has(id),
+                      ),
+                  ])
+                : (input.modelPricing ?? existing?.modelPricing);
         const config: SpendLimitConfig = {
             enabled: input.enabled,
             monthlyLimitUsd: input.monthlyLimitUsd,
             // Readout-only preference — persisted so the UI remembers it; it
             // never changes the alert-only behavior.
             scope: input.scope ?? existing?.scope,
-            modelPricing: input.modelPricing ?? existing?.modelPricing,
+            modelPricing,
             thresholdsSent: existing?.thresholdsSent,
             finalNoticeSent: existing?.finalNoticeSent,
         };
