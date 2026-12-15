@@ -2,7 +2,7 @@ name: "Runtime: cell base image"
 
 # Packs the Kody Runtime cell of this commit (scripts/runtime/dev-agent37/
 # build-cell-base.sh --pack-only: the cell binaries, the installer's cell-host
-# at installer_ref, the builder and browser image contexts), builds
+# at installer_commit, the builder and browser image contexts), builds
 # docker/runtime-cell-base around it (linux/arm64), pushes it to the ECR
 # repository of kodus-infra stacks/aws/runtime-control-plane
 # (kodus-runtime/cell-base-<env>, immutable tags) and opens the kodus-infra PR
@@ -19,11 +19,14 @@ on:
                 type: choice
                 options: [ qa, prod ]
                 default: qa
-            installer_ref:
-                description: "kodus-installer branch, tag or commit to pack cell-host.sh from"
+            installer_commit:
+                description: "kodus-installer commit (full SHA) to pack cell-host.sh from"
                 type: string
-                # scripts/runtime/cell-host.sh is not on the installer's main yet.
-                default: kody-runtime/self-hosted
+                required: true
+                # A commit, moved by a change of this line. Tip of
+                # kody-runtime/self-hosted (scripts/runtime/cell-host.sh is not
+                # on the installer's main yet).
+                default: f64ea78ca25e99b78eb4a8a7f1a55ece68efaf2b
 
 concurrency:
     group: runtime-cell-base-image-${{ inputs.environment }}
@@ -45,7 +48,9 @@ jobs:
             security-events: write
         env:
             STACK_ENV: ${{ inputs.environment }}
-            INSTALLER_REF: ${{ inputs.installer_ref }}
+            INSTALLER_COMMIT: ${{ inputs.installer_commit }}
+            # Branches the commit must be on.
+            INSTALLER_BRANCHES: main kody-runtime/self-hosted
             INFRA_REPO: ${{ vars.INFRA_REPO }}
             INFRA_BASE_BRANCH: ${{ vars.INFRA_BASE_BRANCH }}
         steps:
@@ -53,12 +58,26 @@ jobs:
               run: |
                   set -euo pipefail
                   [[ $STACK_ENV =~ ^(qa|prod)$ ]] || { echo "::error::environment: qa or prod"; exit 1; }
-                  [[ $INSTALLER_REF =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ && $INSTALLER_REF != *..* ]] ||
-                    { echo "::error::installer_ref: a branch, tag or commit name"; exit 1; }
+                  [[ $INSTALLER_COMMIT =~ ^[0-9a-f]{40}$ ]] ||
+                    { echo "::error::installer_commit: a full 40-character commit SHA"; exit 1; }
                   for v in INFRA_REPO INFRA_BASE_BRANCH; do
                     if [ -z "${!v:-}" ]; then echo "Missing required variable: $v"; exit 1; fi
                   done
                   if [ -z "${{ vars.INFRA_GITHUB_APP_ID }}" ]; then echo "Missing variable: INFRA_GITHUB_APP_ID"; exit 1; fi
+
+            - name: Check the installer commit is on its branches
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  repo="${{ github.repository_owner }}/kodus-installer"
+                  for b in $INSTALLER_BRANCHES; do
+                    # behind or identical: the commit is in the branch's history.
+                    status=$(gh api "repos/$repo/compare/${b//\//%2F}...$INSTALLER_COMMIT" --jq .status) || continue
+                    case "$status" in behind|identical) echo "On $b"; exit 0 ;; esac
+                  done
+                  echo "::error::installer_commit is on none of: $INSTALLER_BRANCHES"
+                  exit 1
 
             - name: Checkout code
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,13 +88,15 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   repository: ${{ github.repository_owner }}/kodus-installer
-                  ref: ${{ inputs.installer_ref }}
+                  ref: ${{ inputs.installer_commit }}
                   path: .installer
                   persist-credentials: false
 
             - name: Names
               run: |
                   set -euo pipefail
+                  [ "$(git -C .installer rev-parse HEAD)" = "$INSTALLER_COMMIT" ] ||
+                    { echo "::error::the installer checkout is not $INSTALLER_COMMIT"; exit 1; }
                   installer_sha=$(git -C .installer rev-parse --short=9 HEAD)
                   # The installer is part of the package: a tag per (commit, installer) pair.
                   tag="${GITHUB_SHA::12}-i${installer_sha}"
