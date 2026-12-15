@@ -62,3 +62,23 @@ it("shows Runtime token spend with Code Review and PR Summary in the existing ta
     expect(within(runtime).getByText("10.0K")).toBeInTheDocument();
     expect(within(runtime).getByText("$0.03")).toBeInTheDocument();
 });
+
+it("shows recorded gateway spend even without catalog pricing", () => {
+    const row = {
+        ...usage("codeReview", "review"),
+        kodusCost: {
+            input: 0.25,
+            output: 0.5,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 0.75,
+        },
+    };
+    render(
+        <TooltipProvider>
+            <TaskBreakdown rows={[row]} selectedModels={[model]} pricing={{}} />
+        </TooltipProvider>,
+    );
+    const review = screen.getByRole("button", { name: /Code Review/ });
+    expect(within(review).getByText("$0.75")).toBeInTheDocument();
+});
