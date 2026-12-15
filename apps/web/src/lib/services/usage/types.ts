@@ -19,6 +19,9 @@ export interface TierUsage {
 }
 
 export interface BaseUsageContract {
+    /** Actual serving quotes for gateway calls, including fallback. */
+    kodusCost?: CostBreakdown;
+    kodusCacheSavings?: number;
     model: string;
     /** Flat totals across every tier bucket — sum of `byTier`. */
     input: number;

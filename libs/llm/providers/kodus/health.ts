@@ -9,6 +9,7 @@ const minute = 60_000;
 
 const reasons = [
     'transport',
+    'provider refusal',
     'ambiguous response',
     'rate limited',
     'price unavailable',

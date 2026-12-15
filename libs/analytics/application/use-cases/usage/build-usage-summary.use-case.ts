@@ -118,7 +118,7 @@ export class BuildUsageSummaryUseCase {
             // Stable key — payload-shape changes are handled by the shape guard
             // in executeOverview (a cached entry missing the current facet is
             // recomputed), so this no longer needs a hand-bumped version.
-            'usage:overview',
+            'usage:overview:serving-quote',
             query.organizationId,
             query.byok ? 'byok' : 'sys',
             query.start.getTime(),
@@ -165,6 +165,7 @@ export class BuildUsageSummaryUseCase {
         row: BaseUsageContract,
         overrides?: ManualPricingOverrides,
     ): Promise<EnrichedModelUsage> {
+        if(row.kodusCost) return {...row,cost:row.kodusCost,pricingSource:'catalog'};
         const resolved = await this.pricingResolver.resolve(row.model, overrides);
         const pricingSource = TO_API_SOURCE[resolved.source];
 

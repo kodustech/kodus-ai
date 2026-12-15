@@ -30,10 +30,12 @@ it('flags differences, pending debits and missing statements', async () => {
     expect((await reconcile(statement, [charge]))[0].matched).toBe(false);
 });
 it('rejects duplicate suppliers and invalid amounts', async () => {
-    await expect(reconcile([...statement, ...statement], [])).rejects.toThrow();
+    await expect(reconcile([...statement, ...statement], [])).rejects.toThrow(
+        new Error('Invalid or duplicate supplier'),
+    );
     await expect(
         reconcile([{ upstream: 'silk', usd: -1 }], []),
-    ).rejects.toThrow();
+    ).rejects.toThrow(new Error('Invalid USD amount'));
 });
 
 it('attributes receiptless legacy Fireworks usage by its stored model ID', async () => {
@@ -90,4 +92,38 @@ it('flags itemized supplier differences even when the total matches', async () =
         matched: false,
         differences: ['input'],
     });
+});
+
+it('clamps uncached input when the provider reports more cache reads than input', async () => {
+    const zero = { tokens: 0, usd: 0 };
+    const rows = await reconcile(
+        [
+            {
+                upstream: 'silk',
+                usd: 0.1,
+                breakdown: {
+                    input: zero,
+                    output: zero,
+                    cacheWrite: zero,
+                    cacheRead: { tokens: 100000, usd: 0.1 },
+                },
+            },
+        ],
+        [
+            {
+                ...charge,
+                tokens: {
+                    input: 1,
+                    cacheRead: 100000,
+                    cacheWrite: 0,
+                    output: 0,
+                },
+                receipt: {
+                    upstream: 'silk',
+                    pricing: { inputPerMillion: 1, outputPerMillion: 2 },
+                },
+            },
+        ],
+    );
+    expect(rows[0].matched).toBe(true);
 });

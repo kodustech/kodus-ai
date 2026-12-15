@@ -48,6 +48,7 @@ export enum LlmErrorCategory {
      * cascaded to a fallback model.
      */
     CONFIG_INVALID = 'CONFIG_INVALID',
+    GATEWAY_UNAVAILABLE = 'GATEWAY_UNAVAILABLE',
     UNKNOWN = 'UNKNOWN',
 }
 
@@ -212,7 +213,8 @@ export function classifyLLMError(
  */
 export function isAbortOrHardTimeout(err: unknown): boolean {
     if (!err) return false;
-    if ((err as { name?: string }).name === 'AbortError') return true;
+    const name = (err as { name?: string }).name;
+    if (name === 'AbortError' || name === 'TimeoutError') return true;
     const text = err instanceof Error ? err.message : String(err ?? '');
     if (/\[HARD-TIMEOUT\]|aborted|timed?\s*out|timeout/i.test(text)) {
         return true;
@@ -1095,6 +1097,8 @@ function buildFriendlyMessage(
             // goes through buildContextOverflowMessage with the specific
             // numbers and actionable options.
             return `The PR exceeded the maximum context size accepted by the model${providerLabel}.`;
+        case LlmErrorCategory.GATEWAY_UNAVAILABLE:
+            return 'The selected Kodus route is temporarily unavailable.';
         case LlmErrorCategory.TRANSIENT:
             return `Transient error reaching the provider${providerLabel}. Try again.`;
         case LlmErrorCategory.REQUEST_REJECTED:

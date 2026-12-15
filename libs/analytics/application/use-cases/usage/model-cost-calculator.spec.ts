@@ -22,7 +22,11 @@ const pricingFromMillions = (opts: {
     const withTier = (def: number, tieredPerM?: number) => ({
         default: def,
         ...(tieredPerM !== undefined
-            ? { tiers: [{ threshold: 200_000, rate: perToken(tieredPerM) ?? 0 }] }
+            ? {
+                  tiers: [
+                      { threshold: 200_000, rate: perToken(tieredPerM) ?? 0 },
+                  ],
+              }
             : {}),
     });
     return {
@@ -69,6 +73,29 @@ describe('ModelCostCalculator', () => {
         // through tokenPricingUseCase.execute, so the assertions below hold.
         const pricingResolver = new PricingResolver(tokenPricingUseCase as any);
         calculator = new ModelCostCalculator(pricingResolver);
+    });
+
+    it('uses actual daily debits across upstream changes without consulting model names', async () => {
+        const row = {
+            model: 'kimi-k3.1-pro',
+            input: 1000000,
+            output: 0,
+            outputReasoning: 0,
+        };
+        const cost = {
+            input: 0.5,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 0.5,
+        };
+        expect(
+            await calculator.spendByModel([
+                { ...row, kodusCost: cost },
+                { ...row, kodusCost: { ...cost, input: 0.25, total: 0.25 } },
+            ]),
+        ).toEqual([{ model: row.model, spentUsd: 0.75 }]);
+        expect(tokenPricingUseCase.execute).not.toHaveBeenCalled();
     });
 
     it('returns zero and never consults pricing for an empty row set', async () => {
@@ -119,17 +146,20 @@ describe('ModelCostCalculator', () => {
                 cacheRead: 200_000,
                 cacheWrite: 50_000,
                 model: 'g',
-                byTier: [tier({
+                byTier: [
+                    tier({
                         input: 200_000,
                         output: 100_000,
                         cacheRead: 50_000,
                         cacheWrite: 20_000,
-                    }), tier({
+                    }),
+                    tier({
                         input: 800_000,
                         output: 400_000,
                         cacheRead: 150_000,
                         cacheWrite: 30_000,
-                    })],
+                    }),
+                ],
             },
         ]);
 

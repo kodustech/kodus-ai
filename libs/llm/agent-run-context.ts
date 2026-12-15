@@ -31,7 +31,10 @@ export function createAgentRunContext(params: {
     const controller = new AbortController();
     const detach = composeAbortSignal(params.parentSignal, controller);
     const timeout = setTimeout(
-        () => controller.abort(),
+        () =>
+            controller.abort(
+                new DOMException('Model deadline exceeded', 'TimeoutError'),
+            ),
         params.timeoutMs ?? AGENT_TIMEOUT_MS,
     );
     return {

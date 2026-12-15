@@ -37,7 +37,13 @@ export const LLM_CALL_TIMEOUT_MS = 20 * 60 * 1000;
 /** Create an AbortSignal that fires after the given ms. */
 export function timeoutSignal(ms: number): AbortSignal {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), ms);
+    const timer = setTimeout(
+        () =>
+            controller.abort(
+                new DOMException('Model deadline exceeded', 'TimeoutError'),
+            ),
+        ms,
+    );
     // The timeout is only a guard: a settled call clears its own path, so the
     // pending timer must NOT keep the event loop (a worker, or Jest) alive on
     // its own. unref lets the process exit once the real work is done while the

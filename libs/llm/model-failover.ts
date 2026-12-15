@@ -106,13 +106,14 @@ export function shouldFailoverToNextModel(err: unknown): boolean {
         // UNKNOWN stays conservative even when retries were exhausted: exhaustion
         // says the failure is PERSISTENT, not what it is, so a 2nd billed call
         // would be a guess. Widening it is a separate decision from this one.
-        case LlmErrorCategory.CONTEXT_OVERFLOW:
-        case LlmErrorCategory.UNKNOWN:
         // REQUEST_REJECTED: the 400 may be the request we built, which the
         // fallback would refuse too.
+        case LlmErrorCategory.CONTEXT_OVERFLOW:
+        case LlmErrorCategory.UNKNOWN:
         case LlmErrorCategory.REQUEST_REJECTED:
         case LlmErrorCategory.CONFIG_INVALID:
             return false;
+        case LlmErrorCategory.GATEWAY_UNAVAILABLE:
         case LlmErrorCategory.TRANSIENT:
             return true;
         default:

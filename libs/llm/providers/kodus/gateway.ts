@@ -1,3 +1,4 @@
+import { attachClassification, LlmErrorCategory } from '../../error-classifier';
 import {
     alertRoute,
     degraded,
@@ -41,9 +42,39 @@ export function withinCap(primary: Route, candidate: Route) {
     );
 }
 
-async function prices(vendor: Vendor, key: string) {
+type KeyFor = (vendor: Vendor) => string;
+
+function unavailable(message: string) {
+    return attachClassification(new Error(message), {
+        provider: 'kodus',
+        category: LlmErrorCategory.GATEWAY_UNAVAILABLE,
+        rawMessage: message,
+        friendlyMessage: 'The selected Kodus route is temporarily unavailable.',
+    });
+}
+
+// Only an error before connecting proves that a second dispatch is safe.
+function connectionRefused(error: unknown): boolean {
+    const e = error as { code?: string; cause?: { code?: string } };
+    return [
+        'ENOTFOUND',
+        'EAI_AGAIN',
+        'ECONNREFUSED',
+        'UND_ERR_CONNECT_TIMEOUT',
+        'ENETUNREACH',
+        'EHOSTUNREACH',
+    ].includes(e?.cause?.code ?? e?.code ?? '');
+}
+
+function recordTransportFailure(route: Route, signal?: AbortSignal) {
+    if (!signal?.aborted || signal.reason?.name === 'TimeoutError')
+        failed(route, 'transport');
+    signal?.throwIfAborted();
+}
+
+async function prices(vendor: Vendor, keyFor: KeyFor) {
     const response = await fetch(endpoints[vendor] + '/models', {
-        headers: { Authorization: 'Bearer ' + key },
+        headers: { Authorization: 'Bearer ' + keyFor(vendor) },
         redirect: 'error',
         signal: AbortSignal.timeout(5000),
     });
@@ -74,11 +105,11 @@ async function prices(vendor: Vendor, key: string) {
 }
 
 // Never extend an expired quote on error. Coalesce simultaneous refreshes.
-async function verify(route: Route, key: string) {
+async function verify(route: Route, keyFor: KeyFor) {
     const vendor = route.upstream;
     let cached = catalogs.get(vendor);
     if (!cached || cached.until <= Date.now()) {
-        cached = { until: Date.now() + 60_000, prices: prices(vendor, key) };
+        cached = { until: Date.now() + 60_000, prices: prices(vendor, keyFor) };
         catalogs.set(vendor, cached);
     }
     const directory = await cached.prices.catch((error) => {
@@ -104,7 +135,11 @@ async function verify(route: Route, key: string) {
 
 function failed(route: Route, reason: AlertReason) {
     const failures = (circuits.get(route)?.failures ?? 0) + 1;
-    if (failures >= 5 || reason === 'price unavailable')
+    if (
+        failures >= 5 ||
+        reason === 'price unavailable' ||
+        reason === 'provider refusal'
+    )
         alertRoute(route, reason);
     circuits.set(route, {
         failures,
@@ -143,6 +178,8 @@ export function gatewayFetch(
             !degraded(candidates[1])
         )
             candidates.reverse();
+        let throttled: Response | undefined;
+        let retryAt = Infinity;
         for (const route of candidates) {
             const { upstream, model } = route;
             if (
@@ -154,7 +191,10 @@ export function gatewayFetch(
             const key = keyFor(upstream);
             if (!key || !withinCap(offering.routes[0], route)) continue;
             const circuit = circuits.get(route);
-            if (circuit && circuit.retryAt > Date.now()) continue;
+            if (circuit && circuit.retryAt > Date.now()) {
+                retryAt = Math.min(retryAt, circuit.retryAt);
+                continue;
+            }
             if (circuit && circuit.failures >= 5)
                 circuit.retryAt = Date.now() + 60_000;
             const signal = init.signal ?? undefined;
@@ -165,7 +205,7 @@ export function gatewayFetch(
                 async () => {
                     let verifiedAt: string;
                     try {
-                        verifiedAt = await verify(route, key);
+                        verifiedAt = await verify(route, keyFor);
                     } catch {
                         failed(route, 'price unavailable');
                         return null;
@@ -188,27 +228,29 @@ export function gatewayFetch(
                             },
                         );
                     } catch (err) {
-                        signal?.throwIfAborted();
-                        failed(route, 'transport');
-                        // A network failure after dispatch cannot prove the call was free.
-                        throw new Error('Unconfirmed Kodus completion', {
-                            cause: err,
-                        });
+                        recordTransportFailure(route, signal);
+                        if (connectionRefused(err)) return null;
+                        // Do not leak raw provider errors into SDK retry classification.
+                        throw unavailable('Unconfirmed Kodus completion');
                     }
                     if (reply.status === 429) {
                         failed(route, 'rate limited');
-                        await reply.body?.cancel();
+                        await throttled?.body?.cancel().catch(() => undefined);
+                        throttled = reply;
+                        return null;
+                    }
+                    if ([401, 402, 403, 404].includes(reply.status)) {
+                        failed(route, 'provider refusal');
+                        await reply.body?.cancel().catch(() => undefined);
                         return null;
                     }
                     if (reply.status === 408 || reply.status >= 500) {
                         failed(route, 'ambiguous response');
-                        await reply.body?.cancel();
-                        // A retryable SDK HTTP error could replay the paid request.
-                        throw new Error(
+                        await reply.body?.cancel().catch(() => undefined);
+                        throw unavailable(
                             'Unconfirmed Kodus completion HTTP ' + reply.status,
                         );
                     }
-                    circuits.delete(route);
                     // For non-streamed requests hold the shared concurrency permit until
                     // the provider finishes the body, even when it flushes headers early.
                     const record = (sample: Sample) => {
@@ -222,7 +264,10 @@ export function gatewayFetch(
                     if (reply.ok && body.stream) {
                         reply = measureStream(reply, started, record);
                     } else if (reply.ok && reply.body) {
-                        const bytes = await reply.arrayBuffer();
+                        const bytes = await reply.arrayBuffer().catch(() => {
+                            recordTransportFailure(route, signal);
+                            throw unavailable('Interrupted Kodus completion');
+                        });
                         let outputTokens: number | undefined;
                         try {
                             outputTokens = JSON.parse(
@@ -263,8 +308,22 @@ export function gatewayFetch(
                                 headers: reply.headers,
                             }),
                         );
-                        await reply.body.pipeTo(bridge.writable, { signal });
+                        try {
+                            await reply.body.pipeTo(bridge.writable, {
+                                signal,
+                            });
+                        } catch (error) {
+                            if (
+                                signal?.reason?.name === 'TimeoutError' ||
+                                (!signal?.aborted &&
+                                    error instanceof Error &&
+                                    error.name !== 'AbortError')
+                            )
+                                failed(route, 'transport');
+                            return reply;
+                        }
                     }
+                    if (reply.ok) circuits.delete(route);
                     return reply;
                 },
                 'kodus-gateway',
@@ -272,10 +331,28 @@ export function gatewayFetch(
             const response = body.stream
                 ? await Promise.race([limited, streamed.promise])
                 : await limited;
-            if (response) return response;
+            if (response) {
+                void throttled?.body?.cancel().catch(() => undefined);
+                return response;
+            }
         }
-        // A plain error prevents the SDK from retrying both upstreams again.
-        throw new Error(
+        if (throttled) return throttled;
+        if (Number.isFinite(retryAt))
+            return Response.json(
+                { error: { message: 'Kodus route cooling down' } },
+                {
+                    status: 429,
+                    headers: {
+                        'Retry-After': String(
+                            Math.max(
+                                1,
+                                Math.ceil((retryAt - Date.now()) / 1000),
+                            ),
+                        ),
+                    },
+                },
+            );
+        throw unavailable(
             'No available Kodus route within the verified price limit for ' +
                 offering.id,
         );
@@ -330,7 +407,7 @@ export async function inspectRoutes(keyFor: (vendor: Vendor) => string) {
                         if (!key || !withinCap(o.routes[0], route))
                             return false;
                         try {
-                            await verify(route, key);
+                            await verify(route, keyFor);
                             return true;
                         } catch {
                             alertRoute(route, 'price unavailable');

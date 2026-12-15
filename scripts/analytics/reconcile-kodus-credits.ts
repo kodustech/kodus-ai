@@ -97,7 +97,7 @@ export async function reconcile(
                 for (const category of categories) {
                     const count =
                         category === 'input'
-                            ? t.input - t.cacheRead - t.cacheWrite
+                            ? Math.max(0, t.input - t.cacheRead - t.cacheWrite)
                             : t[category];
                     if (!Number.isSafeInteger(count) || count < 0)
                         throw new Error('Invalid journal usage');

@@ -93,7 +93,9 @@ export function kodusModelListing(providerId: string): ModelListing | null {
         .map((o) => ({
             ...catalogWithReasoning(o.id, o.name),
             description:
-                'Pay per token. Same-model fallback can cost up to 20% more.',
+                o.routes.length > 1
+                    ? 'Pay per token at the serving provider’s rate. Same-model fallback available.'
+                    : 'Pay per token.',
             pricing: o.routes[0].pricing,
         }));
     return { kind: 'static', models: [...active, ...KODUS_CATALOG] };

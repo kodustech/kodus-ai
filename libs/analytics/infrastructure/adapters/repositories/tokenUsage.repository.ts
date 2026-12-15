@@ -6,6 +6,7 @@ import { Model } from 'mongoose';
 import { ITokenUsageRepository } from '@libs/analytics/domain/token-usage/contracts/tokenUsage.repository.contract';
 import {
     BaseUsageContract,
+    CostBreakdown,
     DailyUsageByPrResultContract,
     DailyUsageResultContract,
     TierUsage,
@@ -26,6 +27,13 @@ import { MONGO_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mong
 import { ANALYTICS_READ_PREFERENCE } from '@libs/core/infrastructure/database/mongo/read-preference';
 
 type RawAggRow = {
+    quote?: {
+        inputPerMillion: number;
+        outputPerMillion: number;
+        cacheReadPerMillion?: number;
+        cacheWritePerMillion?: number;
+    };
+    billed?: number;
     model: string;
     /** Bracket index: 0 = default band, k = above the k-th input threshold. */
     tier: number;
@@ -217,7 +225,18 @@ export class TokenUsageRepository implements ITokenUsageRepository {
     ): T[] {
         const grouped = new Map<string, T>();
         for (const row of rows) {
-            const key = keyOf(row);
+            // Pool different serving tariffs only after pricing each one.
+            // A customer-owned model can have the same name as a gateway ID.
+            const key = JSON.stringify([keyOf(row), !!row.quote]);
+            const cost = servingCost(row);
+            const kodusCacheSavings =
+                row.quote && cost
+                    ? Math.max(
+                          0,
+                          (row.cacheRead * row.quote.inputPerMillion) / 1e6 -
+                              cost.cacheRead,
+                      )
+                    : 0;
             const existing = grouped.get(key);
             const tierBucket: TierUsage = {
                 input: row.input,
@@ -231,6 +250,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 const modelThresholds = thresholds.get(row.model);
                 const base: BaseUsageContract = {
                     model: row.model,
+                    ...(cost && { kodusCost: cost, kodusCacheSavings }),
                     input: row.input,
                     output: row.output,
                     total: row.total,
@@ -249,6 +269,15 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 if (base.byTier) addTier(base.byTier[row.tier], tierBucket);
                 grouped.set(key, finalize(base, row));
             } else {
+                if (cost && existing.kodusCost) {
+                    existing.kodusCacheSavings =
+                        (existing.kodusCacheSavings ?? 0) + kodusCacheSavings;
+                    for (const component of Object.keys(
+                        cost,
+                    ) as (keyof CostBreakdown)[]) {
+                        existing.kodusCost[component] += cost[component];
+                    }
+                }
                 existing.input += row.input;
                 existing.output += row.output;
                 existing.total += row.total;
@@ -327,11 +356,14 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 $group: {
                     _id: {
                         model: '$attributes.tu.model',
+                        quote: '$attributes.kodusReceipt.pricing',
+                        priced: { $isNumber: '$attributes.kodusAmountUsd' },
                         // Input bracket, mapped to the per-model tier below
                         // (derived from the catalog thresholds, not baked).
                         tier: this._bracketExpr(distinct),
                         ...groupById,
                     },
+                    billed: { $sum: '$attributes.kodusAmountUsd' },
                     input: { $sum: '$attributes.tu.input' },
                     output: { $sum: '$attributes.tu.output' },
                     total: { $sum: '$attributes.tu.total' },
@@ -346,6 +378,8 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                     ...projectExtras,
                     _id: 0,
                     model: '$_id.model',
+                    quote: '$_id.quote',
+                    billed: { $cond: ['$_id.priced', '$billed', '$$REMOVE'] },
                     tier: '$_id.tier',
                     input: 1,
                     output: 1,
@@ -786,6 +820,8 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 _id: 0,
                 model: '$attributes.tu.model',
                 tier: this._bracketExpr(distinct),
+                quote: '$attributes.kodusReceipt.pricing',
+                billed: '$attributes.kodusAmountUsd',
                 pr: '$attributes.prNumber',
                 area: { $ifNull: ['$attributes.tu.area', AREA_FALLBACK] },
                 task: taskExpr({
@@ -824,7 +860,14 @@ export class TokenUsageRepository implements ITokenUsageRepository {
         ) => [
             {
                 $group: {
-                    _id: { model: '$model', tier: '$tier', ...groupById },
+                    _id: {
+                        model: '$model',
+                        tier: '$tier',
+                        quote: '$quote',
+                        priced: { $isNumber: '$billed' },
+                        ...groupById,
+                    },
+                    billed: { $sum: '$billed' },
                     ...acc,
                 },
             },
@@ -833,6 +876,8 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                     ...projectExtras,
                     _id: 0,
                     model: '$_id.model',
+                    quote: '$_id.quote',
+                    billed: { $cond: ['$_id.priced', '$billed', '$$REMOVE'] },
                     tier: '$_id.tier',
                     input: 1,
                     output: 1,
@@ -1042,4 +1087,27 @@ function addTier(target: TierUsage, src: TierUsage): void {
     target.outputReasoning += src.outputReasoning;
     target.cacheRead += src.cacheRead;
     target.cacheWrite += src.cacheWrite;
+}
+
+// Components use the recorded tariff. The total is rounded per span by
+// the same calculator as the wallet, before any date or model grouping.
+function servingCost(row: RawAggRow): CostBreakdown | undefined {
+    const p = row.quote;
+    if (!p) return undefined;
+    const input =
+        (Math.max(0, row.input - row.cacheRead - row.cacheWrite) *
+            p.inputPerMillion) /
+        1e6;
+    const output = (row.output * p.outputPerMillion) / 1e6;
+    const cacheRead =
+        (row.cacheRead * (p.cacheReadPerMillion ?? p.inputPerMillion)) / 1e6;
+    const cacheWrite =
+        (row.cacheWrite * (p.cacheWritePerMillion ?? p.inputPerMillion)) / 1e6;
+    return {
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        total: row.billed ?? input + output + cacheRead + cacheWrite,
+    };
 }

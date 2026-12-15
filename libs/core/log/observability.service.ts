@@ -1,3 +1,4 @@
+import { kodusUsageCostUsd } from '@libs/llm/providers/kodus/usage-cost';
 import {
     kodusCall,
     legacyReceipt,
@@ -491,6 +492,15 @@ export class ObservabilityService
         const usageAttrs = (usage: AiSdkUsage, finishReason?: string) => ({
             ...(scope.receipt && {
                 kodusReceipt: scope.receipt,
+                kodusAmountUsd: kodusUsageCostUsd(
+                    {
+                        input: usage.inputTokens ?? 0,
+                        output: usage.outputTokens ?? 0,
+                        cacheRead: usage.cacheReadTokens,
+                        cacheWrite: usage.cacheWriteTokens,
+                    },
+                    scope.receipt.pricing,
+                ),
                 kodusRequests: scope.requests,
                 kodusResponseMs: scope.durationMs,
                 ...(scope.firstTokenMs != null && {

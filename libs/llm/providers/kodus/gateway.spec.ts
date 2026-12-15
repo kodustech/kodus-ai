@@ -1,3 +1,5 @@
+import { classifyLLMError, LlmErrorCategory } from '../../error-classifier';
+import { shouldFailoverToNextModel } from '../../model-failover';
 import { generateText } from 'ai';
 import { observe, measureStream } from './health';
 import { gatewayFetch, inspectRoutes, withinCap } from './gateway';
@@ -168,11 +170,14 @@ it('opens the circuit after five failures and retries after the cooldown', async
         { ...offer, routes: [{ ...primary }] },
         () => 'k',
     );
-    for (let i = 0; i < 6; i++)
-        await expect(request('', payload)).rejects.toThrow();
+    for (let i = 0; i < 5; i++)
+        expect((await request('', payload)).status).toBe(429);
+    const cooling = await request('', payload);
+    expect(cooling.status).toBe(429);
+    expect(cooling.headers.get('retry-after')).toBe('60');
     expect(calls()).toHaveLength(5);
     jest.advanceTimersByTime(61000);
-    await expect(request('', payload)).rejects.toThrow();
+    expect((await request('', payload)).status).toBe(429);
     expect(calls()).toHaveLength(6);
 });
 
@@ -368,4 +373,146 @@ it('aborts a waiting step while its leader is still selecting a route', async ()
         expect((await leader).status).toBe(200);
         expect(calls()).toHaveLength(1);
     });
+});
+
+function isolatedRequest(key = 'k') {
+    return gatewayFetch(
+        { ...offer, routes: offer.routes.map((r) => ({ ...r })) },
+        () => key,
+    );
+}
+it.each([401, 402, 403, 404])(
+    'tries the alternate after platform refusal %i',
+    async (status) => {
+        const calls = mockProvider(status);
+        expect((await isolatedRequest()('', payload)).status).toBe(200);
+        expect(calls().map(([url]) => new URL(url).hostname)).toEqual([
+            'api.silkcompute.com',
+            'api.refuseless.com',
+        ]);
+    },
+);
+it('preserves the final 429 and retry window', async () => {
+    mockProvider(200);
+    const transport = global.fetch;
+    global.fetch = (url, init) =>
+        String(url).endsWith('/models')
+            ? transport(url, init)
+            : Promise.resolve(
+                  new Response('slow down', {
+                      status: 429,
+                      headers: { 'Retry-After': '19' },
+                  }),
+              );
+    const result = await isolatedRequest()('', payload);
+    expect(result.status).toBe(429);
+    expect(result.headers.get('retry-after')).toBe('19');
+    expect(await result.text()).toBe('slow down');
+});
+it.each(['ENOTFOUND', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT'])(
+    'tries the alternate on %s before dispatch',
+    async (code) => {
+        const calls = mockProvider(200);
+        const transport = global.fetch;
+        global.fetch = (url, init) =>
+            String(url).includes('silkcompute.com/chat')
+                ? Promise.reject(
+                      new TypeError('fetch failed', { cause: { code } }),
+                  )
+                : transport(url, init);
+        await isolatedRequest()('', payload);
+        expect(calls().map(([url]) => new URL(url).hostname)).toEqual([
+            'api.refuseless.com',
+        ]);
+    },
+);
+it('does not replay an ambiguous reset or expose the key through SDK errors', async () => {
+    const canary = 'fake-credential-canary';
+    mockProvider(200);
+    const transport = global.fetch;
+    let dispatches = 0;
+    global.fetch = (url, init) => {
+        if (String(url).endsWith('/models')) return transport(url, init);
+        dispatches++;
+        return Promise.reject(
+            new TypeError(canary, { cause: { code: 'ECONNRESET' } }),
+        );
+    };
+    const err = await isolatedRequest(canary)('', payload).catch((e) => e);
+    expect(classifyLLMError(err).category).toBe(
+        LlmErrorCategory.GATEWAY_UNAVAILABLE,
+    );
+    expect(shouldFailoverToNextModel(err)).toBe(true);
+    expect(JSON.stringify(classifyLLMError(err))).not.toContain(canary);
+    expect(err.cause).toBeUndefined();
+    expect(dispatches).toBe(1);
+});
+it('opens the circuit when bodies fail after successful headers', async () => {
+    mockProvider(200);
+    const transport = global.fetch;
+    let attempts = 0;
+    global.fetch = async (url, init) => {
+        if (!String(url).includes('silkcompute.com/chat'))
+            return transport(url, init);
+        attempts++;
+        return new Response(
+            new ReadableStream({
+                start(c) {
+                    c.error(new Error('reset'));
+                },
+            }),
+        );
+    };
+    const request = isolatedRequest();
+    for (let i = 0; i < 5; i++)
+        await expect(request('', payload)).rejects.toThrow(
+            'Interrupted Kodus completion',
+        );
+    expect((await request('', payload)).status).toBe(200);
+    expect(attempts).toBe(5);
+});
+
+it('allows the configured fallback but no transient retry through the SDK', async () => {
+    const calls = mockProvider(503);
+    const model = kodusModule.build({
+        provider: 'kodus',
+        model: offer.id,
+    } as ProviderBuildConfig);
+    const err = await generateText({
+        model,
+        prompt: 'OK',
+        maxRetries: 0,
+    }).catch((e) => e);
+    expect(classifyLLMError(err).category).toBe(
+        LlmErrorCategory.GATEWAY_UNAVAILABLE,
+    );
+    expect(shouldFailoverToNextModel(err)).toBe(true);
+    expect(calls()).toHaveLength(1);
+});
+it('counts deadline failures and opens the circuit without counting user cancellations', async () => {
+    mockProvider(200);
+    const transport = global.fetch;
+    let attempts = 0;
+    let controller = new AbortController();
+    global.fetch = async (url, init) => {
+        if (!String(url).includes('silkcompute.com/chat'))
+            return transport(url, init);
+        attempts++;
+        controller.abort(
+            new DOMException(
+                'deadline',
+                attempts === 1 ? 'AbortError' : 'TimeoutError',
+            ),
+        );
+        throw controller.signal.reason;
+    };
+    const request = isolatedRequest();
+    for (let i = 0; i < 6; i++) {
+        controller = new AbortController();
+        await expect(
+            request('', { ...payload, signal: controller.signal }),
+        ).rejects.toThrow('deadline');
+    }
+    expect((await request('', payload)).status).toBe(200);
+    expect(attempts).toBe(6);
 });

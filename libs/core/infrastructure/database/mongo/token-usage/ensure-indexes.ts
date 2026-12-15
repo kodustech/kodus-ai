@@ -18,6 +18,8 @@ const COLLECTION = 'observability_telemetry';
 // Summed usage fields — carried in the index so the $group reads them without a
 // FETCH. `attributes.tu.input` also feeds the read-time tier derivation.
 const SUM_KEYS = {
+    'attributes.kodusReceipt.pricing': 1,
+    'attributes.kodusAmountUsd': 1,
     'attributes.tu.input': 1,
     'attributes.tu.output': 1,
     'attributes.tu.total': 1,
@@ -42,6 +44,8 @@ const DEAD_INDEXES = [
     // area aggregation stays covered).
     'tu_cover_byok_v2',
     'tu_cover_sys_v2',
+    'tu_cover_byok_v3',
+    'tu_cover_sys_v3',
 ];
 
 type Logger = (msg: string) => void;
@@ -52,40 +56,40 @@ export async function ensureTokenUsageIndexes(
 ): Promise<void> {
     const c = db.collection(COLLECTION);
 
-    log('[token-usage-indexes] building tu_cover_byok_v3…');
+    log('[token-usage-indexes] building tu_cover_byok_v4…');
     await c.createIndex(
         {
             'attributes.organizationId': 1,
             'attributes.tu.isByok': 1,
-            timestamp: 1,
+            'timestamp': 1,
             'attributes.tu.model': 1,
             'attributes.prNumber': 1,
             'attributes.tu.area': 1,
             'attributes.tu.route': 1,
-            correlationId: 1,
+            'correlationId': 1,
             ...SUM_KEYS,
         },
         {
-            name: 'tu_cover_byok_v3',
+            name: 'tu_cover_byok_v4',
             partialFilterExpression: { 'attributes.tu.isByok': true },
         },
     );
 
-    log('[token-usage-indexes] building tu_cover_sys_v3…');
+    log('[token-usage-indexes] building tu_cover_sys_v4…');
     await c.createIndex(
         {
             'attributes.organizationId': 1,
             'attributes.tu.sys': 1,
-            timestamp: 1,
+            'timestamp': 1,
             'attributes.tu.model': 1,
             'attributes.prNumber': 1,
             'attributes.tu.area': 1,
             'attributes.tu.route': 1,
-            correlationId: 1,
+            'correlationId': 1,
             ...SUM_KEYS,
         },
         {
-            name: 'tu_cover_sys_v3',
+            name: 'tu_cover_sys_v4',
             partialFilterExpression: { 'attributes.tu.sys': { $exists: true } },
         },
     );
@@ -100,7 +104,7 @@ export async function ensureTokenUsageIndexes(
         {
             'attributes.organizationId': 1,
             'attributes.tu.isByok': 1,
-            timestamp: 1,
+            'timestamp': 1,
             'attributes.tu.model': 1,
             'attributes.tu.credentialId': 1,
         },
@@ -130,8 +134,8 @@ export async function dropTokenUsageIndexes(
 ): Promise<void> {
     const c = db.collection(COLLECTION);
     for (const name of [
-        'tu_cover_byok_v3',
-        'tu_cover_sys_v3',
+        'tu_cover_byok_v4',
+        'tu_cover_sys_v4',
         'tu_cred_byok_v1',
     ]) {
         try {

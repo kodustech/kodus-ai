@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 /**
  * BYOK concurrency / rate / token-reservoir limiter (Wave 2 extraction).
  *
@@ -305,7 +306,7 @@ export class BYOKConcurrencyLimiter {
             const task: QueuedTask<T> = {
                 id: this.nextTaskId++,
                 label,
-                run: fn,
+                run: AsyncResource.bind(fn),
                 resolve,
                 reject,
                 started: false,

@@ -113,5 +113,56 @@ let available = false;
             expect(stats.totalDocsExamined).toBe(0);
             expect(JSON.stringify(explained)).toContain('tu_cred_byok_v1');
         });
+
+        it('groups the serving rate before merging daily costs and the overview', async () => {
+            const id = 'kimi-k3.1-pro';
+            const docs = [0.5, 0.25].map((rate) => {
+                const doc = span({
+                    isByok: true,
+                    model: id,
+                    input: 1000000,
+                    output: 0,
+                    cacheRead: 0,
+                    cacheWrite: 0,
+                    total: 1000000,
+                    reasoning: 0,
+                });
+                return {
+                    ...doc,
+                    attributes: {
+                        ...doc.attributes,
+                        kodusReceipt: {
+                            pricing: {
+                                inputPerMillion: rate,
+                                outputPerMillion: 5,
+                            },
+                        },
+                        kodusAmountUsd: rate,
+                    },
+                };
+            });
+            await model.collection.insertMany(docs as any[]);
+            const repo = new TokenUsageRepository(model, {
+                tieredInputThresholds: async () => new Map(),
+            } as any);
+            const query = {
+                organizationId: ORG,
+                start,
+                end,
+                byok: true,
+                models: id,
+            };
+            const daily = await repo.getDailyUsage(query);
+            const overview = await repo.getUsageOverview(query);
+            const cost = {
+                input: 0.75,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0.75,
+            };
+            expect(daily.map((r) => r.kodusCost)).toEqual([cost]);
+            expect(overview.byModel.map((r) => r.kodusCost)).toEqual([cost]);
+        });
     },
 );

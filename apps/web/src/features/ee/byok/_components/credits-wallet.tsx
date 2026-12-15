@@ -798,7 +798,9 @@ export const CreditsLedgerDrawer = ({
             const served = c.upstream ? `${c.model} (${c.upstream})` : c.model;
             const p = c.pricing;
             const rates = p
-                ? [`${served} · $${c.amountUsd} · USD per 1M tokens · input ${p.inputPerMillion} · cache read ${p.cacheReadPerMillion ?? p.inputPerMillion} · cache write ${p.cacheWritePerMillion ?? p.inputPerMillion} · output ${p.outputPerMillion}`]
+                ? [
+                      `${served} · $${c.amountUsd} · tokens × USD per 1M · input ${Math.max(0, c.tokens.input - c.tokens.cacheRead - c.tokens.cacheWrite)} × ${p.inputPerMillion} · cache read ${c.tokens.cacheRead} × ${p.cacheReadPerMillion ?? "unavailable"} · cache write ${c.tokens.cacheWrite} × ${p.cacheWritePerMillion ?? "unavailable"} · output ${c.tokens.output} × ${p.outputPerMillion}`,
+                  ]
                 : [];
             const tokens = c.tokens.input + c.tokens.output;
             if (!existing) {
