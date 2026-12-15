@@ -4,6 +4,7 @@ import {
     assessPrRisk,
     prRiskSnapshot,
 } from '@libs/code-review/domain/risk/assess-pr-risk';
+import { riskApprovalVeto } from '@libs/code-review/domain/risk/risk-assessment';
 import type { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 
 jest.mock('@libs/code-review/domain/risk/assess-pr-risk', () => ({
@@ -112,10 +113,23 @@ it.each([false, undefined])(
 
 it('does not broaden existing entitlement checks', async () => {
     access.isEnabled.mockResolvedValue(false);
-    expect((await stage.execute(context())).riskAssessment).toMatchObject({
+    const result = await stage.execute(context());
+    expect(result.riskAssessment).toMatchObject({
         status: 'unavailable',
+        expected: true,
     });
     expect(assessPrRisk).not.toHaveBeenCalled();
+    // An error here made every review of the organization partial, so each
+    // push re-read the whole PR.
+    expect(result.errors ?? []).toEqual([]);
+    // Approval is still held: a missing assessment never reads as safe.
+    expect(
+        riskApprovalVeto(true, result.riskAssessment, {
+            headSha: 'head',
+            baseSha: 'base',
+            description: {},
+        }),
+    ).toContain('Risk assessment is unavailable');
 });
 
 it.each([
@@ -379,7 +393,6 @@ it.each([
                 reason: 'credits',
             }),
     ],
-    ['no entitlement', () => access.isEnabled.mockResolvedValue(false)],
     [
         'an incomplete provider diff',
         () =>

@@ -117,9 +117,12 @@ export class PrRiskAssessmentService {
                 return unavailable('Risk criteria are invalid.');
             const { organizationAndTeamData, repository, pullRequest } =
                 context;
+            // Nothing failed: the organization does not have the feature. The
+            // result still holds approval, but the review is not incomplete.
             if (!(await this.access.isEnabled(organizationAndTeamData))) {
                 return unavailable(
                     'Risk assessment is unavailable for this organization.',
+                    true,
                 );
             }
             const organizationId = organizationAndTeamData.organizationId;
