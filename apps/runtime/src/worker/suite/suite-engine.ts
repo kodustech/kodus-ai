@@ -549,7 +549,7 @@ const HOOK_TITLE = /"(?:before|after) (?:each|all)" hook/;
 export function missingTestRerun(title: string, tests: readonly TestResult[]): Rerun {
     const hook = tests.find((x) => x.status === 'failed' && HOOK_TITLE.test(x.title));
     if (hook) return { result: 'failed', errorSignature: signatureOf(hook), timedOut: false };
-    return HOOK_TITLE.test(title) ? { result: 'passed' } : { result: 'not_run' };
+    return HOOK_TITLE.test(title) ? { result: 'passed' } : { result: 'not_run', missingTitle: true };
 }
 
 /** Reasons that are no loss of evidence: a passed spec's files are never kept, and a file of no spec is no spec's. */

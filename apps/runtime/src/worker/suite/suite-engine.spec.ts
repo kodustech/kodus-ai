@@ -653,7 +653,7 @@ describe('a failed test its re-run reports without it', () => {
         expect(missingTestRerun('suite "after all" hook for "x"', [t('suite x', 'failed', 'boom')])).toEqual({ result: 'passed' });
     });
     it('is not_run for a test genuinely missing', () => {
-        expect(missingTestRerun('suite x', [t('suite y', 'passed')])).toEqual({ result: 'not_run' });
+        expect(missingTestRerun('suite x', [t('suite y', 'passed')])).toEqual({ result: 'not_run', missingTitle: true });
     });
 });
 

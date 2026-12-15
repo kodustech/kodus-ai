@@ -23,8 +23,8 @@ export type Rerun =
     | { result: 'passed' }
     | { result: 'failed'; errorSignature: string; timedOut: boolean }
     | { result: 'infra' }
-    /** Never ran: the re-run cap (`timeout.rerun`) tripped, or the host went away. */
-    | { result: 'not_run' };
+    /** A finished report without this title is distinct from a re-run that never completed. */
+    | { result: 'not_run'; missingTitle?: true };
 
 /** The baseline of the PR's merge base, as 7.1 stores it, with how fresh it is. */
 export interface BaselineEvidence {
@@ -151,7 +151,7 @@ export type FailureClass =
     | 'infra'
     | 'unclassified';
 
-export type UnclassifiedReason = 'infra' | 'budget' | 'mass_failure' | 'timeout' | 'not_run';
+export type UnclassifiedReason = 'infra' | 'budget' | 'mass_failure' | 'timeout' | 'not_run' | 'missing_on_main' | 'missing_on_rerun';
 
 export interface ClassifiedTest {
     spec: string;
@@ -234,6 +234,7 @@ export function classifyFailures(i: ClassifyInput): Classification {
         if (f.kind === 'infra') {
             const retry = i.infraRerun[key];
             if (retry?.result === 'passed') return make(f, 'infra');
+            if (retry?.result === 'not_run' && retry.missingTitle) return unclassified(f, 'missing_on_rerun');
             return unclassified(f, retry?.result === 'not_run' ? 'timeout' : 'infra');
         }
 
@@ -241,7 +242,7 @@ export function classifyFailures(i: ClassifyInput): Classification {
 
         const pr = i.prRerun[key] ?? { result: 'not_run' as const };
         if (pr.result === 'passed') return make(f, 'flaky');
-        if (pr.result === 'not_run') return unclassified(f, 'timeout');
+        if (pr.result === 'not_run') return unclassified(f, pr.missingTitle ? 'missing_on_rerun' : 'timeout');
         if (pr.result === 'infra') return unclassified(f, 'infra');
 
         if (i.main.state === 'template_missing') {
@@ -249,7 +250,7 @@ export function classifyFailures(i: ClassifyInput): Classification {
             return make(f, 'failed_unconfirmed', { prSignature: pr.errorSignature });
         }
         const main: Rerun = i.main.state === 'ran' ? (i.main.results[key] ?? { result: 'infra' }) : { result: 'infra' };
-        if (main.result === 'not_run') return unclassified(f, 'timeout');
+        if (main.result === 'not_run') return unclassified(f, main.missingTitle ? 'missing_on_main' : 'timeout');
         if (main.result === 'infra') return fromBaseline(f, pr.errorSignature);
         if (main.result === 'passed') {
             const hist = i.mainHistory?.[f.spec];

@@ -9,6 +9,7 @@ import {
     type SuiteFailure,
     testKey,
 } from './classifier';
+import { suppressibleAssertion } from './quarantine';
 
 const fail = (spec: string, title = 't', over: Partial<SuiteFailure> = {}): SuiteFailure => ({ spec, title, kind: 'test', timedOut: false, errorSignature: 'AssertionError: boom', ...over });
 const passed: Rerun = { result: 'passed' };
@@ -154,6 +155,14 @@ describe('classifyFailures, caps and mass failures (9.4)', () => {
     it('a re-run that did not finish inside the re-run cap is unclassified/timeout', () => {
         expect(classifyOne({ pr: { result: 'not_run' }, main: mainRan(passed) })).toMatchObject({ class: 'unclassified', reason: 'timeout' });
         expect(classifyOne({ pr: failed(), main: mainRan({ result: 'not_run' }) })).toMatchObject({ class: 'unclassified', reason: 'timeout' });
+    });
+    it('distinguishes an absent test title from a timeout without allowing quarantine to hide the failure', () => {
+        const absent: Rerun = { result: 'not_run', missingTitle: true };
+        const onMain = classifyOne({ pr: failed(), main: mainRan(absent) });
+        const onPr = classifyOne({ pr: absent, main: mainRan(passed) });
+        expect(onMain).toMatchObject({ class: 'unclassified', reason: 'missing_on_main', blocks: false, finding: false });
+        expect(onPr).toMatchObject({ class: 'unclassified', reason: 'missing_on_rerun', blocks: false, finding: false });
+        for (const test of [onMain, onPr]) expect(suppressibleAssertion(test, 'failed')).toBe(false);
     });
     it('a spec the shard never ran, still unfinished after one re-queue, is unclassified/not_run', () => {
         const out = classifyFailures({ failures: [], plan: planReruns({ specsRun: 10, failures: [] }), prRerun: {}, infraRerun: {}, main: { state: 'ran', results: {} }, baseDrift: 0, diffReachedSpecs: [], notRunSpecs: ['late.cy.ts'] });

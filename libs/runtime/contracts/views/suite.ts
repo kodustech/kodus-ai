@@ -44,7 +44,7 @@ export interface RuntimeSuiteFailureView {
     group: RuntimeSuiteFailureGroup;
     /** The classifier's class (`regression_unconfirmed`, `failed_unconfirmed`, `infra`, `pre_existing_changed`, ...). */
     detail: string;
-    /** Why a failure stayed unclassified: `infra`, `budget`, `mass_failure`, `timeout` or `not_run`. */
+    /** Why a failure stayed unclassified: `infra`, `budget`, `mass_failure`, `timeout`, `missing_on_main`, `missing_on_rerun` or `not_run`. */
     reason?: string;
     /** The last failed attempt's error on the PR, redacted and cut by the Runtime; absent when the run did not keep one. */
     error?: string;
