@@ -285,8 +285,38 @@ describe('extractModifiedFunctionNames', () => {
             'a computed value',
             '+  const totalAmount = (subtotal + shipping) * rate;',
         ],
+        ['a C# foreach loop', '+        foreach (var row in rows) {'],
+        ['a PHP foreach loop', '+        foreach ($rows as $row) {'],
+        ['a Java synchronized block', '+        synchronized (lock) {'],
+        ['a PHP elseif block', '+        elseif ($total > 0) {'],
+        ['a C# using block', '+        using (connection) {'],
+        ['a C# fixed block', '+        fixed (byte* p = buffer) {'],
+        ['a C# checked block', '+        checked (total) {'],
+        ['a C# unchecked block', '+        unchecked (total) {'],
+        ['a C++ if constexpr block', '+        if constexpr (N > 0) {'],
+        ['an unless block', '+        unless (done) {'],
+        ['an until loop', '+        until (done) {'],
     ])('names nothing for %s', (_label, added) => {
         expect(namesOf(added)).toEqual([]);
+    });
+
+    it.each([
+        ['a C# lock block', 'lock (gate) {'],
+        ['a Kotlin when block', 'when (state) {'],
+        ['a PHP foreach loop', 'foreach ($rows as $row) {'],
+    ])('names nothing for a hunk header that sits in %s', (_label, context) => {
+        const result = extractModifiedFunctionNames([
+            {
+                filename: 'src/a.php',
+                patch: [
+                    `@@ -10,2 +10,3 @@ ${context}`,
+                    ' $a = 1;',
+                    '+$b = 2;',
+                ].join('\n'),
+            },
+        ]);
+
+        expect(result).toEqual([]);
     });
 
     it('names the definition a hunk header says the change sits in', () => {

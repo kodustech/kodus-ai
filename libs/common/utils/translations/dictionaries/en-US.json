@@ -18,7 +18,7 @@
             "repository_access": "Your Git host refused Kodus's credentials for this repository. Check that the Git integration is still connected and that its token can read the repository's contents, then comment `@kody review`.",
             "git_host_blocked": "Your Git host refused connections from Kodus's shared network (for example, an IP allow list). Fixed outbound IP, in Organization settings > General (Teams and Enterprise plans), makes Kody clone from Kodus's own IP; after that, comment `@kody review`.",
             "sandbox_unavailable": "Kodus could not prepare a copy of the repository for this review. Comment `@kody review` to try again.",
-            "lookup_failed": "Reading the repository failed during this review. Comment `@kody review` to try again."
+            "lookup_failed": "Reading the repository failed during this review. Comment `@kody review` to try again. If the same rules are skipped again, contact Kodus support."
         }
     },
     "pullRequestSummaryMarkdown": {

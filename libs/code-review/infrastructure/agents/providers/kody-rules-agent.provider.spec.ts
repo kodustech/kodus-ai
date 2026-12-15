@@ -2645,6 +2645,177 @@ describe('KodyRulesAgentProvider — skipping a rule whose context is unavailabl
         expect(mockRunStructuredReviewCall).toHaveBeenCalled();
     });
 
+    it('gives no file count to a title two skipped rules share, since one count cannot speak for both (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup({
+            grep: async (pattern: string) =>
+                pattern.includes('renderInvoice')
+                    ? 'src/c.ts:9: renderInvoice(order)'
+                    : 'Error: rg: regex parse error',
+        });
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) {}',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function chargeCustomer(order) {}',
+                    },
+                ],
+                // Same title: one judged on a.ts and skipped on b.ts, the other
+                // covering only b.ts and so skipped everywhere.
+                kodyRules: [
+                    needyRule(),
+                    needyRule({ uuid: 'rule-b', path: 'src/b.ts' }),
+                ],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        expect(out.warnings).toHaveLength(1);
+        expect(out.warnings![0].ruleSkippedFiles).toBeUndefined();
+        expect(out.warnings![0].detail).not.toMatch(/of \d+ files/);
+    });
+
+    const scopedTo = (extensions: string[]) => ({
+        extensions,
+        sourceHash: 'h',
+        source: 'compiler',
+        inferredAt: new Date(0),
+    });
+
+    it("counts only the files the rule's language scope covers, and searches nothing for the others (#2947)", async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup({
+            grep: async (pattern: string) =>
+                pattern.includes('renderInvoice')
+                    ? 'src/c.ts:9: renderInvoice(order)'
+                    : 'Error: rg: regex parse error',
+        });
+        const grep = jest.spyOn(lookup, 'grep');
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) {}',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function chargeCustomer(order) {}',
+                    },
+                    {
+                        filename: 'scripts/settle.py',
+                        patch: '@@ -1,1 +3,2 @@\n+def settle_invoice(order):',
+                    },
+                ],
+                kodyRules: [
+                    needyRule({ path: '**/*', fileScope: scopedTo(['.ts']) }),
+                ],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        expect(grep.mock.calls.map(([pattern]) => pattern)).not.toContain(
+            'settle_invoice',
+        );
+        expect(out.warnings).toEqual([
+            expect.objectContaining({
+                kind: 'RULE_CONTEXT_UNAVAILABLE',
+                ruleSkippedFiles: {
+                    'endpoints keep their symbol usage consistent': {
+                        skipped: 1,
+                        of: 2,
+                        files: ['src/b.ts'],
+                    },
+                },
+            }),
+        ]);
+    });
+
+    it('never records a rule as judged on the diff for files its language scope leaves out (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/invoice-list.tsx',
+                        patch: [
+                            '@@ -10,2 +10,3 @@',
+                            '   const rows = useRows();',
+                            '+  const ids = rows.map((row) => row.id);',
+                        ].join('\n'),
+                    },
+                ],
+                kodyRules: [
+                    needyRule({ path: '**/*', fileScope: scopedTo(['.py']) }),
+                ],
+                repoLookup: workingLookup(),
+            }) as any,
+        );
+
+        expect(out.warnings).toBeUndefined();
+    });
+
+    it("leaves out files where the rule's detector found nothing, so they are neither searched nor counted (#2947)", async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup({
+            grep: async (pattern: string) =>
+                pattern.includes('renderInvoice')
+                    ? 'src/c.ts:9: renderInvoice(order)'
+                    : 'Error: rg: regex parse error',
+        });
+        const grep = jest.spyOn(lookup, 'grep');
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) { console.log(order); }',
+                        patchWithLinesStr:
+                            '3 +export function renderInvoice(order) { console.log(order); }',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function chargeCustomer(order) {}',
+                        patchWithLinesStr:
+                            '3 +export function chargeCustomer(order) {}',
+                    },
+                ],
+                kodyRules: [
+                    needyRule({
+                        detector: { type: 'regex', pattern: 'console\\.log' },
+                    }),
+                ],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        const searched = grep.mock.calls.map(([pattern]) => pattern);
+        expect(searched).toContain('renderInvoice');
+        expect(searched).not.toContain('chargeCustomer');
+        expect(out.warnings).toBeUndefined();
+    });
+
     it('emits no warning when every rule was judged', async () => {
         const provider = makeBoundaryProvider();
         mockRunStructuredReviewCall.mockImplementation(async () => ({

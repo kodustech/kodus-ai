@@ -166,6 +166,19 @@ const NOT_A_DEFINED_NAME = new Set([
     'this',
     'function',
     'constructor',
+    // Block keywords of other languages, shaped like `name (args) {`.
+    'foreach',
+    'synchronized',
+    'elseif',
+    'using',
+    'lock',
+    'fixed',
+    'checked',
+    'unchecked',
+    'constexpr',
+    'when',
+    'unless',
+    'until',
 ]);
 
 /** A statement that starts like a typed declaration but is not one. */

@@ -18,6 +18,7 @@ import { runAgentWithTrace } from '@libs/code-review/infrastructure/agents/colla
 import {
     judgeKodyRulesSharded,
     ruleAppliesToFile,
+    ruleIsJudgedOnFile,
     SHARD_CONCURRENCY_DEFAULT,
     FILE_CONTENT_MAX_LINES,
     FILE_CONTENT_BUDGET_CHARS,
@@ -682,8 +683,11 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             for (const file of contextRules.length
                 ? (input.changedFiles ?? [])
                 : []) {
+                // The judge's own test, so a file the rule is never judged on
+                // (another language, no detector hit) is neither searched
+                // nor counted.
                 const applicable = contextRules.filter((r) =>
-                    ruleAppliesToFile(file.filename, r.path),
+                    ruleIsJudgedOnFile(file.filename, r, detectorHits),
                 );
                 if (applicable.length === 0) continue;
 
@@ -753,6 +757,13 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             if (skippedRules.length + partlySkippedRules.length > 0) {
                 const notEvaluated = [...skippedRules, ...partlySkippedRules];
                 const skippedTitles = notEvaluated.map(titleOf);
+                // The notice keys counts by title: two skipped rules sharing
+                // one would share a count, so such a title is named without.
+                const sharedTitles = new Set(
+                    skippedTitles.filter(
+                        (title, i) => skippedTitles.indexOf(title) !== i,
+                    ),
+                );
                 // One notice per cause, so each says whose move it is (#2947).
                 const byCause = groupSkippedByCause(
                     notEvaluated,
@@ -765,8 +776,10 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                             cause,
                             partialRules: Object.fromEntries(
                                 rules
-                                    .filter((r) =>
-                                        metSomewhere.has(r.uuid ?? ''),
+                                    .filter(
+                                        (r) =>
+                                            metSomewhere.has(r.uuid ?? '') &&
+                                            !sharedTitles.has(titleOf(r)),
                                     )
                                     .map((r) => [
                                         titleOf(r),

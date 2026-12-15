@@ -1286,6 +1286,16 @@ describe('CommentManagerService — pure helpers', () => {
             expect(out).toContain('- Only rule');
         });
 
+        it('does not promise that a retry fixes a failed read, since some failures repeat', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [causedWarning('lookup_failed', ['Only rule'])],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(
+                'If the same rules are skipped again, contact Kodus support.',
+            );
+        });
+
         it('lists a rule once, under the cause the team can act on', () => {
             const out = svc().resolveSkippedRulesNotice(
                 [
