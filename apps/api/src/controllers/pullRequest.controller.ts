@@ -819,15 +819,16 @@ export class PullRequestController implements OnApplicationShutdown {
         }),
     )
     @ApiOperation({
-        summary: 'Get the approval decision of the latest review run',
+        summary: 'Get the approval decision of a review run',
         description:
-            'Returns what the latest code review run stored for this PR: the approval decision, the result of each approval policy and the risk assessment. It reads the stored result and never runs a new assessment.',
+            'Returns what the latest code review run stored for this PR: the approval decision, the result of each approval policy and the risk assessment. With `executionId`, returns what that run of this PR stored instead, or null when the run is not one of the PR\'s last 100 runs or has not decided. It reads the stored result and never runs a new assessment.',
     })
     public async getPullRequestDecision(
         @Query('repositoryId') repositoryId: string,
         @Query('prNumber') prNumber: string,
         @Query('teamId') teamId: string,
         @Query('repositoryName') repositoryName?: string,
+        @Query('executionId') executionId?: string,
     ) {
         const organizationId = this.request.user?.organization?.uuid;
         const number = Number.parseInt(prNumber, 10);
@@ -848,6 +849,7 @@ export class PullRequestController implements OnApplicationShutdown {
             repositoryId,
             repositoryName,
             prNumber: number,
+            executionId: executionId || undefined,
         });
     }
 

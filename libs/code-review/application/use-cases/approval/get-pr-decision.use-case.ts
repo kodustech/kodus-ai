@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { createLogger } from '@libs/core/log/logger';
 import { reviewedCommitIn } from '@libs/code-review/utils/reviewed-commit';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import {
@@ -16,6 +17,11 @@ import {
 /** Runs read per page, and how many pages are tried before giving up. */
 const PAGE_SIZE = 10;
 const MAX_PAGES = 5;
+/**
+ * One run by its id is looked for as far back as the PR page's Runs tab
+ * loads runs (pages of 20, five pages).
+ */
+const RUN_PAGE_SIZE = 20;
 /** The live head is a nicety: wait this long for the provider, then go without. */
 const HEAD_LOOKUP_MS = 3000;
 /**
@@ -31,6 +37,7 @@ const RUNNING: readonly AutomationStatus[] = [
 
 @Injectable()
 export class GetPrDecisionUseCase {
+    private readonly logger = createLogger(GetPrDecisionUseCase.name);
     private readonly heads = new Map<
         string,
         { at: number; head: Promise<string | undefined> }
@@ -45,6 +52,9 @@ export class GetPrDecisionUseCase {
     /**
      * The decision of the latest run that stored one (looking back up to 50 runs), or null. A newer run that
      * stored none (skipped, failed early) must not hide the decision before it.
+     *
+     * With `executionId`, the decision that one run of this PR stored, or
+     * null when it is not among the PR's runs or has not decided.
      */
     async execute(params: {
         organizationId: string;
@@ -52,7 +62,10 @@ export class GetPrDecisionUseCase {
         repositoryId: string;
         repositoryName?: string;
         prNumber: number;
+        executionId?: string;
     }): Promise<PrDecisionView | null> {
+        if (params.executionId) return this.runDecision(params);
+
         let newestFinished: string | undefined;
         let reviewInProgress: boolean | undefined;
         let found: any;
@@ -132,6 +145,59 @@ export class GetPrDecisionUseCase {
             isLatestRun: found.uuid === newestFinished,
             reviewInProgress,
         };
+    }
+
+    /**
+     * What one run stored, as it stored it: never merged with another run's
+     * policies, and without the PR's live head, which describes the PR now.
+     * The run is looked for among this PR's runs only, so an id from another
+     * PR, repository or team finds nothing.
+     */
+    private async runDecision(params: {
+        organizationId: string;
+        teamId: string;
+        repositoryId: string;
+        prNumber: number;
+        executionId?: string;
+    }): Promise<PrDecisionView | null> {
+        let teamAutomationIds: string[] | undefined;
+        for (let page = 0; page < MAX_PAGES; page++) {
+            const result =
+                await this.executions.findPullRequestExecutionsByOrganizationAndTeam(
+                    {
+                        organizationAndTeamData: {
+                            organizationId: params.organizationId,
+                            teamId: params.teamId,
+                        },
+                        repositoryIds: [params.repositoryId],
+                        automationType: AutomationType.AUTOMATION_CODE_REVIEW,
+                        pullRequestNumber: params.prNumber,
+                        order: 'DESC',
+                        skip: page * RUN_PAGE_SIZE,
+                        take: RUN_PAGE_SIZE,
+                        teamAutomationIds,
+                    },
+                );
+            teamAutomationIds ??= result.teamAutomationIds;
+            const run = result.data.find(
+                (row) => row.uuid === params.executionId,
+            );
+            if (run) return isDecidedRun(run) ? projectPrDecision(run) : null;
+            if (result.data.length < RUN_PAGE_SIZE) break;
+        }
+        this.logger.debug({
+            message: "Run not found among the pull request's runs",
+            context: GetPrDecisionUseCase.name,
+            metadata: {
+                organizationId: params.organizationId,
+                teamId: params.teamId,
+                repositoryId: params.repositoryId,
+                prNumber: params.prNumber,
+                executionId: params.executionId,
+                lookback: MAX_PAGES * RUN_PAGE_SIZE,
+            },
+        });
+        return null;
     }
 
     /**

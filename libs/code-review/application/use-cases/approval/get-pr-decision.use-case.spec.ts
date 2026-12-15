@@ -179,6 +179,169 @@ describe('GetPrDecisionUseCase', () => {
         expect(view?.isLatestRun).toBe(true);
     });
 
+    describe('one run, by its id', () => {
+        const named = { ...params, repositoryName: 'web' };
+        const withPolicy = (uuid: string, policyId: string) => ({
+            ...run(uuid, {
+                kind: 'out-of-scope',
+                reason: 'No approval policy matched.',
+                reviewedHeadSha: `sha-${uuid}`,
+                policies: [
+                    {
+                        policyId,
+                        policyName: policyId,
+                        status: 'not-matched',
+                        reason: 'outside-included-files',
+                    },
+                ],
+            }),
+        });
+
+        it("returns that run's decision, policies and risk, not the newest one", async () => {
+            const past = withPolicy('past', 'p-past');
+            past.dataExecution.riskAssessment = {
+                status: 'assessed',
+                riskIdentified: true,
+                reason: 'Touches billing.',
+            };
+            const { useCase } = build([
+                run('newest', { kind: 'approve', reason: 'Approved.' }),
+                past,
+            ]);
+
+            const view = await useCase.execute({
+                ...params,
+                executionId: 'past',
+            });
+
+            expect(view?.executionId).toBe('past');
+            expect(view?.decision?.kind).toBe('out-of-scope');
+            expect(view?.policies.map((p) => p.id)).toEqual(['p-past']);
+            expect(view?.risk?.reason).toBe('Touches billing.');
+            expect(view?.reviewedHeadSha).toBe('sha-past');
+        });
+
+        it("looks only among this PR's runs, so another PR's run id finds nothing", async () => {
+            const { useCase, find } = build([
+                run('mine', hold),
+                run('also-mine', hold),
+            ]);
+
+            const view = await useCase.execute({
+                ...params,
+                executionId: 'other-pr-run',
+            });
+
+            expect(view).toBeNull();
+            expect(find).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    organizationAndTeamData: {
+                        organizationId: 'org',
+                        teamId: 'team',
+                    },
+                    repositoryIds: ['repo'],
+                    pullRequestNumber: 7,
+                }),
+            );
+        });
+
+        it('returns null for a run still in progress, which has not decided', async () => {
+            const { useCase } = build([
+                run('running', hold, AutomationStatus.IN_PROGRESS),
+            ]);
+
+            expect(
+                await useCase.execute({ ...params, executionId: 'running' }),
+            ).toBeNull();
+        });
+
+        it('returns null for a finished run that stored no decision', async () => {
+            const { useCase } = build([run('plain'), run('held', hold)]);
+
+            expect(
+                await useCase.execute({ ...params, executionId: 'plain' }),
+            ).toBeNull();
+        });
+
+        it("shows a skipped run's own re-check, never another run's policies", async () => {
+            const skipped = {
+                ...run('skipped', undefined, AutomationStatus.SKIPPED),
+                dataExecution: {
+                    approvalRecheck: {
+                        kind: 'hold',
+                        reason: 'The latest review did not complete.',
+                    },
+                },
+            };
+            const { useCase } = build([
+                skipped,
+                withPolicy('review', 'p-review'),
+            ]);
+
+            const view = await useCase.execute({
+                ...params,
+                executionId: 'skipped',
+            });
+
+            expect(view?.executionId).toBe('skipped');
+            expect(view?.decision?.reason).toBe(
+                'The latest review did not complete.',
+            );
+            expect(view?.policies).toEqual([]);
+        });
+
+        it('describes the run only: no provider call and nothing about the PR now', async () => {
+            const getPullRequest = jest
+                .fn()
+                .mockResolvedValue({ head: { sha: 'new2' } });
+            const { useCase } = build(
+                [
+                    run('running', undefined, AutomationStatus.IN_PROGRESS),
+                    withPolicy('past', 'p1'),
+                ],
+                getPullRequest,
+            );
+
+            const view = await useCase.execute({
+                ...named,
+                executionId: 'past',
+            });
+
+            expect(view?.executionId).toBe('past');
+            expect(getPullRequest).not.toHaveBeenCalled();
+            expect(view).not.toHaveProperty('currentHeadSha');
+            expect(view).not.toHaveProperty('isLatestRun');
+            expect(view).not.toHaveProperty('reviewInProgress');
+        });
+
+        it('finds a run 60 back, as far as the Runs tab can page', async () => {
+            const rows = [
+                ...Array.from({ length: 60 }, (_, i) => run(`n${i}`, hold)),
+                withPolicy('old', 'p-old'),
+            ];
+            const { useCase, find } = build(rows);
+
+            const view = await useCase.execute({
+                ...params,
+                executionId: 'old',
+            });
+
+            expect(view?.executionId).toBe('old');
+            expect(find.mock.calls[0][0]).toMatchObject({ skip: 0, take: 20 });
+        });
+
+        it('stops after a hundred runs', async () => {
+            const { useCase, find } = build(
+                Array.from({ length: 150 }, (_, i) => run(`n${i}`, hold)),
+            );
+
+            expect(
+                await useCase.execute({ ...params, executionId: 'missing' }),
+            ).toBeNull();
+            expect(find).toHaveBeenCalledTimes(5);
+        });
+    });
+
     describe('the head the PR has now', () => {
         const withSha = [run('held', { ...hold, reviewedHeadSha: 'old1' })];
         const named = { ...params, repositoryName: 'web' };
