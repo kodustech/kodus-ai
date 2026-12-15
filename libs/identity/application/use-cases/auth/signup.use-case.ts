@@ -270,12 +270,10 @@ export class SignUpUseCase implements IUseCase {
         }
     }
 
-    private async checkIfUserAlreadyExists(email: string): Promise<boolean> {
-        const previousUser = await this.usersService.count({
-            email: email,
-        });
-
-        return !!previousUser;
+    private checkIfUserAlreadyExists(email: string): Promise<boolean> {
+        // An address that differs only in letter case is the account it
+        // already has. A failed lookup rejects and stops the sign-up.
+        return this.usersService.existsByEmailIgnoringCase(email);
     }
 
     private async checkIfOrganizationAlreadyExists(

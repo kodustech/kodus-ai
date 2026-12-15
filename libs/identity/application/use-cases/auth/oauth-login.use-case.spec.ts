@@ -7,6 +7,8 @@ import {
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 
+import { UserEntity } from '@libs/identity/domain/user/entities/user.entity';
+
 import { OAuthLoginUseCase } from './oauth-login.use-case';
 
 /**
@@ -280,7 +282,6 @@ describe('OAuthLoginUseCase — provider token gating', () => {
             [STATUS.ACTIVE, STATUS.ACTIVE],
             [STATUS.PENDING, STATUS.ACTIVE],
             [STATUS.PENDING_EMAIL, STATUS.ACTIVE],
-            [STATUS.INACTIVE, STATUS.INACTIVE],
         ])(
             'records the proof on an existing %s account, which signs in as %s',
             async (status, signedInAs) => {
@@ -289,19 +290,19 @@ describe('OAuthLoginUseCase — provider token gating', () => {
                     email: 'known@example.com',
                     emailVerified: true,
                 });
-                authService.validateUser
-                    .mockResolvedValueOnce({
+                // The repository hands back a UserEntity, whose fields are
+                // getters: the account is read again after the write.
+                const stored = (s: STATUS, emailVerifiedAt: Date | null) =>
+                    UserEntity.create({
                         uuid: 'u1',
-                        status,
+                        email: 'known@example.com',
+                        status: s,
                         organization: { uuid: 'o1' },
-                        emailVerifiedAt: null,
-                    })
-                    .mockResolvedValueOnce({
-                        uuid: 'u1',
-                        status: signedInAs,
-                        organization: { uuid: 'o1' },
-                        emailVerifiedAt: new Date(),
+                        emailVerifiedAt,
                     });
+                authService.validateUser
+                    .mockResolvedValueOnce(stored(status, null))
+                    .mockResolvedValueOnce(stored(signedInAs, new Date()));
                 loginOk(authService);
 
                 await useCase.execute(
@@ -321,60 +322,48 @@ describe('OAuthLoginUseCase — provider token gating', () => {
                     },
                 );
                 expect(authService.revokeSessions).toHaveBeenCalledWith('u1');
-                expect(authService.login.mock.calls[0][0].status).toBe(
-                    signedInAs,
-                );
+                const signedIn = authService.login.mock.calls[0][0];
+                expect(signedIn.uuid).toBe('u1');
+                expect(signedIn.organization).toEqual({ uuid: 'o1' });
+                expect(signedIn.status).toBe(signedInAs);
             },
         );
 
-        it('signs in with the stored account, not a copy of the entity, after recording the proof', async () => {
-            // The account comes back as an entity: its fields are getters
-            // over private state, which a spread does not copy.
-            class StoredUser {
-                constructor(
-                    private readonly _uuid: string,
-                    private readonly _status: STATUS,
-                    private readonly _verifiedAt: Date | null,
-                ) {}
-                get uuid() {
-                    return this._uuid;
-                }
-                get status() {
-                    return this._status;
-                }
-                get organization() {
-                    return { uuid: 'o1' };
-                }
-                get emailVerifiedAt() {
-                    return this._verifiedAt;
-                }
-            }
-            const { useCase, authService } = makeDeps();
-            authService.verifyOAuthProviderEmail.mockResolvedValue({
-                email: 'known@example.com',
-                emailVerified: true,
-            });
-            const proven = new StoredUser('u1', STATUS.ACTIVE, new Date());
-            authService.validateUser
-                .mockResolvedValueOnce(
-                    new StoredUser('u1', STATUS.ACTIVE, null),
-                )
-                .mockResolvedValueOnce(proven);
-            loginOk(authService);
+        it.each([STATUS.INACTIVE, STATUS.REMOVED])(
+            'refuses a %s account without recording a proof or changing its password',
+            async (status) => {
+                const { useCase, authService, usersService } = makeDeps();
+                authService.verifyOAuthProviderEmail.mockResolvedValue({
+                    email: 'known@example.com',
+                    emailVerified: true,
+                });
+                authService.validateUser.mockResolvedValue(
+                    UserEntity.create({
+                        uuid: 'u1',
+                        email: 'known@example.com',
+                        status,
+                        organization: { uuid: 'o1' },
+                        emailVerifiedAt: null,
+                    }),
+                );
+                loginOk(authService);
 
-            await useCase.execute(
-                'Known',
-                'known@example.com',
-                'valid_token',
-                AuthProvider.GITHUB,
-            );
-
-            expect(authService.login.mock.calls[0][0]).toBe(proven);
-            expect(authService.login.mock.calls[0][0].uuid).toBe('u1');
-            expect(authService.login.mock.calls[0][0].organization).toEqual({
-                uuid: 'o1',
-            });
-        });
+                await expect(
+                    useCase.execute(
+                        'Known',
+                        'known@example.com',
+                        'valid_token',
+                        AuthProvider.GITHUB,
+                    ),
+                ).rejects.toThrow(
+                    new UnauthorizedException('api.users.unauthorized'),
+                );
+                expect(usersService.update).not.toHaveBeenCalled();
+                expect(authService.hashPassword).not.toHaveBeenCalled();
+                expect(authService.revokeSessions).not.toHaveBeenCalled();
+                expect(authService.login).not.toHaveBeenCalled();
+            },
+        );
 
         it('keeps the session status when the proof was not written', async () => {
             const { useCase, authService, usersService } = makeDeps();

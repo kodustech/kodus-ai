@@ -15,6 +15,8 @@ import { cn } from "src/core/utils/components";
 import { completeUserInvitation } from "src/lib/auth/fetchers";
 import { z } from "zod";
 
+import { invitationRefusalMessage } from "./invitation-refusal";
+
 const formSchema = z
     .object({
         name: z
@@ -107,16 +109,19 @@ export const AcceptInviteForm = (props: {
     const onSubmit = form.handleSubmit(async (data) => {
         const { password, name } = data;
 
+        let refusedStatus: number | undefined;
         const register = await completeUserInvitation({
             name,
             password,
             token: props.inviteToken,
-        }).catch(() => undefined);
+        }).catch((error) => {
+            refusedStatus = error?.response?.status;
+            return undefined;
+        });
 
         if (register?.data?.statusCode !== 201) {
             toast({
-                description:
-                    "We couldn't accept this invitation. Please try again or ask your organization administrator for a new invite.",
+                description: invitationRefusalMessage(refusedStatus),
                 variant: "danger",
             });
             return;

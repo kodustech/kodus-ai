@@ -90,7 +90,16 @@ export const ConfirmEmailAuthenticatedView = () => {
 
         setIsResending(true);
         try {
-            await resendConfirmEmail(email);
+            const { emailDeliveryConfigured } = await resendConfirmEmail(email);
+            if (!emailDeliveryConfigured) {
+                toast({
+                    title: "No email sent",
+                    description:
+                        "Email is not set up on this install. Ask your administrator for an invite link.",
+                    variant: "danger",
+                });
+                return;
+            }
             toast({
                 title: "Email resent",
                 description: "We just sent you another confirmation email.",
