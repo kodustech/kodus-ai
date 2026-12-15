@@ -44,7 +44,7 @@ import {
     TableRow,
 } from "@components/ui/table";
 import { toast } from "@components/ui/toaster/use-toast";
-import type { SuiteCiEvent } from "@libs/runtime/contracts/suite-ci-events";
+import type { SuiteCiEvent, SuiteCiPolicy } from "@libs/runtime/contracts/suite-ci-events";
 import type {
     CatalogPage,
     SuiteRunHistoryItem,
@@ -526,6 +526,7 @@ const ProofSettingsTab = ({
             suiteSelection?: boolean;
             suiteCi?: boolean;
             suiteCiEvents?: SuiteCiEvent[];
+            suiteCiPolicy?: SuiteCiPolicy | null;
         },
         rollback: () => void,
     ) => {
@@ -630,9 +631,10 @@ const ProofSettingsTab = ({
                             <SuiteCiEvents
                                 key={JSON.stringify([
                                     environmentId,
-                                    suite.ci.events,
+                                    suite.ci.events, suite.ci.policy,
                                 ])}
                                 events={suite.ci.events}
+                    policy={suite.ci.policy}
                                 disabled={!canManage || update.isPending}
                                 savePatch={savePatch}
                             />

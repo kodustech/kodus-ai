@@ -30,6 +30,13 @@ function world(opts: { pending?: any[]; recipe?: string | null; released?: boole
 const commands = (o: FakeOutbox) => o.rows.filter((r) => r.payload.event_name === 'runtime.suite.requested').map((r) => r.payload.payload);
 
 describe('when the Runtime is waiting for the shadow of a selected PR run', () => {
+    it('checks the same merge in the full shadow as in the selected suite', async () => {
+        const mergeSha = 'c'.repeat(40);
+        const w = world({ pending: [pendingRow({ mergeSha })] });
+        await w.step.run();
+        expect(commands(w.outbox)[0]).toMatchObject({ prSha: HEAD, mergeSha });
+    });
+
     it('issues one suite_requested of mode shadow under the id the Runtime chose, for the PR head, with the files the PR added or removed and sealed tokens bound to that id', async () => {
         const w = world();
         expect(await w.step.run()).toEqual({ pending: 1, requested: 1, skipped: 0, failed: 0 });

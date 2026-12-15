@@ -643,6 +643,7 @@ Stored in the product Postgres, written through the API (`apps/api/src/controlle
 | env `poolSize` | same | int >= 0 or null; null = API_RUNTIME_POOL_DEFAULT_SIZE (0), capped by API_RUNTIME_POOL_MAX_SIZE (4) | warm pool machines kept ready | tune |
 | env `poolPolicy` | same | JSON (schedule, onPullRequest.idleMinutes, monthlyBudgetUsd) or null; null = ready all the time | when warm machines are kept (`domain/pool.ts`) | no |
 | env `previewSecrets` | same | none, run; `none` | org secrets in this environment previews (owner only; never on fork PRs) | no |
+| env `suiteCiPolicy` | PATCH environment settings | optional object or null | `merge: true` checks out GitHub's test merge. `workflow` reads positive pull request paths on the base or `paths` supplies an include list. Omit both to accept all files. | no |
 | env `suiteCiEvents` | PATCH environment settings | nonempty unique array or null | null runs on `opened`, `reopened`, `ready_for_review`, `synchronize`. Add `approved` for GitHub approvals. Any selected event suffices. | no |
 | env `suiteCi` | same | bool or null; null = API_RUNTIME_SUITE_CI | run the e2e suite on PR events as a CI check | no |
 | env `diagnosticHold` | same | bool | keep a failed default-branch setup alive until its hard TTL for the dev agent | no |

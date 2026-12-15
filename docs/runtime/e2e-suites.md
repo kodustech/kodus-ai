@@ -724,7 +724,14 @@ This supersedes the Run-mode stage (decided 2026-12-03) and "the suite ends with
   To skip pushes and check again on approval, set `["opened","reopened","ready_for_review","approved"]`. Choose only `["approved"]`
   to wait for a GitHub approval. The GitHub integration needs pull request review events. Each event works independently.
   With approval enabled, automatic requests share an ID per environment, PR, head and base, including after failure. A new base
-  allows another request on a selected event. Execution still uses the PR head. Manual requests retain their own IDs.
+  allows another request on a selected event. Manual requests retain their own IDs.
+- By default the PR side uses the head. Set `suiteCiPolicy.merge` to true for the test merge of a mergeable GitHub PR.
+  The suite ID uses that exact merge SHA. The command carries `mergeSha` for checkout and `prSha` for cancellation and publication.
+  A missing merge skips dispatch. The original revision is also used for retries and shadows.
+- Set `suiteCiPolicy.workflow` to a base branch file such as `.github/workflows/dashboard.yml` to read `on.pull_request.paths`,
+  or set `suiteCiPolicy.paths` to an array of filenames, directories ending in `/**`, or patterns with one segment wildcard.
+  The include filter applies to automatic events including approval. Renames check both names. Unsupported syntax, an unreadable
+  workflow, an empty file listing or a partial diff leaves the suite eligible. The manual command bypasses this filter.
 - `@kody proof --all` asks for both at once: a Proof Run and a Proof Flows run on the same PR, started together, never
   coupled. The comment asks for the suite even where `suiteCi` is off (a person asked), only from someone `whoCanAsk`
   allows, and each such comment is a run of its own (`suiteRunId` includes the comment id, `requestCi` `askedBy`). Plain

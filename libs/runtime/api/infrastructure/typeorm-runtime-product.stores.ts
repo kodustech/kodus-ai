@@ -73,6 +73,7 @@ const toEnvironment = (m: RuntimeEnvironmentModel): ProductEnvironment => ({
     // A value no policy names any more reads as the safe default.
     forkPullRequests: forkPolicyOf(m.forkPullRequests),
     previewSecrets: m.previewSecrets === 'run' ? 'run' : 'none',
+    suiteCiPolicy: m.suiteCiPolicy ?? null,
     suiteCiEvents: m.suiteCiEvents ?? null,
     suiteCi: typeof m.suiteCi === 'boolean' ? m.suiteCi : null,
     submittedRecipe: m.submittedRecipe ?? null,

@@ -691,6 +691,7 @@ export const updateEnvironmentSettings = ({
     previewSecrets?: "none" | "run";
     /** Run the e2e suite on selected PR events as a CI check; null follows the deployment's default. */
     suiteCi?: boolean | null;
+    suiteCiPolicy?: import("@libs/runtime/contracts/suite-ci-events").SuiteCiPolicy | null;
     suiteCiEvents?: import("@libs/runtime/contracts/suite-ci-events").SuiteCiEvent[] | null;
     /** Run only the specs the change reaches (false: the whole suite on every pull request). */
     suiteSelection?: boolean;

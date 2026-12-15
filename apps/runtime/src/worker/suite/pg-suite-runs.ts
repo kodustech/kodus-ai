@@ -26,6 +26,7 @@ export interface SuiteRunRecord {
     mode: SuiteMode;
     prNumber?: number;
     prSha?: string;
+    mergeSha?: string;
     mergeBase?: string;
     mainSha: string;
     requestedAt: Date;
@@ -117,6 +118,7 @@ const runOf = (x: Record<string, any>): StoredSuiteRun => ({
     mode: x.mode,
     state: x.state,
     ...(x.pr_number !== null ? { prNumber: x.pr_number } : {}),
+    ...(x.selection?.mergeSha ? { mergeSha: x.selection.mergeSha } : {}),
     ...(x.pr_sha ? { prSha: x.pr_sha } : {}),
     ...(x.merge_base ? { mergeBase: x.merge_base } : {}),
     mainSha: x.main_sha,
@@ -139,7 +141,7 @@ export class PgSuiteRuns {
         const out = await this.pool.query(
             `INSERT INTO runtime.runtime_suite_runs (suite_run_id, organization_id, environment_id, repository_id, mode, pr_number, pr_sha, merge_base, main_sha, requested_at, selection)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb) ON CONFLICT (suite_run_id) DO NOTHING`,
-            [r.suiteRunId, r.organizationId, r.environmentId, r.repositoryId, r.mode, r.prNumber ?? null, r.prSha ?? null, r.mergeBase ?? null, r.mainSha, r.requestedAt, JSON.stringify(r.selection ?? {})],
+            [r.suiteRunId, r.organizationId, r.environmentId, r.repositoryId, r.mode, r.prNumber ?? null, r.prSha ?? null, r.mergeBase ?? null, r.mainSha, r.requestedAt, JSON.stringify({ ...r.selection, ...(r.mergeSha ? { mergeSha: r.mergeSha } : {}) })],
         );
         return { created: (out.rowCount ?? 0) > 0 };
     }

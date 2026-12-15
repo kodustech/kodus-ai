@@ -159,7 +159,7 @@ export class GetRuntimeEnvironmentSuiteUseCase {
             baselineRequest,
             selection,
             miss,
-            ci: { events: env.suiteCiEvents, setting: env.suiteCi ?? null, deployment: !!this.config.suiteCi },
+            ci: { policy: env.suiteCiPolicy, events: env.suiteCiEvents, setting: env.suiteCi ?? null, deployment: !!this.config.suiteCi },
         });
     }
 }

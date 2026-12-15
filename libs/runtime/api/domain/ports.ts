@@ -1,4 +1,4 @@
-import type { SuiteCiEvent } from '@libs/runtime/contracts/suite-ci-events';
+import type { SuiteCiEvent, SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import type { AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import type { KeptCheckOutcomeKind, KeptCheckProbe, KeptCheckStaleReason } from '@libs/runtime/contracts/kept-check';
 import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
@@ -240,6 +240,9 @@ export interface OrgTeam {
 
 /** What the Git API says about a PR right now (ADR-057): every trigger decision reads this, never the webhook. */
 export interface PullRequestHead {
+    mergeSha?: string;
+    mergePending?: boolean;
+    changedFilesCount?: number;
     headSha: string;
     baseSha: string;
     /** The native PR target ref, when the Git API answers it; never the repo default. */
@@ -850,6 +853,7 @@ export interface ProductEnvironment {
     /** Run the e2e suite on selected PR events as a CI check (docs/runtime/e2e-suites.md section 11); null or absent: the deployment's default (`API_RUNTIME_SUITE_CI`). */
     suiteCi?: boolean | null;
     suiteCiEvents?: SuiteCiEvent[] | null;
+    suiteCiPolicy?: SuiteCiPolicy | null;
     /**
      * The recipe and build files saved through the environment editor or CLI. The product setup requester
      * uses this bundle until it is changed or removed.
@@ -891,6 +895,7 @@ export type ProductEnvironmentSettings = Partial<{
     previewSecrets: PreviewSecrets;
     suiteCi: boolean | null;
     suiteCiEvents: SuiteCiEvent[] | null;
+    suiteCiPolicy: SuiteCiPolicy | null;
 }>;
 
 /** Every read and write names the org: another org's environment reads as absent and is never written. */
@@ -1076,6 +1081,7 @@ export interface PendingSuiteShadow {
     repositoryId: string;
     /** The id the shadow's suite run will have: the command's `suiteRunId` and key. */
     shadowRunId: string;
+    mergeSha?: string;
     prNumber: number;
     prSha: string;
     mergeBase: string;

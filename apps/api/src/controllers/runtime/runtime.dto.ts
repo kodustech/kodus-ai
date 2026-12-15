@@ -1,4 +1,4 @@
-import { SUITE_CI_EVENTS, type SuiteCiEvent } from '@libs/runtime/contracts/suite-ci-events';
+import { SUITE_CI_EVENTS, type SuiteCiEvent, type SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
     ArrayMaxSize,
@@ -304,6 +304,11 @@ export class UpdateEnvironmentSettingsDto {
     @IsIn(SUITE_CI_EVENTS, { each: true })
     @ApiPropertyOptional({ enum: [...SUITE_CI_EVENTS], isArray: true, nullable: true })
     suiteCiEvents?: SuiteCiEvent[] | null;
+
+    @IsOptional()
+    @IsObject()
+    @ApiPropertyOptional({ type: Object, nullable: true, description: 'GitHub merge checkout and either a workflow path or include patterns.' })
+    suiteCiPolicy?: SuiteCiPolicy | null;
 
     @IsOptional()
     @IsBoolean()

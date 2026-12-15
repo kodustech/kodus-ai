@@ -10871,6 +10871,10 @@ This is an experimental feature that generates committable changes. Review the d
             organizationId: organizationAndTeamData?.organizationId ?? '',
             title: pullRequest?.title ?? '',
             body: pullRequest?.body ?? '',
+            ...('mergeable' in pullRequest && pullRequest.mergeable === true && pullRequest.merge_commit_sha
+                ? { testMergeSha: pullRequest.merge_commit_sha }
+                : {}),
+            ...('mergeable' in pullRequest && pullRequest.mergeable === null ? { mergePending: true } : {}),
             ...('changed_files' in pullRequest &&
             typeof pullRequest.changed_files === 'number'
                 ? { changedFilesCount: pullRequest.changed_files }

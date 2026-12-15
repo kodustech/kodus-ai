@@ -1,3 +1,4 @@
+import { outsideSuitePaths, workflowPaths } from './suite-ci-paths';
 import { servingSetup } from '@libs/runtime/run/environment-setup';
 import { EnvironmentBindingInputs } from './environment-binding-inputs.service';
 import { Inject, Injectable, Optional } from '@nestjs/common';
@@ -32,15 +33,15 @@ import { botAuthored } from './run-request-builder.service';
 import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { suiteOfRecipeAt } from './suite-recipe';
 
-export function suiteCiId(env: Pick<ProductEnvironment, 'organizationId' | 'environmentId'>, prNumber: number, headSha: string, askedBy?: string, baseSha?: string): string {
+export function suiteCiId(env: Pick<ProductEnvironment, 'organizationId' | 'environmentId'>, prNumber: number, headSha: string, askedBy?: string, baseSha?: string, mergeSha?: string): string {
     // Preserve existing IDs for manual requests and policies without approval.
-    const suffix = askedBy ? `:asked:${askedBy}` : baseSha ? `:base:${baseSha}` : '';
+    const suffix = mergeSha && !askedBy ? `:merge:${mergeSha}` : askedBy ? `:asked:${askedBy}` : baseSha ? `:base:${baseSha}` : '';
     return uuidV5From(sha256(`suite-ci:${env.organizationId}:${env.environmentId}:${prNumber}:${headSha}${suffix}`));
 }
 
 export type SuiteCiOutcome =
     | { status: 'requested'; suiteRunId: string }
-    | { status: 'skipped'; reason: 'already_requested' | 'not_released' | 'no_pull_request' | 'head_changed' | 'not_open' | 'draft' | 'fork' | 'no_setup' | 'no_suite' };
+    | { status: 'skipped'; reason: 'outside_paths' | 'merge_unavailable' | 'already_requested' | 'not_released' | 'no_pull_request' | 'head_changed' | 'not_open' | 'draft' | 'fork' | 'no_setup' | 'no_suite' };
 
 /**
  * CI mode (docs/runtime/e2e-suites.md sections 2.2, 10.3 and 11): a pull request asks for the repository's own e2e suite, with
@@ -80,7 +81,15 @@ export class RuntimeSuiteRequester {
         if (!(await this.release?.isEnabledFor(env.organizationId))) return { status: 'skipped', reason: 'not_released' };
         const orgTeam = { organizationId: env.organizationId, teamId: env.teamId };
         const repo = { repositoryId: env.repositoryId, repositoryName: env.repositoryName };
-        const head = await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: input.prNumber });
+        const readHead = () => this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: input.prNumber });
+        let head = await readHead();
+        const policy = env.suiteCiPolicy;
+        // GitHub computes its test merge asynchronously after opening or updating a PR.
+        for (const delay of [500, 1500, 3000]) {
+            if (!policy?.merge || !head?.mergePending || head.draft || head.fork) break;
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            head = await readHead();
+        }
         if (!head) return { status: 'skipped', reason: 'no_pull_request' };
         if (input.eventHead !== undefined && head.headSha !== input.eventHead) return { status: 'skipped', reason: 'head_changed' };
         if (input.expectedHead !== undefined && head.headSha !== input.expectedHead) return { status: 'skipped', reason: 'head_changed' };
@@ -88,7 +97,9 @@ export class RuntimeSuiteRequester {
         // No timer on drafts (D13): the suite runs when the pull request turns ready for review.
         if (head.draft) return { status: 'skipped', reason: 'draft' };
         if (head.fork) return { status: 'skipped', reason: 'fork' };
-        const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, input.askedBy, env.suiteCiEvents?.includes('approved') ? head.baseSha : undefined);
+        const mergeSha = policy?.merge ? head.mergeSha : undefined;
+        if (policy?.merge && !mergeSha) return { status: 'skipped', reason: 'merge_unavailable' };
+        const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, input.askedBy, env.suiteCiEvents?.includes('approved') ? head.baseSha : undefined, mergeSha);
         // Late delivery after webhook recovery: skip expensive Git reads, token issuance and the outbox write.
         // Concurrent events and unavailable reads still use the same DBOS workflow id. The reconciler already
         // checked for an existing run before handing us an expected head.
@@ -110,17 +121,23 @@ export class RuntimeSuiteRequester {
         if (!platform) return { status: 'skipped', reason: 'no_setup' };
 
         const diff = await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber: input.prNumber, headSha: head.headSha, baseSha: head.baseSha });
+        if (!input.askedBy && policy) {
+            const paths = policy.workflow
+                ? workflowPaths(await this.git.readFileAtCommit({ ...orgTeam, ...repo, sha: head.baseSha, path: policy.workflow, maxBytes: 256 * 1024 }).catch(() => null))
+                : policy.paths;
+            if (outsideSuitePaths(paths, diff, head.changedFilesCount)) return { status: 'skipped', reason: 'outside_paths' };
+        }
         // A diff the product had to cut says nothing of the files it left out: unknown, so the whole suite runs.
         const { changedFiles, removedFiles } = this.inputs.changesOf(diff);
 
         // The true merge base and how far main is past it (the compare API); the PR's own base and no count when the platform cannot say.
-        const standing = await this.inputs.standingOf({ ...orgTeam, ...repo }, mainSha, head.headSha);
+        const standing = await this.inputs.standingOf({ ...orgTeam, ...repo }, mainSha, mergeSha ?? head.headSha);
 
         // One token per claim: the spec listing, each shard, the fresh host and the main host.
         const tokens = await this.inputs.tokensFor({ ...orgTeam, ...repo }, suite.shards, suiteRunId);
         const { mainSpecs } = await this.inputs.mainSpecsOf({ ...orgTeam, ...repo }, mainSha, suite);
         // The recipe's PR selection, read at the PR head; absent, the worker selects as usual.
-        const { prSelection } = await this.inputs.prSelectionOf({ ...orgTeam, ...repo }, head.headSha, suite, changedFiles);
+        const { prSelection } = await this.inputs.prSelectionOf({ ...orgTeam, ...repo }, mergeSha ?? head.headSha, suite, changedFiles);
 
         const target: RunTarget = {
             runId: suiteRunId,
@@ -151,6 +168,7 @@ export class RuntimeSuiteRequester {
                     suiteSource: suite.source,
                     prNumber: input.prNumber,
                     prSha: head.headSha,
+                    ...(mergeSha ? { mergeSha } : {}),
                     ...(botAuthored(head) ? { prAuthorIsBot: true } : {}),
                     mergeBase: standing.mergeBase ?? head.baseSha,
                     ...(standing.mainBehind !== undefined ? { mainBehind: standing.mainBehind } : {}),

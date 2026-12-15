@@ -38,6 +38,33 @@ function world(o: { exists?: (org: string, id: string) => Promise<boolean>; head
 const commands = (ob: FakeOutbox) => ob.rows.filter((r) => r.payload.event_name === 'runtime.suite.requested').map((r) => r.payload.payload);
 
 describe('asking for the suite of a pull request (CI mode)', () => {
+    it('checks out the exact test merge while retaining the current head and deduplicates only the same merge', async () => {
+        const head = { mergeSha: 'e'.repeat(40) };
+        const stored = new Set<string>();
+        const w = world({ head, exists: async (_, id) => stored.has(id) });
+        const request = { environment: { ...env(), suiteCiPolicy: { merge: true, paths: ['src/**'] } }, prNumber: 42 };
+        await w.step.requestCi(request);
+        const first = commands(w.outbox)[0];
+        expect(first).toMatchObject({ mergeSha: head.mergeSha, prSha: HEAD });
+        stored.add(first.suiteRunId);
+        expect(await w.step.requestCi(request)).toMatchObject({ reason: 'already_requested' });
+        head.mergeSha = 'f'.repeat(40);
+        await w.step.requestCi(request);
+        expect(commands(w.outbox)[1].suiteRunId).not.toBe(first.suiteRunId);
+        expect(await world().step.requestCi(request)).toMatchObject({ reason: 'merge_unavailable' });
+    });
+
+    it('filters before issuing tokens but never skips uncertain diffs, renames, removals or manual requests', async () => {
+        const request = { environment: { ...env(), suiteCiPolicy: { paths: ['dashboard/**'] } }, prNumber: 42 };
+        const w = world();
+        expect(await w.step.requestCi(request)).toMatchObject({ reason: 'outside_paths' });
+        expect(w.issued).toHaveLength(0);
+        expect(await w.step.requestCi({ ...request, askedBy: '22' })).toMatchObject({ status: 'requested' });
+        for (const fixture of [{ truncated: true }, { diff: [] }, { head: { changedFilesCount: 99 } }, { diff: [{ path: 'docs/file', previousPath: 'dashboard/page' }] }, { removed: ['dashboard/page'] }]) {
+            expect(await world(fixture).step.requestCi(request)).toMatchObject({ status: 'requested' });
+        }
+    });
+
     it('pins the approved revision, deduplicates repeated reviews and reruns after a base change', async () => {
         const head = { baseSha: BASE };
         const stored = new Set<string>();

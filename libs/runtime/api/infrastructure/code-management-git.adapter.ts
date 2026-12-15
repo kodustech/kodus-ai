@@ -174,6 +174,9 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
         const baseBranch = RunBaseBranchSchema.safeParse(pr.base.ref);
         return {
             headSha: pr.head.sha,
+            ...(pr.testMergeSha && FULL_SHA.test(pr.testMergeSha) ? { mergeSha: pr.testMergeSha } : {}),
+            ...(pr.mergePending ? { mergePending: true } : {}),
+            ...(pr.changedFilesCount !== undefined ? { changedFilesCount: pr.changedFilesCount } : {}),
             baseSha: pr.base.sha,
             ...(baseBranch.success ? { baseBranch: baseBranch.data } : {}),
             ...(typeof pr.head.ref === 'string' && pr.head.ref.length > 0 && pr.head.ref.length <= 256 ? { headBranch: pr.head.ref } : {}),

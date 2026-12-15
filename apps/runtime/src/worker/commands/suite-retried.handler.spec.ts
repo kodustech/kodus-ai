@@ -14,9 +14,9 @@ const ORIGINAL = '0b8e3c2a-6d1f-4a57-9c3e-1f2a3b4c5d6e';
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
 
-async function world(over: { finished?: boolean; drift?: number } = {}) {
+async function world(over: { finished?: boolean; drift?: number; mergeSha?: string } = {}) {
     const runs = new InMemorySuiteRuns();
-    await runs.create({ suiteRunId: ORIGINAL, organizationId: 'org-a', environmentId: 'env-shop', repositoryId: 'repo-1', mode: 'ci', prNumber: 7, prSha: B, mergeBase: A, mainSha: A, requestedAt: new Date('2026-11-23T12:00:00.000Z') });
+    await runs.create({ suiteRunId: ORIGINAL, organizationId: 'org-a', environmentId: 'env-shop', repositoryId: 'repo-1', mode: 'ci', prNumber: 7, prSha: B, mergeSha: over.mergeSha, mergeBase: A, mainSha: A, requestedAt: new Date('2026-11-23T12:00:00.000Z') });
     await runs.savePlan('org-a', ORIGINAL, [{ shard: 0, specs: ['a.cy.ts', 'b.cy.ts'] }, { shard: 1, specs: ['c.cy.ts', 'd.cy.ts'] }]);
     await runs.recordResults('org-a', ORIGINAL, { phase: 'shard', shard: 0 }, [
         { spec: 'a.cy.ts', status: 'passed', durationMs: 1, tests: [] },
@@ -45,6 +45,13 @@ const body = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('SuiteRetriedHandler', () => {
+    it('retries the exact tested merge after the branch moves', async () => {
+        const mergeSha = 'c'.repeat(40);
+        const w = await world({ mergeSha });
+        await w.handler.handle(body());
+        expect(w.started[0]).toMatchObject({ prSha: B, mergeSha });
+    });
+
     it('runs again every spec that did not pass, as a new suite run of the same commits that carries the retry tokens', async () => {
         const w = await world();
         expect(await w.handler.handle(body())).toBeUndefined();

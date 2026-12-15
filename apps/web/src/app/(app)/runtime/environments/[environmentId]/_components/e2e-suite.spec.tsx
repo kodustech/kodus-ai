@@ -238,6 +238,23 @@ describe("Settings, e2e suite", () => {
         expect(approval).toBeDisabled();
     });
 
+    it("applies the merge option and paths together without changing events", () => {
+        show(suite({ ci: { enabled: true, source: "environment" } }));
+        const apply = screen.getByRole("button", { name: "Apply paths and checkout" });
+        expect(apply).toBeDisabled();
+        fireEvent.click(screen.getByLabelText("Test the GitHub merge commit"));
+        fireEvent.change(screen.getByLabelText(/Or enter included paths/), {
+            target: { value: "src/**\nconfig.json" },
+        });
+        fireEvent.click(apply);
+        expect(update).toHaveBeenCalledWith(
+            { environmentId: "env-1", suiteCiPolicy: { merge: true, paths: ["src/**", "config.json"] } },
+            expect.anything(),
+        );
+        act(() => update.mock.calls[0][1].onError(new Error("boom")));
+        expect(apply).toBeEnabled();
+    });
+
     it("says where the CI default comes from, and rolls back when a save fails", () => {
         show(suite({ ci: { enabled: true, source: "deployment" } }));
         expect(screen.getByText(/Default: on/i)).toBeInTheDocument();

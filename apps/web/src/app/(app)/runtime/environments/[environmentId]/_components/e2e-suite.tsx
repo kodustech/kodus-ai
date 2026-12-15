@@ -8,7 +8,7 @@ import { Button } from "@components/ui/button";
 import { Label } from "@components/ui/label";
 import { Switch } from "@components/ui/switch";
 import { toast } from "@components/ui/toaster/use-toast";
-import type { SuiteCiEvent } from "@libs/runtime/contracts/suite-ci-events";
+import type { SuiteCiEvent, SuiteCiPolicy } from "@libs/runtime/contracts/suite-ci-events";
 import {
     ENVIRONMENT_SECTION,
     environmentHref,
@@ -109,6 +109,7 @@ const Switches = ({
     selection: boolean;
     ci: {
         events?: SuiteCiEvent[];
+        policy?: SuiteCiPolicy;
         enabled: boolean;
         source: "environment" | "deployment";
     };
@@ -123,6 +124,7 @@ const Switches = ({
             suiteSelection?: boolean;
             suiteCi?: boolean;
             suiteCiEvents?: SuiteCiEvent[];
+            suiteCiPolicy?: SuiteCiPolicy | null;
         },
         rollback: () => void,
     ) => {
@@ -189,8 +191,9 @@ const Switches = ({
             </div>
             {ciOn && (
                 <SuiteCiEvents
-                    key={JSON.stringify([environmentId, ci.events])}
+                    key={JSON.stringify([environmentId, ci.events, ci.policy])}
                     events={ci.events}
+                    policy={ci.policy}
                     disabled={!canManage || update.isPending}
                     savePatch={savePatch}
                 />

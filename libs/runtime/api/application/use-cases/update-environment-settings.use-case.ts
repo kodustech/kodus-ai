@@ -1,4 +1,4 @@
-import { validSuiteCiEvents, type SuiteCiEvent } from '@libs/runtime/contracts/suite-ci-events';
+import { validSuitePolicy, validSuiteCiEvents, type SuiteCiEvent, type SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
@@ -41,7 +41,7 @@ import { orgOf, validId } from './environment-view';
  * product column. The suite's gate and shard ceiling are the recipe's
  * (`suite.gate`, `suite.shards`): read-only in Settings, edited in the file.
  */
-const SETTINGS_KEYS: readonly string[] = ['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteCiEvents', 'suiteSelection'];
+const SETTINGS_KEYS: readonly string[] = ['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteCiEvents', 'suiteCiPolicy', 'suiteSelection'];
 
 @Injectable()
 export class UpdateEnvironmentSettingsUseCase {
@@ -77,6 +77,7 @@ export class UpdateEnvironmentSettingsUseCase {
             previewSecrets?: unknown;
             suiteCi?: unknown;
             suiteCiEvents?: unknown;
+            suiteCiPolicy?: unknown;
             suiteSelection?: unknown;
         } | null;
         const keys = body ? Object.keys(body) : [];
@@ -88,12 +89,13 @@ export class UpdateEnvironmentSettingsUseCase {
             ('machineSize' in body! && body!.machineSize !== null && !isMachineSizePreset(body!.machineSize)) ||
             ('forkPullRequests' in body! && !isForkPullRequestPolicy(body!.forkPullRequests)) ||
             ('previewSecrets' in body! && !(PREVIEW_SECRETS as readonly unknown[]).includes(body!.previewSecrets)) ||
+            ('suiteCiPolicy' in body! && body!.suiteCiPolicy !== null && !validSuitePolicy(body!.suiteCiPolicy)) ||
             ('suiteCiEvents' in body! && body!.suiteCiEvents !== null && !validSuiteCiEvents(body!.suiteCiEvents)) ||
             ('suiteCi' in body! && body!.suiteCi !== null && typeof body!.suiteCi !== 'boolean') ||
             ('suiteSelection' in body! && typeof body!.suiteSelection !== 'boolean')
         ) {
             throw new BadRequestException(
-                "Body must be { diagnosticHold?: boolean, machineSize?: 'small' | 'medium' | 'large' | null, forkPullRequests?: 'skip' | 'require_approval' | 'run', poolSize?: number | null, poolPolicy?: object | null, previewSecrets?: 'none' | 'run', suiteCi?: boolean | null, suiteCiEvents?: nonempty unique SuiteCiEvent[] | null, suiteSelection?: boolean }",
+                "Body must be { diagnosticHold?: boolean, machineSize?: 'small' | 'medium' | 'large' | null, forkPullRequests?: 'skip' | 'require_approval' | 'run', poolSize?: number | null, poolPolicy?: object | null, previewSecrets?: 'none' | 'run', suiteCi?: boolean | null, suiteCiPolicy?: { merge?: boolean, paths?: string[] or workflow?: string } | null, suiteCiEvents?: nonempty unique SuiteCiEvent[] | null, suiteSelection?: boolean }",
             );
         }
         let poolPolicy: PoolPolicy | null | undefined;
@@ -137,6 +139,7 @@ export class UpdateEnvironmentSettingsUseCase {
             ...(poolSize !== undefined ? { poolSize } : {}),
             ...(poolPolicy !== undefined ? { poolPolicy } : {}),
             ...(body!.previewSecrets === 'none' || body!.previewSecrets === 'run' ? { previewSecrets: body!.previewSecrets } : {}),
+            ...('suiteCiPolicy' in body! ? { suiteCiPolicy: body!.suiteCiPolicy as SuiteCiPolicy | null } : {}),
             ...('suiteCiEvents' in body! ? { suiteCiEvents: body!.suiteCiEvents as SuiteCiEvent[] | null } : {}),
             ...('suiteCi' in body! ? { suiteCi: body!.suiteCi as boolean | null } : {}),
         };

@@ -1,4 +1,4 @@
-import type { SuiteCiEvent } from '@libs/runtime/contracts/suite-ci-events';
+import type { SuiteCiEvent, SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import { Check, Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 
 import type { EnvironmentRepositoryRole, ForkPullRequestPolicy } from '@libs/runtime/contracts/enums';
@@ -81,6 +81,9 @@ export class RuntimeEnvironmentModel extends CoreModel {
 
     @Column({ name: 'suite_ci_events', type: 'jsonb', nullable: true })
     suiteCiEvents: SuiteCiEvent[] | null;
+
+    @Column({ name: 'suite_ci_policy', type: 'jsonb', nullable: true })
+    suiteCiPolicy: SuiteCiPolicy | null;
 
     /** The recipe a developer's agent sent through a team key (env_recipe_submit); null: none. */
     @Column({ name: 'submitted_recipe', type: 'jsonb', nullable: true })
