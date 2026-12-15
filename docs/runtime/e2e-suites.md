@@ -722,12 +722,14 @@ This supersedes the Run-mode stage (decided 2026-12-03) and "the suite ends with
   check (10.1) and is never cut by a Run ending. It stops on a new head or the PR closed (`SuiteCanceller`).
 - Select automatic events in Flows or the environment settings. A null `suiteCiEvents` keeps opening, reopening, ready for review and pushes.
   To skip pushes and check again on approval, set `["opened","reopened","ready_for_review","approved"]`. Choose only `["approved"]`
-  to wait for a GitHub approval. The GitHub integration needs pull request review events. Each event works independently.
+  to wait for a GitHub approval. The integration needs pull request review events. GitHub must confirm that a human owner,
+  member or collaborator approved the current head. Each event works independently.
   With approval enabled, automatic requests share an ID per environment, PR, head and base, including after failure. A new base
   allows another request on a selected event. Manual requests retain their own IDs.
 - By default the PR side uses the head. Set `suiteCiPolicy.merge` to true for the test merge of a mergeable GitHub PR.
   The suite ID uses that exact merge SHA. The command carries `mergeSha` for checkout and `prSha` for cancellation and publication.
-  A missing merge skips dispatch. The original revision is also used for retries and shadows.
+  Recovery skips heads with an existing CI suite even when the base changes. If GitHub is still preparing the merge,
+  the queue retries the verified approval within its retry budget. A merge conflict skips dispatch. The original revision is also used for retries and shadows.
 - Set `suiteCiPolicy.workflow` to a base branch file such as `.github/workflows/dashboard.yml` to read `on.pull_request.paths`,
   or set `suiteCiPolicy.paths` to an array of filenames, directories ending in `/**`, or patterns with one segment wildcard.
   The include filter applies to automatic events including approval. Renames check both names. Unsupported syntax, an unreadable

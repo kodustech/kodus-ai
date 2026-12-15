@@ -192,7 +192,11 @@ export class RuntimePullRequestTriggerUseCase {
         // A submitted approval is a suite signal only. It must never supersede a Proof.
         if (ev.event === 'approved') {
             const outcome = { action: 'skipped', reason: 'suite_only' } as const;
-            await this.askSuite(ev, facts, outcome);
+            // Redeliver the verified event through the queue's bounded retries.
+            // Polling the PR alone can never supply the missing approval.
+            if (await this.askSuite(ev, facts, outcome) === 'merge_pending') {
+                throw new Error('GitHub is still preparing the approved merge commit');
+            }
             return outcome;
         }
         let outcome: TriggerOutcome;
@@ -245,13 +249,14 @@ export class RuntimePullRequestTriggerUseCase {
      * stands, and the Run never starts or stops it. The PR's own events ask for it; a comment only with `@kody proof --all`, from
      * someone the decision found allowed to ask.
      */
-    private async askSuite(ev: RuntimePullRequestObserved, facts: DecisionFacts, outcome: TriggerOutcome): Promise<void> {
+    private async askSuite(ev: RuntimePullRequestObserved, facts: DecisionFacts, outcome: TriggerOutcome): Promise<'merge_pending' | void> {
         if (!this.suiteCi || ev.event === 'closed') return;
         if (ev.event === 'comment' && (ev.flows !== true || facts.commenterAllowed !== true)) return;
         try {
             const proofEnv = ev.event === 'comment' ? proofEnvironmentOf(outcome) : undefined;
             const suite = await (proofEnv ? this.suiteCi.onPullRequest(ev, proofEnv) : this.suiteCi.onPullRequest(ev));
             this.logger.log({ message: 'Runtime trigger: suite', context: RuntimePullRequestTriggerUseCase.name, metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber, event: ev.event, ...(suite ?? {}) } });
+            if (suite?.status === 'skipped' && suite.reason === 'merge_pending') return 'merge_pending';
         } catch (error) {
             this.logger.warn({ message: 'Runtime trigger: the suite CI trigger failed', context: RuntimePullRequestTriggerUseCase.name, error: error instanceof Error ? error : undefined, metadata: { organizationId: ev.organizationId, prNumber: ev.prNumber } });
         }

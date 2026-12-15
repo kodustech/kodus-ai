@@ -66,7 +66,7 @@ function replica(
         suiteCiEvents?: string[];
         suiteMerge?: boolean;
         suiteUpdatedAt?: string;
-        recovery?: { exists: jest.Mock; onPullRequest: jest.Mock };
+        recovery?: { hasCiForHead?: jest.Mock; exists: jest.Mock; onPullRequest: jest.Mock };
         triggerThrows?: number;
         forkPolicy?: 'skip' | 'require_approval' | 'run';
     } = {},
@@ -150,7 +150,7 @@ function replica(
         { execute },
         stops,
         metrics,
-        opts.recovery,
+        opts.recovery ? { hasCiForHead: jest.fn().mockResolvedValue(false), ...opts.recovery } : undefined,
         opts.recovery,
     );
     return { reconciler, git, execute, metrics, environments, setups, members, platforms, trigger };
@@ -170,6 +170,18 @@ describe('Lost-webhook reconciler', () => {
         });
         await reconciler.tick(NOW);
         expect(recovery.exists).toHaveBeenCalledWith(ORG, suiteCiId({ organizationId: ORG, environmentId: 'env-1' }, 7, SHA, undefined, baseSha));
+        expect(recovery.onPullRequest).not.toHaveBeenCalled();
+    });
+
+    it('never recovers a merge suite solely because the base moved', async () => {
+        const recovery = { hasCiForHead: jest.fn().mockResolvedValue(true), exists: jest.fn(), onPullRequest: jest.fn() };
+        const { reconciler } = replica(await shared(), {
+            settings: [rules({ mode: 'on_request' })], recovery, suiteMerge: true,
+            head: { mergeSha: 'c'.repeat(40) },
+        });
+        await reconciler.tick(NOW);
+        expect(recovery.hasCiForHead).toHaveBeenCalledWith(ORG, 'env-1', 7, SHA);
+        expect(recovery.exists).not.toHaveBeenCalled();
         expect(recovery.onPullRequest).not.toHaveBeenCalled();
     });
 

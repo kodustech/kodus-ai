@@ -218,9 +218,10 @@ const ORG_B = 'org-b';
             await environments.updateSettings(org, e.environmentId, { suiteCi: true });
             expect(await rows()).toEqual([expect.objectContaining({ suiteOnlyEnvironmentId: e.environmentId, repositoryId: 'on_request' })]);
             const suiteCiPolicy = { merge: true, paths: ['src/**'] };
+            const catalog = { list: async () => ({ teamId: e.teamId, repositories: [{ repositoryId: e.repositoryId, repositoryName: e.repositoryName, github: true }] }) };
             const update = new UpdateEnvironmentSettingsUseCase(
                 environments, realAuthorization([e.repositoryId]), config(),
-                new RuntimePoolController(environments, config(), new FakeOutbox(), clock),
+                new RuntimePoolController(environments, config(), new FakeOutbox(), clock), undefined, undefined, catalog,
             );
             await update.execute({
                 user: user(Role.OWNER, { org }), environmentId: e.environmentId,
@@ -237,7 +238,7 @@ const ORG_B = 'org-b';
                     lastBaseline: async () => null,
                     lastBaselineRequest: async () => null,
                 } as RuntimeSuiteReader,
-                { readFileAtCommit: async () => null }, { get: async () => null }, config(),
+                { readFileAtCommit: async () => null }, { get: async () => null }, config(), catalog,
             );
             const reloaded = await suite.execute({ user: user(Role.OWNER, { org }), environmentId: e.environmentId });
             expect(reloaded.ci.events).toEqual(['synchronize', 'approved']);

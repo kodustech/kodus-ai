@@ -209,6 +209,13 @@ describe("Settings, e2e suite", () => {
         );
     });
 
+    it("disables GitHub-specific options on other providers", () => {
+        show(suite({ ci: { enabled: true, source: "environment", github: false } }));
+        expect(screen.getByLabelText("Current commit approved on GitHub")).toBeDisabled();
+        expect(screen.getByLabelText("Test the GitHub merge commit")).toBeDisabled();
+        expect(screen.getByLabelText("New commits pushed")).toBeEnabled();
+    });
+
     it("saves selected events, protects the last choice and restores a failed edit", () => {
         show(
             suite({

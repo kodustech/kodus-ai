@@ -714,8 +714,18 @@ describe("Secrets in an environment's previews (docs/runtime/preview-urls.md §7
 });
 
 describe("The e2e suite's settings (docs/runtime/e2e-suites.md section 13)", () => {
-    const updateOf = (s: Awaited<ReturnType<typeof setup>>) =>
-        new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, new RuntimeSuiteSelection(s.outbox as any, clock));
+    const updateOf = (s: Awaited<ReturnType<typeof setup>>, github = true) =>
+        new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, new RuntimeSuiteSelection(s.outbox as any, clock),
+            { list: async () => ({ teamId: TEAM, repositories: [{ repositoryId: REPO, repositoryName: 'acme/shop', github }] }) });
+
+    it('rejects GitHub-only settings on another provider', async () => {
+        const s = await setup();
+        const { environmentId } = await s.create.execute({ user: owner, repositoryId: REPO });
+        const update = updateOf(s, false);
+        for (const body of [{ suiteCiEvents: ['approved'] }, { suiteCiPolicy: { merge: true } }]) {
+            await expect(update.execute({ user: owner, environmentId, body })).rejects.toThrow('require a GitHub repository');
+        }
+    });
 
     it('allows only owners to choose a nonempty set of known triggers or restore defaults', async () => {
         const s = await setup();

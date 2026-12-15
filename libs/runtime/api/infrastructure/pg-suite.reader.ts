@@ -39,6 +39,16 @@ export class PgSuiteReader implements RuntimeSuiteReader {
         private readonly reports: SqlQuery = db,
     ) {}
 
+    async hasCiForHead(organizationId: string, environmentId: string, prNumber: number, headSha: string): Promise<boolean> {
+        const result = await this.db.query(
+            `SELECT 1 FROM runtime.runtime_suite_runs
+              WHERE organization_id = $1 AND environment_id = $2 AND pr_number = $3 AND pr_sha = $4 AND mode = 'ci'
+              LIMIT 1`,
+            [organizationId, environmentId, prNumber, headSha],
+        );
+        return result.rows.length > 0;
+    }
+
     async exists(organizationId: string, suiteRunId: string): Promise<boolean> {
         const result = await this.db.query('SELECT 1 FROM runtime.runtime_suite_runs WHERE organization_id = $1 AND suite_run_id = $2', [organizationId, suiteRunId]);
         return result.rows.length !== 0;

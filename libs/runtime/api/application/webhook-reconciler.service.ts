@@ -205,7 +205,7 @@ export class RuntimeWebhookReconciler {
         private readonly metrics: WebhookReconcilerMetrics = new OtelWebhookReconcilerMetrics(),
         @Optional()
         @Inject(RUNTIME_SUITE_READER)
-        private readonly suites?: Pick<RuntimeSuiteReader, 'exists'>,
+        private readonly suites?: Pick<RuntimeSuiteReader, 'exists' | 'hasCiForHead'>,
         @Optional()
         @Inject(RuntimeSuiteCiTrigger)
         private readonly suiteCi?: Pick<RuntimeSuiteCiTrigger, 'onPullRequest'>,
@@ -518,6 +518,9 @@ export class RuntimeWebhookReconciler {
             const environmentId = target.suiteEnvironmentId;
             if (!environmentId || !suiteDue || !this.suites || !this.suiteCi) return 'already_ran';
             if (cancelled) return 'already_ran';
+            // A base push recomputes GitHub's merge commit. Recovery is for missing PR events only.
+            if ((target.suiteMerge || target.suiteByBase) &&
+                await this.suites.hasCiForHead(target.organizationId, environmentId, pr.number, pr.headSha)) return 'already_ran';
             if (target.suiteMerge) {
                 const current = await this.git.getPullRequestHead({
                     organizationId: target.organizationId, teamId: target.teamId, repositoryId: target.repositoryId,

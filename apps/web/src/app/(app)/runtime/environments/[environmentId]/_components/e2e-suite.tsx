@@ -108,6 +108,7 @@ const Switches = ({
     environmentId: string;
     selection: boolean;
     ci: {
+        github?: boolean;
         events?: SuiteCiEvent[];
         policy?: SuiteCiPolicy;
         enabled: boolean;
@@ -192,6 +193,7 @@ const Switches = ({
             {ciOn && (
                 <SuiteCiEvents
                     key={JSON.stringify([environmentId, ci.events, ci.policy])}
+                    github={ci.github}
                     events={ci.events}
                     policy={ci.policy}
                     disabled={!canManage || update.isPending}

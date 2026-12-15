@@ -18,11 +18,13 @@ const labels: Record<SuiteCiEvent, string> = {
 };
 
 export function SuiteCiEvents({
+    github,
     policy,
     events,
     disabled,
     savePatch,
 }: {
+    github?: boolean;
     policy?: SuiteCiPolicy;
     events?: SuiteCiEvent[];
     disabled: boolean;
@@ -73,7 +75,8 @@ export function SuiteCiEvents({
                         type="checkbox"
                         checked={selected.includes(event)}
                         disabled={
-                            selected.length === 1 && selected.includes(event)
+                            (event === "approved" && github === false && !selected.includes(event)) ||
+                            (selected.length === 1 && selected.includes(event))
                         }
                         onChange={() => toggle(event)}
                     />
@@ -81,11 +84,11 @@ export function SuiteCiEvents({
                 </label>
             ))}
             <p className="text-text-secondary text-xs">
-                Choose at least one. To wait for approval, select only approval.
+                {github === false ? "Approval and merge checks require GitHub." : "Choose at least one. To wait for approval, select only approval."}{" "}
                 Drafts are skipped.
             </p>
             <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={merge} onChange={(event) => setMerge(event.target.checked)} />
+                <input type="checkbox" checked={merge} disabled={github === false && !merge} onChange={(event) => setMerge(event.target.checked)} />
                 Test the GitHub merge commit
             </label>
             <p className="text-text-secondary text-xs">Skip the run if GitHub cannot merge the PR. Results still appear on the PR head.</p>

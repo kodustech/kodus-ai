@@ -9520,30 +9520,45 @@ This is an experimental feature that generates committable changes. Review the d
         prNumber: number;
         reviewNodeId: string;
         headSha: string;
-    }): Promise<boolean> {
-        const graphql = await this.instanceGraphQL(params.organizationAndTeamData);
-        const result = await graphql<{
-            node?: {
-                state?: string;
-                commit?: { oid: string };
-                pullRequest?: { number: number; headRefOid: string; repository: { databaseId: number } };
-            };
-        }>(`query RuntimeApproval($id: ID!) {
-            node(id: $id) {
-                ... on PullRequestReview {
-                    state
-                    commit { oid }
-                    pullRequest { number headRefOid repository { databaseId } }
+    }): Promise<boolean | null> {
+        try {
+            const graphql = await this.instanceGraphQL(params.organizationAndTeamData);
+            const result = await graphql<{
+                node?: {
+                    state?: string;
+                    authorAssociation?: string;
+                    author?: { __typename: string };
+                    commit?: { oid: string };
+                    pullRequest?: { number: number; headRefOid: string; repository: { databaseId: number } };
+                };
+            }>(`query RuntimeApproval($id: ID!) {
+                node(id: $id) {
+                    ... on PullRequestReview {
+                        state
+                        authorAssociation
+                        author { __typename }
+                        commit { oid }
+                        pullRequest { number headRefOid repository { databaseId } }
+                    }
                 }
-            }
-        }`, { id: params.reviewNodeId });
-        const review = result.node;
-        const pr = review?.pullRequest;
-        return review?.state === 'APPROVED' &&
-            review.commit?.oid === params.headSha &&
-            pr?.number === params.prNumber &&
-            pr.headRefOid === params.headSha &&
-            String(pr.repository.databaseId) === params.repository.id;
+            }`, { id: params.reviewNodeId });
+            const review = result.node;
+            const pr = review?.pullRequest;
+            return review?.state === 'APPROVED' &&
+                review.author?.__typename === 'User' &&
+                ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(review.authorAssociation ?? '') &&
+                review.commit?.oid === params.headSha &&
+                pr?.number === params.prNumber &&
+                pr.headRefOid === params.headSha &&
+                String(pr.repository.databaseId) === params.repository.id;
+        } catch (error) {
+            this.logger.warn({
+                message: 'Could not verify the GitHub review',
+                context: GithubService.name,
+                metadata: { prNumber: params.prNumber, reason: error instanceof Error ? error.name : 'unknown' },
+            });
+            return null;
+        }
     }
 
     async getListOfValidReviews(params: {

@@ -84,6 +84,14 @@ function setup(opts: { env?: ProductEnvironment | null; head?: DefaultBranchHead
 const outcomes = async (svc: RuntimeDefaultBranchPushSetup, p = push()) => (await svc.onPush(p)).map((o) => (o.action === 'skipped' ? o.reason : o.action));
 
 describe('a push to an environment default branch sets it up again', () => {
+    it('accepts renames on the same connection and diagnoses unverified pushes', async () => {
+        const t = setup();
+        expect(await outcomes(t.svc, push({ teamId: 'other' }))).toEqual(['team_mismatch']);
+        expect(await outcomes(t.svc, push({ integrationId: undefined }))).toEqual(['missing_connection']);
+        expect(await outcomes(t.svc, push({ repository: { id: REPO, name: 'renamed', fullName: 'new-owner/renamed' } }))).toEqual(['requested']);
+        expect(t.requested).toHaveLength(1);
+    });
+
     it('reads only the trusted main YAML after a merge, keeps the managed files and ignores unrelated branches', async () => {
         const files = [{ path: '.kodus/compose.yml', content: 'services: {}\n' }];
         const tracked = env({ submittedRecipe: { content: 'version: 1\n# old', files, keyId: 'user', submittedAt: NOW.toISOString(), followDefaultBranch: true } });
@@ -261,7 +269,7 @@ it('drains a shared branch when only the recipe revision is stale', async () => 
     const tracked = env({ submittedRecipe: { content: 'version: 1', keyId: 'user', submittedAt: NOW.toISOString(), gitSource } });
     const recipe = { state: 'found' as const, path: gitSource.path, sha: SHA, configurationSha: NEW_SHA };
     const t = setup({ env: tracked, record: record({ state: 'setting_up', sha: SHA, recipe, updatedAt: NOW.toISOString() }) });
-    expect(await outcomes(t.svc, push({ integrationId: 'other' }))).toEqual([]);
+    expect(await outcomes(t.svc, push({ integrationId: 'other' }))).toEqual(['connection_mismatch']);
     expect(await outcomes(t.svc)).toEqual(['coalesced']);
     t.setRecord(record({ state: 'active', sha: SHA, recipe }));
     expect(await t.svc.drain(1)).toEqual({ pending: 1, requested: 1, skipped: 0 });
@@ -315,7 +323,7 @@ it('rebuilds from the linked configuration repository at its trusted SHA without
     const service = new RuntimeDefaultBranchPushSetup(ledger, store, RuntimeEnvironmentMembers.primaryOnly(store), git, { get: async () => latest }, requester, runtimeReleaseGate(true), { dailyLimit: 2 }, clock, repositories);
     const repository = { id: 'infra', name: 'infra', fullName: 'acme/infra' };
     expect(await outcomes(service, push({ repository, branch: 'other' }))).toEqual([]);
-    expect(await outcomes(service, push({ repository, branch: 'stable', integrationId: 'another' }))).toEqual([]);
+    expect(await outcomes(service, push({ repository, branch: 'stable', integrationId: 'another' }))).toEqual(['connection_mismatch']);
     expect(git.getDefaultBranchHead).not.toHaveBeenCalled();
     expect(await outcomes(service, push({ repository, branch: 'stable', headSha: THIRD_SHA }))).toEqual(['requested']);
     expect(outbox.rows[0].payload.payload.recipe).toEqual({

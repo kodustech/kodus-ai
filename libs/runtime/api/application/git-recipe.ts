@@ -29,7 +29,7 @@ export function parseGitSource(input: unknown): GitSourceInput {
 
 /** Only a connected repository in the environment's team may supply executable configuration.
  * It is not a workspace member and never receives a checkout token. */
-export async function resolveGitSource(env: ProductEnvironment, input: GitSourceInput, repositories: RuntimeOrgRepositories): Promise<GitRecipeSource> {
+export async function resolveGitSource(env: ProductEnvironment, input: GitSourceInput, repositories: RuntimeOrgRepositories): Promise<GitRecipeSource & { integrationId: string }> {
     const { repositories: connected, teamId } = await repositories.list(env.organizationId);
     const matches = connected.filter(r => r.repositoryId === input.repositoryId);
     if (teamId !== env.teamId || matches.length !== 1 || !matches[0].integrationId || !RepositoryFullNameSchema.safeParse(matches[0].repositoryName).success) {

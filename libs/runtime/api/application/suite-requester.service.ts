@@ -41,7 +41,7 @@ export function suiteCiId(env: Pick<ProductEnvironment, 'organizationId' | 'envi
 
 export type SuiteCiOutcome =
     | { status: 'requested'; suiteRunId: string }
-    | { status: 'skipped'; reason: 'outside_paths' | 'merge_unavailable' | 'already_requested' | 'not_released' | 'no_pull_request' | 'head_changed' | 'not_open' | 'draft' | 'fork' | 'no_setup' | 'no_suite' };
+    | { status: 'skipped'; reason: 'outside_paths' | 'merge_pending' | 'merge_unavailable' | 'already_requested' | 'not_released' | 'no_pull_request' | 'head_changed' | 'not_open' | 'draft' | 'fork' | 'no_setup' | 'no_suite' };
 
 /**
  * CI mode (docs/runtime/e2e-suites.md sections 2.2, 10.3 and 11): a pull request asks for the repository's own e2e suite, with
@@ -98,7 +98,7 @@ export class RuntimeSuiteRequester {
         if (head.draft) return { status: 'skipped', reason: 'draft' };
         if (head.fork) return { status: 'skipped', reason: 'fork' };
         const mergeSha = policy?.merge ? head.mergeSha : undefined;
-        if (policy?.merge && !mergeSha) return { status: 'skipped', reason: 'merge_unavailable' };
+        if (policy?.merge && !mergeSha) return { status: 'skipped', reason: head.mergePending ? 'merge_pending' : 'merge_unavailable' };
         const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, input.askedBy, env.suiteCiEvents?.includes('approved') ? head.baseSha : undefined, mergeSha);
         // Late delivery after webhook recovery: skip expensive Git reads, token issuance and the outbox write.
         // Concurrent events and unavailable reads still use the same DBOS workflow id. The reconciler already

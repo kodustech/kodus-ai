@@ -203,7 +203,7 @@ export interface RuntimeEnvironmentSuiteView {
         brake?: { off: boolean; fullPrsLeft: number; miss?: { prNumber: number; specs: string[] } };
     };
     /** Run on selected PR events as a CI check: the environment's setting, else the deployment's default. */
-    ci: { enabled: boolean; source: 'environment' | 'deployment'; policy?: import('../suite-ci-events').SuiteCiPolicy; events?: import('../suite-ci-events').SuiteCiEvent[] };
+    ci: { github?: boolean; enabled: boolean; source: 'environment' | 'deployment'; policy?: import('../suite-ci-events').SuiteCiPolicy; events?: import('../suite-ci-events').SuiteCiEvent[] };
 }
 
 /** One line of the usage report's e2e suite table. */

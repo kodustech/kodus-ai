@@ -166,7 +166,7 @@ export function environmentSuiteView(i: {
     selection: StoredSelectionState;
     miss: StoredSelectionMiss | null;
     /** The environment's own switch (null: not set) and the deployment's default. */
-    ci: { policy?: SuiteCiPolicy | null; events?: SuiteCiEvent[] | null; setting: boolean | null; deployment: boolean };
+    ci: { github?: boolean; policy?: SuiteCiPolicy | null; events?: SuiteCiEvent[] | null; setting: boolean | null; deployment: boolean };
 }): RuntimeEnvironmentSuiteView {
     const byPerson = i.selection.off && i.selection.offBy === 'person';
     const braked = (i.selection.off && !byPerson) || i.selection.fullPrsLeft > 0;
@@ -192,7 +192,7 @@ export function environmentSuiteView(i: {
             enabled: !byPerson,
             ...(braked ? { brake: { off: i.selection.off && !byPerson, fullPrsLeft: i.selection.fullPrsLeft, ...(i.miss ? { miss: { prNumber: i.miss.prNumber, specs: [...i.miss.specs] } } : {}) } } : {}),
         },
-        ci: { enabled: i.ci.setting ?? i.ci.deployment, source: i.ci.setting === null ? 'deployment' : 'environment', ...(i.ci.policy ? { policy: i.ci.policy } : {}), ...(i.ci.events ? { events: i.ci.events } : {}) },
+        ci: { github: i.ci.github, enabled: i.ci.setting ?? i.ci.deployment, source: i.ci.setting === null ? 'deployment' : 'environment', ...(i.ci.policy ? { policy: i.ci.policy } : {}), ...(i.ci.events ? { events: i.ci.events } : {}) },
     };
 }
 

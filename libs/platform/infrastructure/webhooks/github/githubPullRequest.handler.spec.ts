@@ -476,6 +476,10 @@ describe('GitHubPullRequestHandler', () => {
             }
             expect(runtimeRows()).toHaveLength(0);
             expect(codeManagementService.hasCurrentApproval).toHaveBeenCalledTimes(1);
+            runtimeGate.shouldRecord.mockResolvedValueOnce(false);
+            await handler.execute(input);
+            expect(codeManagementService.hasCurrentApproval).toHaveBeenCalledTimes(1);
+            expect(runtimeRows()).toHaveLength(0);
             codeManagementService.hasCurrentApproval.mockResolvedValue(true);
             await handler.execute(input);
             expect(runtimeRows()).toHaveLength(1);

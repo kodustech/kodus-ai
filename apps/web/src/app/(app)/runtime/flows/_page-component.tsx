@@ -634,7 +634,8 @@ const ProofSettingsTab = ({
                                     suite.ci.events, suite.ci.policy,
                                 ])}
                                 events={suite.ci.events}
-                    policy={suite.ci.policy}
+                                github={suite.ci.github}
+                                policy={suite.ci.policy}
                                 disabled={!canManage || update.isPending}
                                 savePatch={savePatch}
                             />

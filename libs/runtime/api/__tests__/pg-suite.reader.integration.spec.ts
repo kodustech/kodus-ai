@@ -66,6 +66,11 @@ const at = (day: number, hour = 10) => new Date(Date.UTC(2026, 10, day, hour));
                         ('sr-1', 'rerun_main', 'a.cy.ts', 'org-a', 63, 'passed', 100, NULL, '[]', NULL)`,
             );
             expect(await reader.exists('org-a', 'sr-1')).toBe(true);
+            expect(await reader.hasCiForHead('org-a', 'env-1', 7, SHA)).toBe(true);
+            expect(await reader.hasCiForHead('org-b', 'env-1', 7, SHA)).toBe(false);
+            expect(await reader.hasCiForHead('org-a', 'env-2', 7, SHA)).toBe(false);
+            expect(await reader.hasCiForHead('org-a', 'env-1', 8, SHA)).toBe(false);
+            expect(await reader.hasCiForHead('org-a', 'env-1', 7, 'b'.repeat(40))).toBe(false);
             expect(await reader.exists('org-b', 'sr-1')).toBe(false);
             expect(await reader.exists('org-a', 'nope')).toBe(false);
             const got = await reader.get('org-a', 'sr-1');

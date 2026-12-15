@@ -44,6 +44,10 @@ function revisionOf(pending: string): string {
 
 export type PushSetupSkip =
     | 'invalid_event'
+    | 'team_mismatch'
+    | 'missing_connection'
+    | 'ambiguous_repository'
+    | 'connection_mismatch'
     | 'not_enabled'
     | 'not_default_branch'
     | 'unreadable_head'
@@ -117,24 +121,33 @@ export class RuntimeDefaultBranchPushSetup {
         // recipe can use it only when this team's catalog is unambiguous.
         const catalog = await this.repositories.list(ev.organizationId);
         const connected = catalog.repositories.filter(r => r.repositoryId === ev.repository.id);
-        const name = ev.repository.fullName ?? ev.repository.name;
-        if (catalog.teamId !== ev.teamId || !ev.integrationId || connected.length !== 1 ||
-            connected[0].integrationId !== ev.integrationId || connected[0].repositoryName !== name) return [];
-        const memberships = (await this.members.environmentsOf(ev.organizationId, ev.repository.id)).filter(({ env, member }) => {
+        const reject = (reason: PushSetupSkip): PushSetupOutcome[] => {
+            this.logger.warn({
+                message: 'Runtime push setup: repository identity could not be verified',
+                context: RuntimeDefaultBranchPushSetup.name,
+                metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, reason },
+            });
+            return [{ action: 'skipped', reason }];
+        };
+        if (catalog.teamId !== ev.teamId) return reject('team_mismatch');
+        if (!ev.integrationId) return reject('missing_connection');
+        if (connected.length !== 1) return reject('ambiguous_repository');
+        if (connected[0].integrationId !== ev.integrationId) return reject('connection_mismatch');
+        const memberships = (await this.members.environmentsOf(ev.organizationId, ev.repository.id)).filter(({ env }) => {
             const source = env.submittedRecipe?.gitSource;
-            return env.teamId === ev.teamId && (member.fullName ?? member.repositoryName) === name &&
+            return env.teamId === ev.teamId &&
                 (source?.repositoryId !== ev.repository.id || source.integrationId === undefined || source.integrationId === ev.integrationId);
         });
         const sources = (await this.environments.listByRecipeRepository?.(ev.organizationId, ev.repository.id) ?? []).filter(env => {
             const source = env.submittedRecipe?.gitSource;
             return source && env.organizationId === ev.organizationId && env.teamId === ev.teamId &&
                 (source.integrationId === undefined || source.integrationId === ev.integrationId) &&
-                source.repositoryId === ev.repository.id && source.repositoryName === (ev.repository.fullName ?? ev.repository.name) &&
+                source.repositoryId === ev.repository.id &&
                 (!source.branch || source.branch === ev.branch);
         });
         if (!memberships.length && !sources.length) return [];
 
-        const repo = { integrationId: ev.integrationId, organizationId: ev.organizationId, teamId: ev.teamId, repositoryId: ev.repository.id, repositoryName: ev.repository.fullName ?? ev.repository.name };
+        const repo = { integrationId: ev.integrationId, organizationId: ev.organizationId, teamId: ev.teamId, repositoryId: ev.repository.id, repositoryName: connected[0].repositoryName };
         const targets = new Map<string, { env: ProductEnvironment; isPrimary: boolean; sha: string; configuration?: 'shared' | 'only' }>();
         const out: PushSetupOutcome[] = [];
         const defaultHead = memberships.length || sources.some(env => !env.submittedRecipe?.gitSource?.branch)

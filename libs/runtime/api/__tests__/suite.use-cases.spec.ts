@@ -43,6 +43,7 @@ function stored(over: { run?: Partial<StoredSuiteRun['run']>; results?: StoredSu
 
 class FakeSuiteReader implements RuntimeSuiteReader {
     runs: StoredSuiteRun[] = [];
+    async hasCiForHead() { return false; }
     async exists(organizationId: string, suiteRunId: string) {
         return !!(await this.get(organizationId, suiteRunId));
     }

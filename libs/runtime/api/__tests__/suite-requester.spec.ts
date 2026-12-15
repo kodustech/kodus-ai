@@ -54,6 +54,19 @@ describe('asking for the suite of a pull request (CI mode)', () => {
         expect(await world().step.requestCi(request)).toMatchObject({ reason: 'merge_unavailable' });
     });
 
+    it('distinguishes a pending GitHub merge from a conflict after the short retry window', async () => {
+        jest.useFakeTimers();
+        try {
+            const w = world({ head: { mergePending: true } });
+            const result = w.step.requestCi({ environment: { ...env(), suiteCiPolicy: { merge: true } }, prNumber: 42 });
+            await jest.advanceTimersByTimeAsync(5000);
+            expect(await result).toEqual({ status: 'skipped', reason: 'merge_pending' });
+            expect(w.issued).toHaveLength(0);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it('runs when the base workflow cannot be read', async () => {
         const workflow = '.github/workflows/e2e.yml';
         const readFileAtCommit = jest.fn(async ({ path }: { path: string }) => {

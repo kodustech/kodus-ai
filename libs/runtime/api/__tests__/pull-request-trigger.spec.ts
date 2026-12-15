@@ -173,6 +173,16 @@ function fakePlatform(noConnection = false) {
 const stripType = ({ workflowType: _t, ...rest }: any) => rest;
 
 describe('the suite CI trigger on a PR event', () => {
+    it('retries a verified approval while GitHub computes the merge, without retrying a conflict', async () => {
+        const suiteCi = { onPullRequest: jest.fn()
+            .mockResolvedValueOnce({ status: 'skipped', reason: 'merge_pending' })
+            .mockResolvedValueOnce({ status: 'skipped', reason: 'merge_unavailable' }) };
+        const s = await setup({ suiteCi });
+        const approval = event({ event: 'approved' });
+        await expect(s.useCase.execute(approval)).rejects.toThrow('preparing the approved merge');
+        expect(await s.useCase.execute(approval)).toEqual({ action: 'skipped', reason: 'suite_only' });
+    });
+
     it('passes approval only to Flows and skips the Proof decision', async () => {
         const suiteCi = { onPullRequest: jest.fn() };
         const s = await setup({ suiteCi });

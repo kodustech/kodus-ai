@@ -13,6 +13,8 @@ import {
     RUNTIME_ENVIRONMENT_SETUP_READER,
     RUNTIME_GIT_PORT,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
+    RUNTIME_ORG_REPOSITORIES,
+    type RuntimeOrgRepositories,
     type Clock,
     type ProductEnvironmentStore,
     type RuntimeApiConfig,
@@ -21,7 +23,7 @@ import {
 } from '../../domain/ports';
 import { RUNTIME_SUITE_READER, type RuntimeSuiteReader, type StoredSuiteRun } from '../../domain/suite';
 import { environmentSuiteView, runSuiteView } from '../../domain/suite-view';
-import { environmentRepositoryIds, RuntimeEnvironmentMembers } from '../environment-members.service';
+import { environmentRepositoryIds, RuntimeEnvironmentMembers, supportsGitHubCi } from '../environment-members.service';
 import { signedEvidenceUrlOf } from '../evidence-url';
 import { RuntimeRunAccessService, type RuntimeAuthorization } from '../run-access.service';
 import { suiteDeclarationAt } from '../suite-recipe';
@@ -137,6 +139,7 @@ export class GetRuntimeEnvironmentSuiteUseCase {
         @Inject(RUNTIME_GIT_PORT) private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit'>,
         @Inject(RUNTIME_ENVIRONMENT_SETUP_READER) private readonly setups: Pick<RuntimeEnvironmentSetupReader, 'get'>,
         @Inject(RUNTIME_API_CONFIG) private readonly config: Pick<RuntimeApiConfig, 'suiteCi'>,
+        @Inject(RUNTIME_ORG_REPOSITORIES) private readonly repositories?: RuntimeOrgRepositories,
     ) {}
 
     async execute(input: { user: Partial<IUser>; environmentId: string }): Promise<RuntimeEnvironmentSuiteView> {
@@ -144,11 +147,12 @@ export class GetRuntimeEnvironmentSuiteUseCase {
         const setup = await this.setups.get(env.organizationId, env.environmentId);
         const mainSha = setup?.sha;
         const repo = { organizationId: env.organizationId, teamId: env.teamId, repositoryId: env.repositoryId, repositoryName: env.repositoryName };
-        const [recipe, selection, lastBaseline, baselineRequest] = await Promise.all([
+        const [recipe, selection, lastBaseline, baselineRequest, github] = await Promise.all([
             mainSha ? suiteDeclarationAt(this.git, repo, mainSha, setup) : undefined,
             this.reader.selectionState(env.organizationId, env.environmentId),
             this.reader.lastBaseline(env.organizationId, env.environmentId),
             this.reader.lastBaselineRequest(env.organizationId, env.environmentId),
+            this.repositories && supportsGitHubCi(env, this.repositories),
         ]);
         const braked = (selection.off && selection.offBy !== 'person') || selection.fullPrsLeft > 0;
         const miss = braked ? await this.reader.lastMiss(env.organizationId, env.environmentId, selection.reenabledAt) : null;
@@ -159,7 +163,7 @@ export class GetRuntimeEnvironmentSuiteUseCase {
             baselineRequest,
             selection,
             miss,
-            ci: { policy: env.suiteCiPolicy, events: env.suiteCiEvents, setting: env.suiteCi ?? null, deployment: !!this.config.suiteCi },
+            ci: { github, policy: env.suiteCiPolicy, events: env.suiteCiEvents, setting: env.suiteCi ?? null, deployment: !!this.config.suiteCi },
         });
     }
 }

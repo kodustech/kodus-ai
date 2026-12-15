@@ -864,8 +864,8 @@ export interface ProductEnvironment {
 }
 
 export interface GitRecipeSource {
-    /** The team connection binds the provider and server, even for identical repository IDs. */
-    integrationId: string;
+    /** Legacy records may omit the connection. New selections always pin the provider and server. */
+    integrationId?: string;
     repositoryId: string;
     repositoryName: string;
     /** Omit to follow the repository's current default branch. */
@@ -998,7 +998,7 @@ export interface EnvironmentRepositoryStore {
 
 /** Repositories connected to the org (integration config of its team). */
 export interface RuntimeOrgRepositories {
-    list(organizationId: string): Promise<{ teamId: string; repositories: Array<{ repositoryId: string; repositoryName: string; integrationId?: string }> }>;
+    list(organizationId: string): Promise<{ teamId: string; repositories: Array<{ repositoryId: string; repositoryName: string; integrationId?: string; github?: boolean }> }>;
 }
 
 export interface EgressBlockedRow {

@@ -8,6 +8,7 @@ import {
     INTEGRATION_CONFIG_SERVICE_TOKEN,
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
 import { type ITeamService, TEAM_SERVICE_TOKEN } from '@libs/organization/domain/team/contracts/team.service.contract';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import type { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { kodusFilesChangedBy } from '@libs/runtime/contracts/enums';
@@ -554,6 +555,7 @@ export class IntegrationConfigOrgRepositories implements RuntimeOrgRepositories 
                 repositoryId: String(r.id),
                 repositoryName: String(r.full_name ?? r.name ?? r.id),
                 integrationId: row.integration?.uuid,
+                github: row.integration?.platform === PlatformType.GITHUB,
             }));
         });
         return { teamId, repositories };

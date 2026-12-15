@@ -13,12 +13,14 @@ import { InvalidPoolPolicyError, InvalidPoolSizeError, parsePoolPolicy, parsePoo
 import {
     RUNTIME_API_CONFIG,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
+    RUNTIME_ORG_REPOSITORIES,
+    type RuntimeOrgRepositories,
     type ProductEnvironment,
     type ProductEnvironmentSettings,
     type ProductEnvironmentStore,
     type RuntimeApiConfig,
 } from '../../domain/ports';
-import { environmentRepositoryIds, RuntimeEnvironmentMembers } from '../environment-members.service';
+import { environmentRepositoryIds, RuntimeEnvironmentMembers, supportsGitHubCi } from '../environment-members.service';
 import type { RuntimeAuthorization } from '../run-access.service';
 import { RuntimePoolController } from '../pool-controller.service';
 import { RuntimeSuiteSelection } from '../suite-selection.service';
@@ -59,6 +61,7 @@ export class UpdateEnvironmentSettingsUseCase {
         // Without it (the older tests) the selection switch is refused.
         @Optional() @Inject(RuntimeSuiteSelection)
         private readonly suiteSelection?: RuntimeSuiteSelection,
+        @Inject(RUNTIME_ORG_REPOSITORIES) private readonly repositories?: RuntimeOrgRepositories,
     ) {}
 
     async execute(input: { user: Partial<IUser>; environmentId: string; body: unknown }): Promise<ProductEnvironment> {
@@ -127,6 +130,11 @@ export class UpdateEnvironmentSettingsUseCase {
             }
         }
         await this.authorization.ensure({ user: input.user, action: Action.Manage, resource: ResourceType.RuntimeEnvironment, repoIds: await environmentRepositoryIds(this.members, env) });
+        const needsGitHub = (body!.suiteCiPolicy as SuiteCiPolicy | null | undefined)?.merge ||
+            (body!.suiteCiEvents as SuiteCiEvent[] | null | undefined)?.includes('approved');
+        if (needsGitHub && (!this.repositories || !(await supportsGitHubCi(env, this.repositories)))) {
+            throw new BadRequestException('Approval events and merge commits require a GitHub repository.');
+        }
         // The org's secrets in previews: an owner's call (Manage on RuntimePreview), never a repo admin's (decision 4).
         if ('previewSecrets' in body! && !(await this.authorization.check?.({ user: input.user, action: Action.Manage, resource: ResourceType.RuntimePreview }))) {
             throw new ForbiddenException("Only an owner can let this environment's previews use the organization's secrets.");
