@@ -118,13 +118,18 @@ jobs:
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
                   aws-region: ${{ secrets.AWS_REGION }}
+                  mask-aws-account-id: true
 
             - name: Login to Amazon ECR
               id: login-ecr
               uses: aws-actions/amazon-ecr-login@v2.1.4
 
+            # Through env, not ${{ }} in run: an expression is expanded into the
+            # step's script, which the log prints before the mask applies.
             - name: Mask ECR registry
-              run: echo "::add-mask::${{ steps.login-ecr.outputs.registry }}"
+              env:
+                  ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+              run: echo "::add-mask::$ECR_REGISTRY"
 
             - name: Set up QEMU
               uses: docker/setup-qemu-action@v4.0.0
@@ -345,6 +350,7 @@ jobs:
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
                   aws-region: ${{ secrets.AWS_REGION }}
+                  mask-aws-account-id: true
 
             - name: Wait for every QA service to reach steady state
               env:
@@ -487,11 +493,9 @@ jobs:
                       Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
     # ---- Kody Runtime -------------------------------------------------
-    # Off unless the repository variable RUNTIME_QA_RELEASE_ENABLED is 'true'
-    # (production has its own switch, RUNTIME_RELEASE_ENABLED, in
-    # prod-build-push-and-pr-green.yml). Builds the runtime-hub/-worker/-fleet
-    # images of this commit while the product rolls out, then opens its own
-    # kodus-infra PR (ci/qa-runtime-*, auto-applied by qa-auto-deploy) only
+    # The Runtime ships with the product: every QA build also builds the
+    # runtime-hub/-worker/-fleet images of this commit while the product
+    # rolls out, then opens its own kodus-infra PR (ci/qa-runtime-*, auto-applied by qa-auto-deploy) only
     # once the product PR is merged (qa-auto-deploy merges it after the new
     # API answers) and the product worker is stable: the product worker must
     # accept the Run report the new Runtime worker emits (kodus-infra
@@ -500,7 +504,7 @@ jobs:
     runtime_deploy:
         name: Kody Runtime (build, deploy after the product)
         needs: build_push_and_open_pr
-        if: needs.build_push_and_open_pr.result == 'success' && vars.RUNTIME_QA_RELEASE_ENABLED == 'true'
+        if: needs.build_push_and_open_pr.result == 'success'
         runs-on: ubuntu-latest
         environment: qa
         # Product deploy (plan, apply, health, merge) up to ~90 min, then the
@@ -533,15 +537,20 @@ jobs:
             - name: Configure AWS Credentials (OIDC)
               uses: aws-actions/configure-aws-credentials@v6.1.0
               with:
-                  role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+                  role-to-assume: ${{ secrets.RUNTIME_IMAGE_PUBLISHER_ROLE_ARN }}
                   aws-region: ${{ secrets.AWS_REGION }}
+                  mask-aws-account-id: true
 
             - name: Login to Amazon ECR
               id: login-ecr
               uses: aws-actions/amazon-ecr-login@v2.1.4
 
+            # Through env, not ${{ }} in run: an expression is expanded into the
+            # step's script, which the log prints before the mask applies.
             - name: Mask ECR registry
-              run: echo "::add-mask::${{ steps.login-ecr.outputs.registry }}"
+              env:
+                  ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+              run: echo "::add-mask::$ECR_REGISTRY"
 
             - name: Set up QEMU
               uses: docker/setup-qemu-action@v4.0.0
@@ -657,6 +666,15 @@ jobs:
                   WAIT_MINUTES: "50"
                   FAIL_ON_TIMEOUT: "true"
               run: ./scripts/gitops/wait-infra-pr-merged.sh
+
+            # The images went out with the Runtime publisher role; watching the
+            # product rollout needs the product CI role.
+            - name: Configure AWS Credentials (product rollout)
+              uses: aws-actions/configure-aws-credentials@v6.1.0
+              with:
+                  role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+                  aws-region: ${{ secrets.AWS_REGION }}
+                  mask-aws-account-id: true
 
             - name: Wait for the product worker to be stable
               env:

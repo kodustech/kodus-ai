@@ -115,10 +115,10 @@ const ALLOWLIST: Array<{ pattern: RegExp; reason: string }> = [
     },
     {
         // Values the release workflow passes between its own steps (ECR
-        // repositories, the infra tfvars path, the release switch, the image
+        // repositories, the infra tfvars path, the image
         // tag), read by inline node in .github/workflows/*.yml. CI plumbing,
         // not app config.
-        pattern: /^RUNTIME_((FLEET|HUB|WORKER)_ECR_REPOSITORY|INFRA_TFVARS_PATH|RELEASE_ENABLED|TAG)$/,
+        pattern: /^RUNTIME_((FLEET|HUB|WORKER)_ECR_REPOSITORY|INFRA_TFVARS_PATH|TAG)$/,
         reason: 'Kody Runtime release workflow plumbing (*.yml), not a service setting',
     },
 ];
