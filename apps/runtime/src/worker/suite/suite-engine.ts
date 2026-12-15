@@ -588,15 +588,30 @@ interface RunCtx {
 /** The test's last failed attempt as a signature: what makes two failures "the same". */
 const signatureOf = (t: TestResult) => errorSignature([...t.attempts].reverse().find((a) => a.status === 'failed')?.error);
 
-export function testRerun(title: string, tests: readonly TestResult[], firstSignature?: string): Rerun {
-    const matches = tests.filter((t) => t.title === title);
-    if (!matches.length) {
+export function reusableMainTest(t: TestResult): boolean {
+    // Mochawesome represents pending tests with a skipped attempt.
+    const expected = t.status === 'pending' ? 'skipped' : t.status;
+    return !t.quarantineIneligible && t.attempts.length === 1 && t.attempts[0].status === expected;
+}
+
+export function indexRerun(tests: readonly TestResult[]) {
+    const byTitle = new Map<string, TestResult | null>();
+    let hook: TestResult | undefined;
+    for (const test of tests) {
+        byTitle.set(test.title, byTitle.has(test.title) ? null : test);
+        if (!hook && test.status === 'failed' && HOOK_TITLE.test(test.title)) hook = test;
+    }
+    return { byTitle, hook };
+}
+
+export function testRerun(title: string, index: ReturnType<typeof indexRerun>, firstSignature?: string): Rerun {
+    const test = index.byTitle.get(title);
+    if (test === undefined) {
         // A failing hook explains the missing test but cannot inherit its exception.
-        const fallback = missingTestRerun(title, tests);
+        const fallback = missingTestRerun(title, index.hook);
         return fallback.result === 'failed' ? { ...fallback, quarantineMismatch: true } : fallback;
     }
-    const test = matches[0];
-    if (matches.length !== 1 || (test.status !== 'passed' && test.status !== 'failed'))
+    if (!test || (test.status !== 'passed' && test.status !== 'failed'))
         return { result: 'not_run', missingTitle: true };
     if (test.status === 'passed') {
         // A runner can report failed native attempts before the successful retry.
@@ -617,8 +632,7 @@ export function testRerun(title: string, tests: readonly TestResult[], firstSign
  * 2026-12-09: main's `"before each" hook: … for "<test>"` against the PR's `<test>`); with none, a hook from the first pass
  * passed this time, and a test is genuinely missing (`not_run`).
  */
-export function missingTestRerun(title: string, tests: readonly TestResult[]): Rerun {
-    const hook = tests.find((x) => x.status === 'failed' && HOOK_TITLE.test(x.title));
+export function missingTestRerun(title: string, hook?: TestResult): Rerun {
     if (hook) return { result: 'failed', errorSignature: signatureOf(hook), timedOut: false };
     return HOOK_TITLE.test(title) ? { result: 'passed' } : { result: 'not_run', missingTitle: true };
 }
@@ -2431,7 +2445,7 @@ export class SuiteEngine {
                 runId: ctx.req.suiteRunId, sha: mainSha, observedAt: Date.parse(ctx.req.requestedAt),
             }, observations);
         }
-        const rows = results.filter((r) => r.status === 'passed' || r.status === 'failed').map((r) => ({ spec: r.spec, status: r.status as 'passed' | 'failed', ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests.map((t) => ({ title: t.title, status: t.status, reusable: !t.quarantineIneligible && t.attempts.length === 1 && t.attempts[0].status === t.status, ...(t.status === 'failed' ? { errorSignature: signatureOf(t) } : {}) })) }));
+        const rows = results.filter((r) => r.status === 'passed' || r.status === 'failed').map((r) => ({ spec: r.spec, status: r.status as 'passed' | 'failed', ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests.map((t) => ({ title: t.title, status: t.status, reusable: reusableMainTest(t), ...(t.status === 'failed' ? { errorSignature: signatureOf(t) } : {}) })) }));
         if (!store || rows.length === 0) return;
         await settled(store.record({ organizationId: ctx.req.organizationId, environmentId: ctx.req.environmentId, suiteRunId: ctx.req.suiteRunId, mainSha, suiteDigest: this.digestOf(ctx), source, observedAt: new Date(this.d.clock.now()), rows }), 'suite_baseline');
     }
@@ -2450,6 +2464,7 @@ export class SuiteEngine {
     /** What a re-run said of each failed test: its test in the re-run spec result, else why the spec has none. */
     private rerunsOf(failures: readonly SuiteFailure[], ran: Ran, hostLost = false): Record<string, Rerun> {
         const out: Record<string, Rerun> = {};
+        const indexes = new Map<string, ReturnType<typeof indexRerun>>();
         for (const f of failures) {
             const spec = ran.done.get(f.spec);
             if (!spec) {
@@ -2457,7 +2472,12 @@ export class SuiteEngine {
                 out[testKey(f.spec, f.title)] = hostLost || why === 'infra' ? { result: 'infra' } : { result: 'not_run' };
                 continue;
             }
-            out[testKey(f.spec, f.title)] = testRerun(f.title, spec.tests, f.errorSignature);
+            let index = indexes.get(f.spec);
+            if (!index) {
+                index = indexRerun(spec.tests);
+                indexes.set(f.spec, index);
+            }
+            out[testKey(f.spec, f.title)] = testRerun(f.title, index, f.errorSignature);
         }
         return out;
     }

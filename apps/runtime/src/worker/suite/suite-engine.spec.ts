@@ -2,9 +2,13 @@ import { cleanMainExecution } from './pg-suite-main-results';
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeSuiteWorld } from './testing';
-import { acquireSuiteClaim, missingTestRerun, testRerun, type SuiteConfig, SuiteEngine } from './suite-engine';
+import { acquireSuiteClaim, indexRerun, missingTestRerun as missingFromIndex, testRerun as fromIndex, type SuiteConfig, SuiteEngine } from './suite-engine';
 import { SHARD_CLAIM_KEY, SHARD_START_KEY } from '@libs/runtime/suite';
 import { CellUnavailableError } from '../../shared/errors';
+
+type RerunTests = Parameters<typeof indexRerun>[0];
+const missingTestRerun = (title: string, tests: RerunTests) => missingFromIndex(title, indexRerun(tests).hook);
+const testRerun = (title: string, tests: RerunTests, signature?: string) => fromIndex(title, indexRerun(tests), signature);
 
 // docs/runtime/e2e-suites.md sections 2.2, 6, 9.2 and 14: the first pass of a suite run. The shards, the results as
 // they stream in, a shard that passes its timeout, a runner that crashes.

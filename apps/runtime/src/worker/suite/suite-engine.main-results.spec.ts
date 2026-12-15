@@ -2,7 +2,7 @@ import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-comm
 import { errorSignature } from '@libs/runtime/suite';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteMainResults, InMemorySuiteRuns, InMemorySuiteSpecStats, SuiteClock, type FakeSuiteWorld } from './testing';
-import { MAIN_HOST_SHARD, mainRerunGroups, type SuiteConfig, SuiteEngine } from './suite-engine';
+import { MAIN_HOST_SHARD, mainRerunGroups, reusableMainTest, type SuiteConfig, SuiteEngine } from './suite-engine';
 import { SUITE_MAIN_RERUN_HOSTS } from '@libs/runtime/protocol/recipe';
 
 // docs/runtime/e2e-suites.md 7.2, lazy baseline: main is run only for the specs a PR failed, a stored per-spec result of the
@@ -80,6 +80,14 @@ describe('main results kept per spec', () => {
         expect(classOf(first.out)).toEqual({ 'reg.cy.ts': 'regression' });
         expect(usedMainHost(second.cell)).toBe(false);
         expect(classOf(second.out)).toEqual({ 'reg.cy.ts': 'regression' });
+    });
+
+    it('reuses pending tests with a skipped attempt but never drops retry evidence', () => {
+        const skipped = { status: 'skipped' as const, ms: 0 };
+        const pending = { title: 'future case', status: 'pending' as const, attempts: [skipped] };
+        expect(reusableMainTest(pending)).toBe(true);
+        expect(reusableMainTest({ ...pending, attempts: [{ status: 'failed', ms: 1 }, skipped] })).toBe(false);
+        expect(reusableMainTest({ ...pending, quarantineIneligible: true })).toBe(false);
     });
 
     it.each([false, undefined])('reruns main when the stored attempt evidence is ambiguous or legacy (%s)', async (reusable) => {
