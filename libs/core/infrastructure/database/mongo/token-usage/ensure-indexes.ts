@@ -12,6 +12,7 @@
  * the dead-index drops are best-effort. Safe to run on every boot.
  */
 import { Db } from 'mongodb';
+import { ensureReleaseIndexes } from '../release-indexes/ensure-release-indexes';
 
 const COLLECTION = 'observability_telemetry';
 
@@ -56,66 +57,70 @@ export async function ensureTokenUsageIndexes(
 ): Promise<void> {
     const c = db.collection(COLLECTION);
 
-    log('[token-usage-indexes] building tu_cover_byok_v4…');
-    await c.createIndex(
+    // A conflicting definition must leave the existing covers in place.
+    const { ensured } = await ensureReleaseIndexes(db, log, [
         {
-            'attributes.organizationId': 1,
-            'attributes.tu.isByok': 1,
-            'timestamp': 1,
-            'attributes.tu.model': 1,
-            'attributes.prNumber': 1,
-            'attributes.tu.area': 1,
-            'attributes.tu.route': 1,
-            'correlationId': 1,
-            ...SUM_KEYS,
-        },
-        {
-            name: 'tu_cover_byok_v4',
-            partialFilterExpression: { 'attributes.tu.isByok': true },
-        },
-    );
-
-    log('[token-usage-indexes] building tu_cover_sys_v4…');
-    await c.createIndex(
-        {
-            'attributes.organizationId': 1,
-            'attributes.tu.sys': 1,
-            'timestamp': 1,
-            'attributes.tu.model': 1,
-            'attributes.prNumber': 1,
-            'attributes.tu.area': 1,
-            'attributes.tu.route': 1,
-            'correlationId': 1,
-            ...SUM_KEYS,
-        },
-        {
-            name: 'tu_cover_sys_v4',
-            partialFilterExpression: { 'attributes.tu.sys': { $exists: true } },
-        },
-    );
-
-    // Monthly spend attributes each model to the BYOK credential that paid
-    // for it (getModelCredentialPairs). The covers above do not carry
-    // tu.credentialId, so that grouping fetched every BYOK span of the month
-    // (21.7M examined for 6.9k returned). Only BYOK spans with a credential
-    // enter this one, and it carries both grouped fields.
-    log('[token-usage-indexes] building tu_cred_byok_v1…');
-    await c.createIndex(
-        {
-            'attributes.organizationId': 1,
-            'attributes.tu.isByok': 1,
-            'timestamp': 1,
-            'attributes.tu.model': 1,
-            'attributes.tu.credentialId': 1,
-        },
-        {
-            name: 'tu_cred_byok_v1',
-            partialFilterExpression: {
-                'attributes.tu.isByok': true,
-                'attributes.tu.credentialId': { $gt: '' },
+            collection: COLLECTION,
+            key: {
+                'attributes.organizationId': 1,
+                'attributes.tu.isByok': 1,
+                'timestamp': 1,
+                'attributes.tu.model': 1,
+                'attributes.prNumber': 1,
+                'attributes.tu.area': 1,
+                'attributes.tu.route': 1,
+                'correlationId': 1,
+                ...SUM_KEYS,
+            },
+            options: {
+                name: 'tu_cover_byok_v4',
+                partialFilterExpression: { 'attributes.tu.isByok': true },
             },
         },
-    );
+        {
+            collection: COLLECTION,
+            key: {
+                'attributes.organizationId': 1,
+                'attributes.tu.sys': 1,
+                'timestamp': 1,
+                'attributes.tu.model': 1,
+                'attributes.prNumber': 1,
+                'attributes.tu.area': 1,
+                'attributes.tu.route': 1,
+                'correlationId': 1,
+                ...SUM_KEYS,
+            },
+            options: {
+                name: 'tu_cover_sys_v4',
+                partialFilterExpression: {
+                    'attributes.tu.sys': { $exists: true },
+                },
+            },
+        },
+        {
+            collection: COLLECTION,
+            key: {
+                'attributes.organizationId': 1,
+                'attributes.tu.isByok': 1,
+                'timestamp': 1,
+                'attributes.tu.model': 1,
+                'attributes.tu.credentialId': 1,
+            },
+            options: {
+                name: 'tu_cred_byok_v1',
+                partialFilterExpression: {
+                    'attributes.tu.isByok': true,
+                    'attributes.tu.credentialId': { $gt: '' },
+                },
+            },
+        },
+    ]);
+    if (
+        !['tu_cover_byok_v4', 'tu_cover_sys_v4'].every((name) =>
+            ensured.includes(COLLECTION + '.' + name),
+        )
+    )
+        return;
 
     for (const name of DEAD_INDEXES) {
         try {

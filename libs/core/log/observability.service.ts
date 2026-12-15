@@ -492,15 +492,18 @@ export class ObservabilityService
         const usageAttrs = (usage: AiSdkUsage, finishReason?: string) => ({
             ...(scope.receipt && {
                 kodusReceipt: scope.receipt,
-                kodusAmountUsd: kodusUsageCostUsd(
-                    {
-                        input: usage.inputTokens ?? 0,
-                        output: usage.outputTokens ?? 0,
-                        cacheRead: usage.cacheReadTokens,
-                        cacheWrite: usage.cacheWriteTokens,
-                    },
-                    scope.receipt.pricing,
-                ),
+                ...(usage.inputTokens != null &&
+                    usage.outputTokens != null && {
+                        kodusAmountUsd: kodusUsageCostUsd(
+                            {
+                                input: usage.inputTokens,
+                                output: usage.outputTokens,
+                                cacheRead: usage.cacheReadTokens,
+                                cacheWrite: usage.cacheWriteTokens,
+                            },
+                            scope.receipt.pricing,
+                        ),
+                    }),
                 kodusRequests: scope.requests,
                 kodusResponseMs: scope.durationMs,
                 ...(scope.firstTokenMs != null && {

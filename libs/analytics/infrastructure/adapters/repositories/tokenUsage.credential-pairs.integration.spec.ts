@@ -141,7 +141,28 @@ let available = false;
                     },
                 };
             });
-            await model.collection.insertMany(docs as any[]);
+            // Excess cache on a third span must not reduce either earlier input.
+            const excess = span({
+                isByok: true,
+                model: id,
+                input: 1,
+                output: 0,
+                cacheRead: 1000000,
+                cacheWrite: 0,
+                total: 1,
+                reasoning: 0,
+            });
+            await model.collection.insertMany([
+                ...docs,
+                {
+                    ...excess,
+                    attributes: {
+                        ...excess.attributes,
+                        kodusReceipt: docs[0].attributes.kodusReceipt,
+                        kodusAmountUsd: 0.5,
+                    },
+                },
+            ] as any[]);
             const repo = new TokenUsageRepository(model, {
                 tieredInputThresholds: async () => new Map(),
             } as any);
@@ -157,9 +178,9 @@ let available = false;
             const cost = {
                 input: 0.75,
                 output: 0,
-                cacheRead: 0,
+                cacheRead: 0.5,
                 cacheWrite: 0,
-                total: 0.75,
+                total: 1.25,
             };
             expect(daily.map((r) => r.kodusCost)).toEqual([cost]);
             expect(overview.byModel.map((r) => r.kodusCost)).toEqual([cost]);

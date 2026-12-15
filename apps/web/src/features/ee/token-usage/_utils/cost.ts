@@ -134,7 +134,7 @@ export function cacheSavings(
 ): number {
     let saved = 0;
     for (const row of byModel) {
-        if (row.kodusCost) {
+        if (row.kodusCacheSavings != null || row.kodusCost) {
             saved += row.kodusCacheSavings ?? 0;
             continue;
         }

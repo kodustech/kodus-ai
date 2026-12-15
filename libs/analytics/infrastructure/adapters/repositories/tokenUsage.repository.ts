@@ -358,6 +358,12 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                         model: '$attributes.tu.model',
                         quote: '$attributes.kodusReceipt.pricing',
                         priced: { $gt: ['$attributes.kodusAmountUsd', -1] },
+                        excessCache: {
+                            $gt: [
+                                { $add: ['$attributes.tu.cacheRead', '$attributes.tu.cacheWrite'] },
+                                '$attributes.tu.input',
+                            ],
+                        },
                         // Input bracket, mapped to the per-model tier below
                         // (derived from the catalog thresholds, not baked).
                         tier: this._bracketExpr(distinct),
@@ -865,6 +871,12 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                         tier: '$tier',
                         quote: '$quote',
                         priced: { $gt: ['$billed', -1] },
+                        excessCache: {
+                            $gt: [
+                                { $add: ['$cacheRead', '$cacheWrite'] },
+                                '$input',
+                            ],
+                        },
                         ...groupById,
                     },
                     billed: { $sum: '$billed' },

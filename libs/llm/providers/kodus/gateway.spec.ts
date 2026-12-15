@@ -1,5 +1,9 @@
 import { classifyLLMError, LlmErrorCategory } from '../../error-classifier';
-import { shouldFailoverToNextModel } from '../../model-failover';
+import type { NormalizedModel } from '../../byok-config';
+import {
+    runWithModelFailover,
+    shouldFailoverToNextModel,
+} from '../../model-failover';
 import { generateText } from 'ai';
 import { observe, measureStream } from './health';
 import { gatewayFetch, inspectRoutes, withinCap } from './gateway';
@@ -478,15 +482,28 @@ it('allows the configured fallback but no transient retry through the SDK', asyn
         provider: 'kodus',
         model: offer.id,
     } as ProviderBuildConfig);
-    const err = await generateText({
-        model,
-        prompt: 'OK',
-        maxRetries: 0,
-    }).catch((e) => e);
-    expect(classifyLLMError(err).category).toBe(
-        LlmErrorCategory.GATEWAY_UNAVAILABLE,
+    const slots = [offer.id, 'configured-fallback'].map(
+        (id) =>
+            ({
+                model: id,
+                byokModelId: id,
+                provider: 'kodus',
+            }) as NormalizedModel,
     );
-    expect(shouldFailoverToNextModel(err)).toBe(true);
+    const steps: string[] = [];
+    const result = await runWithModelFailover(
+        slots,
+        async (slot) => {
+            steps.push(slot!.model);
+            if (slot === slots[1]) return 'fallback answer';
+            // structured-review-call.ts disables SDK retries and delegates retries to the executor.
+            return (await generateText({ model, prompt: 'OK', maxRetries: 0 }))
+                .text;
+        },
+        { runName: 'gateway-review' },
+    );
+    expect(result).toBe('fallback answer');
+    expect(steps).toEqual([offer.id, 'configured-fallback']);
     expect(calls()).toHaveLength(1);
 });
 it('counts deadline failures and opens the circuit without counting user cancellations', async () => {

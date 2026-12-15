@@ -56,14 +56,40 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
     };
 
     it('prices the gateway and customer key separately before combining the same model', async () => {
-        const row = {model:'kimi-k3.1-pro',input:1000000,output:0,total:1000000,outputReasoning:0};
-        const kodusCost = {input:0.25,output:0,cacheRead:0,cacheWrite:0,total:0.25};
-        const useCase = makeUseCase([{...row,kodusCost},row],{[row.model]:{
-            input:{default:1e-6},output:{default:0},cacheRead:{default:0},cacheWrite:{default:0},
-        }});
-        const report=await useCase.execute({} as any);
-        expect(report.byModel.map(r=>[r.input,r.cost.total])).toEqual([[2000000,1.25]]);
-        expect(report.totalCost.total).toBe(1.25);
+        const row = {
+            model: 'kimi-k3.1-pro',
+            input: 1000000,
+            output: 0,
+            total: 1000000,
+            outputReasoning: 0,
+        };
+        const kodusCost = {
+            input: 0.25,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 0.25,
+        };
+        const useCase = makeUseCase(
+            [
+                { ...row, kodusCost, kodusCacheSavings: 0.05 },
+                { ...row, cacheRead: 250000 },
+            ],
+            {
+                [row.model]: {
+                    input: { default: 1e-6 },
+                    output: { default: 0 },
+                    cacheRead: { default: 0 },
+                    cacheWrite: { default: 0 },
+                },
+            },
+        );
+        const report = await useCase.execute({} as any);
+        expect(report.byModel.map((r) => [r.input, r.cost.total])).toEqual([
+            [2000000, 1],
+        ]);
+        expect(report.totalCost.total).toBe(1);
+        expect(report.byModel[0].kodusCacheSavings).toBeCloseTo(0.3, 10);
     });
 
     it('prices a flat (non-tiered) model at the default rate', async () => {

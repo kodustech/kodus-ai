@@ -64,7 +64,9 @@ export class BuildUsageSummaryUseCase {
         ]);
 
         const enrichedRows = mergePricedRows(
-            await Promise.all(byModel.map((row) => this.enrich(row, overrides)))
+            await Promise.all(
+                byModel.map((row) => this.enrich(row, overrides)),
+            ),
         ).sort((a, b) => a.model.localeCompare(b.model));
 
         const totalCost = enrichedRows.reduce<CostBreakdown>(
@@ -140,7 +142,7 @@ export class BuildUsageSummaryUseCase {
         const enrichedRows = mergePricedRows(
             await Promise.all(
                 overview.byModel.map((row) => this.enrich(row, overrides)),
-            )
+            ),
         ).sort((a, b) => a.model.localeCompare(b.model));
         const totalCost = enrichedRows.reduce<CostBreakdown>(
             (acc, row) => addCost(acc, row.cost),
@@ -165,9 +167,19 @@ export class BuildUsageSummaryUseCase {
         row: BaseUsageContract,
         overrides?: ManualPricingOverrides,
     ): Promise<EnrichedModelUsage> {
-        if(row.kodusCost) return {...row,cost:row.kodusCost,pricingSource:'catalog'};
-        const resolved = await this.pricingResolver.resolve(row.model, overrides);
+        if (row.kodusCost)
+            return { ...row, cost: row.kodusCost, pricingSource: 'catalog' };
+        const resolved = await this.pricingResolver.resolve(
+            row.model,
+            overrides,
+        );
         const pricingSource = TO_API_SOURCE[resolved.source];
+        const catalogCacheSavings =
+            (row.cacheRead ?? 0) *
+            Math.max(
+                0,
+                resolved.rates.input.default - resolved.rates.cacheRead.default,
+            );
 
         if (row.byTier) {
             // Price each bracket at its own rate (bracket i → i-th tier).
@@ -178,6 +190,7 @@ export class BuildUsageSummaryUseCase {
                 ...row,
                 cost: costByTier.reduce(addCost, zeroCost()),
                 costByTier,
+                catalogCacheSavings,
                 pricingSource,
             };
         }
@@ -193,6 +206,7 @@ export class BuildUsageSummaryUseCase {
         };
         return {
             ...row,
+            catalogCacheSavings,
             cost: ModelCostCalculator.bucketCost(flatBucket, resolved.rates, 0),
             pricingSource,
         };
@@ -202,11 +216,7 @@ export class BuildUsageSummaryUseCase {
 /** Epoch ms for 00:00 UTC today — the cutoff for "immutable past window". */
 function startOfTodayUtc(): number {
     const now = new Date();
-    return Date.UTC(
-        now.getUTCFullYear(),
-        now.getUTCMonth(),
-        now.getUTCDate(),
-    );
+    return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
 }
 
 function zeroCost(): CostBreakdown {
@@ -222,7 +232,6 @@ function addCost(a: CostBreakdown, b: CostBreakdown): CostBreakdown {
         total: a.total + b.total,
     };
 }
-
 
 // A customer key and a gateway route can share a canonical model name.
 // Sum only after applying each source's rates so the BYOK model row has
@@ -244,7 +253,14 @@ function mergePricedRows(rows: EnrichedModelUsage[]): EnrichedModelUsage[] {
             cacheRead: (previous.cacheRead ?? 0) + (row.cacheRead ?? 0),
             cacheWrite: (previous.cacheWrite ?? 0) + (row.cacheWrite ?? 0),
             cost: addCost(previous.cost, row.cost),
-            pricingSource: previous.kodusCost ? row.pricingSource : previous.pricingSource,
+            kodusCacheSavings:
+                (previous.kodusCacheSavings ??
+                    previous.catalogCacheSavings ??
+                    0) +
+                (row.kodusCacheSavings ?? row.catalogCacheSavings ?? 0),
+            pricingSource: previous.kodusCost
+                ? row.pricingSource
+                : previous.pricingSource,
         });
     }
     return Array.from(merged.values());
