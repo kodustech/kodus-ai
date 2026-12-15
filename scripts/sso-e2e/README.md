@@ -147,11 +147,10 @@ The script:
 Follow the steps printed by `run.sh`:
 
 1. Open `https://api.kodus.lvh.me/auth/sso/login/<orgId>` (printed
-   by the script). This is a direct call to the API that bypasses
-   the front-end "active" gate (the seeded SSO config is
-   `active: false` so the front-end's gate would otherwise refuse
-   to redirect — the cookie-domain code path on the callback is
-   identical either way).
+   by the script). This is a direct call to the API. The bootstrap
+   stores the SSO config switched off (the API only accepts
+   `active: true` after a connection test) and then switches the row
+   on, because a switched-off config does not start a SAML login.
 2. Sign in on Keycloak: `sso-user@kodus-test.com` / `TestSso!2026`.
 3. Land on `https://app.kodus.lvh.me/sso-callback` and then the app.
 4. Open Chrome DevTools → Application → Cookies →

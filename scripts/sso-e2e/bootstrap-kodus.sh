@@ -102,13 +102,10 @@ DOMAIN="$(echo "${ADMIN_EMAIL}" | cut -d@ -f2)"
 
 # Use python to build the JSON payload, since `cert` from Keycloak
 # contains characters bash interpolation handles awkwardly.
-# `active: false` is intentional. The API rejects `active: true` with
-# SSO_TEST_REQUIRED unless a prior connection-test session succeeded —
-# a production safeguard not worth replicating in this E2E setup. The
-# frontend's SSO-detection branch (apps/web/src/app/(auth)/components/
-# user-auth-form.tsx) only checks `ssoAvailable?.organizationId`, so
-# the redirect into the SAML flow still happens with `active: false`,
-# which is all this test needs to exercise the cookie-domain code path.
+# Stored with `active: false`: the API rejects `active: true` with
+# SSO_TEST_REQUIRED unless a prior connection-test session succeeded, a
+# safeguard not worth replicating here. A switched-off config does not start
+# a SAML login, so the row is switched on below, after the POST.
 PAYLOAD=$(KC_OUTPUT="${KC_OUTPUT}" DOMAIN="${DOMAIN}" python3 -c "
 import json, os
 kc = json.load(open(os.environ['KC_OUTPUT']))
@@ -137,5 +134,17 @@ if [[ ! "${HTTP_CODE}" =~ ^2 ]]; then
     exit 1
 fi
 echo "    HTTP ${HTTP_CODE}"
+
+# 5. Switch the config on, as a passed connection test would. The dev stack's
+#    postgres container (db_postgres) carries its own credentials in its env.
+echo "==> activating SSO config"
+docker exec -i db_postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -q' <<SQL
+UPDATE sso_config SET active = true WHERE organization_id = '${ORG_ID}';
+SQL
+ACTIVE=$(docker exec db_postgres sh -c "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -At -c \"SELECT active FROM sso_config WHERE organization_id = '${ORG_ID}'\"")
+if [ "${ACTIVE}" != "t" ]; then
+    echo "error: sso_config.active is '${ACTIVE}' after update (expected 't')" >&2
+    exit 1
+fi
 
 echo "==> done. orgId=${ORG_ID}, domain=${DOMAIN}"

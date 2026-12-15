@@ -39,3 +39,17 @@ test("rbac-ui-render: each render marker still exists in its route's source", ()
         );
     }
 });
+
+// The playwright spec finds the Usage nav entry by its link target; the label
+// changed from "Token usage" to "Usage" once and the spec, matching on the
+// label, failed for every role allowed to see it.
+test("rbac-ui-render: the sidebar still links the Usage entry to /token-usage", () => {
+    const sidebar = readFileSync(
+        resolve(import.meta.dirname, "..", "..", "..", "..", "apps", "web", "src", "core", "layout", "sidebar", "index.tsx"),
+        "utf8",
+    );
+    assert.match(sidebar, /href:\s*"\/token-usage"/);
+    const spec = readFileSync(resolve(import.meta.dirname, "..", "..", "playwright", "rbac-ui-render.mjs"), "utf8");
+    assert.match(spec, /USAGE_NAV_HREF = "\/token-usage"/);
+    assert.doesNotMatch(spec, /name:\s*\/Token usage\//);
+});

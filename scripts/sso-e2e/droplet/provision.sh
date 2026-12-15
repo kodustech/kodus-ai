@@ -246,7 +246,8 @@ fi
 scp_vm "${TMP_CADDYFILE}" "root@${SERVER_IP}:/opt/sso-e2e/Caddyfile"
 scp_vm "${REPO_ROOT}/docker/sso-e2e/droplet/compose.yml" "root@${SERVER_IP}:/opt/sso-e2e/compose.yml"
 scp_vm "${SCRIPT_DIR}/bootstrap-keycloak-remote.sh" "root@${SERVER_IP}:/opt/sso-e2e/bootstrap-keycloak.sh"
-ssh_vm "chmod +x /opt/sso-e2e/bootstrap-keycloak.sh"
+scp_vm "${SCRIPT_DIR}/activate-sso-config.sh" "root@${SERVER_IP}:/opt/sso-e2e/activate-sso-config.sh"
+ssh_vm "chmod +x /opt/sso-e2e/bootstrap-keycloak.sh /opt/sso-e2e/activate-sso-config.sh"
 rm -f "${TMP_CADDYFILE}"
 
 # ---------- step 4: restart api/web with new env, boot overlay ----------
@@ -360,6 +361,11 @@ ORG_ID=$(API_BASE_URL="${API_BASE_URL}" \
     KC_JSON_PATH="${KC_JSON_LOCAL}" \
     OUT_DIR="${REPO_ROOT}/.tmp" \
     bash "${SCRIPT_DIR}/bootstrap-kodus-sso.sh")
+
+# The config is stored switched off, and a switched-off config does not start
+# a SAML login; switch it on the way a passed connection test would.
+log "Activating the SSO config of org ${ORG_ID}"
+ssh_vm "ORG_ID='${ORG_ID}' bash /opt/sso-e2e/activate-sso-config.sh"
 
 # ---------- step 8: bootstrap Keycloak (pass 2, real ACS) ----------
 log "Re-bootstrapping Keycloak with real orgId=${ORG_ID}"
