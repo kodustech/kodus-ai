@@ -12,9 +12,10 @@ import GithubIntegrationClient, {
 // Public page: GitHub sends here everyone who installs the app, signed in or
 // not. A signed-in visitor who did not pick a team in settings (an install
 // from the Marketplace) links to the team the app has selected, or the first
-// active one.
+// active one. A failed team lookup is not "no team": it throws to error.tsx,
+// which offers a retry, and an expired session's redirect goes through.
 async function defaultTeam(): Promise<IntegrationTeam | null> {
-    const teams = await getTeams().catch(() => null);
+    const teams = await getTeams();
     const active = (Array.isArray(teams) ? teams : []).filter(
         (t: Team) => t.status === TEAM_STATUS.ACTIVE,
     );

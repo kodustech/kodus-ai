@@ -98,12 +98,20 @@ describe('GithubMarketplaceController', () => {
         expect(res.status).toHaveBeenCalledWith(HttpStatus.OK);
         expect(log).toHaveBeenCalledTimes(1);
         const entry = log.mock.calls[0][0];
-        expect(entry.metadata).toMatchObject({
+        expect(entry.metadata).toEqual({
             deliveryId: 'd-1',
             action: 'purchased',
+            effectiveDate: '2026-12-15T00:00:00+00:00',
             accountId: 42,
             accountLogin: 'acme',
+            accountType: 'Organization',
+            planId: 7,
             planName: 'Free',
+            priceModel: 'FREE',
+            billingCycle: 'monthly',
+            unitCount: 1,
+            onFreeTrial: false,
+            sender: 'octocat',
         });
         expect(JSON.stringify(entry)).not.toContain('billing@acme.test');
     });

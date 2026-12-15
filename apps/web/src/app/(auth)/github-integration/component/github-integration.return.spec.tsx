@@ -94,7 +94,7 @@ describe("GithubIntegrationClient", () => {
         expect(mockSetCookie).toHaveBeenCalledWith(
             "pending-github-installation",
             "42",
-            expect.objectContaining({ path: "/" }),
+            { path: "/", maxAge: 86400, sameSite: "lax" },
         );
 
         fireEvent.click(getByText("Create account"));
@@ -132,7 +132,7 @@ describe("GithubIntegrationClient", () => {
         expect(mockSetCookie).toHaveBeenCalledWith(
             "pending-github-installation",
             "42",
-            expect.anything(),
+            { path: "/", maxAge: 86400, sameSite: "lax" },
         );
         expect(mockReplace).toHaveBeenCalledWith("/setup");
     });
