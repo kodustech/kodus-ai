@@ -32,7 +32,14 @@ import { GetRuntimeEnvironmentSuiteUseCase, ResumeSuiteSelectionUseCase } from '
 
 import { ApiStandardResponses } from '../../docs/api-standard-responses.decorator';
 import {
-    CreateFlowDto, UpdateFlowDto, VersionedFlowDto, SetFlowSpecsDto, ToggleSuiteSpecDto,
+    CreateFlowDto,
+    UpdateFlowDto,
+    VersionedFlowDto,
+    SetFlowSpecsDto,
+    ToggleSuiteSpecDto,
+    ToggleSuiteTestDto,
+    SetSuiteTestPolicyDto,
+    SetSuiteQuarantinePolicyDto,
     AddEnvironmentRepositoryDto,
     ApplyBlockerFixDto,
     CreateRuntimeEnvironmentDto,
@@ -464,5 +471,62 @@ export class RuntimeEnvironmentsController {
         @Body() body: ToggleSuiteSpecDto,
     ) {
         return this.catalog.change(req.user, id, 'toggle', { ...body });
+    }
+    @Get(':id/suite/quarantine-policy')
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.RuntimeEnvironment,
+}),
+    )
+    getSuiteQuarantinePolicy(@Req() req: UserRequest, @Param('id') id: string) {
+        return this.catalog.list(req.user, id, 'policy', {});
+}
+    @Put(':id/suite/quarantine-policy')
+    @HttpCode(202)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Manage,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    setSuiteQuarantinePolicy(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Body() body: SetSuiteQuarantinePolicyDto,
+    ) {
+        return this.catalog.change(req.user, id, 'quarantinePolicy', {
+            ...body,
+        });
+    }
+    @Post(':id/suite/tests/quarantine')
+    @HttpCode(202)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Manage,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    toggleSuiteTestQuarantine(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Body() body: ToggleSuiteTestDto,
+    ) {
+        return this.catalog.change(req.user, id, 'toggleTest', { ...body });
+    }
+    @Put(':id/suite/tests/policy')
+    @HttpCode(202)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Manage,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    setSuiteTestPolicy(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Body() body: SetSuiteTestPolicyDto,
+    ) {
+        return this.catalog.change(req.user, id, 'testPolicy', { ...body });
     }
 }

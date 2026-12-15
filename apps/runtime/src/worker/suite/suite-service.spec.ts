@@ -367,13 +367,22 @@ describe('running a suite as a workflow', () => {
         const sent: RuntimeSuitePublishRequested[] = [];
         const publisher = new SuitePublisher(w.runs, { request: async m => void sent.push(m) });
         const early = jest.spyOn(publisher, 'testsFailed');
-        const health = (spec: string) => ({ spec, version: '1', reason: 'manual', expected: [], failing: [] });
+        const health = (spec: string) => [
+            {
+                title: `${spec} works`,
+                signature: 'already broken',
+                version: 1,
+                reason: 'manual',
+            },
+        ];
         const held = new Map([[main[0], health(main[0])]]);
         const quarantine = {
             registerSpecs: async () => {},
-            quarantined: async () => new Map(held),
+            quarantinedTests: async () => new Map(held),
             // Diagnosis can quarantine another spec for future runs. It cannot change this check retroactively.
-            observe: async () => { if (activeFailure) held.set(main[1], health(main[1])); },
+            observeTest: async () => {
+                if (activeFailure) held.set(main[1], health(main[1]));
+            },
         };
         const result = await new SuiteService({ ...w.deps, publisher, quarantine }).run(request(), passthrough);
         expect(early).toHaveBeenCalledTimes(activeFailure ? 1 : 0);

@@ -11,10 +11,17 @@ jest.mock("@services/runtime/api", () => ({
     suiteCatalogRequest: jest.fn(async () => ({ items: [], total: 0 })),
 }));
 
-it("shows an unmapped quarantined spec and requests an audited release", async () => {
+it("shows a quarantined test and requests its release", async () => {
     const request = suiteCatalogRequest as jest.Mock;
     request.mockImplementation(async (_id, path, method) => {
         if (method === "POST") return { state: "requested" };
+        if (path === "quarantine-policy")
+            return {
+                autoEntry: true,
+                entryFlakyCount: 1,
+                recoveryTarget: 3,
+                version: 0,
+            };
         if (path.startsWith("specs/events"))
             return {
                 total: 1,
@@ -42,6 +49,17 @@ it("shows an unmapped quarantined spec and requests an audited release", async (
                         greenStreak: 2,
                         lastStatus: "passed",
                         flows: [],
+                        tests: [
+                            {
+                                title: "coupon",
+                                state: "quarantined",
+                                signature: "known",
+                                policy: "automatic",
+                                reason: "unstable",
+                                version: 4,
+                                greenStreak: 2,
+                            },
+                        ],
                     },
                 ],
             };
@@ -68,27 +86,25 @@ it("shows an unmapped quarantined spec and requests an audited release", async (
     expect(
         await screen.findByRole("button", { name: /Empty Flow/ }),
     ).toBeInTheDocument();
-    expect(await screen.findByText("2 / 3 on main")).toBeInTheDocument();
+    expect(await screen.findByText("1 tests quarantined")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "History" }));
     expect(await screen.findByText("owner")).toBeInTheDocument();
     expect(await screen.findByText(/active → quarantined/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Manage tests" }));
     fireEvent.click(screen.getByRole("button", { name: "Release" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Reason" }), {
-        target: { value: "Verified on main" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() =>
         expect(request).toHaveBeenCalledWith(
             "env-1",
-            "specs/quarantine",
+            "tests/quarantine",
             "POST",
             expect.objectContaining({
                 spec: "checkout.spec.ts",
+                title: "coupon",
                 repositoryId: "repo",
                 state: "active",
                 expectedVersion: 4,
                 requestId: expect.any(String),
-                reason: "Verified on main",
+                reason: "Manual release",
             }),
         ),
     );
@@ -97,9 +113,16 @@ it("shows an unmapped quarantined spec and requests an audited release", async (
 it("requests repository discovery for the selected environment", async () => {
     const request = suiteCatalogRequest as jest.Mock;
     request.mockImplementation(async (_id, _path, method) =>
-        method === "POST"
-            ? { discoveredSpecs: 2, discoveredFlows: 1 }
-            : { items: [], total: 0 },
+        _path === "quarantine-policy"
+            ? {
+                  autoEntry: true,
+                  entryFlakyCount: 1,
+                  recoveryTarget: 3,
+                  version: 0,
+              }
+            : method === "POST"
+              ? { discoveredSpecs: 2, discoveredFlows: 1 }
+              : { items: [], total: 0 },
     );
     render(
         <QueryClientProvider client={new QueryClient()}>
@@ -115,6 +138,13 @@ it("requests repository discovery for the selected environment", async () => {
 it("filters specs when clicking a flow pill", async () => {
     const request = suiteCatalogRequest as jest.Mock;
     request.mockImplementation(async (_id, path) => {
+        if (path === "quarantine-policy")
+            return {
+                autoEntry: true,
+                entryFlakyCount: 1,
+                recoveryTarget: 3,
+                version: 0,
+            };
         if (path.startsWith("flows?")) {
             return {
                 total: 2,

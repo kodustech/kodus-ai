@@ -35,6 +35,7 @@ BEGIN
       'runtime_suite_runs', 'runtime_suite_shards', 'runtime_suite_results', 'runtime_suite_baselines', 'runtime_suite_spec_stats',
       -- The shadow check of selection (v57, D14): the product issues the queued shadows and shows what selection missed and whether it is off.
       'runtime_suite_specs', 'runtime_suite_flows', 'runtime_suite_flow_specs', 'runtime_suite_spec_events', 'runtime_suite_main_observations',
+      'runtime_suite_test_quarantine', 'runtime_suite_test_quarantine_events', 'runtime_suite_quarantine_policy', 'runtime_suite_quarantine_policy_events',
       'runtime_suite_shadows', 'runtime_suite_selection_state',
       -- The serving revision of each environment's active setup (v75): the product reads the revision a preview or Run is served from.
       'runtime_environment_serving_revisions'

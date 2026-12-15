@@ -172,8 +172,31 @@ describe('diagnosing a quarantined failure from exact main evidence', () => {
         const engine = new SuiteEngine({
             env: cell, runs: new InMemorySuiteRuns(clock), stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(clock), clock, mainResults: store,
             quarantine: {
-                registerSpecs: async () => {}, observe: async () => {},
-                quarantined: async () => new Map([[spec, { spec, version: '1', reason: change === 'flaky' ? 'flaky' : 'pre_existing', expected: [], failing: [change === 'unknown' ? 'another' : title] }]]),
+                registerSpecs: async () => {},
+                observeTest: async () => {},
+                quarantinedTests: async () =>
+                    new Map([
+                        [
+                            spec,
+                            [
+                                {
+                                    title:
+                                        change === 'unknown'
+                                            ? 'another'
+                                            : title,
+                                    signature:
+                                        change === 'signature'
+                                            ? 'another error'
+                                            : signature,
+                                    version: 1,
+                                    reason:
+                                        change === 'flaky'
+                                            ? 'flaky'
+                                            : 'pre_existing',
+                                },
+                            ],
+                        ],
+                    ]),
             },
         });
         const out = await engine.run(request(change === 'drift' ? { mergeBase: 'd'.repeat(40) } : {}), {
@@ -189,7 +212,19 @@ describe('diagnosing a quarantined failure from exact main evidence', () => {
         expect(out.classification?.tests[0]).toMatchObject({ class: 'pre_existing', title, prSignature: signature, mainSignature: signature });
         expect(out.state).toBe('passed');
     });
-    it.each(['missing', 'extra', 'mixed', 'duplicate', 'drift', 'digest', 'unknown', 'error', 'flaky', 'classified'])('keeps the PR retry for %s', async change => {
+    it.each([
+        'missing',
+        'extra',
+        'mixed',
+        'duplicate',
+        'drift',
+        'digest',
+        'unknown',
+        'signature',
+        'error',
+        'flaky',
+        'classified',
+    ])('keeps the PR retry for %s', async (change) => {
         expect((await scenario(change)).starts).toHaveLength(2);
     });
 });

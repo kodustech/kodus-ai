@@ -35,7 +35,17 @@ export type { ArtifactDropReason, ArtifactFile, ArtifactPlan } from './artifacts
 export { BRAKE_MISSES, BRAKE_WINDOW_SHADOWS, brakeAfterMiss, FULL_AFTER_MISS_PRS, missesOf, SHADOW_EARLY_RUNS, SHADOW_EVERY, SHADOW_EVERY_EARLY, shadowDue } from './shadow';
 export { isInfraRed, neutralReasonOf, SUITE_BLOCK_CAUSES, SUITE_NEUTRAL_REASONS, suiteVerdictOf } from './verdict';
 export type { SuiteBlockCause, SuiteNeutralReason, SuiteVerdict, SuiteVerdictInput } from './verdict';
-export { transitionQuarantine, suppressibleAssertion } from './quarantine';
-export type { QuarantineHealth, QuarantineObservation, QuarantineDecision } from './quarantine';
+export {
+    transitionQuarantine,
+    suppressibleAssertion,
+    DEFAULT_QUARANTINE_POLICY,
+} from './quarantine';
+export type {
+    QuarantineHealth,
+    QuarantineObservation,
+    QuarantineDecision,
+    QuarantinePolicy,
+    QuarantinedTest,
+} from './quarantine';
 export { areaGlobPattern, parseAreaMap, PR_SELECTION_LIMITS, selectPrSpecs, specTagsOf, touchedAreasOf } from './pr-selection';
 export type { PrSelectionInput, PrSelectionResult, PrSelectionRule } from './pr-selection';

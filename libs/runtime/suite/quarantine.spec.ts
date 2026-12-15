@@ -9,7 +9,7 @@ const active: QuarantineHealth = {
     verificationSha: null,
 };
 const run = { currentSha: 'a', sha: 'a', runId: 'r', observedAt: 1 };
-it.each(['flaky', 'pre_existing'] as const)(
+it.each(['flaky'] as const)(
     'quarantines a current %s observation and ignores stale evidence',
     (cls) => {
         const o = {
@@ -22,6 +22,7 @@ it.each(['flaky', 'pre_existing'] as const)(
                 baseDrift: 0,
                 blocks: false,
                 finding: false,
+                prSignature: 'known',
             },
         };
         expect(
@@ -34,6 +35,7 @@ it.each(['flaky', 'pre_existing'] as const)(
             state: 'active' as const,
             actor: 'owner',
             reason: 'fixed',
+            signature: 'known',
             observedAt: 2,
         };
         expect(() =>
@@ -47,6 +49,27 @@ it.each(['flaky', 'pre_existing'] as const)(
         ).toBeUndefined();
     },
 );
+it('does not enter quarantine for pre-existing failures or failures without a signature', () => {
+    const test = {
+        spec: 'spec',
+        title: 'title',
+        class: 'pre_existing' as const,
+        baseDrift: 0,
+        blocks: false,
+        finding: false,
+        prSignature: 'known',
+    };
+    expect(
+        transitionQuarantine(active, { ...run, kind: 'classification', test }),
+    ).toBeUndefined();
+    expect(
+        transitionQuarantine(active, {
+            ...run,
+            kind: 'classification',
+            test: { ...test, class: 'flaky', prSignature: undefined },
+        }),
+    ).toBeUndefined();
+});
 it('requires three consecutive complete clean observations on the same current SHA', () => {
     let health: QuarantineHealth = { ...active, state: 'quarantined' };
     for (const [i, [sha, cleanFullSpec]] of (
@@ -69,4 +92,86 @@ it('requires three consecutive complete clean observations on the same current S
         })!;
         expect(health.state).toBe(i === 5 ? 'active' : 'quarantined');
     }
+});
+it('supports an environment entry threshold and recovery target', () => {
+    const policy = { autoEntry: true, entryFlakyCount: 2, recoveryTarget: 2 };
+    const observation = {
+        ...run,
+        kind: 'classification' as const,
+        test: {
+            spec: 'spec',
+            title: 'coupon',
+            class: 'flaky' as const,
+            prSignature: 'known',
+            baseDrift: 0,
+            blocks: false,
+            finding: false,
+        },
+    };
+    const first = transitionQuarantine(active, observation, policy)!;
+    expect(first).toMatchObject({ state: 'active', flakyObservations: 1 });
+    let health = transitionQuarantine(
+        first,
+        { ...observation, observedAt: 2 },
+        policy,
+    )!;
+    expect(health).toMatchObject({ state: 'quarantined', signature: 'known' });
+    health = transitionQuarantine(
+        health,
+        { ...run, kind: 'main', cleanFullSpec: true, observedAt: 3 },
+        policy,
+    )!;
+    expect(health.state).toBe('quarantined');
+    health = transitionQuarantine(
+        health,
+        { ...run, kind: 'main', cleanFullSpec: true, observedAt: 4 },
+        policy,
+    )!;
+    expect(health.state).toBe('active');
+});
+it('never enters automatically when disabled or forbidden, and always requires manual release', () => {
+    const observation = {
+        ...run,
+        kind: 'classification' as const,
+        test: {
+            spec: 'spec',
+            title: 'coupon',
+            class: 'flaky' as const,
+            prSignature: 'known',
+            baseDrift: 0,
+            blocks: false,
+            finding: false,
+        },
+    };
+    expect(
+        transitionQuarantine(active, observation, {
+            autoEntry: false,
+            entryFlakyCount: 1,
+            recoveryTarget: 3,
+        }),
+    ).toBeUndefined();
+    expect(
+        transitionQuarantine({ ...active, policy: 'never' }, observation),
+    ).toBeUndefined();
+    expect(
+        transitionQuarantine(
+            {
+                ...active,
+                state: 'quarantined',
+                policy: 'always',
+                signature: 'known',
+            },
+            { ...run, kind: 'main', cleanFullSpec: true },
+        ),
+    ).toBeUndefined();
+    expect(
+        transitionQuarantine(active, {
+            kind: 'manual',
+            expectedVersion: 0,
+            state: 'quarantined',
+            actor: 'owner',
+            reason: 'investigating',
+            observedAt: 1,
+        }),
+    ).toMatchObject({ state: 'quarantined', signature: null });
 });

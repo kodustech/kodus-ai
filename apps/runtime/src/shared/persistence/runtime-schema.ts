@@ -147,7 +147,10 @@ export interface ConcurrentIndex {
  * so a large table keeps taking writes while it builds. A build cut half way leaves an INVALID index of that
  * name: the next run drops it (concurrently) and builds it again; the version row is written after the last one.
  */
-export type RuntimeMigration = { version: number; name: string } & ({ sql: string; concurrentIndexes?: never } | { concurrentIndexes: readonly ConcurrentIndex[]; sql?: never });
+export type RuntimeMigration = { version: number; name: string } & (
+    | { sql: string; concurrentIndexes?: never }
+    | { concurrentIndexes: readonly ConcurrentIndex[]; sql?: never }
+);
 
 /**
  * Versioned migrations of the Runtime database. Each runs once, recorded in
@@ -803,7 +806,7 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
     },
     {
         version: 37,
-        name: 'each Run\'s outcome of the repository\'s kept checks',
+        name: "each Run's outcome of the repository's kept checks",
         // docs/runtime/kept-checks.md §4 and §10: one row per Run and kept check, ids, an outcome
         // and a reason code only. Read by (org, kept check, newest) for the list's last outcome and
         // by (org, environment, repository) for the metric. 180 days (KEPT_CHECK_RESULTS_RETENTION_DAYS).
@@ -1288,7 +1291,7 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
     },
     {
         version: 58,
-        name: 'who turned an environment\'s spec selection off',
+        name: "who turned an environment's spec selection off",
         // docs/runtime/e2e-suites.md D14: the shadow check (a brake) or a person. The settings screen shows a brake as "paused" with its
         // way to resume, and a person's choice as the switch it is. Null while selection is on.
         sql: `ALTER TABLE runtime.runtime_suite_selection_state ADD COLUMN IF NOT EXISTS off_by text;
@@ -1611,6 +1614,43 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
         // The source relay (/cells/source) serves `key` only to the cell that holds the claim live, on any replica; sha256 and
         // size are what the cell was told to check. Null: the claim's cell downloads from the forge with a token.
         sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS source_keys jsonb;`,
+    },
+    {
+        version: 83,
+        name: 'test-scoped suite quarantine and environment policy',
+        sql: `CREATE TABLE runtime.runtime_suite_test_quarantine (
+            organization_id text NOT NULL, environment_id text NOT NULL, repository_id text NOT NULL,
+            spec text NOT NULL, title text NOT NULL, state text NOT NULL DEFAULT 'active'
+                CHECK (state IN ('active','quarantined')),
+            signature text, policy text NOT NULL DEFAULT 'automatic'
+                CHECK (policy IN ('automatic','always','never')),
+            reason text, version bigint NOT NULL DEFAULT 0, green_streak integer NOT NULL DEFAULT 0,
+            flaky_observations integer NOT NULL DEFAULT 0,
+            verification_sha text, changed_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id,environment_id,repository_id,spec,title),
+            FOREIGN KEY (organization_id,environment_id,repository_id,spec)
+                REFERENCES runtime.runtime_suite_specs ON DELETE CASCADE,
+            CHECK (state='active' OR signature IS NOT NULL));
+        CREATE TABLE runtime.runtime_suite_quarantine_policy (
+            organization_id text NOT NULL, environment_id text NOT NULL,
+            auto_entry boolean NOT NULL DEFAULT true,
+            recovery_target integer NOT NULL DEFAULT 3 CHECK (recovery_target BETWEEN 1 AND 20),
+            entry_flaky_count integer NOT NULL DEFAULT 1 CHECK (entry_flaky_count BETWEEN 1 AND 20),
+            version bigint NOT NULL DEFAULT 0,
+            PRIMARY KEY (organization_id,environment_id));
+        CREATE TABLE runtime.runtime_suite_quarantine_policy_events (
+            organization_id text NOT NULL, environment_id text NOT NULL, event_key text NOT NULL,
+            actor text NOT NULL, reason text NOT NULL, previous jsonb NOT NULL, current jsonb NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id,environment_id,event_key));
+        CREATE TABLE runtime.runtime_suite_test_quarantine_events (
+            organization_id text NOT NULL, environment_id text NOT NULL, repository_id text NOT NULL,
+            spec text NOT NULL, title text NOT NULL, event_key text NOT NULL, actor text NOT NULL,
+            reason text, from_state text NOT NULL, to_state text NOT NULL, suite_run_id text,
+            sha text, evidence jsonb, created_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id,environment_id,repository_id,spec,title,event_key));
+        CREATE INDEX suite_test_quarantine_active ON runtime.runtime_suite_test_quarantine
+            (organization_id,environment_id,repository_id,spec) WHERE state='quarantined';`,
     },
 ];
 

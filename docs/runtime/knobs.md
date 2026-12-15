@@ -739,3 +739,7 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `registryStartTimeout` | `apps/runtime-cell/internal/drivers/dockergvisor/registry/registry.go:694` | 20 s | cell: per-build registry container start |
 | `DefaultDiskWatchEvery` | `apps/runtime-cell/internal/agent/disk_watch.go:115` | 15 s | cell: disk watchdog period |
 | `pool DefaultMax / DefaultTTL` | `apps/runtime-cell/internal/agent/pool/pool.go:28` | 4 / 4 h | cell: warm pool size and TTL defaults |
+
+## Suite quarantine policy (migration 83)
+
+These are per-environment database settings, not process environment variables. `runtime_suite_quarantine_policy` defaults to `auto_entry=true`, `entry_flaky_count=1`, and `recovery_target=3`. The product's `GET/PUT /runtime/environments/:id/suite/quarantine-policy` exposes them; `PUT` is audited and versioned. A test's `automatic | always | never` override lives in `runtime_suite_test_quarantine` and is managed through the suite tests policy route. The effective exception still requires the known title and signature.

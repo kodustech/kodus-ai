@@ -77,6 +77,7 @@ const database = isolatedDatabase(
             writer.toggle(scope, 'checkout', 'retry', {
                 actor: 'owner',
                 reason: 'flaky',
+                signature: 'known',
                 expectedVersion: 0,
                 state: 'quarantined',
             });
@@ -107,6 +108,38 @@ const database = isolatedDatabase(
                 },
             ],
         });
+        await writer.toggleTest(scope, 'checkout', 'coupon', 'test-one', {
+            expectedVersion: 0,
+            state: 'quarantined',
+            signature: 'known coupon',
+            actor: 'owner',
+            reason: 'unstable coupon',
+        });
+        expect(await reader.specs('org', 'env', 10, 0)).toMatchObject({
+            items: [
+                {
+                    tests: [
+                        {
+                            title: 'coupon',
+                            state: 'quarantined',
+                            signature: 'known coupon',
+                            version: 1,
+                        },
+                    ],
+                },
+            ],
+        });
+        expect(
+            await reader.testVersion(
+                'org',
+                'env',
+                'repo',
+                'checkout',
+                'coupon',
+                'test-one',
+                'manual',
+            ),
+        ).toEqual({ version: 1, replayed: true });
         expect(
             await reader.events('org', 'env', 'repo', 'checkout', 10, 0),
         ).toMatchObject({

@@ -1,6 +1,7 @@
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 import { type RuntimeSuitePublishRequested, suitePublishKey } from '@libs/runtime/run';
 import { buildSuiteReport, type SuiteReport, suiteConclusionOf } from '@libs/runtime/suite';
+import { errorSignature } from '@libs/runtime/suite/error-signature';
 
 import type { PgSuiteRuns } from './pg-suite-runs';
 import type { SuiteServiceResult } from './suite-service';
@@ -51,7 +52,15 @@ export class SuitePublisher {
     }
 
     /** Fail the CI check before diagnosis, using the same idempotency key as the final fallback. */
-    async testsFailed(cmd: RuntimeSuiteRequested, planned: readonly string[], quarantined: ReadonlySet<string>, cwd?: string): Promise<boolean> {
+    async testsFailed(
+        cmd: RuntimeSuiteRequested,
+        planned: readonly string[],
+        quarantined: ReadonlyMap<
+            string,
+            ReadonlyArray<{ title: string; signature: string }>
+        >,
+        cwd?: string,
+    ): Promise<boolean> {
         if (cmd.mode !== 'ci' || !planned.length) return false;
         const run = await this.runs.get(cmd.organizationId, cmd.suiteRunId);
         if (!run || run.mode !== 'ci' || run.state !== 'running') return false;
@@ -63,7 +72,38 @@ export class SuitePublisher {
             if (!pending.delete(r.spec) || !['passed', 'failed', 'skipped'].includes(r.status) || !r.tests.length) return false;
             const hasFailure = r.tests.some(t => typeof t === 'object' && t !== null && 'status' in t && t.status === 'failed');
             if (hasFailure !== (r.status === 'failed')) return false;
-            failed ||= hasFailure && !quarantined.has(r.spec);
+            failed ||=
+                hasFailure &&
+                r.tests.some((t) => {
+                    if (
+                        typeof t !== 'object' ||
+                        t === null ||
+                        !('status' in t) ||
+                        t.status !== 'failed' ||
+                        !('title' in t)
+                    )
+                        return false;
+                    const attempts =
+                        'attempts' in t && Array.isArray(t.attempts)
+                            ? t.attempts
+                            : [];
+                    const error = [...attempts]
+                        .reverse()
+                        .find((a) => a?.status === 'failed')?.error;
+                    const signature = errorSignature(
+                        typeof error === 'string' ? error : undefined,
+                    );
+                    return (
+                        !signature ||
+                        !quarantined
+                            .get(r.spec)
+                            ?.some(
+                                (k) =>
+                                    k.title === t.title &&
+                                    k.signature === signature,
+                            )
+                    );
+                });
         }
         if (!failed) return false;
         const report = buildSuiteReport({

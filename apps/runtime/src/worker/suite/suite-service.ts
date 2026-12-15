@@ -86,7 +86,7 @@ export interface SuiteServiceDeps {
     stats: Pick<PgSuiteSpecStats, 'read' | 'record'>;
     baselines?: Pick<PgSuiteBaselines, 'record' | 'findAmong'> & Partial<Pick<PgSuiteBaselines, 'newest'>>;
     /** What main said of each spec: kept by baselines and main re-runs, reused by the main re-run, read for the classifier. */
-    quarantine?: Pick<PgSuiteQuarantine, 'observe' | 'quarantined' | 'registerSpecs'>;
+    quarantine?: Pick<PgSuiteQuarantine, 'observeTest' | 'quarantinedTests' | 'registerSpecs'>;
     mainResults?: Pick<PgSuiteMainResults, 'record' | 'at' | 'history'>;
     /** The longest main goes without a full suite run (default 24 h); between them a baseline runs only when the suite digest or the coverage map needs it (docs 7.2). */
     baselineCadenceMs?: number;

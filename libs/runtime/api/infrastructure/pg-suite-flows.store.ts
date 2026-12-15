@@ -48,6 +48,46 @@ export class PgSuiteFlowsStore {
         );
         return rows[0];
     }
+    async testVersion(
+        org: string,
+        env: string,
+        repo: string,
+        spec: string,
+        title: string,
+        requestId: string,
+        kind: 'manual' | 'policy',
+    ) {
+        const { rows } = await this.db.query(
+            `SELECT coalesce((SELECT version::int FROM runtime.runtime_suite_test_quarantine
+            WHERE organization_id=$1 AND environment_id=$2 AND repository_id=$3 AND spec=$4 AND title=$5),0) AS version,
+            EXISTS(SELECT 1 FROM runtime.runtime_suite_test_quarantine_events WHERE organization_id=$1
+            AND environment_id=$2 AND repository_id=$3 AND spec=$4 AND title=$5 AND event_key=$6) AS replayed`,
+            [org, env, repo, spec, title, kind + ':' + requestId],
+        );
+        return rows[0] as { version: number; replayed: boolean };
+    }
+    async quarantinePolicy(org: string, env: string, requestId?: string) {
+        const { rows } = await this.db.query(
+            `SELECT coalesce((SELECT auto_entry FROM runtime.runtime_suite_quarantine_policy
+            WHERE organization_id=$1 AND environment_id=$2),true) AS "autoEntry",
+            coalesce((SELECT recovery_target FROM runtime.runtime_suite_quarantine_policy
+            WHERE organization_id=$1 AND environment_id=$2),3) AS "recoveryTarget",
+            coalesce((SELECT entry_flaky_count FROM runtime.runtime_suite_quarantine_policy
+            WHERE organization_id=$1 AND environment_id=$2),1) AS "entryFlakyCount",
+            coalesce((SELECT version::int FROM runtime.runtime_suite_quarantine_policy
+            WHERE organization_id=$1 AND environment_id=$2),0) AS version,
+            EXISTS(SELECT 1 FROM runtime.runtime_suite_quarantine_policy_events WHERE organization_id=$1
+            AND environment_id=$2 AND event_key='policy:' || $3::text) AS replayed`,
+            [org, env, requestId ?? ''],
+        );
+        return rows[0] as {
+            autoEntry: boolean;
+            recoveryTarget: number;
+            entryFlakyCount: number;
+            version: number;
+            replayed: boolean;
+        };
+    }
     async summary(org: string, env: string) {
         const { rows } = await this.db.query(
             catalog +
@@ -80,6 +120,10 @@ export class PgSuiteFlowsStore {
         return this.page<ProofSpec>(
             catalog +
                 `,entries AS (SELECT repository_id AS "repositoryId",spec,state,reason,version,"greenStreak","recoveryTarget","verificationSha","changedAt","lastObservedAt","lastStatus",
+  coalesce((SELECT jsonb_agg(jsonb_build_object('title',q.title,'state',q.state,'signature',q.signature,
+    'policy',q.policy,'reason',q.reason,'version',q.version,'greenStreak',q.green_streak) ORDER BY q.title)
+    FROM runtime.runtime_suite_test_quarantine q WHERE q.organization_id=$1 AND q.environment_id=$2
+    AND q.repository_id=h.repository_id AND q.spec=h.spec),'[]') AS tests,
   coalesce((SELECT jsonb_agg(jsonb_build_object('flowId',flow_id,'name',name) ORDER BY name,flow_id) FROM members m WHERE (m.repository_id,m.spec)=(h.repository_id,h.spec)),'[]') AS flows FROM health h)`,
             [org, env],
             limit,

@@ -23,6 +23,15 @@ export interface ProofFlow {
 }
 export type SpecState = 'active' | 'quarantined';
 export interface ProofSpec extends SpecIdentity {
+    tests?: Array<{
+        title: string;
+        state: SpecState;
+        signature: string | null;
+        policy: 'automatic' | 'always' | 'never';
+        reason: string | null;
+        version: number;
+        greenStreak: number;
+    }>;
     state: SpecState;
     reason: string | null;
     version: number;

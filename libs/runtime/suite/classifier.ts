@@ -169,6 +169,7 @@ export interface ClassifiedTest {
     /** Only a `regression` becomes a Kody finding. */
     finding: boolean;
     prSignature?: string;
+    timedOut?: boolean;
     mainSignature?: string;
     baseDrift: number;
     /** Only on `unclassified/not_run`: what kept the spec from running, as a code (a PR image that never came). */
@@ -211,13 +212,18 @@ export function classifyFailures(i: ClassifyInput): Classification {
     const over = new Set(i.plan.overBudgetSpecs);
     const reached = new Set(i.diffReachedSpecs);
 
-    const make = (f: { spec: string; title: string }, cls: FailureClass, extra: Partial<ClassifiedTest> = {}): ClassifiedTest => ({
+    const make = (
+        f: { spec: string; title: string; timedOut?: boolean },
+        cls: FailureClass,
+        extra: Partial<ClassifiedTest> = {},
+    ): ClassifiedTest => ({
         spec: f.spec,
         title: f.title,
         class: cls,
         blocks: cls === 'regression',
         finding: cls === 'regression',
         baseDrift: i.baseDrift,
+        ...(f.timedOut ? { timedOut: true } : {}),
         ...extra,
     });
     const unclassified = (f: { spec: string; title: string }, reason: UnclassifiedReason): ClassifiedTest => make(f, 'unclassified', { reason });

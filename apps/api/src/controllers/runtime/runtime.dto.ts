@@ -704,3 +704,21 @@ export class ToggleSuiteSpecDto {
     @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
     @IsInt() @Min(0) expectedVersion!: number;
 }
+export class ToggleSuiteTestDto extends ToggleSuiteSpecDto {
+    @IsString() @IsNotEmpty() @MaxLength(500) title!: string;
+    @IsOptional() @IsString() @IsNotEmpty() @MaxLength(200) signature?: string;
+}
+export class SetSuiteTestPolicyDto extends VersionedFlowDto {
+    @IsString() @IsNotEmpty() repositoryId!: string;
+    @IsString() @IsNotEmpty() spec!: string;
+    @IsString() @IsNotEmpty() @MaxLength(500) title!: string;
+    @IsIn(['automatic', 'always', 'never']) policy!:
+        'automatic' | 'always' | 'never';
+    @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
+}
+export class SetSuiteQuarantinePolicyDto extends VersionedFlowDto {
+    @IsIn([true, false]) autoEntry!: boolean;
+    @IsInt() @Min(1) @Max(20) recoveryTarget!: number;
+    @IsInt() @Min(1) @Max(20) entryFlakyCount!: number;
+    @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
+}

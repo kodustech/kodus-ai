@@ -18,7 +18,10 @@ export const SUITE_NEUTRAL_REASONS = ['no_specs_reached', 'lenient_gate', 'not_r
 export type SuiteNeutralReason = (typeof SUITE_NEUTRAL_REASONS)[number];
 
 export interface SuiteVerdictInput {
-    quarantinedSpecs?: ReadonlySet<string>;
+    quarantinedTests?: ReadonlyMap<
+        string,
+        ReadonlyArray<{ title: string; signature: string }>
+    >;
     classification: Classification;
     /** The first pass, per spec as it ended. */
     firstPass: ReadonlyArray<{ spec: string; status: string }>;
@@ -46,7 +49,14 @@ export const isInfraRed = (t: Pick<ClassifiedTest, 'class' | 'reason'>): boolean
 
 export function suiteVerdictOf(i: SuiteVerdictInput): SuiteVerdict {
     const statuses = new Map(i.firstPass.map((r) => [r.spec, r.status]));
-    const tests = i.classification.tests.filter((t) => !i.quarantinedSpecs?.has(t.spec) || !suppressibleAssertion(t, statuses.get(t.spec)));
+    const tests = i.classification.tests.filter(
+        (t) =>
+            !i.quarantinedTests
+                ?.get(t.spec)
+                ?.some((known) =>
+                    suppressibleAssertion(t, statuses.get(t.spec), known),
+                ),
+    );
     const causes: SuiteBlockCause[] = [];
     if (tests.some((t) => t.class === 'regression')) causes.push('regression');
     const infraTests = tests.filter(isInfraRed);

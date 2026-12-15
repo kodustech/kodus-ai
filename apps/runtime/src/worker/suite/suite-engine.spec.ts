@@ -184,8 +184,11 @@ describe('the first pass of a suite run', () => {
         expect(out.state).toBe('neutral');
     });
 
-    it('a run with a deadline (the Run\'s 45 minutes) never goes past it: the shard is stopped there, the rest is not_run and nothing re-runs after it', async () => {
-        const w = world({ specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: 90 * MIN } } }, { maxShards: 1 });
+    it("a run with a deadline (the Run's 45 minutes) never goes past it: the shard is stopped there, the rest is not_run and nothing re-runs after it", async () => {
+        const w = world(
+            { specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: 90 * MIN } } },
+            { maxShards: 1 },
+        );
         const started = w.clock.now();
         const out = await w.engine.run(request(), { ...w.inputs(['a.cy.ts', 'b.cy.ts']), deadlineAt: started + 10 * MIN });
         expect(statusOf(out)).toEqual({ 'a.cy.ts': 'passed', 'b.cy.ts': 'not_run' });
@@ -236,8 +239,11 @@ describe('the first pass of a suite run', () => {
         expect(plan.flatMap((s) => s.specs).sort()).toEqual(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => `${n}.cy.ts`));
     });
 
-    it('says why no host came: the blocker on shard 0 and the diagnosis, with the fleet\'s own failure reason', async () => {
-        const w = world({ specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: MIN } } }, { maxShards: 1 });
+    it("says why no host came: the blocker on shard 0 and the diagnosis, with the fleet's own failure reason", async () => {
+        const w = world(
+            { specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: MIN } } },
+            { maxShards: 1 },
+        );
         w.demand.failed.add(0);
         w.demand.failed.add(62);
         const lines: Array<Record<string, unknown>> = [];
@@ -573,7 +579,7 @@ describe('the first pass of a suite run', () => {
 });
 
 describe('the time a spec costs a shard', () => {
-    it('stores a passing spec at the wall time it cost, the runner\'s start for each spec included, not at the duration the report gives', async () => {
+    it("stores a passing spec at the wall time it cost, the runner's start for each spec included, not at the duration the report gives", async () => {
         // Cypress under gVisor: every spec reports 30 s but costs 80 s of the shard (50 s opening the browser).
         const w = world({ overheadMs: 50_000, specs: Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => [`${n}.cy.ts`, { ms: 30_000 }])) }, { maxShards: 1 });
         await w.engine.run(request(), w.inputs(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => `${n}.cy.ts`)));
@@ -736,19 +742,112 @@ describe("a shard's claim while its cell reconnects to the hub", () => {
     });
 });
 
+it('records flaky observations against the PR head when testing the merge', async () => {
+    const paths = ['cart', 'pay', 'menu', 'orders', 'home'];
+    const w = world(
+        {
+            specs: Object.fromEntries(
+                paths.map((spec) => [
+                    spec,
+                    spec === 'cart'
+                        ? {
+                              pr: [
+                                  { fail: 'AssertionError: cart empty' },
+                                  'pass',
+                              ],
+                          }
+                        : {},
+                ]),
+            ),
+        },
+        { maxShards: 1 },
+    );
+    const observeTest = jest.fn().mockResolvedValue(undefined);
+    const engine = new SuiteEngine({
+        env: w.cell,
+        runs: w.runs,
+        stats: w.stats,
+        demand: w.demand,
+        clock: w.clock,
+        baselines: w.baselines,
+        quarantine: {
+            registerSpecs: async () => {},
+            observeTest,
+            quarantinedTests: async () => new Map(),
+        },
+    });
+    const cmd = request({ mergeSha: 'c'.repeat(40) });
+    await engine.run(cmd, w.inputs(paths, {}));
+    expect(observeTest).toHaveBeenCalledWith(
+        expect.anything(),
+        'cart',
+        'cart works',
+        expect.any(String),
+        expect.objectContaining({ kind: 'classification', sha: cmd.prSha }),
+    );
+});
+
 it('runs the active specs after quarantined reds and persists the effective verdict', async () => {
-    const paths = Array.from({length:12},(_,i) => String(i).padStart(2,'0')+'.cy.ts');
-    const unstable = paths.slice(0,4);
-    const w = world({specs:Object.fromEntries(paths.map(spec => [spec,{ms:MIN,...(unstable.includes(spec) ? {pr:[{fail:'AssertionError: cart empty'}]} : {})}]))},{maxShards:1,gate:'strict'});
-    const quarantined = new Map(unstable.map(spec => [spec,{spec,version:'1',reason:'manual',expected:[],failing:[]}]));
-    const engine = new SuiteEngine({env:w.cell,runs:w.runs,stats:w.stats,demand:w.demand,clock:w.clock,baselines:w.baselines,
-        quarantine:{registerSpecs:async()=>{},observe:async()=>{},quarantined:async()=>quarantined}});
-    const out = await engine.run(request(),w.inputs(paths,{}));
-    expect(out.firstPass.filter(r => r.status==='passed')).toHaveLength(8);
+    const paths = Array.from(
+        { length: 12 },
+        (_, i) => String(i).padStart(2, '0') + '.cy.ts',
+    );
+    const unstable = paths.slice(0, 4);
+    const w = world(
+        {
+            specs: Object.fromEntries(
+                paths.map((spec) => [
+                    spec,
+                    {
+                        ms: MIN,
+                        ...(unstable.includes(spec)
+                            ? { pr: [{ fail: 'AssertionError: cart empty' }] }
+                            : {}),
+                    },
+                ]),
+            ),
+        },
+        { maxShards: 1, gate: 'strict' },
+    );
+    const quarantined = new Map(
+        unstable.map((spec) => [
+            spec,
+            [
+                {
+                    title: spec + ' works',
+                    signature: 'AssertionError: cart empty',
+                    version: 1,
+                    reason: 'manual',
+                },
+            ],
+        ]),
+    );
+    const engine = new SuiteEngine({
+        env: w.cell,
+        runs: w.runs,
+        stats: w.stats,
+        demand: w.demand,
+        clock: w.clock,
+        baselines: w.baselines,
+        quarantine: {
+            registerSpecs: async () => {},
+            observeTest: async () => {},
+            quarantinedTests: async () => quarantined,
+        },
+    });
+    const out = await engine.run(request(), w.inputs(paths, {}));
+    expect(out.firstPass.filter((r) => r.status === 'passed')).toHaveLength(8);
     expect(out.state).toBe('passed');
     const run = await w.runs.get(ORG,'sr-1');
     expect(run?.quarantineDecisions).toHaveLength(4);
-    expect(run?.quarantineDecisions?.every(d => d.executed && d.newTitles.length > 0)).toBe(true);
+    expect(
+        run?.quarantineDecisions?.every(
+            (d) =>
+                d.executed &&
+                d.suppressedTitles.length === 1 &&
+                d.newTitles.length === 0,
+        ),
+    ).toBe(true);
 });
 
 it('requires every expected title to pass on its first attempt for recovery', () => {

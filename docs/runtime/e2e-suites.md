@@ -673,9 +673,11 @@ and a failure after a source change may be a real regression ([sources](#16-sour
 
 Standalone CI defaults to `suite.ci_result: classified`. Set `suite.ci_result: tests` when the check must fail on
 a failed test even if the same failure occurs on the base or passes on retry. This mode enables the strict gate for
-standalone CI. Quarantined specs still run and must report results. Their assertion failures alone do not block
-the PR. The early check and final verdict use the quarantine in effect at run start. Changes made during diagnosis
-apply to later runs. Infrastructure failures still count. Proofs, baselines and shadows keep their configured behavior.
+standalone CI. Quarantined tests still run and report results. Only the known assertion signature on the same test
+can be excepted; a new title or signature in the same spec blocks. The early check and final verdict use the quarantine
+in effect at run start. Changes made during diagnosis apply to later runs. Infrastructure failures still count.
+Proofs, baselines and shadows keep their configured behavior. See [quarantine-refinements.md](quarantine-refinements.md)
+for identity, policies, migration behavior and evidence.
 
 The worker requests a failed check as soon as all planned specs have reported and the stored results confirm a failure.
 The Runtime page gets the diagnosis after the re-runs. The worker never sends an early success. Incomplete evidence

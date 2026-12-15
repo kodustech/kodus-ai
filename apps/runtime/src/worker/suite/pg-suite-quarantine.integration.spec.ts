@@ -39,6 +39,7 @@ const database = isolatedDatabase(
                 kind: 'manual',
                 state: 'quarantined',
                 reason: 'unstable',
+                signature: 'known',
                 actor: 'owner',
                 expectedVersion: 0,
                 observedAt: Date.now(),
@@ -46,6 +47,7 @@ const database = isolatedDatabase(
         await Promise.all([toggle(), toggle()]);
         expect(await store.listSpecEvents(scope, 'checkout')).toHaveLength(1);
         expect((await store.quarantined(scope)).size).toBe(1);
+        expect((await store.quarantinedTests(scope)).size).toBe(0);
         expect(await store.deleteFlow(scope, a.flow_id, 1)).toBe(true);
         expect(await store.listFlows(scope)).toMatchObject([
             { name: 'B', specs: [{ spec: 'checkout' }] },
@@ -59,7 +61,13 @@ const database = isolatedDatabase(
         const flow = await store.createFlow(repo, 'Checkout', 'Manual description');
         await store.setFlowSpecs(repo, flow.flow_id, 0, [{repositoryId: repo.repositoryId, spec: 'manual'}]);
         await store.observe(repo, 'cart', 'request', {
-            kind:'manual', state:'quarantined', reason:'unstable', actor:'owner', expectedVersion:0, observedAt:1,
+            kind: 'manual',
+            state: 'quarantined',
+            reason: 'unstable',
+            signature: 'known',
+            actor: 'owner',
+            expectedVersion: 0,
+            observedAt: 1,
         });
         const before = (await store.listSpecs(repo)).find(s => s.spec === 'cart');
         const catalog = {specs:['cart','pay'], flows:[{name:'checkout',specs:['cart']},{name:'Payments',specs:['pay']}]};
@@ -67,20 +75,42 @@ const database = isolatedDatabase(
         expect((await store.listSpecs(repo)).find(s => s.spec === 'cart')).toEqual(before);
         const flows = await store.listFlows(repo);
         expect(flows).toHaveLength(2);
-        expect(flows.find(f => f.name === 'Checkout')).toMatchObject({
-            description:'Manual description', specs:[{spec:'cart'},{spec:'manual'}],
+        expect(flows.find((f) => f.name === 'Checkout')).toMatchObject({
+            description: 'Manual description',
+            specs: [{ spec: 'cart' }, { spec: 'manual' }],
         });
-        expect(flows.find(f => f.name === 'Payments')).toMatchObject({specs:[{spec:'pay'}]});
+        expect(flows.find((f) => f.name === 'Payments')).toMatchObject({
+            specs: [{ spec: 'pay' }],
+        });
     });
 
-    it('ignores obsolete heads, journals independent current-main observations once and releases on the third',async () => {
-        const req = {...scope,prNumber:3};
-        await pool.query("INSERT INTO runtime.runtime_pr_fences VALUES ('org','repo',3,1,'head')");
-        const test = {spec:'payment',title:'submit',class:'pre_existing' as const,blocks:false,finding:false,baseDrift:0};
-        const evidence = {kind:'classification' as const,observedAt:1,runId:'r',currentSha:null,test};
-        await store.observe(req,'payment','stale',{...evidence,sha:'obsolete'});
-        expect(await store.listSpecEvents(req,'payment')).toHaveLength(0);
-        await store.observe(req,'payment','r',{...evidence,sha:'head'});
+    it('ignores obsolete heads, journals independent current-main observations once and releases on the third', async () => {
+        const req = { ...scope, prNumber: 3 };
+        await pool.query(
+            "INSERT INTO runtime.runtime_pr_fences VALUES ('org','repo',3,1,'head')",
+        );
+        const test = {
+            spec: 'payment',
+            title: 'submit',
+            class: 'flaky' as const,
+            prSignature: 'known',
+            blocks: false,
+            finding: false,
+            baseDrift: 0,
+        };
+        const evidence = {
+            kind: 'classification' as const,
+            observedAt: 1,
+            runId: 'r',
+            currentSha: null,
+            test,
+        };
+        await store.observe(req, 'payment', 'stale', {
+            ...evidence,
+            sha: 'obsolete',
+        });
+        expect(await store.listSpecEvents(req, 'payment')).toHaveLength(0);
+        await store.observe(req, 'payment', 'r', { ...evidence, sha: 'head' });
         await pool.query(`INSERT INTO runtime.runtime_environment_setups (organization_id,environment_id,repository_id,setup_key,state,requested_at,updated_at,record)
             VALUES ('org','env','repo','setup','ready',now(),now(),'{"sha":"main"}')`);
         for (const i of [2,3,4]) {
@@ -88,6 +118,71 @@ const database = isolatedDatabase(
             await Promise.all([observe(),observe()]);
         }
         expect((await store.quarantined(req)).has('payment')).toBe(false);
-        expect(await store.listSpecEvents(req,'payment')).toHaveLength(4);
+        expect(await store.listSpecEvents(req, 'payment')).toHaveLength(4);
+    });
+    it('stores test identity, signature, manual policy and audit within the tenant scope', async () => {
+        const s = { ...scope, environmentId: 'test-scope' };
+        await store.toggleTest(s, 'checkout.cy.ts', 'coupon', 'one', {
+            expectedVersion: 0,
+            state: 'quarantined',
+            signature: 'AssertionError: coupon expired',
+            actor: 'owner',
+            reason: 'flaky coupon',
+        });
+        await store.toggleTest(s, 'checkout.cy.ts', 'coupon', 'one', {
+            expectedVersion: 0,
+            state: 'quarantined',
+            signature: 'AssertionError: coupon expired',
+            actor: 'owner',
+            reason: 'flaky coupon',
+        });
+        const known = await store.quarantinedTests(s);
+        expect(known.get('checkout.cy.ts')).toMatchObject([
+            {
+                title: 'coupon',
+                signature: 'AssertionError: coupon expired',
+                version: 1,
+            },
+        ]);
+        expect(
+            await store.quarantinedTests({ ...s, organizationId: 'other' }),
+        ).toEqual(new Map());
+        await store.setTestPolicy(s, 'checkout.cy.ts', 'coupon', 'two', {
+            expectedVersion: 1,
+            policy: 'never',
+            actor: 'owner',
+            reason: 'must block',
+        });
+        expect((await store.quarantinedTests(s)).size).toBe(0);
+        await expect(
+            store.setTestPolicy(s, 'checkout.cy.ts', 'coupon', 'three', {
+                expectedVersion: 1,
+                policy: 'always',
+                actor: 'owner',
+                reason: 'stale',
+            }),
+        ).rejects.toThrow('version conflict');
+        await store.setPolicy(s, 'env-policy', {
+            expectedVersion: 0,
+            autoEntry: false,
+            entryFlakyCount: 2,
+            recoveryTarget: 4,
+            actor: 'owner',
+            reason: 'controlled rollout',
+        });
+        expect(await store.policy(s)).toEqual({
+            autoEntry: false,
+            entryFlakyCount: 2,
+            recoveryTarget: 4,
+        });
+        const events = await pool.query(
+            `SELECT event_key FROM runtime.runtime_suite_test_quarantine_events
+            WHERE organization_id=$1 AND environment_id=$2 AND repository_id=$3 AND spec=$4 AND title=$5 ORDER BY event_key`,
+            ['org', 'test-scope', 'repo', 'checkout.cy.ts', 'coupon'],
+        );
+        expect(events.rows.map((r) => r.event_key)).toEqual([
+            'manual:one',
+            'policy:two',
+        ]);
     });
 });
