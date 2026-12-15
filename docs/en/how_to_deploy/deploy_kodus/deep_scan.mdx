@@ -15,14 +15,13 @@ Use Kodus **2.2.15 or later** for the API, web and worker images. The installer 
 
 ## Docker Compose and Coolify
 
-From an updated `kodus-installer` checkout, put these values in `.env` (or Coolify's environment variables):
+From an updated `kodus-installer` checkout, add this to `.env` (or Coolify's environment variables):
 
 ```env
-IMAGE_TAG=2.2.15
 ALPHA_FEATURES=true
 ```
 
-Apply the new image and flag to the API and web, then start the optional worker. From the installer root:
+Check `IMAGE_TAG` before continuing. Keep your current tag if it is **2.2.15 or later**; if it is older, set `IMAGE_TAG` to the compatible release you intend to upgrade to. Pin the same tag for all Kodus services, including the new worker. Apply the flag and image to the API and web, then start the optional worker. From the installer root:
 
 ```bash
 docker compose up -d --no-deps --pull always --force-recreate api kodus-web worker
@@ -35,13 +34,12 @@ docker compose --profile security-scan logs --tail=100 worker-security-scan
 
 ## Helm
 
-The installer chart with `worker-security-scan` is on installer `main`. Chart 0.4.2 does not contain this service; until chart 0.5.0 is published, use an installer checkout containing #100 and the values file from your existing release:
+Use installer chart **0.5.0 or later**, which contains `worker-security-scan` (chart 0.4.2 does not). Set `KODUS_CHART_VERSION` to your current chart version if it is at least 0.5.0, or to your intended upgrade version. Set `KODUS_IMAGE_TAG` to your current image tag if it is at least 2.2.15, or to your intended upgrade version. Pass both values explicitly so the command does not downgrade a newer installation:
 
 ```bash
-cd kodus-installer/charts/kodus
-helm dependency build
-helm upgrade <release> . -n <namespace> -f <your-values.yaml> \
-  --set imageTag=2.2.15 \
+helm upgrade <release> oci://ghcr.io/kodustech/charts/kodus \
+  --version "$KODUS_CHART_VERSION" -n <namespace> -f <your-values.yaml> \
+  --set-string imageTag="$KODUS_IMAGE_TAG" \
   --set-string global.config.ALPHA_FEATURES=true \
   --set services.worker-security-scan.enabled=true
 kubectl -n <namespace> rollout status deployment/<release>-worker-security-scan
