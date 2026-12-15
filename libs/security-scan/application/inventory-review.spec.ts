@@ -1,4 +1,6 @@
-import { inventoryEvidence } from './inventory-review';
+import { LLM } from '@libs/llm/llm';
+import { BYOKProvider } from '@libs/llm/model-providers';
+import { inventoryEvidence, reviewInventory } from './inventory-review';
 import type { ApplicationReport } from '../domain/application-report';
 
 it('keeps bounded samples, advisory priority and counts without raw files or profiles', () => {
@@ -45,3 +47,39 @@ it('keeps bounded samples, advisory priority and counts without raw files or pro
         },
     });
 });
+
+it.each([
+    [undefined, 4096],
+    [8192, 4096],
+    [512, 512],
+])(
+    'allows reasoning within the configured output limit of %s',
+    async (limit, expected) => {
+        const run = jest
+            .spyOn(LLM, 'run')
+            .mockResolvedValue({ supply: 'Reviewed' } as never);
+        try {
+            await reviewInventory(
+                { sources: [], buckets: [], catalog: false, partial: false },
+                ['supply'],
+                {
+                    provider: BYOKProvider.OPENAI_COMPATIBLE,
+                    model: 'test',
+                    apiKey: 'fixture',
+                    maxOutputTokens: limit,
+                },
+                'org',
+            );
+            expect(run).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    maxOutputTokens: expected,
+                    byokConfig: expect.objectContaining({
+                        maxOutputTokens: expected,
+                    }),
+                }),
+            );
+        } finally {
+            run.mockRestore();
+        }
+    },
+);

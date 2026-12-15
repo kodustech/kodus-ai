@@ -5,12 +5,15 @@ import { LLM } from '@libs/llm/llm';
 import type { ApplicationReport } from '../domain/application-report';
 import type { Analysis } from '../domain/scan-analyses';
 
+// Reasoning models can spend output tokens before emitting the JSON report.
+const inventoryOutputLimit = 4_096;
 const sampleLimit = 10;
 const label = (value: string) =>
     Array.from(
         value
             .slice(0, 144)
             .toWellFormed()
+            // oxlint-disable-next-line no-control-regex -- strip C0 controls from repository labels
             .replace(/[\x00-\x1f]/g, ' '),
     )
         .slice(0, 72)
@@ -97,8 +100,8 @@ export async function reviewInventory(
     signal?.throwIfAborted();
     const maxOutputTokens =
         slot.maxOutputTokens && slot.maxOutputTokens > 0
-            ? Math.min(slot.maxOutputTokens, 900)
-            : 900;
+            ? Math.min(slot.maxOutputTokens, inventoryOutputLimit)
+            : inventoryOutputLimit;
     const answer = await LLM.run({
         byokConfig: {
             ...slot,
