@@ -13,10 +13,6 @@ import { UserModel } from './schemas/user.model';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { IUserRepository } from '@libs/identity/domain/user/contracts/user.repository.contract';
-import {
-    INVITE_REUSABLE_TEAM_STATUSES,
-    INVITE_REUSABLE_USER_STATUSES,
-} from '@libs/identity/domain/user/user-status-access';
 import { UserEntity } from '@libs/identity/domain/user/entities/user.entity';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { mapSimpleModelToEntity } from '@libs/core/infrastructure/repositories/mappers';
@@ -143,14 +139,7 @@ export class UserDatabaseRepository implements IUserRepository {
         organizationId: string,
     ): Promise<UserEntity[]> {
         // Letter case does not make another address: "Bob@x" is the
-        // account "bob@x" already has. An address one of this organization's
-        // own users has (in any case) is that user's, even when a case
-        // variant also exists elsewhere: older versions let both be created.
-        // Only a user the invitation will reuse counts: one on a team it
-        // looks members up by (INVITE_REUSABLE_TEAM_STATUSES, whatever the
-        // user's status), or one its own lookup finds
-        // (findInOrganizationByEmailIgnoringCase, INVITE_REUSABLE_USER_STATUSES).
-        // For any other, the invitation would register the address again.
+        // account "bob@x" already has.
         const queryBuilder = this.userRepository.createQueryBuilder('user');
         queryBuilder
             .where('LOWER(user.email) IN (:...emails)', {
@@ -158,28 +147,7 @@ export class UserDatabaseRepository implements IUserRepository {
             })
             .andWhere('user.organization.uuid != :organizationId', {
                 organizationId,
-            })
-            .andWhere(
-                `NOT EXISTS (
-                    SELECT 1 FROM users same_org
-                     WHERE same_org.organization_id = :organizationId
-                       AND LOWER(same_org.email) = LOWER(user.email)
-                       AND (
-                            same_org.status IN (:...reusableUserStatuses)
-                            OR EXISTS (
-                                SELECT 1 FROM team_member tm
-                                  JOIN teams t ON t.uuid = tm.team_id
-                                 WHERE tm.user_id = same_org.uuid
-                                   AND tm.organization_id = :organizationId
-                                   AND t.status IN (:...reusableTeamStatuses)
-                            )
-                       )
-                )`,
-                {
-                    reusableUserStatuses: [...INVITE_REUSABLE_USER_STATUSES],
-                    reusableTeamStatuses: [...INVITE_REUSABLE_TEAM_STATUSES],
-                },
-            );
+            });
 
         const users = await queryBuilder.getMany();
         return users.map((user) => mapSimpleModelToEntity(user, UserEntity));
@@ -288,26 +256,22 @@ export class UserDatabaseRepository implements IUserRepository {
             .getExists();
     }
 
-    async findInOrganizationByEmailIgnoringCase(
-        email: string,
+    async findInOrganizationByEmailsIgnoringCase(
+        emails: string[],
         organizationId: string,
-        statuses: readonly STATUS[],
-    ): Promise<UserEntity | undefined> {
-        const matches = await this.userRepository
+    ): Promise<UserEntity[]> {
+        if (emails.length === 0) return [];
+        const users = await this.userRepository
             .createQueryBuilder('users')
             .where('users.organization_id = :organizationId', {
                 organizationId,
             })
-            .andWhere('LOWER(users.email) = LOWER(:email)', { email })
-            .andWhere('users.status IN (:...statuses)', {
-                statuses: [...statuses],
+            .andWhere('LOWER(users.email) IN (:...emails)', {
+                emails: emails.map((email) => email.toLowerCase()),
             })
             .orderBy('users.createdAt', 'ASC')
             .getMany();
-
-        const chosen =
-            matches.find((user) => user.email === email) ?? matches[0];
-        return chosen ? mapSimpleModelToEntity(chosen, UserEntity) : undefined;
+        return users.map((user) => mapSimpleModelToEntity(user, UserEntity));
     }
 
     async getCryptedPassword(email: string): Promise<string | undefined> {

@@ -29,10 +29,18 @@ import { NotificationService } from '@libs/notifications/application/notificatio
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
 import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
-import {
-    INVITE_REUSABLE_TEAM_STATUSES,
-    INVITE_REUSABLE_USER_STATUSES,
-} from '@libs/identity/domain/user/user-status-access';
+
+/** Teams whose members an invitation reuses, whatever the user's status. */
+const INVITE_REUSABLE_TEAM_STATUSES: readonly STATUS[] = [
+    STATUS.ACTIVE,
+    STATUS.PENDING,
+];
+
+/** Users of the organization an invitation reuses without a team row. */
+const INVITE_REUSABLE_USER_STATUSES: readonly STATUS[] = [
+    STATUS.ACTIVE,
+    STATUS.PENDING,
+];
 
 @Injectable()
 export class TeamMemberService implements ITeamMemberService {
@@ -235,59 +243,19 @@ export class TeamMemberService implements ITeamMemberService {
                 (member) =>
                     typeof member?.email === 'string' && member.email.trim(),
             );
-            const emails = members.map((member) => member.email);
             const usersToSendInvite = [];
-            const results: IInviteResult[] = [];
 
-            const { success, problematicUserIds } =
-                await this.checkExistingUsersInOtherOrganizations(
-                    emails,
-                    organizationAndTeamData.organizationId,
-                );
-
-            // Process problematic users (users already in other organizations)
-            if (problematicUserIds.length > 0) {
-                for (const problematicUser of problematicUserIds) {
-                    results.push({
-                        email: problematicUser.email,
-                        status: 'user_already_registered_in_other_organization',
-                        uuid: problematicUser.uuid,
-                        message:
-                            'User already registered in another organization',
-                    });
-                }
-            }
-
-            // If there are problematic users, we still process the valid ones
-            if (!success) {
-                // Continue processing valid users but return partial success
-                const problematicEmails = new Set(
-                    problematicUserIds
-                        .map((pu) => pu.email?.toLowerCase())
-                        .filter(Boolean),
-                );
-                const validEmails = emails.filter(
-                    (email) => !problematicEmails.has(email.toLowerCase()),
-                );
-
-                if (validEmails.length === 0) {
-                    return {
-                        success: false,
-                        results,
-                    };
-                }
-
-                // Filter members to only include valid ones
-                members = members.filter(
-                    (member) =>
-                        !problematicEmails.has(member.email.toLowerCase()),
-                );
-            }
-
-            members = await this.getUserIdFromMembers(
+            // One decision per address: this organization's own user, a
+            // refusal, or a new user (see resolveAddresses).
+            const { resolved, refused } = await this.resolveAddresses(
                 members,
                 organizationAndTeamData,
             );
+            const results: IInviteResult[] = [...refused];
+            if (resolved.length === 0 && refused.length > 0) {
+                return { success: false, results };
+            }
+            members = resolved;
 
             for (const member of members) {
                 let user: IUser;
@@ -364,130 +332,146 @@ export class TeamMemberService implements ITeamMemberService {
         }
     }
 
-    private async checkExistingUsersInOtherOrganizations(
-        emails: string[],
-        organizationId: string,
-    ): Promise<{
-        success: boolean;
-        problematicUserIds: { email: string; uuid: string }[];
-    }> {
-        const usersInOtherOrgs =
-            await this.usersService.findUsersWithEmailsInDifferentOrganizations(
-                emails,
-                organizationId,
-            );
-
-        const problematicUsers = usersInOtherOrgs.map((user) => ({
-            email: user.email,
-            uuid: user.uuid,
-        }));
-
-        if (problematicUsers.length > 0) {
-            return {
-                success: false,
-                problematicUserIds: problematicUsers,
-            };
-        }
-
-        return { success: true, problematicUserIds: [] };
-    }
-
-    private async getUserIdFromMembers(
+    /**
+     * Decides, once per address, which user an invitation is for:
+     *
+     * 1. A user of this organization with the address in any letter case
+     *    whom the invitation can reuse: one with a row on an active or
+     *    pending team (whatever the user's own status, as the team list
+     *    shows them), or one whose status is INVITE_REUSABLE_USER_STATUSES.
+     *    The exact spelling wins over a case variant (older versions let
+     *    both be created), then the oldest. The team-member row of this
+     *    team is taken from that same user only.
+     * 2. Otherwise, a user of this organization it cannot reuse (switched
+     *    off, or still confirming their email): refused, so the address is
+     *    not registered a second time.
+     * 3. Otherwise, a user of another organization: refused.
+     * 4. Otherwise: a new user (createNewUser).
+     *
+     * Only step 3 looks outside the organization, and only for addresses
+     * steps 1 and 2 left open, so no address is both reused and refused.
+     *
+     * `uuid` (team member) and `userId` arriving in the request body are
+     * dropped: a client value would otherwise attach another organization's
+     * user or rewrite another organization's team-member row.
+     */
+    private async resolveAddresses(
         members: IMembers[],
         organizationAndTeamData: OrganizationAndTeamData,
-    ): Promise<IMembers[]> {
-        const membersWithUserId: IMembers[] = [];
-
-        // `uuid` (team member) and `userId` arrive in the request body. They
-        // are resolved here only from members of the caller's organization,
-        // matched by email; a client value would otherwise attach another
-        // organization's user (and expose their email) or rewrite another
-        // organization's team member row.
+    ): Promise<{ resolved: IMembers[]; refused: IInviteResult[] }> {
+        const { organizationId, teamId } = organizationAndTeamData;
         for (const member of members) {
             delete member.uuid;
             delete member.userId;
         }
+        if (members.length === 0) return { resolved: [], refused: [] };
 
-        // Same teams the other-organization check counts as this
-        // organization's (findUsersWithEmailsInDifferentOrganizations).
-        const membersOfOrganization = await this.findManyByOrganizationId(
-            organizationAndTeamData.organizationId,
-            [...INVITE_REUSABLE_TEAM_STATUSES],
-        );
+        const [teamRows, organizationUsers] = await Promise.all([
+            this.findManyByOrganizationId(organizationId, [
+                ...INVITE_REUSABLE_TEAM_STATUSES,
+            ]),
+            this.usersService.findInOrganizationByEmailsIgnoringCase(
+                members.map((member) => member.email),
+                organizationId,
+            ),
+        ]);
 
-        if (!membersOfOrganization) {
-            return members;
+        const rowsByUserId = new Map<string, TeamMemberEntity[]>();
+        const candidatesByEmail = new Map<string, Map<string, IUser>>();
+        const addCandidate = (user?: IUser) => {
+            const email = user?.email?.toLowerCase();
+            if (!email || !user.uuid) return;
+            const sameAddress = candidatesByEmail.get(email) ?? new Map();
+            if (!sameAddress.has(user.uuid)) sameAddress.set(user.uuid, user);
+            candidatesByEmail.set(email, sameAddress);
+        };
+        for (const user of organizationUsers ?? []) addCandidate(user);
+        for (const row of teamRows ?? []) {
+            const userId = row?.user?.uuid;
+            if (!userId) continue;
+            rowsByUserId.set(userId, [
+                ...(rowsByUserId.get(userId) ?? []),
+                row,
+            ]);
+            addCandidate(row.user as IUser);
         }
 
-        const orgMembersByEmail = new Map<
-            string,
-            typeof membersOfOrganization
-        >();
-        for (const orgMember of membersOfOrganization) {
-            const email = orgMember?.user?.email?.toLowerCase();
-            if (!email) continue;
-            const sameEmail = orgMembersByEmail.get(email) ?? [];
-            sameEmail.push(orgMember);
-            orgMembersByEmail.set(email, sameEmail);
-        }
+        const resolved: IMembers[] = [];
+        const refused: IInviteResult[] = [];
+        const open: IMembers[] = [];
 
         for (const member of members) {
-            const sameAddress = member?.email
-                ? (orgMembersByEmail.get(member.email.toLowerCase()) ?? [])
-                : [];
-            // Older versions let case variants of one address become two
-            // users here. The exact spelling wins; letter case is only the
-            // fallback. Every row used below belongs to that one user.
-            const exact = sameAddress.filter(
-                (orgMember) => orgMember?.user?.email === member.email,
+            const sameAddress = [
+                ...(candidatesByEmail
+                    .get(member.email.toLowerCase())
+                    ?.values() ?? []),
+            ];
+            const reusable = sameAddress.filter(
+                (user) =>
+                    rowsByUserId.has(user.uuid) ||
+                    INVITE_REUSABLE_USER_STATUSES.includes(user.status),
             );
-            const candidates = exact.length > 0 ? exact : sameAddress;
-            const chosenUserId = candidates[0]?.user?.uuid;
-            const foundMembers = candidates.filter(
-                (orgMember) => orgMember?.user?.uuid === chosenUserId,
-            );
+            const chosen =
+                reusable.find((user) => user.email === member.email) ??
+                reusable[0];
 
-            if (foundMembers.length > 0) {
-                member.userId = chosenUserId;
-                foundMembers.forEach((foundMember) => {
-                    // If the member is in the same team, we update the uuid.
-                    // This is done to prevent the same user from being added more than once to the same team
-                    if (
-                        foundMember?.team?.uuid ===
-                        organizationAndTeamData.teamId
-                    ) {
-                        member.uuid = foundMember?.uuid;
-                        return;
-                    }
+            if (chosen) {
+                member.userId = chosen.uuid;
+                const rowOnThisTeam = rowsByUserId
+                    .get(chosen.uuid)
+                    ?.find((row) => row?.team?.uuid === teamId);
+                if (rowOnThisTeam) member.uuid = rowOnThisTeam.uuid;
+                resolved.push(member);
+            } else if (sameAddress.length > 0) {
+                refused.push({
+                    email: member.email,
+                    status: 'user_not_invitable_in_organization',
+                    message:
+                        'This address already has an account in this organization that is deactivated or not confirmed. An admin can reactivate it.',
                 });
+            } else {
+                open.push(member);
             }
-
-            membersWithUserId.push(member);
         }
 
-        return membersWithUserId;
+        if (open.length > 0) {
+            const elsewhere =
+                await this.usersService.findUsersWithEmailsInDifferentOrganizations(
+                    open.map((member) => member.email),
+                    organizationId,
+                );
+            const elsewhereByEmail = new Map<string, IUser>(
+                elsewhere.map((user) => [user.email.toLowerCase(), user]),
+            );
+            for (const member of open) {
+                const other = elsewhereByEmail.get(member.email.toLowerCase());
+                if (other) {
+                    refused.push({
+                        email: member.email,
+                        status: 'user_already_registered_in_other_organization',
+                        uuid: other.uuid,
+                        message:
+                            'User already registered in another organization',
+                    });
+                } else {
+                    resolved.push(member);
+                }
+            }
+        }
+
+        // Keep the order the caller sent.
+        const resolvedSet = new Set(resolved);
+        return {
+            resolved: members.filter((member) => resolvedSet.has(member)),
+            refused,
+        };
     }
 
+    /** Registers an address resolveAddresses found no user for. */
     private async createNewUser(
         organizationAndTeamData: OrganizationAndTeamData,
         member: IMembers,
     ): Promise<IUser> {
-        // The member lookup only sees users on an active or pending team, so
-        // a user of this organization can still exist here, possibly in
-        // another letter case; registering the address again would hit the
-        // unique constraint or make a case-variant twin. The other-organization
-        // check counts the same users as this organization's.
-        const existing =
-            await this.usersService.findInOrganizationByEmailIgnoringCase(
-                member.email,
-                organizationAndTeamData.organizationId,
-                INVITE_REUSABLE_USER_STATUSES,
-            );
-
-        if (existing) {
-            return existing;
-        }
-
         return this.usersService.register({
             email: member.email,
             password: this.generateTemporaryPassword(),

@@ -159,6 +159,12 @@ export const InviteModal = ({ teamId }: { teamId: string }) => {
                                     "user_already_registered_in_other_organization",
                             )
                             .map((r) => r.email);
+                        // Any other refusal carries its own reason.
+                        const otherRefusals = errorResults.filter(
+                            (r) =>
+                                r.status !==
+                                "user_already_registered_in_other_organization",
+                        );
 
                         if (allMessages.length > 0) {
                             toast({
@@ -223,6 +229,29 @@ export const InviteModal = ({ teamId }: { teamId: string }) => {
                                                             </li>
                                                         ),
                                                     )}
+                                                </ul>
+                                            </div>
+                                        )}
+
+                                        {otherRefusals.length > 0 && (
+                                            <div>
+                                                <div className="flex items-center gap-1">
+                                                    <X className="h-4 w-4" />
+                                                    <span>
+                                                        <strong>
+                                                            Not invited
+                                                        </strong>
+                                                    </span>
+                                                </div>
+                                                <ul className="ml-5 list-disc">
+                                                    {otherRefusals.map((r) => (
+                                                        <li
+                                                            key={r.email}
+                                                            className="text-sm">
+                                                            {r.email}:{" "}
+                                                            {r.message}
+                                                        </li>
+                                                    ))}
                                                 </ul>
                                             </div>
                                         )}

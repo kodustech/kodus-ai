@@ -102,7 +102,6 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                 if (createdOrganizations.length) {
                     for (const table of [
                         'DELETE FROM team_cli_key WHERE team_id IN (SELECT uuid FROM teams WHERE organization_id = ANY($1))',
-                        'DELETE FROM team_member WHERE organization_id = ANY($1)',
                         'DELETE FROM notification_deliveries WHERE organization_id = ANY($1)',
                         'DELETE FROM cli_devices WHERE organization_id = ANY($1)',
                         'DELETE FROM teams WHERE organization_id = ANY($1)',
@@ -286,163 +285,36 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                 expect(found.map((user) => user.uuid)).toEqual([uuid]);
             });
 
-            it('does not report an address this organization already has, even with a case variant elsewhere', async () => {
-                if (!canRun) return;
-                const local = `bob-${randomUUID()}@acme.dev`;
-                const { organizationId } = await insertMixedCaseUser(local);
-                await insertMixedCaseUser(
-                    local.replace(/^bob/, 'Bob'),
-                    await insertOrganization(),
-                );
-
-                const found =
-                    await repository.findUsersWithEmailsInDifferentOrganizations(
-                        [local],
-                        organizationId,
-                    );
-
-                expect(found).toEqual([]);
-            });
-
-            it('still reports the other organization when this one only has the address on a removed user', async () => {
-                if (!canRun) return;
-                const local = `bob-${randomUUID()}@acme.dev`;
-                const { organizationId } = await insertMixedCaseUser(
-                    local.toUpperCase(),
-                    undefined,
-                    STATUS.REMOVED,
-                );
-                const { uuid: elsewhere } = await insertMixedCaseUser(
-                    local,
-                    await insertOrganization(),
-                );
-
-                const found =
-                    await repository.findUsersWithEmailsInDifferentOrganizations(
-                        [local],
-                        organizationId,
-                    );
-
-                expect(found.map((user) => user.uuid)).toEqual([elsewhere]);
-            });
-
-            const addToTeam = async (
-                userId: string,
-                organizationId: string,
-                teamStatus: STATUS,
-            ) => {
-                const teamId = randomUUID();
-                await dataSource.query(
-                    'INSERT INTO teams (uuid, name, organization_id, status) VALUES ($1, $2, $3, $4)',
-                    [
-                        teamId,
-                        `user-repo-it-${teamId}`,
-                        organizationId,
-                        teamStatus,
-                    ],
-                );
-                await dataSource.query(
-                    'INSERT INTO team_member (name, user_id, organization_id, team_id) VALUES ($1, $2, $3, $4)',
-                    ['Bob', userId, organizationId, teamId],
-                );
-            };
-
-            // The invitation's member lookup goes by team, so it reuses such
-            // a user whatever the user's own status.
-            it.each([STATUS.PENDING_EMAIL, STATUS.INACTIVE])(
-                'does not report an address this organization has on a %s user of an active team',
-                async (status) => {
-                    if (!canRun) return;
-                    const local = `bob-${randomUUID()}@acme.dev`;
-                    const { organizationId, uuid } = await insertMixedCaseUser(
-                        local,
-                        undefined,
-                        status,
-                    );
-                    await addToTeam(uuid, organizationId, STATUS.ACTIVE);
-                    await insertMixedCaseUser(
-                        local.replace(/^bob/, 'Bob'),
-                        await insertOrganization(),
-                    );
-
-                    const found =
-                        await repository.findUsersWithEmailsInDifferentOrganizations(
-                            [local],
-                            organizationId,
-                        );
-
-                    expect(found).toEqual([]);
-                },
-            );
-
-            it('still reports the other organization when this one has the address only on an inactive user of an inactive team', async () => {
-                if (!canRun) return;
-                const local = `bob-${randomUUID()}@acme.dev`;
-                const { organizationId, uuid } = await insertMixedCaseUser(
-                    local,
-                    undefined,
-                    STATUS.INACTIVE,
-                );
-                await addToTeam(uuid, organizationId, STATUS.INACTIVE);
-                const { uuid: elsewhere } = await insertMixedCaseUser(
-                    local.replace(/^bob/, 'Bob'),
-                    await insertOrganization(),
-                );
-
-                const found =
-                    await repository.findUsersWithEmailsInDifferentOrganizations(
-                        [local],
-                        organizationId,
-                    );
-
-                expect(found.map((user) => user.uuid)).toEqual([elsewhere]);
-            });
-
-            it("finds the organization's own user in any case, exact spelling first, only in the given statuses", async () => {
+            it("lists the organization's users with these addresses in any case and any status, and only them", async () => {
                 if (!canRun) return;
                 const local = `bob-${randomUUID()}@acme.dev`;
                 const { organizationId, uuid: upper } =
                     await insertMixedCaseUser(local.toUpperCase());
-                const { uuid: exact } = await insertMixedCaseUser(
+                const { uuid: removed } = await insertMixedCaseUser(
                     local,
-                    organizationId,
-                );
-                const removed = `carol-${randomUUID()}@acme.dev`;
-                await insertMixedCaseUser(
-                    removed,
                     organizationId,
                     STATUS.REMOVED,
                 );
-                const reusable = [STATUS.ACTIVE, STATUS.PENDING];
+                await insertMixedCaseUser(
+                    local.replace(/^bob/, 'Bob'),
+                    await insertOrganization(),
+                );
 
-                await expect(
-                    repository.findInOrganizationByEmailIgnoringCase(
-                        local,
+                const found =
+                    await repository.findInOrganizationByEmailsIgnoringCase(
+                        [local.replace(/^bob/, 'BoB')],
                         organizationId,
-                        reusable,
-                    ),
-                ).resolves.toMatchObject({ uuid: exact });
-                await expect(
-                    repository.findInOrganizationByEmailIgnoringCase(
-                        local.replace(/^bob/, 'Bob'),
-                        organizationId,
-                        reusable,
-                    ),
-                ).resolves.toMatchObject({ uuid: upper });
-                await expect(
-                    repository.findInOrganizationByEmailIgnoringCase(
-                        removed,
-                        organizationId,
-                        reusable,
-                    ),
-                ).resolves.toBeUndefined();
-                await expect(
-                    repository.findInOrganizationByEmailIgnoringCase(
-                        local,
-                        randomUUID(),
-                        reusable,
-                    ),
-                ).resolves.toBeUndefined();
+                    );
+
+                // Oldest first; the other organization's variant is not here.
+                expect(found.map((user) => user.uuid)).toEqual([
+                    upper,
+                    removed,
+                ]);
+                expect(found.map((user) => user.status)).toEqual([
+                    STATUS.ACTIVE,
+                    STATUS.REMOVED,
+                ]);
             });
         });
 

@@ -204,12 +204,27 @@ describe('TeamMemberService — deterministic logic', () => {
         });
     });
 
-    describe('getUserIdFromMembers — cross-org member matching/dedup', () => {
-        const call = (
+    const makeBaseService = (...args: Parameters<typeof makeService>) =>
+        makeService(...args);
+
+    describe("resolveAddresses — matching this organization's members", () => {
+        const call = async (
             service: TeamMemberService,
             members: any[],
             orgTeam: any,
-        ) => (service as any).getUserIdFromMembers(members, orgTeam);
+        ) =>
+            (await (service as any).resolveAddresses(members, orgTeam))
+                .resolved;
+        // No user of the organization or elsewhere besides the team rows.
+        const makeService = (repo: any) =>
+            makeBaseService(repo, {
+                findInOrganizationByEmailsIgnoringCase: jest
+                    .fn()
+                    .mockResolvedValue([]),
+                findUsersWithEmailsInDifferentOrganizations: jest
+                    .fn()
+                    .mockResolvedValue([]),
+            });
 
         it('returns the input untouched when the org has no members (null guard)', async () => {
             const repo = {
@@ -223,7 +238,7 @@ describe('TeamMemberService — deterministic logic', () => {
                 teamId: 'team-1',
             });
 
-            expect(result).toBe(members);
+            expect(result).toEqual(members);
             expect(repo.findManyByOrganizationId).toHaveBeenCalledWith(
                 'org-1',
                 [STATUS.ACTIVE, STATUS.PENDING],
@@ -335,56 +350,6 @@ describe('TeamMemberService — deterministic logic', () => {
         });
     });
 
-    describe('checkExistingUsersInOtherOrganizations — valid/problematic partition', () => {
-        const call = (
-            service: TeamMemberService,
-            emails: string[],
-            orgId: string,
-        ) =>
-            (service as any).checkExistingUsersInOtherOrganizations(
-                emails,
-                orgId,
-            );
-
-        it('returns success with no problematic users when none are found in other orgs', async () => {
-            const usersService = {
-                findUsersWithEmailsInDifferentOrganizations: jest
-                    .fn()
-                    .mockResolvedValue([]),
-            };
-            const service = makeService({}, usersService);
-
-            const result = await call(service, ['a@x.com'], 'org-1');
-
-            expect(result).toEqual({ success: true, problematicUserIds: [] });
-        });
-
-        it('flags problematic users, mapping only email+uuid, and returns success=false', async () => {
-            const usersService = {
-                findUsersWithEmailsInDifferentOrganizations: jest
-                    .fn()
-                    .mockResolvedValue([
-                        {
-                            email: 'a@x.com',
-                            uuid: 'user-a',
-                            extra: 'ignored',
-                        },
-                    ]),
-            };
-            const service = makeService({}, usersService);
-
-            const result = await call(service, ['a@x.com'], 'org-1');
-
-            expect(result).toEqual({
-                success: false,
-                problematicUserIds: [{ email: 'a@x.com', uuid: 'user-a' }],
-            });
-            expect(
-                usersService.findUsersWithEmailsInDifferentOrganizations,
-            ).toHaveBeenCalledWith(['a@x.com'], 'org-1');
-        });
-    });
-
     describe('createTeamMember — email-to-name derivation and defaults', () => {
         const orgTeam = { organizationId: 'org-9', teamId: 'team-9' };
         const call = (service: TeamMemberService, member: any, user: any) =>
@@ -472,7 +437,7 @@ describe('TeamMemberService — deterministic logic', () => {
         });
     });
 
-    describe('getUserIdFromMembers — ids come from the caller organization only', () => {
+    describe('resolveAddresses — ids come from the caller organization only', () => {
         const orgTeam = { organizationId: 'org-1', teamId: 'team-1' };
         const ownMember = {
             uuid: 'tm-own',
@@ -480,11 +445,22 @@ describe('TeamMemberService — deterministic logic', () => {
             user: { uuid: 'user-own', email: 'own@acme.dev' },
         };
         const resolve = async (members: any[], orgMembers: any[] | null) => {
-            const service = makeService();
+            const service = makeService(
+                {},
+                {
+                    findInOrganizationByEmailsIgnoringCase: jest
+                        .fn()
+                        .mockResolvedValue([]),
+                    findUsersWithEmailsInDifferentOrganizations: jest
+                        .fn()
+                        .mockResolvedValue([]),
+                },
+            );
             jest.spyOn(service, 'findManyByOrganizationId').mockResolvedValue(
                 orgMembers as any,
             );
-            return (service as any).getUserIdFromMembers(members, orgTeam);
+            return (await (service as any).resolveAddresses(members, orgTeam))
+                .resolved;
         };
 
         it('drops a userId and uuid the client sent for a new email', async () => {
@@ -662,12 +638,16 @@ describe('TeamMemberService — deterministic logic', () => {
 
     describe('updateOrCreateMembers — entries without an email', () => {
         it('ignores them instead of creating a user for an undefined email', async () => {
-            const usersService = { find: jest.fn(), findOne: jest.fn() };
+            const usersService = {
+                findOne: jest.fn(),
+                findInOrganizationByEmailsIgnoringCase: jest
+                    .fn()
+                    .mockResolvedValue([]),
+                findUsersWithEmailsInDifferentOrganizations: jest
+                    .fn()
+                    .mockResolvedValue([]),
+            };
             const service = makeService({}, usersService, {});
-            jest.spyOn(
-                service as any,
-                'checkExistingUsersInOtherOrganizations',
-            ).mockResolvedValue({ success: true, problematicUserIds: [] });
             jest.spyOn(service, 'findManyByOrganizationId').mockResolvedValue(
                 [],
             );
@@ -715,6 +695,7 @@ describe('TeamMemberService — deterministic logic', () => {
             orgMembers = [] as any[],
             users = {} as Record<string, any>,
             otherOrg = [] as any[],
+            orgUsers = [] as any[],
         } = {}) => {
             const repo = {
                 findManyByOrganizationId: jest
@@ -728,9 +709,9 @@ describe('TeamMemberService — deterministic logic', () => {
                     .fn()
                     .mockResolvedValue(otherOrg),
                 findOne: jest.fn(async ({ uuid }) => users[uuid] ?? null),
-                findInOrganizationByEmailIgnoringCase: jest
+                findInOrganizationByEmailsIgnoringCase: jest
                     .fn()
-                    .mockResolvedValue(undefined),
+                    .mockResolvedValue(orgUsers),
                 register: jest.fn(async (user) => ({
                     ...user,
                     uuid: 'new-user',
@@ -1021,7 +1002,8 @@ describe('TeamMemberService — deterministic logic', () => {
 
             expect(response.success).toBe(false);
             expect(response.results).toHaveLength(1);
-            expect(repo.findManyByOrganizationId).not.toHaveBeenCalled();
+            expect(repo.create).not.toHaveBeenCalled();
+            expect(repo.update).not.toHaveBeenCalled();
             expect(usersService.register).not.toHaveBeenCalled();
             expect(sendInvitations).not.toHaveBeenCalled();
         });
@@ -1034,10 +1016,10 @@ describe('TeamMemberService — deterministic logic', () => {
                 email: 'invitee@acme.dev',
                 status: STATUS.PENDING,
             };
-            const { service, repo, usersService, sendInvitations } = setup();
-            usersService.findInOrganizationByEmailIgnoringCase.mockResolvedValue(
-                existing,
-            );
+            const { service, repo, usersService, sendInvitations } = setup({
+                orgUsers: [existing],
+                users: { 'u-1': existing },
+            });
 
             await service.updateOrCreateMembers(
                 [member('invitee@acme.dev')] as any,
@@ -1045,11 +1027,8 @@ describe('TeamMemberService — deterministic logic', () => {
             );
 
             expect(
-                usersService.findInOrganizationByEmailIgnoringCase,
-            ).toHaveBeenCalledWith('invitee@acme.dev', 'org-1', [
-                STATUS.ACTIVE,
-                STATUS.PENDING,
-            ]);
+                usersService.findInOrganizationByEmailsIgnoringCase,
+            ).toHaveBeenCalledWith(['invitee@acme.dev'], 'org-1');
             expect(usersService.register).not.toHaveBeenCalled();
             expect(repo.create).toHaveBeenCalledWith(
                 expect.objectContaining({ user: { uuid: 'u-1' } }),
@@ -1063,10 +1042,15 @@ describe('TeamMemberService — deterministic logic', () => {
         });
 
         it('adds an existing active user of the organization without inviting them', async () => {
-            const { service, usersService, sendInvitations } = setup();
-            usersService.findInOrganizationByEmailIgnoringCase.mockResolvedValue(
-                { uuid: 'u-1', status: STATUS.ACTIVE },
-            );
+            const active = {
+                uuid: 'u-1',
+                email: 'invitee@acme.dev',
+                status: STATUS.ACTIVE,
+            };
+            const { service, usersService, sendInvitations } = setup({
+                orgUsers: [active],
+                users: { 'u-1': active },
+            });
 
             await service.updateOrCreateMembers(
                 [member('invitee@acme.dev')] as any,
@@ -1075,6 +1059,227 @@ describe('TeamMemberService — deterministic logic', () => {
 
             expect(usersService.register).not.toHaveBeenCalled();
             expect(sendInvitations).not.toHaveBeenCalled();
+        });
+
+        // One decision per address: this organization's user first, then a
+        // refusal, then another organization, then a new user. Each case
+        // below also has a case variant in another organization, which must
+        // never decide the outcome when this organization has the address.
+        describe('one decision per address', () => {
+            const twinElsewhere = [{ email: 'Bob@acme.dev', uuid: 'u-other' }];
+            const bob = (status: STATUS, email = 'bob@acme.dev') => ({
+                uuid: 'u-bob',
+                email,
+                status,
+            });
+            const teamRow = (user: any, team: string) => ({
+                uuid: 'tm-bob',
+                user,
+                team: { uuid: team },
+            });
+
+            it.each([STATUS.PENDING_EMAIL, STATUS.INACTIVE])(
+                'reuses a %s user who is on an active team (reached by team)',
+                async (status) => {
+                    const user = bob(status);
+                    const { service, repo, usersService } = setup({
+                        orgMembers: [teamRow(user, 'team-2')],
+                        orgUsers: [user],
+                        users: { 'u-bob': user },
+                        otherOrg: twinElsewhere,
+                    });
+
+                    const response = await service.updateOrCreateMembers(
+                        [member('bob@acme.dev')] as any,
+                        orgTeam,
+                    );
+
+                    expect(response.results.map((r) => r.status)).toEqual([
+                        'invite_sent',
+                    ]);
+                    expect(usersService.register).not.toHaveBeenCalled();
+                    expect(repo.create).toHaveBeenCalledWith(
+                        expect.objectContaining({ user: { uuid: 'u-bob' } }),
+                        { alsoWithin: expect.any(Function) },
+                    );
+                    expect(
+                        usersService.findUsersWithEmailsInDifferentOrganizations,
+                    ).not.toHaveBeenCalled();
+                },
+            );
+
+            it.each([
+                ['bob@acme.dev', STATUS.ACTIVE],
+                ['Bob@acme.dev', STATUS.ACTIVE],
+                ['bob@acme.dev', STATUS.PENDING],
+                ['BOB@ACME.DEV', STATUS.PENDING],
+            ])(
+                'reuses a user with no team row when invited as %s (%s)',
+                async (invited, status) => {
+                    const user = bob(status, 'BOB@acme.dev');
+                    const { service, usersService } = setup({
+                        orgUsers: [user],
+                        users: { 'u-bob': user },
+                        otherOrg: twinElsewhere,
+                    });
+
+                    const response = await service.updateOrCreateMembers(
+                        [member(invited)] as any,
+                        orgTeam,
+                    );
+
+                    expect(response.results.map((r) => r.status)).toEqual([
+                        'invite_sent',
+                    ]);
+                    expect(usersService.register).not.toHaveBeenCalled();
+                },
+            );
+
+            it.each([
+                STATUS.INACTIVE,
+                STATUS.REMOVED,
+                STATUS.PENDING_EMAIL,
+                STATUS.AWAITING_APPROVAL,
+            ])(
+                'refuses, without registering, an address this organization has on a %s user with no team row',
+                async (status) => {
+                    const user = bob(status, 'BOB@acme.dev');
+                    const { service, repo, usersService } = setup({
+                        orgUsers: [user],
+                        otherOrg: twinElsewhere,
+                    });
+
+                    const response = await service.updateOrCreateMembers(
+                        [member('bob@acme.dev')] as any,
+                        orgTeam,
+                    );
+
+                    expect(response).toEqual({
+                        success: false,
+                        results: [
+                            expect.objectContaining({
+                                email: 'bob@acme.dev',
+                                status: 'user_not_invitable_in_organization',
+                            }),
+                        ],
+                    });
+                    expect(usersService.register).not.toHaveBeenCalled();
+                    expect(repo.create).not.toHaveBeenCalled();
+                },
+            );
+
+            it('refuses an address only another organization has, in any case', async () => {
+                const { service, usersService } = setup({
+                    otherOrg: twinElsewhere,
+                });
+
+                const response = await service.updateOrCreateMembers(
+                    [member('bob@acme.dev')] as any,
+                    orgTeam,
+                );
+
+                expect(response).toEqual({
+                    success: false,
+                    results: [
+                        {
+                            email: 'bob@acme.dev',
+                            status: 'user_already_registered_in_other_organization',
+                            uuid: 'u-other',
+                            message:
+                                'User already registered in another organization',
+                        },
+                    ],
+                });
+                expect(
+                    usersService.findUsersWithEmailsInDifferentOrganizations,
+                ).toHaveBeenCalledWith(['bob@acme.dev'], 'org-1');
+                expect(usersService.register).not.toHaveBeenCalled();
+            });
+
+            it("prefers the exact spelling between two reusable users, and takes this team's row only from that user", async () => {
+                const upper = {
+                    uuid: 'u-A',
+                    email: 'Bob@acme.dev',
+                    status: STATUS.PENDING,
+                };
+                const lower = {
+                    uuid: 'u-B',
+                    email: 'bob@acme.dev',
+                    status: STATUS.PENDING,
+                };
+                const { service, repo, sendInvitations } = setup({
+                    orgMembers: [
+                        { uuid: 'tm-A', user: upper, team: { uuid: 'team-1' } },
+                    ],
+                    orgUsers: [upper, lower],
+                    users: { 'u-A': upper, 'u-B': lower },
+                });
+
+                await service.updateOrCreateMembers(
+                    [member('bob@acme.dev')] as any,
+                    orgTeam,
+                );
+
+                // u-B has no row on team-1: a new row for u-B, tm-A untouched.
+                expect(repo.update).not.toHaveBeenCalled();
+                expect(repo.create).toHaveBeenCalledWith(
+                    expect.objectContaining({ user: { uuid: 'u-B' } }),
+                    { alsoWithin: expect.any(Function) },
+                );
+                expect(sendInvitations).toHaveBeenCalledWith(
+                    [lower],
+                    orgTeam,
+                    undefined,
+                );
+            });
+
+            it('handles a mixed batch address by address', async () => {
+                const reusable = bob(STATUS.ACTIVE);
+                const switchedOff = {
+                    uuid: 'u-carol',
+                    email: 'carol@acme.dev',
+                    status: STATUS.INACTIVE,
+                };
+                const { service, usersService } = setup({
+                    orgUsers: [reusable, switchedOff],
+                    users: { 'u-bob': reusable },
+                    otherOrg: [{ email: 'dave@other.dev', uuid: 'u-dave' }],
+                });
+
+                const response = await service.updateOrCreateMembers(
+                    [
+                        member('bob@acme.dev'),
+                        member('carol@acme.dev'),
+                        member('dave@other.dev'),
+                        member('erin@acme.dev'),
+                    ] as any,
+                    orgTeam,
+                );
+
+                expect(
+                    Object.fromEntries(
+                        response.results.map((r) => [r.email, r.status]),
+                    ),
+                ).toEqual({
+                    'bob@acme.dev': 'invite_sent',
+                    'carol@acme.dev': 'user_not_invitable_in_organization',
+                    'dave@other.dev':
+                        'user_already_registered_in_other_organization',
+                    'erin@acme.dev': 'invite_sent',
+                });
+                // Only addresses this organization has no user for are
+                // looked up elsewhere; only erin is registered.
+                expect(
+                    usersService.findUsersWithEmailsInDifferentOrganizations,
+                ).toHaveBeenCalledWith(
+                    ['dave@other.dev', 'erin@acme.dev'],
+                    'org-1',
+                );
+                expect(usersService.register).toHaveBeenCalledTimes(1);
+                expect(usersService.register).toHaveBeenCalledWith(
+                    expect.objectContaining({ email: 'erin@acme.dev' }),
+                );
+            });
         });
 
         it('updates the membership without inviting when its user is gone', async () => {
@@ -1103,8 +1308,11 @@ describe('TeamMemberService — deterministic logic', () => {
             );
 
             expect(
+                usersService.findInOrganizationByEmailsIgnoringCase,
+            ).not.toHaveBeenCalled();
+            expect(
                 usersService.findUsersWithEmailsInDifferentOrganizations,
-            ).toHaveBeenCalledWith([], 'org-1');
+            ).not.toHaveBeenCalled();
             expect(usersService.register).not.toHaveBeenCalled();
             expect(response).toEqual({ success: true, results: [] });
         });

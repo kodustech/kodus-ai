@@ -37,7 +37,10 @@ export interface ITeamMember<TOrg = any, TTeam = any, TUser = any> {
 
 export interface IInviteResult {
     email: string;
-    status: 'invite_sent' | 'user_already_registered_in_other_organization';
+    status:
+        | 'invite_sent'
+        | 'user_already_registered_in_other_organization'
+        | 'user_not_invitable_in_organization';
     uuid?: string;
     message: string;
     /** False when the install cannot send the invitation email. */
