@@ -103,15 +103,20 @@ jobs:
             - name: Configure AWS Credentials (OIDC)
               uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
               with:
-                  role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+                  role-to-assume: ${{ secrets.RUNTIME_IMAGE_PUBLISHER_ROLE_ARN }}
                   aws-region: ${{ secrets.AWS_REGION }}
+                  mask-aws-account-id: true
 
             - name: Login to Amazon ECR
               id: login-ecr
               uses: aws-actions/amazon-ecr-login@19d944daaa35f0fa1d3f7f8af1d3f2e5de25c5b7 # v2.1.4
 
+            # Through env, not ${{ }} in run: an expression is expanded into the
+            # step's script, which the log prints before the mask applies.
             - name: Mask ECR registry
-              run: echo "::add-mask::${{ steps.login-ecr.outputs.registry }}"
+              env:
+                  ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+              run: echo "::add-mask::$ECR_REGISTRY"
 
             - name: Set up QEMU
               uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4.0.0
