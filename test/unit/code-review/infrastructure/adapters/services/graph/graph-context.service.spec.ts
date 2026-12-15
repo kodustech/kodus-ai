@@ -2,7 +2,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { GraphContextService } from '@libs/code-review/infrastructure/adapters/services/graph/graph-context.service';
 import { KodusGraphCli } from '@libs/code-review/infrastructure/adapters/services/graph/kodus-graph-cli';
 import { AstGraphRepository } from '@libs/code-review/infrastructure/adapters/repositories/astGraph.repository';
-import { IRepositoryService, REPOSITORY_SERVICE_TOKEN } from '@libs/code-review/domain/contracts/RepositoryService.contract';
+import {
+    IRepositoryService,
+    REPOSITORY_SERVICE_TOKEN,
+} from '@libs/code-review/domain/contracts/RepositoryService.contract';
 import { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import type { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
@@ -118,7 +121,10 @@ describe('GraphContextService', () => {
                 GraphContextService,
                 KodusGraphCli,
                 { provide: AstGraphRepository, useValue: mockAstGraphRepo },
-                { provide: REPOSITORY_SERVICE_TOKEN, useValue: mockRepositoryRepo },
+                {
+                    provide: REPOSITORY_SERVICE_TOKEN,
+                    useValue: mockRepositoryRepo,
+                },
             ],
         }).compile();
 
@@ -439,6 +445,61 @@ describe('GraphContextService', () => {
             );
             expect(hasGitShowCall).toBe(true);
         });
+
+        it('parses the changed files so ranking can read graph.json', async () => {
+            const changedFiles = createChangedFiles(['src/handler.ts'], {
+                withPatch: true,
+            });
+
+            await service.generateContextLegacy(mockSandbox, changedFiles);
+
+            const allRunCalls = mockSandbox.run.mock.calls.map(
+                (call) => call[0] as string,
+            );
+            expect(
+                allRunCalls.some(
+                    (cmd) =>
+                        cmd.includes('parse --files') &&
+                        cmd.includes('.kodus-graph/graph.json'),
+                ),
+            ).toBe(true);
+        });
+    });
+
+    describe('readGraphJson', () => {
+        it('reads the nodes and edges left in the sandbox without another CLI run', async () => {
+            mockSandbox.readFile.mockResolvedValue(graphJson);
+
+            await expect(service.readGraphJson(mockSandbox)).resolves.toEqual(
+                expect.objectContaining({
+                    nodes: expect.arrayContaining([
+                        expect.objectContaining({
+                            qualified_name: 'src/handler.ts::handleRequest',
+                        }),
+                    ]),
+                    edges: expect.arrayContaining([
+                        expect.objectContaining({ kind: 'calls' }),
+                    ]),
+                }),
+            );
+            expect(mockSandbox.run).not.toHaveBeenCalled();
+        });
+
+        it('returns null when graph.json is missing or empty', async () => {
+            mockSandbox.readFile.mockRejectedValueOnce(
+                new Error('File not found'),
+            );
+            await expect(
+                service.readGraphJson(mockSandbox),
+            ).resolves.toBeNull();
+
+            mockSandbox.readFile.mockResolvedValueOnce(
+                JSON.stringify({ nodes: [], edges: [] }),
+            );
+            await expect(
+                service.readGraphJson(mockSandbox),
+            ).resolves.toBeNull();
+        });
     });
 
     describe('parseAndGetGraphJson', () => {
@@ -532,9 +593,7 @@ describe('GraphContextService', () => {
         });
 
         it('should return null on failure', async () => {
-            mockSandbox.readFile.mockRejectedValue(
-                new Error('File not found'),
-            );
+            mockSandbox.readFile.mockRejectedValue(new Error('File not found'));
             const changedFiles = createChangedFiles(['src/handler.ts']);
 
             const result = await service.parseAndGetGraphJson(
