@@ -100,7 +100,7 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<OrganizationParametersEntity | boolean> {
         try {
-            const processedConfigValue = configValue;
+            let processedConfigValue = configValue;
             if (
                 organizationParametersKey ===
                 OrganizationParametersKey.BYOK_CONFIG
@@ -130,6 +130,8 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
                     processedConfigValue,
                     previousValue,
                 );
+                processedConfigValue =
+                    normalizeAutoJoinDomains(processedConfigValue);
             }
 
             const result =
@@ -201,12 +203,8 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
             ?.trim()
             .toLowerCase();
 
-        const normalize = (domains: unknown): string[] =>
-            Array.isArray(domains)
-                ? domains.map((d) => String(d).trim().toLowerCase())
-                : [];
-        const saved = new Set(normalize(previousValue?.domains));
-        const added = normalize(configValue?.domains).filter(
+        const saved = new Set(normalizeDomains(previousValue?.domains));
+        const added = normalizeDomains(configValue?.domains).filter(
             (d) => !saved.has(d),
         );
 
@@ -908,3 +906,23 @@ const stripTrailingSlashes = (value: string): string => {
 
 const hostOf = (value?: string): string | undefined =>
     value && URL.canParse(value) ? new URL(value).host : undefined;
+
+function normalizeDomains(domains: unknown): string[] {
+    return Array.isArray(domains)
+        ? domains.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
+        : [];
+}
+
+/**
+ * Auto-join domains are stored the way they are matched: trimmed, lower
+ * case, without blanks or repeats.
+ */
+function normalizeAutoJoinDomains(configValue: any): any {
+    if (!Array.isArray(configValue?.domains)) {
+        return configValue;
+    }
+    return {
+        ...configValue,
+        domains: [...new Set(normalizeDomains(configValue.domains))],
+    };
+}

@@ -2,6 +2,14 @@ import { AuthProvider } from '@libs/core/domain/enums';
 
 import { IUser } from '../../user/interfaces/user.interface';
 
+/** The account an OAuth provider token belongs to. */
+export interface OAuthProviderIdentity {
+    email: string;
+    name?: string;
+    /** The provider says the owner of the account proved the address. */
+    emailVerified: boolean;
+}
+
 export const AUTH_SERVICE_TOKEN = Symbol.for('AuthService');
 
 export interface IAuthService {
@@ -18,7 +26,7 @@ export interface IAuthService {
     verifyOAuthProviderEmail(
         authProvider: AuthProvider,
         accessToken: string,
-    ): Promise<{ email: string; name?: string }>;
+    ): Promise<OAuthProviderIdentity>;
     login(
         userEntity: Partial<IUser>,
         authProvider: AuthProvider,

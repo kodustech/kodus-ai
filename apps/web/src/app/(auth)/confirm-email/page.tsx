@@ -10,8 +10,13 @@ export const metadata: Metadata = {
     title: "Confirm email",
 };
 
-export default async function ConfirmEmailPage() {
+export default async function ConfirmEmailPage({
+    searchParams,
+}: {
+    searchParams: Promise<{ token?: string | string[] }>;
+}) {
     const session = await auth();
+    const { token } = await searchParams;
 
     const normalizedStatus = session?.user?.status
         ? String(session.user.status).toLowerCase()
@@ -21,11 +26,13 @@ export default async function ConfirmEmailPage() {
         ? ["pending", "pending_email"].includes(normalizedStatus)
         : false;
 
-    if (session && !requiresEmailConfirmation) {
+    // A signed-in ACTIVE account may still hold an unproven email (a
+    // self-hosted password sign-up): a link it opens is submitted here.
+    if (session && !requiresEmailConfirmation && !token) {
         redirect("/settings");
     }
 
-    if (!session) {
+    if (!session || !requiresEmailConfirmation) {
         return <ConfirmEmailGuestView />;
     }
 

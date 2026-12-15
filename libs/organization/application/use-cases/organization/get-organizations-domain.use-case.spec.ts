@@ -4,6 +4,31 @@ import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { GetOrganizationsByDomainUseCase } from './get-organizations-domain.use-case';
 
 describe('GetOrganizationsByDomainUseCase', () => {
+    const ENV_KEYS = [
+        'API_SIGNUP_INVITE_ONLY',
+        'API_NOTIFICATION_EMAIL_PROVIDER',
+        'API_SMTP_HOST',
+        'RESEND_API_KEY',
+    ];
+    const saved: Record<string, string | undefined> = {};
+    beforeEach(() => {
+        for (const key of ENV_KEYS) {
+            saved[key] = process.env[key];
+            delete process.env[key];
+        }
+    });
+    afterEach(() => {
+        for (const key of ENV_KEYS) {
+            if (saved[key] === undefined) delete process.env[key];
+            else process.env[key] = saved[key];
+        }
+    });
+
+    const verified = (email?: string) => ({
+        email,
+        emailVerifiedAt: new Date(),
+    });
+
     const build = () => {
         const organizationParametersService = {
             findByKeyAndValue: jest.fn().mockResolvedValue([
@@ -33,7 +58,22 @@ describe('GetOrganizationsByDomainUseCase', () => {
         const { useCase } = build();
 
         await expect(
-            useCase.execute('ACME.dev', 'dev@acme.dev'),
+            useCase.execute('ACME.dev', verified('dev@acme.dev')),
+        ).resolves.toStrictEqual([{ uuid: 'org-1', name: 'Acme' }]);
+    });
+
+    it('matches a domain saved with surrounding spaces', async () => {
+        const { useCase, organizationParametersService } = build();
+        organizationParametersService.findByKeyAndValue.mockResolvedValue([
+            {
+                configKey: OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                configValue: { enabled: true, domains: [' acme.dev '] },
+                organization: { uuid: 'org-1' },
+            },
+        ]);
+
+        await expect(
+            useCase.execute('acme.dev', verified('dev@acme.dev')),
         ).resolves.toStrictEqual([{ uuid: 'org-1', name: 'Acme' }]);
     });
 
@@ -46,11 +86,49 @@ describe('GetOrganizationsByDomainUseCase', () => {
             const { useCase, organizationParametersService } = build();
 
             await expect(
-                useCase.execute('acme.dev', requesterEmail as any),
+                useCase.execute('acme.dev', verified(requesterEmail)),
             ).resolves.toEqual([]);
             expect(
                 organizationParametersService.findByKeyAndValue,
             ).not.toHaveBeenCalled();
         },
     );
+
+    describe('who may join by domain', () => {
+        it('lists nothing on an invite-only instance, even to a proven email', async () => {
+            process.env.API_SIGNUP_INVITE_ONLY = 'true';
+            const { useCase, organizationParametersService } = build();
+
+            await expect(
+                useCase.execute('acme.dev', verified('dev@acme.dev')),
+            ).resolves.toEqual([]);
+            expect(
+                organizationParametersService.findByKeyAndValue,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('lists nothing to an unproven email when the install cannot send email', async () => {
+            const { useCase } = build();
+
+            await expect(
+                useCase.execute('acme.dev', {
+                    email: 'dev@acme.dev',
+                    emailVerifiedAt: null,
+                }),
+            ).resolves.toEqual([]);
+        });
+
+        it('lists the organizations to an unproven email when a confirmation can be sent', async () => {
+            process.env.API_NOTIFICATION_EMAIL_PROVIDER = 'smtp';
+            process.env.API_SMTP_HOST = 'smtp.acme.dev';
+            const { useCase } = build();
+
+            await expect(
+                useCase.execute('acme.dev', {
+                    email: 'dev@acme.dev',
+                    emailVerifiedAt: null,
+                }),
+            ).resolves.toStrictEqual([{ uuid: 'org-1', name: 'Acme' }]);
+        });
+    });
 });

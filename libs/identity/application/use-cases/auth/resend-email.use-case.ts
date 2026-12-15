@@ -12,15 +12,25 @@ import {
 } from '@libs/identity/domain/user/contracts/user.service.contract';
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
+import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 
 import { requireEmailInput } from './auth-email-input';
 
 // Same answer for every email.
-const EMAIL_SENT = { message: 'Email sent successfully' };
+const EMAIL_SENT = {
+    message: 'Email sent successfully',
+    emailDeliveryConfigured: true,
+};
+// An install without email says so, for every address alike.
+const NO_EMAIL_DELIVERY = {
+    message: 'Email is not set up on this install, so no link was sent.',
+    emailDeliveryConfigured: false,
+};
 
-// Only accounts waiting on this confirmation get the link; an account an
-// admin switched off (INACTIVE) or removed stays that way.
+// Only accounts waiting on this confirmation get the link, and ACTIVE ones
+// that never proved their email (a self-hosted password sign-up); an
+// account an admin switched off (INACTIVE) or removed stays that way.
 const AWAITING_CONFIRMATION: readonly string[] = [
     STATUS.PENDING,
     STATUS.PENDING_EMAIL,
@@ -37,15 +47,25 @@ export class ResendEmailUseCase implements IUseCase {
         private readonly notificationService: NotificationService,
     ) {}
 
-    async execute(rawEmail: unknown): Promise<{ message: string }> {
+    async execute(
+        rawEmail: unknown,
+    ): Promise<{ message: string; emailDeliveryConfigured: boolean }> {
         const email = requireEmailInput(rawEmail);
+        if (!isEmailDeliveryConfigured()) {
+            return NO_EMAIL_DELIVERY;
+        }
 
         try {
             const user = await this.usersService.findOne({
                 email,
             });
 
-            if (!user || !AWAITING_CONFIRMATION.includes(user.status)) {
+            const unproven =
+                user?.status === STATUS.ACTIVE && !user.emailVerifiedAt;
+            if (
+                !user ||
+                (!AWAITING_CONFIRMATION.includes(user.status) && !unproven)
+            ) {
                 return EMAIL_SENT;
             }
 

@@ -74,7 +74,24 @@ describe('auto-join can only be opened to the requester’s own domain', () => {
         );
         expect(createOrUpdateConfig).toHaveBeenCalledWith(
             OrganizationParametersKey.AUTO_JOIN_CONFIG,
-            { enabled: true, domains: ['ACME.io'] },
+            { enabled: true, domains: ['acme.io'] },
+            org,
+        );
+    });
+
+    it('stores the domains the way they are matched: trimmed, lower case, once each', async () => {
+        const { useCase, createOrUpdateConfig } = makeSut({
+            email: 'admin@acme.io',
+        });
+
+        await useCase.execute(
+            OrganizationParametersKey.AUTO_JOIN_CONFIG,
+            { enabled: true, domains: [' acme.io', 'ACME.io ', ''] },
+            org,
+        );
+        expect(createOrUpdateConfig).toHaveBeenCalledWith(
+            OrganizationParametersKey.AUTO_JOIN_CONFIG,
+            { enabled: true, domains: ['acme.io'] },
             org,
         );
     });

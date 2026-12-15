@@ -18,7 +18,7 @@ import {
     USER_SERVICE_TOKEN,
 } from '@libs/identity/domain/user/contracts/user.service.contract';
 
-import { requireTokenInput } from './auth-email-input';
+import { requirePasswordInput, requireTokenInput } from './auth-email-input';
 
 // The link confirms an email that is waiting on it. It never revives an
 // account an admin switched off (INACTIVE) or removed.
@@ -29,6 +29,7 @@ const AWAITING_CONFIRMATION: readonly string[] = [
 
 interface DecodedPayload {
     readonly email: string;
+    readonly uuid?: string;
 }
 
 @Injectable()
@@ -41,8 +42,18 @@ export class ConfirmEmailUseCase implements IUseCase {
         private readonly usersService: IUsersService,
     ) {}
 
-    async execute(rawToken: unknown): Promise<{ message: string }> {
+    /**
+     * The link proves who reads the inbox, not who chose the account's
+     * password, and those can differ. So the person holding the link sets the
+     * password here: the proof and the password always come from the same
+     * person, and any session opened with the earlier password ends.
+     */
+    async execute(
+        rawToken: unknown,
+        rawPassword: unknown,
+    ): Promise<{ message: string; email: string }> {
         const token = requireTokenInput(rawToken);
+        const password = requirePasswordInput(rawPassword);
 
         try {
             let decoded: DecodedPayload;
@@ -59,24 +70,47 @@ export class ConfirmEmailUseCase implements IUseCase {
                 email: decoded.email,
             });
 
-            if (!user) {
+            if (!user || (decoded.uuid && decoded.uuid !== user.uuid)) {
                 throw new BadRequestException('Invalid or expired token');
             }
 
-            if (user.status === STATUS.ACTIVE) {
-                return { message: 'Email already confirmed' };
+            // A link used again never changes the password: that is what
+            // forgot-password is for.
+            if (user.status === STATUS.ACTIVE && user.emailVerifiedAt) {
+                return {
+                    message: 'Email already confirmed',
+                    email: user.email,
+                };
             }
 
-            if (!AWAITING_CONFIRMATION.includes(user.status)) {
+            // An ACTIVE account without the proof (a self-hosted password
+            // sign-up) gets it here; its status is already right.
+            if (
+                !AWAITING_CONFIRMATION.includes(user.status) &&
+                user.status !== STATUS.ACTIVE
+            ) {
                 throw new BadRequestException('Invalid or expired token');
             }
 
-            await this.usersService.update(
+            const updated = await this.usersService.update(
                 { email: decoded.email, status: user.status },
-                { status: STATUS.ACTIVE },
+                {
+                    status: STATUS.ACTIVE,
+                    emailVerifiedAt: new Date(),
+                    password: await this.authService.hashPassword(password, 10),
+                },
             );
+            if (!updated) {
+                // The account changed under the link (switched off, or
+                // confirmed by another request).
+                throw new BadRequestException('Invalid or expired token');
+            }
+            await this.authService.revokeSessions(user.uuid);
 
-            return { message: 'Email confirmed successfully' };
+            return {
+                message: 'Email confirmed successfully',
+                email: user.email,
+            };
         } catch (error) {
             if (error instanceof HttpException) {
                 throw error;

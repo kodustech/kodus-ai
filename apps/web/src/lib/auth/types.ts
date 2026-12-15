@@ -109,3 +109,6 @@ export interface OIDCConfig {
     userInfoUrl: string;
     scope?: string;
 }
+
+/** The API refused a new account because sign-up is by invitation only. */
+export const SIGNUP_INVITE_ONLY_ERROR_KEY = "SIGNUP_INVITE_ONLY";

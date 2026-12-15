@@ -4,10 +4,10 @@ import {
     IsObject,
     IsOptional,
     IsString,
-    IsStrongPassword,
     Matches,
     MaxLength,
 } from 'class-validator';
+import { IsAccountPassword } from './account-password';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class SignUpDTO {
@@ -34,13 +34,7 @@ export class SignUpDTO {
         example: 'Str0ngP@ssw0rd!',
     })
     @IsString()
-    @IsStrongPassword({
-        minLength: 8,
-        minLowercase: 1,
-        minUppercase: 1,
-        minNumbers: 1,
-        minSymbols: 1,
-    })
+    @IsAccountPassword()
     @MaxLength(128)
     public password: string;
 

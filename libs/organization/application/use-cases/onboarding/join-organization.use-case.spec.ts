@@ -1,5 +1,4 @@
 import { ForbiddenException } from '@nestjs/common';
-import { environment } from '@libs/ee/configs/environment';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { JoinOrganizationUseCase } from './join-organization.use-case';
 
@@ -9,8 +8,6 @@ const joinableOrganizations = (orgs: { uuid: string }[]) => ({
 });
 
 describe('JoinOrganizationUseCase', () => {
-    let originalCloudMode: boolean;
-
     const createDeps = () => {
         const userService = {
             findOne: jest.fn(),
@@ -57,11 +54,15 @@ describe('JoinOrganizationUseCase', () => {
         };
     };
 
-    const setupDefaultFlow = (deps: ReturnType<typeof createDeps>) => {
+    const setupDefaultFlow = (
+        deps: ReturnType<typeof createDeps>,
+        emailVerifiedAt: Date | null = null,
+    ) => {
         const user = {
             uuid: 'user-1',
             email: 'dev@kodus.io',
             organization: { uuid: 'org-old' },
+            emailVerifiedAt,
         };
         const organization = {
             uuid: 'org-new',
@@ -83,18 +84,13 @@ describe('JoinOrganizationUseCase', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
-        originalCloudMode = environment.API_CLOUD_MODE;
     });
 
-    afterEach(() => {
-        environment.API_CLOUD_MODE = originalCloudMode;
-    });
-
-    it('should set user as ACTIVE and skip confirmation email in self-hosted mode', async () => {
-        environment.API_CLOUD_MODE = false;
-
+    // Cloud and self-hosted run the same rule: what decides is whether the
+    // account proved it owns the email, never the deployment mode.
+    it('lets an account that proved its email in as ACTIVE, with no confirmation email', async () => {
         const deps = createDeps();
-        const { organization } = setupDefaultFlow(deps);
+        const { organization } = setupDefaultFlow(deps, new Date());
         deps.userService.update.mockResolvedValue({
             status: STATUS.ACTIVE,
             toObject: () => ({ status: STATUS.ACTIVE }),
@@ -132,9 +128,7 @@ describe('JoinOrganizationUseCase', () => {
         expect(result).toEqual({ status: STATUS.ACTIVE });
     });
 
-    it('should set user as PENDING_EMAIL and send confirmation email in cloud mode', async () => {
-        environment.API_CLOUD_MODE = true;
-
+    it('holds an account that never proved its email in PENDING_EMAIL and sends the confirmation', async () => {
         const deps = createDeps();
         const { organization, team } = setupDefaultFlow(deps);
         deps.authService.createEmailToken.mockResolvedValue('email-token');
@@ -189,6 +183,38 @@ describe('JoinOrganizationUseCase', () => {
             recipients: { kind: 'user', userId: 'user-1' },
         });
         expect(result).toEqual({ status: STATUS.PENDING_EMAIL });
+    });
+
+    it('completes the join when removing the organization left behind fails', async () => {
+        const deps = createDeps();
+        setupDefaultFlow(deps, new Date());
+        deps.userService.update.mockResolvedValue({
+            status: STATUS.ACTIVE,
+            toObject: () => ({ status: STATUS.ACTIVE }),
+        });
+
+        const useCase = new JoinOrganizationUseCase(
+            deps.userService as any,
+            deps.organizationService as any,
+            deps.teamService as any,
+            deps.teamMembersService as any,
+            deps.profileService as any,
+            deps.authService as any,
+            deps.parametersService as any,
+            deps.notificationService as any,
+            { organizationJoined: jest.fn() } as any,
+            joinableOrganizations([{ uuid: 'org-new' }]) as any,
+        );
+        jest.spyOn(useCase, 'cleanUp').mockRejectedValue(
+            new Error('still referenced from table "notification_deliveries"'),
+        );
+
+        await expect(
+            useCase.execute(
+                { userId: 'user-1', organizationId: 'org-new' },
+                { uuid: 'user-1', email: 'dev@acme.dev' },
+            ),
+        ).resolves.toEqual({ status: STATUS.ACTIVE });
     });
 
     describe('caller and organization come from the authenticated user', () => {
@@ -247,10 +273,10 @@ describe('JoinOrganizationUseCase', () => {
                     { uuid: 'user-1', email: 'dev@acme.dev' },
                 ),
             ).rejects.toBeInstanceOf(ForbiddenException);
-            expect(joinable.execute).toHaveBeenCalledWith(
-                'acme.dev',
-                'dev@acme.dev',
-            );
+            expect(joinable.execute).toHaveBeenCalledWith('acme.dev', {
+                uuid: 'user-1',
+                email: 'dev@acme.dev',
+            });
         });
     });
 });

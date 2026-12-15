@@ -137,18 +137,33 @@ export class TrialCliReviewResponseDto extends CliReviewResponseDto {
     rateLimit?: CliReviewRateLimitDto;
 }
 
-export class CliReviewRateLimitErrorDto {
-    @ApiProperty()
-    message: string;
-
+export class CliReviewRateLimitErrorDetailsDto {
     @ApiProperty({ type: Number })
     remaining: number;
 
     @ApiPropertyOptional()
     resetAt?: string;
 
-    @ApiProperty({ type: Number })
-    limit: number;
+    @ApiPropertyOptional({ type: Number })
+    limit?: number;
+
+    @ApiPropertyOptional({
+        enum: ['quota', 'capacity'],
+        description:
+            'Trial reviews only: the caller used its quota, or trial reviews are at capacity',
+    })
+    reason?: 'quota' | 'capacity';
+}
+
+export class CliReviewRateLimitErrorDto {
+    @ApiProperty({ type: Number, example: 429 })
+    statusCode: number;
+
+    @ApiProperty()
+    message: string;
+
+    @ApiProperty({ type: CliReviewRateLimitErrorDetailsDto })
+    details: CliReviewRateLimitErrorDetailsDto;
 }
 
 export class CliBusinessValidationResponseDto {
