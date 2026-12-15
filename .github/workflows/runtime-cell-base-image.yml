@@ -1,0 +1,235 @@
+name: "Runtime: cell base image"
+
+# Packs the Kody Runtime cell of this commit (scripts/runtime/dev-agent37/
+# build-cell-base.sh --pack-only: the cell binaries, the installer's cell-host
+# at installer_ref, the builder and browser image contexts), builds
+# docker/runtime-cell-base around it (linux/arm64), pushes it to the ECR
+# repository of kodus-infra stacks/aws/runtime-control-plane
+# (kodus-runtime/cell-base-<env>, immutable tags) and opens the kodus-infra PR
+# that pins cell_base_image by digest. Nothing here holds the agent37 key: the
+# template is saved later by the stack's cell base task
+# (runtime-cell-base.yml), which reads the fleet's key inside AWS.
+# Run by hand; production needs the production environment's approval.
+
+on:
+    workflow_dispatch:
+        inputs:
+            environment:
+                description: "Stack to deploy to"
+                type: choice
+                options: [ qa, prod ]
+                default: qa
+            installer_ref:
+                description: "kodus-installer branch, tag or commit to pack cell-host.sh from"
+                type: string
+                # scripts/runtime/cell-host.sh is not on the installer's main yet.
+                default: kody-runtime/self-hosted
+
+concurrency:
+    group: runtime-cell-base-image-${{ inputs.environment }}
+    cancel-in-progress: false
+
+permissions:
+    contents: read
+
+jobs:
+    build_push_and_open_pr:
+        name: Pack the cell, build/push the image and open the infra PR
+        runs-on: ubuntu-latest
+        timeout-minutes: 60
+        environment: ${{ inputs.environment == 'prod' && 'production' || 'qa' }}
+        permissions:
+            contents: read
+            id-token: write
+            # Trivy findings to the repo's Security tab.
+            security-events: write
+        env:
+            STACK_ENV: ${{ inputs.environment }}
+            INSTALLER_REF: ${{ inputs.installer_ref }}
+            INFRA_REPO: ${{ vars.INFRA_REPO }}
+            INFRA_BASE_BRANCH: ${{ vars.INFRA_BASE_BRANCH }}
+        steps:
+            - name: Check the inputs
+              run: |
+                  set -euo pipefail
+                  [[ $STACK_ENV =~ ^(qa|prod)$ ]] || { echo "::error::environment: qa or prod"; exit 1; }
+                  [[ $INSTALLER_REF =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ && $INSTALLER_REF != *..* ]] ||
+                    { echo "::error::installer_ref: a branch, tag or commit name"; exit 1; }
+                  for v in INFRA_REPO INFRA_BASE_BRANCH; do
+                    if [ -z "${!v:-}" ]; then echo "Missing required variable: $v"; exit 1; fi
+                  done
+                  if [ -z "${{ vars.INFRA_GITHUB_APP_ID }}" ]; then echo "Missing variable: INFRA_GITHUB_APP_ID"; exit 1; fi
+
+            - name: Checkout code
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Checkout the installer
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  repository: ${{ github.repository_owner }}/kodus-installer
+                  ref: ${{ inputs.installer_ref }}
+                  path: .installer
+                  persist-credentials: false
+
+            - name: Names
+              run: |
+                  set -euo pipefail
+                  installer_sha=$(git -C .installer rev-parse --short=9 HEAD)
+                  # The installer is part of the package: a tag per (commit, installer) pair.
+                  tag="${GITHUB_SHA::12}-i${installer_sha}"
+                  {
+                    echo "ECR_REPOSITORY=kodus-runtime/cell-base-$STACK_ENV"
+                    echo "TFVARS_PATH=envs/aws/$STACK_ENV/runtime-control-plane.tfvars"
+                    echo "ATLANTIS_PROJECT=aws-$STACK_ENV-runtime-control-plane"
+                    echo "IMAGE_TAG=$tag"
+                    echo "CELL_VERSION=a37-${GITHUB_SHA::12}"
+                    echo "INSTALLER_SHA=$installer_sha"
+                    echo "TITLE_PREFIX=$( [ "$STACK_ENV" = prod ] && echo PROD || echo QA )"
+                  } >> "$GITHUB_ENV"
+                  repo="$INFRA_REPO"
+                  if [[ "$repo" == */* ]]; then owner="${repo%%/*}"; name="${repo#*/}"
+                  else owner="${{ github.repository_owner }}"; name="$repo"; fi
+                  echo "INFRA_REPO_OWNER=$owner" >> "$GITHUB_ENV"
+                  echo "INFRA_REPO_NAME=$name" >> "$GITHUB_ENV"
+
+            - name: Set up Go
+              uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+              with:
+                  go-version-file: apps/runtime-cell/go.mod
+                  cache: false
+
+            - name: Configure AWS Credentials (OIDC)
+              uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
+              with:
+                  role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+                  aws-region: ${{ secrets.AWS_REGION }}
+
+            - name: Login to Amazon ECR
+              id: login-ecr
+              uses: aws-actions/amazon-ecr-login@19d944daaa35f0fa1d3f7f8af1d3f2e5de25c5b7 # v2.1.4
+
+            - name: Mask ECR registry
+              run: echo "::add-mask::${{ steps.login-ecr.outputs.registry }}"
+
+            - name: Set up QEMU
+              uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4.0.0
+              with:
+                  platforms: arm64
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+            # Immutable tags: a rerun of the same commit and installer reuses the pushed image.
+            - name: Pack, build and push
+              id: image
+              env:
+                  ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+              run: |
+                  set -euo pipefail
+                  existing=$(./scripts/gitops/ecr-digest.sh "$ECR_REGISTRY/$ECR_REPOSITORY" "$IMAGE_TAG")
+                  if [ -z "$existing" ]; then
+                    pkg="$RUNNER_TEMP/cell-base-pkg"
+                    ./scripts/runtime/dev-agent37/build-cell-base.sh --pack-only "$pkg" --version "$CELL_VERSION" \
+                      --installer "$GITHUB_WORKSPACE/.installer" --installer-ref HEAD
+                    docker buildx build --platform linux/arm64 \
+                      --build-context pkg="$pkg" \
+                      --build-context scripts=scripts/runtime/dev-agent37 \
+                      --label org.opencontainers.image.revision="$GITHUB_SHA" \
+                      --label io.kodus.runtime.cell.version="$CELL_VERSION" \
+                      --label io.kodus.runtime.installer.revision="$INSTALLER_SHA" \
+                      -t "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
+                      --push docker/runtime-cell-base
+                  else
+                    echo "$ECR_REPOSITORY:$IMAGE_TAG already pushed, not rebuilt"
+                  fi
+                  d=$(./scripts/gitops/ecr-digest.sh "$ECR_REGISTRY/$ECR_REPOSITORY" "$IMAGE_TAG")
+                  if [ -z "$d" ]; then echo "Could not resolve the digest of $ECR_REPOSITORY:$IMAGE_TAG"; exit 1; fi
+                  echo "image=$ECR_REGISTRY/$ECR_REPOSITORY@$d" >> "$GITHUB_OUTPUT"
+
+            # Advisory, like the product images (exit-code 0).
+            - name: Trivy scan
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              env:
+                  TRIVY_PLATFORM: linux/arm64
+              with:
+                  image-ref: ${{ steps.image.outputs.image }}
+                  format: "sarif"
+                  output: "trivy-cell-base.sarif"
+                  severity: "CRITICAL,HIGH"
+                  ignore-unfixed: true
+                  limit-severities-for-sarif: true
+                  exit-code: "0"
+
+            - name: Upload Trivy SARIF
+              uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+              with:
+                  sarif_file: trivy-cell-base.sarif
+                  category: trivy-${{ env.STACK_ENV }}-runtime-cell-base
+
+            # After the build: a token minted before it could expire during it.
+            - name: Get infra repo token (GitHub App)
+              id: infra_token
+              uses: actions/create-github-app-token@5d869da34e18e7287c1daad50e0b8ea0f506ce69 # v1.11.0
+              with:
+                  app-id: ${{ vars.INFRA_GITHUB_APP_ID }}
+                  private-key: ${{ secrets.INFRA_GITHUB_APP_PRIVATE_KEY }}
+                  owner: ${{ env.INFRA_REPO_OWNER }}
+                  repositories: ${{ env.INFRA_REPO_NAME }}
+
+            - name: Checkout infra repo
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  repository: ${{ env.INFRA_REPO }}
+                  ref: ${{ env.INFRA_BASE_BRANCH }}
+                  token: ${{ steps.infra_token.outputs.token }}
+                  path: infra
+
+            - name: Update tfvars
+              id: tfvars
+              run: |
+                  set -euo pipefail
+                  ./scripts/gitops/update-image-tfvars-deploy.sh "infra/$TFVARS_PATH" cell_base_image "${{ steps.image.outputs.image }}"
+                  cd infra
+                  changed="$(git diff --name-only)"
+                  if [ -z "$changed" ]; then
+                    echo "cell_base_image is already this image; nothing to deploy."
+                    echo "changed=false" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
+                  if [ "$changed" != "$TFVARS_PATH" ]; then echo "Unexpected changed file: $changed"; exit 1; fi
+                  # Only the cell_base_image line: the Runtime release PRs own the other images.
+                  lines=$(git diff -U0 -- "$TFVARS_PATH" | grep -E '^[+-][^+-]' | grep -cvE '^[+-][[:space:]]*cell_base_image[[:space:]]*=' || true)
+                  if [ "$lines" != 0 ]; then echo "The tfvars change touches more than cell_base_image"; exit 1; fi
+                  echo "changed=true" >> "$GITHUB_OUTPUT"
+
+            - name: Create PR (cell base image)
+              if: steps.tfvars.outputs.changed == 'true'
+              uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+              with:
+                  token: ${{ steps.infra_token.outputs.token }}
+                  path: infra
+                  branch: deploy/${{ env.STACK_ENV }}-cellbase-${{ env.IMAGE_TAG }}
+                  base: ${{ env.INFRA_BASE_BRANCH }}
+                  title: "${{ env.TITLE_PREFIX }} Runtime Deploy: cell base image ${{ env.IMAGE_TAG }}"
+                  commit-message: "${{ env.STACK_ENV }}: deploy cell base image ${{ env.IMAGE_TAG }}"
+                  body: |
+                      ## Kody Runtime cell base image
+                      Pins `cell_base_image` by digest: the cell of kodus-ai `${{ env.IMAGE_TAG }}` (version `${{ env.CELL_VERSION }}`) with kodus-installer `${{ env.INSTALLER_SHA }}`, packed by `docker/runtime-cell-base`. It changes only the cell base build task's definition: no running service, no pool.
+
+                      ## Atlantis Commands
+                      ```bash
+                      atlantis plan -p ${{ env.ATLANTIS_PROJECT }}
+                      ```
+                      ```bash
+                      atlantis apply -p ${{ env.ATLANTIS_PROJECT }}
+                      ```
+
+                      After the apply: kodus-ai Actions, "Runtime: cell base build" with a new `kodus-cell-<release>` name, then the pool's `agent37.base` (stacks/aws/runtime-control-plane/README.md, step 9).
+
+                      ## Rollback
+                      Revert this PR and apply via Atlantis. Templates already saved stay on agent37.
+
+                      ---
+                      *Triggered by: @${{ github.actor }}*
